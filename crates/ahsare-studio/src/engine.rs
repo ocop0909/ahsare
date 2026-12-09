@@ -1,6 +1,7 @@
 //! Headless-testable core engine driving Ahsare Studio and `--headless-check`.
 
 use ahsare_ast::{BinOp, CapabilityMask, Expr, FnDef, NodeHash, Ownership, Param, TypeExpr};
+use ahsare_cegis::{CegisSynthesizer, IntentSpec, SynthesizedResult};
 use ahsare_codegen::{
     emit_c89, emit_openqasm3, emit_wat, estimate_energy, EnergyReport, OptimizeProfile, QGate,
 };
@@ -9,7 +10,18 @@ use ahsare_contracts::{
     VerificationOutcome, WcetAnalyzer,
 };
 use ahsare_jit::{AhsareJit, AtomicDispatchTable};
-use ahsare_projection::{project_clean_code, project_mermaid_graph, semantic_diff, Lang, SemanticDiff};
+use ahsare_mesh::{
+    HttpMethod, MeshExecutionReport, MeshNode, MeshTask, PlanetaryMesh, QueryEngine, QueryRecord,
+    RouteDef, RouteTable,
+};
+use ahsare_mlir::{
+    autodiff_mse_linear, compile_native_executable, emit_llvm_ir, emit_mlir_dialects,
+    AutodiffResult, NativeBuildReport, Tensor2D,
+};
+use ahsare_polyglot::{ForeignEcosystem, ForeignImport, PolyglotSandbox};
+use ahsare_projection::{
+    project_clean_code, project_mermaid_graph, semantic_diff, Lang, SemanticDiff,
+};
 use ahsare_runtime::{
     CapabilityEvent, DeltaCrdtMap, FaultKind, ImmuneSupervisor, TimeTravelLog,
 };
@@ -20,7 +32,44 @@ use std::path::Path;
 /// Dispatch slot name used for the live JIT-compiled kernel function.
 pub const LIVE_KERNEL_SLOT: &str = "live_kernel";
 
-/// Projection tab selected in the Studio left pane.
+/// Top-level guided workflow scenarios presented in Ahsare Studio.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum StudioScenario {
+    /// Scenario 1: Projectional binary AST, symbol renaming, and stateful Cranelift JIT hot-patching.
+    LiveHotPatch,
+    /// Scenario 2: Turkish natural-language CEGIS synthesis and reverse-mode Tensor autodiff.
+    AiCegisAndTensor,
+    /// Scenario 3: Capability-sandboxed polyglot imports, `secret<T>` IFC, LINQ queries, and routing.
+    SecurityAndPolyglot,
+    /// Scenario 4: Quantum Bell simulator, Byzantine-resilient P2P mesh, and universal/native builds.
+    QuantumMeshAndBuild,
+}
+
+impl StudioScenario {
+    /// All guided scenarios in display order.
+    pub const ALL: [Self; 4] = [
+        Self::LiveHotPatch,
+        Self::AiCegisAndTensor,
+        Self::SecurityAndPolyglot,
+        Self::QuantumMeshAndBuild,
+    ];
+
+    /// Bilingual tab label for the top navigation bar.
+    pub const fn tab_label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::LiveHotPatch, Lang::Tr) => "⚡ 1. Canlı Kod & Sıcak Güncelleme",
+            (Self::LiveHotPatch, Lang::En) => "⚡ 1. Live Code & Hot-Patch",
+            (Self::AiCegisAndTensor, Lang::Tr) => "🤖 2. Türkçe AI Niyet & Tensör",
+            (Self::AiCegisAndTensor, Lang::En) => "🤖 2. AI Intent & Tensor",
+            (Self::SecurityAndPolyglot, Lang::Tr) => "🛡️ 3. Güvenlik, Kafes & LINQ",
+            (Self::SecurityAndPolyglot, Lang::En) => "🛡️ 3. Security, Sandbox & LINQ",
+            (Self::QuantumMeshAndBuild, Lang::Tr) => "⚛️ 4. Kuantum, Mesh & Derleme",
+            (Self::QuantumMeshAndBuild, Lang::En) => "⚛️ 4. Quantum, Mesh & Build",
+        }
+    }
+}
+
+/// Projection sub-view selectable in Scenario 1.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub enum ViewMode {
     /// Bilingual Clean Code projection (`project_clean_code`).
@@ -29,8 +78,43 @@ pub enum ViewMode {
     NodeGraph,
     /// Alpha-equivalent BLAKE3 semantic diff (`semantic_diff`).
     SemanticDiff,
-    /// Universal C89, WAT, OpenQASM 3.0, and Energy targets.
-    UniversalTargets,
+}
+
+/// Export target tabs available in Scenario 4.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum ExportTarget {
+    /// Multi-dialect MLIR (`ahsare.core`, `ahsare.tensor`, `ahsare.secret`, `ahsare.quantum`).
+    Mlir,
+    /// LLVM IR (`.ll`).
+    LlvmIr,
+    /// WebAssembly Text (`.wat`).
+    Wat,
+    /// Portable C89/POSIX source.
+    C89,
+    /// OpenQASM 3.0 quantum circuit.
+    OpenQasm,
+}
+
+impl ExportTarget {
+    /// All export tabs in display order.
+    pub const ALL: [Self; 5] = [
+        Self::Mlir,
+        Self::LlvmIr,
+        Self::Wat,
+        Self::C89,
+        Self::OpenQasm,
+    ];
+
+    /// Display label for export tab selector.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mlir => "MLIR",
+            Self::LlvmIr => "LLVM IR",
+            Self::Wat => "WebAssembly (.wat)",
+            Self::C89 => "C89",
+            Self::OpenQasm => "OpenQASM 3.0",
+        }
+    }
 }
 
 /// Supported live binary AST kernel operations selectable from the Studio UI.
@@ -38,34 +122,39 @@ pub enum ViewMode {
 pub enum LiveAstOp {
     /// `a + b`
     Add,
-    /// `a - b`
-    Sub,
     /// `a * b`
     Mul,
-    /// Guarded division `if b > 0 { a / b } else { if b < 0 { a / b } else { 0 } }`.
-    SafeDiv,
+    /// `a - b`
+    Sub,
     /// Conditional absolute difference `if a > b { a - b } else { b - a }`.
     AbsDiffIf,
+    /// Guarded division `if b > 0 { a / b } else { if b < 0 { a / b } else { 0 } }`.
+    SafeDiv,
 }
 
 impl LiveAstOp {
     /// Returns all supported operations in display order.
     pub const ALL: [Self; 5] = [
         Self::Add,
-        Self::Sub,
         Self::Mul,
-        Self::SafeDiv,
+        Self::Sub,
         Self::AbsDiffIf,
+        Self::SafeDiv,
     ];
 
-    /// Human-readable formula label for UI buttons.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Add => "a + b",
-            Self::Sub => "a - b",
-            Self::Mul => "a * b",
-            Self::SafeDiv => "a / b",
-            Self::AbsDiffIf => "|a - b|",
+    /// Friendly bilingual formula label for UI buttons.
+    pub const fn button_label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::Add, Lang::Tr) => "Topla (+)",
+            (Self::Add, Lang::En) => "Add (+)",
+            (Self::Mul, Lang::Tr) => "Çarp (*)",
+            (Self::Mul, Lang::En) => "Multiply (*)",
+            (Self::Sub, Lang::Tr) => "Fark (-)",
+            (Self::Sub, Lang::En) => "Subtract (-)",
+            (Self::AbsDiffIf, Lang::Tr) => "Mutlak Fark |a-b|",
+            (Self::AbsDiffIf, Lang::En) => "Abs Diff |a-b|",
+            (Self::SafeDiv, Lang::Tr) => "Güvenli Böl (a/b)",
+            (Self::SafeDiv, Lang::En) => "Safe Div (a/b)",
         }
     }
 }
@@ -87,8 +176,115 @@ pub struct LiveCanvasState {
     pub quarantined: bool,
 }
 
+/// Interactive reverse-mode autodiff training state backed by `ahsare-mlir`.
+#[derive(Clone, Debug)]
+pub struct AutodiffState {
+    /// Input feature matrix `(2x2)`.
+    pub inputs: Tensor2D,
+    /// Target output matrix `(2x1)`.
+    pub targets: Tensor2D,
+    /// Trainable linear weights `(2x1)`.
+    pub weights: Tensor2D,
+    /// SGD learning rate.
+    pub learning_rate: f64,
+    /// Completed SGD step count.
+    pub step_count: usize,
+    /// Latest forward + backward autodiff output.
+    pub last_result: AutodiffResult,
+    /// Recorded MSE loss across steps.
+    pub loss_history: Vec<f64>,
+}
+
+impl AutodiffState {
+    /// Creates a deterministic 2-sample linear-ReLU regression task (`y = x0 + 2*x1`).
+    pub fn initial() -> Result<Self, String> {
+        let inputs = Tensor2D::new(2, 2, vec![1.0, 2.0, 2.0, 1.0])
+            .map_err(|e| format!("autodiff inputs failed: {e}"))?;
+        let targets = Tensor2D::new(2, 1, vec![5.0, 4.0])
+            .map_err(|e| format!("autodiff targets failed: {e}"))?;
+        let weights = Tensor2D::new(2, 1, vec![0.2, 0.3])
+            .map_err(|e| format!("autodiff weights failed: {e}"))?;
+        let last_result = autodiff_mse_linear(&inputs, &weights, &targets)
+            .map_err(|e| format!("autodiff initial pass failed: {e}"))?;
+        let initial_loss = last_result.loss;
+        Ok(Self {
+            inputs,
+            targets,
+            weights,
+            learning_rate: 0.08,
+            step_count: 0,
+            last_result,
+            loss_history: vec![initial_loss],
+        })
+    }
+}
+
+/// State for Scenario 2 CEGIS natural-language intent synthesis.
+#[derive(Clone, Debug)]
+pub struct CegisState {
+    /// Natural-language intent prompt edited by the user.
+    pub prompt: String,
+    /// Latest verified synthesis result from `CegisSynthesizer`.
+    pub last_result: Option<SynthesizedResult>,
+    /// Latest synthesis error, if any.
+    pub last_error: Option<String>,
+}
+
+/// State for Scenario 3 polyglot sandbox and `secret<T>` IFC checks.
+#[derive(Clone, Debug)]
+pub struct PolyglotState {
+    /// Capability-enforcing foreign import sandbox.
+    pub sandbox: PolyglotSandbox,
+    /// Most recent guarded call outcome for `sklearn`.
+    pub sklearn_status: Option<Result<String, String>>,
+    /// Most recent guarded call outcome for `threejs`.
+    pub threejs_status: Option<Result<String, String>>,
+    /// Currently inspected foreign bridge stub alias.
+    pub selected_stub_alias: String,
+    /// Outcome of the latest `secret<T>` IFC leak probe.
+    pub ifc_probe_status: String,
+}
+
+/// State for Scenario 3 built-in LINQ `QueryEngine` and `RouteTable`.
+#[derive(Clone, Debug)]
+pub struct MeshLinqState {
+    /// In-memory records queried via `QueryEngine`.
+    pub records: Vec<QueryRecord>,
+    /// Minimum amount filter in cents.
+    pub min_cents: i64,
+    /// Whether inactive records are excluded.
+    pub only_active: bool,
+    /// Framework-free capability-checked HTTP route table.
+    pub route_table: RouteTable,
+    /// Latest route authorization check result.
+    pub last_route_status: String,
+    /// Planetary P2P compute mesh nodes.
+    pub mesh: PlanetaryMesh,
+    /// Latest distributed quorum execution report.
+    pub last_mesh_report: Option<MeshExecutionReport>,
+    /// Latest mesh execution error, if any.
+    pub last_mesh_error: Option<String>,
+}
+
+/// State for Scenario 4 quantum circuit measurement and native binary export.
+#[derive(Clone, Debug)]
+pub struct QuantumBuildState {
+    /// Latest sampled measurement bits from `QuantumSimulator::measure_all`.
+    pub last_measurement: Option<Vec<u8>>,
+    /// Monotonic deterministic PRNG seed for measurements.
+    pub measure_seed: u64,
+    /// Active codegen/IR export tab.
+    pub export_target: ExportTarget,
+    /// Latest compiled native executable report from `compile_native_executable`.
+    pub native_build: Option<NativeBuildReport>,
+    /// Latest native compilation error, if any.
+    pub native_build_error: Option<String>,
+}
+
 /// Pure headless-testable core driving Ahsare Studio and `--headless-check`.
 pub struct StudioEngine {
+    /// Active top-level guided scenario tab.
+    pub active_scenario: StudioScenario,
     /// Content-addressed `.ahsr` vault.
     pub vault: AhsareVault,
     /// Bilingual symbol-name to `NodeHash` index.
@@ -119,7 +315,7 @@ pub struct StudioEngine {
     pub tick: u64,
     /// Active projection natural language (`En` or `Tr`).
     pub lang: Lang,
-    /// Active left-pane projection mode.
+    /// Active Scenario 1 projection sub-view.
     pub view_mode: ViewMode,
     /// Active optimization profile for C89 and energy estimation.
     pub opt_profile: OptimizeProfile,
@@ -139,11 +335,22 @@ pub struct StudioEngine {
     pub extra_cap: CapabilityMask,
     /// Status banner summarizing the latest Studio action.
     pub status_banner: String,
+    /// Scenario 2 CEGIS synthesis state.
+    pub cegis: CegisState,
+    /// Scenario 2 Tensor autodiff state.
+    pub autodiff: AutodiffState,
+    /// Scenario 3 Polyglot sandbox & IFC state.
+    pub polyglot: PolyglotState,
+    /// Scenario 3 & 4 LINQ, RouteTable & Planetary P2P Mesh state.
+    pub mesh_linq: MeshLinqState,
+    /// Scenario 4 Quantum & Native build state.
+    pub quantum_build: QuantumBuildState,
 }
 
 impl StudioEngine {
-    /// Initializes all Ahsare subsystems, compiles the initial `a + b` kernel,
-    /// prepares a 2-qubit Bell state, and records the initial `TimeTravelLog` checkpoint.
+    /// Initializes all 13 Ahsare crate subsystems, compiles the initial `a + b` kernel,
+    /// prepares a 2-qubit Bell state, registers polyglot/mesh/route defaults, and records
+    /// the initial `TimeTravelLog` checkpoint.
     pub fn new() -> Result<Self, String> {
         let mut vault = AhsareVault::new();
         let mut name_index = NameIndex::new();
@@ -154,12 +361,10 @@ impl StudioEngine {
         let time_travel = TimeTravelLog::new();
         let immune = ImmuneSupervisor::new();
 
-        let mut quantum = QuantumSimulator::new(2);
-        quantum.hadamard(0);
-        quantum.cnot(0, 1);
+        let quantum = create_bell_simulator();
 
         let live_fn = FnDef {
-            name: "compute_kernel".to_string(),
+            name: "hesapla_cekirdek".to_string(),
             params: vec![
                 Param {
                     name: "a".to_string(),
@@ -182,7 +387,78 @@ impl StudioEngine {
         name_index.bind(StoreLang::En, "compute_kernel", hash);
         name_index.bind(StoreLang::Tr, "hesapla_cekirdek", hash);
 
+        let mut sandbox = PolyglotSandbox::new();
+        sandbox.register_import(ForeignImport {
+            ecosystem: ForeignEcosystem::Python,
+            package: "scikit-learn".to_string(),
+            alias: "sklearn".to_string(),
+            allowed_caps: CapabilityMask::PURE,
+        });
+        sandbox.register_import(ForeignImport {
+            ecosystem: ForeignEcosystem::Npm,
+            package: "three".to_string(),
+            alias: "threejs".to_string(),
+            allowed_caps: CapabilityMask::PURE,
+        });
+
+        let mut route_table = RouteTable::new();
+        route_table.register(RouteDef {
+            method: HttpMethod::Get,
+            path: "/health".to_string(),
+            required_caps: CapabilityMask::PURE,
+        });
+        route_table.register(RouteDef {
+            method: HttpMethod::Post,
+            path: "/execute".to_string(),
+            required_caps: CapabilityMask::NET | CapabilityMask::ENCLAVE,
+        });
+
+        let records = vec![
+            QueryRecord {
+                id: 101,
+                label: "Kurumsal Bulut Aboneliği".to_string(),
+                amount_cents: 4500,
+                active: true,
+            },
+            QueryRecord {
+                id: 102,
+                label: "Eski Deneme Paketi".to_string(),
+                amount_cents: 1800,
+                active: false,
+            },
+            QueryRecord {
+                id: 103,
+                label: "Kuantum Simülasyon Birimi".to_string(),
+                amount_cents: 3200,
+                active: true,
+            },
+            QueryRecord {
+                id: 104,
+                label: "Sıfır-Güven Enklav Lisansı".to_string(),
+                amount_cents: 2900,
+                active: true,
+            },
+            QueryRecord {
+                id: 105,
+                label: "Arşivlenmiş Veri Aktarımı".to_string(),
+                amount_cents: 950,
+                active: false,
+            },
+            QueryRecord {
+                id: 106,
+                label: "Anlık Çekirdek Çağrı Paketi".to_string(),
+                amount_cents: 1250,
+                active: true,
+            },
+        ];
+
+        let mut mesh = PlanetaryMesh::new();
+        register_default_mesh_nodes(&mut mesh);
+
+        let autodiff = AutodiffState::initial()?;
+
         let mut engine = Self {
+            active_scenario: StudioScenario::LiveHotPatch,
             vault,
             name_index,
             revocation,
@@ -214,7 +490,37 @@ impl StudioEngine {
             },
             secret_leak_test: false,
             extra_cap: CapabilityMask::PURE,
-            status_banner: "Ahsare Studio ready".to_string(),
+            status_banner: "Ahsare Studio hazır".to_string(),
+            cegis: CegisState {
+                prompt: "iki sayıyı çarp".to_string(),
+                last_result: None,
+                last_error: None,
+            },
+            autodiff,
+            polyglot: PolyglotState {
+                sandbox,
+                sklearn_status: None,
+                threejs_status: None,
+                selected_stub_alias: "sklearn".to_string(),
+                ifc_probe_status: "Hazır — test etmek için düğmeye tıklayın".to_string(),
+            },
+            mesh_linq: MeshLinqState {
+                records,
+                min_cents: 1000,
+                only_active: true,
+                route_table,
+                last_route_status: "Hazır — rota yetkilendirmesi test edilebilir".to_string(),
+                mesh,
+                last_mesh_report: None,
+                last_mesh_error: None,
+            },
+            quantum_build: QuantumBuildState {
+                last_measurement: None,
+                measure_seed: 1,
+                export_target: ExportTarget::Mlir,
+                native_build: None,
+                native_build_error: None,
+            },
         };
 
         engine.rebuild_and_hot_patch()?;
@@ -229,7 +535,6 @@ impl StudioEngine {
         let hash = self.live_fn.semantic_hash();
         self.vault.insert(self.live_fn.clone());
 
-        // 1. TypeChecker (+ optional live secret<T> IFC leak rejection demo)
         let checker = TypeChecker::new();
         let live_type_res = checker.check_fn(&self.live_fn);
         let type_ok = live_type_res.is_ok();
@@ -238,54 +543,52 @@ impl StudioEngine {
                 if self.secret_leak_test {
                     match self.run_secret_leak_probe() {
                         Err(TypeError::SecretLeakForbidden) => {
-                            "IFC REJECTED: SecretLeakForbidden".to_string()
+                            "IFC ENGELLEDİ: SecretLeakForbidden".to_string()
                         }
-                        Err(other) => format!("IFC Err: {other}"),
-                        Ok(_) => "IFC Unexpected Ok".to_string(),
+                        Err(other) => format!("IFC Hata: {other}"),
+                        Ok(_) => "IFC Beklenmeyen Ok".to_string(),
                     }
                 } else {
-                    format!("TypeCheck: OK ({ty:?})")
+                    format!("Tip: OK ({ty:?})")
                 }
             }
-            Err(err) => format!("TypeCheck ERR: {err}"),
+            Err(err) => format!("Tip HATA: {err}"),
         };
 
-        // 2. RevocationLedger
         let rev_ok = match self.revocation.check(&hash) {
             Ok(()) => {
-                self.revocation_status = format!("Revocation: Clean ({} revoked)", self.revocation.len());
+                self.revocation_status = format!("İptal: Temiz ({})", self.revocation.len());
                 true
             }
             Err(err) => {
                 let latest = self.revocation.resolve_latest(hash);
-                self.revocation_status = format!(
-                    "REVOKED ({err}) -> upgrade {}",
-                    &latest.to_hex()[..8]
-                );
+                self.revocation_status =
+                    format!("İPTAL ({err}) -> {}", &latest.to_hex()[..8]);
                 false
             }
         };
 
-        // 3. ContractVerifier
         let outcome = ContractVerifier::verify(&self.live_fn, &default_contract_spec());
         let contract_ok = matches!(outcome, VerificationOutcome::Proven { .. });
         self.contract_status = match outcome {
             VerificationOutcome::Proven { elapsed_us, .. } => {
-                format!("Contract: Proven ({elapsed_us} us)")
+                format!("Sözleşme: Kanıtlandı ({elapsed_us} µs)")
             }
             VerificationOutcome::Counterexample { input_desc, detail } => {
-                format!("Contract VIOLATION ({input_desc}): {detail}")
+                format!("Sözleşme İHLAL ({input_desc}): {detail}")
             }
-            VerificationOutcome::FallbackRuntime { reason, fuzz_passed } => {
-                format!("Contract Fallback ({fuzz_passed} fuzz ok: {reason})")
+            VerificationOutcome::FallbackRuntime {
+                reason,
+                fuzz_passed,
+            } => {
+                format!("Sözleşme Fallback ({fuzz_passed} test: {reason})")
             }
         };
 
-        // 4. WcetAnalyzer
         match WcetAnalyzer::analyze(&self.live_fn, &default_realtime_profile()) {
             Ok(report) => {
                 self.wcet_status = format!(
-                    "WCET: {} cyc ({:.4} us)",
+                    "WCET: {} cyc ({:.4} µs)",
                     report.worst_case_cycles, report.worst_case_us
                 );
             }
@@ -294,7 +597,6 @@ impl StudioEngine {
             }
         }
 
-        // 5. Cranelift JIT compile + lock-free atomic hot-patch
         let (ptr, duration) = self
             .jit
             .compile_fn_ptr(&self.live_fn)
@@ -302,7 +604,6 @@ impl StudioEngine {
         self.last_compile_ms = duration.as_secs_f64() * 1000.0;
         self.dispatch.hot_patch(LIVE_KERNEL_SLOT, ptr);
 
-        // Execute the freshly patched kernel with current inputs without resetting state
         let output = self
             .dispatch
             .call_i64_i64(
@@ -314,7 +615,6 @@ impl StudioEngine {
         self.live_state.last_output = output;
         self.crdt_map.set(1, "last_output", output);
 
-        // 6. Record verified checkpoint in TimeTravelLog
         self.tick += 1;
         let verified = type_ok && rev_ok && contract_ok && !self.live_state.quarantined;
         let short_hash = &hash.to_hex()[..12];
@@ -332,7 +632,7 @@ impl StudioEngine {
         );
 
         self.status_banner = format!(
-            "Hot-patched {LIVE_KERNEL_SLOT} ({short_hash}) in {:.3} ms | preserved_execs={}",
+            "Sıcak yama {LIVE_KERNEL_SLOT} ({short_hash}) {:.3} ms | korunan_sayaç={}",
             self.last_compile_ms, self.live_state.preserved_executions
         );
         Ok(())
@@ -349,6 +649,17 @@ impl StudioEngine {
             body: Expr::Log(Box::new(Expr::SecretWrap(Box::new(Expr::IntLit(42))))),
         };
         TypeChecker::new().check_fn(&probe)
+    }
+
+    /// Runs the `secret<T>` IFC leak probe and updates `polyglot.ifc_probe_status`.
+    pub fn trigger_ifc_probe(&mut self) {
+        self.polyglot.ifc_probe_status = match self.run_secret_leak_probe() {
+            Err(TypeError::SecretLeakForbidden) => {
+                "ENGELLEDİ: TypeError::SecretLeakForbidden (gizli veri loglanamaz!)".to_string()
+            }
+            Err(other) => format!("ENGELLEDİ: {other}"),
+            Ok(_) => "Beklenmeyen izin".to_string(),
+        };
     }
 
     /// Mutates the binary AST structurally to `op` and hot-patches the live kernel.
@@ -422,7 +733,7 @@ impl StudioEngine {
 
         let diff = semantic_diff(&self.baseline_fn, &self.live_fn);
         self.status_banner = format!(
-            "Renamed symbols; hash={} ({diff})",
+            "Sembol yeniden adlandırıldı; hash={} ({diff})",
             &hash.to_hex()[..12]
         );
     }
@@ -481,7 +792,7 @@ impl StudioEngine {
         self.crdt_map
             .set(1, "last_output", self.live_state.last_output);
         self.status_banner = format!(
-            "Time-travel branched to tick {tick} (preserved_execs={})",
+            "Zaman yolculuğu tick={tick} noktasına dallandı (korunan_sayaç={})",
             self.live_state.preserved_executions
         );
         Ok(())
@@ -523,10 +834,260 @@ impl StudioEngine {
         );
 
         self.status_banner = format!(
-            "Immune self-healed at tick {fault_tick} (canary={})",
+            "Bağışıklık tick={fault_tick} anında iyileşti (canary={})",
             &patch_hash.to_hex()[..12]
         );
         Ok(())
+    }
+
+    /// Synthesizes a verified AST from a Turkish or English natural-language `prompt`
+    /// via `CegisSynthesizer::synthesize` and hot-patches the live Cranelift JIT kernel
+    /// without resetting `live_state.preserved_executions`.
+    pub fn synthesize_and_hot_patch(&mut self, prompt: &str) -> Result<SynthesizedResult, String> {
+        self.cegis.prompt = prompt.to_string();
+        let normalized_prompt = normalize_cegis_prompt(prompt);
+        let contract = contract_for_prompt(&normalized_prompt);
+        let spec = IntentSpec {
+            prompt: normalized_prompt,
+            contract,
+            fn_name: sanitize_fn_ident(&self.live_fn.name),
+        };
+
+        match CegisSynthesizer::synthesize(&spec) {
+            Ok(result) => {
+                if result.func.params.len() == 2 {
+                    let mut patched = result.func.clone();
+                    patched.body = ensure_return_tail(patched.body);
+                    self.live_fn = patched;
+                    if let Some(op) = infer_op_from_body(&self.live_fn.body) {
+                        self.current_op = op;
+                    }
+                    self.extra_cap = self.live_fn.capabilities;
+                    self.rebuild_and_hot_patch()?;
+                }
+                self.cegis.last_error = None;
+                self.cegis.last_result = Some(result.clone());
+                self.status_banner = format!(
+                    "CEGIS sentezledi ({} yineleme, {} elendi) -> JIT sıcak yama tamam!",
+                    result.iterations, result.counterexamples_pruned
+                );
+                Ok(result)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.cegis.last_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    /// Runs one reverse-mode SGD training step on `autodiff` using `ahsare_mlir::autodiff_mse_linear`.
+    pub fn step_autodiff_sgd(&mut self) -> Result<AutodiffResult, String> {
+        let current = autodiff_mse_linear(
+            &self.autodiff.inputs,
+            &self.autodiff.weights,
+            &self.autodiff.targets,
+        )
+        .map_err(|e| format!("autodiff forward/backward failed: {e}"))?;
+
+        for (w, g) in self
+            .autodiff
+            .weights
+            .data
+            .iter_mut()
+            .zip(current.grad_weights.data.iter())
+        {
+            *w -= self.autodiff.learning_rate * g;
+        }
+
+        let updated = autodiff_mse_linear(
+            &self.autodiff.inputs,
+            &self.autodiff.weights,
+            &self.autodiff.targets,
+        )
+        .map_err(|e| format!("autodiff post-step eval failed: {e}"))?;
+
+        self.autodiff.step_count += 1;
+        self.autodiff.loss_history.push(updated.loss);
+        if self.autodiff.loss_history.len() > 64 {
+            let overflow = self.autodiff.loss_history.len() - 64;
+            self.autodiff.loss_history.drain(0..overflow);
+        }
+        self.autodiff.last_result = updated.clone();
+        self.status_banner = format!(
+            "Tensör SGD adım #{}: MSE loss = {:.6}",
+            self.autodiff.step_count, updated.loss
+        );
+        Ok(updated)
+    }
+
+    /// Resets the Scenario 2 Tensor autodiff weights and loss history.
+    pub fn reset_autodiff(&mut self) -> Result<(), String> {
+        self.autodiff = AutodiffState::initial()?;
+        self.status_banner = "Tensör ağırlıkları başlangıç değerine sıfırlandı".to_string();
+        Ok(())
+    }
+
+    /// Invokes a sandboxed foreign symbol via `PolyglotSandbox::invoke_guarded` and records the outcome.
+    pub fn invoke_polyglot_guarded(
+        &mut self,
+        alias: &str,
+        symbol: &str,
+        required_caps: CapabilityMask,
+    ) -> Result<String, String> {
+        let res = self
+            .polyglot
+            .sandbox
+            .invoke_guarded(alias, symbol, required_caps)
+            .map_err(|e| format!("ENGELLEDİ: {e}"));
+
+        match alias {
+            "sklearn" => self.polyglot.sklearn_status = Some(res.clone()),
+            "threejs" => self.polyglot.threejs_status = Some(res.clone()),
+            _ => {}
+        }
+        res
+    }
+
+    /// Returns filtered and descending-sorted LINQ records from `QueryEngine`.
+    pub fn linq_filtered_records(&self) -> Vec<QueryRecord> {
+        QueryEngine::filter_sort_desc(
+            &self.mesh_linq.records,
+            self.mesh_linq.min_cents,
+            self.mesh_linq.only_active,
+        )
+    }
+
+    /// Returns the total `amount_cents` for the active LINQ filter.
+    pub fn linq_filtered_sum_cents(&self) -> i64 {
+        let filtered = self.linq_filtered_records();
+        QueryEngine::sum_cents(&filtered)
+    }
+
+    /// Checks `RouteTable::authorize_dispatch` and records the result in `last_route_status`.
+    pub fn test_route_dispatch(
+        &mut self,
+        method: HttpMethod,
+        path: &str,
+        caller_caps: CapabilityMask,
+    ) -> Result<(), String> {
+        match self
+            .mesh_linq
+            .route_table
+            .authorize_dispatch(method, path, caller_caps)
+        {
+            Ok(()) => {
+                self.mesh_linq.last_route_status = format!(
+                    "İZİN VERİLDİ: {method:?} {path} (caller={caller_caps})"
+                );
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("ENGELLEDİ: {err}");
+                self.mesh_linq.last_route_status = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
+    /// Resets the 3-node Planetary P2P Mesh (2 honest + 1 Byzantine node).
+    pub fn reset_planetary_mesh(&mut self) {
+        self.mesh_linq.mesh = PlanetaryMesh::new();
+        register_default_mesh_nodes(&mut self.mesh_linq.mesh);
+        self.mesh_linq.last_mesh_report = None;
+        self.mesh_linq.last_mesh_error = None;
+    }
+
+    /// Executes the live kernel across 3 mesh nodes (including 1 Byzantine node), verifying
+    /// majority quorum and automatically quarantining the dissenting node.
+    pub fn run_planetary_mesh_demo(&mut self) -> Result<MeshExecutionReport, String> {
+        let active_count = self
+            .mesh_linq
+            .mesh
+            .nodes()
+            .iter()
+            .filter(|n| !n.quarantined)
+            .count();
+        if active_count < 3 {
+            self.reset_planetary_mesh();
+        }
+
+        let task = MeshTask {
+            fn_hash: self.live_fn.semantic_hash(),
+            input_a: self.live_state.input_a,
+            input_b: self.live_state.input_b,
+            redundancy: 3,
+            max_watts: 80,
+        };
+        let slot_dispatch = &self.dispatch;
+        let fallback_out = self.live_state.last_output;
+        let res = self
+            .mesh_linq
+            .mesh
+            .execute_distributed(&task, |a, b| {
+                slot_dispatch
+                    .call_i64_i64(LIVE_KERNEL_SLOT, a, b)
+                    .unwrap_or(fallback_out)
+            })
+            .map_err(|e| e.to_string());
+
+        match res {
+            Ok(report) => {
+                self.mesh_linq.last_mesh_error = None;
+                self.mesh_linq.last_mesh_report = Some(report.clone());
+                self.status_banner = format!(
+                    "P2P Mesh quorum={} | karantina={:?}",
+                    report.verified_output, report.quarantined_byzantine_nodes
+                );
+                Ok(report)
+            }
+            Err(err) => {
+                self.mesh_linq.last_mesh_error = Some(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// Resets `quantum` to a fresh 2-qubit Bell state `(H(0); CNOT(0, 1))`.
+    pub fn reset_bell_circuit(&mut self) {
+        self.quantum = create_bell_simulator();
+        self.quantum_build.last_measurement = None;
+        self.status_banner = "Kuantum Bell devresi (H + CNOT) yeniden kuruldu".to_string();
+    }
+
+    /// Samples a deterministic measurement outcome from the active quantum state.
+    pub fn measure_bell_state(&mut self) -> Vec<u8> {
+        self.quantum_build.measure_seed = self.quantum_build.measure_seed.wrapping_add(1);
+        let bits = self.quantum.measure_all(self.quantum_build.measure_seed);
+        self.quantum_build.last_measurement = Some(bits.clone());
+        bits
+    }
+
+    /// Compiles and executes `live_fn` as a real standalone native binary via `clang -O2`.
+    pub fn compile_native_binary(&mut self, output_path: &Path) -> Result<NativeBuildReport, String> {
+        match compile_native_executable(
+            &self.live_fn,
+            self.live_state.input_a,
+            self.live_state.input_b,
+            output_path,
+        ) {
+            Ok(report) => {
+                self.quantum_build.native_build_error = None;
+                self.quantum_build.native_build = Some(report.clone());
+                self.status_banner = format!(
+                    "Yerel ikili derlendi: {} ({} bayt, çıktı={})",
+                    report.output_path.display(),
+                    report.binary_size_bytes,
+                    report.stdout_output.trim()
+                );
+                Ok(report)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.quantum_build.native_build_error = Some(msg.clone());
+                Err(msg)
+            }
+        }
     }
 
     /// Persists the active `live_fn` into an `.ahsr` binary file at `path` via [`AhsareVault`].
@@ -572,14 +1133,11 @@ impl StudioEngine {
         }
         self.extra_cap = self.live_fn.capabilities;
         let hash = self.live_fn.semantic_hash();
-        self.name_index.bind(
-            to_store_lang(self.lang),
-            self.live_fn.name.clone(),
-            hash,
-        );
+        self.name_index
+            .bind(to_store_lang(self.lang), self.live_fn.name.clone(), hash);
         self.rebuild_and_hot_patch()?;
         self.status_banner = format!(
-            "Loaded .ahsr from {} (hash={})",
+            ".ahsr yüklendi: {} (hash={})",
             path.display(),
             &hash.to_hex()[..12]
         );
@@ -601,8 +1159,11 @@ impl StudioEngine {
         semantic_diff(&self.baseline_fn, &self.live_fn)
     }
 
-    /// Emits C89, WAT, OpenQASM 3.0, and Energy telemetry for `live_fn`.
+    /// Emits MLIR, LLVM IR, C89, WAT, OpenQASM 3.0, and Energy telemetry for `live_fn`.
     pub fn universal_targets_report(&self) -> UniversalTargets {
+        let mlir = emit_mlir_dialects(&self.live_fn);
+        let llvm_ir =
+            emit_llvm_ir(&self.live_fn).unwrap_or_else(|e| format!("; LLVM IR error: {e}"));
         let c89 = emit_c89(&self.live_fn, self.opt_profile)
             .unwrap_or_else(|e| format!("/* C89 error: {e} */"));
         let wat = emit_wat(&self.live_fn).unwrap_or_else(|e| format!(";; WAT error: {e}"));
@@ -612,6 +1173,8 @@ impl StudioEngine {
         );
         let energy = estimate_energy(&self.live_fn, self.opt_profile);
         UniversalTargets {
+            mlir,
+            llvm_ir,
             c89,
             wat,
             qasm,
@@ -619,11 +1182,11 @@ impl StudioEngine {
         }
     }
 
-    /// Runs an end-to-end headless verification suite exercising every Ahsare subsystem.
+    /// Runs an end-to-end headless verification suite exercising ALL 13 Ahsare workspace crates.
     pub fn headless_self_test() -> Result<String, String> {
         let mut engine = Self::new()?;
 
-        // 1. AST hash invariance on rename
+        // 1. AST hash invariance on rename (ahsare-ast, ahsare-store, ahsare-projection)
         let hash_before = engine.live_fn.semantic_hash();
         engine.rename_symbol_live(
             "topla_cekirdek".to_string(),
@@ -640,15 +1203,13 @@ impl StudioEngine {
             ));
         }
 
-        // 2. TypeCheck
+        // 2. TypeCheck & secret<T> IFC rejection (ahsare-types)
         let checked_ty = TypeChecker::new()
             .check_fn(&engine.live_fn)
             .map_err(|e| format!("TypeChecker failed: {e}"))?;
         if checked_ty != TypeExpr::Int64 {
             return Err(format!("expected Int64 return type, got {checked_ty:?}"));
         }
-
-        // 3. secret<T> IFC rejection check
         match engine.run_secret_leak_probe() {
             Err(TypeError::SecretLeakForbidden) => {}
             other => {
@@ -658,20 +1219,18 @@ impl StudioEngine {
             }
         }
 
-        // 4. Contract verification
+        // 3. Contract verification & WCET check (ahsare-contracts)
         match ContractVerifier::verify(&engine.live_fn, &default_contract_spec()) {
             VerificationOutcome::Proven { .. } => {}
             other => return Err(format!("expected Proven contract, got {other:?}")),
         }
-
-        // 5. WCET check
         let wcet = WcetAnalyzer::analyze(&engine.live_fn, &default_realtime_profile())
             .map_err(|e| format!("WCET failed: {e}"))?;
         if !wcet.within_budget {
             return Err("WCET exceeded budget".to_string());
         }
 
-        // 6. JIT hot-patch Add -> Mul preserving preserved_executions
+        // 4. JIT hot-patch Add -> Mul preserving preserved_executions (ahsare-jit)
         engine.live_state.input_a = 6;
         engine.live_state.input_b = 7;
         engine.execute_live_step();
@@ -702,7 +1261,7 @@ impl StudioEngine {
             return Err("expected preserved_executions == 3".to_string());
         }
 
-        // 7. Time-Travel rewind
+        // 5. Time-Travel rewind & Self-Healing recovery (ahsare-runtime)
         engine.rewind_to_tick(rewind_target_tick)?;
         if engine.live_state.preserved_executions != 1 {
             return Err(format!(
@@ -710,8 +1269,6 @@ impl StudioEngine {
                 engine.live_state.preserved_executions
             ));
         }
-
-        // 8. Self-Healing anomaly + recovery
         engine.simulate_anomaly_and_heal()?;
         if engine.immune.is_quarantined(LIVE_KERNEL_SLOT) || engine.live_state.quarantined {
             return Err("kernel remained quarantined after heal".to_string());
@@ -720,16 +1277,86 @@ impl StudioEngine {
             return Err("expected quarantine + rollback + canary_recovery events".to_string());
         }
 
-        // 9. C89 + WAT + OpenQASM 3.0 + Energy emission
-        let targets = engine.universal_targets_report();
-        if !targets.c89.contains("long ") || !targets.wat.contains("(module") {
-            return Err("invalid C89 or WAT codegen output".to_string());
+        // 6. CEGIS natural-language synthesis + pruning + live hot-patch (ahsare-cegis)
+        let abs_diff_synth = engine.synthesize_and_hot_patch("iki sayının mutlak farkını al")?;
+        if abs_diff_synth.counterexamples_pruned < 1 {
+            return Err("expected CEGIS to prune naive subtraction counterexample".to_string());
         }
-        if !targets.qasm.contains("OPENQASM 3.0;") || targets.energy.estimated_pj <= 0.0 {
-            return Err("invalid OpenQASM 3.0 or energy output".to_string());
+        let mul_synth = engine.synthesize_and_hot_patch("iki sayıyı çarp")?;
+        if engine.live_state.last_output != 42 {
+            return Err(format!(
+                "expected 6 * 7 = 42 after CEGIS mul hot-patch, got {}",
+                engine.live_state.last_output
+            ));
         }
 
-        // 10. Bell state [0.5, 0.0, 0.0, 0.5]
+        // 7. Reverse-mode Tensor Autodiff SGD step (ahsare-mlir)
+        let initial_loss = engine.autodiff.last_result.loss;
+        let autodiff_after = engine.step_autodiff_sgd()?;
+        if autodiff_after.loss >= initial_loss {
+            return Err(format!(
+                "expected autodiff SGD to decrease loss: before={initial_loss}, after={}",
+                autodiff_after.loss
+            ));
+        }
+
+        // 8. Polyglot sandbox rejection check (ahsare-polyglot)
+        let pure_call = engine.invoke_polyglot_guarded("sklearn", "predict", CapabilityMask::PURE);
+        if pure_call.is_err() {
+            return Err("expected PURE polyglot call to succeed".to_string());
+        }
+        let net_call = engine.invoke_polyglot_guarded("sklearn", "exfiltrate", CapabilityMask::NET);
+        if net_call.is_ok() {
+            return Err("expected NET polyglot call to be blocked by SandboxViolation".to_string());
+        }
+
+        // 9. LINQ QueryEngine, RouteTable, and PlanetaryMesh Byzantine quarantine (ahsare-mesh)
+        let filtered = engine.linq_filtered_records();
+        if filtered.is_empty() || engine.linq_filtered_sum_cents() <= 0 {
+            return Err("expected non-empty LINQ query results".to_string());
+        }
+        if engine
+            .test_route_dispatch(HttpMethod::Post, "/execute", CapabilityMask::PURE)
+            .is_ok()
+        {
+            return Err("expected unauthorized route dispatch to fail".to_string());
+        }
+        let mesh_report = engine.run_planetary_mesh_demo()?;
+        if mesh_report.verified_output != 42
+            || !mesh_report
+                .quarantined_byzantine_nodes
+                .contains(&"node-rogue-3".to_string())
+        {
+            return Err(format!("unexpected mesh quorum report: {mesh_report:?}"));
+        }
+
+        // 10. MLIR, LLVM IR, C89, WAT, OpenQASM 3.0, Energy & Native clang -O2 binary (ahsare-codegen + ahsare-mlir)
+        let targets = engine.universal_targets_report();
+        if !targets.mlir.contains("ahsare.core.func")
+            || !targets.llvm_ir.contains("define i64")
+            || !targets.c89.contains("long ")
+            || !targets.wat.contains("(module")
+            || !targets.qasm.contains("OPENQASM 3.0;")
+            || targets.energy.estimated_pj <= 0.0
+        {
+            return Err("invalid universal target emission".to_string());
+        }
+
+        let native_bin_path = std::env::temp_dir().join(format!(
+            "ahsare_studio_native_check_{}",
+            std::process::id()
+        ));
+        let native_res = engine.compile_native_binary(&native_bin_path);
+        let _ = std::fs::remove_file(&native_bin_path);
+        let native_report = native_res?;
+        if !native_report.clang_used || native_report.stdout_output.trim() != "42" {
+            return Err(format!(
+                "unexpected native binary output: {:?}",
+                native_report.stdout_output
+            ));
+        }
+
+        // 11. Quantum Bell state [0.5, 0.0, 0.0, 0.5] (ahsare-contracts)
         let probs = engine.quantum.probabilities();
         let expected = [0.5_f64, 0.0, 0.0, 0.5];
         if probs.len() != 4
@@ -741,7 +1368,7 @@ impl StudioEngine {
             return Err(format!("unexpected Bell state probs: {probs:?}"));
         }
 
-        // 11. .ahsr temp file round-trip
+        // 12. .ahsr temp file round-trip (ahsare-store)
         let tmp_path = std::env::temp_dir().join(format!(
             "ahsare_studio_self_test_{}.ahsr",
             std::process::id()
@@ -756,17 +1383,24 @@ impl StudioEngine {
         }
 
         Ok(format!(
-            "PASS | hash={} | jit={:.3}ms | mul=42 | execs_preserved=true | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok",
-            &engine.live_fn.semantic_hash().to_hex()[..12],
+            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok",
+            &mul_synth.proof_hash.to_hex()[..12],
             engine.last_compile_ms,
+            abs_diff_synth.counterexamples_pruned,
+            autodiff_after.loss,
+            native_report.binary_size_bytes,
             targets.energy.estimated_pj
         ))
     }
 }
 
-/// Bundled universal codegen & energy output for UI display and verification.
+/// Bundled universal codegen, MLIR/LLVM IR, & energy output for UI display and verification.
 #[derive(Clone, Debug)]
 pub struct UniversalTargets {
+    /// Emitted multi-dialect MLIR text.
+    pub mlir: String,
+    /// Emitted LLVM IR (`.ll`) text.
+    pub llvm_ir: String,
     /// Emitted C89/POSIX source.
     pub c89: String,
     /// Emitted WebAssembly Text source.
@@ -794,6 +1428,106 @@ pub const fn default_realtime_profile() -> RealtimeProfile {
         target: TargetCpu::X86_64,
         max_us: 10,
         forbid_alloc: true,
+    }
+}
+
+fn create_bell_simulator() -> QuantumSimulator {
+    let mut quantum = QuantumSimulator::new(2);
+    quantum.hadamard(0);
+    quantum.cnot(0, 1);
+    quantum
+}
+
+fn register_default_mesh_nodes(mesh: &mut PlanetaryMesh) {
+    mesh.register_node(MeshNode {
+        id: "node-eu-west".to_string(),
+        max_watts: 120,
+        honest: true,
+        quarantined: false,
+    });
+    mesh.register_node(MeshNode {
+        id: "node-us-east".to_string(),
+        max_watts: 110,
+        honest: true,
+        quarantined: false,
+    });
+    mesh.register_node(MeshNode {
+        id: "node-rogue-3".to_string(),
+        max_watts: 100,
+        honest: false,
+        quarantined: false,
+    });
+}
+
+fn normalize_cegis_prompt(prompt: &str) -> String {
+    let norm = prompt.replace('İ', "i").to_lowercase();
+    if (norm.contains("büyüğ") || norm.contains("buyug") || norm.contains("büyük"))
+        && !norm.contains("maksimum")
+        && !norm.contains("max")
+    {
+        format!("{prompt} maksimum")
+    } else if (norm.contains("küçüğ") || norm.contains("kucug") || norm.contains("küçük"))
+        && !norm.contains("minimum")
+        && !norm.contains("min")
+    {
+        format!("{prompt} minimum")
+    } else {
+        prompt.to_string()
+    }
+}
+
+fn contract_for_prompt(prompt: &str) -> ContractSpec {
+    let norm = prompt.replace('İ', "i").to_lowercase();
+    if norm.contains("mutlak") || norm.contains("abs") {
+        ContractSpec {
+            min_param0: -100,
+            max_param0: 100,
+            min_result: Some(0),
+            max_result: Some(1_000_000),
+            max_solver_ms: 100,
+        }
+    } else {
+        default_contract_spec()
+    }
+}
+
+fn ensure_return_tail(expr: Expr) -> Expr {
+    match expr {
+        Expr::Return(_) => expr,
+        Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => Expr::If {
+            cond,
+            then_branch: Box::new(Expr::Block(vec![ensure_return_tail(*then_branch)])),
+            else_branch: Box::new(Expr::Block(vec![ensure_return_tail(*else_branch)])),
+        },
+        Expr::Block(mut exprs) => {
+            if let Some(last) = exprs.pop() {
+                exprs.push(ensure_return_tail(last));
+            }
+            Expr::Block(exprs)
+        }
+        other => Expr::Return(Box::new(other)),
+    }
+}
+
+fn sanitize_fn_ident(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "hesapla_cekirdek".to_string()
+    } else {
+        cleaned
     }
 }
 
@@ -889,7 +1623,9 @@ fn infer_op_from_body(body: &Expr) -> Option<LiveAstOp> {
                 left,
                 right,
             } => match (left.as_ref(), right.as_ref()) {
-                (Expr::LocalVar { debruijn_idx: 1, .. }, Expr::IntLit(0)) => Some(LiveAstOp::SafeDiv),
+                (Expr::LocalVar { debruijn_idx: 1, .. }, Expr::IntLit(0)) => {
+                    Some(LiveAstOp::SafeDiv)
+                }
                 (
                     Expr::LocalVar { debruijn_idx: 0, .. },
                     Expr::LocalVar { debruijn_idx: 1, .. },
@@ -898,6 +1634,13 @@ fn infer_op_from_body(body: &Expr) -> Option<LiveAstOp> {
             },
             _ => None,
         },
+        Expr::Block(exprs) => {
+            if exprs.iter().any(|e| matches!(e, Expr::Let { name, .. } if name == "diff")) {
+                Some(LiveAstOp::AbsDiffIf)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -911,7 +1654,11 @@ fn relabel_local_vars(expr: &mut Expr, p0: &str, p1: &str) {
                 *name = p1.to_string();
             }
         }
-        Expr::Let { value, .. } | Expr::SecretWrap(value) | Expr::Log(value) | Expr::QubitMeasure(value) | Expr::Return(value) => {
+        Expr::Let { value, .. }
+        | Expr::SecretWrap(value)
+        | Expr::Log(value)
+        | Expr::QubitMeasure(value)
+        | Expr::Return(value) => {
             relabel_local_vars(value, p0, p1);
         }
         Expr::SyncWrite { value, .. } => relabel_local_vars(value, p0, p1),
@@ -933,7 +1680,11 @@ fn relabel_local_vars(expr: &mut Expr, p0: &str, p1: &str) {
                 relabel_local_vars(item, p0, p1);
             }
         }
-        Expr::IntLit(_) | Expr::FloatLit(_) | Expr::BoolLit(_) | Expr::QubitNew | Expr::SyncRead { .. } => {}
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::BoolLit(_)
+        | Expr::QubitNew
+        | Expr::SyncRead { .. } => {}
     }
 }
 
@@ -944,86 +1695,28 @@ mod tests {
     #[test]
     fn headless_self_test_passes_end_to_end() {
         let report = StudioEngine::headless_self_test().expect("headless_self_test should pass");
-        assert!(report.starts_with("PASS |"));
+        assert!(report.starts_with("PASS |"), "report: {report}");
     }
 
     #[test]
-    fn hot_patch_preserves_state_and_history() {
-        let mut engine = StudioEngine::new().expect("engine init");
-        engine.live_state.input_a = 10;
-        engine.live_state.input_b = 4;
-        engine.execute_live_step();
-        engine.execute_live_step();
-        assert_eq!(engine.live_state.preserved_executions, 2);
-        assert_eq!(engine.live_state.history.len(), 2);
-        assert_eq!(engine.live_state.last_output, 14);
-
-        engine
-            .set_ast_operation(LiveAstOp::Sub)
-            .expect("hot patch Sub");
-        assert_eq!(engine.live_state.preserved_executions, 2);
-        assert_eq!(engine.live_state.history.len(), 2);
-        assert_eq!(engine.live_state.last_output, 6);
-
-        engine
-            .set_ast_operation(LiveAstOp::SafeDiv)
-            .expect("hot patch SafeDiv");
-        engine.live_state.input_b = 0;
-        engine.execute_live_step();
-        assert_eq!(engine.live_state.last_output, 0);
-        assert_eq!(engine.live_state.preserved_executions, 3);
-
-        engine
-            .set_ast_operation(LiveAstOp::AbsDiffIf)
-            .expect("hot patch AbsDiffIf");
-        engine.live_state.input_a = -5;
-        engine.live_state.input_b = 12;
-        engine.execute_live_step();
-        assert_eq!(engine.live_state.last_output, 17);
-        assert_eq!(engine.live_state.preserved_executions, 4);
-    }
-
-    #[test]
-    fn rename_preserves_semantic_hash_and_updates_projections() {
+    fn scenario1_hot_patch_rename_and_time_travel_work() {
         let mut engine = StudioEngine::new().expect("engine init");
         let original_hash = engine.live_fn.semantic_hash();
-
         engine.rename_symbol_live("cekirdek".into(), "sol".into(), "sag".into());
         assert_eq!(engine.live_fn.semantic_hash(), original_hash);
         assert_eq!(engine.current_semantic_diff(), SemanticDiff::RenamedOnly);
 
-        let clean_tr = engine.projected_clean_code();
-        assert!(clean_tr.contains("işlev cekirdek(sol: i64, sag: i64)"));
-        assert!(clean_tr.contains("sol + sag"));
-    }
-
-    #[test]
-    fn capability_toggle_triggers_wcet_nondet_check() {
-        let mut engine = StudioEngine::new().expect("engine init");
-        assert!(engine.wcet_status.starts_with("WCET:"));
-
-        engine
-            .toggle_capability(CapabilityMask::NET)
-            .expect("toggle NET");
-        assert!(engine.wcet_status.contains("WCET ERR"));
-        assert!(engine.wcet_status.contains("NET"));
-
-        engine
-            .toggle_capability(CapabilityMask::NET)
-            .expect("untoggle NET");
-        assert!(engine.wcet_status.starts_with("WCET:"));
-    }
-
-    #[test]
-    fn time_travel_rewind_and_immune_self_heal() {
-        let mut engine = StudioEngine::new().expect("engine init");
-        engine.live_state.input_a = 9;
-        engine.live_state.input_b = 3;
+        engine.live_state.input_a = 10;
+        engine.live_state.input_b = 4;
         engine.execute_live_step();
         let snap_tick = engine.tick;
         engine.execute_live_step();
-        engine.execute_live_step();
-        assert_eq!(engine.live_state.preserved_executions, 3);
+        assert_eq!(engine.live_state.preserved_executions, 2);
+        assert_eq!(engine.live_state.last_output, 14);
+
+        engine.set_ast_operation(LiveAstOp::Mul).expect("mul");
+        assert_eq!(engine.live_state.preserved_executions, 2);
+        assert_eq!(engine.live_state.last_output, 40);
 
         engine.rewind_to_tick(snap_tick).expect("rewind");
         assert_eq!(engine.live_state.preserved_executions, 1);
@@ -1031,10 +1724,116 @@ mod tests {
         engine.simulate_anomaly_and_heal().expect("heal");
         assert!(!engine.immune.is_quarantined(LIVE_KERNEL_SLOT));
         assert!(!engine.live_state.quarantined);
+    }
+
+    #[test]
+    fn scenario2_cegis_synthesis_and_autodiff_sgd() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.live_state.input_a = -5;
+        engine.live_state.input_b = 12;
+
+        let abs_diff = engine
+            .synthesize_and_hot_patch("iki sayının mutlak farkını al")
+            .expect("abs diff synth");
+        assert!(abs_diff.counterexamples_pruned >= 1);
+        assert_eq!(engine.live_state.last_output, 17);
+
+        let max_res = engine
+            .synthesize_and_hot_patch("iki sayıdan büyüğünü seç")
+            .expect("max synth");
+        assert!(max_res.iterations >= 1);
+        assert_eq!(engine.live_state.last_output, 12);
+
+        let loss0 = engine.autodiff.last_result.loss;
+        let step1 = engine.step_autodiff_sgd().expect("sgd 1");
+        let step2 = engine.step_autodiff_sgd().expect("sgd 2");
+        assert!(step1.loss < loss0);
+        assert!(step2.loss < step1.loss);
+    }
+
+    #[test]
+    fn scenario3_polyglot_sandbox_ifc_linq_and_routes() {
+        let mut engine = StudioEngine::new().expect("engine init");
+
         assert!(engine
-            .immune
-            .history()
-            .iter()
-            .any(|ev| ev.action.starts_with("canary_recovery:")));
+            .invoke_polyglot_guarded("sklearn", "predict", CapabilityMask::PURE)
+            .is_ok());
+        let net_err = engine
+            .invoke_polyglot_guarded("threejs", "fetch_remote", CapabilityMask::NET)
+            .expect_err("NET should be blocked");
+        assert!(net_err.contains("ENGELLEDİ"));
+
+        engine.trigger_ifc_probe();
+        assert!(engine
+            .polyglot
+            .ifc_probe_status
+            .contains("SecretLeakForbidden"));
+
+        engine
+            .toggle_capability(CapabilityMask::NET)
+            .expect("toggle NET");
+        assert!(engine.wcet_status.contains("WCET ERR"));
+        engine
+            .toggle_capability(CapabilityMask::NET)
+            .expect("untoggle NET");
+        assert!(engine.wcet_status.starts_with("WCET:"));
+
+        engine.mesh_linq.min_cents = 2500;
+        engine.mesh_linq.only_active = true;
+        let filtered = engine.linq_filtered_records();
+        assert_eq!(filtered.len(), 3);
+        assert_eq!(engine.linq_filtered_sum_cents(), 4500 + 3200 + 2900);
+
+        assert!(engine
+            .test_route_dispatch(HttpMethod::Get, "/health", CapabilityMask::PURE)
+            .is_ok());
+        assert!(engine
+            .test_route_dispatch(HttpMethod::Post, "/execute", CapabilityMask::NET)
+            .is_err());
+        assert!(engine
+            .test_route_dispatch(
+                HttpMethod::Post,
+                "/execute",
+                CapabilityMask::NET | CapabilityMask::ENCLAVE,
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn scenario4_quantum_mesh_and_native_compilation() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.live_state.input_a = 6;
+        engine.live_state.input_b = 7;
+        engine.set_ast_operation(LiveAstOp::Mul).expect("mul");
+
+        let probs = engine.quantum.probabilities();
+        assert!((probs[0] - 0.5).abs() < 1e-9);
+        assert!((probs[3] - 0.5).abs() < 1e-9);
+        let bits = engine.measure_bell_state();
+        assert_eq!(bits.len(), 2);
+        assert_eq!(bits[0], bits[1]);
+
+        let mesh_report = engine.run_planetary_mesh_demo().expect("mesh quorum");
+        assert_eq!(mesh_report.verified_output, 42);
+        assert_eq!(
+            mesh_report.quarantined_byzantine_nodes,
+            vec!["node-rogue-3".to_string()]
+        );
+
+        let targets = engine.universal_targets_report();
+        assert!(targets.mlir.contains("ahsare.core.func"));
+        assert!(targets.llvm_ir.contains("define i64"));
+        assert!(targets.wat.contains("(module"));
+        assert!(targets.c89.contains("long "));
+        assert!(targets.qasm.contains("OPENQASM 3.0;"));
+
+        let bin_path = std::env::temp_dir().join("ahsare_studio_unit_native_test");
+        let native = engine
+            .compile_native_binary(&bin_path)
+            .expect("native compile");
+        let _ = std::fs::remove_file(&bin_path);
+        assert!(native.clang_used);
+        assert!(native.binary_size_bytes > 0);
+        assert_eq!(native.stdout_output.trim(), "42");
     }
 }

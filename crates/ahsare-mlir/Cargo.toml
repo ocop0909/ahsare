@@ -1,0 +1,9 @@
+[package]
+name = "ahsare-mlir"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ahsare-ast.workspace = true
+ahsare-codegen.workspace = true
+thiserror.workspace = true

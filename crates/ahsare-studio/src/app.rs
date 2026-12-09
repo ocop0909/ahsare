@@ -1,16 +1,97 @@
 //! GPU-accelerated (`eframe` + `wgpu`) desktop UI for Ahsare Studio.
 
 use crate::canvas;
-use crate::engine::{LiveAstOp, StudioEngine, ViewMode, LIVE_KERNEL_SLOT};
+use crate::engine::{
+    ExportTarget, LiveAstOp, StudioEngine, StudioScenario, ViewMode, LIVE_KERNEL_SLOT,
+};
 use ahsare_ast::CapabilityMask;
 use ahsare_codegen::OptimizeProfile;
+use ahsare_mesh::HttpMethod;
+use ahsare_polyglot::PolyglotSandbox;
 use ahsare_projection::Lang;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, RichText, Stroke};
 use std::path::Path;
 
-/// Top-level `eframe::App` wrapping [`StudioEngine`] and interactive UI buffers.
+#[derive(Copy, Clone)]
+struct ThemePalette {
+    panel_bg: Color32,
+    card_bg: Color32,
+    card_border: Color32,
+    sub_card_bg: Color32,
+    text_primary: Color32,
+    text_muted: Color32,
+    accent_blue: Color32,
+    accent_emerald: Color32,
+    accent_red: Color32,
+    accent_amber: Color32,
+    guide_bg: Color32,
+    guide_border: Color32,
+}
+
+impl ThemePalette {
+    fn from_dark(dark_mode: bool) -> Self {
+        if dark_mode {
+            Self {
+                panel_bg: Color32::from_rgb(13, 17, 26),
+                card_bg: Color32::from_rgb(20, 27, 40),
+                card_border: Color32::from_rgb(42, 56, 80),
+                sub_card_bg: Color32::from_rgb(15, 21, 32),
+                text_primary: Color32::from_rgb(241, 245, 249),
+                text_muted: Color32::from_rgb(148, 163, 184),
+                accent_blue: Color32::from_rgb(56, 189, 248),
+                accent_emerald: Color32::from_rgb(52, 211, 153),
+                accent_red: Color32::from_rgb(248, 113, 113),
+                accent_amber: Color32::from_rgb(251, 191, 36),
+                guide_bg: Color32::from_rgb(22, 34, 54),
+                guide_border: Color32::from_rgb(56, 189, 248),
+            }
+        } else {
+            Self {
+                panel_bg: Color32::from_rgb(248, 250, 252),
+                card_bg: Color32::WHITE,
+                card_border: Color32::from_rgb(203, 213, 225),
+                sub_card_bg: Color32::from_rgb(241, 245, 249),
+                text_primary: Color32::from_rgb(15, 23, 42),
+                text_muted: Color32::from_rgb(71, 85, 105),
+                accent_blue: Color32::from_rgb(37, 99, 235),
+                accent_emerald: Color32::from_rgb(5, 150, 105),
+                accent_red: Color32::from_rgb(220, 38, 38),
+                accent_amber: Color32::from_rgb(217, 119, 6),
+                guide_bg: Color32::from_rgb(239, 246, 255),
+                guide_border: Color32::from_rgb(147, 197, 253),
+            }
+        }
+    }
+
+    fn card_frame(&self) -> egui::Frame {
+        egui::Frame::none()
+            .fill(self.card_bg)
+            .stroke(Stroke::new(1.0_f32, self.card_border))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::same(12.0))
+    }
+
+    fn sub_card_frame(&self) -> egui::Frame {
+        egui::Frame::none()
+            .fill(self.sub_card_bg)
+            .stroke(Stroke::new(1.0_f32, self.card_border))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::same(10.0))
+    }
+
+    fn guide_frame(&self) -> egui::Frame {
+        egui::Frame::none()
+            .fill(self.guide_bg)
+            .stroke(Stroke::new(1.0_f32, self.guide_border))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::same(12.0))
+    }
+}
+
+/// Top-level `eframe::App` wrapping [`StudioEngine`] and guided scenario views.
 pub struct AhsareStudioApp {
     engine: StudioEngine,
+    dark_mode: bool,
     auto_tick: bool,
     rename_fn_buf: String,
     rename_p0_buf: String,
@@ -20,16 +101,11 @@ pub struct AhsareStudioApp {
 }
 
 impl AhsareStudioApp {
-    /// Creates a new [`AhsareStudioApp`], configures dark cybernetic visuals, and initializes the engine.
+    /// Creates a new [`AhsareStudioApp`], applies the default Aydınlık (Light) theme,
+    /// and initializes [`StudioEngine`].
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(13, 17, 26);
-        visuals.window_fill = Color32::from_rgb(16, 21, 32);
-        visuals.extreme_bg_color = Color32::from_rgb(9, 12, 19);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(24, 32, 46);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 48, 70);
-        visuals.selection.bg_fill = Color32::from_rgb(0, 140, 185);
-        cc.egui_ctx.set_visuals(visuals);
+        let dark_mode = false;
+        apply_theme(&cc.egui_ctx, dark_mode);
 
         let engine = StudioEngine::new().expect("failed to initialize StudioEngine");
         let rename_fn_buf = engine.live_fn.name.clone();
@@ -39,6 +115,7 @@ impl AhsareStudioApp {
 
         Self {
             engine,
+            dark_mode,
             auto_tick: false,
             rename_fn_buf,
             rename_p0_buf,
@@ -52,6 +129,10 @@ impl AhsareStudioApp {
         self.engine.lang == Lang::Tr
     }
 
+    fn palette(&self) -> ThemePalette {
+        ThemePalette::from_dark(self.dark_mode)
+    }
+
     fn sync_rename_buffers_from_engine(&mut self) {
         self.rename_fn_buf = self.engine.live_fn.name.clone();
         if let Some(p0) = self.engine.live_fn.params.first() {
@@ -62,180 +143,122 @@ impl AhsareStudioApp {
         }
     }
 
-    fn render_top_panel(&mut self, ctx: &egui::Context) {
-        let is_tr = self.tr();
-        egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("AHSARE STUDIO • 120 FPS wgpu")
-                        .strong()
-                        .size(16.0)
-                        .color(Color32::from_rgb(0, 232, 255)),
-                );
-                ui.separator();
+    fn render_top_bar(&mut self, ctx: &egui::Context, pal: ThemePalette) {
+        egui::TopBottomPanel::top("top_bar")
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.card_border))
+                    .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Ahsare Studio")
+                            .strong()
+                            .size(18.0)
+                            .color(pal.accent_blue),
+                    );
+                    ui.label(
+                        RichText::new(format!("JIT {:.2} ms", self.engine.last_compile_ms))
+                            .monospace()
+                            .size(11.5)
+                            .color(pal.accent_emerald),
+                    );
+                    ui.separator();
 
-                // Language toggle
-                if ui
-                    .selectable_label(self.engine.lang == Lang::Tr, "TR")
-                    .clicked()
-                {
-                    self.engine.lang = Lang::Tr;
-                }
-                if ui
-                    .selectable_label(self.engine.lang == Lang::En, "EN")
-                    .clicked()
-                {
-                    self.engine.lang = Lang::En;
-                }
-                ui.separator();
-
-                // 4 Projection Mode tabs
-                let tabs = [
-                    (
-                        ViewMode::CleanCode,
-                        if is_tr { "Temiz Kod" } else { "Clean Code" },
-                    ),
-                    (
-                        ViewMode::NodeGraph,
-                        if is_tr { "Düğüm Grafı" } else { "Node Graph" },
-                    ),
-                    (
-                        ViewMode::SemanticDiff,
-                        if is_tr { "Semantik Diff" } else { "Semantic Diff" },
-                    ),
-                    (
-                        ViewMode::UniversalTargets,
-                        if is_tr {
-                            "Evrensel Çıktı"
+                    for scenario in StudioScenario::ALL {
+                        let label = scenario.tab_label(self.engine.lang);
+                        let active = self.engine.active_scenario == scenario;
+                        let text = if active {
+                            RichText::new(label).strong().color(pal.accent_blue)
                         } else {
-                            "Universal Targets"
-                        },
-                    ),
-                ];
-                for (mode, label) in tabs {
-                    if ui
-                        .selectable_label(self.engine.view_mode == mode, label)
-                        .clicked()
-                    {
-                        self.engine.view_mode = mode;
-                    }
-                }
-                ui.separator();
-
-                // .ahsr Save / Load
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.ahsr_path_buf)
-                        .desired_width(140.0)
-                        .hint_text("./workspace.ahsr"),
-                );
-                if ui
-                    .button(if is_tr { "Kaydet (.ahsr)" } else { "Save (.ahsr)" })
-                    .clicked()
-                {
-                    let path = Path::new(&self.ahsr_path_buf);
-                    if let Err(err) = self.engine.save_ahsr_file(path) {
-                        self.engine.status_banner = err;
-                    } else {
-                        self.engine.status_banner =
-                            format!("Saved .ahsr -> {}", self.ahsr_path_buf);
-                    }
-                }
-                if ui
-                    .button(if is_tr { "Yükle (.ahsr)" } else { "Load (.ahsr)" })
-                    .clicked()
-                {
-                    let path = Path::new(&self.ahsr_path_buf);
-                    match self.engine.load_ahsr_file(path) {
-                        Ok(()) => {
-                            self.sync_rename_buffers_from_engine();
-                            self.rewind_tick_slider = self.engine.tick;
+                            RichText::new(label).color(pal.text_primary)
+                        };
+                        if ui.selectable_label(active, text).clicked() {
+                            self.engine.active_scenario = scenario;
                         }
-                        Err(err) => self.engine.status_banner = err,
                     }
-                }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let theme_label = if self.dark_mode {
+                            "☀️ Aydınlık"
+                        } else {
+                            "🌙 Karanlık"
+                        };
+                        if ui.button(theme_label).clicked() {
+                            self.dark_mode = !self.dark_mode;
+                            apply_theme(ctx, self.dark_mode);
+                        }
+
+                        if ui
+                            .selectable_label(self.engine.lang == Lang::En, "EN")
+                            .clicked()
+                        {
+                            self.engine.lang = Lang::En;
+                        }
+                        if ui
+                            .selectable_label(self.engine.lang == Lang::Tr, "TR")
+                            .clicked()
+                        {
+                            self.engine.lang = Lang::Tr;
+                        }
+                    });
+                });
             });
+    }
 
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!("JIT: {:.2} ms", self.engine.last_compile_ms))
-                        .monospace()
-                        .strong()
-                        .color(Color32::from_rgb(110, 245, 175)),
-                );
-                ui.separator();
-
-                let type_color = if self.engine.type_status.contains("REJECTED")
-                    || self.engine.type_status.contains("ERR")
-                {
-                    Color32::from_rgb(255, 115, 115)
-                } else {
-                    Color32::from_rgb(130, 225, 255)
-                };
-                ui.label(RichText::new(&self.engine.type_status).monospace().color(type_color));
-                ui.separator();
-
-                let contract_color = if self.engine.contract_status.contains("Proven") {
-                    Color32::from_rgb(130, 245, 175)
-                } else {
-                    Color32::from_rgb(255, 195, 100)
-                };
-                ui.label(
-                    RichText::new(&self.engine.contract_status)
-                        .monospace()
-                        .color(contract_color),
-                );
-                ui.separator();
-
-                let wcet_color = if self.engine.wcet_status.contains("ERR") {
-                    Color32::from_rgb(255, 120, 120)
-                } else {
-                    Color32::from_rgb(180, 220, 255)
-                };
-                ui.label(RichText::new(&self.engine.wcet_status).monospace().color(wcet_color));
-                ui.separator();
-
-                ui.label(
-                    RichText::new(&self.engine.revocation_status)
-                        .monospace()
-                        .color(Color32::from_rgb(175, 200, 225)),
-                );
-            });
-            ui.add_space(3.0);
+    fn render_guide_banner(&self, ui: &mut egui::Ui, pal: ThemePalette) {
+        let (title, body) = scenario_guide(self.engine.active_scenario, self.engine.lang);
+        pal.guide_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong().size(14.5).color(pal.accent_blue));
+            ui.add_space(2.0);
+            ui.label(RichText::new(body).size(13.0).color(pal.text_primary));
         });
     }
 
-    fn render_left_panel(&mut self, ctx: &egui::Context) {
+    fn render_scenario_1(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
         let is_tr = self.tr();
-        egui::SidePanel::left("ast_editor_panel")
-            .resizable(true)
-            .default_width(600.0)
-            .min_width(420.0)
-            .show(ctx, |ui| {
-                ui.add_space(4.0);
-                ui.heading(if is_tr {
-                    "Projeksiyonlu İkili AST Editörü"
-                } else {
-                    "Projectional Binary AST Editor"
-                });
+        ui.columns(2, |columns| {
+            // Left card: Binary AST editor & projection
+            pal.card_frame().show(&mut columns[0], |ui| {
                 ui.label(
                     RichText::new(if is_tr {
-                        "sıfır düz metin dosyası — doğrudan BLAKE3 içerik-adresli ikili AST mutasyonu"
+                        "İkili AST Editörü & Projeksiyon"
                     } else {
-                        "zero plain-text files — direct BLAKE3 content-addressed binary AST mutation"
+                        "Binary AST Editor & Projection"
                     })
-                    .small()
-                    .color(Color32::from_rgb(150, 175, 200)),
+                    .strong()
+                    .size(16.0)
+                    .color(pal.text_primary),
                 );
-                ui.separator();
+                ui.add_space(4.0);
 
-                // Structural AST Operation Selector
+                ui.label(
+                    RichText::new(if is_tr {
+                        "1-Tıkla İşlemi Değiştir (Anında Sıcak Yama):"
+                    } else {
+                        "1-Click Operation Switch (Instant Hot-Patch):"
+                    })
+                    .strong()
+                    .size(12.5)
+                    .color(pal.text_muted),
+                );
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(if is_tr { "İkili AST İşlemi:" } else { "Binary AST Op:" });
                     for op in LiveAstOp::ALL {
                         let selected = self.engine.current_op == op;
-                        if ui.selectable_label(selected, op.label()).clicked() {
+                        let btn = if selected {
+                            egui::Button::new(
+                                RichText::new(op.button_label(self.engine.lang))
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.accent_blue)
+                        } else {
+                            egui::Button::new(op.button_label(self.engine.lang))
+                        };
+                        if ui.add(btn).clicked() {
                             if let Err(err) = self.engine.set_ast_operation(op) {
                                 self.engine.status_banner = err;
                             } else {
@@ -245,22 +268,36 @@ impl AhsareStudioApp {
                     }
                 });
 
-                ui.add_space(4.0);
-
-                // Alpha-equivalent Rename Controls + BLAKE3 NodeHash
-                ui.group(|ui| {
+                ui.add_space(6.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "İsim Değiştir (BLAKE3 Anlam Özeti Sabit Kalır!)"
+                        } else {
+                            "Rename Symbols (BLAKE3 Semantic Hash Stays Identical!)"
+                        })
+                        .strong()
+                        .size(12.5),
+                    );
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(if is_tr { "İşlev:" } else { "Fn:" });
-                        ui.add(egui::TextEdit::singleline(&mut self.rename_fn_buf).desired_width(120.0));
+                        ui.label(if is_tr { "Fonksiyon:" } else { "Fn:" });
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.rename_fn_buf)
+                                .desired_width(130.0),
+                        );
                         ui.label("p0:");
-                        ui.add(egui::TextEdit::singleline(&mut self.rename_p0_buf).desired_width(55.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.rename_p0_buf).desired_width(50.0),
+                        );
                         ui.label("p1:");
-                        ui.add(egui::TextEdit::singleline(&mut self.rename_p1_buf).desired_width(55.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.rename_p1_buf).desired_width(50.0),
+                        );
                         if ui
                             .button(if is_tr {
-                                "Sembolü Yeniden Adlandır"
+                                "İsim Değiştir"
                             } else {
-                                "Rename Symbol"
+                                "Rename"
                             })
                             .clicked()
                         {
@@ -273,46 +310,1086 @@ impl AhsareStudioApp {
                     });
                     let hash_hex = self.engine.live_fn.semantic_hash().to_hex();
                     ui.label(
-                        RichText::new(format!("BLAKE3 NodeHash (Değişmez / Invariant): {hash_hex}"))
+                        RichText::new(format!("NodeHash (BLAKE3): {hash_hex}"))
+                            .monospace()
+                            .size(11.5)
+                            .color(pal.accent_emerald),
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if is_tr { "Görünüm:" } else { "View:" });
+                    for (mode, label) in [
+                        (
+                            ViewMode::CleanCode,
+                            if is_tr { "Temiz Kod" } else { "Clean Code" },
+                        ),
+                        (
+                            ViewMode::NodeGraph,
+                            if is_tr { "Düğüm Grafı" } else { "Node Graph" },
+                        ),
+                        (
+                            ViewMode::SemanticDiff,
+                            if is_tr { "Semantik Diff" } else { "Semantic Diff" },
+                        ),
+                    ] {
+                        if ui
+                            .selectable_label(self.engine.view_mode == mode, label)
+                            .clicked()
+                        {
+                            self.engine.view_mode = mode;
+                        }
+                    }
+                });
+
+                let mut projection_text = match self.engine.view_mode {
+                    ViewMode::CleanCode => self.engine.projected_clean_code(),
+                    ViewMode::NodeGraph => self.engine.projected_mermaid_graph(),
+                    ViewMode::SemanticDiff => format!(
+                        "SemanticDiff: {}\n\nBaşlangıç Hash: {}\nGüncel   Hash: {}",
+                        self.engine.current_semantic_diff(),
+                        self.engine.baseline_fn.semantic_hash().to_hex(),
+                        self.engine.live_fn.semantic_hash().to_hex(),
+                    ),
+                };
+                ui.add(
+                    egui::TextEdit::multiline(&mut projection_text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(7)
+                        .desired_width(f32::INFINITY)
+                        .interactive(false),
+                );
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(".ahsr:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ahsr_path_buf)
+                            .desired_width(170.0),
+                    );
+                    if ui
+                        .button(if is_tr { "Kaydet" } else { "Save" })
+                        .clicked()
+                    {
+                        let path = Path::new(&self.ahsr_path_buf);
+                        match self.engine.save_ahsr_file(path) {
+                            Ok(()) => {
+                                self.engine.status_banner =
+                                    format!(".ahsr kaydedildi -> {}", self.ahsr_path_buf);
+                            }
+                            Err(err) => self.engine.status_banner = err,
+                        }
+                    }
+                    if ui
+                        .button(if is_tr { "Yükle" } else { "Load" })
+                        .clicked()
+                    {
+                        let path = Path::new(&self.ahsr_path_buf);
+                        match self.engine.load_ahsr_file(path) {
+                            Ok(()) => {
+                                self.sync_rename_buffers_from_engine();
+                                self.rewind_tick_slider = self.engine.tick;
+                            }
+                            Err(err) => self.engine.status_banner = err,
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(&self.engine.type_status)
                             .monospace()
                             .small()
-                            .color(Color32::from_rgb(0, 225, 255)),
+                            .color(pal.accent_blue),
+                    );
+                    ui.separator();
+                    ui.label(
+                        RichText::new(&self.engine.contract_status)
+                            .monospace()
+                            .small()
+                            .color(pal.accent_emerald),
+                    );
+                    ui.separator();
+                    ui.label(
+                        RichText::new(&self.engine.wcet_status)
+                            .monospace()
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                });
+            });
+
+            // Right card: Live running app + preserved counter + waveform
+            pal.card_frame().show(&mut columns[1], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Canlı Uygulama (Stateful Live-Canvas)"
+                    } else {
+                        "Live Application (Stateful Live-Canvas)"
+                    })
+                    .strong()
+                    .size(16.0)
+                    .color(pal.text_primary),
+                );
+                ui.add_space(4.0);
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(if is_tr { "Canlı Sonuç" } else { "Live Result" })
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(
+                                RichText::new(format!("{}", self.engine.live_state.last_output))
+                                    .strong()
+                                    .size(36.0)
+                                    .color(pal.accent_blue),
+                            );
+                        });
+                        ui.add_space(20.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(if is_tr {
+                                    "Sayacın sıfırlanmadı!"
+                                } else {
+                                    "Counter preserved across patches!"
+                                })
+                                .strong()
+                                .size(13.0)
+                                .color(pal.accent_emerald),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {}",
+                                    if is_tr {
+                                        "Korunan Çalıştırma"
+                                    } else {
+                                        "Preserved Executions"
+                                    },
+                                    self.engine.live_state.preserved_executions
+                                ))
+                                .monospace()
+                                .size(15.0)
+                                .color(pal.text_primary),
+                            );
+                        });
+                    });
+                });
+
+                ui.add_space(4.0);
+                let p0_name = self
+                    .engine
+                    .live_fn
+                    .params
+                    .first()
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "a".to_string());
+                let p1_name = self
+                    .engine
+                    .live_fn
+                    .params
+                    .get(1)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "b".to_string());
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{p0_name}:"));
+                    ui.add(egui::Slider::new(
+                        &mut self.engine.live_state.input_a,
+                        -100..=100,
+                    ));
+                    ui.label(format!("{p1_name}:"));
+                    ui.add(egui::Slider::new(
+                        &mut self.engine.live_state.input_b,
+                        -100..=100,
+                    ));
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    let run_btn = egui::Button::new(
+                        RichText::new(if is_tr {
+                            "▶ Adım Çalıştır"
+                        } else {
+                            "▶ Run Step"
+                        })
+                        .strong()
+                        .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent_emerald);
+                    if ui.add(run_btn).clicked() {
+                        self.engine.execute_live_step();
+                        self.rewind_tick_slider = self.engine.tick;
+                    }
+                    ui.checkbox(
+                        &mut self.auto_tick,
+                        if is_tr {
+                            "Otomatik Akış (120 FPS)"
+                        } else {
+                            "Auto-Stream (120 FPS)"
+                        },
                     );
                 });
 
                 ui.add_space(4.0);
+                canvas::draw_live_waveform(
+                    ui,
+                    &self.engine.live_state.history,
+                    self.engine.live_state.last_output,
+                    self.engine.live_state.preserved_executions,
+                    self.engine.live_state.quarantined
+                        || self.engine.immune.is_quarantined(LIVE_KERNEL_SLOT),
+                    self.engine.lang,
+                    self.dark_mode,
+                );
 
-                // Capabilities + secret<T> IFC + OptimizeProfile
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(if is_tr { "Yetkiler:" } else { "Caps:" });
-                    let pure_active = self.engine.extra_cap.is_pure();
-                    if ui.selectable_label(pure_active, "PURE").clicked() {
-                        let _ = self.engine.toggle_capability(CapabilityMask::PURE);
-                    }
-                    for (cap, name) in [
-                        (CapabilityMask::NET, "NET"),
-                        (CapabilityMask::DB, "DB"),
-                        (CapabilityMask::QUANTUM, "QUANTUM"),
-                    ] {
-                        let active = self.engine.extra_cap.contains(cap);
-                        if ui.selectable_label(active, name).clicked() {
-                            let _ = self.engine.toggle_capability(cap);
+                ui.add_space(6.0);
+                egui::CollapsingHeader::new(if is_tr {
+                    "⏪ Time-Travel Zaman Yolculuğu"
+                } else {
+                    "⏪ Time-Travel Timeline"
+                })
+                .default_open(false)
+                .show(ui, |ui| {
+                    let entries = self.engine.time_travel.entries();
+                    let min_tick = entries.first().map(|e| e.tick).unwrap_or(0);
+                    let max_tick = entries.last().map(|e| e.tick).unwrap_or(0);
+                    let count = entries.len();
+                    self.rewind_tick_slider =
+                        self.rewind_tick_slider.clamp(min_tick, max_tick.max(min_tick));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::Slider::new(
+                                &mut self.rewind_tick_slider,
+                                min_tick..=max_tick.max(min_tick),
+                            )
+                            .text("tick"),
+                        );
+                        if ui
+                            .button(if is_tr {
+                                "Bu Noktadan Dallan"
+                            } else {
+                                "Branch Here"
+                            })
+                            .clicked()
+                        {
+                            let target = self.rewind_tick_slider;
+                            if let Err(err) = self.engine.rewind_to_tick(target) {
+                                self.engine.status_banner = err;
+                            }
+                        }
+                        ui.label(RichText::new(format!("({count} kayıt)")).small());
+                    });
+                });
+
+                egui::CollapsingHeader::new(if is_tr {
+                    "🧬 Self-Healing Bağışıklık"
+                } else {
+                    "🧬 Self-Healing Immunity"
+                })
+                .default_open(false)
+                .show(ui, |ui| {
+                    if ui
+                        .button(if is_tr {
+                            "Anomali Simüle Et & Otonom Onar"
+                        } else {
+                            "Simulate Anomaly & Auto-Heal"
+                        })
+                        .clicked()
+                    {
+                        if let Err(err) = self.engine.simulate_anomaly_and_heal() {
+                            self.engine.status_banner = err;
+                        } else {
+                            self.rewind_tick_slider = self.engine.tick;
                         }
                     }
-
-                    ui.separator();
-                    if ui
-                        .checkbox(
-                            &mut self.engine.secret_leak_test,
-                            if is_tr {
-                                "secret<T> IFC Sızıntı Testi"
+                    let history = self.engine.immune.history();
+                    if history.is_empty() {
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "Sistem sağlıklı — henüz müdahale yok"
                             } else {
-                                "secret<T> IFC Leak Test"
-                            },
-                        )
-                        .changed()
+                                "System healthy — no interventions yet"
+                            })
+                            .small()
+                            .color(pal.accent_emerald),
+                        );
+                    } else {
+                        let start = history.len().saturating_sub(4);
+                        for ev in &history[start..] {
+                            ui.label(
+                                RichText::new(format!(
+                                    "[t={}] {} | {:?} | {}",
+                                    ev.tick, ev.actor_id, ev.fault, ev.action
+                                ))
+                                .monospace()
+                                .small(),
+                            );
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn render_scenario_2(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
+        let is_tr = self.tr();
+        ui.columns(2, |columns| {
+            // Left: Turkish AI Intent (CEGIS)
+            pal.card_frame().show(&mut columns[0], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Türkçe AI Niyet Sentezleyici (CEGIS)"
+                    } else {
+                        "Natural-Language AI Intent (CEGIS)"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Niyetini Yaz:"
+                    } else {
+                        "Describe Intent:"
+                    })
+                    .size(12.5)
+                    .color(pal.text_muted),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.engine.cegis.prompt)
+                        .desired_width(f32::INFINITY),
+                );
+
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Hızlı Örnekler (Tıkla & Sentezle):"
+                    } else {
+                        "Quick Chips (Click & Synthesize):"
+                    })
+                    .size(12.0)
+                    .color(pal.text_muted),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for chip in [
+                        "iki sayının mutlak farkını al",
+                        "iki sayıyı topla",
+                        "iki sayıdan büyüğünü seç",
+                        "iki sayıyı çarp",
+                    ] {
+                        if ui.button(chip).clicked() {
+                            if self.engine.synthesize_and_hot_patch(chip).is_ok() {
+                                self.sync_rename_buffers_from_engine();
+                                self.rewind_tick_slider = self.engine.tick;
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                let synth_btn = egui::Button::new(
+                    RichText::new(if is_tr {
+                        "✨ Sentezle, Kanıtla & Canlıya Al"
+                    } else {
+                        "✨ Synthesize, Prove & Hot-Patch"
+                    })
+                    .strong()
+                    .color(Color32::WHITE),
+                )
+                .fill(pal.accent_blue);
+                if ui.add(synth_btn).clicked() {
+                    let prompt = self.engine.cegis.prompt.clone();
+                    if self.engine.synthesize_and_hot_patch(&prompt).is_ok() {
+                        self.sync_rename_buffers_from_engine();
+                        self.rewind_tick_slider = self.engine.tick;
+                    }
+                }
+
+                ui.add_space(8.0);
+                if let Some(err) = &self.engine.cegis.last_error {
+                    pal.sub_card_frame().show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("Hata: {err}"))
+                                .color(pal.accent_red)
+                                .monospace(),
+                        );
+                    });
+                } else if let Some(res) = &self.engine.cegis.last_result {
+                    pal.sub_card_frame().show(ui, |ui| {
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "CEGIS Kanıt Raporu (Canlı JIT Güncellendi!)"
+                            } else {
+                                "CEGIS Proof Report (Live JIT Patched!)"
+                            })
+                            .strong()
+                            .color(pal.accent_emerald),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Deneme (iterations): {}   |   Elenen Hatalı Aday (counterexamples_pruned): {}",
+                                res.iterations, res.counterexamples_pruned
+                            ))
+                            .monospace(),
+                        );
+                        ui.label(
+                            RichText::new(format!("proof_hash: {}", res.proof_hash.to_hex()))
+                                .monospace()
+                                .small()
+                                .color(pal.accent_blue),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Canlı Çıktı (a={}, b={}) -> {}",
+                                self.engine.live_state.input_a,
+                                self.engine.live_state.input_b,
+                                self.engine.live_state.last_output
+                            ))
+                            .strong()
+                            .color(pal.accent_emerald),
+                        );
+                        let mut code = self.engine.projected_clean_code();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut code)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY)
+                                .interactive(false),
+                        );
+                    });
+                } else {
+                    pal.sub_card_frame().show(ui, |ui| {
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "Yukarıdaki örneklerden birine tıkla veya Türkçe niyetini yazıp düğmeye bas."
+                            } else {
+                                "Click one of the quick chips above or type your intent."
+                            })
+                            .color(pal.text_muted),
+                        );
+                    });
+                }
+            });
+
+            // Right: Reverse-Mode Tensor Autodiff
+            pal.card_frame().show(&mut columns[1], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Canlı Tensör Otomatik Türev (ahsare-mlir Autodiff)"
+                    } else {
+                        "Live Tensor Reverse-Mode Autodiff (ahsare-mlir)"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Model: pred = relu(X @ W),  Loss = MSE(pred, Y),  lr = 0.08")
+                        .monospace()
+                        .small()
+                        .color(pal.text_muted),
+                );
+                ui.add_space(6.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    let sgd_btn = egui::Button::new(
+                        RichText::new(if is_tr {
+                            "📉 1 Eğitim Adımı (SGD) Çalıştır"
+                        } else {
+                            "📉 Run 1 SGD Training Step"
+                        })
+                        .strong()
+                        .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent_emerald);
+                    if ui.add(sgd_btn).clicked() {
+                        if let Err(err) = self.engine.step_autodiff_sgd() {
+                            self.engine.status_banner = err;
+                        }
+                    }
+                    if ui
+                        .button(if is_tr { "Sıfırla" } else { "Reset" })
+                        .clicked()
                     {
-                        let _ = self.engine.rebuild_and_hot_patch();
+                        let _ = self.engine.reset_autodiff();
+                    }
+                });
+
+                ui.add_space(8.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    let ad = &self.engine.autodiff;
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("MSE Loss").small().color(pal.text_muted));
+                            ui.label(
+                                RichText::new(format!("{:.6}", ad.last_result.loss))
+                                    .strong()
+                                    .size(28.0)
+                                    .color(pal.accent_blue),
+                            );
+                        });
+                        ui.add_space(24.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(if is_tr { "Adım" } else { "Step" })
+                                    .small()
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(
+                                RichText::new(format!("#{}", ad.step_count))
+                                    .strong()
+                                    .size(24.0)
+                                    .color(pal.accent_emerald),
+                            );
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Ağırlık Matrisi W ({}x{}): [{:.4}, {:.4}]  (Hedef: [1.0, 2.0])",
+                            ad.weights.rows,
+                            ad.weights.cols,
+                            ad.weights.data.first().copied().unwrap_or(0.0),
+                            ad.weights.data.get(1).copied().unwrap_or(0.0),
+                        ))
+                        .monospace(),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Analitik Gradyan dL/dW ({}x{}): [{:.5}, {:.5}]",
+                            ad.last_result.grad_weights.rows,
+                            ad.last_result.grad_weights.cols,
+                            ad.last_result.grad_weights.data.first().copied().unwrap_or(0.0),
+                            ad.last_result.grad_weights.data.get(1).copied().unwrap_or(0.0),
+                        ))
+                        .monospace()
+                        .color(pal.accent_blue),
+                    );
+                });
+
+                ui.add_space(6.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "MSE Kayıp Geçmişi (Her Adımda Düşüş):"
+                        } else {
+                            "MSE Loss History:"
+                        })
+                        .strong()
+                        .size(12.5),
+                    );
+                    let recent: Vec<String> = self
+                        .engine
+                        .autodiff
+                        .loss_history
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .take(8)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .map(|(idx, val)| format!("adım {idx}: {val:.6}"))
+                        .collect();
+                    ui.label(RichText::new(recent.join("  ->  ")).monospace().small());
+                });
+            });
+        });
+    }
+
+    fn render_scenario_3(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
+        let is_tr = self.tr();
+        ui.columns(2, |columns| {
+            // Left: Polyglot Sandbox + secret<T> IFC + uses capabilities
+            pal.card_frame().show(&mut columns[0], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Dış Kütüphane Kafesi (Polyglot Sandbox) & secret<T>"
+                    } else {
+                        "Polyglot Sandbox & secret<T> IFC"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(6.0);
+
+                // Python scikit-learn card
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("🐍 python \"scikit-learn\" as sklearn")
+                                .strong()
+                                .monospace(),
+                        );
+                        ui.label(
+                            RichText::new("İzin: PURE")
+                                .monospace()
+                                .small()
+                                .color(pal.accent_emerald),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("✓ Güvenli Çağrı (PURE)").clicked() {
+                            let _ = self.engine.invoke_polyglot_guarded(
+                                "sklearn",
+                                "predict",
+                                CapabilityMask::PURE,
+                            );
+                        }
+                        if ui.button("🚫 Ağ İsteği Dene (NET)").clicked() {
+                            let _ = self.engine.invoke_polyglot_guarded(
+                                "sklearn",
+                                "exfiltrate",
+                                CapabilityMask::NET,
+                            );
+                        }
+                    });
+                    if let Some(res) = &self.engine.polyglot.sklearn_status {
+                        match res {
+                            Ok(msg) => ui.label(
+                                RichText::new(format!("İZİN VERİLDİ: {msg}"))
+                                    .monospace()
+                                    .small()
+                                    .color(pal.accent_emerald),
+                            ),
+                            Err(err) => ui.label(
+                                RichText::new(err)
+                                    .monospace()
+                                    .small()
+                                    .strong()
+                                    .color(pal.accent_red),
+                            ),
+                        };
+                    }
+                });
+
+                ui.add_space(6.0);
+
+                // npm three card
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("📦 npm \"three\" as threejs")
+                                .strong()
+                                .monospace(),
+                        );
+                        ui.label(
+                            RichText::new("İzin: PURE")
+                                .monospace()
+                                .small()
+                                .color(pal.accent_emerald),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("✓ Güvenli Çağrı (PURE)").clicked() {
+                            let _ = self.engine.invoke_polyglot_guarded(
+                                "threejs",
+                                "render_mesh",
+                                CapabilityMask::PURE,
+                            );
+                        }
+                        if ui.button("🚫 Ağ İsteği Dene (NET)").clicked() {
+                            let _ = self.engine.invoke_polyglot_guarded(
+                                "threejs",
+                                "fetch_remote",
+                                CapabilityMask::NET,
+                            );
+                        }
+                    });
+                    if let Some(res) = &self.engine.polyglot.threejs_status {
+                        match res {
+                            Ok(msg) => ui.label(
+                                RichText::new(format!("İZİN VERİLDİ: {msg}"))
+                                    .monospace()
+                                    .small()
+                                    .color(pal.accent_emerald),
+                            ),
+                            Err(err) => ui.label(
+                                RichText::new(err)
+                                    .monospace()
+                                    .small()
+                                    .strong()
+                                    .color(pal.accent_red),
+                            ),
+                        };
+                    }
+                });
+
+                ui.add_space(6.0);
+                egui::CollapsingHeader::new("ABI Kafes Köprüsü (Bridge Stub)")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.selectable_label(
+                                self.engine.polyglot.selected_stub_alias == "sklearn",
+                                "sklearn",
+                            )
+                            .clicked()
+                            .then(|| self.engine.polyglot.selected_stub_alias = "sklearn".into());
+                            ui.selectable_label(
+                                self.engine.polyglot.selected_stub_alias == "threejs",
+                                "threejs",
+                            )
+                            .clicked()
+                            .then(|| self.engine.polyglot.selected_stub_alias = "threejs".into());
+                        });
+                        if let Some(imp) = self
+                            .engine
+                            .polyglot
+                            .sandbox
+                            .imports()
+                            .iter()
+                            .find(|i| i.alias == self.engine.polyglot.selected_stub_alias)
+                        {
+                            let mut stub = PolyglotSandbox::generate_bridge_stub(imp);
+                            ui.add(
+                                egui::TextEdit::multiline(&mut stub)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_rows(5)
+                                    .desired_width(f32::INFINITY)
+                                    .interactive(false),
+                            );
+                        }
+                    });
+
+                ui.add_space(6.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(RichText::new("secret<T> Bilgi Akışı (IFC) & uses Yetkileri").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("🔒 secret<T> Sızıntı Testi").clicked() {
+                            self.engine.trigger_ifc_probe();
+                        }
+                        let color = if self
+                            .engine
+                            .polyglot
+                            .ifc_probe_status
+                            .contains("ENGELLEDİ")
+                        {
+                            pal.accent_red
+                        } else {
+                            pal.text_muted
+                        };
+                        ui.label(
+                            RichText::new(&self.engine.polyglot.ifc_probe_status)
+                                .monospace()
+                                .small()
+                                .color(color),
+                        );
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("uses:");
+                        if ui
+                            .selectable_label(self.engine.extra_cap.is_pure(), "PURE")
+                            .clicked()
+                        {
+                            let _ = self.engine.toggle_capability(CapabilityMask::PURE);
+                        }
+                        for (cap, name) in [
+                            (CapabilityMask::NET, "NET"),
+                            (CapabilityMask::DB, "DB"),
+                            (CapabilityMask::QUANTUM, "QUANTUM"),
+                        ] {
+                            if ui
+                                .selectable_label(self.engine.extra_cap.contains(cap), name)
+                                .clicked()
+                            {
+                                let _ = self.engine.toggle_capability(cap);
+                            }
+                        }
+                    });
+                    ui.label(
+                        RichText::new(&self.engine.wcet_status)
+                            .monospace()
+                            .small()
+                            .color(if self.engine.wcet_status.contains("ERR") {
+                                pal.accent_red
+                            } else {
+                                pal.accent_emerald
+                            }),
+                    );
+                });
+            });
+
+            // Right: Built-in LINQ QueryEngine + RouteTable
+            pal.card_frame().show(&mut columns[1], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Yerleşik LINQ Sorgusu & Yetkili Rota Tablosu"
+                    } else {
+                        "Built-in LINQ QueryEngine & RouteTable"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if is_tr {
+                        "Min Tutar (sent):"
+                    } else {
+                        "Min Cents:"
+                    });
+                    ui.add(egui::Slider::new(
+                        &mut self.engine.mesh_linq.min_cents,
+                        0..=5000,
+                    ));
+                    ui.checkbox(
+                        &mut self.engine.mesh_linq.only_active,
+                        if is_tr { "Sadece Aktif" } else { "Only Active" },
+                    );
+                });
+
+                let filtered = self.engine.linq_filtered_records();
+                let sum = self.engine.linq_filtered_sum_cents();
+                ui.label(
+                    RichText::new(format!(
+                        "Sonuç: {} kayıt   |   Toplam Tutar: {sum} sent",
+                        filtered.len()
+                    ))
+                    .strong()
+                    .monospace()
+                    .color(pal.accent_blue),
+                );
+                ui.add_space(4.0);
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    egui::Grid::new("linq_table")
+                        .striped(true)
+                        .num_columns(4)
+                        .spacing([14.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("ID").strong());
+                            ui.label(RichText::new("Kayıt").strong());
+                            ui.label(RichText::new("Tutar (sent)").strong());
+                            ui.label(RichText::new("Durum").strong());
+                            ui.end_row();
+
+                            for rec in &filtered {
+                                ui.label(RichText::new(format!("#{}", rec.id)).monospace());
+                                ui.label(&rec.label);
+                                ui.label(
+                                    RichText::new(format!("{}", rec.amount_cents)).monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(if rec.active { "Aktif" } else { "Pasif" })
+                                        .color(if rec.active {
+                                            pal.accent_emerald
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+
+                ui.add_space(8.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Yerleşik RouteTable (Framework'süz Yetki Kontrolü)").strong(),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("GET /health (PURE)").clicked() {
+                            let _ = self.engine.test_route_dispatch(
+                                HttpMethod::Get,
+                                "/health",
+                                CapabilityMask::PURE,
+                            );
+                        }
+                        if ui.button("POST /execute (Yalnız NET -> Red)").clicked() {
+                            let _ = self.engine.test_route_dispatch(
+                                HttpMethod::Post,
+                                "/execute",
+                                CapabilityMask::NET,
+                            );
+                        }
+                        if ui.button("POST /execute (NET|ENCLAVE -> İzin)").clicked() {
+                            let _ = self.engine.test_route_dispatch(
+                                HttpMethod::Post,
+                                "/execute",
+                                CapabilityMask::NET | CapabilityMask::ENCLAVE,
+                            );
+                        }
+                    });
+                    let route_color = if self
+                        .engine
+                        .mesh_linq
+                        .last_route_status
+                        .contains("ENGELLEDİ")
+                    {
+                        pal.accent_red
+                    } else if self
+                        .engine
+                        .mesh_linq
+                        .last_route_status
+                        .contains("İZİN VERİLDİ")
+                    {
+                        pal.accent_emerald
+                    } else {
+                        pal.text_muted
+                    };
+                    ui.label(
+                        RichText::new(&self.engine.mesh_linq.last_route_status)
+                            .monospace()
+                            .small()
+                            .color(route_color),
+                    );
+                });
+            });
+        });
+    }
+
+    fn render_scenario_4(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
+        let is_tr = self.tr();
+        ui.columns(2, |columns| {
+            // Left: Quantum Bell Simulator + Planetary P2P Mesh
+            pal.card_frame().show(&mut columns[0], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Kuantum Bell Devresi & P2P Mesh Ağ"
+                    } else {
+                        "Quantum Bell Circuit & P2P Mesh"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(RichText::new("⚛️ Kuantum Bell Devresi (H(0) -> CNOT(0, 1))").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Bell Durumunu Kur").clicked() {
+                            self.engine.reset_bell_circuit();
+                        }
+                        if ui.button("🎲 Ölçüm Yap (measure_all)").clicked() {
+                            self.engine.measure_bell_state();
+                        }
+                        if let Some(bits) = &self.engine.quantum_build.last_measurement {
+                            ui.label(
+                                RichText::new(format!("Sonuç: |{}{}>", bits[0], bits[1]))
+                                    .strong()
+                                    .monospace()
+                                    .color(pal.accent_blue),
+                            );
+                        }
+                    });
+                    let probs = self.engine.quantum.probabilities();
+                    for (idx, label) in ["|00>", "|01>", "|10>", "|11>"].iter().enumerate() {
+                        let p = probs.get(idx).copied().unwrap_or(0.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(*label).monospace());
+                            ui.add(
+                                egui::ProgressBar::new(p as f32)
+                                    .text(format!("{:.1}%", p * 100.0)),
+                            );
+                        });
+                    }
+                });
+
+                ui.add_space(8.0);
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(RichText::new("🌐 Gezegensel P2P Mesh (Bizans Karantinası)").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        let mesh_btn = egui::Button::new(
+                            RichText::new("3 Düğümde Dağıtık Çalıştır — 1 Bizans Düğümü Dahil")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent_blue);
+                        if ui.add(mesh_btn).clicked() {
+                            let _ = self.engine.run_planetary_mesh_demo();
+                        }
+                        if ui.button("Ağı Sıfırla").clicked() {
+                            self.engine.reset_planetary_mesh();
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    for node in self.engine.mesh_linq.mesh.nodes() {
+                        let status_text = if node.quarantined {
+                            "KARANTİNADA (Bizans!)"
+                        } else if node.honest {
+                            "Dürüst & Hazır"
+                        } else {
+                            "Hain (Sapkın Aday)"
+                        };
+                        let status_color = if node.quarantined {
+                            pal.accent_red
+                        } else if node.honest {
+                            pal.accent_emerald
+                        } else {
+                            pal.accent_amber
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "• {} ({}W) -> {}",
+                                node.id, node.max_watts, status_text
+                            ))
+                            .monospace()
+                            .small()
+                            .color(status_color),
+                        );
+                    }
+
+                    if let Some(report) = &self.engine.mesh_linq.last_mesh_report {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Quorum Çıktısı: {}  |  Karantina: {:?}  |  {}W",
+                                report.verified_output,
+                                report.quarantined_byzantine_nodes,
+                                report.total_watts
+                            ))
+                            .monospace()
+                            .color(pal.accent_emerald),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Kanıt Özeti: {}",
+                                &report.proof_hash.to_hex()[..16]
+                            ))
+                            .monospace()
+                            .small()
+                            .color(pal.accent_blue),
+                        );
+                    } else if let Some(err) = &self.engine.mesh_linq.last_mesh_error {
+                        ui.label(
+                            RichText::new(format!("Mesh Hata: {err}"))
+                                .monospace()
+                                .color(pal.accent_red),
+                        );
+                    }
+                });
+            });
+
+            // Right: Export selector tabs + Energy + clang -O2 native executable
+            pal.card_frame().show(&mut columns[1], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Evrensel Derleme & Yerel İkili (clang -O2)"
+                    } else {
+                        "Universal Compilation & Native Binary"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    for target in ExportTarget::ALL {
+                        let active = self.engine.quantum_build.export_target == target;
+                        if ui.selectable_label(active, target.label()).clicked() {
+                            self.engine.quantum_build.export_target = target;
+                        }
                     }
                 });
 
@@ -332,343 +1409,67 @@ impl AhsareStudioApp {
                     }
                 });
 
-                ui.separator();
+                let targets = self.engine.universal_targets_report();
+                ui.label(
+                    RichText::new(format!(
+                        "Enerji Raporu: {:.2} pJ  (ALU={}, MEM={})",
+                        targets.energy.estimated_pj,
+                        targets.energy.alu_ops,
+                        targets.energy.mem_ops
+                    ))
+                    .monospace()
+                    .color(pal.accent_emerald),
+                );
 
-                // Active Projection Output
-                egui::ScrollArea::vertical()
-                    .id_salt("projection_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match self.engine.view_mode {
-                        ViewMode::CleanCode => {
-                            let code = self.engine.projected_clean_code();
-                            ui.label(
-                                RichText::new(if is_tr {
-                                    "Temiz Kod Projeksiyonu:"
-                                } else {
-                                    "Clean Code Projection:"
-                                })
-                                .strong(),
-                            );
-                            ui.add(
-                                egui::TextEdit::multiline(&mut code.clone())
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                        }
-                        ViewMode::NodeGraph => {
-                            let mermaid = self.engine.projected_mermaid_graph();
-                            ui.label(
-                                RichText::new(if is_tr {
-                                    "Yapısal AST Düğüm Grafı (Mermaid flowchart TD):"
-                                } else {
-                                    "Structural AST Node Graph (Mermaid flowchart TD):"
-                                })
-                                .strong(),
-                            );
-                            ui.add(
-                                egui::TextEdit::multiline(&mut mermaid.clone())
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                        }
-                        ViewMode::SemanticDiff => {
-                            let diff = self.engine.current_semantic_diff();
-                            let base_hex = self.engine.baseline_fn.semantic_hash().to_hex();
-                            let curr_hex = self.engine.live_fn.semantic_hash().to_hex();
-                            let text = format!(
-                                "SemanticDiff: {diff}\n\nBaseline BLAKE3: {base_hex}\nCurrent  BLAKE3: {curr_hex}\n\nBaseline Name: {}\nCurrent  Name: {}",
-                                self.engine.baseline_fn.name, self.engine.live_fn.name
-                            );
-                            ui.label(
-                                RichText::new(if is_tr {
-                                    "Alfa-Eşdeğer Semantik Fark:"
-                                } else {
-                                    "Alpha-Equivalent Semantic Diff:"
-                                })
-                                .strong(),
-                            );
-                            ui.add(
-                                egui::TextEdit::multiline(&mut text.clone())
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                        }
-                        ViewMode::UniversalTargets => {
-                            let targets = self.engine.universal_targets_report();
-                            ui.label(
-                                RichText::new(format!(
-                                    "Energy ({:?}): alu_ops={}, mem_ops={}, estimated={:.2} pJ",
-                                    self.engine.opt_profile,
-                                    targets.energy.alu_ops,
-                                    targets.energy.mem_ops,
-                                    targets.energy.estimated_pj
-                                ))
-                                .monospace()
-                                .color(Color32::from_rgb(130, 245, 175)),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("C89 / POSIX:").strong());
-                            ui.add(
-                                egui::TextEdit::multiline(&mut targets.c89.clone())
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("WebAssembly Text (WAT):").strong());
-                            ui.add(
-                                egui::TextEdit::multiline(&mut targets.wat.clone())
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("OpenQASM 3.0 (Bell Circuit):").strong());
-                            ui.add(
-                                egui::TextEdit::multiline(&mut targets.qasm.clone())
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
-                            );
-                        }
-                    });
-            });
-    }
+                let mut code_out = match self.engine.quantum_build.export_target {
+                    ExportTarget::Mlir => targets.mlir,
+                    ExportTarget::LlvmIr => targets.llvm_ir,
+                    ExportTarget::Wat => targets.wat,
+                    ExportTarget::C89 => targets.c89,
+                    ExportTarget::OpenQasm => targets.qasm,
+                };
+                ui.add(
+                    egui::TextEdit::multiline(&mut code_out)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(12)
+                        .desired_width(f32::INFINITY)
+                        .interactive(false),
+                );
 
-    fn render_right_panel(&mut self, ctx: &egui::Context) {
-        let is_tr = self.tr();
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("live_canvas_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.heading("Stateful Live-Canvas");
-                    ui.label(
-                        RichText::new(if is_tr {
-                            "Hot-patch sırasında bellek ve yürütme durumu korunur (sıfırlanmaz)"
-                        } else {
-                            "Execution state & history are preserved across live JIT hot-patches"
-                        })
-                        .small()
-                        .color(Color32::from_rgb(150, 210, 230)),
-                    );
-                    ui.separator();
-
-                    // Live input sliders & execution triggers
-                    ui.horizontal_wrapped(|ui| {
-                        let p0_name = self
-                            .engine
-                            .live_fn
-                            .params
-                            .first()
-                            .map(|p| p.name.as_str())
-                            .unwrap_or("a");
-                        let p1_name = self
-                            .engine
-                            .live_fn
-                            .params
-                            .get(1)
-                            .map(|p| p.name.as_str())
-                            .unwrap_or("b");
-
-                        ui.label(format!("{p0_name}:"));
-                        ui.add(egui::Slider::new(&mut self.engine.live_state.input_a, -100..=100));
-                        ui.label(format!("{p1_name}:"));
-                        ui.add(egui::Slider::new(&mut self.engine.live_state.input_b, -100..=100));
-                    });
-
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .button(if is_tr {
-                                "Canlı Adım Çalıştır"
-                            } else {
-                                "Run Live Step"
-                            })
-                            .clicked()
-                        {
-                            self.engine.execute_live_step();
-                            self.rewind_tick_slider = self.engine.tick;
-                        }
-                        ui.checkbox(&mut self.auto_tick, "Auto-Tick (120 FPS)");
-
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!(
-                                "{} {}  |  {} {}",
-                                if is_tr { "Çıktı:" } else { "Output:" },
-                                self.engine.live_state.last_output,
-                                if is_tr {
-                                    "Korunan Çalıştırma:"
-                                } else {
-                                    "Preserved Execs:"
-                                },
-                                self.engine.live_state.preserved_executions
-                            ))
-                            .monospace()
+                ui.add_space(6.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    let build_btn = egui::Button::new(
+                        RichText::new("🚀 Yerel İkili Derle (clang -O2)")
                             .strong()
-                            .color(Color32::from_rgb(0, 238, 255)),
-                        );
-                    });
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent_emerald);
+                    if ui.add(build_btn).clicked() {
+                        let _ = self
+                            .engine
+                            .compile_native_binary(Path::new("/tmp/ahsare_native_out"));
+                    }
 
-                    ui.add_space(6.0);
-
-                    // Painter waveform canvas
-                    canvas::draw_live_waveform(
-                        ui,
-                        &self.engine.live_state.history,
-                        self.engine.live_state.last_output,
-                        self.engine.live_state.preserved_executions,
-                        self.engine.live_state.quarantined
-                            || self.engine.immune.is_quarantined(LIVE_KERNEL_SLOT),
-                        self.engine.lang,
-                    );
-
-                    ui.add_space(8.0);
-
-                    // Time-Travel Scrubber
-                    ui.group(|ui| {
-                        ui.label(
-                            RichText::new(if is_tr {
-                                "Time-Travel Zaman Çizelgesi"
-                            } else {
-                                "Time-Travel Scrubber"
-                            })
-                            .strong(),
-                        );
-                        let entries = self.engine.time_travel.entries();
-                        let min_tick = entries.first().map(|e| e.tick).unwrap_or(0);
-                        let max_tick = entries.last().map(|e| e.tick).unwrap_or(0);
-                        let entry_count = entries.len();
-                        self.rewind_tick_slider =
-                            self.rewind_tick_slider.clamp(min_tick, max_tick.max(min_tick));
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(
-                                egui::Slider::new(
-                                    &mut self.rewind_tick_slider,
-                                    min_tick..=max_tick.max(min_tick),
-                                )
-                                .text("tick"),
-                            );
-                            if ui
-                                .button(if is_tr {
-                                    "Bu Noktadan Dallan"
-                                } else {
-                                    "Branch from Here"
-                                })
-                                .clicked()
-                            {
-                                let target = self.rewind_tick_slider;
-                                if let Err(err) = self.engine.rewind_to_tick(target) {
-                                    self.engine.status_banner = err;
-                                }
-                            }
-                            ui.label(
-                                RichText::new(format!("({entry_count} snapshots)"))
-                                    .small()
-                                    .monospace(),
-                            );
-                        });
-                    });
-
-                    ui.add_space(6.0);
-
-                    // Self-Healing Immunity Supervisor
-                    ui.group(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(if is_tr {
-                                    "Self-Healing Bağışıklık"
-                                } else {
-                                    "Self-Healing Immunity"
-                                })
-                                .strong(),
-                            );
-                            if ui
-                                .button(if is_tr {
-                                    "Anomali Simüle Et & Otonom Onar"
-                                } else {
-                                    "Simulate Anomaly & Auto-Heal"
-                                })
-                                .clicked()
-                            {
-                                if let Err(err) = self.engine.simulate_anomaly_and_heal() {
-                                    self.engine.status_banner = err;
-                                } else {
-                                    self.rewind_tick_slider = self.engine.tick;
-                                }
-                            }
-                        });
-
-                        let history = self.engine.immune.history();
-                        if history.is_empty() {
-                            ui.label(
-                                RichText::new(if is_tr {
-                                    "Henüz bağışıklık müdahalesi yok — sistem sağlıklı"
-                                } else {
-                                    "No immune interventions yet — kernel healthy"
-                                })
-                                .small()
-                                .color(Color32::from_rgb(130, 225, 175)),
-                            );
-                        } else {
-                            let start = history.len().saturating_sub(4);
-                            for ev in &history[start..] {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "[t={}] {} | fault={:?} | {}",
-                                        ev.tick, ev.actor_id, ev.fault, ev.action
-                                    ))
-                                    .monospace()
-                                    .small()
-                                    .color(Color32::from_rgb(200, 225, 245)),
-                                );
-                            }
-                        }
-                    });
-
-                    ui.add_space(6.0);
-
-                    // Quantum Bell State & Energy Telemetry Bar
-                    ui.group(|ui| {
-                        let probs = self.engine.quantum.probabilities();
-                        let energy = ahsare_codegen::estimate_energy(
-                            &self.engine.live_fn,
-                            self.engine.opt_profile,
-                        );
-                        ui.label(
-                            RichText::new(if is_tr {
-                                "Kuantum Bell Durumu & Enerji Telemetrisi"
-                            } else {
-                                "Quantum Bell State & Energy Telemetry"
-                            })
-                            .strong(),
-                        );
+                    if let Some(build) = &self.engine.quantum_build.native_build {
                         ui.label(
                             RichText::new(format!(
-                                "|00>: {:.3}   |01>: {:.3}   |10>: {:.3}   |11>: {:.3}   |   Energy: {:.2} pJ (ALU={}, MEM={})",
-                                probs.first().copied().unwrap_or(0.0),
-                                probs.get(1).copied().unwrap_or(0.0),
-                                probs.get(2).copied().unwrap_or(0.0),
-                                probs.get(3).copied().unwrap_or(0.0),
-                                energy.estimated_pj,
-                                energy.alu_ops,
-                                energy.mem_ops
+                                "Derlendi: {} | Boyut: {} bayt | Çıktı: {}",
+                                build.output_path.display(),
+                                build.binary_size_bytes,
+                                build.stdout_output.trim()
                             ))
                             .monospace()
-                            .color(Color32::from_rgb(175, 235, 255)),
+                            .color(pal.accent_emerald),
                         );
+                    } else if let Some(err) = &self.engine.quantum_build.native_build_error {
                         ui.label(
-                            RichText::new(&self.engine.status_banner)
-                                .small()
+                            RichText::new(format!("Derleme Hatası: {err}"))
                                 .monospace()
-                                .color(Color32::from_rgb(150, 180, 205)),
+                                .color(pal.accent_red),
                         );
-                    });
+                    }
                 });
+            });
         });
     }
 }
@@ -681,8 +1482,106 @@ impl eframe::App for AhsareStudioApp {
             ctx.request_repaint();
         }
 
-        self.render_top_panel(ctx);
-        self.render_left_panel(ctx);
-        self.render_right_panel(ctx);
+        let pal = self.palette();
+        self.render_top_bar(ctx, pal);
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.panel_bg)
+                    .inner_margin(egui::Margin::same(14.0)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("main_studio_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.render_guide_banner(ui, pal);
+                        ui.add_space(8.0);
+
+                        match self.engine.active_scenario {
+                            StudioScenario::LiveHotPatch => self.render_scenario_1(ui, pal),
+                            StudioScenario::AiCegisAndTensor => self.render_scenario_2(ui, pal),
+                            StudioScenario::SecurityAndPolyglot => self.render_scenario_3(ui, pal),
+                            StudioScenario::QuantumMeshAndBuild => self.render_scenario_4(ui, pal),
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("Durum: {}", self.engine.status_banner))
+                                .monospace()
+                                .small()
+                                .color(pal.text_muted),
+                        );
+                    });
+            });
+    }
+}
+
+fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
+    let pal = ThemePalette::from_dark(dark_mode);
+    let mut visuals = if dark_mode {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+
+    visuals.panel_fill = pal.panel_bg;
+    visuals.window_fill = pal.card_bg;
+    visuals.extreme_bg_color = pal.sub_card_bg;
+    visuals.override_text_color = Some(pal.text_primary);
+    visuals.selection.bg_fill = pal.accent_blue;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.card_border);
+
+    if dark_mode {
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(51, 65, 85);
+    } else {
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(241, 245, 249);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(226, 232, 240);
+    }
+
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(10.0, 6.0);
+    ctx.set_style(style);
+}
+
+fn scenario_guide(scenario: StudioScenario, lang: Lang) -> (&'static str, &'static str) {
+    match (scenario, lang) {
+        (StudioScenario::LiveHotPatch, Lang::Tr) => (
+            "Ne Yapıyor? -> Ne Dene?",
+            "Burada kodun ikili AST olarak tutulur. Soldan işlemi değiştir (ör. Topla -> Çarp) veya fonksiyon adını değiştir: sağdaki canlı uygulama 1 milisaniyede güncellenir ama sayaç/geçmişin ASLA sıfırlanmaz!",
+        ),
+        (StudioScenario::LiveHotPatch, Lang::En) => (
+            "What It Does -> What To Try",
+            "Code lives as a binary AST here. Switch the op on the left (e.g. Add -> Multiply) or rename symbols: the live app hot-patches in <1 ms while your execution counter and history NEVER reset!",
+        ),
+        (StudioScenario::AiCegisAndTensor, Lang::Tr) => (
+            "Ne Yapıyor? -> Ne Dene?",
+            "Türkçe doğal dille ne hesaplamak istediğini yaz; Ahsare'nin CEGIS motoru adayları üretir, Z3/sözleşme ile kanıtlar, hatalı adayları eler ve canlı koda sıcak yama yapar. Sağda ise gerçek ters-mod otomatik türev (Tensor Autodiff) çalışır.",
+        ),
+        (StudioScenario::AiCegisAndTensor, Lang::En) => (
+            "What It Does -> What To Try",
+            "Describe what to compute in natural language; Ahsare's CEGIS engine generates candidates, proves contracts, prunes counterexamples, and hot-patches live JIT code. On the right, real reverse-mode Tensor Autodiff runs step-by-step.",
+        ),
+        (StudioScenario::SecurityAndPolyglot, Lang::Tr) => (
+            "Ne Yapıyor? -> Ne Dene?",
+            "Ahsare yetkisiz hiçbir kütüphaneye ağ/dosya izni vermez. Dış Python/npm paketlerini 'import foreign' kafesiyle test et, 'secret<T>' sızıntı engelini gör ve yerleşik LINQ sorgusunu dene.",
+        ),
+        (StudioScenario::SecurityAndPolyglot, Lang::En) => (
+            "What It Does -> What To Try",
+            "Ahsare denies unauthorized network/file access to foreign libraries. Test Python/npm imports inside the sandbox, verify secret<T> leak blocking, and try the built-in LINQ query engine & route matcher.",
+        ),
+        (StudioScenario::QuantumMeshAndBuild, Lang::Tr) => (
+            "Ne Yapıyor? -> Ne Dene?",
+            "Tek tıkla kuantum Bell durumu simüle et, küresel P2P ağında hain/hatalı düğümü yakala ve kodunu MLIR, LLVM IR, WebAssembly, C89, OpenQASM veya gerçek bir yerel ikili (.exe/ELF) olarak derle!",
+        ),
+        (StudioScenario::QuantumMeshAndBuild, Lang::En) => (
+            "What It Does -> What To Try",
+            "Simulate a quantum Bell state in one click, quarantine a Byzantine node in the planetary P2P mesh, and export to MLIR, LLVM IR, WebAssembly, C89, OpenQASM, or a real native executable!",
+        ),
     }
 }

@@ -49,6 +49,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahsare-cegis"
+version = "0.1.0"
+dependencies = [
+ "ahsare-ast",
+ "ahsare-contracts",
+ "ahsare-types",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahsare-codegen"
 version = "0.1.0"
 dependencies = [
@@ -73,6 +83,32 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-module",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ahsare-mesh"
+version = "0.1.0"
+dependencies = [
+ "ahsare-ast",
+ "blake3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ahsare-mlir"
+version = "0.1.0"
+dependencies = [
+ "ahsare-ast",
+ "ahsare-codegen",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ahsare-polyglot"
+version = "0.1.0"
+dependencies = [
+ "ahsare-ast",
  "thiserror 2.0.21",
 ]
 
@@ -108,9 +144,13 @@ name = "ahsare-studio"
 version = "0.1.0"
 dependencies = [
  "ahsare-ast",
+ "ahsare-cegis",
  "ahsare-codegen",
  "ahsare-contracts",
  "ahsare-jit",
+ "ahsare-mesh",
+ "ahsare-mlir",
+ "ahsare-polyglot",
  "ahsare-projection",
  "ahsare-runtime",
  "ahsare-store",

@@ -9,6 +9,10 @@ members = [
     "crates/ahsare-runtime",
     "crates/ahsare-contracts",
     "crates/ahsare-codegen",
+    "crates/ahsare-mlir",
+    "crates/ahsare-polyglot",
+    "crates/ahsare-cegis",
+    "crates/ahsare-mesh",
     "crates/ahsare-studio",
 ]
 
@@ -34,3 +38,7 @@ ahsare-projection = { path = "crates/ahsare-projection" }
 ahsare-runtime = { path = "crates/ahsare-runtime" }
 ahsare-contracts = { path = "crates/ahsare-contracts" }
 ahsare-codegen = { path = "crates/ahsare-codegen" }
+ahsare-mlir = { path = "crates/ahsare-mlir" }
+ahsare-polyglot = { path = "crates/ahsare-polyglot" }
+ahsare-cegis = { path = "crates/ahsare-cegis" }
+ahsare-mesh = { path = "crates/ahsare-mesh" }

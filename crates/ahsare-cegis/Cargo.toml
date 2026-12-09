@@ -1,0 +1,10 @@
+[package]
+name = "ahsare-cegis"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ahsare-ast.workspace = true
+ahsare-contracts.workspace = true
+ahsare-types.workspace = true
+thiserror.workspace = true
