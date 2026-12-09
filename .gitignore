@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+*.ahsr-vault
+.DS_Store
+Thumbs.db
+*.exe
+*.dmg
+*.AppImage
+*.tar.gz
