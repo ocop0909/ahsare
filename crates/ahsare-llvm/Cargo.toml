@@ -1,0 +1,11 @@
+[package]
+name = "ahsare-llvm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ahsare-ast.workspace = true
+ahsare-codegen.workspace = true
+ahsare-compiler.workspace = true
+ahsare-mlir.workspace = true
+thiserror.workspace = true

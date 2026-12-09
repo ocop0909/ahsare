@@ -2,15 +2,17 @@
 
 use crate::canvas;
 use crate::engine::{
-    ExportTarget, FreeformTemplate, LiveAstOp, StudioEngine, StudioScenario, ViewMode,
-    LIVE_KERNEL_SLOT,
+    DesignerBlock, ExportTarget, FreeformTemplate, LiveAstOp, StudioEngine, StudioScenario,
+    ViewMode, LIVE_KERNEL_SLOT,
 };
 use ahsare_ast::CapabilityMask;
 use ahsare_codegen::OptimizeProfile;
 use ahsare_lang::UiNode;
+use ahsare_llvm::{CrossTarget, LlvmOptLevel};
 use ahsare_mesh::HttpMethod;
 use ahsare_polyglot::PolyglotSandbox;
 use ahsare_projection::Lang;
+use ahsare_smt::ProofOutcome;
 use eframe::egui::{self, Color32, RichText, Stroke};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -1907,6 +1909,506 @@ impl AhsareStudioApp {
             });
         });
     }
+
+    fn render_scenario_6(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
+        let is_tr = self.tr();
+        ui.columns(2, |columns| {
+            // Left column: Bidirectional Visual Designer + Encrypted P2P Gossip
+            pal.card_frame().show(&mut columns[0], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "🎨 Çift Yönlü Görsel UI Tasarımcısı"
+                    } else {
+                        "🎨 Bidirectional Visual UI Designer"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(if is_tr { "Uygulama:" } else { "App Title:" });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.engine.designer.app_title)
+                            .desired_width(180.0),
+                    );
+                    ui.label(if is_tr { "Değişken:" } else { "Counter Var:" });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.engine.designer.counter_var)
+                            .desired_width(90.0),
+                    );
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("+ Title").clicked() {
+                        let v = self.engine.designer.counter_var.clone();
+                        self.engine
+                            .designer
+                            .add_block(DesignerBlock::Title(format!("Başlık: {{{v}}}")));
+                    }
+                    if ui.button("+ Text").clicked() {
+                        let v = self.engine.designer.counter_var.clone();
+                        self.engine
+                            .designer
+                            .add_block(DesignerBlock::Text(format!("Değer: {{{v}}}")));
+                    }
+                    if ui.button("+ Badge").clicked() {
+                        self.engine
+                            .designer
+                            .add_block(DesignerBlock::Badge("v1.0 Canlı".to_string()));
+                    }
+                    if ui.button("+ Button (+1)").clicked() {
+                        self.engine.designer.add_block(DesignerBlock::ButtonInc {
+                            label: if is_tr { "Artır (+1)" } else { "Inc (+1)" }.to_string(),
+                            delta: 1,
+                        });
+                    }
+                    if ui.button("+ Slider").clicked() {
+                        self.engine.designer.add_block(DesignerBlock::Slider {
+                            label: if is_tr { "Hedef" } else { "Target" }.to_string(),
+                            min: 1,
+                            max: 100,
+                        });
+                    }
+                    if ui.button("+ Progress").clicked() {
+                        self.engine.designer.add_block(DesignerBlock::Progress {
+                            label: if is_tr { "İlerleme" } else { "Progress" }.to_string(),
+                            max: 50,
+                        });
+                    }
+                });
+
+                ui.add_space(4.0);
+                let mut remove_idx: Option<usize> = None;
+                let mut move_up_idx: Option<usize> = None;
+                let mut move_down_idx: Option<usize> = None;
+                let block_count = self.engine.designer.blocks.len();
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("designer_blocks_scroll")
+                        .max_height(210.0)
+                        .show(ui, |ui| {
+                            if block_count == 0 {
+                                ui.label(
+                                    RichText::new(if is_tr {
+                                        "Blok listesi boş — yukarıdan bileşen ekleyin."
+                                    } else {
+                                        "No blocks yet — add widgets above."
+                                    })
+                                    .color(pal.text_muted),
+                                );
+                            }
+                            for idx in 0..block_count {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("#{idx}"))
+                                            .monospace()
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                    match &mut self.engine.designer.blocks[idx] {
+                                        DesignerBlock::Title(txt) => {
+                                            ui.label(RichText::new("Title").strong());
+                                            ui.add(
+                                                egui::TextEdit::singleline(txt)
+                                                    .desired_width(180.0),
+                                            );
+                                        }
+                                        DesignerBlock::Text(txt) => {
+                                            ui.label(RichText::new("Text").strong());
+                                            ui.add(
+                                                egui::TextEdit::singleline(txt)
+                                                    .desired_width(180.0),
+                                            );
+                                        }
+                                        DesignerBlock::Badge(txt) => {
+                                            ui.label(RichText::new("Badge").strong());
+                                            ui.add(
+                                                egui::TextEdit::singleline(txt)
+                                                    .desired_width(180.0),
+                                            );
+                                        }
+                                        DesignerBlock::ButtonInc { label, delta } => {
+                                            ui.label(RichText::new("Button").strong());
+                                            ui.add(
+                                                egui::TextEdit::singleline(label)
+                                                    .desired_width(120.0),
+                                            );
+                                            ui.add(
+                                                egui::DragValue::new(delta)
+                                                    .range(-100..=100)
+                                                    .prefix("Δ="),
+                                            );
+                                        }
+                                        DesignerBlock::Slider { label, min, max } => {
+                                            ui.label(RichText::new("Slider").strong());
+                                            ui.add(
+                                                egui::TextEdit::singleline(label)
+                                                    .desired_width(95.0),
+                                            );
+                                            ui.add(egui::DragValue::new(min).prefix("min="));
+                                            ui.add(egui::DragValue::new(max).prefix("max="));
+                                        }
+                                        DesignerBlock::Progress { label, max } => {
+                                            ui.label(RichText::new("Progress").strong());
+                                            ui.add(
+                                                egui::TextEdit::singleline(label)
+                                                    .desired_width(120.0),
+                                            );
+                                            ui.add(
+                                                egui::DragValue::new(max)
+                                                    .range(1..=10_000)
+                                                    .prefix("max="),
+                                            );
+                                        }
+                                    }
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("✕").clicked() {
+                                                remove_idx = Some(idx);
+                                            }
+                                            if idx + 1 < block_count
+                                                && ui.small_button("▼").clicked()
+                                            {
+                                                move_down_idx = Some(idx);
+                                            }
+                                            if idx > 0 && ui.small_button("▲").clicked() {
+                                                move_up_idx = Some(idx);
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                });
+
+                if let Some(i) = move_up_idx {
+                    self.engine.designer.move_up(i);
+                } else if let Some(i) = move_down_idx {
+                    self.engine.designer.move_down(i);
+                } else if let Some(i) = remove_idx {
+                    self.engine.designer.remove_block(i);
+                }
+
+                ui.add_space(4.0);
+                let mut generated_code = self.engine.designer.generate_ahsare_source(self.engine.lang);
+                ui.add(
+                    egui::TextEdit::multiline(&mut generated_code)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(9)
+                        .desired_width(f32::INFINITY)
+                        .interactive(false),
+                );
+
+                ui.add_space(4.0);
+                let transfer_btn = egui::Button::new(
+                    RichText::new("✍️ Serbest Editöre Aktar (Tab 1)")
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent_blue);
+                if ui.add(transfer_btn).clicked() {
+                    self.engine.transfer_designer_to_freeform();
+                }
+
+                ui.add_space(8.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "🔐 Şifreli P2P 3-Eşli TCP Gossip (ahsare-p2p)"
+                        } else {
+                            "🔐 Encrypted P2P 3-Peer TCP Gossip (ahsare-p2p)"
+                        })
+                        .strong(),
+                    );
+                    let gossip_btn = egui::Button::new(
+                        RichText::new("🔐 3 Eşli Şifreli TCP Gossip Başlat")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent_emerald);
+                    if ui.add(gossip_btn).clicked() {
+                        let _ = self.engine.run_p2p_encrypted_gossip_demo();
+                    }
+                    if !self.engine.p2p_demo.peer_addrs.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "Eşler: {} | Merged: {}",
+                                self.engine.p2p_demo.peer_addrs.join(", "),
+                                self.engine.p2p_demo.merged_entries
+                            ))
+                            .monospace()
+                            .small()
+                            .color(pal.accent_blue),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Yakınsayan CRDT: {:?} | AuthenticationFailed={}",
+                                self.engine.p2p_demo.converged_entries,
+                                self.engine.p2p_demo.auth_rejection_verified
+                            ))
+                            .monospace()
+                            .small()
+                            .color(pal.accent_emerald),
+                        );
+                    } else if let Some(err) = &self.engine.p2p_demo.error {
+                        ui.label(RichText::new(err).monospace().color(pal.accent_red));
+                    } else {
+                        ui.label(
+                            RichText::new(&self.engine.p2p_demo.status)
+                                .small()
+                                .color(pal.text_muted),
+                        );
+                    }
+                });
+            });
+
+            // Right column: Interactive SMT Verifier + 1-Click Cross-Target Exporter + Workspace Check
+            pal.card_frame().show(&mut columns[1], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "🧮 Etkileşimli SMT Kanıtlayıcı (ahsare-smt)"
+                    } else {
+                        "🧮 Interactive SMT Proof Verifier (ahsare-smt)"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(if is_tr { "Üst Sınır:" } else { "Max Bound:" });
+                        ui.add(
+                            egui::DragValue::new(&mut self.engine.smt_demo.max_bound)
+                                .range(10..=1_000_000),
+                        );
+                        ui.label("Timeout (ms):");
+                        ui.add(
+                            egui::DragValue::new(&mut self.engine.smt_demo.timeout_ms)
+                                .range(10..=5000),
+                        );
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        let prove_btn = egui::Button::new(
+                            RichText::new("✅ Para Korunumunu Kanıtla ((a-amt)+(b+amt)==a+b)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent_emerald);
+                        if ui.add(prove_btn).clicked() {
+                            self.engine.run_smt_money_conservation();
+                        }
+
+                        let cex_btn = egui::Button::new(
+                            RichText::new("❌ Eksik Koşulla Karşı Örnek Bul (a - amt >= 0)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent_red);
+                        if ui.add(cex_btn).clicked() {
+                            self.engine.run_smt_missing_precondition();
+                        }
+                    });
+
+                    ui.label(
+                        RichText::new(&self.engine.smt_demo.last_query_label)
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                    match &self.engine.smt_demo.last_outcome {
+                        Some(ProofOutcome::Proven {
+                            proof_hash,
+                            elapsed_us,
+                        }) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Proven {{ proof_hash: {}, elapsed_us: {} }}",
+                                    &proof_hash.to_hex()[..16],
+                                    elapsed_us
+                                ))
+                                .monospace()
+                                .color(pal.accent_emerald),
+                            );
+                        }
+                        Some(ProofOutcome::Counterexample(model)) => {
+                            let a_val = model.get("a").copied().unwrap_or(0);
+                            let amt_val = model.get("amt").copied().unwrap_or(0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Counterexample {{ a: {a_val}, amt: {amt_val} }} -> a - amt = {}",
+                                    a_val - amt_val
+                                ))
+                                .monospace()
+                                .color(pal.accent_red),
+                            );
+                        }
+                        Some(ProofOutcome::Timeout) => {
+                            ui.label(
+                                RichText::new("Timeout")
+                                    .monospace()
+                                    .color(pal.accent_amber),
+                            );
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new(&self.engine.smt_demo.status)
+                                    .small()
+                                    .color(pal.text_muted),
+                            );
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(if is_tr {
+                        "🚀 Tek Tıkla Evrensel Hedef Dışa Aktarımı (ahsare-llvm)"
+                    } else {
+                        "🚀 1-Click Universal Target Exporter (ahsare-llvm)"
+                    })
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(4.0);
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("LLVM Opt:");
+                        ui.selectable_value(
+                            &mut self.engine.llvm_export.opt_level,
+                            LlvmOptLevel::LatencyO3,
+                            "-O3 (Latency)",
+                        );
+                        ui.selectable_value(
+                            &mut self.engine.llvm_export.opt_level,
+                            LlvmOptLevel::EnergyOz,
+                            "-Oz (Energy/Size)",
+                        );
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        let base_export = std::env::temp_dir().join("ahsare_studio_v1_exports");
+                        if ui.button("📱 Android (Gradle/Kotlin)").clicked() {
+                            let _ = self.engine.export_llvm_cross_target(
+                                CrossTarget::AndroidGradle,
+                                &base_export.join("android-gradle"),
+                            );
+                        }
+                        if ui.button("🍎 iOS (SwiftUI)").clicked() {
+                            let _ = self.engine.export_llvm_cross_target(
+                                CrossTarget::IosSwiftUi,
+                                &base_export.join("ios-swiftui"),
+                            );
+                        }
+                        if ui.button("🌐 WebGPU+Wasm").clicked() {
+                            let _ = self.engine.export_llvm_cross_target(
+                                CrossTarget::WebGpuWasm,
+                                &base_export.join("webgpu-wasm"),
+                            );
+                        }
+                        if ui.button("🔌 Cortex-M4 MCU").clicked() {
+                            let _ = self.engine.export_llvm_cross_target(
+                                CrossTarget::EmbeddedCortexM,
+                                &base_export.join("embedded-cortex-m"),
+                            );
+                        }
+                        let elf_btn = egui::Button::new(
+                            RichText::new("⚡ LLVM .ll Native ELF (-O3/-Oz)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent_blue);
+                        if ui.add(elf_btn).clicked() {
+                            let opt = self.engine.llvm_export.opt_level;
+                            let out_path = base_export.join("ahsare_llvm_native_elf");
+                            let _ = self.engine.compile_llvm_native_elf(opt, &out_path);
+                        }
+                    });
+
+                    if let Some(cross) = &self.engine.llvm_export.last_cross_report {
+                        ui.label(
+                            RichText::new(format!(
+                                "[{}] {} dosya | {} bayt -> {}",
+                                cross.target.label(),
+                                cross.generated_files.len(),
+                                cross.total_bytes,
+                                cross.output_dir.display()
+                            ))
+                            .monospace()
+                            .small()
+                            .color(pal.accent_emerald),
+                        );
+                        ui.label(
+                            RichText::new(format!("Dosyalar: {}", cross.generated_files.join(", ")))
+                                .monospace()
+                                .small()
+                                .color(pal.text_primary),
+                        );
+                    }
+                    if let Some(native) = &self.engine.llvm_export.last_native_report {
+                        ui.label(
+                            RichText::new(format!(
+                                "ELF: {} | {} bayt | LLVM IR: {} bayt | çıktı: {}",
+                                native.output_path.display(),
+                                native.binary_size_bytes,
+                                native.llvm_ir_bytes,
+                                native.stdout_output.trim()
+                            ))
+                            .monospace()
+                            .small()
+                            .color(pal.accent_blue),
+                        );
+                    }
+                    if let Some(err) = &self.engine.llvm_export.last_error {
+                        ui.label(RichText::new(err).monospace().color(pal.accent_red));
+                    }
+                });
+
+                ui.add_space(8.0);
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "📦 Çok Dosyalı Proje, Lockfile & Test Koşucu (ahsare-workspace)"
+                        } else {
+                            "📦 Multi-File Workspace, Lockfile & Tests (ahsare-workspace)"
+                        })
+                        .strong(),
+                    );
+                    if ui.button("📦 Çok Dosyalı Proje & Lockfile Doğrula").clicked() {
+                        let ws_dir = std::env::temp_dir().join("ahsare_studio_v1_workspace");
+                        let _ = self.engine.run_workspace_project_check(&ws_dir);
+                    }
+                    if !self.engine.workspace_check.project_name.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "Proje: {} | Modül: {} | {} | Merkle: {}...",
+                                self.engine.workspace_check.project_name,
+                                self.engine.workspace_check.module_count,
+                                self.engine.workspace_check.test_summary,
+                                self.engine
+                                    .workspace_check
+                                    .merkle_root
+                                    .chars()
+                                    .take(16)
+                                    .collect::<String>()
+                            ))
+                            .monospace()
+                            .small()
+                            .color(pal.accent_emerald),
+                        );
+                    } else if let Some(err) = &self.engine.workspace_check.last_error {
+                        ui.label(RichText::new(err).monospace().color(pal.accent_red));
+                    }
+                });
+            });
+        });
+    }
 }
 
 impl eframe::App for AhsareStudioApp {
@@ -1940,6 +2442,7 @@ impl eframe::App for AhsareStudioApp {
                             StudioScenario::AiCegisAndTensor => self.render_scenario_2(ui, pal),
                             StudioScenario::SecurityAndPolyglot => self.render_scenario_3(ui, pal),
                             StudioScenario::QuantumMeshAndBuild => self.render_scenario_4(ui, pal),
+                            StudioScenario::VisualDesignerAndTargets => self.render_scenario_6(ui, pal),
                         }
 
                         ui.add_space(6.0);
@@ -2041,6 +2544,14 @@ fn scenario_guide(scenario: StudioScenario, lang: Lang) -> (&'static str, &'stat
         (StudioScenario::QuantumMeshAndBuild, Lang::En) => (
             "What It Does -> What To Try",
             "Simulate a quantum Bell state in one click, quarantine a Byzantine node in the planetary P2P mesh, and export to MLIR, LLVM IR, WebAssembly, C89, OpenQASM, or a real native executable!",
+        ),
+        (StudioScenario::VisualDesignerAndTargets, Lang::Tr) => (
+            "Ne Yapıyor? -> Ne Dene?",
+            "Görsel bloklarla uygulamanı tasarla ve tek tıkla Tab 1'e aktar; ahsare-smt ile para korunumunu kanıtla veya eksik koşulda karşı örnek bul; 3 eşli şifreli TCP P2P gossip çalıştır ve Android, iOS, WebGPU+Wasm, Cortex-M4 veya LLVM ELF üret!",
+        ),
+        (StudioScenario::VisualDesignerAndTargets, Lang::En) => (
+            "What It Does -> What To Try",
+            "Build your UI with visual blocks and transfer it to Tab 1 in one click; prove money conservation or find counterexamples with ahsare-smt; run 3-peer encrypted TCP gossip; and export to Android, iOS, WebGPU+Wasm, Cortex-M4, or native LLVM ELF!",
         ),
     }
 }

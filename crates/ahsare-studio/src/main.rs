@@ -29,7 +29,7 @@ fn main() {
     };
 
     if let Err(err) = eframe::run_native(
-        "Ahsare Studio — 120 FPS Sovereign Binary IDE",
+        "Ahsare Studio v1.0 — 120 FPS Sovereign Binary IDE",
         native_options,
         Box::new(|cc| Ok(Box::new(AhsareStudioApp::new(cc)))),
     ) {

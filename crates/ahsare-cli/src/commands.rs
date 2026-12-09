@@ -7,7 +7,9 @@ use ahsare_compiler::{emit_wasm_binary, package_wasm_web_app};
 use ahsare_lang::AhsareInterpreter;
 use ahsare_mlir::{emit_llvm_ir, emit_mlir_dialects};
 use ahsare_packager::package_ahsr_bundle;
+use ahsare_llvm::{export_cross_target, compile_llvm_ir_native, CrossTarget, LlvmOptLevel};
 use ahsare_projection::{project_clean_code, Lang as ProjectionLang};
+use ahsare_workspace::AhsareProject;
 
 /// CLI error type.
 #[derive(Debug, Error)]
@@ -36,6 +38,12 @@ pub enum CliError {
     #[error("Invalid arguments: {0}")]
     InvalidArgs(String),
 
+    #[error("Workspace error: {0}")]
+    Workspace(#[from] ahsare_workspace::WorkspaceError),
+
+    #[error("LLVM error: {0}")]
+    Llvm(#[from] ahsare_llvm::LlvmError),
+
     #[error("File not found: {0}")]
     FileNotFound(String),
 }
@@ -44,20 +52,23 @@ pub type Result<T> = std::result::Result<T, CliError>;
 
 /// Prints bilingual usage and version information.
 pub fn print_help() {
-    println!("ahsare 0.3.0 - The Ahsare Programming Language & Workspace");
-    println!("Ahsare Programlama Dili ve Çalışma Alanı v0.3.0\n");
+    println!("ahsare 1.0.0 - The Ahsare Programming Language & Workspace");
+    println!("Ahsare Programlama Dili ve Çalışma Alanı v1.0.0\n");
     println!("Usage / Kullanım:");
     println!("  ahsare new <dir>                         Create a new Ahsare project / Yeni proje oluştur");
     println!("  ahsare check <file.ahs>                  Type check and verify an Ahsare source file / Kod kontrolü");
     println!("  ahsare run <file.ahs>                    Execute or interpret an Ahsare source file / Çalıştır");
     println!("  ahsare build <file.ahs> --target <t> -o <out> Build to specified target / Derle");
     println!("    Targets / Hedefler: native, wasm, wasm-web, c89, mlir, llvm, qasm, ahsr");
+    println!("  ahsare test <dir>                        Run multi-file workspace project tests / Test çalıştır");
+    println!("  ahsare export <file.ahs> --target <t> -o <out> Cross-compile or native export / Dışa aktar");
+    println!("    Targets / Hedefler: android, ios, webgpu, mcu, llvm-native");
     println!("  ahsare inspect <file.ahsr> [--lang tr|en]  Inspect a binary .ahsr AST bundle / İncele");
     println!("  ahsare version                           Print version information / Sürüm bilgisi");
 }
 
 pub fn print_version() {
-    println!("ahsare 0.3.0");
+    println!("ahsare 1.0.0");
 }
 
 /// Creates a new Ahsare project directory with ahsare.toml and main.ahs, lowering to main.ahsr.
@@ -67,7 +78,7 @@ pub fn cmd_new(dir: &str) -> Result<()> {
 
     let toml_content = r#"[package]
 name = "my_ahsare_app"
-version = "0.3.0"
+version = "1.0.0"
 authors = ["Ahsare Developer"]
 "#;
     std::fs::write(dir_path.join("ahsare.toml"), toml_content)?;
@@ -82,7 +93,7 @@ fn ana() -> Int64:
 ekran AnaEkran():
     Title("Ahsare Welcome / Hoş Geldiniz")
     Text("Bilingual systems and reactive UI programming in Ahsare.")
-    Badge("v0.3.0")
+    Badge("v1.0.0")
     Button("Increment / Arttır", do: counter += 1)
 "#;
     let main_ahs_path = dir_path.join("main.ahs");
@@ -250,7 +261,77 @@ pub fn cmd_build(file_path: &str, target: &str, out_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Inspects a binary .ahsr AST bundle.
+/// Runs project tests for a multi-file workspace directory.
+pub fn cmd_test(dir: &str) -> Result<()> {
+    let path = Path::new(dir);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(dir.to_string()));
+    }
+
+    // Verify ahsare.lock if present via AhsareProject::verify_lockfile
+    if path.join("ahsare.lock").exists() {
+        AhsareProject::verify_lockfile(path, None)?;
+    }
+
+    let report = AhsareProject::run_project_tests(path)?;
+    println!("Running tests for project at '{}'...", path.display());
+    for detail in &report.details {
+        println!("  {detail}");
+    }
+    println!("Test result: {} passed, {} failed, total {}", report.passed, report.failed, report.total);
+
+    if report.failed > 0 {
+        std::process::exit(1);
+    }
+
+    Ok(())
+}
+
+/// Exports an Ahsare source file to cross-targets or native LLVM.
+pub fn cmd_export(file_path: &str, target: &str, out_path: &str) -> Result<()> {
+    let path = Path::new(file_path);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(file_path.to_string()));
+    }
+    let source = std::fs::read_to_string(path)?;
+    let interp = AhsareInterpreter::from_source(&source)?;
+    let module = interp.lower_to_binary_ast("export_module");
+
+    let f = module.functions.first().ok_or_else(|| {
+        CliError::InvalidArgs("No functions found in module".to_string())
+    })?;
+
+    let out = Path::new(out_path);
+
+    match target {
+        "android" => {
+            let report = export_cross_target(&module.name, f, CrossTarget::AndroidGradle, out)?;
+            println!("{}", report.summary);
+        }
+        "ios" => {
+            let report = export_cross_target(&module.name, f, CrossTarget::IosSwiftUi, out)?;
+            println!("{}", report.summary);
+        }
+        "webgpu" => {
+            let report = export_cross_target(&module.name, f, CrossTarget::WebGpuWasm, out)?;
+            println!("{}", report.summary);
+        }
+        "mcu" => {
+            let report = export_cross_target(&module.name, f, CrossTarget::EmbeddedCortexM, out)?;
+            println!("{}", report.summary);
+        }
+        "llvm-native" => {
+            let report = compile_llvm_ir_native(f, 19, 23, LlvmOptLevel::LatencyO3, out)?;
+            println!("Successfully compiled LLVM native export to '{}' ({} bytes)", out.display(), std::fs::metadata(out).map(|m| m.len()).unwrap_or(0));
+            let _ = report;
+        }
+        _ => {
+            return Err(CliError::InvalidArgs(format!("Unknown export target: '{}'", target)));
+        }
+    }
+
+    Ok(())
+}
 pub fn cmd_inspect(file_path: &str, lang: &str) -> Result<()> {
     let path = Path::new(file_path);
     if !path.exists() {
@@ -316,6 +397,37 @@ mod tests {
 
         cmd_inspect(tmp.join("out_ahsr").to_str().unwrap(), "tr").unwrap();
         cmd_inspect(tmp.join("out_ahsr").to_str().unwrap(), "en").unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_cmd_test_workspace_and_export() {
+        let tmp = std::env::temp_dir().join(format!("ahsare_workspace_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+
+        std::fs::write(tmp.join("ahsare.toml"), "name = \"proj_test\"\n").unwrap();
+        std::fs::write(tmp.join("src/utils.ahs"), "fn helper() -> Int64: 100\n").unwrap();
+        std::fs::write(
+            tmp.join("src/main.ahs"),
+            "fn test_foo() -> Bool:\n    return true\n",
+        ).unwrap();
+
+        // Write lockfile first via AhsareProject
+        let proj = AhsareProject::load(&tmp).unwrap();
+        proj.write_lockfile().unwrap();
+
+        cmd_test(tmp.to_str().unwrap()).unwrap();
+
+        // Test export targets
+        let main_ahs = tmp.join("src/main.ahs");
+        let targets = vec!["android", "ios", "webgpu", "mcu", "llvm-native"];
+        for t in targets {
+            let out_p = tmp.join(format!("export_{t}"));
+            cmd_export(main_ahs.to_str().unwrap(), t, out_p.to_str().unwrap()).unwrap();
+            assert!(out_p.exists());
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

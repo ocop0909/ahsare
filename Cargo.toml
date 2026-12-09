@@ -17,13 +17,17 @@ members = [
     "crates/ahsare-net",
     "crates/ahsare-packager",
     "crates/ahsare-compiler",
+    "crates/ahsare-smt",
+    "crates/ahsare-llvm",
+    "crates/ahsare-p2p",
+    "crates/ahsare-workspace",
     "crates/ahsare-cli",
     "crates/ahsare-studio",
 ]
 
 [workspace.package]
 edition = "2021"
-version = "0.3.0"
+version = "1.0.0"
 
 [workspace.dependencies]
 blake3 = "1.5"
@@ -51,3 +55,7 @@ ahsare-lang = { path = "crates/ahsare-lang" }
 ahsare-net = { path = "crates/ahsare-net" }
 ahsare-packager = { path = "crates/ahsare-packager" }
 ahsare-compiler = { path = "crates/ahsare-compiler" }
+ahsare-smt = { path = "crates/ahsare-smt" }
+ahsare-llvm = { path = "crates/ahsare-llvm" }
+ahsare-p2p = { path = "crates/ahsare-p2p" }
+ahsare-workspace = { path = "crates/ahsare-workspace" }

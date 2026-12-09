@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-ast"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "bincode",
  "blake3",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-cegis"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-contracts",
@@ -60,21 +60,23 @@ dependencies = [
 
 [[package]]
 name = "ahsare-cli"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-codegen",
  "ahsare-compiler",
  "ahsare-lang",
+ "ahsare-llvm",
  "ahsare-mlir",
  "ahsare-packager",
  "ahsare-projection",
+ "ahsare-workspace",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ahsare-codegen"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -82,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-compiler"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-mlir",
@@ -91,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-contracts"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -99,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-jit"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "cranelift-codegen",
@@ -111,15 +113,26 @@ dependencies = [
 
 [[package]]
 name = "ahsare-lang"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "ahsare-llvm"
+version = "1.0.0"
+dependencies = [
+ "ahsare-ast",
+ "ahsare-codegen",
+ "ahsare-compiler",
+ "ahsare-mlir",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahsare-mesh"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "blake3",
@@ -128,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-mlir"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-codegen",
@@ -137,7 +150,18 @@ dependencies = [
 
 [[package]]
 name = "ahsare-net"
-version = "0.3.0"
+version = "1.0.0"
+dependencies = [
+ "ahsare-runtime",
+ "bincode",
+ "blake3",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ahsare-p2p"
+version = "1.0.0"
 dependencies = [
  "ahsare-runtime",
  "bincode",
@@ -148,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-packager"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-mlir",
@@ -157,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-polyglot"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -165,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-projection"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -173,15 +197,24 @@ dependencies = [
 
 [[package]]
 name = "ahsare-runtime"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "ahsare-smt"
+version = "1.0.0"
+dependencies = [
+ "ahsare-ast",
+ "blake3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahsare-store"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "bincode",
@@ -192,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-studio"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-cegis",
@@ -201,24 +234,40 @@ dependencies = [
  "ahsare-contracts",
  "ahsare-jit",
  "ahsare-lang",
+ "ahsare-llvm",
  "ahsare-mesh",
  "ahsare-mlir",
  "ahsare-net",
+ "ahsare-p2p",
  "ahsare-packager",
  "ahsare-polyglot",
  "ahsare-projection",
  "ahsare-runtime",
+ "ahsare-smt",
  "ahsare-store",
  "ahsare-types",
+ "ahsare-workspace",
  "eframe",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ahsare-types"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ahsare-ast",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ahsare-workspace"
+version = "1.0.0"
+dependencies = [
+ "ahsare-ast",
+ "ahsare-lang",
+ "ahsare-store",
+ "blake3",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -1015,6 +1064,12 @@ name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fdeflate"
@@ -2604,6 +2659,19 @@ name = "target-lexicon"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom",
+ "once_cell",
+ "rustix 1.1.6",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "termcolor"

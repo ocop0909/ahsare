@@ -1,0 +1,11 @@
+[package]
+name = "ahsare-p2p"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ahsare-runtime.workspace = true
+blake3.workspace = true
+serde.workspace = true
+bincode.workspace = true
+thiserror.workspace = true

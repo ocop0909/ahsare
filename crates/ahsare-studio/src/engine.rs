@@ -12,6 +12,10 @@ use ahsare_contracts::{
 };
 use ahsare_jit::{AhsareJit, AtomicDispatchTable};
 use ahsare_lang::{AhsareInterpreter, LangError, UiNode, Value};
+use ahsare_llvm::{
+    compile_llvm_ir_native, export_cross_target, CrossBuildReport, CrossTarget, LlvmOptLevel,
+    NativeLlvmReport,
+};
 use ahsare_mesh::{
     HttpMethod, MeshExecutionReport, MeshNode, MeshTask, PlanetaryMesh, QueryEngine, QueryRecord,
     RouteDef, RouteTable,
@@ -21,6 +25,7 @@ use ahsare_mlir::{
     AutodiffResult, NativeBuildReport, Tensor2D,
 };
 use ahsare_net::{AhsareHttpServer, CrdtPeerSync, HttpLogEntry, RouteHandler};
+use ahsare_p2p::{decrypt_frame, encrypt_frame, EncryptedP2pPeer, P2pError, NONCE_LEN, ROOM_KEY_LEN};
 use ahsare_packager::{package_ahsr_bundle, package_standalone_web_app, PackageReport, WebWidgetSpec};
 use ahsare_polyglot::{ForeignEcosystem, ForeignImport, PolyglotSandbox};
 use ahsare_projection::{
@@ -29,11 +34,15 @@ use ahsare_projection::{
 use ahsare_runtime::{
     CapabilityEvent, DeltaCrdtMap, FaultKind, ImmuneSupervisor, TimeTravelLog,
 };
+use ahsare_smt::{ProofOutcome, SmtConstraint, SmtExpr, SmtSolver};
 use ahsare_store::{AhsareVault, Lang as StoreLang, NameIndex, RevocationLedger};
 use ahsare_types::{TypeChecker, TypeError};
+use ahsare_workspace::{AhsareProject, ProjectTestReport};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -53,16 +62,19 @@ pub enum StudioScenario {
     SecurityAndPolyglot,
     /// Scenario 5: Quantum Bell simulator, Byzantine-resilient P2P mesh, and universal/native builds.
     QuantumMeshAndBuild,
+    /// Scenario 6: Visual UI Designer, SMT formal verifier, Encrypted P2P gossip, and Cross-Target exporter.
+    VisualDesignerAndTargets,
 }
 
 impl StudioScenario {
     /// All guided scenarios in display order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::FreeformLiveIde,
         Self::LiveHotPatch,
         Self::AiCegisAndTensor,
         Self::SecurityAndPolyglot,
         Self::QuantumMeshAndBuild,
+        Self::VisualDesignerAndTargets,
     ];
 
     /// Bilingual tab label for the top navigation bar.
@@ -78,6 +90,8 @@ impl StudioScenario {
             (Self::SecurityAndPolyglot, Lang::En) => "🛡️ 4. Security & Sandbox",
             (Self::QuantumMeshAndBuild, Lang::Tr) => "⚛️ 5. Kuantum, Mesh & Derle",
             (Self::QuantumMeshAndBuild, Lang::En) => "⚛️ 5. Quantum, Mesh & Build",
+            (Self::VisualDesignerAndTargets, Lang::Tr) => "🎨 6. Görsel Tasarımcı & Çoklu Hedef",
+            (Self::VisualDesignerAndTargets, Lang::En) => "🎨 6. Visual Designer & Export",
         }
     }
 }
@@ -478,6 +492,307 @@ pub struct QuantumBuildState {
     pub wasm_build_error: Option<String>,
 }
 
+/// UI building blocks supported by the bidirectional visual designer in Tab 6.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesignerBlock {
+    /// Heading title node (`Title(...)`).
+    Title(String),
+    /// Body text node (`Text(...)`).
+    Text(String),
+    /// Status badge node (`Badge(...)`).
+    Badge(String),
+    /// Interactive counter increment/decrement button (`Button(label, || var += delta)`).
+    ButtonInc {
+        /// Display label for the button.
+        label: String,
+        /// Signed delta applied to `DesignerState::counter_var`.
+        delta: i64,
+    },
+    /// Interactive range slider (`Slider(label, target_var, min..max)`).
+    Slider {
+        /// Display label for the slider.
+        label: String,
+        /// Minimum integer bound.
+        min: i64,
+        /// Maximum integer bound.
+        max: i64,
+    },
+    /// Progress bar (`Progress(label, counter_var, max)`).
+    Progress {
+        /// Display label for the progress bar.
+        label: String,
+        /// Maximum target value.
+        max: i64,
+    },
+}
+
+/// Bidirectional visual UI builder state generating live bilingual Ahsare code.
+#[derive(Clone, Debug)]
+pub struct DesignerState {
+    /// Application title used in generated view/route metadata and cross-target exports.
+    pub app_title: String,
+    /// Live state variable name updated by `ButtonInc` and displayed by `Progress`.
+    pub counter_var: String,
+    /// Ordered list of UI blocks inside the generated `Card:` container.
+    pub blocks: Vec<DesignerBlock>,
+}
+
+impl Default for DesignerState {
+    fn default() -> Self {
+        Self {
+            app_title: "Ahsare Akıllı Sayaç".to_string(),
+            counter_var: "sayac".to_string(),
+            blocks: vec![
+                DesignerBlock::Title("Ahsare Akıllı Sayaç: {sayac}".to_string()),
+                DesignerBlock::Badge("Görsel Tasarımcı v1.0 • Canlı".to_string()),
+                DesignerBlock::Text("Aktif değer: {sayac}".to_string()),
+                DesignerBlock::ButtonInc {
+                    label: "Artır (+1)".to_string(),
+                    delta: 1,
+                },
+                DesignerBlock::ButtonInc {
+                    label: "Hızlı Artır (+5)".to_string(),
+                    delta: 5,
+                },
+                DesignerBlock::Slider {
+                    label: "Hedef".to_string(),
+                    min: 1,
+                    max: 50,
+                },
+                DesignerBlock::Progress {
+                    label: "İlerleme".to_string(),
+                    max: 50,
+                },
+            ],
+        }
+    }
+}
+
+impl DesignerState {
+    /// Appends a new [`DesignerBlock`] to the canvas layout.
+    pub fn add_block(&mut self, block: DesignerBlock) {
+        self.blocks.push(block);
+    }
+
+    /// Removes the block at `idx` if in bounds.
+    pub fn remove_block(&mut self, idx: usize) {
+        if idx < self.blocks.len() {
+            self.blocks.remove(idx);
+        }
+    }
+
+    /// Moves the block at `idx` one slot earlier if possible.
+    pub fn move_up(&mut self, idx: usize) {
+        if idx > 0 && idx < self.blocks.len() {
+            self.blocks.swap(idx - 1, idx);
+        }
+    }
+
+    /// Moves the block at `idx` one slot later if possible.
+    pub fn move_down(&mut self, idx: usize) {
+        if idx + 1 < self.blocks.len() {
+            self.blocks.swap(idx, idx + 1);
+        }
+    }
+
+    /// Generates valid bilingual Ahsare (`ekran` / `view` + `rota` / `route`) source code.
+    pub fn generate_ahsare_source(&self, lang: Lang) -> String {
+        let var_name = sanitize_ahsare_ident(&self.counter_var, "sayac");
+        let is_tr = lang == Lang::Tr;
+        let sync_kw = if is_tr { "eşzamanlı" } else { "sync" };
+        let view_kw = if is_tr { "ekran" } else { "view" };
+        let view_name = if is_tr { "TasarimEkrani" } else { "DesignerView" };
+        let route_kw = if is_tr { "rota" } else { "route" };
+        let route_path = if is_tr { "/api/durum" } else { "/api/status" };
+        let base_slider_var = if is_tr {
+            if var_name == "hedef" { "ayar" } else { "hedef" }
+        } else if var_name == "target" {
+            "setting"
+        } else {
+            "target"
+        };
+
+        let mut out = String::new();
+        out.push_str(&format!("{sync_kw} {var_name} = 0\n"));
+
+        let mut slider_vars = Vec::new();
+        let mut slider_count = 0usize;
+        for block in &self.blocks {
+            if let DesignerBlock::Slider { min, max, .. } = block {
+                let lo = (*min).min(*max);
+                let hi = if *max <= lo { lo + 1 } else { *max };
+                let init = lo.saturating_add((hi - lo) / 2);
+                let s_var = if slider_count == 0 {
+                    base_slider_var.to_string()
+                } else {
+                    format!("{base_slider_var}_{slider_count}")
+                };
+                slider_count += 1;
+                out.push_str(&format!("{sync_kw} {s_var} = {init}\n"));
+                slider_vars.push((s_var, lo, hi));
+            }
+        }
+
+        out.push('\n');
+        out.push_str(&format!("{view_kw} {view_name}():\n"));
+        out.push_str("    Card:\n");
+
+        if self.blocks.is_empty() {
+            let fallback_title = escape_ahsare_string(&self.app_title);
+            out.push_str(&format!("        Title(\"{fallback_title}: {{{var_name}}}\")\n"));
+        } else {
+            let mut slider_idx = 0usize;
+            for block in &self.blocks {
+                match block {
+                    DesignerBlock::Title(txt) => {
+                        let esc = escape_ahsare_string(txt);
+                        out.push_str(&format!("        Title(\"{esc}\")\n"));
+                    }
+                    DesignerBlock::Text(txt) => {
+                        let esc = escape_ahsare_string(txt);
+                        out.push_str(&format!("        Text(\"{esc}\")\n"));
+                    }
+                    DesignerBlock::Badge(txt) => {
+                        let esc = escape_ahsare_string(txt);
+                        out.push_str(&format!("        Badge(\"{esc}\")\n"));
+                    }
+                    DesignerBlock::ButtonInc { label, delta } => {
+                        let esc = escape_ahsare_string(label);
+                        if *delta >= 0 {
+                            out.push_str(&format!(
+                                "        Button(\"{esc}\", || {var_name} += {delta})\n"
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "        Button(\"{esc}\", || {var_name} -= {})\n",
+                                delta.unsigned_abs()
+                            ));
+                        }
+                    }
+                    DesignerBlock::Slider { label, .. } => {
+                        let esc = escape_ahsare_string(label);
+                        let (s_var, lo, hi) = &slider_vars[slider_idx];
+                        slider_idx += 1;
+                        out.push_str(&format!(
+                            "        Slider(\"{esc}\", {s_var}, {lo}..{hi})\n"
+                        ));
+                    }
+                    DesignerBlock::Progress { label, max } => {
+                        let esc = escape_ahsare_string(label);
+                        let safe_max = (*max).max(1);
+                        out.push_str(&format!(
+                            "        Progress(\"{esc}\", {var_name}, {safe_max})\n"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let app_title_esc = escape_ahsare_string(&self.app_title);
+        out.push('\n');
+        out.push_str(&format!(
+            "{route_kw} GET \"{route_path}\": \"{app_title_esc}: {{{var_name}}}\"\n"
+        ));
+        out
+    }
+}
+
+/// State for the interactive SMT formal verification demo in Tab 6 (`ahsare-smt`).
+#[derive(Clone, Debug)]
+pub struct SmtDemoState {
+    /// Upper bound for integer variables (`a`, `b`, `amt`) during bounded SMT verification.
+    pub max_bound: i64,
+    /// Solver timeout budget in milliseconds.
+    pub timeout_ms: u64,
+    /// Label of the most recently executed verification query.
+    pub last_query_label: String,
+    /// Structured outcome returned by `ahsare_smt::SmtSolver`.
+    pub last_outcome: Option<ProofOutcome>,
+    /// Human-readable summary of the latest SMT proof or counterexample.
+    pub status: String,
+}
+
+impl Default for SmtDemoState {
+    fn default() -> Self {
+        Self {
+            max_bound: 1000,
+            timeout_ms: 500,
+            last_query_label: "Hazır".to_string(),
+            last_outcome: None,
+            status: "Henüz SMT kanıtı çalıştırılmadı".to_string(),
+        }
+    }
+}
+
+/// State for the 3-peer authenticated encrypted TCP CRDT gossip demo in Tab 6 (`ahsare-p2p`).
+#[derive(Clone, Debug)]
+pub struct P2pDemoState {
+    /// Bound `127.0.0.1:<port>` addresses of the 3 TCP peers from the latest gossip run.
+    pub peer_addrs: Vec<String>,
+    /// Total CRDT entries merged during `EncryptedP2pPeer::gossip_round`.
+    pub merged_entries: usize,
+    /// Converged `(key, value)` pairs verified across all 3 peers.
+    pub converged_entries: Vec<(String, i64)>,
+    /// Whether wrong-key / tampered frame rejection (`P2pError::AuthenticationFailed`) succeeded.
+    pub auth_rejection_verified: bool,
+    /// Human-readable status summary.
+    pub status: String,
+    /// Latest error message, if any.
+    pub error: Option<String>,
+}
+
+impl Default for P2pDemoState {
+    fn default() -> Self {
+        Self {
+            peer_addrs: Vec::new(),
+            merged_entries: 0,
+            converged_entries: Vec::new(),
+            auth_rejection_verified: false,
+            status: "3 eşli şifreli TCP gossip henüz çalıştırılmadı".to_string(),
+            error: None,
+        }
+    }
+}
+
+/// State for Tab 6 universal cross-target exports and LLVM `.ll` native ELF compilation (`ahsare-llvm`).
+#[derive(Clone, Debug)]
+pub struct LlvmExportState {
+    /// Selected clang optimization level for native LLVM IR compilation.
+    pub opt_level: LlvmOptLevel,
+    /// Most recent cross-target bundle report (`AndroidGradle`, `IosSwiftUi`, `WebGpuWasm`, `EmbeddedCortexM`).
+    pub last_cross_report: Option<CrossBuildReport>,
+    /// Most recent native LLVM IR -> ELF compilation report.
+    pub last_native_report: Option<NativeLlvmReport>,
+    /// Latest export/compilation error, if any.
+    pub last_error: Option<String>,
+}
+
+impl Default for LlvmExportState {
+    fn default() -> Self {
+        Self {
+            opt_level: LlvmOptLevel::LatencyO3,
+            last_cross_report: None,
+            last_native_report: None,
+            last_error: None,
+        }
+    }
+}
+
+/// State for multi-file workspace verification, lockfile integrity, and test running (`ahsare-workspace`).
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceCheckState {
+    /// Project name loaded from `ahsare.toml`.
+    pub project_name: String,
+    /// Merkle root hash across workspace `.ahs` modules.
+    pub merkle_root: String,
+    /// Number of verified modules in `ahsare.lock`.
+    pub module_count: usize,
+    /// Test pass/total summary from `AhsareProject::run_project_tests`.
+    pub test_summary: String,
+    /// Latest error, if any.
+    pub last_error: Option<String>,
+}
+
 /// Pure headless-testable core driving Ahsare Studio and `--headless-check`.
 pub struct StudioEngine {
     /// Active top-level guided scenario tab.
@@ -544,6 +859,16 @@ pub struct StudioEngine {
     pub mesh_linq: MeshLinqState,
     /// Scenario 4 Quantum & Native build state.
     pub quantum_build: QuantumBuildState,
+    /// Scenario 6: Bidirectional visual UI designer state.
+    pub designer: DesignerState,
+    /// Scenario 6: Interactive SMT formal verification state (`ahsare-smt`).
+    pub smt_demo: SmtDemoState,
+    /// Scenario 6: Encrypted 3-peer TCP CRDT gossip demo state (`ahsare-p2p`).
+    pub p2p_demo: P2pDemoState,
+    /// Scenario 6: Universal cross-target & native LLVM ELF export state (`ahsare-llvm`).
+    pub llvm_export: LlvmExportState,
+    /// Scenario 6: Multi-file workspace & lockfile verification state (`ahsare-workspace`).
+    pub workspace_check: WorkspaceCheckState,
 }
 
 impl StudioEngine {
@@ -724,6 +1049,11 @@ impl StudioEngine {
                 wasm_build_error: None,
             },
             freeform,
+            designer: DesignerState::default(),
+            smt_demo: SmtDemoState::default(),
+            p2p_demo: P2pDemoState::default(),
+            llvm_export: LlvmExportState::default(),
+            workspace_check: WorkspaceCheckState::default(),
         };
 
         engine.rebuild_and_hot_patch()?;
@@ -1649,6 +1979,328 @@ impl StudioEngine {
         }
     }
 
+    /// Generates bilingual Ahsare source from the Tab 6 Visual Designer, transfers it into
+    /// `FreeformIdeState` via [`Self::apply_freeform_source`], and switches to Tab 1 (`FreeformLiveIde`).
+    pub fn transfer_designer_to_freeform(&mut self) {
+        let src = self.designer.generate_ahsare_source(self.lang);
+        self.apply_freeform_source(&src);
+        self.active_scenario = StudioScenario::FreeformLiveIde;
+        if self.freeform.last_error.is_none() {
+            self.status_banner =
+                "Görsel Tasarımcı kodu Serbest Editöre (Tab 1) aktarıldı ve canlı başlatıldı"
+                    .to_string();
+        }
+    }
+
+    /// Runs `ahsare_smt::SmtSolver::prove_implication` for money conservation
+    /// `((a - amt) + (b + amt)) == (a + b)` under precondition `a >= amt`.
+    pub fn run_smt_money_conservation(&mut self) -> ProofOutcome {
+        let solver = SmtSolver::new();
+        let a = SmtExpr::var("a");
+        let b = SmtExpr::var("b");
+        let amt = SmtExpr::var("amt");
+
+        let pre = vec![
+            SmtConstraint::ge(a.clone(), SmtExpr::c(0)),
+            SmtConstraint::ge(b.clone(), SmtExpr::c(0)),
+            SmtConstraint::gt(amt.clone(), SmtExpr::c(0)),
+            SmtConstraint::ge(a.clone(), amt.clone()),
+        ];
+        let lhs = SmtExpr::add(
+            SmtExpr::sub(a.clone(), amt.clone()),
+            SmtExpr::add(b.clone(), amt),
+        );
+        let rhs = SmtExpr::add(a, b);
+        let post = SmtConstraint::eq(lhs, rhs);
+
+        let max_b = self.smt_demo.max_bound.max(1);
+        let bounds = BTreeMap::from([
+            ("a".to_string(), (0, max_b)),
+            ("b".to_string(), (0, max_b)),
+            ("amt".to_string(), (0, max_b)),
+        ]);
+
+        let outcome = solver.prove_implication(&pre, &post, &bounds, self.smt_demo.timeout_ms);
+        self.smt_demo.last_query_label =
+            "Para Korunumu: (a - amt) + (b + amt) == a + b [a >= amt]".to_string();
+        self.smt_demo.status = match &outcome {
+            ProofOutcome::Proven {
+                proof_hash,
+                elapsed_us,
+            } => format!(
+                "KANITLANDI (Proven) | proof_hash={} | elapsed={} µs",
+                &proof_hash.to_hex()[..16],
+                elapsed_us
+            ),
+            ProofOutcome::Counterexample(m) => {
+                format!("KARŞI ÖRNEK (Counterexample): {m:?}")
+            }
+            ProofOutcome::Timeout => "ZAMAN AŞIMI (Timeout)".to_string(),
+        };
+        self.smt_demo.last_outcome = Some(outcome.clone());
+        self.status_banner = format!("SMT: {}", self.smt_demo.status);
+        outcome
+    }
+
+    /// Runs `ahsare_smt::SmtSolver::prove_implication` for `a - amt >= 0` WITHOUT precondition
+    /// `a >= amt`, demonstrating deterministic counterexample discovery.
+    pub fn run_smt_missing_precondition(&mut self) -> ProofOutcome {
+        let solver = SmtSolver::new();
+        let a = SmtExpr::var("a");
+        let amt = SmtExpr::var("amt");
+        let post = SmtConstraint::ge(SmtExpr::sub(a, amt), SmtExpr::c(0));
+
+        let max_b = self.smt_demo.max_bound.max(1);
+        let bounds = BTreeMap::from([
+            ("a".to_string(), (0, max_b)),
+            ("amt".to_string(), (0, max_b)),
+        ]);
+
+        let outcome = solver.prove_implication(&[], &post, &bounds, self.smt_demo.timeout_ms);
+        self.smt_demo.last_query_label =
+            "Eksik Koşul: a - amt >= 0 [önkoşul YOK]".to_string();
+        self.smt_demo.status = match &outcome {
+            ProofOutcome::Counterexample(m) => {
+                let a_val = m.get("a").copied().unwrap_or(0);
+                let amt_val = m.get("amt").copied().unwrap_or(0);
+                format!(
+                    "KARŞI ÖRNEK BULUNDU (Counterexample): a={a_val}, amt={amt_val} -> a - amt = {}",
+                    a_val - amt_val
+                )
+            }
+            ProofOutcome::Proven {
+                proof_hash,
+                elapsed_us,
+            } => format!(
+                "KANITLANDI | hash={} | {} µs",
+                &proof_hash.to_hex()[..16],
+                elapsed_us
+            ),
+            ProofOutcome::Timeout => "ZAMAN AŞIMI (Timeout)".to_string(),
+        };
+        self.smt_demo.last_outcome = Some(outcome.clone());
+        self.status_banner = format!("SMT: {}", self.smt_demo.status);
+        outcome
+    }
+
+    /// Binds 3 real [`EncryptedP2pPeer`] TCP listeners, writes distinct keys on peers 1..3,
+    /// executes [`EncryptedP2pPeer::gossip_round`], verifies full convergence across all 3 peers,
+    /// and verifies wrong-key & tampered frames return [`P2pError::AuthenticationFailed`].
+    pub fn run_p2p_encrypted_gossip_demo(&mut self) -> Result<(), String> {
+        let room_key = [0x42_u8; ROOM_KEY_LEN];
+        let wrong_key = [0x99_u8; ROOM_KEY_LEN];
+
+        let mut p1 = EncryptedP2pPeer::bind(1, room_key)
+            .map_err(|e| format!("Peer 1 bind failed: {e}"))?;
+        let mut p2 = EncryptedP2pPeer::bind(2, room_key)
+            .map_err(|e| format!("Peer 2 bind failed: {e}"))?;
+        let mut p3 = EncryptedP2pPeer::bind(3, room_key)
+            .map_err(|e| format!("Peer 3 bind failed: {e}"))?;
+
+        p1.set("peer1_bakiye", 100);
+        p2.set("peer2_gpu", 250);
+        p3.set("peer3_mesh", 42);
+
+        let peer_addrs = vec![
+            p1.addr().to_string(),
+            p2.addr().to_string(),
+            p3.addr().to_string(),
+        ];
+
+        let mut peers = vec![p1, p2, p3];
+        let merged_entries = EncryptedP2pPeer::gossip_round(&mut peers)
+            .map_err(|e| format!("gossip_round failed: {e}"))?;
+
+        let expected = [
+            ("peer1_bakiye", 100_i64),
+            ("peer2_gpu", 250_i64),
+            ("peer3_mesh", 42_i64),
+        ];
+        for (idx, peer) in peers.iter().enumerate() {
+            for &(k, v) in &expected {
+                if peer.get(k) != Some(v) {
+                    let msg = format!(
+                        "Peer {} did not converge on {k}={v} (got {:?})",
+                        idx + 1,
+                        peer.get(k)
+                    );
+                    self.p2p_demo.error = Some(msg.clone());
+                    return Err(msg);
+                }
+            }
+        }
+
+        // Verify wrong-key TCP rejection AND bit-flip frame tamper rejection -> AuthenticationFailed
+        let mut rogue_peer = EncryptedP2pPeer::bind(99, wrong_key)
+            .map_err(|e| format!("Rogue peer bind failed: {e}"))?;
+        peers[0]
+            .sync_to_peer(rogue_peer.addr())
+            .map_err(|e| format!("sync_to_peer rogue failed: {e}"))?;
+        let tcp_auth_rejected = matches!(
+            rogue_peer.accept_and_merge_one(),
+            Err(P2pError::AuthenticationFailed)
+        );
+        let mut frame = encrypt_frame(&room_key, [7_u8; NONCE_LEN], b"ahsare-p2p-tamper");
+        if let Some(last) = frame.last_mut() {
+            *last ^= 0xFF;
+        }
+        let tamper_rejected = matches!(
+            decrypt_frame(&room_key, &frame),
+            Err(P2pError::AuthenticationFailed)
+        );
+        if !tcp_auth_rejected || !tamper_rejected {
+            let msg = format!(
+                "Expected AuthenticationFailed on wrong-key/tampered frame (tcp={tcp_auth_rejected}, tamper={tamper_rejected})"
+            );
+            self.p2p_demo.error = Some(msg.clone());
+            return Err(msg);
+        }
+
+        self.p2p_demo.peer_addrs = peer_addrs;
+        self.p2p_demo.merged_entries = merged_entries;
+        self.p2p_demo.converged_entries = expected
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), *v))
+            .collect();
+        self.p2p_demo.auth_rejection_verified = true;
+        self.p2p_demo.error = None;
+        self.p2p_demo.status = format!(
+            "3 Eş Yakınsadı (merged={merged_entries}) | Yanlış Anahtar / Kurcalama -> AuthenticationFailed doğrulandı"
+        );
+        self.status_banner = format!("P2P Gossip: {}", self.p2p_demo.status);
+        Ok(())
+    }
+
+    /// Exports `self.live_fn` as a self-contained project bundle for `target` via `ahsare_llvm::export_cross_target`.
+    pub fn export_llvm_cross_target(
+        &mut self,
+        target: CrossTarget,
+        out_dir: &Path,
+    ) -> Result<CrossBuildReport, String> {
+        let app_name = if self.designer.app_title.trim().is_empty() {
+            "AhsareApp"
+        } else {
+            self.designer.app_title.trim()
+        };
+        match export_cross_target(app_name, &self.live_fn, target, out_dir) {
+            Ok(report) => {
+                self.llvm_export.last_cross_report = Some(report.clone());
+                self.llvm_export.last_error = None;
+                self.status_banner = report.summary.clone();
+                Ok(report)
+            }
+            Err(err) => {
+                let msg = format!("{} dışa aktarım hatası: {err}", target.label());
+                self.llvm_export.last_error = Some(msg.clone());
+                self.status_banner = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
+    /// Compiles `self.live_fn` via `ahsare_llvm::compile_llvm_ir_native` (`-O3` or `-Oz`) into a
+    /// native ELF executable and runs it.
+    pub fn compile_llvm_native_elf(
+        &mut self,
+        opt: LlvmOptLevel,
+        output_path: &Path,
+    ) -> Result<NativeLlvmReport, String> {
+        self.llvm_export.opt_level = opt;
+        match compile_llvm_ir_native(
+            &self.live_fn,
+            self.live_state.input_a,
+            self.live_state.input_b,
+            opt,
+            output_path,
+        ) {
+            Ok(report) => {
+                self.llvm_export.last_native_report = Some(report.clone());
+                self.llvm_export.last_error = None;
+                self.status_banner = format!(
+                    "LLVM ELF ({:?}): {} ({} bayt, IR={} bayt) -> çıktı: {}",
+                    opt,
+                    report.output_path.display(),
+                    report.binary_size_bytes,
+                    report.llvm_ir_bytes,
+                    report.stdout_output.trim()
+                );
+                Ok(report)
+            }
+            Err(err) => {
+                let msg = format!("LLVM native ELF derleme hatası: {err}");
+                self.llvm_export.last_error = Some(msg.clone());
+                self.status_banner = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
+    /// Creates a sample multi-file Ahsare project inside `dir`, loads it via
+    /// [`AhsareProject::load`], writes and verifies `ahsare.lock` against `self.revocation`,
+    /// and executes [`AhsareProject::run_project_tests`].
+    pub fn run_workspace_project_check(
+        &mut self,
+        dir: &Path,
+    ) -> Result<ProjectTestReport, String> {
+        let setup_res = (|| -> Result<ProjectTestReport, String> {
+            let src_dir = dir.join("src");
+            std::fs::create_dir_all(&src_dir)
+                .map_err(|e| format!("Workspace mkdir failed: {e}"))?;
+            std::fs::write(
+                dir.join("ahsare.toml"),
+                "name = \"ahsare_studio_v1_workspace\"\n",
+            )
+            .map_err(|e| format!("Workspace manifest write failed: {e}"))?;
+            std::fs::write(src_dir.join("math.ahs"), "fn cekirdek_deger() -> Int: 42\n")
+                .map_err(|e| format!("Workspace math.ahs write failed: {e}"))?;
+            std::fs::write(
+                src_dir.join("main.ahs"),
+                "içe_aktar math\nfn test_workspace_integrity() -> Bool:\n    return cekirdek_deger() == 42\n",
+            )
+            .map_err(|e| format!("Workspace main.ahs write failed: {e}"))?;
+
+            let project = AhsareProject::load(dir)
+                .map_err(|e| format!("AhsareProject::load failed: {e}"))?;
+            project
+                .write_lockfile()
+                .map_err(|e| format!("write_lockfile failed: {e}"))?;
+            let verified = AhsareProject::verify_lockfile(dir, Some(&self.revocation))
+                .map_err(|e| format!("verify_lockfile failed: {e}"))?;
+            let report = AhsareProject::run_project_tests(dir)
+                .map_err(|e| format!("run_project_tests failed: {e}"))?;
+
+            if report.total == 0 || report.passed != report.total || report.failed != 0 {
+                return Err(format!("Unexpected workspace test report: {report:?}"));
+            }
+
+            self.workspace_check.project_name = verified.name;
+            self.workspace_check.merkle_root = verified.merkle_root;
+            self.workspace_check.module_count = verified.modules.len();
+            self.workspace_check.test_summary =
+                format!("{}/{} test geçti", report.passed, report.total);
+            self.workspace_check.last_error = None;
+            Ok(report)
+        })();
+
+        match setup_res {
+            Ok(report) => {
+                self.status_banner = format!(
+                    "Workspace '{}' doğrulandı: {} modül, Merkle={}..., {}",
+                    self.workspace_check.project_name,
+                    self.workspace_check.module_count,
+                    &self.workspace_check.merkle_root.chars().take(12).collect::<String>(),
+                    self.workspace_check.test_summary
+                );
+                Ok(report)
+            }
+            Err(err) => {
+                self.workspace_check.last_error = Some(err.clone());
+                self.status_banner = format!("Workspace hatası: {err}");
+                Err(err)
+            }
+        }
+    }
+
     /// Runs an end-to-end headless verification suite exercising ALL Ahsare workspace crates.
     pub fn headless_self_test() -> Result<String, String> {
         let mut engine = Self::new()?;
@@ -2022,8 +2674,108 @@ rota GET "/api/durum": "Canlı Sayaç: {sayac}"
             return Err("exported HTML+Wasm missing expected WebAssembly bootstrap".to_string());
         }
 
+        // 18. Visual Designer codegen -> AhsareInterpreter + Tab 1 transfer
+        let designer_src = engine.designer.generate_ahsare_source(Lang::Tr);
+        let mut designer_interp = AhsareInterpreter::from_source(&designer_src)
+            .map_err(|e| format!("Visual Designer Turkish source failed: {e}"))?;
+        let designer_ui = designer_interp
+            .render_ui()
+            .map_err(|e| format!("Visual Designer render_ui failed: {e}"))?;
+        if designer_ui.is_empty() {
+            return Err("Visual Designer rendered empty UI".to_string());
+        }
+        let designer_route = designer_interp
+            .eval_route("GET", "/api/durum")
+            .map_err(|e| format!("Visual Designer route failed: {e}"))?;
+        if !designer_route.contains(": 0") {
+            return Err(format!("unexpected designer route output: {designer_route}"));
+        }
+        engine.transfer_designer_to_freeform();
+        if engine.active_scenario != StudioScenario::FreeformLiveIde
+            || engine.freeform.last_error.is_some()
+        {
+            return Err(format!(
+                "transfer_designer_to_freeform failed: {:?}",
+                engine.freeform.last_error
+            ));
+        }
+
+        // 19. SMT formal proof & counterexample discovery (ahsare-smt)
+        match engine.run_smt_money_conservation() {
+            ProofOutcome::Proven { proof_hash, .. } if proof_hash != NodeHash::ZERO => {}
+            other => {
+                return Err(format!(
+                    "expected SMT Proven for money conservation, got {other:?}"
+                ))
+            }
+        }
+        match engine.run_smt_missing_precondition() {
+            ProofOutcome::Counterexample(m) => {
+                let a_val = m.get("a").copied().unwrap_or(0);
+                let amt_val = m.get("amt").copied().unwrap_or(0);
+                if a_val - amt_val >= 0 {
+                    return Err(format!(
+                        "expected counterexample with a - amt < 0, got {m:?}"
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "expected SMT Counterexample for missing precondition, got {other:?}"
+                ))
+            }
+        }
+
+        // 20. LLVM IR -> native ELF + Cross-Target exports (ahsare-llvm)
+        let llvm_elf_path = unique_studio_temp_path("llvm_elf_check");
+        let llvm_elf_res =
+            engine.compile_llvm_native_elf(LlvmOptLevel::LatencyO3, &llvm_elf_path);
+        let llvm_elf_bytes = std::fs::read(&llvm_elf_path).ok();
+        let _ = std::fs::remove_file(&llvm_elf_path);
+        let llvm_elf_report = llvm_elf_res?;
+        let elf_magic = llvm_elf_bytes.as_deref().unwrap_or(&[]);
+        if !elf_magic.starts_with(b"\x7fELF") || llvm_elf_report.stdout_output.trim() != "42" {
+            return Err(format!(
+                "unexpected LLVM native ELF result: stdout={:?}",
+                llvm_elf_report.stdout_output
+            ));
+        }
+
+        for target in [
+            CrossTarget::AndroidGradle,
+            CrossTarget::IosSwiftUi,
+            CrossTarget::WebGpuWasm,
+            CrossTarget::EmbeddedCortexM,
+        ] {
+            let export_dir = unique_studio_temp_path(&format!("cross_{}", target.label()));
+            let cross_res = engine.export_llvm_cross_target(target, &export_dir);
+            let _ = std::fs::remove_dir_all(&export_dir);
+            let report = cross_res?;
+            if report.generated_files.is_empty() || report.total_bytes == 0 {
+                return Err(format!(
+                    "cross target {} produced empty export",
+                    target.label()
+                ));
+            }
+        }
+
+        // 21. Encrypted 3-peer TCP CRDT gossip + AuthenticationFailed verification (ahsare-p2p)
+        engine.run_p2p_encrypted_gossip_demo()?;
+        if engine.p2p_demo.peer_addrs.len() != 3 || !engine.p2p_demo.auth_rejection_verified {
+            return Err("unexpected P2P demo state after gossip".to_string());
+        }
+
+        // 22. Multi-file workspace load, lockfile write/verify, and test runner (ahsare-workspace)
+        let ws_dir = unique_studio_temp_path("workspace_check");
+        let ws_res = engine.run_workspace_project_check(&ws_dir);
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        let ws_report = ws_res?;
+        if ws_report.passed < 1 || ws_report.failed != 0 {
+            return Err(format!("unexpected workspace test report: {ws_report:?}"));
+        }
+
         Ok(format!(
-            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B | wasm={}B",
+            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B | wasm={}B | smt=ok | llvm_elf={}B | p2p_peers=3 | ws_tests=ok",
             &mul_synth.proof_hash.to_hex()[..12],
             engine.last_compile_ms,
             abs_diff_synth.counterexamples_pruned,
@@ -2031,7 +2783,8 @@ rota GET "/api/durum": "Canlı Sayaç: {sayac}"
             native_report.binary_size_bytes,
             targets.energy.estimated_pj,
             web_report.size_bytes,
-            wasm_report.size_bytes
+            wasm_report.size_bytes,
+            llvm_elf_report.binary_size_bytes
         ))
     }
 }
@@ -2440,6 +3193,50 @@ fn relabel_local_vars(expr: &mut Expr, p0: &str, p1: &str) {
     }
 }
 
+static STUDIO_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_studio_temp_path(label: &str) -> std::path::PathBuf {
+    let seq = STUDIO_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "ahsare_studio_{}_{}_{}",
+        std::process::id(),
+        seq,
+        label
+    ))
+}
+
+fn sanitize_ahsare_ident(input: &str, fallback: &str) -> String {
+    let mut cleaned: String = input
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if cleaned.is_empty() {
+        return fallback.to_string();
+    }
+    if cleaned
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+    {
+        cleaned.insert_str(0, "v_");
+    }
+    cleaned
+}
+
+fn escape_ahsare_string(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push(' '),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2782,5 +3579,144 @@ ekran AnaEkran():
             .freeform
             .last_export_status
             .contains(&format!(".wasm={} bayt", wasm_report.size_bytes)));
+    }
+
+    #[test]
+    fn tab6_visual_designer_codegen_and_freeform_transfer() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.designer.app_title = "Deneme Uygulama".to_string();
+        engine.designer.counter_var = "puan".to_string();
+        engine.designer.blocks = vec![
+            DesignerBlock::Title("Puan: {puan}".to_string()),
+            DesignerBlock::Badge("v1.0".to_string()),
+            DesignerBlock::Text("Durum: {puan}".to_string()),
+            DesignerBlock::ButtonInc {
+                label: "Ekle (+3)".to_string(),
+                delta: 3,
+            },
+            DesignerBlock::Slider {
+                label: "Seviye".to_string(),
+                min: 1,
+                max: 20,
+            },
+            DesignerBlock::Progress {
+                label: "Hedef".to_string(),
+                max: 30,
+            },
+        ];
+        engine
+            .designer
+            .add_block(DesignerBlock::Badge("Ek Rozet".to_string()));
+        assert_eq!(engine.designer.blocks.len(), 7);
+        engine.designer.move_up(6);
+        assert!(matches!(engine.designer.blocks[5], DesignerBlock::Badge(_)));
+        engine.designer.move_down(5);
+        assert!(matches!(engine.designer.blocks[6], DesignerBlock::Badge(_)));
+        engine.designer.remove_block(6);
+        assert_eq!(engine.designer.blocks.len(), 6);
+
+        // Verify both Turkish and English codegen compile cleanly
+        let tr_src = engine.designer.generate_ahsare_source(Lang::Tr);
+        assert!(tr_src.contains("ekran TasarimEkrani():"));
+        assert!(tr_src.contains("rota GET \"/api/durum\""));
+        let mut tr_interp = AhsareInterpreter::from_source(&tr_src).expect("TR source valid");
+        assert!(!tr_interp.render_ui().expect("render TR UI").is_empty());
+
+        let en_src = engine.designer.generate_ahsare_source(Lang::En);
+        assert!(en_src.contains("view DesignerView():"));
+        assert!(en_src.contains("route GET \"/api/status\""));
+        let mut en_interp = AhsareInterpreter::from_source(&en_src).expect("EN source valid");
+        assert!(!en_interp.render_ui().expect("render EN UI").is_empty());
+
+        // Transfer to Tab 1 (FreeformLiveIde) and execute button click live
+        engine.lang = Lang::Tr;
+        engine.transfer_designer_to_freeform();
+        assert_eq!(engine.active_scenario, StudioScenario::FreeformLiveIde);
+        assert!(engine.freeform.last_error.is_none());
+        engine.dispatch_freeform_action(0);
+        let ui_dbg = format!("{:?}", engine.render_freeform_ui().expect("render transferred UI"));
+        assert!(ui_dbg.contains("Puan: 3"));
+    }
+
+    #[test]
+    fn tab6_smt_proof_and_counterexample() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        match engine.run_smt_money_conservation() {
+            ProofOutcome::Proven {
+                proof_hash,
+                elapsed_us,
+            } => {
+                assert_ne!(proof_hash, NodeHash::ZERO);
+                assert!(engine.smt_demo.status.contains("KANITLANDI"));
+                assert!(elapsed_us < 500_000);
+            }
+            other => panic!("expected Proven, got {other:?}"),
+        }
+
+        match engine.run_smt_missing_precondition() {
+            ProofOutcome::Counterexample(m) => {
+                assert!(m["a"] - m["amt"] < 0);
+                assert!(engine.smt_demo.status.contains("KARŞI ÖRNEK"));
+            }
+            other => panic!("expected Counterexample, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tab6_encrypted_p2p_gossip_converges_and_rejects_tamper() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine
+            .run_p2p_encrypted_gossip_demo()
+            .expect("P2P gossip should succeed");
+        assert_eq!(engine.p2p_demo.peer_addrs.len(), 3);
+        assert_eq!(engine.p2p_demo.converged_entries.len(), 3);
+        assert!(engine.p2p_demo.auth_rejection_verified);
+        assert!(engine.p2p_demo.error.is_none());
+    }
+
+    #[test]
+    fn tab6_cross_target_exports_and_llvm_elf() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.live_state.input_a = 6;
+        engine.live_state.input_b = 7;
+        engine.set_ast_operation(LiveAstOp::Mul).expect("mul");
+
+        for target in [
+            CrossTarget::AndroidGradle,
+            CrossTarget::IosSwiftUi,
+            CrossTarget::WebGpuWasm,
+            CrossTarget::EmbeddedCortexM,
+        ] {
+            let out_dir = unique_studio_temp_path(&format!("unit_{}", target.label()));
+            let report = engine
+                .export_llvm_cross_target(target, &out_dir)
+                .expect("cross export");
+            assert!(!report.generated_files.is_empty());
+            assert!(report.total_bytes > 0);
+            let _ = std::fs::remove_dir_all(&out_dir);
+        }
+
+        let elf_path = unique_studio_temp_path("unit_llvm_oz");
+        let elf_report = engine
+            .compile_llvm_native_elf(LlvmOptLevel::EnergyOz, &elf_path)
+            .expect("compile_llvm_native_elf");
+        let elf_bytes = std::fs::read(&elf_path).expect("read ELF");
+        let _ = std::fs::remove_file(&elf_path);
+        assert!(elf_bytes.starts_with(b"\x7fELF"));
+        assert_eq!(elf_report.stdout_output.trim(), "42");
+    }
+
+    #[test]
+    fn tab6_workspace_load_lockfile_and_tests() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        let ws_dir = unique_studio_temp_path("unit_ws");
+        let report = engine
+            .run_workspace_project_check(&ws_dir)
+            .expect("workspace check");
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        assert_eq!(report.total, 1);
+        assert_eq!(report.passed, 1);
+        assert_eq!(report.failed, 0);
+        assert_eq!(engine.workspace_check.module_count, 2);
     }
 }

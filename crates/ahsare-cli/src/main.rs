@@ -121,6 +121,73 @@ fn main() {
             }
             commands::cmd_inspect(file, lang)
         }
+        "test" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing directory argument for 'test'");
+                commands::print_help();
+                std::process::exit(1);
+            }
+            commands::cmd_test(&args[2])
+        }
+        "export" => {
+            // ahsare export <file.ahs> --target <android|ios|webgpu|mcu|llvm-native> -o <out_dir_or_bin>
+            let mut file_path = None;
+            let mut target = None;
+            let mut out_path = None;
+
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--target" => {
+                        if i + 1 < args.len() {
+                            target = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            return eprintln!("Error: Missing value for --target");
+                        }
+                    }
+                    "-o" => {
+                        if i + 1 < args.len() {
+                            out_path = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            return eprintln!("Error: Missing value for -o");
+                        }
+                    }
+                    other => {
+                        if file_path.is_none() {
+                            file_path = Some(other.to_string());
+                        }
+                        i += 1;
+                    }
+                }
+            }
+
+            let file = match file_path {
+                Some(f) => f,
+                None => {
+                    eprintln!("Error: Missing source file argument for 'export'");
+                    commands::print_help();
+                    std::process::exit(1);
+                }
+            };
+            let tgt = match target {
+                Some(t) => t,
+                None => {
+                    eprintln!("Error: Missing --target argument for 'export'");
+                    std::process::exit(1);
+                }
+            };
+            let out = match out_path {
+                Some(o) => o,
+                None => {
+                    eprintln!("Error: Missing -o argument for 'export'");
+                    std::process::exit(1);
+                }
+            };
+
+            commands::cmd_export(&file, &tgt, &out)
+        }
         unknown => {
             eprintln!("Error: Unknown command '{}'", unknown);
             commands::print_help();
