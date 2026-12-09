@@ -1,0 +1,614 @@
+//! Bilingual (Turkish + English) indentation-aware lexer for Ahsare.
+
+use crate::LangError;
+
+/// Bilingual keywords supported interchangeably in English and Turkish.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Keyword {
+    Fn,
+    Let,
+    Var,
+    Sync,
+    If,
+    Else,
+    While,
+    Return,
+    View,
+    Route,
+    Uses,
+    Secret,
+    True,
+    False,
+    And,
+    Or,
+    Not,
+    Print,
+}
+
+/// Segment inside a lexed string token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StrPart {
+    /// Literal text.
+    Lit(String),
+    /// Unparsed expression source inside `{...}` along with its 1-based line number.
+    Expr { src: String, line: usize },
+}
+
+/// Lexical token kinds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TokenKind {
+    // Structural / Indentation
+    Indent,
+    Dedent,
+    Newline,
+    Eof,
+
+    // Keywords & Identifiers
+    Kw(Keyword),
+    Ident(String),
+
+    // Literals
+    Int(i64),
+    Float(f64),
+    Str(Vec<StrPart>),
+
+    // Operators & Delimiters
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    PlusEq,
+    MinusEq,
+    Eq,
+    EqEq,
+    BangEq,
+    Bang,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    AmpAmp,
+    PipePipe,
+    LParen,
+    RParen,
+    Colon,
+    Comma,
+    DotDot,
+    Arrow,
+}
+
+/// A single token with its 1-based source line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub line: usize,
+}
+
+/// Tokenizes Ahsare source code with Python-style indentation tracking.
+pub fn lex(src: &str) -> Result<Vec<Token>, LangError> {
+    lex_with_base_line(src, 1, true)
+}
+
+/// Tokenizes an inline expression snippet (e.g. inside `{...}` interpolation) without indentation tokens.
+pub fn lex_inline_expr(src: &str, base_line: usize) -> Result<Vec<Token>, LangError> {
+    lex_with_base_line(src, base_line, false)
+}
+
+fn lex_with_base_line(
+    src: &str,
+    base_line: usize,
+    track_indentation: bool,
+) -> Result<Vec<Token>, LangError> {
+    let mut tokens = Vec::new();
+    let mut indent_stack: Vec<usize> = vec![0];
+    let mut paren_depth: usize = 0;
+
+    let lines: Vec<&str> = src.split('\n').collect();
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let line_no = base_line + idx;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+
+        let chars: Vec<char> = line.chars().collect();
+        let mut pos = 0;
+        let mut indent = 0usize;
+
+        while pos < chars.len() {
+            match chars[pos] {
+                ' ' => {
+                    indent += 1;
+                    pos += 1;
+                }
+                '\t' => {
+                    indent += 4;
+                    pos += 1;
+                }
+                _ => break,
+            }
+        }
+
+        // Skip blank lines or comment-only lines (`# ...` or `// ...`).
+        if pos >= chars.len()
+            || chars[pos] == '#'
+            || (chars[pos] == '/' && pos + 1 < chars.len() && chars[pos + 1] == '/')
+        {
+            continue;
+        }
+
+        if track_indentation && paren_depth == 0 {
+            let current_indent = *indent_stack.last().unwrap_or(&0);
+            if indent > current_indent {
+                indent_stack.push(indent);
+                tokens.push(Token {
+                    kind: TokenKind::Indent,
+                    line: line_no,
+                });
+            } else if indent < current_indent {
+                while indent < *indent_stack.last().unwrap_or(&0) {
+                    indent_stack.pop();
+                    tokens.push(Token {
+                        kind: TokenKind::Dedent,
+                        line: line_no,
+                    });
+                }
+                if *indent_stack.last().unwrap_or(&0) != indent {
+                    return Err(LangError::LexError {
+                        line: line_no,
+                        msg: format!("Inconsistent indentation (got {indent} spaces)"),
+                    });
+                }
+            }
+        }
+
+        let line_start_tok_count = tokens.len();
+
+        while pos < chars.len() {
+            let ch = chars[pos];
+
+            if ch == ' ' || ch == '\t' {
+                pos += 1;
+                continue;
+            }
+
+            // Line comments
+            if ch == '#' || (ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '/') {
+                break;
+            }
+
+            match ch {
+                '(' => {
+                    paren_depth += 1;
+                    tokens.push(Token {
+                        kind: TokenKind::LParen,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                ')' => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                    tokens.push(Token {
+                        kind: TokenKind::RParen,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                ':' => {
+                    tokens.push(Token {
+                        kind: TokenKind::Colon,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                ',' => {
+                    tokens.push(Token {
+                        kind: TokenKind::Comma,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                '.' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '.' {
+                        tokens.push(Token {
+                            kind: TokenKind::DotDot,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        return Err(LangError::LexError {
+                            line: line_no,
+                            msg: "Unexpected `.` (expected `..` or decimal number)".into(),
+                        });
+                    }
+                }
+                '+' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::PlusEq,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Plus,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
+                }
+                '-' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::MinusEq,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else if pos + 1 < chars.len() && chars[pos + 1] == '>' {
+                        tokens.push(Token {
+                            kind: TokenKind::Arrow,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Minus,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
+                }
+                '*' => {
+                    tokens.push(Token {
+                        kind: TokenKind::Star,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                '/' => {
+                    tokens.push(Token {
+                        kind: TokenKind::Slash,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                '%' => {
+                    tokens.push(Token {
+                        kind: TokenKind::Percent,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                '=' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::EqEq,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Eq,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
+                }
+                '!' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::BangEq,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Bang,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
+                }
+                '<' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::Le,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Lt,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
+                }
+                '>' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::Ge,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Gt,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
+                }
+                '&' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '&' {
+                        tokens.push(Token {
+                            kind: TokenKind::AmpAmp,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        return Err(LangError::LexError {
+                            line: line_no,
+                            msg: "Unexpected `&` (use `and` / `ve` or `&&`)".into(),
+                        });
+                    }
+                }
+                '|' => {
+                    if pos + 1 < chars.len() && chars[pos + 1] == '|' {
+                        tokens.push(Token {
+                            kind: TokenKind::PipePipe,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        return Err(LangError::LexError {
+                            line: line_no,
+                            msg: "Unexpected `|` (use `or` / `veya` or `||`)".into(),
+                        });
+                    }
+                }
+                '"' => {
+                    let (parts, next_pos) = lex_string(&chars, pos + 1, line_no)?;
+                    tokens.push(Token {
+                        kind: TokenKind::Str(parts),
+                        line: line_no,
+                    });
+                    pos = next_pos;
+                }
+                c if c.is_ascii_digit() => {
+                    let (tok, next_pos) = lex_number(&chars, pos, line_no)?;
+                    tokens.push(tok);
+                    pos = next_pos;
+                }
+                c if is_ident_start(c) => {
+                    let start = pos;
+                    pos += 1;
+                    while pos < chars.len() && is_ident_continue(chars[pos]) {
+                        pos += 1;
+                    }
+                    let word: String = chars[start..pos].iter().collect();
+                    let kind = match keyword_from_str(&word) {
+                        Some(kw) => TokenKind::Kw(kw),
+                        None => TokenKind::Ident(word),
+                    };
+                    tokens.push(Token {
+                        kind,
+                        line: line_no,
+                    });
+                }
+                other => {
+                    return Err(LangError::LexError {
+                        line: line_no,
+                        msg: format!("Unexpected character `{other}`"),
+                    });
+                }
+            }
+        }
+
+        if track_indentation && paren_depth == 0 && tokens.len() > line_start_tok_count {
+            tokens.push(Token {
+                kind: TokenKind::Newline,
+                line: line_no,
+            });
+        }
+    }
+
+    if track_indentation {
+        let eof_line = base_line + lines.len().saturating_sub(1);
+        while indent_stack.len() > 1 {
+            indent_stack.pop();
+            tokens.push(Token {
+                kind: TokenKind::Dedent,
+                line: eof_line,
+            });
+        }
+    }
+
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        line: base_line + lines.len().saturating_sub(1),
+    });
+    Ok(tokens)
+}
+
+fn is_ident_start(ch: char) -> bool {
+    ch.is_alphabetic() || ch == '_'
+}
+
+fn is_ident_continue(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn keyword_from_str(word: &str) -> Option<Keyword> {
+    match word {
+        "fn" | "işlev" => Some(Keyword::Fn),
+        "let" | "tanım" => Some(Keyword::Let),
+        "var" | "değişken" => Some(Keyword::Var),
+        "sync" | "eşzamanlı" => Some(Keyword::Sync),
+        "if" | "eğer" => Some(Keyword::If),
+        "else" | "değilse" => Some(Keyword::Else),
+        "while" | "döngü" => Some(Keyword::While),
+        "return" | "döndür" => Some(Keyword::Return),
+        "view" | "ekran" => Some(Keyword::View),
+        "route" | "rota" => Some(Keyword::Route),
+        "uses" | "yetki" => Some(Keyword::Uses),
+        "secret" | "gizli" => Some(Keyword::Secret),
+        "true" | "doğru" => Some(Keyword::True),
+        "false" | "yanlış" => Some(Keyword::False),
+        "and" | "ve" => Some(Keyword::And),
+        "or" | "veya" => Some(Keyword::Or),
+        "not" | "değil" => Some(Keyword::Not),
+        "print" | "yaz" => Some(Keyword::Print),
+        _ => None,
+    }
+}
+
+fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, usize), LangError> {
+    let mut pos = start;
+    let mut raw = String::new();
+    let mut is_float = false;
+
+    while pos < chars.len() {
+        let c = chars[pos];
+        if c.is_ascii_digit() {
+            raw.push(c);
+            pos += 1;
+        } else if c == '_' {
+            pos += 1;
+        } else if c == '.' && !is_float && pos + 1 < chars.len() && chars[pos + 1].is_ascii_digit()
+        {
+            is_float = true;
+            raw.push('.');
+            pos += 1;
+        } else {
+            break;
+        }
+    }
+
+    if is_float {
+        let val = raw.parse::<f64>().map_err(|e| LangError::LexError {
+            line: line_no,
+            msg: format!("Invalid float literal `{raw}`: {e}"),
+        })?;
+        Ok((
+            Token {
+                kind: TokenKind::Float(val),
+                line: line_no,
+            },
+            pos,
+        ))
+    } else {
+        let val = raw.parse::<i64>().map_err(|e| LangError::LexError {
+            line: line_no,
+            msg: format!("Invalid integer literal `{raw}`: {e}"),
+        })?;
+        Ok((
+            Token {
+                kind: TokenKind::Int(val),
+                line: line_no,
+            },
+            pos,
+        ))
+    }
+}
+
+fn lex_string(
+    chars: &[char],
+    mut pos: usize,
+    line_no: usize,
+) -> Result<(Vec<StrPart>, usize), LangError> {
+    let mut parts = Vec::new();
+    let mut current_lit = String::new();
+
+    while pos < chars.len() {
+        let c = chars[pos];
+        match c {
+            '"' => {
+                if !current_lit.is_empty() {
+                    parts.push(StrPart::Lit(current_lit));
+                }
+                return Ok((parts, pos + 1));
+            }
+            '\\' => {
+                pos += 1;
+                if pos >= chars.len() {
+                    return Err(LangError::LexError {
+                        line: line_no,
+                        msg: "Unterminated escape sequence in string".into(),
+                    });
+                }
+                let esc = chars[pos];
+                match esc {
+                    'n' => current_lit.push('\n'),
+                    't' => current_lit.push('\t'),
+                    'r' => current_lit.push('\r'),
+                    '\\' => current_lit.push('\\'),
+                    '"' => current_lit.push('"'),
+                    '{' => current_lit.push('{'),
+                    '}' => current_lit.push('}'),
+                    other => {
+                        return Err(LangError::LexError {
+                            line: line_no,
+                            msg: format!("Unknown escape sequence `\\{other}`"),
+                        });
+                    }
+                }
+                pos += 1;
+            }
+            '{' => {
+                if !current_lit.is_empty() {
+                    parts.push(StrPart::Lit(std::mem::take(&mut current_lit)));
+                }
+                pos += 1;
+                let expr_start = pos;
+                let mut brace_depth = 1usize;
+                let mut in_nested_str = false;
+                while pos < chars.len() && brace_depth > 0 {
+                    let ic = chars[pos];
+                    if in_nested_str {
+                        if ic == '\\' && pos + 1 < chars.len() {
+                            pos += 2;
+                            continue;
+                        }
+                        if ic == '"' {
+                            in_nested_str = false;
+                        }
+                    } else {
+                        match ic {
+                            '"' => in_nested_str = true,
+                            '{' => brace_depth += 1,
+                            '}' => {
+                                brace_depth -= 1;
+                                if brace_depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    pos += 1;
+                }
+                if brace_depth != 0 {
+                    return Err(LangError::LexError {
+                        line: line_no,
+                        msg: "Unterminated `{...}` interpolation in string".into(),
+                    });
+                }
+                let expr_src: String = chars[expr_start..pos].iter().collect();
+                parts.push(StrPart::Expr {
+                    src: expr_src,
+                    line: line_no,
+                });
+                pos += 1; // skip '}'
+            }
+            other => {
+                current_lit.push(other);
+                pos += 1;
+            }
+        }
+    }
+
+    Err(LangError::LexError {
+        line: line_no,
+        msg: "Unterminated string literal".into(),
+    })
+}

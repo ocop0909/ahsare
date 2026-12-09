@@ -1,0 +1,556 @@
+//! Runtime values, dimensional algebra, and secret-taint propagation for Ahsare.
+
+use crate::LangError;
+use ahsare_ast::DimVec;
+use std::fmt;
+
+/// Runtime value in the Ahsare interpreter.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Value {
+    /// 64-bit signed integer.
+    Int(i64),
+    /// 64-bit floating-point number.
+    Float(f64),
+    /// Boolean value.
+    Bool(bool),
+    /// UTF-8 string value.
+    Str(String),
+    /// Unit value `()`.
+    Unit,
+    /// Physical or domain quantity with a 7-element [`DimVec`] and unit label.
+    Qty {
+        /// Numeric magnitude.
+        raw: f64,
+        /// Physical/domain dimensional exponents.
+        dim: DimVec,
+        /// Human-readable unit label (e.g. `"Meter"`, `"USD"`, `"Meter/Second"`).
+        label: String,
+    },
+    /// Secret-tainted value that cannot be logged, interpolated, or exposed externally.
+    Secret(Box<Value>),
+}
+
+impl Value {
+    /// Returns `true` if the value is wrapped in [`Value::Secret`].
+    pub fn is_secret(&self) -> bool {
+        matches!(self, Value::Secret(_))
+    }
+
+    /// Returns the dimensional vector of numeric/quantity values (`SCALAR` for `Int`/`Float`).
+    pub fn dim(&self) -> Option<DimVec> {
+        match self {
+            Value::Int(_) | Value::Float(_) => Some(DimVec::SCALAR),
+            Value::Qty { dim, .. } => Some(*dim),
+            Value::Secret(inner) => inner.dim(),
+            _ => None,
+        }
+    }
+
+    /// Converts this value into a user-facing string, rejecting [`Value::Secret`] values.
+    pub fn to_observable_string(&self, context: &str) -> Result<String, LangError> {
+        if self.is_secret() {
+            return Err(LangError::SecretLeak(format!(
+                "Cannot expose secret value in {context}"
+            )));
+        }
+        Ok(self.to_string())
+    }
+
+    /// Extracts an `i64` for integer UI bindings (like `Slider`).
+    pub fn as_i64(&self) -> Result<i64, LangError> {
+        match self {
+            Value::Int(n) => Ok(*n),
+            Value::Float(f) => Ok(*f as i64),
+            Value::Qty { raw, .. } => Ok(*raw as i64),
+            Value::Secret(_) => Err(LangError::SecretLeak(
+                "Cannot expose secret value as integer UI binding".into(),
+            )),
+            other => Err(LangError::RuntimeError(format!(
+                "Expected integer value, found {other:?}"
+            ))),
+        }
+    }
+
+    /// Extracts an `f64` for numeric UI bindings (like `Progress`).
+    pub fn as_f64(&self) -> Result<f64, LangError> {
+        match self {
+            Value::Int(n) => Ok(*n as f64),
+            Value::Float(f) => Ok(*f),
+            Value::Qty { raw, .. } => Ok(*raw),
+            Value::Secret(_) => Err(LangError::SecretLeak(
+                "Cannot expose secret value as numeric UI binding".into(),
+            )),
+            other => Err(LangError::RuntimeError(format!(
+                "Expected numeric value, found {other:?}"
+            ))),
+        }
+    }
+
+    /// Extracts a `bool` for control-flow conditions.
+    pub fn as_bool(&self) -> Result<bool, LangError> {
+        match self {
+            Value::Bool(b) => Ok(*b),
+            Value::Secret(_) => Err(LangError::SecretLeak(
+                "Cannot branch on secret value".into(),
+            )),
+            other => Err(LangError::RuntimeError(format!(
+                "Expected boolean value, found {other:?}"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Int(n) => write!(f, "{n}"),
+            Value::Float(x) => write!(f, "{x}"),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::Str(s) => write!(f, "{s}"),
+            Value::Unit => write!(f, "()"),
+            Value::Qty { raw, label, .. } => write!(f, "{raw} {label}"),
+            Value::Secret(_) => f.write_str("<secret>"),
+        }
+    }
+}
+
+/// Formats a [`DimVec`] into a human-readable unit string (e.g. `"Meter/Second"`).
+pub fn format_dim(dim: DimVec) -> String {
+    if dim.is_scalar() {
+        return "Scalar".to_string();
+    }
+    const NAMES: [&str; 7] = [
+        "Meter",
+        "Kilogram",
+        "Second",
+        "Ampere",
+        "Kelvin",
+        "USD",
+        "Byte",
+    ];
+    let mut num = Vec::new();
+    let mut den = Vec::new();
+    for (i, &exp) in dim.0.iter().enumerate() {
+        if exp > 0 {
+            if exp == 1 {
+                num.push(NAMES[i].to_string());
+            } else {
+                num.push(format!("{}^{}", NAMES[i], exp));
+            }
+        } else if exp < 0 {
+            let abs = -exp;
+            if abs == 1 {
+                den.push(NAMES[i].to_string());
+            } else {
+                den.push(format!("{}^{}", NAMES[i], abs));
+            }
+        }
+    }
+    let num_str = if num.is_empty() {
+        "1".to_string()
+    } else {
+        num.join("*")
+    };
+    if den.is_empty() {
+        num_str
+    } else {
+        format!("{}/{}", num_str, den.join("*"))
+    }
+}
+
+/// Looks up a physical/currency unit literal name and returns `(DimVec, canonical_label)`.
+pub fn resolve_unit_name(name: &str) -> Option<(DimVec, &'static str)> {
+    match name {
+        "Meter" | "Meters" | "Metre" | "m" => Some((DimVec::METER, "Meter")),
+        "Kilogram" | "Kilograms" | "kg" => Some((DimVec::KILOGRAM, "Kilogram")),
+        "Second" | "Seconds" | "Saniye" | "s" => Some((DimVec::SECOND, "Second")),
+        "Ampere" | "Amperes" | "Amper" | "A" => Some((DimVec::AMPERE, "Ampere")),
+        "Kelvin" | "K" => Some((DimVec::KELVIN, "Kelvin")),
+        "USD" | "Usd" | "Dolar" => Some((DimVec::USD, "USD")),
+        "Byte" | "Bytes" | "Bayt" => Some((DimVec::BYTE, "Byte")),
+        _ => None,
+    }
+}
+
+/// Evaluates unary negation `-val`.
+pub fn eval_neg(val: Value) -> Result<Value, LangError> {
+    match val {
+        Value::Secret(inner) => Ok(Value::Secret(Box::new(eval_neg(*inner)?))),
+        Value::Int(n) => n
+            .checked_neg()
+            .map(Value::Int)
+            .ok_or_else(|| LangError::RuntimeError("Integer overflow on negation".into())),
+        Value::Float(f) => Ok(Value::Float(-f)),
+        Value::Qty { raw, dim, label } => Ok(Value::Qty {
+            raw: -raw,
+            dim,
+            label,
+        }),
+        other => Err(LangError::RuntimeError(format!(
+            "Cannot negate value {other:?}"
+        ))),
+    }
+}
+
+/// Evaluates unary logical NOT `not val` / `değil val`.
+pub fn eval_not(val: Value) -> Result<Value, LangError> {
+    match val {
+        Value::Secret(inner) => Ok(Value::Secret(Box::new(eval_not(*inner)?))),
+        Value::Bool(b) => Ok(Value::Bool(!b)),
+        other => Err(LangError::RuntimeError(format!(
+            "Cannot apply logical `not` to {other:?}"
+        ))),
+    }
+}
+
+/// Evaluates binary arithmetic (`+`, `-`, `*`, `/`, `%`) with dimensional checking.
+pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangError> {
+    if left.is_secret() || right.is_secret() {
+        let l = match left {
+            Value::Secret(inner) => *inner,
+            other => other,
+        };
+        let r = match right {
+            Value::Secret(inner) => *inner,
+            other => other,
+        };
+        return Ok(Value::Secret(Box::new(eval_arith(op, l, r)?)));
+    }
+
+    match (op, left, right) {
+        // String concatenation for `+`
+        ("+", Value::Str(l), Value::Str(r)) => Ok(Value::Str(format!("{l}{r}"))),
+
+        // Int x Int
+        ("+", Value::Int(l), Value::Int(r)) => l
+            .checked_add(r)
+            .map(Value::Int)
+            .ok_or_else(|| LangError::RuntimeError("Integer overflow".into())),
+        ("-", Value::Int(l), Value::Int(r)) => l
+            .checked_sub(r)
+            .map(Value::Int)
+            .ok_or_else(|| LangError::RuntimeError("Integer overflow".into())),
+        ("*", Value::Int(l), Value::Int(r)) => l
+            .checked_mul(r)
+            .map(Value::Int)
+            .ok_or_else(|| LangError::RuntimeError("Integer overflow".into())),
+        ("/", Value::Int(l), Value::Int(r)) => {
+            if r == 0 {
+                Err(LangError::RuntimeError("Division by zero".into()))
+            } else {
+                Ok(Value::Int(l / r))
+            }
+        }
+        ("%", Value::Int(l), Value::Int(r)) => {
+            if r == 0 {
+                Err(LangError::RuntimeError("Modulo by zero".into()))
+            } else {
+                Ok(Value::Int(l % r))
+            }
+        }
+
+        // Float / mixed Int-Float scalars
+        ("+" | "-" | "*" | "/" | "%", Value::Float(l), Value::Int(r)) => {
+            eval_float_arith(op, l, r as f64)
+        }
+        ("+" | "-" | "*" | "/" | "%", Value::Int(l), Value::Float(r)) => {
+            eval_float_arith(op, l as f64, r)
+        }
+        ("+" | "-" | "*" | "/" | "%", Value::Float(l), Value::Float(r)) => {
+            eval_float_arith(op, l, r)
+        }
+
+        // Qty + Qty / Qty - Qty
+        (
+            "+" | "-",
+            Value::Qty {
+                raw: lr,
+                dim: ld,
+                label,
+            },
+            Value::Qty {
+                raw: rr, dim: rd, ..
+            },
+        ) => {
+            if ld != rd {
+                return Err(LangError::DimensionMismatch {
+                    left: ld,
+                    right: rd,
+                    op: op.to_string(),
+                });
+            }
+            let raw = if op == "+" { lr + rr } else { lr - rr };
+            Ok(Value::Qty {
+                raw,
+                dim: ld,
+                label,
+            })
+        }
+
+        // Qty +/- Scalar mismatch (unless Qty itself is scalar)
+        ("+" | "-", Value::Qty { dim: ld, .. }, Value::Int(_) | Value::Float(_))
+            if !ld.is_scalar() =>
+        {
+            Err(LangError::DimensionMismatch {
+                left: ld,
+                right: DimVec::SCALAR,
+                op: op.to_string(),
+            })
+        }
+        ("+" | "-", Value::Int(_) | Value::Float(_), Value::Qty { dim: rd, .. })
+            if !rd.is_scalar() =>
+        {
+            Err(LangError::DimensionMismatch {
+                left: DimVec::SCALAR,
+                right: rd,
+                op: op.to_string(),
+            })
+        }
+        (
+            op_s @ ("+" | "-"),
+            Value::Qty { raw: lr, dim: ld, .. },
+            Value::Int(r),
+        ) if ld.is_scalar() => eval_float_arith(op_s, lr, r as f64),
+        (
+            op_s @ ("+" | "-"),
+            Value::Qty { raw: lr, dim: ld, .. },
+            Value::Float(r),
+        ) if ld.is_scalar() => eval_float_arith(op_s, lr, r),
+
+        // Qty * Qty / Qty / Qty
+        (
+            "*",
+            Value::Qty {
+                raw: lr, dim: ld, ..
+            },
+            Value::Qty {
+                raw: rr, dim: rd, ..
+            },
+        ) => {
+            let dim = ld.mul_dims(rd);
+            let raw = lr * rr;
+            if dim.is_scalar() {
+                Ok(Value::Float(raw))
+            } else {
+                Ok(Value::Qty {
+                    raw,
+                    dim,
+                    label: format_dim(dim),
+                })
+            }
+        }
+        (
+            "/",
+            Value::Qty {
+                raw: lr, dim: ld, ..
+            },
+            Value::Qty {
+                raw: rr, dim: rd, ..
+            },
+        ) => {
+            if rr == 0.0 {
+                return Err(LangError::RuntimeError("Division by zero".into()));
+            }
+            let dim = ld.div_dims(rd);
+            let raw = lr / rr;
+            if dim.is_scalar() {
+                Ok(Value::Float(raw))
+            } else {
+                Ok(Value::Qty {
+                    raw,
+                    dim,
+                    label: format_dim(dim),
+                })
+            }
+        }
+
+        // Scalar * Qty / Qty * Scalar / Qty / Scalar / Scalar / Qty
+        ("*", Value::Qty { raw, dim, label }, Value::Int(s)) => Ok(Value::Qty {
+            raw: raw * (s as f64),
+            dim,
+            label,
+        }),
+        ("*", Value::Qty { raw, dim, label }, Value::Float(s)) => Ok(Value::Qty {
+            raw: raw * s,
+            dim,
+            label,
+        }),
+        ("*", Value::Int(s), Value::Qty { raw, dim, label }) => Ok(Value::Qty {
+            raw: (s as f64) * raw,
+            dim,
+            label,
+        }),
+        ("*", Value::Float(s), Value::Qty { raw, dim, label }) => Ok(Value::Qty {
+            raw: s * raw,
+            dim,
+            label,
+        }),
+        ("/", Value::Qty { raw, dim, label }, Value::Int(s)) => {
+            if s == 0 {
+                return Err(LangError::RuntimeError("Division by zero".into()));
+            }
+            Ok(Value::Qty {
+                raw: raw / (s as f64),
+                dim,
+                label,
+            })
+        }
+        ("/", Value::Qty { raw, dim, label }, Value::Float(s)) => {
+            if s == 0.0 {
+                return Err(LangError::RuntimeError("Division by zero".into()));
+            }
+            Ok(Value::Qty {
+                raw: raw / s,
+                dim,
+                label,
+            })
+        }
+        ("/", Value::Int(s), Value::Qty { raw, dim, .. }) => {
+            if raw == 0.0 {
+                return Err(LangError::RuntimeError("Division by zero".into()));
+            }
+            let new_dim = DimVec::SCALAR.div_dims(dim);
+            Ok(Value::Qty {
+                raw: (s as f64) / raw,
+                dim: new_dim,
+                label: format_dim(new_dim),
+            })
+        }
+        ("/", Value::Float(s), Value::Qty { raw, dim, .. }) => {
+            if raw == 0.0 {
+                return Err(LangError::RuntimeError("Division by zero".into()));
+            }
+            let new_dim = DimVec::SCALAR.div_dims(dim);
+            Ok(Value::Qty {
+                raw: s / raw,
+                dim: new_dim,
+                label: format_dim(new_dim),
+            })
+        }
+
+        (op_s, l, r) => Err(LangError::RuntimeError(format!(
+            "Unsupported operands for `{op_s}`: {l:?} and {r:?}"
+        ))),
+    }
+}
+
+fn eval_float_arith(op: &str, l: f64, r: f64) -> Result<Value, LangError> {
+    match op {
+        "+" => Ok(Value::Float(l + r)),
+        "-" => Ok(Value::Float(l - r)),
+        "*" => Ok(Value::Float(l * r)),
+        "/" => {
+            if r == 0.0 {
+                Err(LangError::RuntimeError("Division by zero".into()))
+            } else {
+                Ok(Value::Float(l / r))
+            }
+        }
+        "%" => {
+            if r == 0.0 {
+                Err(LangError::RuntimeError("Modulo by zero".into()))
+            } else {
+                Ok(Value::Float(l % r))
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Evaluates comparison operators (`==`, `!=`, `<`, `<=`, `>`, `>=`).
+pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError> {
+    if left.is_secret() || right.is_secret() {
+        let l = match left {
+            Value::Secret(inner) => *inner,
+            other => other,
+        };
+        let r = match right {
+            Value::Secret(inner) => *inner,
+            other => other,
+        };
+        return match op {
+            "==" | "!=" => eval_cmp(op, l, r),
+            _ => Err(LangError::SecretLeak(format!(
+                "Ordering comparison `{op}` is disallowed on secret values"
+            ))),
+        };
+    }
+
+    match (left, right) {
+        (Value::Int(l), Value::Int(r)) => Ok(Value::Bool(cmp_ord(op, l.cmp(&r)))),
+        (Value::Float(l), Value::Float(r)) => cmp_f64(op, l, r),
+        (Value::Int(l), Value::Float(r)) => cmp_f64(op, l as f64, r),
+        (Value::Float(l), Value::Int(r)) => cmp_f64(op, l, r as f64),
+        (Value::Bool(l), Value::Bool(r)) => match op {
+            "==" => Ok(Value::Bool(l == r)),
+            "!=" => Ok(Value::Bool(l != r)),
+            _ => Err(LangError::RuntimeError(format!(
+                "Cannot apply `{op}` to booleans"
+            ))),
+        },
+        (Value::Str(l), Value::Str(r)) => Ok(Value::Bool(cmp_ord(op, l.cmp(&r)))),
+        (Value::Unit, Value::Unit) => match op {
+            "==" => Ok(Value::Bool(true)),
+            "!=" => Ok(Value::Bool(false)),
+            _ => Err(LangError::RuntimeError(format!(
+                "Cannot apply `{op}` to Unit"
+            ))),
+        },
+        (Value::Qty { raw: lr, dim: ld, .. }, Value::Qty { raw: rr, dim: rd, .. }) => {
+            if ld != rd {
+                return Err(LangError::DimensionMismatch {
+                    left: ld,
+                    right: rd,
+                    op: op.to_string(),
+                });
+            }
+            cmp_f64(op, lr, rr)
+        }
+        (Value::Qty { dim: ld, .. }, Value::Int(_) | Value::Float(_)) if !ld.is_scalar() => {
+            Err(LangError::DimensionMismatch {
+                left: ld,
+                right: DimVec::SCALAR,
+                op: op.to_string(),
+            })
+        }
+        (Value::Int(_) | Value::Float(_), Value::Qty { dim: rd, .. }) if !rd.is_scalar() => {
+            Err(LangError::DimensionMismatch {
+                left: DimVec::SCALAR,
+                right: rd,
+                op: op.to_string(),
+            })
+        }
+        (l, r) => match op {
+            "==" => Ok(Value::Bool(l == r)),
+            "!=" => Ok(Value::Bool(l != r)),
+            _ => Err(LangError::RuntimeError(format!(
+                "Cannot compare {l:?} and {r:?} with `{op}`"
+            ))),
+        },
+    }
+}
+
+fn cmp_ord(op: &str, ord: std::cmp::Ordering) -> bool {
+    match op {
+        "==" => ord == std::cmp::Ordering::Equal,
+        "!=" => ord != std::cmp::Ordering::Equal,
+        "<" => ord == std::cmp::Ordering::Less,
+        "<=" => ord != std::cmp::Ordering::Greater,
+        ">" => ord == std::cmp::Ordering::Greater,
+        ">=" => ord != std::cmp::Ordering::Less,
+        _ => unreachable!(),
+    }
+}
+
+fn cmp_f64(op: &str, l: f64, r: f64) -> Result<Value, LangError> {
+    let res = match op {
+        "==" => l == r,
+        "!=" => l != r,
+        "<" => l < r,
+        "<=" => l <= r,
+        ">" => l > r,
+        ">=" => l >= r,
+        _ => unreachable!(),
+    };
+    Ok(Value::Bool(res))
+}

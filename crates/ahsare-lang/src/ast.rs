@@ -1,0 +1,312 @@
+//! Surface AST definitions for the bilingual Ahsare language.
+
+use ahsare_ast::{CapabilityMask, DimVec};
+
+/// A complete parsed Ahsare source module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    /// Global `var` / `sync var` / `let` declarations in source order.
+    pub globals: Vec<GlobalVarDecl>,
+    /// Function (`fn` / `işlev`) declarations in source order.
+    pub functions: Vec<FnDecl>,
+    /// Interactive UI view (`view` / `ekran`) declarations in source order.
+    pub views: Vec<ViewDecl>,
+    /// HTTP route (`route` / `rota`) declarations in source order.
+    pub routes: Vec<RouteDecl>,
+}
+
+/// Optional static type annotation on bindings, parameters, or return types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypeAnn {
+    Int64,
+    Float64,
+    Bool,
+    Str,
+    Unit,
+    Qty(DimVec),
+    Secret(Box<TypeAnn>),
+}
+
+/// Top-level global variable declaration (`var`, `değişken`, `sync var`, `eşzamanlı`, `let`, `tanım`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlobalVarDecl {
+    /// Variable identifier.
+    pub name: String,
+    /// Whether this variable was declared with `sync` / `eşzamanlı`.
+    pub is_sync: bool,
+    /// Optional explicit type annotation.
+    pub ty: Option<TypeAnn>,
+    /// Initializer expression.
+    pub init: Expr,
+    /// 1-based source line.
+    pub line: usize,
+}
+
+/// Parameter in a function declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamDecl {
+    /// Parameter name.
+    pub name: String,
+    /// Optional explicit type annotation.
+    pub ty: Option<TypeAnn>,
+}
+
+/// Function declaration (`fn` / `işlev`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnDecl {
+    /// Function name.
+    pub name: String,
+    /// Parameter declarations.
+    pub params: Vec<ParamDecl>,
+    /// Optional explicit return type annotation.
+    pub return_type: Option<TypeAnn>,
+    /// Declared capability mask (`uses` / `yetki`).
+    pub capabilities: CapabilityMask,
+    /// Function body statements.
+    pub body: Vec<Stmt>,
+    /// 1-based source line.
+    pub line: usize,
+}
+
+/// Interactive UI view declaration (`view` / `ekran`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewDecl {
+    /// View name (e.g. `AnaEkran`).
+    pub name: String,
+    /// Child UI statements inside this view.
+    pub body: Vec<UiStmt>,
+    /// 1-based source line.
+    pub line: usize,
+}
+
+/// HTTP route declaration (`route` / `rota`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteDecl {
+    /// Uppercase HTTP method (e.g. `"GET"`, `"POST"`).
+    pub method: String,
+    /// Route path string (e.g. `"/api/durum"`).
+    pub path: String,
+    /// Statements executed when this route is dispatched.
+    pub body: Vec<Stmt>,
+    /// 1-based source line.
+    pub line: usize,
+}
+
+/// Action attached to a `Button` inside a `view` / `ekran` block.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ButtonAction {
+    /// Single statement or call executed on click (e.g. `|| sayac += 1`, `do: sayac = sayac + 1`, `artir()`).
+    Stmts(Vec<Stmt>),
+}
+
+/// Statements allowed inside `view` / `ekran` blocks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiStmt {
+    /// `Title(expr)`
+    Title { expr: Expr, line: usize },
+    /// `Text(expr)`
+    Text { expr: Expr, line: usize },
+    /// `Badge(expr)`
+    Badge { expr: Expr, line: usize },
+    /// `Button(label, action)`
+    Button {
+        label: Expr,
+        action: ButtonAction,
+        line: usize,
+    },
+    /// `Slider(label, var_name, min..max)`
+    Slider {
+        label: Expr,
+        var_name: String,
+        min: Expr,
+        max: Expr,
+        line: usize,
+    },
+    /// `Progress(label, value, max)`
+    Progress {
+        label: Expr,
+        value: Expr,
+        max: Expr,
+        line: usize,
+    },
+    /// Layout container (`Card:`, `VStack:`, `HStack:`)
+    Container {
+        kind: String,
+        children: Vec<UiStmt>,
+        line: usize,
+    },
+    /// Conditional UI rendering (`if` / `eğer`).
+    If {
+        cond: Expr,
+        then_body: Vec<UiStmt>,
+        else_body: Vec<UiStmt>,
+        line: usize,
+    },
+    /// Imperative statement inside view (e.g. `let` / `var` helper).
+    Stmt(Stmt),
+}
+
+/// Imperative statement in functions, routes, and button handlers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stmt {
+    /// `let x = expr` / `tanım x = expr` / `var x = expr` / `değişken x = expr`
+    Let {
+        name: String,
+        ty: Option<TypeAnn>,
+        value: Expr,
+        line: usize,
+    },
+    /// `x = expr`
+    Assign {
+        name: String,
+        value: Expr,
+        line: usize,
+    },
+    /// `x += expr` or `x -= expr`
+    CompoundAssign {
+        name: String,
+        op: CompoundOp,
+        value: Expr,
+        line: usize,
+    },
+    /// `if cond:` / `eğer cond:` ... `else:` / `değilse:`
+    If {
+        cond: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+        line: usize,
+    },
+    /// `while cond:` / `döngü cond:`
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+        line: usize,
+    },
+    /// `return expr` / `döndür expr`
+    Return {
+        value: Option<Expr>,
+        line: usize,
+    },
+    /// Expression statement (e.g. function call or `print(...)`).
+    Expr {
+        expr: Expr,
+        line: usize,
+    },
+}
+
+/// Compound assignment operators.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CompoundOp {
+    AddAssign,
+    SubAssign,
+}
+
+/// Unary operators.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+/// Binary operators.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl BinOp {
+    /// Symbolic string representation for diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+        }
+    }
+}
+
+/// Segment inside an interpolated string literal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InterpPart {
+    /// Literal text fragment.
+    Lit(String),
+    /// Embedded expression `{expr}`.
+    Expr(Expr),
+}
+
+/// Expression node in the surface AST.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    /// 64-bit integer literal.
+    IntLit(i64, usize),
+    /// 64-bit float literal.
+    FloatLit(f64, usize),
+    /// Boolean literal (`true`/`doğru`/`false`/`yanlış`).
+    BoolLit(bool, usize),
+    /// Plain string literal without interpolation.
+    StrLit(String, usize),
+    /// String literal with `{expr}` interpolation parts.
+    StrInterp(Vec<InterpPart>, usize),
+    /// Unit literal `()`.
+    UnitLit(usize),
+    /// Physical/currency quantity literal (e.g. `100 USD`, `50 Meter`).
+    QtyLit {
+        raw: f64,
+        dim: DimVec,
+        label: String,
+        line: usize,
+    },
+    /// Variable reference.
+    Var(String, usize),
+    /// Unary operation (`-x`, `not x`, `değil x`).
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+        line: usize,
+    },
+    /// Binary operation.
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+        line: usize,
+    },
+    /// Function call `name(args...)`.
+    Call {
+        name: String,
+        args: Vec<Expr>,
+        line: usize,
+    },
+    /// Secret taint wrapper `secret(expr)` / `gizli(expr)`.
+    Secret {
+        expr: Box<Expr>,
+        line: usize,
+    },
+    /// Log sink `print(expr, ...)` / `yaz(expr, ...)`.
+    Print {
+        args: Vec<Expr>,
+        line: usize,
+    },
+}

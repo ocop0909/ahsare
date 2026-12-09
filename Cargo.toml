@@ -13,12 +13,15 @@ members = [
     "crates/ahsare-polyglot",
     "crates/ahsare-cegis",
     "crates/ahsare-mesh",
+    "crates/ahsare-lang",
+    "crates/ahsare-net",
+    "crates/ahsare-packager",
     "crates/ahsare-studio",
 ]
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
 blake3 = "1.5"
@@ -42,3 +45,6 @@ ahsare-mlir = { path = "crates/ahsare-mlir" }
 ahsare-polyglot = { path = "crates/ahsare-polyglot" }
 ahsare-cegis = { path = "crates/ahsare-cegis" }
 ahsare-mesh = { path = "crates/ahsare-mesh" }
+ahsare-lang = { path = "crates/ahsare-lang" }
+ahsare-net = { path = "crates/ahsare-net" }
+ahsare-packager = { path = "crates/ahsare-packager" }

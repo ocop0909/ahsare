@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-ast"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bincode",
  "blake3",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-cegis"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-contracts",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-codegen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-contracts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-jit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "cranelift-codegen",
@@ -87,8 +87,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahsare-lang"
+version = "0.2.0"
+dependencies = [
+ "ahsare-ast",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahsare-mesh"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "blake3",
@@ -97,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-mlir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-codegen",
@@ -105,8 +113,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahsare-net"
+version = "0.2.0"
+dependencies = [
+ "ahsare-runtime",
+ "bincode",
+ "blake3",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ahsare-packager"
+version = "0.2.0"
+dependencies = [
+ "ahsare-ast",
+ "ahsare-mlir",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahsare-polyglot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -114,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-projection"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -122,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -130,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "bincode",
@@ -141,15 +169,18 @@ dependencies = [
 
 [[package]]
 name = "ahsare-studio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-cegis",
  "ahsare-codegen",
  "ahsare-contracts",
  "ahsare-jit",
+ "ahsare-lang",
  "ahsare-mesh",
  "ahsare-mlir",
+ "ahsare-net",
+ "ahsare-packager",
  "ahsare-polyglot",
  "ahsare-projection",
  "ahsare-runtime",
@@ -161,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-types"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",

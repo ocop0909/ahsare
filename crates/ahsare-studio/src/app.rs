@@ -2,15 +2,19 @@
 
 use crate::canvas;
 use crate::engine::{
-    ExportTarget, LiveAstOp, StudioEngine, StudioScenario, ViewMode, LIVE_KERNEL_SLOT,
+    ExportTarget, FreeformTemplate, LiveAstOp, StudioEngine, StudioScenario, ViewMode,
+    LIVE_KERNEL_SLOT,
 };
 use ahsare_ast::CapabilityMask;
 use ahsare_codegen::OptimizeProfile;
+use ahsare_lang::UiNode;
 use ahsare_mesh::HttpMethod;
 use ahsare_polyglot::PolyglotSandbox;
 use ahsare_projection::Lang;
 use eframe::egui::{self, Color32, RichText, Stroke};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Copy, Clone)]
 struct ThemePalette {
@@ -216,6 +220,370 @@ impl AhsareStudioApp {
             ui.add_space(2.0);
             ui.label(RichText::new(body).size(13.0).color(pal.text_primary));
         });
+    }
+
+    fn render_scenario_freeform(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
+        let is_tr = self.tr();
+        ui.columns(2, |columns| {
+            // Left Pane: 3 Template Chips + Live Monospaced Editor + Status + Export Buttons
+            pal.card_frame().show(&mut columns[0], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "✍️ Serbest Ahsare Kod Editörü (Canlı Sıcak Yama)"
+                    } else {
+                        "✍️ Freeform Ahsare Code Editor (Live Hot-Reload)"
+                    })
+                    .strong()
+                    .size(16.0)
+                    .color(pal.text_primary),
+                );
+                ui.add_space(4.0);
+
+                ui.label(
+                    RichText::new(if is_tr {
+                        "Hazır Başlangıç Şablonları (1 Tıkla Yükle):"
+                    } else {
+                        "Starter Templates (1-Click Load):"
+                    })
+                    .strong()
+                    .size(12.0)
+                    .color(pal.text_muted),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for tpl in FreeformTemplate::ALL {
+                        let active = self.engine.freeform.active_template == tpl;
+                        let label = tpl.label(self.engine.lang);
+                        let btn = if active {
+                            egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
+                                .fill(pal.accent_blue)
+                        } else {
+                            egui::Button::new(label)
+                        };
+                        if ui.add(btn).clicked() {
+                            self.engine.load_freeform_template(tpl);
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                let mut source_buf = self.engine.freeform.source.clone();
+                let resp = ui.add(
+                    egui::TextEdit::multiline(&mut source_buf)
+                        .font(egui::FontId::monospace(13.5))
+                        .code_editor()
+                        .desired_rows(16)
+                        .desired_width(f32::INFINITY),
+                );
+                if resp.changed() {
+                    self.engine.apply_freeform_source(&source_buf);
+                }
+
+                ui.add_space(6.0);
+                if let Some(err) = &self.engine.freeform.last_error {
+                    egui::Frame::none()
+                        .fill(pal.sub_card_bg)
+                        .stroke(Stroke::new(1.5_f32, pal.accent_red))
+                        .rounding(8.0)
+                        .inner_margin(egui::Margin::same(10.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(if is_tr {
+                                    "⚠ Derleme / Denetim Hatası (Önceki canlı uygulama korunuyor):"
+                                } else {
+                                    "⚠ Compile / Check Error (Previous live app preserved):"
+                                })
+                                .strong()
+                                .size(12.5)
+                                .color(pal.accent_red),
+                            );
+                            ui.label(
+                                RichText::new(err)
+                                    .monospace()
+                                    .size(12.5)
+                                    .color(pal.accent_red),
+                            );
+                        });
+                } else {
+                    pal.sub_card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(if is_tr {
+                                format!(
+                                    "✓ Derlendi ({:.2} ms) — Durum korundu",
+                                    self.engine.freeform.last_reload_ms
+                                )
+                            } else {
+                                format!(
+                                    "✓ Compiled ({:.2} ms) — State preserved",
+                                    self.engine.freeform.last_reload_ms
+                                )
+                            })
+                            .strong()
+                            .monospace()
+                            .size(13.0)
+                            .color(pal.accent_emerald),
+                        );
+                    });
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let web_btn = egui::Button::new(
+                        RichText::new("📦 Web Uygulaması (index.html)")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent_emerald);
+                    if ui.add(web_btn).clicked() {
+                        if let Err(err) =
+                            self.engine.export_freeform_web_html(Path::new("./index.html"))
+                        {
+                            self.engine.freeform.last_export_status = err;
+                        }
+                    }
+
+                    if ui.button("📦 .ahsr Kaydet").clicked() {
+                        if let Err(err) = self
+                            .engine
+                            .export_freeform_ahsr(Path::new("./freeform_app.ahsr"))
+                        {
+                            self.engine.freeform.last_export_status = err;
+                        }
+                    }
+                });
+
+                if !self.engine.freeform.last_export_status.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(&self.engine.freeform.last_export_status)
+                            .monospace()
+                            .small()
+                            .color(pal.accent_blue),
+                    );
+                }
+            });
+
+            // Right Pane: Real Interactive egui Widgets + Live HTTP Server & Logs
+            pal.card_frame().show(&mut columns[1], |ui| {
+                ui.label(
+                    RichText::new(if is_tr {
+                        "🚀 Canlı Uygulama (Gerçek Etkileşimli Bileşenler)"
+                    } else {
+                        "🚀 Live Application (Real Interactive Widgets)"
+                    })
+                    .strong()
+                    .size(16.0)
+                    .color(pal.text_primary),
+                );
+                ui.add_space(4.0);
+
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match self.engine.render_freeform_ui() {
+                        Ok(nodes) if nodes.is_empty() => {
+                            ui.label(
+                                RichText::new(if is_tr {
+                                    "Henüz `ekran AnaEkran():` bloğu yok — soldaki koda bir ekran ekleyin."
+                                } else {
+                                    "No `view` / `ekran` block yet — add one in the editor on the left."
+                                })
+                                .color(pal.text_muted),
+                            );
+                        }
+                        Ok(nodes) => {
+                            self.render_freeform_ui_nodes(ui, &nodes, pal);
+                        }
+                        Err(err) => {
+                            ui.label(
+                                RichText::new(format!("UI Çalıştırma Hatası: {err}"))
+                                    .monospace()
+                                    .color(pal.accent_red),
+                            );
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Compact Live HTTP Server & Network Log Card
+                pal.sub_card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(if is_tr {
+                            "🌐 Canlı HTTP Sunucusu & Ağ Günlüğü"
+                        } else {
+                            "🌐 Live HTTP Server & Network Log"
+                        })
+                        .strong()
+                        .size(14.0)
+                        .color(pal.text_primary),
+                    );
+                    ui.add_space(4.0);
+
+                    let running = self.engine.freeform.http_server.is_some();
+                    ui.horizontal_wrapped(|ui| {
+                        let toggle_label = if running {
+                            if is_tr {
+                                "⏹ Sunucuyu Durdur"
+                            } else {
+                                "⏹ Stop Server"
+                            }
+                        } else if is_tr {
+                            "▶ Sunucuyu Başlat"
+                        } else {
+                            "▶ Start Server"
+                        };
+                        let toggle_btn = egui::Button::new(
+                            RichText::new(toggle_label).strong().color(Color32::WHITE),
+                        )
+                        .fill(if running {
+                            pal.accent_red
+                        } else {
+                            pal.accent_emerald
+                        });
+                        if ui.add(toggle_btn).clicked() {
+                            if let Err(err) = self.engine.toggle_http_server() {
+                                self.engine.freeform.last_export_status = err;
+                            }
+                        }
+
+                        if let Some(url) = self.engine.freeform.http_url.clone() {
+                            ui.label(
+                                RichText::new(url)
+                                    .monospace()
+                                    .strong()
+                                    .color(pal.accent_blue),
+                            );
+                            if ui.button("⚡ GET /api/durum").clicked() {
+                                if let Some(srv) = &self.engine.freeform.http_server {
+                                    let _ = send_quick_local_http(srv.local_addr(), "GET", "/api/durum");
+                                }
+                            }
+                            if ui.button("⚡ POST /api/artir").clicked() {
+                                if let Some(srv) = &self.engine.freeform.http_server {
+                                    let _ = send_quick_local_http(srv.local_addr(), "POST", "/api/artir");
+                                }
+                            }
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    let logs = self.engine.freeform_http_logs();
+                    if logs.is_empty() {
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "Henüz HTTP isteği yok — sunucuyu başlatıp rotaları deneyebilirsiniz."
+                            } else {
+                                "No HTTP requests yet — start the server and hit your routes."
+                            })
+                            .small()
+                            .color(pal.text_muted),
+                        );
+                    } else {
+                        let start = logs.len().saturating_sub(6);
+                        for entry in &logs[start..] {
+                            let color = if entry.status < 400 {
+                                pal.accent_emerald
+                            } else {
+                                pal.accent_red
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {} -> {} ({} µs)",
+                                    entry.method, entry.path, entry.status, entry.latency_us
+                                ))
+                                .monospace()
+                                .small()
+                                .color(color),
+                            );
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn render_freeform_ui_nodes(&self, ui: &mut egui::Ui, nodes: &[UiNode], pal: ThemePalette) {
+        for node in nodes {
+            match node {
+                UiNode::Title(text) => {
+                    ui.heading(RichText::new(text).strong().color(pal.text_primary));
+                }
+                UiNode::Text(text) => {
+                    ui.label(RichText::new(text).size(13.5).color(pal.text_primary));
+                }
+                UiNode::Badge(text) => {
+                    egui::Frame::none()
+                        .fill(pal.guide_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.guide_border))
+                        .rounding(12.0)
+                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(text)
+                                    .small()
+                                    .strong()
+                                    .color(pal.accent_blue),
+                            );
+                        });
+                }
+                UiNode::Button { id, label } => {
+                    let btn = egui::Button::new(
+                        RichText::new(label).strong().color(Color32::WHITE),
+                    )
+                    .fill(pal.accent_blue);
+                    if ui.add(btn).clicked() {
+                        self.engine.dispatch_freeform_action(*id);
+                    }
+                }
+                UiNode::Slider {
+                    var_name,
+                    label,
+                    current,
+                    min,
+                    max,
+                } => {
+                    let mut val = *current;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{label}:")).strong());
+                        if ui.add(egui::Slider::new(&mut val, *min..=*max)).changed() {
+                            self.engine.set_freeform_var_i64(var_name, val);
+                        }
+                    });
+                }
+                UiNode::Progress { label, value, max } => {
+                    let frac = if *max > 0.0 {
+                        (*value / *max).clamp(0.0, 1.0) as f32
+                    } else {
+                        0.0
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{label}:")).small().color(pal.text_muted));
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .text(format!("{value:.0} / {max:.0}")),
+                        );
+                    });
+                }
+                UiNode::Container { kind, children } => {
+                    if kind == "Card" {
+                        pal.card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.render_freeform_ui_nodes(ui, children, pal);
+                        });
+                    } else if kind == "HStack" {
+                        ui.horizontal_wrapped(|ui| {
+                            self.render_freeform_ui_nodes(ui, children, pal);
+                        });
+                    } else {
+                        ui.vertical(|ui| {
+                            self.render_freeform_ui_nodes(ui, children, pal);
+                        });
+                    }
+                }
+            }
+        }
     }
 
     fn render_scenario_1(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
@@ -1500,6 +1868,7 @@ impl eframe::App for AhsareStudioApp {
                         ui.add_space(8.0);
 
                         match self.engine.active_scenario {
+                            StudioScenario::FreeformLiveIde => self.render_scenario_freeform(ui, pal),
                             StudioScenario::LiveHotPatch => self.render_scenario_1(ui, pal),
                             StudioScenario::AiCegisAndTensor => self.render_scenario_2(ui, pal),
                             StudioScenario::SecurityAndPolyglot => self.render_scenario_3(ui, pal),
@@ -1549,8 +1918,31 @@ fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
     ctx.set_style(style);
 }
 
+fn send_quick_local_http(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+) -> Result<String, std::io::Error> {
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+    let mut out = String::new();
+    let _ = stream.read_to_string(&mut out);
+    Ok(out)
+}
+
 fn scenario_guide(scenario: StudioScenario, lang: Lang) -> (&'static str, &'static str) {
     match (scenario, lang) {
+        (StudioScenario::FreeformLiveIde, Lang::Tr) => (
+            "Ne Yapıyor? -> Ne Dene?",
+            "Sol kutuya doğrudan Türkçe veya İngilizce Ahsare kodu yaz! Değişikliklerin sağdaki canlı uygulamaya anında yansır, canlı sayacın sıfırlanmaz. İstersen tek tıkla gerçek HTTP sunucusu başlat veya tek dosya Web uygulaması (index.html) olarak dışa aktar.",
+        ),
+        (StudioScenario::FreeformLiveIde, Lang::En) => (
+            "What It Does -> What To Try",
+            "Write Turkish or English Ahsare code directly in the left box! Changes hot-reload into the live app on the right without resetting live state. Start a real HTTP server in one click or export as a standalone Web app (index.html).",
+        ),
         (StudioScenario::LiveHotPatch, Lang::Tr) => (
             "Ne Yapıyor? -> Ne Dene?",
             "Burada kodun ikili AST olarak tutulur. Soldan işlemi değiştir (ör. Topla -> Çarp) veya fonksiyon adını değiştir: sağdaki canlı uygulama 1 milisaniyede güncellenir ama sayaç/geçmişin ASLA sıfırlanmaz!",

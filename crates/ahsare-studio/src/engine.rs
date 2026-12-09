@@ -10,6 +10,7 @@ use ahsare_contracts::{
     VerificationOutcome, WcetAnalyzer,
 };
 use ahsare_jit::{AhsareJit, AtomicDispatchTable};
+use ahsare_lang::{AhsareInterpreter, LangError, UiNode, Value};
 use ahsare_mesh::{
     HttpMethod, MeshExecutionReport, MeshNode, MeshTask, PlanetaryMesh, QueryEngine, QueryRecord,
     RouteDef, RouteTable,
@@ -18,6 +19,8 @@ use ahsare_mlir::{
     autodiff_mse_linear, compile_native_executable, emit_llvm_ir, emit_mlir_dialects,
     AutodiffResult, NativeBuildReport, Tensor2D,
 };
+use ahsare_net::{AhsareHttpServer, CrdtPeerSync, HttpLogEntry, RouteHandler};
+use ahsare_packager::{package_ahsr_bundle, package_standalone_web_app, PackageReport, WebWidgetSpec};
 use ahsare_polyglot::{ForeignEcosystem, ForeignImport, PolyglotSandbox};
 use ahsare_projection::{
     project_clean_code, project_mermaid_graph, semantic_diff, Lang, SemanticDiff,
@@ -27,7 +30,11 @@ use ahsare_runtime::{
 };
 use ahsare_store::{AhsareVault, Lang as StoreLang, NameIndex, RevocationLedger};
 use ahsare_types::{TypeChecker, TypeError};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Dispatch slot name used for the live JIT-compiled kernel function.
 pub const LIVE_KERNEL_SLOT: &str = "live_kernel";
@@ -35,19 +42,22 @@ pub const LIVE_KERNEL_SLOT: &str = "live_kernel";
 /// Top-level guided workflow scenarios presented in Ahsare Studio.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub enum StudioScenario {
-    /// Scenario 1: Projectional binary AST, symbol renaming, and stateful Cranelift JIT hot-patching.
+    /// Tab 0 (Default): Freeform bilingual live IDE with instant hot-reload, real HTTP server & packaging.
+    FreeformLiveIde,
+    /// Scenario 2: Projectional binary AST, symbol renaming, and stateful Cranelift JIT hot-patching.
     LiveHotPatch,
-    /// Scenario 2: Turkish natural-language CEGIS synthesis and reverse-mode Tensor autodiff.
+    /// Scenario 3: Turkish natural-language CEGIS synthesis and reverse-mode Tensor autodiff.
     AiCegisAndTensor,
-    /// Scenario 3: Capability-sandboxed polyglot imports, `secret<T>` IFC, LINQ queries, and routing.
+    /// Scenario 4: Capability-sandboxed polyglot imports, `secret<T>` IFC, LINQ queries, and routing.
     SecurityAndPolyglot,
-    /// Scenario 4: Quantum Bell simulator, Byzantine-resilient P2P mesh, and universal/native builds.
+    /// Scenario 5: Quantum Bell simulator, Byzantine-resilient P2P mesh, and universal/native builds.
     QuantumMeshAndBuild,
 }
 
 impl StudioScenario {
     /// All guided scenarios in display order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
+        Self::FreeformLiveIde,
         Self::LiveHotPatch,
         Self::AiCegisAndTensor,
         Self::SecurityAndPolyglot,
@@ -57,15 +67,163 @@ impl StudioScenario {
     /// Bilingual tab label for the top navigation bar.
     pub const fn tab_label(self, lang: Lang) -> &'static str {
         match (self, lang) {
-            (Self::LiveHotPatch, Lang::Tr) => "⚡ 1. Canlı Kod & Sıcak Güncelleme",
-            (Self::LiveHotPatch, Lang::En) => "⚡ 1. Live Code & Hot-Patch",
-            (Self::AiCegisAndTensor, Lang::Tr) => "🤖 2. Türkçe AI Niyet & Tensör",
-            (Self::AiCegisAndTensor, Lang::En) => "🤖 2. AI Intent & Tensor",
-            (Self::SecurityAndPolyglot, Lang::Tr) => "🛡️ 3. Güvenlik, Kafes & LINQ",
-            (Self::SecurityAndPolyglot, Lang::En) => "🛡️ 3. Security, Sandbox & LINQ",
-            (Self::QuantumMeshAndBuild, Lang::Tr) => "⚛️ 4. Kuantum, Mesh & Derleme",
-            (Self::QuantumMeshAndBuild, Lang::En) => "⚛️ 4. Quantum, Mesh & Build",
+            (Self::FreeformLiveIde, Lang::Tr) => "✍️ 1. Serbest Kod & Canlı Uygulama",
+            (Self::FreeformLiveIde, Lang::En) => "✍️ 1. Freeform Live App",
+            (Self::LiveHotPatch, Lang::Tr) => "⚡ 2. JIT & Sıcak Güncelleme",
+            (Self::LiveHotPatch, Lang::En) => "⚡ 2. JIT & Hot-Patch",
+            (Self::AiCegisAndTensor, Lang::Tr) => "🤖 3. AI Niyet & Tensör",
+            (Self::AiCegisAndTensor, Lang::En) => "🤖 3. AI Intent & Tensor",
+            (Self::SecurityAndPolyglot, Lang::Tr) => "🛡️ 4. Güvenlik & Kafes",
+            (Self::SecurityAndPolyglot, Lang::En) => "🛡️ 4. Security & Sandbox",
+            (Self::QuantumMeshAndBuild, Lang::Tr) => "⚛️ 5. Kuantum, Mesh & Derle",
+            (Self::QuantumMeshAndBuild, Lang::En) => "⚛️ 5. Quantum, Mesh & Build",
         }
+    }
+}
+
+/// Starter templates available in the Freeform Live IDE (Tab 0).
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum FreeformTemplate {
+    /// 5-10 line Turkish live counter with `ekran`, `Button`, `Slider`, and `rota GET`.
+    TurkishCounter,
+    /// Dimensional unit protection demo (`USD`, `Meter`, `Second`, `Slider`).
+    UnitBudgetUsd,
+    /// Live HTTP API + task dashboard (`GET /api/durum`, `POST /api/artir`).
+    LiveHttpApi,
+}
+
+impl FreeformTemplate {
+    /// All starter templates in display order.
+    pub const ALL: [Self; 3] = [
+        Self::TurkishCounter,
+        Self::UnitBudgetUsd,
+        Self::LiveHttpApi,
+    ];
+
+    /// Bilingual chip label for the template selector.
+    pub const fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::TurkishCounter, Lang::Tr) => "🇹🇷 5 Satır Canlı Sayaç",
+            (Self::TurkishCounter, Lang::En) => "🇹🇷 5-Line Live Counter",
+            (Self::UnitBudgetUsd, Lang::Tr) => "💰 Bütçe & Birim Koruması (USD)",
+            (Self::UnitBudgetUsd, Lang::En) => "💰 Budget & Unit Guard (USD)",
+            (Self::LiveHttpApi, Lang::Tr) => "🌐 Canlı HTTP API + Görev Paneli",
+            (Self::LiveHttpApi, Lang::En) => "🌐 Live HTTP API + Task Panel",
+        }
+    }
+
+    /// Validated bilingual Ahsare source code for this starter template.
+    pub const fn source(self) -> &'static str {
+        match self {
+            Self::TurkishCounter => {
+                r#"eşzamanlı sayac = 0
+eşzamanlı hedef = 10
+
+ekran AnaEkran():
+    Card:
+        Title("Canlı Sayaç: {sayac}")
+        Badge("Durum Korunuyor • Sıcak Yama")
+        HStack:
+            Button("Artır (+1)", || sayac += 1)
+            Button("Sıfırla", || sayac = 0)
+        Slider("Hedef", hedef, 1..50)
+        Progress("İlerleme", sayac, hedef)
+
+rota GET "/api/sayac": "Canlı Sayaç: {sayac}"
+rota GET "/api/durum": "Canlı Sayaç: {sayac}"
+"#
+            }
+            Self::UnitBudgetUsd => {
+                r#"eşzamanlı adet = 5
+değişken birim_fiyat = 120 USD
+değişken mesafe = 100.0 Meter
+değişken sure = 4.0 Second
+
+işlev hiz_hesapla():
+    döndür mesafe / sure
+
+// Dene: `var hata = 50 Meter + 10 USD` yazarsan birim koruması engeller!
+ekran ButceEkrani():
+    Card:
+        Title("Bütçe: {birim_fiyat * adet}")
+        Badge("Birim Koruması Aktif (USD / Meter / Second)")
+        Text("Birim Fiyat: {birim_fiyat} | Hız: {hiz_hesapla()}")
+        HStack:
+            Button("Adet +1", || adet += 1)
+            Button("Adet -1", || adet -= 1)
+        Slider("Adet", adet, 1..50)
+        Progress("Kota", adet, 50)
+
+rota GET "/api/durum": "Bütçe={birim_fiyat * adet} Hız={hiz_hesapla()}"
+"#
+            }
+            Self::LiveHttpApi => {
+                r#"eşzamanlı gorev_sayisi = 3
+eşzamanlı oncelik = 5
+
+ekran ApiPaneli():
+    Card:
+        Title("Canlı HTTP API & Görev Paneli")
+        Badge("Aktif Görevler: {gorev_sayisi}")
+        Text("Sunucuyu başlatıp GET /api/durum veya POST /api/artir dene!")
+        HStack:
+            Button("Görev Ekle (+1)", || gorev_sayisi += 1)
+            Button("Tamamla (-1)", || gorev_sayisi -= 1)
+        Slider("Öncelik", oncelik, 1..10)
+        Progress("Kapasite", gorev_sayisi, 20)
+
+route GET "/api/durum":
+    return "gorevler={gorev_sayisi}, oncelik={oncelik}"
+
+route POST "/api/artir":
+    gorev_sayisi += 1
+    return "artirildi -> gorevler={gorev_sayisi}"
+"#
+            }
+        }
+    }
+}
+
+/// Live state for Tab 0: Freeform Live IDE backed by `ahsare-lang`, `ahsare-net`, and `ahsare-packager`.
+pub struct FreeformIdeState {
+    /// Editable bilingual Ahsare source code.
+    pub source: String,
+    /// Thread-safe live interpreter shared with the optional embedded HTTP server.
+    pub interpreter: Arc<Mutex<AhsareInterpreter>>,
+    /// Latest Turkish diagnostic error when hot-reload fails (previous live UI stays intact).
+    pub last_error: Option<String>,
+    /// Latest hot-reload check & compile duration in milliseconds.
+    pub last_reload_ms: f64,
+    /// Optional running OS-TCP HTTP/1.1 server wired to `interpreter`.
+    pub http_server: Option<AhsareHttpServer>,
+    /// Base URL (`http://127.0.0.1:<port>`) when `http_server` is active.
+    pub http_url: Option<String>,
+    /// Summary of the most recent Web HTML / `.ahsr` export or HTTP action.
+    pub last_export_status: String,
+    /// Active starter template selection.
+    pub active_template: FreeformTemplate,
+}
+
+impl FreeformIdeState {
+    /// Initializes the Freeform Live IDE with the default Turkish live counter template.
+    pub fn initial() -> Result<Self, String> {
+        let tpl = FreeformTemplate::TurkishCounter;
+        let source = tpl.source().to_string();
+        let t0 = Instant::now();
+        let interpreter = AhsareInterpreter::from_source(&source)
+            .map_err(|e| format!("Freeform interpreter init failed: {e}"))?;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        Ok(Self {
+            source,
+            interpreter: Arc::new(Mutex::new(interpreter)),
+            last_error: None,
+            last_reload_ms: elapsed_ms,
+            http_server: None,
+            http_url: None,
+            last_export_status: String::new(),
+            active_template: tpl,
+        })
     }
 }
 
@@ -335,6 +493,8 @@ pub struct StudioEngine {
     pub extra_cap: CapabilityMask,
     /// Status banner summarizing the latest Studio action.
     pub status_banner: String,
+    /// Tab 0: Freeform Live IDE state.
+    pub freeform: FreeformIdeState,
     /// Scenario 2 CEGIS synthesis state.
     pub cegis: CegisState,
     /// Scenario 2 Tensor autodiff state.
@@ -456,9 +616,10 @@ impl StudioEngine {
         register_default_mesh_nodes(&mut mesh);
 
         let autodiff = AutodiffState::initial()?;
+        let freeform = FreeformIdeState::initial()?;
 
         let mut engine = Self {
-            active_scenario: StudioScenario::LiveHotPatch,
+            active_scenario: StudioScenario::FreeformLiveIde,
             vault,
             name_index,
             revocation,
@@ -521,6 +682,7 @@ impl StudioEngine {
                 native_build: None,
                 native_build_error: None,
             },
+            freeform,
         };
 
         engine.rebuild_and_hot_patch()?;
@@ -1182,7 +1344,180 @@ impl StudioEngine {
         }
     }
 
-    /// Runs an end-to-end headless verification suite exercising ALL 13 Ahsare workspace crates.
+    /// Applies updated freeform Ahsare source code via `hot_reload_source`, preserving live
+    /// variable state (`var` / `sync var`) on success and recording a Turkish diagnostic in
+    /// `freeform.last_error` without wiping the previous running UI on failure.
+    pub fn apply_freeform_source(&mut self, new_source: &str) {
+        self.freeform.source = new_source.to_string();
+        let t0 = Instant::now();
+        let res = match self.freeform.interpreter.lock() {
+            Ok(mut interp) => interp.hot_reload_source(new_source),
+            Err(_) => {
+                self.freeform.last_error =
+                    Some("Yorumlayıcı kilidi alınamadı (eşzamanlı erişim hatası)".to_string());
+                return;
+            }
+        };
+        self.freeform.last_reload_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        match res {
+            Ok(()) => {
+                self.freeform.last_error = None;
+                self.status_banner = format!(
+                    "Serbest kod sıcak yamalandı ({:.2} ms) — canlı durum korundu",
+                    self.freeform.last_reload_ms
+                );
+            }
+            Err(err) => {
+                let msg = format_lang_error_tr(&err);
+                self.freeform.last_error = Some(msg.clone());
+                self.status_banner = format!("Serbest kod derlenemedi (önceki canlı uygulama aktif): {msg}");
+            }
+        }
+    }
+
+    /// Loads one of the 1-click starter templates into the Freeform Live IDE and applies it.
+    pub fn load_freeform_template(&mut self, tpl: FreeformTemplate) {
+        self.freeform.active_template = tpl;
+        self.apply_freeform_source(tpl.source());
+    }
+
+    /// Renders the live `UiNode` tree from the active freeform Ahsare interpreter.
+    pub fn render_freeform_ui(&self) -> Result<Vec<UiNode>, String> {
+        let mut interp = self
+            .freeform
+            .interpreter
+            .lock()
+            .map_err(|_| "Yorumlayıcı kilidi alınamadı".to_string())?;
+        interp.render_ui().map_err(|e| format_lang_error_tr(&e))
+    }
+
+    /// Dispatches a UI button click (`action_id`) against the live freeform interpreter.
+    pub fn dispatch_freeform_action(&self, action_id: usize) {
+        if let Ok(mut interp) = self.freeform.interpreter.lock() {
+            let _ = interp.dispatch_ui_action(action_id);
+        }
+    }
+
+    /// Updates a live integer variable (e.g. from a `Slider` widget) in the freeform interpreter.
+    pub fn set_freeform_var_i64(&self, name: &str, value: i64) {
+        if let Ok(mut interp) = self.freeform.interpreter.lock() {
+            interp.set_var_i64(name, value);
+        }
+    }
+
+    /// Returns a snapshot of recent HTTP request log entries from the running freeform server.
+    pub fn freeform_http_logs(&self) -> Vec<HttpLogEntry> {
+        self.freeform
+            .http_server
+            .as_ref()
+            .map(|srv| srv.logs())
+            .unwrap_or_default()
+    }
+
+    /// Starts an `AhsareHttpServer` bound to `127.0.0.1:0` wired directly to the live
+    /// freeform interpreter (`eval_route`), or shuts it down cleanly if already running.
+    pub fn toggle_http_server(&mut self) -> Result<(), String> {
+        if let Some(mut existing) = self.freeform.http_server.take() {
+            existing.shutdown();
+            self.freeform.http_url = None;
+            self.freeform.last_export_status = "HTTP sunucusu durduruldu.".to_string();
+            self.status_banner = self.freeform.last_export_status.clone();
+            return Ok(());
+        }
+
+        let interp_arc = Arc::clone(&self.freeform.interpreter);
+        let handler: RouteHandler = Arc::new(move |method, path, _body| {
+            let clean_path = path.split('?').next().unwrap_or(path);
+            match interp_arc.lock() {
+                Ok(mut interp) => match interp.eval_route(method, clean_path) {
+                    Ok(body) => (200, "text/plain; charset=utf-8".to_string(), body),
+                    Err(LangError::UnknownSymbol(msg)) => (
+                        404,
+                        "text/plain; charset=utf-8".to_string(),
+                        format!("Rota bulunamadı: {msg}"),
+                    ),
+                    Err(err) => (
+                        500,
+                        "text/plain; charset=utf-8".to_string(),
+                        format!("Rota hatası: {}", format_lang_error_tr(&err)),
+                    ),
+                },
+                Err(_) => (
+                    500,
+                    "text/plain; charset=utf-8".to_string(),
+                    "Yorumlayıcı kilidi alınamadı".to_string(),
+                ),
+            }
+        });
+
+        let server = AhsareHttpServer::start("127.0.0.1:0", handler)
+            .map_err(|e| format!("HTTP sunucusu başlatılamadı: {e}"))?;
+        let url = server.url();
+        self.freeform.http_url = Some(url.clone());
+        self.freeform.http_server = Some(server);
+        self.freeform.last_export_status = format!("Canlı HTTP sunucusu aktif: {url}");
+        self.status_banner = self.freeform.last_export_status.clone();
+        Ok(())
+    }
+
+    /// Exports the current freeform UI as a standalone single-file HTML5 + JS app via
+    /// `ahsare_packager::package_standalone_web_app`.
+    pub fn export_freeform_web_html(&mut self, path: &Path) -> Result<PackageReport, String> {
+        let (nodes, vars_snapshot) = {
+            let mut interp = self
+                .freeform
+                .interpreter
+                .lock()
+                .map_err(|_| "Yorumlayıcı kilidi alınamadı".to_string())?;
+            let nodes = interp.render_ui().map_err(|e| format_lang_error_tr(&e))?;
+            let vars: Vec<(String, i64)> = interp
+                .vars()
+                .iter()
+                .filter_map(|(k, v)| match v {
+                    Value::Int(n) => Some((k.clone(), *n)),
+                    _ => None,
+                })
+                .collect();
+            (nodes, vars)
+        };
+
+        let widgets = ui_nodes_to_web_widgets(&nodes, &vars_snapshot);
+        let report = package_standalone_web_app("Ahsare Canlı Uygulama", &widgets, path)
+            .map_err(|e| format!("Web HTML dışa aktarma hatası: {e}"))?;
+        self.freeform.last_export_status = report.summary.clone();
+        self.status_banner = format!(
+            "Web uygulaması dışa aktarıldı: {} ({} bayt)",
+            report.output_path.display(),
+            report.size_bytes
+        );
+        Ok(report)
+    }
+
+    /// Lowers the current freeform Ahsare program into a content-addressed `.ahsr` binary
+    /// bundle via `lower_to_binary_ast` and `ahsare_packager::package_ahsr_bundle`.
+    pub fn export_freeform_ahsr(&mut self, path: &Path) -> Result<PackageReport, String> {
+        let module = {
+            let interp = self
+                .freeform
+                .interpreter
+                .lock()
+                .map_err(|_| "Yorumlayıcı kilidi alınamadı".to_string())?;
+            interp.lower_to_binary_ast("ahsare_serbest_uygulama")
+        };
+
+        let report = package_ahsr_bundle(&module, path)
+            .map_err(|e| format!(".ahsr dışa aktarma hatası: {e}"))?;
+        self.freeform.last_export_status = report.summary.clone();
+        self.status_banner = format!(
+            ".ahsr paketi kaydedildi: {} ({} bayt)",
+            report.output_path.display(),
+            report.size_bytes
+        );
+        Ok(report)
+    }
+
+    /// Runs an end-to-end headless verification suite exercising ALL Ahsare workspace crates.
     pub fn headless_self_test() -> Result<String, String> {
         let mut engine = Self::new()?;
 
@@ -1382,14 +1717,117 @@ impl StudioEngine {
             return Err(".ahsr reload semantic hash mismatch".to_string());
         }
 
+        // 13. Freeform Turkish AhsareInterpreter + action dispatch + state-preserving hot_reload (ahsare-lang)
+        let ui_before = engine.render_freeform_ui()?;
+        if ui_before.is_empty() {
+            return Err("expected non-empty freeform UI".to_string());
+        }
+        engine.dispatch_freeform_action(0);
+        engine.dispatch_freeform_action(0);
+        {
+            let interp = engine
+                .freeform
+                .interpreter
+                .lock()
+                .map_err(|_| "freeform interpreter lock failed".to_string())?;
+            if interp.get_var("sayac") != Some(&Value::Int(2)) {
+                return Err(format!(
+                    "expected freeform sayac == 2 after 2 button clicks, got {:?}",
+                    interp.get_var("sayac")
+                ));
+            }
+        }
+        let modified_turkish_src = r#"eşzamanlı sayac = 0
+eşzamanlı hedef = 10
+
+ekran AnaEkran():
+    Card:
+        Title("Güncellenmiş Sayaç: {sayac}")
+        Button("Artır (+1)", || sayac += 1)
+        Slider("Hedef", hedef, 1..50)
+
+rota GET "/api/sayac": "Canlı Sayaç: {sayac}"
+rota GET "/api/durum": "Canlı Sayaç: {sayac}"
+"#;
+        engine.apply_freeform_source(modified_turkish_src);
+        if let Some(err) = &engine.freeform.last_error {
+            return Err(format!("freeform hot-reload failed: {err}"));
+        }
+        let ui_after_reload = engine.render_freeform_ui()?;
+        let has_updated_title = format!("{ui_after_reload:?}").contains("Güncellenmiş Sayaç: 2");
+        if !has_updated_title {
+            return Err(format!(
+                "expected preserved sayac == 2 after hot-reload, got {ui_after_reload:?}"
+            ));
+        }
+
+        // 14. Real AhsareHttpServer localhost request hitting the user's Ahsare route (ahsare-net)
+        engine.toggle_http_server()?;
+        let addr = engine
+            .freeform
+            .http_server
+            .as_ref()
+            .map(|s| s.local_addr())
+            .ok_or_else(|| "missing http_server after toggle_http_server".to_string())?;
+        let http_resp = send_raw_http_request(addr, "GET", "/api/sayac")?;
+        if !http_resp.contains("200 OK") || !http_resp.contains("Canlı Sayaç: 2") {
+            let _ = engine.toggle_http_server();
+            return Err(format!("unexpected HTTP route response: {http_resp}"));
+        }
+        let logs = engine.freeform_http_logs();
+        if logs.is_empty() || logs.last().map(|l| l.status) != Some(200) {
+            let _ = engine.toggle_http_server();
+            return Err(format!("expected 200 HTTP log entry, got {logs:?}"));
+        }
+        engine.toggle_http_server()?;
+
+        // 15. Real CrdtPeerSync TCP sync between two DeltaCrdtMap instances (ahsare-net + ahsare-runtime)
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("CRDT sync bind failed: {e}"))?;
+        let sync_addr = listener
+            .local_addr()
+            .map_err(|e| format!("CRDT sync local_addr failed: {e}"))?;
+        let mut crdt_sender = DeltaCrdtMap::new();
+        crdt_sender.set(1, "sayac", 2);
+        let entries = CrdtPeerSync::extract_i64_entries(&crdt_sender);
+        let sender_thread = std::thread::spawn(move || CrdtPeerSync::send_i64_entries(sync_addr, &entries));
+        let mut crdt_receiver = DeltaCrdtMap::new();
+        let merged = CrdtPeerSync::receive_and_merge(&listener, 1, &mut crdt_receiver)
+            .map_err(|e| format!("CRDT receive_and_merge failed: {e}"))?;
+        sender_thread
+            .join()
+            .map_err(|_| "CRDT sender thread panicked".to_string())?
+            .map_err(|e| format!("CRDT send failed: {e}"))?;
+        if merged == 0 || crdt_receiver.get("sayac") != Some(&2) {
+            return Err(format!(
+                "CRDT TCP sync mismatch: merged={merged}, val={:?}",
+                crdt_receiver.get("sayac")
+            ));
+        }
+
+        // 16. Standalone Web HTML app export (ahsare-packager)
+        let web_tmp_path = std::env::temp_dir().join(format!(
+            "ahsare_studio_web_check_{}.html",
+            std::process::id()
+        ));
+        let web_res = engine.export_freeform_web_html(&web_tmp_path);
+        let html_content = std::fs::read_to_string(&web_tmp_path).ok();
+        let _ = std::fs::remove_file(&web_tmp_path);
+        let web_report = web_res?;
+        let html_str = html_content.ok_or_else(|| "missing exported HTML file".to_string())?;
+        if !html_str.contains("<!DOCTYPE html>") || !html_str.contains("updateState") {
+            return Err("exported HTML missing expected web app structure".to_string());
+        }
+
         Ok(format!(
-            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok",
+            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B",
             &mul_synth.proof_hash.to_hex()[..12],
             engine.last_compile_ms,
             abs_diff_synth.counterexamples_pruned,
             autodiff_after.loss,
             native_report.binary_size_bytes,
-            targets.energy.estimated_pj
+            targets.energy.estimated_pj,
+            web_report.size_bytes
         ))
     }
 }
@@ -1528,6 +1966,116 @@ fn sanitize_fn_ident(name: &str) -> String {
         "hesapla_cekirdek".to_string()
     } else {
         cleaned
+    }
+}
+
+fn send_raw_http_request(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+) -> Result<String, String> {
+    let mut stream =
+        std::net::TcpStream::connect(addr).map_err(|e| format!("TCP connect failed: {e}"))?;
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("HTTP write failed: {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("HTTP flush failed: {e}"))?;
+    let mut resp = String::new();
+    stream
+        .read_to_string(&mut resp)
+        .map_err(|e| format!("HTTP read failed: {e}"))?;
+    Ok(resp)
+}
+
+fn format_lang_error_tr(err: &LangError) -> String {
+    match err {
+        LangError::LexError { line, msg } => format!("Sözcük Hatası (Satır {line}): {msg}"),
+        LangError::ParseError { line, msg } => format!("Sözdizimi Hatası (Satır {line}): {msg}"),
+        LangError::DimensionMismatch { left, right, op } => format!(
+            "Birim Uyumsuzluğu (`{op}`): Farklı fiziksel/parasal birimler işleme sokulamaz ({left:?} vs {right:?})"
+        ),
+        LangError::SecretLeak(msg) => format!("Gizli Veri Sızıntısı Engellendi (IFC): {msg}"),
+        LangError::CapabilityViolation { fn_name, missing } => format!(
+            "Yetki İhlali (`{fn_name}`): Eksik yetki `{missing}` (`yetki {missing}` ekleyin)"
+        ),
+        LangError::UnknownSymbol(sym) => format!("Tanımsız Sembol: `{sym}` bulunamadı"),
+        LangError::RuntimeError(msg) => format!("Çalışma Zamanı Hatası: {msg}"),
+    }
+}
+
+fn ui_nodes_to_web_widgets(nodes: &[UiNode], vars: &[(String, i64)]) -> Vec<WebWidgetSpec> {
+    let mut widgets = Vec::new();
+    let mut counter_vars_added = std::collections::HashSet::new();
+
+    for (var_name, val) in vars {
+        counter_vars_added.insert(var_name.clone());
+        widgets.push(WebWidgetSpec::Counter {
+            label: var_name.clone(),
+            var_name: var_name.clone(),
+            initial: *val,
+        });
+    }
+
+    let primary_var = vars
+        .first()
+        .map(|(k, _)| k.clone())
+        .unwrap_or_else(|| "sayac".to_string());
+
+    collect_web_widgets(nodes, &primary_var, &mut counter_vars_added, &mut widgets);
+    widgets
+}
+
+fn collect_web_widgets(
+    nodes: &[UiNode],
+    primary_var: &str,
+    counter_vars_added: &mut std::collections::HashSet<String>,
+    out: &mut Vec<WebWidgetSpec>,
+) {
+    for node in nodes {
+        match node {
+            UiNode::Title(t) => out.push(WebWidgetSpec::Title(t.clone())),
+            UiNode::Text(t) => out.push(WebWidgetSpec::Text(t.clone())),
+            UiNode::Badge(b) => out.push(WebWidgetSpec::Badge(b.clone())),
+            UiNode::Slider {
+                var_name,
+                label,
+                current,
+                ..
+            } => {
+                if counter_vars_added.insert(var_name.clone()) {
+                    out.push(WebWidgetSpec::Counter {
+                        label: label.clone(),
+                        var_name: var_name.clone(),
+                        initial: *current,
+                    });
+                }
+            }
+            UiNode::Progress { label, value, max } => {
+                out.push(WebWidgetSpec::Text(format!("{label}: {value} / {max}")));
+            }
+            UiNode::Button { label, .. } => {
+                let delta = if label.contains("-10") {
+                    -10
+                } else if label.contains('-') || label.contains("Azalt") || label.contains("Tamamla") {
+                    -1
+                } else if label.contains("+10") {
+                    10
+                } else {
+                    1
+                };
+                out.push(WebWidgetSpec::Button {
+                    label: label.clone(),
+                    var_name: primary_var.to_string(),
+                    delta,
+                });
+            }
+            UiNode::Container { children, .. } => {
+                collect_web_widgets(children, primary_var, counter_vars_added, out);
+            }
+        }
     }
 }
 
@@ -1691,6 +2239,7 @@ fn relabel_local_vars(expr: &mut Expr, p0: &str, p1: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahsare_ast::AstModule;
 
     #[test]
     fn headless_self_test_passes_end_to_end() {
@@ -1835,5 +2384,123 @@ mod tests {
         assert!(native.clang_used);
         assert!(native.binary_size_bytes > 0);
         assert_eq!(native.stdout_output.trim(), "42");
+    }
+
+    #[test]
+    fn freeform_templates_hot_reload_and_error_isolation() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        assert_eq!(engine.active_scenario, StudioScenario::FreeformLiveIde);
+
+        for tpl in FreeformTemplate::ALL {
+            engine.load_freeform_template(tpl);
+            assert!(
+                engine.freeform.last_error.is_none(),
+                "template {tpl:?} failed: {:?}",
+                engine.freeform.last_error
+            );
+            let ui = engine.render_freeform_ui().expect("render template UI");
+            assert!(!ui.is_empty());
+        }
+
+        // Back to TurkishCounter, increment state, then hot-reload keeping live state
+        engine.load_freeform_template(FreeformTemplate::TurkishCounter);
+        engine.dispatch_freeform_action(0);
+        engine.dispatch_freeform_action(0);
+        engine.set_freeform_var_i64("hedef", 25);
+
+        let v2 = r#"eşzamanlı sayac = 0
+eşzamanlı hedef = 10
+
+ekran AnaEkran():
+    Card:
+        Title("Sıcak Güncel Sayaç: {sayac}")
+        Button("Artır (+1)", || sayac += 1)
+        Slider("Hedef", hedef, 1..50)
+"#;
+        engine.apply_freeform_source(v2);
+        assert!(engine.freeform.last_error.is_none());
+        let ui_v2 = engine.render_freeform_ui().expect("render v2");
+        let dbg_v2 = format!("{ui_v2:?}");
+        assert!(dbg_v2.contains("Sıcak Güncel Sayaç: 2"));
+        assert!(dbg_v2.contains("current: 25"));
+
+        // Dimensional mismatch error must populate Turkish error without wiping previous live UI
+        engine.apply_freeform_source("işlev bozuk():\n    döndür 50 Meter + 10 USD\n");
+        let err = engine
+            .freeform
+            .last_error
+            .as_ref()
+            .expect("dimension mismatch should set last_error");
+        assert!(err.contains("Birim Uyumsuzluğu"));
+        let ui_preserved = engine.render_freeform_ui().expect("previous UI preserved");
+        assert!(format!("{ui_preserved:?}").contains("Sıcak Güncel Sayaç: 2"));
+    }
+
+    #[test]
+    fn freeform_live_http_server_dispatches_routes_and_logs() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.load_freeform_template(FreeformTemplate::LiveHttpApi);
+        engine.toggle_http_server().expect("start http server");
+
+        let addr = engine
+            .freeform
+            .http_server
+            .as_ref()
+            .expect("server active")
+            .local_addr();
+
+        let get_before = send_raw_http_request(addr, "GET", "/api/durum").expect("GET durum");
+        assert!(get_before.contains("200 OK"));
+        assert!(get_before.contains("gorevler=3"));
+
+        let post_inc = send_raw_http_request(addr, "POST", "/api/artir").expect("POST artir");
+        assert!(post_inc.contains("200 OK"));
+        assert!(post_inc.contains("artirildi -> gorevler=4"));
+
+        let get_after = send_raw_http_request(addr, "GET", "/api/durum").expect("GET durum 2");
+        assert!(get_after.contains("gorevler=4"));
+
+        let logs = engine.freeform_http_logs();
+        assert_eq!(logs.len(), 3);
+        assert_eq!(logs[1].method, "POST");
+        assert_eq!(logs[1].path, "/api/artir");
+        assert_eq!(logs[1].status, 200);
+
+        engine.toggle_http_server().expect("stop http server");
+        assert!(engine.freeform.http_server.is_none());
+        assert!(engine.freeform.http_url.is_none());
+    }
+
+    #[test]
+    fn freeform_web_html_and_ahsr_export() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.dispatch_freeform_action(0);
+
+        let pid = std::process::id();
+        let html_path = std::env::temp_dir().join(format!("ahsare_studio_export_{pid}.html"));
+        let ahsr_path = std::env::temp_dir().join(format!("ahsare_studio_export_{pid}.ahsr"));
+
+        let web_report = engine
+            .export_freeform_web_html(&html_path)
+            .expect("web export");
+        assert!(web_report.size_bytes > 0);
+        let html = std::fs::read_to_string(&html_path).expect("read exported html");
+        let _ = std::fs::remove_file(&html_path);
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("Canlı Sayaç: 1"));
+        assert!(html.contains("updateState"));
+
+        // Load UnitBudgetUsd (contains a function `hiz_hesapla`) and export .ahsr bundle
+        engine.load_freeform_template(FreeformTemplate::UnitBudgetUsd);
+        let ahsr_report = engine
+            .export_freeform_ahsr(&ahsr_path)
+            .expect("ahsr export");
+        assert!(ahsr_report.size_bytes > 0);
+        let bytes = std::fs::read(&ahsr_path).expect("read ahsr");
+        let _ = std::fs::remove_file(&ahsr_path);
+        let decoded = AstModule::decode_ahsr(&bytes).expect("decode exported .ahsr");
+        assert_eq!(decoded.name, "ahsare_serbest_uygulama");
+        assert_eq!(decoded.functions.len(), 1);
+        assert_eq!(decoded.functions[0].name, "hiz_hesapla");
     }
 }
