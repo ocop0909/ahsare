@@ -16,12 +16,15 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            bin: ahsare-studio
             artifact: ahsare-studio-linux-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            bin: ahsare-studio.exe
             artifact: ahsare-studio-windows-x86_64.exe
           - os: macos-latest
             target: aarch64-apple-darwin
+            bin: ahsare-studio
             artifact: ahsare-studio-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
@@ -30,14 +33,18 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Build release workspace
-        run: cargo build --release --workspace --target ${{ matrix.target }}
-      - name: Package placeholder artifact (Phase 1b attaches ahsare-studio binary)
+      - name: Install Linux windowing libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev
+      - name: Build and verify release binary
+        run: |
+          cargo test --workspace --release --target ${{ matrix.target }}
+          cargo build --release -p ahsare-studio --target ${{ matrix.target }}
+      - name: Package Ahsare Studio unified binary
         shell: bash
         run: |
           mkdir -p dist
-          cargo test --workspace --release --target ${{ matrix.target }}
-          echo "Ahsare ${{ github.ref_name }} verified on ${{ matrix.target }}" > dist/BUILD_INFO.txt
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.artifact }}"
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

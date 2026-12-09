@@ -1,0 +1,16 @@
+[package]
+name = "ahsare-studio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ahsare-ast.workspace = true
+ahsare-store.workspace = true
+ahsare-types.workspace = true
+ahsare-jit.workspace = true
+ahsare-projection.workspace = true
+ahsare-runtime.workspace = true
+ahsare-contracts.workspace = true
+ahsare-codegen.workspace = true
+eframe.workspace = true
+thiserror.workspace = true
