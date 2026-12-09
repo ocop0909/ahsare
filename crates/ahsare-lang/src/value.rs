@@ -2,6 +2,7 @@
 
 use crate::LangError;
 use ahsare_ast::DimVec;
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Runtime value in the Ahsare interpreter.
@@ -26,14 +27,36 @@ pub enum Value {
         /// Human-readable unit label (e.g. `"Meter"`, `"USD"`, `"Meter/Second"`).
         label: String,
     },
+    /// Ordered heterogeneous list `[a, b, c]`.
+    List(Vec<Value>),
+    /// Ordered key-value map `{"a": 1}`.
+    Map(BTreeMap<String, Value>),
+    /// Instance of a user-defined `model` / `yapı` struct.
+    Model {
+        /// Model type name.
+        name: String,
+        /// Field values keyed by field name.
+        fields: BTreeMap<String, Value>,
+    },
     /// Secret-tainted value that cannot be logged, interpolated, or exposed externally.
     Secret(Box<Value>),
 }
 
 impl Value {
-    /// Returns `true` if the value is wrapped in [`Value::Secret`].
+    /// Returns `true` if the value is directly wrapped in [`Value::Secret`].
     pub fn is_secret(&self) -> bool {
         matches!(self, Value::Secret(_))
+    }
+
+    /// Returns `true` if the value is or recursively contains a [`Value::Secret`].
+    pub fn contains_secret(&self) -> bool {
+        match self {
+            Value::Secret(_) => true,
+            Value::List(items) => items.iter().any(|v| v.contains_secret()),
+            Value::Map(map) => map.values().any(|v| v.contains_secret()),
+            Value::Model { fields, .. } => fields.values().any(|v| v.contains_secret()),
+            _ => false,
+        }
     }
 
     /// Returns the dimensional vector of numeric/quantity values (`SCALAR` for `Int`/`Float`).
@@ -48,7 +71,7 @@ impl Value {
 
     /// Converts this value into a user-facing string, rejecting [`Value::Secret`] values.
     pub fn to_observable_string(&self, context: &str) -> Result<String, LangError> {
-        if self.is_secret() {
+        if self.contains_secret() {
             return Err(LangError::SecretLeak(format!(
                 "Cannot expose secret value in {context}"
             )));
@@ -109,8 +132,52 @@ impl fmt::Display for Value {
             Value::Str(s) => write!(f, "{s}"),
             Value::Unit => write!(f, "()"),
             Value::Qty { raw, label, .. } => write!(f, "{raw} {label}"),
+            Value::List(items) => {
+                f.write_str("[")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    fmt_nested_value(item, f)?;
+                }
+                f.write_str("]")
+            }
+            Value::Map(map) => {
+                f.write_str("{")?;
+                for (i, (k, v)) in map.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{k:?}: ")?;
+                    fmt_nested_value(v, f)?;
+                }
+                f.write_str("}")
+            }
+            Value::Model { name, fields } => {
+                write!(f, "{name} {{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    } else {
+                        f.write_str(" ")?;
+                    }
+                    write!(f, "{k}: ")?;
+                    fmt_nested_value(v, f)?;
+                }
+                if !fields.is_empty() {
+                    f.write_str(" ")?;
+                }
+                f.write_str("}")
+            }
             Value::Secret(_) => f.write_str("<secret>"),
         }
+    }
+}
+
+fn fmt_nested_value(val: &Value, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match val {
+        Value::Str(s) => write!(f, "{s:?}"),
+        other => write!(f, "{other}"),
     }
 }
 
@@ -523,9 +590,17 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
         (l, r) => match op {
             "==" => Ok(Value::Bool(l == r)),
             "!=" => Ok(Value::Bool(l != r)),
-            _ => Err(LangError::RuntimeError(format!(
-                "Cannot compare {l:?} and {r:?} with `{op}`"
-            ))),
+            _ => {
+                if l.contains_secret() || r.contains_secret() {
+                    Err(LangError::SecretLeak(format!(
+                        "Ordering comparison `{op}` is disallowed on secret values"
+                    )))
+                } else {
+                    Err(LangError::RuntimeError(format!(
+                        "Cannot compare {l:?} and {r:?} with `{op}`"
+                    )))
+                }
+            }
         },
     }
 }

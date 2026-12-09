@@ -39,6 +39,13 @@ pub fn program_semantic_hash(program: &surf::Program) -> NodeHash {
         buf.extend_from_slice(f.semantic_hash().as_bytes());
     }
 
+    buf.extend_from_slice(&(program.models.len() as u64).to_le_bytes());
+    for m in &program.models {
+        let model_dbg = format!("{m:?}");
+        buf.extend_from_slice(&(model_dbg.len() as u64).to_le_bytes());
+        buf.extend_from_slice(model_dbg.as_bytes());
+    }
+
     buf.extend_from_slice(&(program.globals.len() as u64).to_le_bytes());
     for g in &program.globals {
         buf.push(u8::from(g.is_sync));
@@ -110,6 +117,7 @@ fn lower_type_ann(ann: &surf::TypeAnn) -> TypeExpr {
         surf::TypeAnn::Bool => TypeExpr::Bool,
         surf::TypeAnn::Str => TypeExpr::Unit,
         surf::TypeAnn::Unit => TypeExpr::Unit,
+        surf::TypeAnn::List | surf::TypeAnn::Map | surf::TypeAnn::Model(_) => TypeExpr::Unit,
         surf::TypeAnn::Qty(dim) => TypeExpr::Qty(Box::new(TypeExpr::Float64), *dim),
         surf::TypeAnn::Secret(inner) => TypeExpr::Secret(Box::new(lower_type_ann(inner))),
     }
@@ -211,6 +219,39 @@ fn lower_stmts(
                     then_branch: Box::new(b),
                     else_branch: Box::new(AstExpr::Block(Vec::new())),
                 });
+            }
+            surf::Stmt::For { var, iter, body, .. } => {
+                let it = lower_expr(iter, env, globals, fn_hashes);
+                let saved = env.len();
+                env.push(var.clone());
+                let b = lower_stmts(body, env, globals, fn_hashes);
+                env.truncate(saved);
+                lowered.push(AstExpr::Block(vec![it, b]));
+            }
+            surf::Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => {
+                let t = lower_expr(target, env, globals, fn_hashes);
+                let i = lower_expr(index, env, globals, fn_hashes);
+                let v = lower_expr(value, env, globals, fn_hashes);
+                lowered.push(AstExpr::Block(vec![t, i, v]));
+            }
+            surf::Stmt::FieldAssign {
+                target,
+                field,
+                value,
+                ..
+            } => {
+                let t = lower_expr(target, env, globals, fn_hashes);
+                let v = lower_expr(value, env, globals, fn_hashes);
+                lowered.push(AstExpr::Block(vec![
+                    t,
+                    AstExpr::IntLit(field.len() as i64),
+                    v,
+                ]));
             }
             surf::Stmt::Return { value, .. } => {
                 let inner = match value {
@@ -412,6 +453,58 @@ fn lower_expr(
                         .map(|a| AstExpr::Log(Box::new(lower_expr(a, env, globals, fn_hashes))))
                         .collect(),
                 )
+            }
+        }
+        surf::Expr::ListLit(items, _) => AstExpr::Block(
+            items
+                .iter()
+                .map(|item| lower_expr(item, env, globals, fn_hashes))
+                .collect(),
+        ),
+        surf::Expr::MapLit(entries, _) => {
+            let mut items = Vec::with_capacity(entries.len() * 2);
+            for (k, v) in entries {
+                items.push(lower_expr(k, env, globals, fn_hashes));
+                items.push(lower_expr(v, env, globals, fn_hashes));
+            }
+            AstExpr::Block(items)
+        }
+        surf::Expr::Range { start, end, .. } => AstExpr::Block(vec![
+            lower_expr(start, env, globals, fn_hashes),
+            lower_expr(end, env, globals, fn_hashes),
+        ]),
+        surf::Expr::Index { target, index, .. } => AstExpr::Block(vec![
+            lower_expr(target, env, globals, fn_hashes),
+            lower_expr(index, env, globals, fn_hashes),
+        ]),
+        surf::Expr::FieldAccess { target, field, .. } => AstExpr::Block(vec![
+            lower_expr(target, env, globals, fn_hashes),
+            AstExpr::IntLit(field.len() as i64),
+        ]),
+        surf::Expr::MethodCall {
+            target,
+            method,
+            args,
+            ..
+        } => {
+            let mut lowered_args = Vec::with_capacity(args.len() + 1);
+            lowered_args.push(lower_expr(target, env, globals, fn_hashes));
+            for a in args {
+                lowered_args.push(lower_expr(a, env, globals, fn_hashes));
+            }
+            AstExpr::Call {
+                target_hash: NodeHash::from_blake3(method.as_bytes()),
+                args: lowered_args,
+            }
+        }
+        surf::Expr::ModelInit { name, fields, .. } => {
+            let lowered_args = fields
+                .iter()
+                .map(|(_, v)| lower_expr(v, env, globals, fn_hashes))
+                .collect();
+            AstExpr::Call {
+                target_hash: NodeHash::from_blake3(name.as_bytes()),
+                args: lowered_args,
             }
         }
     }

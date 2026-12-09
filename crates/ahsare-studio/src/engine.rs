@@ -5,6 +5,7 @@ use ahsare_cegis::{CegisSynthesizer, IntentSpec, SynthesizedResult};
 use ahsare_codegen::{
     emit_c89, emit_openqasm3, emit_wat, estimate_energy, EnergyReport, OptimizeProfile, QGate,
 };
+use ahsare_compiler::{emit_wasm_binary, package_wasm_web_app, BuildReport};
 use ahsare_contracts::{
     ContractSpec, ContractVerifier, QuantumSimulator, RealtimeProfile, TargetCpu,
     VerificationOutcome, WcetAnalyzer,
@@ -90,14 +91,17 @@ pub enum FreeformTemplate {
     UnitBudgetUsd,
     /// Live HTTP API + task dashboard (`GET /api/durum`, `POST /api/artir`).
     LiveHttpApi,
+    /// v0.3 showcase: `yapı`/`model`, `List`, `Map`, `için`/`for`, `table_insert`, and `json_encode`.
+    ModelTableJson,
 }
 
 impl FreeformTemplate {
     /// All starter templates in display order.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::TurkishCounter,
         Self::UnitBudgetUsd,
         Self::LiveHttpApi,
+        Self::ModelTableJson,
     ];
 
     /// Bilingual chip label for the template selector.
@@ -109,6 +113,8 @@ impl FreeformTemplate {
             (Self::UnitBudgetUsd, Lang::En) => "💰 Budget & Unit Guard (USD)",
             (Self::LiveHttpApi, Lang::Tr) => "🌐 Canlı HTTP API + Görev Paneli",
             (Self::LiveHttpApi, Lang::En) => "🌐 Live HTTP API + Task Panel",
+            (Self::ModelTableJson, Lang::Tr) => "📋 Görev Modeli, Döngü & JSON",
+            (Self::ModelTableJson, Lang::En) => "📋 Model, Loop & JSON",
         }
     }
 
@@ -178,6 +184,35 @@ route GET "/api/durum":
 route POST "/api/artir":
     gorev_sayisi += 1
     return "artirildi -> gorevler={gorev_sayisi}"
+"#
+            }
+            Self::ModelTableJson => {
+                r#"yapı Gorev:
+    ad: Metin
+    puan: Tam = 10
+
+eşzamanlı toplam = 0
+
+işlev ozet_hazirla():
+    eğer table_count("gorevler") == 0:
+        table_insert("gorevler", Gorev(ad: "Derleyici"))
+        table_insert("gorevler", Gorev(ad: "WebAssembly", puan: 20))
+    tanım gorevler: List = table_all("gorevler")
+    değişken tablo_puan = 0
+    için g içinde gorevler:
+        tablo_puan += g.puan
+    tanım ozet = {"toplam": toplam, "tablo_puan": tablo_puan, "gorev_sayisi": gorevler.len()}
+    döndür json_encode(ozet)
+
+ekran AnaEkran():
+    Card:
+        Title("Görev Modeli, Döngü & JSON: {toplam}")
+        Badge("yapı • Liste • Harita • için • Tablo • JSON")
+        Button("Yeni Görev Ekle (+10)", || toplam += 10)
+        Text("JSON Özeti: {ozet_hazirla()}")
+        Progress("Hedef Puan", toplam, 100)
+
+rota GET "/api/gorevler": ozet_hazirla()
 "#
             }
         }
@@ -424,7 +459,7 @@ pub struct MeshLinqState {
     pub last_mesh_error: Option<String>,
 }
 
-/// State for Scenario 4 quantum circuit measurement and native binary export.
+/// State for Scenario 4 quantum circuit measurement, native binary, and WebAssembly export.
 #[derive(Clone, Debug)]
 pub struct QuantumBuildState {
     /// Latest sampled measurement bits from `QuantumSimulator::measure_all`.
@@ -437,6 +472,10 @@ pub struct QuantumBuildState {
     pub native_build: Option<NativeBuildReport>,
     /// Latest native compilation error, if any.
     pub native_build_error: Option<String>,
+    /// Latest real WebAssembly 1.0 binary or HTML+Wasm build report from `ahsare-compiler`.
+    pub wasm_build: Option<BuildReport>,
+    /// Latest WebAssembly compilation/packaging error, if any.
+    pub wasm_build_error: Option<String>,
 }
 
 /// Pure headless-testable core driving Ahsare Studio and `--headless-check`.
@@ -681,6 +720,8 @@ impl StudioEngine {
                 export_target: ExportTarget::Mlir,
                 native_build: None,
                 native_build_error: None,
+                wasm_build: None,
+                wasm_build_error: None,
             },
             freeform,
         };
@@ -1517,6 +1558,97 @@ impl StudioEngine {
         Ok(report)
     }
 
+    /// Emits a real WebAssembly 1.0 binary module (`.wasm`) for `self.live_fn` via
+    /// `ahsare_compiler::emit_wasm_binary` and writes it to `path`.
+    pub fn export_wasm_binary(&mut self, path: &Path) -> Result<BuildReport, String> {
+        let wasm_bytes = match emit_wasm_binary(&self.live_fn) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let msg = format!("Gerçek .wasm derleme hatası: {err}");
+                self.quantum_build.wasm_build_error = Some(msg.clone());
+                self.freeform.last_export_status = msg.clone();
+                self.status_banner = msg.clone();
+                return Err(msg);
+            }
+        };
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(err) = std::fs::create_dir_all(parent) {
+                    let msg = format!(".wasm dizini oluşturulamadı: {err}");
+                    self.quantum_build.wasm_build_error = Some(msg.clone());
+                    self.freeform.last_export_status = msg.clone();
+                    self.status_banner = msg.clone();
+                    return Err(msg);
+                }
+            }
+        }
+        if let Err(err) = std::fs::write(path, &wasm_bytes) {
+            let msg = format!(".wasm dosyası yazılamadı: {err}");
+            self.quantum_build.wasm_build_error = Some(msg.clone());
+            self.freeform.last_export_status = msg.clone();
+            self.status_banner = msg.clone();
+            return Err(msg);
+        }
+
+        let size_bytes = wasm_bytes.len() as u64;
+        let summary = format!(
+            "Gerçek .wasm derlendi: {} ({} bayt)",
+            path.display(),
+            size_bytes
+        );
+        let report = BuildReport {
+            target: "wasm32".to_string(),
+            output_path: Some(path.to_path_buf()),
+            size_bytes,
+            summary: summary.clone(),
+        };
+        self.quantum_build.wasm_build_error = None;
+        self.quantum_build.wasm_build = Some(report.clone());
+        self.freeform.last_export_status = summary.clone();
+        self.status_banner = summary;
+        Ok(report)
+    }
+
+    /// Packages `self.live_fn` into a standalone HTML5 + embedded Base64 WebAssembly 1.0 web
+    /// application via `ahsare_compiler::package_wasm_web_app` and writes it to `path`.
+    pub fn export_wasm_web_app(&mut self, path: &Path) -> Result<BuildReport, String> {
+        let wasm_len = match emit_wasm_binary(&self.live_fn) {
+            Ok(bytes) => bytes.len(),
+            Err(err) => {
+                let msg = format!("HTML+Wasm derleme hatası: {err}");
+                self.quantum_build.wasm_build_error = Some(msg.clone());
+                self.freeform.last_export_status = msg.clone();
+                self.status_banner = msg.clone();
+                return Err(msg);
+            }
+        };
+
+        let title = format!("Ahsare WebAssembly: {}", self.live_fn.name);
+        match package_wasm_web_app(&title, &self.live_fn, path) {
+            Ok(report) => {
+                let summary = format!(
+                    "HTML+Wasm paketlendi: {} (.wasm={} bayt, HTML={} bayt)",
+                    path.display(),
+                    wasm_len,
+                    report.size_bytes
+                );
+                self.quantum_build.wasm_build_error = None;
+                self.quantum_build.wasm_build = Some(report.clone());
+                self.freeform.last_export_status = summary.clone();
+                self.status_banner = summary;
+                Ok(report)
+            }
+            Err(err) => {
+                let msg = format!("HTML+Wasm paketleme hatası: {err}");
+                self.quantum_build.wasm_build_error = Some(msg.clone());
+                self.freeform.last_export_status = msg.clone();
+                self.status_banner = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
     /// Runs an end-to-end headless verification suite exercising ALL Ahsare workspace crates.
     pub fn headless_self_test() -> Result<String, String> {
         let mut engine = Self::new()?;
@@ -1819,15 +1951,87 @@ rota GET "/api/durum": "Canlı Sayaç: {sayac}"
             return Err("exported HTML missing expected web app structure".to_string());
         }
 
+        // 17. v0.3 ModelTableJson starter template + real binary .wasm & HTML+Wasm packaging (ahsare-lang v0.3 + ahsare-compiler)
+        engine.load_freeform_template(FreeformTemplate::ModelTableJson);
+        if let Some(err) = &engine.freeform.last_error {
+            return Err(format!("ModelTableJson template failed: {err}"));
+        }
+        let v3_ui_before = engine.render_freeform_ui()?;
+        if !format!("{v3_ui_before:?}").contains("Görev Modeli, Döngü & JSON: 0") {
+            return Err(format!("unexpected ModelTableJson UI: {v3_ui_before:?}"));
+        }
+        engine.dispatch_freeform_action(0);
+        let v3_ui_after = engine.render_freeform_ui()?;
+        let v3_dbg = format!("{v3_ui_after:?}");
+        if !v3_dbg.contains("Görev Modeli, Döngü & JSON: 10")
+            || !v3_dbg.contains(r#"\"toplam\":10"#)
+        {
+            return Err(format!(
+                "expected ModelTableJson action to update toplam=10 and JSON summary: {v3_dbg}"
+            ));
+        }
+        let gorevler_json = {
+            let mut interp = engine
+                .freeform
+                .interpreter
+                .lock()
+                .map_err(|_| "freeform interpreter lock failed".to_string())?;
+            interp
+                .eval_route("GET", "/api/gorevler")
+                .map_err(|e| format!("GET /api/gorevler failed: {e}"))?
+        };
+        if !gorevler_json.contains("\"toplam\":10")
+            || !gorevler_json.contains("\"tablo_puan\":30")
+            || !gorevler_json.contains("\"gorev_sayisi\":2")
+        {
+            return Err(format!("unexpected /api/gorevler JSON: {gorevler_json}"));
+        }
+
+        let wasm_bytes = emit_wasm_binary(&engine.live_fn)
+            .map_err(|e| format!("emit_wasm_binary failed: {e}"))?;
+        let wasm_magic = [0x00_u8, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        if !wasm_bytes.starts_with(&wasm_magic) {
+            return Err("emit_wasm_binary produced invalid Wasm 1.0 magic/version".to_string());
+        }
+        let wasm_tmp_path = std::env::temp_dir().join(format!(
+            "ahsare_studio_check_{}.wasm",
+            std::process::id()
+        ));
+        let wasm_export_res = engine.export_wasm_binary(&wasm_tmp_path);
+        let wasm_disk_bytes = std::fs::read(&wasm_tmp_path).ok();
+        let _ = std::fs::remove_file(&wasm_tmp_path);
+        let wasm_report = wasm_export_res?;
+        if wasm_disk_bytes.as_deref() != Some(wasm_bytes.as_slice()) {
+            return Err("exported .wasm file bytes mismatch".to_string());
+        }
+
+        let wasm_html_tmp_path = std::env::temp_dir().join(format!(
+            "ahsare_studio_wasm_app_{}.html",
+            std::process::id()
+        ));
+        let wasm_html_res = engine.export_wasm_web_app(&wasm_html_tmp_path);
+        let wasm_html_str = std::fs::read_to_string(&wasm_html_tmp_path).ok();
+        let _ = std::fs::remove_file(&wasm_html_tmp_path);
+        let _wasm_html_report = wasm_html_res?;
+        let wasm_html =
+            wasm_html_str.ok_or_else(|| "missing exported HTML+Wasm file".to_string())?;
+        if !wasm_html.contains("<!DOCTYPE html>")
+            || !wasm_html.contains("WebAssembly.instantiate")
+            || !wasm_html.contains("WASM_BASE64")
+        {
+            return Err("exported HTML+Wasm missing expected WebAssembly bootstrap".to_string());
+        }
+
         Ok(format!(
-            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B",
+            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B | wasm={}B",
             &mul_synth.proof_hash.to_hex()[..12],
             engine.last_compile_ms,
             abs_diff_synth.counterexamples_pruned,
             autodiff_after.loss,
             native_report.binary_size_bytes,
             targets.energy.estimated_pj,
-            web_report.size_bytes
+            web_report.size_bytes,
+            wasm_report.size_bytes
         ))
     }
 }
@@ -2502,5 +2706,81 @@ ekran AnaEkran():
         assert_eq!(decoded.name, "ahsare_serbest_uygulama");
         assert_eq!(decoded.functions.len(), 1);
         assert_eq!(decoded.functions[0].name, "hiz_hesapla");
+    }
+
+    #[test]
+    fn freeform_model_table_json_template_and_route() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.load_freeform_template(FreeformTemplate::ModelTableJson);
+        assert!(
+            engine.freeform.last_error.is_none(),
+            "ModelTableJson failed: {:?}",
+            engine.freeform.last_error
+        );
+
+        let ui0 = format!("{:?}", engine.render_freeform_ui().expect("render ui0"));
+        assert!(ui0.contains("Görev Modeli, Döngü & JSON: 0"));
+        assert!(ui0.contains(r#"\"tablo_puan\":30"#));
+        assert!(ui0.contains(r#"\"gorev_sayisi\":2"#));
+
+        engine.dispatch_freeform_action(0);
+        let ui1 = format!("{:?}", engine.render_freeform_ui().expect("render ui1"));
+        assert!(ui1.contains("Görev Modeli, Döngü & JSON: 10"));
+        assert!(ui1.contains(r#"\"toplam\":10"#));
+
+        let route_json = {
+            let mut interp = engine.freeform.interpreter.lock().expect("lock");
+            interp
+                .eval_route("GET", "/api/gorevler")
+                .expect("GET /api/gorevler")
+        };
+        assert!(route_json.contains("\"toplam\":10"));
+        assert!(route_json.contains("\"tablo_puan\":30"));
+        assert!(route_json.contains("\"gorev_sayisi\":2"));
+    }
+
+    #[test]
+    fn wasm_binary_and_html_wasm_export() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        engine.set_ast_operation(LiveAstOp::Mul).expect("mul");
+
+        let pid = std::process::id();
+        let wasm_path = std::env::temp_dir().join(format!("ahsare_studio_unit_{pid}.wasm"));
+        let html_path = std::env::temp_dir().join(format!("ahsare_studio_unit_wasm_{pid}.html"));
+
+        let wasm_report = engine
+            .export_wasm_binary(&wasm_path)
+            .expect("export_wasm_binary");
+        assert_eq!(wasm_report.target, "wasm32");
+        assert!(wasm_report.size_bytes > 8);
+        let wasm_bytes = std::fs::read(&wasm_path).expect("read wasm");
+        let _ = std::fs::remove_file(&wasm_path);
+        assert_eq!(&wasm_bytes[..8], b"\0asm\x01\x00\x00\x00");
+        assert_eq!(wasm_bytes.len() as u64, wasm_report.size_bytes);
+        assert!(engine
+            .status_banner
+            .contains(&format!("{} bayt", wasm_report.size_bytes)));
+        assert!(engine
+            .freeform
+            .last_export_status
+            .contains(&format!("{} bayt", wasm_report.size_bytes)));
+
+        let web_report = engine
+            .export_wasm_web_app(&html_path)
+            .expect("export_wasm_web_app");
+        assert_eq!(web_report.target, "wasm32-web");
+        assert!(web_report.size_bytes > wasm_report.size_bytes);
+        let html = std::fs::read_to_string(&html_path).expect("read wasm html");
+        let _ = std::fs::remove_file(&html_path);
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("WebAssembly.instantiate"));
+        assert!(html.contains("WASM_BASE64"));
+        assert!(engine
+            .status_banner
+            .contains(&format!(".wasm={} bayt", wasm_report.size_bytes)));
+        assert!(engine
+            .freeform
+            .last_export_status
+            .contains(&format!(".wasm={} bayt", wasm_report.size_bytes)));
     }
 }

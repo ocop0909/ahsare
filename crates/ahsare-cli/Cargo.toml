@@ -1,0 +1,18 @@
+[package]
+name = "ahsare-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ahsare"
+path = "src/main.rs"
+
+[dependencies]
+ahsare-ast.workspace = true
+ahsare-codegen.workspace = true
+ahsare-compiler.workspace = true
+ahsare-lang.workspace = true
+ahsare-mlir.workspace = true
+ahsare-packager.workspace = true
+ahsare-projection.workspace = true
+thiserror.workspace = true

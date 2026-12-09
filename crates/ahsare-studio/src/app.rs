@@ -351,6 +351,30 @@ impl AhsareStudioApp {
                             self.engine.freeform.last_export_status = err;
                         }
                     }
+
+                    let wasm_btn = egui::Button::new(
+                        RichText::new("⚡ Gerçek .wasm Derle")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent_blue);
+                    if ui.add(wasm_btn).clicked() {
+                        let _ = self
+                            .engine
+                            .export_wasm_binary(Path::new("./ahsare_kernel.wasm"));
+                    }
+
+                    let html_wasm_btn = egui::Button::new(
+                        RichText::new("🌐 HTML+Wasm Paketle")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(109, 40, 217));
+                    if ui.add(html_wasm_btn).clicked() {
+                        let _ = self
+                            .engine
+                            .export_wasm_web_app(Path::new("./ahsare_wasm_app.html"));
+                    }
                 });
 
                 if !self.engine.freeform.last_export_status.is_empty() {
@@ -1806,17 +1830,43 @@ impl AhsareStudioApp {
 
                 ui.add_space(6.0);
                 pal.sub_card_frame().show(ui, |ui| {
-                    let build_btn = egui::Button::new(
-                        RichText::new("🚀 Yerel İkili Derle (clang -O2)")
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(pal.accent_emerald);
-                    if ui.add(build_btn).clicked() {
-                        let _ = self
-                            .engine
-                            .compile_native_binary(Path::new("/tmp/ahsare_native_out"));
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let build_btn = egui::Button::new(
+                            RichText::new("🚀 Yerel İkili Derle (clang -O2)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent_emerald);
+                        if ui.add(build_btn).clicked() {
+                            let _ = self
+                                .engine
+                                .compile_native_binary(Path::new("/tmp/ahsare_native_out"));
+                        }
+
+                        let wasm_btn = egui::Button::new(
+                            RichText::new("⚡ Gerçek .wasm Derle")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent_blue);
+                        if ui.add(wasm_btn).clicked() {
+                            let _ = self
+                                .engine
+                                .export_wasm_binary(Path::new("/tmp/ahsare_out.wasm"));
+                        }
+
+                        let html_wasm_btn = egui::Button::new(
+                            RichText::new("🌐 HTML+Wasm Paketle")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(109, 40, 217));
+                        if ui.add(html_wasm_btn).clicked() {
+                            let _ = self
+                                .engine
+                                .export_wasm_web_app(Path::new("/tmp/ahsare_wasm_app.html"));
+                        }
+                    });
 
                     if let Some(build) = &self.engine.quantum_build.native_build {
                         ui.label(
@@ -1832,6 +1882,23 @@ impl AhsareStudioApp {
                     } else if let Some(err) = &self.engine.quantum_build.native_build_error {
                         ui.label(
                             RichText::new(format!("Derleme Hatası: {err}"))
+                                .monospace()
+                                .color(pal.accent_red),
+                        );
+                    }
+
+                    if let Some(wasm_report) = &self.engine.quantum_build.wasm_build {
+                        ui.label(
+                            RichText::new(format!(
+                                "Wasm ({}): {}",
+                                wasm_report.target, wasm_report.summary
+                            ))
+                            .monospace()
+                            .color(pal.accent_blue),
+                        );
+                    } else if let Some(err) = &self.engine.quantum_build.wasm_build_error {
+                        ui.label(
+                            RichText::new(format!("Wasm Hatası: {err}"))
                                 .monospace()
                                 .color(pal.accent_red),
                         );

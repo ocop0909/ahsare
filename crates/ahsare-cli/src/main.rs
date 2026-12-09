@@ -1,0 +1,135 @@
+mod commands;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+
+    if args.len() < 2 {
+        commands::print_help();
+        std::process::exit(0);
+    }
+
+    let cmd = &args[1];
+    let result = match cmd.as_str() {
+        "--help" | "-h" => {
+            commands::print_help();
+            Ok(())
+        }
+        "version" | "--version" | "-v" => {
+            commands::print_version();
+            Ok(())
+        }
+        "new" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing directory argument for 'new'");
+                commands::print_help();
+                std::process::exit(1);
+            }
+            commands::cmd_new(&args[2])
+        }
+        "check" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing file argument for 'check'");
+                commands::print_help();
+                std::process::exit(1);
+            }
+            commands::cmd_check(&args[2])
+        }
+        "run" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing file argument for 'run'");
+                commands::print_help();
+                std::process::exit(1);
+            }
+            commands::cmd_run(&args[2])
+        }
+        "build" => {
+            // ahsare build <file.ahs> --target <target> -o <out>
+            let mut file_path = None;
+            let mut target = None;
+            let mut out_path = None;
+
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--target" => {
+                        if i + 1 < args.len() {
+                            target = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            return eprintln!("Error: Missing value for --target");
+                        }
+                    }
+                    "-o" => {
+                        if i + 1 < args.len() {
+                            out_path = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            return eprintln!("Error: Missing value for -o");
+                        }
+                    }
+                    other => {
+                        if file_path.is_none() {
+                            file_path = Some(other.to_string());
+                        }
+                        i += 1;
+                    }
+                }
+            }
+
+            let file = match file_path {
+                Some(f) => f,
+                None => {
+                    eprintln!("Error: Missing source file argument for 'build'");
+                    commands::print_help();
+                    std::process::exit(1);
+                }
+            };
+            let tgt = match target {
+                Some(t) => t,
+                None => {
+                    eprintln!("Error: Missing --target argument for 'build'");
+                    std::process::exit(1);
+                }
+            };
+            let out = match out_path {
+                Some(o) => o,
+                None => {
+                    eprintln!("Error: Missing -o argument for 'build'");
+                    std::process::exit(1);
+                }
+            };
+
+            commands::cmd_build(&file, &tgt, &out)
+        }
+        "inspect" => {
+            // ahsare inspect <file.ahsr> [--lang tr|en]
+            if args.len() < 3 {
+                eprintln!("Error: Missing file argument for 'inspect'");
+                commands::print_help();
+                std::process::exit(1);
+            }
+            let file = &args[2];
+            let mut lang = "en";
+            let mut i = 3;
+            while i < args.len() {
+                if args[i] == "--lang" && i + 1 < args.len() {
+                    lang = &args[i + 1];
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            commands::cmd_inspect(file, lang)
+        }
+        unknown => {
+            eprintln!("Error: Unknown command '{}'", unknown);
+            commands::print_help();
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(e) = result {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}

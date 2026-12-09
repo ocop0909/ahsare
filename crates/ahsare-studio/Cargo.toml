@@ -19,5 +19,6 @@ ahsare-mesh.workspace = true
 ahsare-lang.workspace = true
 ahsare-net.workspace = true
 ahsare-packager.workspace = true
+ahsare-compiler.workspace = true
 eframe.workspace = true
 thiserror.workspace = true

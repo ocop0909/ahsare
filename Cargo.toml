@@ -16,12 +16,14 @@ members = [
     "crates/ahsare-lang",
     "crates/ahsare-net",
     "crates/ahsare-packager",
+    "crates/ahsare-compiler",
+    "crates/ahsare-cli",
     "crates/ahsare-studio",
 ]
 
 [workspace.package]
 edition = "2021"
-version = "0.2.0"
+version = "0.3.0"
 
 [workspace.dependencies]
 blake3 = "1.5"
@@ -48,3 +50,4 @@ ahsare-mesh = { path = "crates/ahsare-mesh" }
 ahsare-lang = { path = "crates/ahsare-lang" }
 ahsare-net = { path = "crates/ahsare-net" }
 ahsare-packager = { path = "crates/ahsare-packager" }
+ahsare-compiler = { path = "crates/ahsare-compiler" }

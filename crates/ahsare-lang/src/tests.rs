@@ -498,3 +498,439 @@ rota GET "/gizli":
         Err(LangError::ParseError { .. })
     ));
 }
+
+#[test]
+fn model_and_yapi_defaults_instantiation_and_field_mutation() {
+    let src = r#"
+model Task:
+    title: String
+    done: Bool = false
+    budget: USD = 0 USD
+
+yapı Gorev:
+    baslik: Metin
+    puan: Tam = 10
+    etiket = "genel"
+
+var active_task = Task(title: "Ship v0.3")
+
+fn update_task():
+    let t = Task(title: "Test", done: true, budget: 50 USD)
+    t.done = false
+    t.budget += 25 USD
+    return t
+
+işlev gorev_test():
+    tanım g = Gorev(baslik: "Deneme")
+    g.puan += 5
+    döndür "{g.baslik}:{g.puan}:{g.etiket}"
+
+ekran TaskView():
+    Text("{active_task.title}:{active_task.done}")
+    Button("Complete", || active_task.done = true)
+"#;
+
+    let mut interp = AhsareInterpreter::from_source(src).unwrap();
+    let t = interp.eval_fn("update_task", &[]).unwrap();
+    match &t {
+        Value::Model { name, fields } => {
+            assert_eq!(name, "Task");
+            assert_eq!(fields.get("title"), Some(&Value::Str("Test".into())));
+            assert_eq!(fields.get("done"), Some(&Value::Bool(false)));
+            assert_eq!(
+                fields.get("budget"),
+                Some(&Value::Qty {
+                    raw: 75.0,
+                    dim: DimVec::USD,
+                    label: "USD".into()
+                })
+            );
+        }
+        other => panic!("Expected Value::Model, got {other:?}"),
+    }
+    assert_eq!(
+        t.to_string(),
+        "Task { budget: 75 USD, done: false, title: \"Test\" }"
+    );
+
+    assert_eq!(
+        interp.eval_fn("gorev_test", &[]).unwrap(),
+        Value::Str("Deneme:15:genel".into())
+    );
+
+    // UI button action mutating model field
+    let ui_before = interp.render_ui().unwrap();
+    assert_eq!(ui_before[0], UiNode::Text("Ship v0.3:false".into()));
+    interp.dispatch_ui_action(0).unwrap();
+    let ui_after = interp.render_ui().unwrap();
+    assert_eq!(ui_after[0], UiNode::Text("Ship v0.3:true".into()));
+
+    // Missing required field rejected cleanly
+    let missing_req = r#"
+model Task:
+    title: String
+    done: Bool = false
+
+fn bad():
+    return Task(done: true)
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(missing_req),
+        Err(LangError::RuntimeError(_))
+    ));
+
+    // Dimension mismatch on model typed field rejected statically
+    let bad_dim = r#"
+model Task:
+    title: String
+    budget: USD = 0 USD
+
+fn bad():
+    return Task(title: "X", budget: 10 Meter)
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(bad_dim),
+        Err(LangError::DimensionMismatch { .. })
+    ));
+}
+
+#[test]
+fn list_map_indexing_mutation_and_methods() {
+    let src = r#"
+fn test_collections():
+    var nums = [10, 20, 30]
+    nums[1] = 99
+    nums.push(40)
+    let empty_l = []
+
+    var m = {"alpha": 1, "beta": 2}
+    m["gamma"] = 3
+    m["alpha"] = 10
+
+    let s = "Merhaba Ahsare"
+    let ok1 = s.contains("Ahsare")
+    let ok2 = m.contains("beta")
+    let keys = m.keys()
+    return {
+        "n0": nums[0],
+        "n1": nums[1],
+        "nlen": nums.len(),
+        "elen": empty_l.len(),
+        "ma": m["alpha"],
+        "mg": m["gamma"],
+        "mlen": m.len(),
+        "klen": keys.len(),
+        "k0": keys[0],
+        "ok1": ok1,
+        "ok2": ok2,
+        "up": s.upper(),
+        "lo": s.lower(),
+        "slen": s.len(),
+        "empty_map_len": {}.len(),
+    }
+"#;
+
+    let mut interp = AhsareInterpreter::from_source(src).unwrap();
+    let res = interp.eval_fn("test_collections", &[]).unwrap();
+    match res {
+        Value::Map(map) => {
+            assert_eq!(map.get("n0"), Some(&Value::Int(10)));
+            assert_eq!(map.get("n1"), Some(&Value::Int(99)));
+            assert_eq!(map.get("nlen"), Some(&Value::Int(4)));
+            assert_eq!(map.get("elen"), Some(&Value::Int(0)));
+            assert_eq!(map.get("ma"), Some(&Value::Int(10)));
+            assert_eq!(map.get("mg"), Some(&Value::Int(3)));
+            assert_eq!(map.get("mlen"), Some(&Value::Int(3)));
+            assert_eq!(map.get("klen"), Some(&Value::Int(3)));
+            assert_eq!(map.get("k0"), Some(&Value::Str("alpha".into())));
+            assert_eq!(map.get("ok1"), Some(&Value::Bool(true)));
+            assert_eq!(map.get("ok2"), Some(&Value::Bool(true)));
+            assert_eq!(map.get("up"), Some(&Value::Str("MERHABA AHSARE".into())));
+            assert_eq!(map.get("lo"), Some(&Value::Str("merhaba ahsare".into())));
+            assert_eq!(map.get("slen"), Some(&Value::Int(14)));
+            assert_eq!(map.get("empty_map_len"), Some(&Value::Int(0)));
+        }
+        other => panic!("Expected Value::Map, got {other:?}"),
+    }
+}
+
+#[test]
+fn for_and_icin_loops_over_range_and_list() {
+    let src = r#"
+fn sum_range():
+    var total = 0
+    for i in 0..5:
+        total += i
+    return total
+
+işlev liste_topla(liste):
+    değişken toplam = 0
+    için oge in liste:
+        toplam += oge
+    döndür toplam
+
+fn find_first_gt(nums, limit):
+    for n in nums:
+        if n > limit:
+            return n
+    return -1
+
+fn huge_range():
+    var c = 0
+    for i in 0..1000000:
+        c += 1
+    return c
+"#;
+
+    let mut interp = AhsareInterpreter::from_source(src).unwrap();
+    assert_eq!(interp.eval_fn("sum_range", &[]).unwrap(), Value::Int(10));
+    assert_eq!(
+        interp
+            .eval_fn(
+                "liste_topla",
+                &[Value::List(vec![
+                    Value::Int(3),
+                    Value::Int(7),
+                    Value::Int(10)
+                ])]
+            )
+            .unwrap(),
+        Value::Int(20)
+    );
+    assert_eq!(
+        interp
+            .eval_fn(
+                "find_first_gt",
+                &[
+                    Value::List(vec![Value::Int(2), Value::Int(9), Value::Int(15)]),
+                    Value::Int(5)
+                ]
+            )
+            .unwrap(),
+        Value::Int(9)
+    );
+    let err = interp.eval_fn("huge_range", &[]).unwrap_err();
+    assert!(matches!(err, LangError::RuntimeError(_)));
+}
+
+#[test]
+fn json_encode_decode_roundtrip_and_secret_leak() {
+    let ok_src = r#"
+model Item:
+    name: String
+    qty: Int = 2
+    price: USD = 5 USD
+
+fn roundtrip():
+    let item = Item(name: "Widget\n\"A\"")
+    let payload = {
+        "ok": true,
+        "count": 42,
+        "ratio": 1.5,
+        "items": [1, "two", false],
+        "item": item,
+    }
+    let encoded = json_encode(payload)
+    let decoded = json_decode(encoded)
+    return decoded
+"#;
+
+    let mut interp = AhsareInterpreter::from_source(ok_src).unwrap();
+    let decoded = interp.eval_fn("roundtrip", &[]).unwrap();
+    match decoded {
+        Value::Map(m) => {
+            assert_eq!(m.get("ok"), Some(&Value::Bool(true)));
+            assert_eq!(m.get("count"), Some(&Value::Int(42)));
+            assert_eq!(m.get("ratio"), Some(&Value::Float(1.5)));
+            assert_eq!(
+                m.get("items"),
+                Some(&Value::List(vec![
+                    Value::Int(1),
+                    Value::Str("two".into()),
+                    Value::Bool(false)
+                ]))
+            );
+            match m.get("item") {
+                Some(Value::Map(im)) => {
+                    assert_eq!(im.get("name"), Some(&Value::Str("Widget\n\"A\"".into())));
+                    assert_eq!(im.get("qty"), Some(&Value::Int(2)));
+                }
+                other => panic!("Expected decoded model as Map, got {other:?}"),
+            }
+        }
+        other => panic!("Expected Value::Map, got {other:?}"),
+    }
+
+    // Static SecretLeak on json_encode(secret(...))
+    let bad_static = r#"
+fn leak():
+    return json_encode(secret("token"))
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(bad_static),
+        Err(LangError::SecretLeak(_))
+    ));
+
+    // Dynamic SecretLeak when a secret is nested inside a map or passed via unannotated param
+    let dyn_src = r#"
+fn encode_any(v):
+    return json_encode({"wrapped": v})
+"#;
+    let mut dyn_interp = AhsareInterpreter::from_source(dyn_src).unwrap();
+    let err = dyn_interp
+        .eval_fn("encode_any", &[Value::Secret(Box::new(Value::Str("s".into())))])
+        .unwrap_err();
+    assert!(matches!(err, LangError::SecretLeak(_)));
+}
+
+#[test]
+fn builtin_table_primitives_and_math_stdlib() {
+    let src = r#"
+model User:
+    name: String
+    score: Int
+
+fn run_demo():
+    let c0 = table_count("users")
+    let c1 = table_insert("users", User(name: "Ada", score: 100))
+    let c2 = table_insert("users", User(name: "Alan", score: 95))
+    let all = table_all("users")
+    return {
+        "c0": c0,
+        "c1": c1,
+        "c2": c2,
+        "count": table_count("users"),
+        "first_name": all[0].name,
+        "second_score": all[1].score,
+        "abs_i": abs(-17),
+        "abs_usd": abs(-25 USD),
+        "min_i": min(9, 4),
+        "max_usd": max(10 USD, 30 USD),
+    }
+"#;
+
+    let mut interp = AhsareInterpreter::from_source(src).unwrap();
+    let res = interp.eval_fn("run_demo", &[]).unwrap();
+    match res {
+        Value::Map(m) => {
+            assert_eq!(m.get("c0"), Some(&Value::Int(0)));
+            assert_eq!(m.get("c1"), Some(&Value::Int(1)));
+            assert_eq!(m.get("c2"), Some(&Value::Int(2)));
+            assert_eq!(m.get("count"), Some(&Value::Int(2)));
+            assert_eq!(m.get("first_name"), Some(&Value::Str("Ada".into())));
+            assert_eq!(m.get("second_score"), Some(&Value::Int(95)));
+            assert_eq!(m.get("abs_i"), Some(&Value::Int(17)));
+            assert_eq!(
+                m.get("abs_usd"),
+                Some(&Value::Qty {
+                    raw: 25.0,
+                    dim: DimVec::USD,
+                    label: "USD".into()
+                })
+            );
+            assert_eq!(m.get("min_i"), Some(&Value::Int(4)));
+            assert_eq!(
+                m.get("max_usd"),
+                Some(&Value::Qty {
+                    raw: 30.0,
+                    dim: DimVec::USD,
+                    label: "USD".into()
+                })
+            );
+        }
+        other => panic!("Expected Value::Map, got {other:?}"),
+    }
+}
+
+#[test]
+fn capability_gated_file_read_and_write() {
+    let pure_read = r#"
+fn illegal_read(p):
+    return file_read(p)
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(pure_read),
+        Err(LangError::CapabilityViolation { fn_name, missing })
+        if fn_name == "illegal_read" && missing == "FS"
+    ));
+
+    let pure_write = r#"
+fn illegal_write(p, c):
+    return file_write(p, c)
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(pure_write),
+        Err(LangError::CapabilityViolation { fn_name, missing })
+        if fn_name == "illegal_write" && missing == "FS"
+    ));
+
+    let ok_src = r#"
+fn save_data(path, content) uses FileSystem:
+    return file_write(path, content)
+
+işlev oku_veri(yol) yetki FileSystem:
+    döndür file_read(yol)
+"#;
+    let mut interp = AhsareInterpreter::from_source(ok_src).unwrap();
+    let tmp_path = std::env::temp_dir().join(format!(
+        "ahsare_lang_v03_test_{}.txt",
+        std::process::id()
+    ));
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+
+    let wrote = interp
+        .eval_fn(
+            "save_data",
+            &[Value::Str(tmp_str.clone()), Value::Str("Merhaba v0.3!".into())],
+        )
+        .unwrap();
+    assert_eq!(wrote, Value::Bool(true));
+
+    let read_back = interp
+        .eval_fn("oku_veri", &[Value::Str(tmp_str.clone())])
+        .unwrap();
+    assert_eq!(read_back, Value::Str("Merhaba v0.3!".into()));
+
+    let _ = std::fs::remove_file(&tmp_path);
+}
+
+#[test]
+fn nested_secret_in_collections_and_models_blocked() {
+    let list_leak = r#"
+fn leak():
+    let xs = [1, secret(2)]
+    print(xs)
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(list_leak),
+        Err(LangError::SecretLeak(_))
+    ));
+
+    let dyn_model_leak = r#"
+model Creds:
+    user: String
+    pin
+
+fn show(p):
+    let c = Creds(user: "ada", pin: p)
+    print(c)
+"#;
+    let mut interp = AhsareInterpreter::from_source(dyn_model_leak).unwrap();
+    let err = interp
+        .eval_fn("show", &[Value::Secret(Box::new(Value::Int(9999)))])
+        .unwrap_err();
+    assert!(matches!(err, LangError::SecretLeak(_)));
+
+    // Display formatting masks nested secrets instead of exposing inner text
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert("pin".to_string(), Value::Secret(Box::new(Value::Int(1234))));
+    let m = Value::Model {
+        name: "Creds".to_string(),
+        fields,
+    };
+    assert_eq!(m.to_string(), "Creds { pin: <secret> }");
+    assert!(matches!(
+        m.to_observable_string("test"),
+        Err(LangError::SecretLeak(_))
+    ));
+}

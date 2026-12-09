@@ -1,4 +1,4 @@
-name: Release Ahsare Studio
+name: Release Ahsare Studio & CLI
 
 on:
   push:
@@ -16,16 +16,22 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            bin: ahsare-studio
-            artifact: ahsare-studio-linux-x86_64
+            studio_bin: ahsare-studio
+            studio_artifact: ahsare-studio-linux-x86_64
+            cli_bin: ahsare
+            cli_artifact: ahsare-cli-linux-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            bin: ahsare-studio.exe
-            artifact: ahsare-studio-windows-x86_64.exe
+            studio_bin: ahsare-studio.exe
+            studio_artifact: ahsare-studio-windows-x86_64.exe
+            cli_bin: ahsare.exe
+            cli_artifact: ahsare-cli-windows-x86_64.exe
           - os: macos-latest
             target: aarch64-apple-darwin
-            bin: ahsare-studio
-            artifact: ahsare-studio-macos-arm64
+            studio_bin: ahsare-studio
+            studio_artifact: ahsare-studio-macos-arm64
+            cli_bin: ahsare
+            cli_artifact: ahsare-cli-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -36,15 +42,16 @@ jobs:
       - name: Install Linux windowing libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev
-      - name: Build and verify release binary
+      - name: Build and verify release binaries
         run: |
           cargo test --workspace --release --target ${{ matrix.target }}
-          cargo build --release -p ahsare-studio --target ${{ matrix.target }}
-      - name: Package Ahsare Studio unified binary
+          cargo build --release -p ahsare-studio -p ahsare-cli --target ${{ matrix.target }}
+      - name: Package Ahsare Studio and CLI binaries
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.artifact }}"
+          cp "target/${{ matrix.target }}/release/${{ matrix.studio_bin }}" "dist/${{ matrix.studio_artifact }}"
+          cp "target/${{ matrix.target }}/release/${{ matrix.cli_bin }}" "dist/${{ matrix.cli_artifact }}"
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

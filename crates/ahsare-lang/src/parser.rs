@@ -105,6 +105,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_program(&mut self) -> Result<Program, LangError> {
+        let mut models = Vec::new();
         let mut globals = Vec::new();
         let mut functions = Vec::new();
         let mut views = Vec::new();
@@ -114,6 +115,9 @@ impl<'a> Parser<'a> {
         while !self.is_eof() {
             let line = self.line();
             match self.peek_kind() {
+                TokenKind::Kw(Keyword::Model) => {
+                    models.push(self.parse_model_decl()?);
+                }
                 TokenKind::Kw(Keyword::Sync) => {
                     self.advance();
                     let _ = self.match_kw(Keyword::Var) || self.match_kw(Keyword::Let);
@@ -143,11 +147,53 @@ impl<'a> Parser<'a> {
         }
 
         Ok(Program {
+            models,
             globals,
             functions,
             views,
             routes,
         })
+    }
+
+    fn parse_model_decl(&mut self) -> Result<ModelDecl, LangError> {
+        let line = self.line();
+        self.advance(); // model / yapı
+        let name = self.expect_ident("model")?;
+        self.expect_kind(&TokenKind::Colon, ":")?;
+        self.skip_newlines();
+        self.expect_kind(&TokenKind::Indent, "indented model block")?;
+
+        let mut fields = Vec::new();
+        self.skip_newlines();
+        while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
+            let f_line = self.line();
+            let field_name = self.expect_ident("model field")?;
+            let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
+                self.advance();
+                Some(self.parse_type_ann()?)
+            } else {
+                None
+            };
+            let default = if matches!(self.peek_kind(), TokenKind::Eq) {
+                self.advance();
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            self.consume_newline_or_eof()?;
+            fields.push(ModelFieldDecl {
+                name: field_name,
+                ty,
+                default,
+                line: f_line,
+            });
+            self.skip_newlines();
+        }
+        if matches!(self.peek_kind(), TokenKind::Dedent) {
+            self.advance();
+        }
+
+        Ok(ModelDecl { name, fields, line })
     }
 
     fn parse_global_var(&mut self, is_sync: bool, line: usize) -> Result<GlobalVarDecl, LangError> {
@@ -171,7 +217,6 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_ann(&mut self) -> Result<TypeAnn, LangError> {
-        let line = self.line();
         if self.match_kw(Keyword::Secret) {
             self.expect_kind(&TokenKind::LParen, "(")?;
             let inner = self.parse_type_ann()?;
@@ -190,14 +235,13 @@ impl<'a> Parser<'a> {
             "Bool" | "bool" | "Mantık" => Ok(TypeAnn::Bool),
             "Str" | "String" | "Metin" => Ok(TypeAnn::Str),
             "Unit" | "Birim" => Ok(TypeAnn::Unit),
+            "List" | "Liste" => Ok(TypeAnn::List),
+            "Map" | "Harita" | "Sözlük" => Ok(TypeAnn::Map),
             other => {
                 if let Some((dim, _)) = resolve_unit_name(other) {
                     Ok(TypeAnn::Qty(dim))
                 } else {
-                    Err(LangError::ParseError {
-                        line,
-                        msg: format!("Unknown type annotation `{other}`"),
-                    })
+                    Ok(TypeAnn::Model(other.to_string()))
                 }
             }
         }
@@ -350,6 +394,29 @@ impl<'a> Parser<'a> {
                 let body = self.parse_stmt_block()?;
                 Ok(Stmt::While { cond, body, line })
             }
+            TokenKind::Kw(Keyword::For) => {
+                self.advance();
+                let var = self.expect_ident("loop variable")?;
+                let in_line = self.line();
+                match self.advance().kind {
+                    TokenKind::Ident(ref s) if s == "in" || s == "içinde" => {}
+                    other => {
+                        return Err(LangError::ParseError {
+                            line: in_line,
+                            msg: format!("Expected `in` / `içinde`, found {other:?}"),
+                        });
+                    }
+                }
+                let iter = self.parse_expr()?;
+                self.expect_kind(&TokenKind::Colon, ":")?;
+                let body = self.parse_stmt_block()?;
+                Ok(Stmt::For {
+                    var,
+                    iter,
+                    body,
+                    line,
+                })
+            }
             TokenKind::Kw(Keyword::Return) => {
                 self.advance();
                 let value = if matches!(
@@ -363,41 +430,58 @@ impl<'a> Parser<'a> {
                 self.consume_newline_or_eof()?;
                 Ok(Stmt::Return { value, line })
             }
-            TokenKind::Ident(_)
-                if matches!(
-                    self.peek_n(1),
-                    TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq
-                ) =>
-            {
-                let name = self.expect_ident("variable")?;
-                let stmt = match self.advance().kind {
-                    TokenKind::Eq => Stmt::Assign {
-                        name,
-                        value: self.parse_expr()?,
-                        line,
-                    },
-                    TokenKind::PlusEq => Stmt::CompoundAssign {
-                        name,
-                        op: CompoundOp::AddAssign,
-                        value: self.parse_expr()?,
-                        line,
-                    },
-                    TokenKind::MinusEq => Stmt::CompoundAssign {
-                        name,
-                        op: CompoundOp::SubAssign,
-                        value: self.parse_expr()?,
-                        line,
-                    },
-                    _ => unreachable!(),
-                };
+            _ => {
+                let stmt = self.parse_assign_or_expr_stmt(line)?;
                 self.consume_newline_or_eof()?;
                 Ok(stmt)
             }
-            _ => {
-                let expr = self.parse_expr()?;
-                self.consume_newline_or_eof()?;
-                Ok(Stmt::Expr { expr, line })
+        }
+    }
+
+    fn parse_assign_or_expr_stmt(&mut self, line: usize) -> Result<Stmt, LangError> {
+        let lhs = self.parse_expr()?;
+        let op = match self.peek_kind() {
+            TokenKind::Eq => {
+                self.advance();
+                None
             }
+            TokenKind::PlusEq => {
+                self.advance();
+                Some(CompoundOp::AddAssign)
+            }
+            TokenKind::MinusEq => {
+                self.advance();
+                Some(CompoundOp::SubAssign)
+            }
+            _ => return Ok(Stmt::Expr { expr: lhs, line }),
+        };
+        let value = self.parse_expr()?;
+        match (lhs, op) {
+            (Expr::Var(name, _), None) => Ok(Stmt::Assign { name, value, line }),
+            (Expr::Var(name, _), Some(op)) => Ok(Stmt::CompoundAssign {
+                name,
+                op,
+                value,
+                line,
+            }),
+            (Expr::Index { target, index, .. }, op) => Ok(Stmt::IndexAssign {
+                target: *target,
+                index: *index,
+                op,
+                value,
+                line,
+            }),
+            (Expr::FieldAccess { target, field, .. }, op) => Ok(Stmt::FieldAssign {
+                target: *target,
+                field,
+                op,
+                value,
+                line,
+            }),
+            _ => Err(LangError::ParseError {
+                line,
+                msg: "Invalid assignment target".into(),
+            }),
         }
     }
 
@@ -536,13 +620,19 @@ impl<'a> Parser<'a> {
                     self.expect_kind(&TokenKind::Comma, ",")?;
                     let var_name = self.expect_ident("slider variable")?;
                     self.expect_kind(&TokenKind::Comma, ",")?;
-                    let min = self.parse_expr()?;
-                    if matches!(self.peek_kind(), TokenKind::DotDot) {
-                        self.advance();
-                    } else {
-                        self.expect_kind(&TokenKind::Comma, "..")?;
-                    }
-                    let max = self.parse_expr()?;
+                    let min_or_range = self.parse_expr()?;
+                    let (min, max) = match min_or_range {
+                        Expr::Range { start, end, .. } => (*start, *end),
+                        min => {
+                            if matches!(self.peek_kind(), TokenKind::DotDot) {
+                                self.advance();
+                            } else {
+                                self.expect_kind(&TokenKind::Comma, "..")?;
+                            }
+                            let max = self.parse_expr()?;
+                            (min, max)
+                        }
+                    };
                     self.expect_kind(&TokenKind::RParen, ")")?;
                     self.consume_newline_or_eof()?;
                     return Ok(UiStmt::Slider {
@@ -619,40 +709,26 @@ impl<'a> Parser<'a> {
 
     fn parse_inline_action_stmt(&mut self) -> Result<Stmt, LangError> {
         let line = self.line();
-        if matches!(self.peek_kind(), TokenKind::Ident(_))
-            && matches!(
-                self.peek_n(1),
-                TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq
-            )
-        {
-            let name = self.expect_ident("variable")?;
-            return match self.advance().kind {
-                TokenKind::Eq => Ok(Stmt::Assign {
-                    name,
-                    value: self.parse_expr()?,
-                    line,
-                }),
-                TokenKind::PlusEq => Ok(Stmt::CompoundAssign {
-                    name,
-                    op: CompoundOp::AddAssign,
-                    value: self.parse_expr()?,
-                    line,
-                }),
-                TokenKind::MinusEq => Ok(Stmt::CompoundAssign {
-                    name,
-                    op: CompoundOp::SubAssign,
-                    value: self.parse_expr()?,
-                    line,
-                }),
-                _ => unreachable!(),
-            };
-        }
-        let expr = self.parse_expr()?;
-        Ok(Stmt::Expr { expr, line })
+        self.parse_assign_or_expr_stmt(line)
     }
 
     fn parse_expr(&mut self) -> Result<Expr, LangError> {
-        self.parse_or()
+        self.parse_range()
+    }
+
+    fn parse_range(&mut self) -> Result<Expr, LangError> {
+        let left = self.parse_or()?;
+        if matches!(self.peek_kind(), TokenKind::DotDot) {
+            let line = self.line();
+            self.advance();
+            let right = self.parse_or()?;
+            return Ok(Expr::Range {
+                start: Box::new(left),
+                end: Box::new(right),
+                line,
+            });
+        }
+        Ok(left)
     }
 
     fn parse_or(&mut self) -> Result<Expr, LangError> {
@@ -782,8 +858,63 @@ impl<'a> Parser<'a> {
                     line,
                 })
             }
-            _ => self.parse_primary(),
+            _ => self.parse_postfix(),
         }
+    }
+
+    fn parse_postfix(&mut self) -> Result<Expr, LangError> {
+        let mut expr = self.parse_primary()?;
+        loop {
+            let line = self.line();
+            match self.peek_kind() {
+                TokenKind::LBracket => {
+                    self.advance();
+                    let index = self.parse_expr()?;
+                    self.expect_kind(&TokenKind::RBracket, "]")?;
+                    expr = Expr::Index {
+                        target: Box::new(expr),
+                        index: Box::new(index),
+                        line,
+                    };
+                }
+                TokenKind::Dot => {
+                    self.advance();
+                    let member = self.expect_ident("field or method")?;
+                    if matches!(self.peek_kind(), TokenKind::LParen) {
+                        self.advance();
+                        let args = self.parse_arg_list()?;
+                        self.expect_kind(&TokenKind::RParen, ")")?;
+                        expr = Expr::MethodCall {
+                            target: Box::new(expr),
+                            method: member,
+                            args,
+                            line,
+                        };
+                    } else {
+                        expr = Expr::FieldAccess {
+                            target: Box::new(expr),
+                            field: member,
+                            line,
+                        };
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_arg_list(&mut self) -> Result<Vec<Expr>, LangError> {
+        let mut args = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+            args.push(self.parse_expr()?);
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(args)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, LangError> {
@@ -843,20 +974,60 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) => {
                 if matches!(self.peek_kind(), TokenKind::LParen) {
                     self.advance();
-                    let mut args = Vec::new();
-                    while !matches!(self.peek_kind(), TokenKind::RParen) {
-                        args.push(self.parse_expr()?);
-                        if matches!(self.peek_kind(), TokenKind::Comma) {
-                            self.advance();
-                        } else {
-                            break;
+                    if matches!(self.peek_kind(), TokenKind::Ident(_))
+                        && matches!(self.peek_n(1), TokenKind::Colon)
+                    {
+                        let mut fields = Vec::new();
+                        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                            let field_name = self.expect_ident("field")?;
+                            self.expect_kind(&TokenKind::Colon, ":")?;
+                            let val = self.parse_expr()?;
+                            fields.push((field_name, val));
+                            if matches!(self.peek_kind(), TokenKind::Comma) {
+                                self.advance();
+                            } else {
+                                break;
+                            }
                         }
+                        self.expect_kind(&TokenKind::RParen, ")")?;
+                        Ok(Expr::ModelInit { name, fields, line })
+                    } else {
+                        let args = self.parse_arg_list()?;
+                        self.expect_kind(&TokenKind::RParen, ")")?;
+                        Ok(Expr::Call { name, args, line })
                     }
-                    self.expect_kind(&TokenKind::RParen, ")")?;
-                    Ok(Expr::Call { name, args, line })
                 } else {
                     Ok(Expr::Var(name, line))
                 }
+            }
+            TokenKind::LBracket => {
+                let mut items = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                    items.push(self.parse_expr()?);
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_kind(&TokenKind::RBracket, "]")?;
+                Ok(Expr::ListLit(items, line))
+            }
+            TokenKind::LBrace => {
+                let mut entries = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                    let key = self.parse_expr()?;
+                    self.expect_kind(&TokenKind::Colon, ":")?;
+                    let val = self.parse_expr()?;
+                    entries.push((key, val));
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_kind(&TokenKind::RBrace, "}")?;
+                Ok(Expr::MapLit(entries, line))
             }
             TokenKind::LParen => {
                 if matches!(self.peek_kind(), TokenKind::RParen) {
@@ -947,7 +1118,7 @@ fn parse_capability(name: &str, line: usize) -> Result<CapabilityMask, LangError
     match name.to_ascii_uppercase().as_str() {
         "PURE" | "SAF" => Ok(CapabilityMask::PURE),
         "NET" | "AG" | "AĞ" => Ok(CapabilityMask::NET),
-        "FS" | "DOSYA" => Ok(CapabilityMask::FS),
+        "FS" | "FILESYSTEM" | "DOSYA" | "DOSYASISTEMI" | "DOSYASİSTEMİ" => Ok(CapabilityMask::FS),
         "CLOCK" | "SAAT" => Ok(CapabilityMask::CLOCK),
         "DB" | "VERITABANI" | "VERİTABANI" => Ok(CapabilityMask::DB),
         "ENCLAVE" => Ok(CapabilityMask::ENCLAVE),

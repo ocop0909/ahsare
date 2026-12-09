@@ -12,9 +12,11 @@ pub enum Keyword {
     If,
     Else,
     While,
+    For,
     Return,
     View,
     Route,
+    Model,
     Uses,
     Secret,
     True,
@@ -72,8 +74,13 @@ pub enum TokenKind {
     PipePipe,
     LParen,
     RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
     Colon,
     Comma,
+    Dot,
     DotDot,
     Arrow,
 }
@@ -193,6 +200,38 @@ fn lex_with_base_line(
                     });
                     pos += 1;
                 }
+                '[' => {
+                    paren_depth += 1;
+                    tokens.push(Token {
+                        kind: TokenKind::LBracket,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                ']' => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                    tokens.push(Token {
+                        kind: TokenKind::RBracket,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                '{' => {
+                    paren_depth += 1;
+                    tokens.push(Token {
+                        kind: TokenKind::LBrace,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                '}' => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                    tokens.push(Token {
+                        kind: TokenKind::RBrace,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
                 ':' => {
                     tokens.push(Token {
                         kind: TokenKind::Colon,
@@ -215,10 +254,11 @@ fn lex_with_base_line(
                         });
                         pos += 2;
                     } else {
-                        return Err(LangError::LexError {
+                        tokens.push(Token {
+                            kind: TokenKind::Dot,
                             line: line_no,
-                            msg: "Unexpected `.` (expected `..` or decimal number)".into(),
                         });
+                        pos += 1;
                     }
                 }
                 '+' => {
@@ -447,9 +487,11 @@ fn keyword_from_str(word: &str) -> Option<Keyword> {
         "if" | "eğer" => Some(Keyword::If),
         "else" | "değilse" => Some(Keyword::Else),
         "while" | "döngü" => Some(Keyword::While),
+        "for" | "için" => Some(Keyword::For),
         "return" | "döndür" => Some(Keyword::Return),
         "view" | "ekran" => Some(Keyword::View),
         "route" | "rota" => Some(Keyword::Route),
+        "model" | "yapı" => Some(Keyword::Model),
         "uses" | "yetki" => Some(Keyword::Uses),
         "secret" | "gizli" => Some(Keyword::Secret),
         "true" | "doğru" => Some(Keyword::True),

@@ -5,6 +5,8 @@ use ahsare_ast::{CapabilityMask, DimVec};
 /// A complete parsed Ahsare source module.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
+    /// Model (`model` / `yapı`) declarations in source order.
+    pub models: Vec<ModelDecl>,
     /// Global `var` / `sync var` / `let` declarations in source order.
     pub globals: Vec<GlobalVarDecl>,
     /// Function (`fn` / `işlev`) declarations in source order.
@@ -15,6 +17,30 @@ pub struct Program {
     pub routes: Vec<RouteDecl>,
 }
 
+/// Field declaration inside a `model` / `yapı` block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelFieldDecl {
+    /// Field identifier.
+    pub name: String,
+    /// Optional static type annotation.
+    pub ty: Option<TypeAnn>,
+    /// Optional default value expression.
+    pub default: Option<Expr>,
+    /// 1-based source line.
+    pub line: usize,
+}
+
+/// Top-level `model` / `yapı` struct declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelDecl {
+    /// Model type name.
+    pub name: String,
+    /// Declared fields in source order.
+    pub fields: Vec<ModelFieldDecl>,
+    /// 1-based source line.
+    pub line: usize,
+}
+
 /// Optional static type annotation on bindings, parameters, or return types.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeAnn {
@@ -23,6 +49,9 @@ pub enum TypeAnn {
     Bool,
     Str,
     Unit,
+    List,
+    Map,
+    Model(String),
     Qty(DimVec),
     Secret(Box<TypeAnn>),
 }
@@ -169,6 +198,22 @@ pub enum Stmt {
         value: Expr,
         line: usize,
     },
+    /// `target[index] = value` (or compound assignment)
+    IndexAssign {
+        target: Expr,
+        index: Expr,
+        op: Option<CompoundOp>,
+        value: Expr,
+        line: usize,
+    },
+    /// `target.field = value` (or compound assignment)
+    FieldAssign {
+        target: Expr,
+        field: String,
+        op: Option<CompoundOp>,
+        value: Expr,
+        line: usize,
+    },
     /// `if cond:` / `eğer cond:` ... `else:` / `değilse:`
     If {
         cond: Expr,
@@ -179,6 +224,13 @@ pub enum Stmt {
     /// `while cond:` / `döngü cond:`
     While {
         cond: Expr,
+        body: Vec<Stmt>,
+        line: usize,
+    },
+    /// `for var in iter:` / `için var in iter:`
+    For {
+        var: String,
+        iter: Expr,
         body: Vec<Stmt>,
         line: usize,
     },
@@ -307,6 +359,41 @@ pub enum Expr {
     /// Log sink `print(expr, ...)` / `yaz(expr, ...)`.
     Print {
         args: Vec<Expr>,
+        line: usize,
+    },
+    /// List literal `[e1, e2, ...]`.
+    ListLit(Vec<Expr>, usize),
+    /// Map literal `{k1: v1, k2: v2, ...}`.
+    MapLit(Vec<(Expr, Expr)>, usize),
+    /// Exclusive integer range `start..end`.
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        line: usize,
+    },
+    /// Indexing `target[index]`.
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+        line: usize,
+    },
+    /// Field access `target.field`.
+    FieldAccess {
+        target: Box<Expr>,
+        field: String,
+        line: usize,
+    },
+    /// Method call `target.method(args...)`.
+    MethodCall {
+        target: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+        line: usize,
+    },
+    /// Model instantiation `Name(field: expr, ...)`.
+    ModelInit {
+        name: String,
+        fields: Vec<(String, Expr)>,
         line: usize,
     },
 }

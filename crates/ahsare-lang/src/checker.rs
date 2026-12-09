@@ -3,7 +3,7 @@
 use crate::ast::*;
 use crate::LangError;
 use ahsare_ast::{CapabilityMask, DimVec};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Static type inferred or declared during checking.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +14,9 @@ pub enum StaticType {
     Str,
     Unit,
     Qty(DimVec),
+    List(Box<StaticType>),
+    Map,
+    Model(String),
     Secret(Box<StaticType>),
     Unknown,
 }
@@ -26,6 +29,9 @@ impl StaticType {
             TypeAnn::Bool => StaticType::Bool,
             TypeAnn::Str => StaticType::Str,
             TypeAnn::Unit => StaticType::Unit,
+            TypeAnn::List => StaticType::List(Box::new(StaticType::Unknown)),
+            TypeAnn::Map => StaticType::Map,
+            TypeAnn::Model(name) => StaticType::Model(name.clone()),
             TypeAnn::Qty(d) => StaticType::Qty(*d),
             TypeAnn::Secret(inner) => StaticType::Secret(Box::new(Self::from_ann(inner))),
         }
@@ -33,6 +39,14 @@ impl StaticType {
 
     fn is_secret(&self) -> bool {
         matches!(self, StaticType::Secret(_))
+    }
+
+    fn contains_secret(&self) -> bool {
+        match self {
+            StaticType::Secret(_) => true,
+            StaticType::List(inner) => inner.contains_secret(),
+            _ => false,
+        }
     }
 
     fn dim(&self) -> Option<DimVec> {
@@ -63,6 +77,9 @@ impl StaticType {
             (StaticType::Int, StaticType::Float) | (StaticType::Float, StaticType::Int) => {
                 StaticType::Float
             }
+            (StaticType::List(l), StaticType::List(r)) => {
+                StaticType::List(Box::new(l.join(r)))
+            }
             _ => StaticType::Unknown,
         }
     }
@@ -74,10 +91,82 @@ struct FnSig {
     capabilities: CapabilityMask,
 }
 
+struct ModelFieldSig {
+    ty: StaticType,
+    has_default: bool,
+}
+
+struct ModelSig {
+    fields: HashMap<String, ModelFieldSig>,
+}
+
+fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
+    let mut reg = |name: &str, arity: usize, ret: StaticType, caps: CapabilityMask| {
+        fn_sigs.insert(
+            name.to_string(),
+            FnSig {
+                arity,
+                return_type: ret,
+                capabilities: caps,
+            },
+        );
+    };
+    reg("abs", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg("min", 2, StaticType::Unknown, CapabilityMask::PURE);
+    reg("max", 2, StaticType::Unknown, CapabilityMask::PURE);
+    reg("json_encode", 1, StaticType::Str, CapabilityMask::PURE);
+    reg("json_decode", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg("table_insert", 2, StaticType::Int, CapabilityMask::PURE);
+    reg(
+        "table_all",
+        1,
+        StaticType::List(Box::new(StaticType::Unknown)),
+        CapabilityMask::PURE,
+    );
+    reg("table_count", 1, StaticType::Int, CapabilityMask::PURE);
+    reg("file_read", 1, StaticType::Str, CapabilityMask::FS);
+    reg("file_write", 2, StaticType::Bool, CapabilityMask::FS);
+}
+
+fn validate_type_ann(
+    ann: &TypeAnn,
+    model_names: &HashSet<String>,
+    line: usize,
+) -> Result<(), LangError> {
+    match ann {
+        TypeAnn::Model(name) if !model_names.contains(name) => Err(LangError::ParseError {
+            line,
+            msg: format!("Unknown type annotation `{name}`"),
+        }),
+        TypeAnn::Secret(inner) => validate_type_ann(inner, model_names, line),
+        _ => Ok(()),
+    }
+}
+
 /// Validates symbols, capabilities, dimensional algebra, and secret non-leakage.
 pub fn check_program(program: &Program) -> Result<(), LangError> {
+    let mut model_names: HashSet<String> = HashSet::new();
+    for m in &program.models {
+        if !model_names.insert(m.name.clone()) {
+            return Err(LangError::RuntimeError(format!(
+                "Duplicate model declaration `{}`",
+                m.name
+            )));
+        }
+    }
+
     let mut fn_sigs: HashMap<String, FnSig> = HashMap::new();
+    register_builtins(&mut fn_sigs);
+
     for f in &program.functions {
+        for p in &f.params {
+            if let Some(ann) = &p.ty {
+                validate_type_ann(ann, &model_names, f.line)?;
+            }
+        }
+        if let Some(ann) = &f.return_type {
+            validate_type_ann(ann, &model_names, f.line)?;
+        }
         let ret = f
             .return_type
             .as_ref()
@@ -93,9 +182,58 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         );
     }
 
+    let mut models: HashMap<String, ModelSig> = HashMap::new();
     let mut globals: HashMap<String, StaticType> = HashMap::new();
+
+    // Check model field declarations and default expressions
+    for m in &program.models {
+        let mut fields = HashMap::new();
+        let mut field_checker = Checker {
+            fn_sigs: &fn_sigs,
+            models: &models,
+            globals: &mut globals,
+            scopes: Vec::new(),
+            caller_name: None,
+            caller_caps: CapabilityMask(!0),
+        };
+        for field in &m.fields {
+            if fields.contains_key(&field.name) {
+                return Err(LangError::RuntimeError(format!(
+                    "Duplicate field `{}` on model `{}`",
+                    field.name, m.name
+                )));
+            }
+            if let Some(ann) = &field.ty {
+                validate_type_ann(ann, &model_names, field.line)?;
+            }
+            let def_ty = match &field.default {
+                Some(def_expr) => Some(field_checker.check_expr(def_expr)?),
+                None => None,
+            };
+            let final_ty = match (&field.ty, def_ty) {
+                (Some(ann), Some(dt)) => {
+                    let expected = StaticType::from_ann(ann);
+                    check_type_compat(&expected, &dt, "=")?;
+                    expected
+                }
+                (Some(ann), None) => StaticType::from_ann(ann),
+                (None, Some(dt)) => dt,
+                (None, None) => StaticType::Unknown,
+            };
+            fields.insert(
+                field.name.clone(),
+                ModelFieldSig {
+                    ty: final_ty,
+                    has_default: field.default.is_some(),
+                },
+            );
+        }
+        models.insert(m.name.clone(), ModelSig { fields });
+    }
+
     let mut init_checker = Checker {
         fn_sigs: &fn_sigs,
+        models: &models,
         globals: &mut globals,
         scopes: Vec::new(),
         caller_name: None,
@@ -103,6 +241,9 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
     };
 
     for g in &program.globals {
+        if let Some(ann) = &g.ty {
+            validate_type_ann(ann, &model_names, g.line)?;
+        }
         let ty = init_checker.check_expr(&g.init)?;
         let final_ty = match &g.ty {
             Some(ann) => {
@@ -119,6 +260,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
     for f in &program.functions {
         let mut checker = Checker {
             fn_sigs: &fn_sigs,
+            models: &models,
             globals: &mut globals,
             scopes: vec![HashMap::new()],
             caller_name: Some(f.name.clone()),
@@ -139,6 +281,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
     for v in &program.views {
         let mut checker = Checker {
             fn_sigs: &fn_sigs,
+            models: &models,
             globals: &mut globals,
             scopes: vec![HashMap::new()],
             caller_name: None,
@@ -151,6 +294,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
     for r in &program.routes {
         let mut checker = Checker {
             fn_sigs: &fn_sigs,
+            models: &models,
             globals: &mut globals,
             scopes: vec![HashMap::new()],
             caller_name: None,
@@ -158,7 +302,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         };
         let last_ty = checker.check_stmts(&r.body)?;
         if let Some(ty) = last_ty {
-            if ty.is_secret() {
+            if ty.contains_secret() {
                 return Err(LangError::SecretLeak(format!(
                     "Route `{} {}` cannot return a secret value",
                     r.method, r.path
@@ -172,6 +316,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
 
 struct Checker<'a> {
     fn_sigs: &'a HashMap<String, FnSig>,
+    models: &'a HashMap<String, ModelSig>,
     globals: &'a mut HashMap<String, StaticType>,
     scopes: Vec<HashMap<String, StaticType>>,
     caller_name: Option<String>,
@@ -288,10 +433,87 @@ impl<'a> Checker<'a> {
                 self.scopes.pop();
                 Ok(None)
             }
+            Stmt::For {
+                var, iter, body, ..
+            } => {
+                let iter_ty = self.check_expr(iter)?;
+                if iter_ty.contains_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot iterate `for` over a secret value".into(),
+                    ));
+                }
+                let elem_ty = match iter_ty {
+                    StaticType::List(inner) => *inner,
+                    _ => StaticType::Unknown,
+                };
+                self.scopes.push(HashMap::new());
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(var.clone(), elem_ty);
+                }
+                let _ = self.check_stmts(body)?;
+                self.scopes.pop();
+                Ok(None)
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                op,
+                value,
+                ..
+            } => {
+                let tt = self.check_expr(target)?;
+                let it = self.check_expr(index)?;
+                if tt.is_secret() || it.contains_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot index or mutate with secret value".into(),
+                    ));
+                }
+                let vt = self.check_expr(value)?;
+                if let Some(cop) = op {
+                    let elem_ty = match tt {
+                        StaticType::List(inner) => *inner,
+                        _ => StaticType::Unknown,
+                    };
+                    let op_str = match cop {
+                        CompoundOp::AddAssign => "+",
+                        CompoundOp::SubAssign => "-",
+                    };
+                    let _ = check_binop_types(op_str, &elem_ty, &vt)?;
+                }
+                Ok(None)
+            }
+            Stmt::FieldAssign {
+                target,
+                field,
+                op,
+                value,
+                ..
+            } => {
+                let tt = self.check_expr(target)?;
+                if tt.is_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot mutate field on a secret value".into(),
+                    ));
+                }
+                let vt = self.check_expr(value)?;
+                if let StaticType::Model(model_name) = &tt {
+                    let field_ty = self.lookup_model_field(model_name, field)?;
+                    if let Some(cop) = op {
+                        let op_str = match cop {
+                            CompoundOp::AddAssign => "+",
+                            CompoundOp::SubAssign => "-",
+                        };
+                        let _ = check_binop_types(op_str, &field_ty, &vt)?;
+                    } else {
+                        check_type_compat(&field_ty, &vt, "=")?;
+                    }
+                }
+                Ok(None)
+            }
             Stmt::Return { value, .. } => {
                 if let Some(expr) = value {
                     let ty = self.check_expr(expr)?;
-                    if self.caller_name.is_none() && ty.is_secret() {
+                    if self.caller_name.is_none() && ty.contains_secret() {
                         return Err(LangError::SecretLeak(
                             "Route cannot return a secret value".into(),
                         ));
@@ -315,7 +537,7 @@ impl<'a> Checker<'a> {
                 | UiStmt::Text { expr, .. }
                 | UiStmt::Badge { expr, .. } => {
                     let ty = self.check_expr(expr)?;
-                    if ty.is_secret() {
+                    if ty.contains_secret() {
                         return Err(LangError::SecretLeak(
                             "Cannot display secret value in UI node".into(),
                         ));
@@ -323,7 +545,7 @@ impl<'a> Checker<'a> {
                 }
                 UiStmt::Button { label, action, .. } => {
                     let ty = self.check_expr(label)?;
-                    if ty.is_secret() {
+                    if ty.contains_secret() {
                         return Err(LangError::SecretLeak(
                             "Cannot display secret value in Button label".into(),
                         ));
@@ -412,7 +634,7 @@ impl<'a> Checker<'a> {
                 for part in parts {
                     if let InterpPart::Expr(inner) = part {
                         let ty = self.check_expr(inner)?;
-                        if ty.is_secret() {
+                        if ty.contains_secret() {
                             return Err(LangError::SecretLeak(
                                 "Cannot interpolate secret value into string".into(),
                             ));
@@ -448,7 +670,7 @@ impl<'a> Checker<'a> {
             Expr::Print { args, .. } => {
                 for arg in args {
                     let ty = self.check_expr(arg)?;
-                    if ty.is_secret() {
+                    if ty.contains_secret() {
                         return Err(LangError::SecretLeak(
                             "Cannot pass secret value to `print` / `yaz`".into(),
                         ));
@@ -456,7 +678,92 @@ impl<'a> Checker<'a> {
                 }
                 Ok(StaticType::Unit)
             }
+            Expr::ListLit(items, _) => {
+                let mut elem_ty: Option<StaticType> = None;
+                for item in items {
+                    let ty = self.check_expr(item)?;
+                    elem_ty = Some(match elem_ty {
+                        Some(prev) => prev.join(&ty),
+                        None => ty,
+                    });
+                }
+                Ok(StaticType::List(Box::new(
+                    elem_ty.unwrap_or(StaticType::Unknown),
+                )))
+            }
+            Expr::MapLit(entries, _) => {
+                for (k, v) in entries {
+                    let kt = self.check_expr(k)?;
+                    if kt.contains_secret() {
+                        return Err(LangError::SecretLeak(
+                            "Cannot use secret value as map key".into(),
+                        ));
+                    }
+                    let _ = self.check_expr(v)?;
+                }
+                Ok(StaticType::Map)
+            }
+            Expr::Range { start, end, .. } => {
+                let st = self.check_expr(start)?;
+                let et = self.check_expr(end)?;
+                if st.is_secret() || et.is_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot construct range from secret bounds".into(),
+                    ));
+                }
+                Ok(StaticType::List(Box::new(StaticType::Int)))
+            }
+            Expr::Index { target, index, .. } => {
+                let tt = self.check_expr(target)?;
+                let it = self.check_expr(index)?;
+                if tt.is_secret() || it.contains_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot index using or into a secret value".into(),
+                    ));
+                }
+                match tt {
+                    StaticType::List(elem) => Ok(*elem),
+                    _ => Ok(StaticType::Unknown),
+                }
+            }
+            Expr::FieldAccess { target, field, .. } => {
+                let tt = self.check_expr(target)?;
+                if tt.is_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot access field on a secret value".into(),
+                    ));
+                }
+                match tt {
+                    StaticType::Model(model_name) => self.lookup_model_field(&model_name, field),
+                    StaticType::Unknown => Ok(StaticType::Unknown),
+                    other => Err(LangError::RuntimeError(format!(
+                        "Cannot access field `{field}` on {other:?}"
+                    ))),
+                }
+            }
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+                ..
+            } => {
+                let tt = self.check_expr(target)?;
+                if tt.is_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot call method on a secret value".into(),
+                    ));
+                }
+                let mut arg_tys = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_tys.push(self.check_expr(a)?);
+                }
+                self.check_method_call(&tt, method, &arg_tys)
+            }
+            Expr::ModelInit { name, fields, .. } => self.check_model_init(name, fields),
             Expr::Call { name, args, .. } => {
+                if args.is_empty() && !self.fn_sigs.contains_key(name) && self.models.contains_key(name) {
+                    return self.check_model_init(name, &[]);
+                }
                 let sig = self
                     .fn_sigs
                     .get(name)
@@ -478,11 +785,213 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let ret_ty = sig.return_type.clone();
+                let mut arg_tys = Vec::with_capacity(args.len());
                 for arg in args {
-                    let _ = self.check_expr(arg)?;
+                    arg_tys.push(self.check_expr(arg)?);
                 }
-                Ok(ret_ty)
+                match name.as_str() {
+                    "abs" => Ok(arg_tys[0].clone()),
+                    "min" | "max" => {
+                        if arg_tys[0].is_secret() || arg_tys[1].is_secret() {
+                            return Err(LangError::SecretLeak(format!(
+                                "Ordering comparison `{name}` is disallowed on secret values"
+                            )));
+                        }
+                        check_binop_types("<", &arg_tys[0], &arg_tys[1])?;
+                        Ok(arg_tys[0].join(&arg_tys[1]))
+                    }
+                    "json_encode" => {
+                        if arg_tys[0].contains_secret() {
+                            return Err(LangError::SecretLeak(
+                                "Cannot pass secret value to `json_encode`".into(),
+                            ));
+                        }
+                        Ok(StaticType::Str)
+                    }
+                    "json_decode" => {
+                        if arg_tys[0].contains_secret() {
+                            return Err(LangError::SecretLeak(
+                                "Cannot pass secret value to `json_decode`".into(),
+                            ));
+                        }
+                        Ok(StaticType::Unknown)
+                    }
+                    "table_insert" | "table_all" | "table_count" => {
+                        if arg_tys[0].contains_secret() {
+                            return Err(LangError::SecretLeak(format!(
+                                "Cannot use secret table name in `{name}`"
+                            )));
+                        }
+                        Ok(ret_ty)
+                    }
+                    "file_read" | "file_write" => {
+                        if arg_tys.iter().any(|t| t.contains_secret()) {
+                            return Err(LangError::SecretLeak(format!(
+                                "Cannot pass secret value to `{name}`"
+                            )));
+                        }
+                        Ok(ret_ty)
+                    }
+                    _ => Ok(ret_ty),
+                }
             }
+        }
+    }
+
+    fn lookup_model_field(&self, model_name: &str, field: &str) -> Result<StaticType, LangError> {
+        let model = self
+            .models
+            .get(model_name)
+            .ok_or_else(|| LangError::UnknownSymbol(model_name.to_string()))?;
+        model
+            .fields
+            .get(field)
+            .map(|f| f.ty.clone())
+            .ok_or_else(|| {
+                LangError::RuntimeError(format!("Model `{model_name}` has no field `{field}`"))
+            })
+    }
+
+    fn check_model_init(
+        &mut self,
+        name: &str,
+        fields: &[(String, Expr)],
+    ) -> Result<StaticType, LangError> {
+        let model = self
+            .models
+            .get(name)
+            .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))?;
+
+        let mut seen = HashSet::new();
+        for (fname, fexpr) in fields {
+            if !seen.insert(fname.as_str()) {
+                return Err(LangError::RuntimeError(format!(
+                    "Duplicate field `{fname}` in `{name}` instantiation"
+                )));
+            }
+            let f_sig = model.fields.get(fname).ok_or_else(|| {
+                LangError::RuntimeError(format!("Unknown field `{fname}` on model `{name}`"))
+            })?;
+            let val_ty = self.check_expr(fexpr)?;
+            check_type_compat(&f_sig.ty, &val_ty, "=")?;
+        }
+
+        for (fname, fsig) in &model.fields {
+            if !fsig.has_default && !seen.contains(fname.as_str()) {
+                return Err(LangError::RuntimeError(format!(
+                    "Missing required field `{fname}` for model `{name}`"
+                )));
+            }
+        }
+
+        Ok(StaticType::Model(name.to_string()))
+    }
+
+    fn check_method_call(
+        &self,
+        target: &StaticType,
+        method: &str,
+        arg_tys: &[StaticType],
+    ) -> Result<StaticType, LangError> {
+        let check_arity = |expected: usize| -> Result<(), LangError> {
+            if arg_tys.len() != expected {
+                Err(LangError::RuntimeError(format!(
+                    "Method `.{method}()` expects {expected} argument(s), got {}",
+                    arg_tys.len()
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        match target {
+            StaticType::List(_) => match method {
+                "len" => {
+                    check_arity(0)?;
+                    Ok(StaticType::Int)
+                }
+                "push" => {
+                    check_arity(1)?;
+                    Ok(StaticType::Unit)
+                }
+                _ => Err(LangError::RuntimeError(format!(
+                    "List has no method `.{method}()`"
+                ))),
+            },
+            StaticType::Map => match method {
+                "len" => {
+                    check_arity(0)?;
+                    Ok(StaticType::Int)
+                }
+                "keys" => {
+                    check_arity(0)?;
+                    Ok(StaticType::List(Box::new(StaticType::Str)))
+                }
+                "contains" => {
+                    check_arity(1)?;
+                    if arg_tys[0].contains_secret() {
+                        return Err(LangError::SecretLeak(
+                            "Cannot check secret key in Map.contains()".into(),
+                        ));
+                    }
+                    Ok(StaticType::Bool)
+                }
+                _ => Err(LangError::RuntimeError(format!(
+                    "Map has no method `.{method}()`"
+                ))),
+            },
+            StaticType::Str => match method {
+                "len" => {
+                    check_arity(0)?;
+                    Ok(StaticType::Int)
+                }
+                "upper" | "lower" => {
+                    check_arity(0)?;
+                    Ok(StaticType::Str)
+                }
+                "contains" => {
+                    check_arity(1)?;
+                    if arg_tys[0].contains_secret() {
+                        return Err(LangError::SecretLeak(
+                            "Cannot check secret substring in Str.contains()".into(),
+                        ));
+                    }
+                    Ok(StaticType::Bool)
+                }
+                _ => Err(LangError::RuntimeError(format!(
+                    "String has no method `.{method}()`"
+                ))),
+            },
+            StaticType::Unknown => match method {
+                "len" => {
+                    check_arity(0)?;
+                    Ok(StaticType::Int)
+                }
+                "push" => {
+                    check_arity(1)?;
+                    Ok(StaticType::Unit)
+                }
+                "keys" => {
+                    check_arity(0)?;
+                    Ok(StaticType::List(Box::new(StaticType::Str)))
+                }
+                "upper" | "lower" => {
+                    check_arity(0)?;
+                    Ok(StaticType::Str)
+                }
+                "contains" => {
+                    check_arity(1)?;
+                    if arg_tys[0].contains_secret() {
+                        return Err(LangError::SecretLeak(
+                            "Cannot pass secret argument to `.contains()`".into(),
+                        ));
+                    }
+                    Ok(StaticType::Bool)
+                }
+                _ => Ok(StaticType::Unknown),
+            },
+            other => Err(LangError::RuntimeError(format!(
+                "Type {other:?} has no method `.{method}()`"
+            ))),
         }
     }
 }
