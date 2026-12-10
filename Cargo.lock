@@ -68,6 +68,7 @@ dependencies = [
  "ahsare-lang",
  "ahsare-llvm",
  "ahsare-mlir",
+ "ahsare-net",
  "ahsare-packager",
  "ahsare-projection",
  "ahsare-workspace",
@@ -256,6 +257,7 @@ name = "ahsare-types"
 version = "1.0.0"
 dependencies = [
  "ahsare-ast",
+ "blake3",
  "thiserror 2.0.21",
 ]
 

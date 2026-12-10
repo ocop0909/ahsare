@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use ahsare_ast::NodeHash;
 
 use crate::{
-    CapabilityEvent, DeltaCrdtMap, FaultKind, FieldChange, FieldDef, FieldType, ImmuneSupervisor,
-    RuntimeError, SchemaMigrator, TimeTravelLog,
+    channel, spawn_task, CapabilityEvent, DeltaCrdtMap, Endpoint, FaultKind, FieldChange,
+    FieldDef, FieldType, ImmuneSupervisor, LocationTransparentRouter, RuntimeError, SchemaMigrator,
+    TimeTravelLog,
 };
 
 #[test]
@@ -269,4 +270,66 @@ fn schema_migrator_preserves_existing_adds_defaults_and_drops_removed() {
         SchemaMigrator::validate_record(&incomplete, &new_schema),
         Err(RuntimeError::FieldMissing("tier".to_string()))
     );
+}
+
+#[test]
+fn concurrency_spawn_task_and_typed_channel_roundtrip() {
+    let (tx, rx) = channel::<String>();
+    assert!(rx.try_recv().is_err());
+
+    let tx_clone = tx.clone();
+    let t1 = spawn_task(move || {
+        tx.send("alpha".to_string()).expect("send alpha");
+        10usize
+    });
+    let t2 = spawn_task(move || {
+        tx_clone.send("beta".to_string()).expect("send beta");
+        20usize
+    });
+
+    assert_eq!(t1.join().expect("t1 join"), 10);
+    assert_eq!(t2.join().expect("t2 join"), 20);
+
+    let mut received = vec![
+        rx.recv().expect("recv first"),
+        rx.recv().expect("recv second"),
+    ];
+    received.sort();
+    assert_eq!(received, vec!["alpha".to_string(), "beta".to_string()]);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn location_transparent_router_local_and_remote_tcp() {
+    // 1. Local in-process endpoint routing
+    let (tx, rx) = channel::<i64>();
+    let local_endpoint = Endpoint::Local(tx);
+    LocationTransparentRouter::send_i64(&local_endpoint, -987_654_321)
+        .expect("local send should succeed");
+    assert_eq!(rx.recv().expect("local recv"), -987_654_321);
+
+    // 2. Remote TCP endpoint routing over loopback
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+
+    let server = spawn_task(move || LocationTransparentRouter::listen_remote_one(&listener));
+
+    let remote_endpoint = Endpoint::Remote(addr);
+    LocationTransparentRouter::send_i64(&remote_endpoint, 42_000_000_007)
+        .expect("remote tcp send should succeed");
+
+    let received = server
+        .join()
+        .expect("server join")
+        .expect("listen_remote_one should receive i64");
+    assert_eq!(received, 42_000_000_007);
+}
+
+#[test]
+fn location_transparent_router_reports_dropped_local_receiver() {
+    let (tx, rx) = channel::<i64>();
+    drop(rx);
+    let err = LocationTransparentRouter::send_i64(&Endpoint::Local(tx), 1)
+        .expect_err("sending to dropped receiver must fail");
+    assert!(err.contains("local channel send failed"));
 }

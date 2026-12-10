@@ -254,3 +254,71 @@ fn semantic_diff_detects_identical_rename_only_and_modified() {
     );
     assert!(cap_diff.summary().contains("cap_changed=true"));
 }
+
+#[test]
+fn test_project_math_formula() {
+    let func = FnDef {
+        name: "net_kasa".to_string(),
+        params: vec![
+            Param {
+                name: "ciro".to_string(),
+                ownership: Ownership::Own,
+                ty: TypeExpr::Qty(Box::new(TypeExpr::Int64), DimVec( [0, 0, 0, 0, 0, 1, 0] )),
+            },
+            Param {
+                name: "indirim".to_string(),
+                ownership: Ownership::Own,
+                ty: TypeExpr::Int64,
+            },
+        ],
+        return_type: TypeExpr::Int64,
+        capabilities: CapabilityMask::PURE,
+        body: Expr::Block(vec![
+            Expr::Let {
+                name: "net".to_string(),
+                ty: Some(TypeExpr::Int64),
+                value: Box::new(Expr::BinOp {
+                    op: BinOp::Sub,
+                    left: Box::new(Expr::LocalVar { name: "ciro".to_string(), debruijn_idx: 1 }),
+                    right: Box::new(Expr::LocalVar { name: "indirim".to_string(), debruijn_idx: 0 }),
+                }),
+            },
+            Expr::If {
+                cond: Box::new(Expr::BinOp {
+                    op: BinOp::Lt,
+                    left: Box::new(Expr::LocalVar { name: "net".to_string(), debruijn_idx: 0 }),
+                    right: Box::new(Expr::IntLit(0)),
+                }),
+                then_branch: Box::new(Expr::Return(Box::new(Expr::IntLit(0)))),
+                else_branch: Box::new(Expr::Return(Box::new(Expr::LocalVar { name: "net".to_string(), debruijn_idx: 0 }))),
+            },
+        ]),
+    };
+
+    let math_str = project_math_formula(&func);
+    assert!(math_str.contains("net_kasa(ciro : qty<ℤ, USD>, indirim : ℤ) -> ℤ"));
+    assert!(math_str.contains("·") || math_str.contains("-") || math_str.contains("÷"));
+    assert!(math_str.contains("{ 0, if net < 0; else, net }"));
+}
+
+#[test]
+fn test_math_formula_quantum_and_symbols() {
+    let func = FnDef {
+        name: "quantum_op".to_string(),
+        params: vec![
+            Param {
+                name: "q".to_string(),
+                ownership: Ownership::Own,
+                ty: TypeExpr::Qubit,
+            },
+        ],
+        return_type: TypeExpr::Bool,
+        capabilities: CapabilityMask::QUANTUM,
+        body: Expr::Block(vec![
+            Expr::Return(Box::new(Expr::QubitMeasure(Box::new(Expr::LocalVar { name: "q".to_string(), debruijn_idx: 0 }))))
+        ]),
+    };
+    let math_str = project_math_formula(&func);
+    assert!(math_str.contains("quantum_op(q : |ψ⟩) -> 𝔹"));
+    assert!(math_str.contains("measure(q)"));
+}

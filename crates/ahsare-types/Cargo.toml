@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 ahsare-ast.workspace = true
+blake3.workspace = true
 thiserror.workspace = true

@@ -5,10 +5,12 @@
 
 mod clean;
 mod diff;
+mod math;
 mod mermaid;
 
 pub use clean::{project_clean_code, Lang};
 pub use diff::{semantic_diff, SemanticDiff};
+pub use math::project_math_formula;
 pub use mermaid::project_mermaid_graph;
 
 #[cfg(test)]

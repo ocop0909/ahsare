@@ -188,6 +188,52 @@ fn main() {
 
             commands::cmd_export(&file, &tgt, &out)
         }
+        "serve" => {
+            // ahsare serve <file.ahs> [--port 8080]
+            let mut file_path = None;
+            let mut port: u16 = 8080;
+
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--port" | "-p" => {
+                        if i + 1 < args.len() {
+                            match args[i + 1].parse::<u16>() {
+                                Ok(p) => port = p,
+                                Err(_) => {
+                                    eprintln!("Error: Invalid port '{}'", args[i + 1]);
+                                    std::process::exit(1);
+                                }
+                            }
+                            i += 2;
+                        } else {
+                            eprintln!("Error: Missing value for --port");
+                            std::process::exit(1);
+                        }
+                    }
+                    other => {
+                        if file_path.is_none() {
+                            file_path = Some(other.to_string());
+                        } else {
+                            eprintln!("Error: Unexpected argument '{}' for 'serve'", other);
+                            std::process::exit(1);
+                        }
+                        i += 1;
+                    }
+                }
+            }
+
+            let file = match file_path {
+                Some(f) => f,
+                None => {
+                    eprintln!("Error: Missing source file argument for 'serve'");
+                    commands::print_help();
+                    std::process::exit(1);
+                }
+            };
+
+            commands::cmd_serve(&file, port)
+        }
         unknown => {
             eprintln!("Error: Unknown command '{}'", unknown);
             commands::print_help();

@@ -14,6 +14,7 @@ ahsare-compiler.workspace = true
 ahsare-lang.workspace = true
 ahsare-llvm.workspace = true
 ahsare-mlir.workspace = true
+ahsare-net.workspace = true
 ahsare-packager.workspace = true
 ahsare-projection.workspace = true
 ahsare-workspace.workspace = true

@@ -157,7 +157,7 @@ fn push_indent(out: &mut String, indent: usize) {
     }
 }
 
-fn resolve_var_name(env: &[String], fallback: &str, debruijn_idx: u32) -> String {
+pub(crate) fn resolve_var_name(env: &[String], fallback: &str, debruijn_idx: u32) -> String {
     let idx = debruijn_idx as usize;
     if let Some(bound) = env.len().checked_sub(1 + idx).and_then(|pos| env.get(pos)) {
         if !bound.is_empty() {

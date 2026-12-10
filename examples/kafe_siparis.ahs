@@ -1,0 +1,45 @@
+yapı Siparis:
+    ad: Metin
+    tutar: Tam = 12
+
+eşzamanlı ciro = 0
+eşzamanlı adet = 0
+eşzamanlı indirim = 0
+
+işlev net_kasa():
+    tanım net = ciro - indirim
+    eğer net < 0:
+        döndür 0
+    döndür net
+
+işlev kahve_ekle():
+    ciro += 12
+    adet += 1
+    döndür ciro
+
+işlev kruvasan_ekle():
+    ciro += 5
+    adet += 1
+    döndür ciro
+
+işlev kasa_sifirla():
+    ciro = 0
+    adet = 0
+    döndür 0
+
+ekran KafeKasasi():
+    Title("☕ Ahsare Kafe — Canlı Kasa")
+    Badge("Sipariş: {adet} | Brüt: {ciro} USD | Net: {net_kasa()} USD")
+    Progress("Günlük Ciro Hedefi", net_kasa(), 200)
+    Slider("İndirim (USD)", indirim, 0..20)
+    Card:
+        Button("☕ Kahve Ekle (+12 USD)", kahve_ekle())
+        Button("🥐 Kruvasan Ekle (+5 USD)", kruvasan_ekle())
+        Button("🔄 Kasayı Sıfırla", kasa_sifirla())
+
+rota GET "/api/ciro":
+    "Net Kasa: {net_kasa()} USD | Sipariş: {adet}"
+
+rota POST "/api/kahve":
+    kahve_ekle()
+    "Kahve eklendi! Güncel Ciro: {ciro} USD"
