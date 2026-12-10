@@ -3,19 +3,26 @@
 //! C99/SIMD compiler.
 
 pub mod codegen;
+pub mod ir;
 pub mod parser;
 pub mod proof;
+pub mod reference;
 pub mod tokens;
 
 pub use codegen::{
-    compile_and_run_bare_metal, compile_and_run_bare_metal_iters, emit_bare_metal_c,
+    compile_and_capture_bare_metal_outputs, compile_and_run_bare_metal,
+    compile_and_run_bare_metal_iters, deterministic_test_inputs, emit_bare_metal_c,
     BareMetalRunReport,
 };
+pub use ir::{lower_to_ir, IrOp, TensorIr};
 pub use parser::{
-    parse_ai_kernel, AiKernel, KernelParam, MatrixDType, PipeOp, SymbolicShape,
+    parse_ai_kernel, Activation, AiKernel, KernelParam, MatrixDType, PipeOp, SymbolicShape,
 };
 pub use proof::{verify_shapes, ShapeProof};
-pub use tokens::{compare_tokens, count_llm_tokens, TokenSavingsReport};
+pub use reference::{compute_error_metrics, eval_ir_reference, NumericalErrorMetrics};
+pub use tokens::{
+    compare_tokens, count_llm_tokens, TokenSavingsReport, PYTORCH_HIGHLEVEL_FFN_REF,
+};
 
 /// Realistic PyTorch + Triton zero-alloc tiled RMSNorm + 2-bit packed ternary FFN reference.
 pub const PYTORCH_FFN_REF: &str = r#"import torch
@@ -105,6 +112,15 @@ pub enum AiDslError {
         /// Actual symbolic shape encountered.
         found: String,
     },
+    /// Unsupported activation identifier encountered during parsing or lowering.
+    #[error("unsupported activation: `{0}`")]
+    UnsupportedActivation(String),
+    /// Unsupported pipeline operation or projection count during IR lowering.
+    #[error("unsupported operation: {0}")]
+    UnsupportedOperation(String),
+    /// Unsupported `@tile(N)` cache tile size.
+    #[error("unsupported @tile size {0} (expected one of 16, 32, 64, 128, 256)")]
+    UnsupportedTileSize(usize),
     /// Native `clang` compilation or compiled-binary execution failure.
     #[error("clang failed: {0}")]
     ClangFailed(String),
@@ -135,7 +151,7 @@ mod tests {
                 PipeOp::MatMulAct {
                     weight: "w1".into(),
                     ternary_add_only: true,
-                    activation: Some("silu".into()),
+                    activation: Some(Activation::Silu),
                 },
                 PipeOp::MatMul {
                     weight: "w2".into(),
@@ -216,7 +232,8 @@ fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,H]:
     #[test]
     fn bare_metal_compile_and_run_ffn_v2() {
         let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
-        let c_code = emit_bare_metal_c(&kernel);
+        let c_code = emit_bare_metal_c(&kernel).unwrap();
+        assert!(c_code.contains(env!("CARGO_PKG_VERSION")));
         assert!(!c_code.contains("malloc("));
         assert!(!c_code.contains("free("));
         assert!(c_code.contains("restrict"));
@@ -265,7 +282,7 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
                     weight: "w1".into(),
                     ternary_add_only: true,
                 },
-                PipeOp::Activation("silu".into()),
+                PipeOp::Activation(Activation::Silu),
                 PipeOp::MatMul {
                     weight: "w2".into(),
                     ternary_add_only: false,
@@ -309,7 +326,7 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
     #[test]
     fn bare_metal_iters_runs_and_validates_iters() {
         let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
-        let c_code = emit_bare_metal_c(&kernel);
+        let c_code = emit_bare_metal_c(&kernel).unwrap();
         assert!(c_code.contains("#ifndef AHSARE_ITERS"));
         assert!(c_code.contains("_mm256_shuffle_epi8"));
         assert!(c_code.contains("vqtbl1q_s8"));
@@ -337,7 +354,7 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
     #[test]
     fn bare_metal_clang_zero_warnings_avx2_and_portable() {
         let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
-        let c_code = emit_bare_metal_c(&kernel);
+        let c_code = emit_bare_metal_c(&kernel).unwrap();
         let c_path = std::env::temp_dir().join(format!(
             "ahsare_ffn_werror_{}.c",
             std::process::id()
@@ -410,5 +427,273 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
 
         let _ = std::fs::remove_file(&c_path);
         let _ = std::fs::remove_file(&bin_path);
+    }
+
+    #[test]
+    fn unknown_activation_fails_with_unsupported_activation() {
+        let bad_fused = "\
+@bare @noalloc @tile(64)
+fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
+    rms(x) |> (w1 ⊕ mish) |> w2";
+        let err = parse_ai_kernel(bad_fused).unwrap_err();
+        assert!(matches!(
+            err,
+            AiDslError::UnsupportedActivation(ref act) if act == "mish"
+        ));
+
+        assert!(matches!(
+            Activation::parse("bogus_act"),
+            Err(AiDslError::UnsupportedActivation(ref s)) if s == "bogus_act"
+        ));
+        assert_eq!(Activation::parse("swish").unwrap(), Activation::Silu);
+        assert_eq!(Activation::parse("none").unwrap(), Activation::Identity);
+        assert_eq!(Activation::parse("softmax").unwrap(), Activation::Softmax);
+    }
+
+    #[test]
+    fn invalid_tile_size_fails_with_unsupported_tile_size() {
+        let bad_tile = "\
+@bare @noalloc @tile(24)
+fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
+    rms(x) |> (w1 ⊕ silu) |> w2";
+        let kernel = parse_ai_kernel(bad_tile).unwrap();
+        let err = lower_to_ir(&kernel).unwrap_err();
+        assert!(matches!(err, AiDslError::UnsupportedTileSize(24)));
+        assert!(matches!(
+            emit_bare_metal_c(&kernel),
+            Err(AiDslError::UnsupportedTileSize(24))
+        ));
+    }
+
+    #[test]
+    fn more_than_two_projections_fails_with_unsupported_operation() {
+        let three_projs = "\
+@bare @noalloc @tile(64)
+fn deep[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D], w3:t158[D,H]) -> f16[B,H]:
+    rms(x) |> w1 |> w2 |> w3";
+        let kernel = parse_ai_kernel(three_projs).unwrap();
+        let err = lower_to_ir(&kernel).unwrap_err();
+        assert!(matches!(err, AiDslError::UnsupportedOperation(_)));
+        assert!(matches!(
+            emit_bare_metal_c(&kernel),
+            Err(AiDslError::UnsupportedOperation(_))
+        ));
+
+        let zero_projs = "\
+@bare @noalloc @tile(64)
+fn rms_only[B,D](x:f16[B,D]) -> f16[B,D]:
+    rms(x)";
+        let kernel_zero = parse_ai_kernel(zero_projs).unwrap();
+        assert!(matches!(
+            lower_to_ir(&kernel_zero),
+            Err(AiDslError::UnsupportedOperation(_))
+        ));
+    }
+
+    #[test]
+    fn token_comparison_includes_honest_highlevel_pytorch() {
+        let report = compare_tokens(PYTORCH_FFN_REF, AHSARE_FFN_V2);
+        assert!(report.pytorch_highlevel_tokens > 0);
+        assert!(report.pytorch_highlevel_tokens < report.pytorch_tokens);
+        assert!(report.savings_vs_highlevel_percent.is_finite());
+        assert!(report.savings_percent > report.savings_vs_highlevel_percent);
+    }
+
+    #[test]
+    fn differential_parity_no_activation_identity() {
+        let src = "\
+@bare @noalloc @tile(64)
+fn lin[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
+    rms(x) |> w1 |> w2";
+        let kernel = parse_ai_kernel(src).unwrap();
+        let ir = lower_to_ir(&kernel).unwrap();
+        assert!(!ir.ops.iter().any(|op| matches!(op, IrOp::Activate(_))));
+
+        let (batch, dim, hidden) = (4, 64, 128);
+        let (x, w1, w2) = deterministic_test_inputs(batch, dim, hidden);
+        let ref_out = eval_ir_reference(&ir, &x, batch, dim, hidden, &w1, Some(&w2)).unwrap();
+
+        // Also ensure it is genuinely different from a SiLU-activated FFN (regression check for #02).
+        let silu_kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
+        let silu_ir = lower_to_ir(&silu_kernel).unwrap();
+        let silu_ref = eval_ir_reference(&silu_ir, &x, batch, dim, hidden, &w1, Some(&w2)).unwrap();
+        let diff_vs_silu = compute_error_metrics(&ref_out, &silu_ref);
+        assert!(diff_vs_silu.max_abs_err > 0.1);
+
+        let out_path = std::env::temp_dir().join(format!(
+            "ahsare_diff_identity_{}",
+            std::process::id()
+        ));
+        let (report, c_out) =
+            compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path).unwrap();
+        assert_eq!(c_out.len(), batch * dim);
+        assert_eq!(c_out.len(), ref_out.len());
+        let metrics = compute_error_metrics(&c_out, &ref_out);
+        assert_eq!(metrics.nan_count, 0);
+        assert_eq!(metrics.inf_count, 0);
+        assert!(
+            metrics.cosine_sim > 0.995,
+            "identity cosine_sim too low: {:?}",
+            metrics
+        );
+        assert!(
+            metrics.rel_l2_err < 0.08,
+            "identity rel_l2_err too high: {:?}",
+            metrics
+        );
+
+        let _ = std::fs::remove_file(&report.output_path);
+    }
+
+    #[test]
+    fn differential_parity_single_projection_softmax_full_hidden() {
+        let src = "\
+@bare @noalloc @tile(64)
+fn proj_sm[B,D,H](x:f16[B,D], w1:t158[D,H]) -> f16[B,H]:
+    rms(x) |> w1 |> softmax";
+        let kernel = parse_ai_kernel(src).unwrap();
+        let ir = lower_to_ir(&kernel).unwrap();
+        assert_eq!(ir.projection_count, 1);
+
+        let (batch, dim, hidden) = (4, 64, 150);
+        let (x, w1, _w2) = deterministic_test_inputs(batch, dim, hidden);
+        let ref_out = eval_ir_reference(&ir, &x, batch, dim, hidden, &w1, None).unwrap();
+        assert_eq!(ref_out.len(), batch * hidden);
+
+        let out_path = std::env::temp_dir().join(format!(
+            "ahsare_diff_softmax_{}",
+            std::process::id()
+        ));
+        let (report, c_out) =
+            compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path).unwrap();
+        // Regression check for #03: must produce all batch * hidden elements, NOT truncated to dim!
+        assert_eq!(c_out.len(), batch * hidden);
+
+        // Verify each softmax row sums to 1.0 and has all positive probabilities.
+        for b in 0..batch {
+            let row = &c_out[b * hidden..(b + 1) * hidden];
+            assert!(row.iter().all(|&v| v.is_finite() && v > 0.0));
+            let row_sum: f32 = row.iter().sum();
+            assert!(
+                (row_sum - 1.0).abs() < 1e-4,
+                "row {b} softmax sum = {row_sum}"
+            );
+        }
+
+        let metrics = compute_error_metrics(&c_out, &ref_out);
+        assert_eq!(metrics.nan_count, 0);
+        assert_eq!(metrics.inf_count, 0);
+        assert!(
+            metrics.cosine_sim > 0.995,
+            "softmax cosine_sim too low: {:?}",
+            metrics
+        );
+        assert!(
+            metrics.rel_l2_err < 0.08,
+            "softmax rel_l2_err too high: {:?}",
+            metrics
+        );
+
+        let _ = std::fs::remove_file(&report.output_path);
+    }
+
+    #[test]
+    fn differential_parity_two_activations_relu_and_sigmoid() {
+        let src = "\
+@bare @noalloc @tile(64)
+fn two_act[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
+    rms(x) |> (w1 ⊕ relu) |> (w2 ⊕ sigmoid)";
+        let kernel = parse_ai_kernel(src).unwrap();
+        let ir = lower_to_ir(&kernel).unwrap();
+        assert_eq!(
+            ir.ops,
+            vec![
+                IrOp::RmsNorm { eps: 1e-6 },
+                IrOp::MatMul {
+                    weight_index: 0,
+                    weight_name: "w1".into(),
+                    ternary: true,
+                    in_dim: "D".into(),
+                    out_dim: "H".into(),
+                },
+                IrOp::Activate(Activation::Relu),
+                IrOp::MatMul {
+                    weight_index: 1,
+                    weight_name: "w2".into(),
+                    ternary: true,
+                    in_dim: "H".into(),
+                    out_dim: "D".into(),
+                },
+                IrOp::Activate(Activation::Sigmoid),
+            ]
+        );
+
+        let (batch, dim, hidden) = (4, 64, 128);
+        let (x, w1, w2) = deterministic_test_inputs(batch, dim, hidden);
+        let ref_out = eval_ir_reference(&ir, &x, batch, dim, hidden, &w1, Some(&w2)).unwrap();
+
+        let out_path = std::env::temp_dir().join(format!(
+            "ahsare_diff_two_act_{}",
+            std::process::id()
+        ));
+        let (report, c_out) =
+            compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path).unwrap();
+        assert_eq!(c_out.len(), batch * dim);
+        assert!(c_out.iter().all(|&v| (0.0..=1.0).contains(&v)));
+
+        let metrics = compute_error_metrics(&c_out, &ref_out);
+        assert_eq!(metrics.nan_count, 0);
+        assert_eq!(metrics.inf_count, 0);
+        assert!(
+            metrics.cosine_sim > 0.995,
+            "two-act cosine_sim too low: {:?}",
+            metrics
+        );
+        assert!(
+            metrics.rel_l2_err < 0.08,
+            "two-act rel_l2_err too high: {:?}",
+            metrics
+        );
+
+        let _ = std::fs::remove_file(&report.output_path);
+    }
+
+    #[test]
+    fn multiple_tile_sizes_compile_and_produce_identical_outputs() {
+        let (batch, dim, hidden) = (4, 65, 130);
+        let mut baseline: Option<Vec<f32>> = None;
+
+        for tile in [16usize, 32, 64, 128, 256] {
+            let src = format!(
+                "@bare @noalloc @tile({tile})\n\
+                 fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:\n\
+                     rms(x) |> (w1 ⊕ silu) |> w2"
+            );
+            let kernel = parse_ai_kernel(&src).unwrap();
+            let c_code = emit_bare_metal_c(&kernel).unwrap();
+            assert!(c_code.contains(&format!("#define AHSARE_TILE {tile}")));
+
+            let out_path = std::env::temp_dir().join(format!(
+                "ahsare_tile_{tile}_{}",
+                std::process::id()
+            ));
+            let (report, outputs) =
+                compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path)
+                    .unwrap();
+            let _ = std::fs::remove_file(&report.output_path);
+
+            match &baseline {
+                None => baseline = Some(outputs),
+                Some(base) => {
+                    assert_eq!(base.len(), outputs.len());
+                    for (idx, (a, b)) in base.iter().zip(outputs.iter()).enumerate() {
+                        assert_eq!(
+                            a, b,
+                            "tile({tile}) output mismatch at index {idx}: {a} vs {b}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

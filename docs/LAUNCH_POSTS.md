@@ -1,48 +1,39 @@
-# Ahsare `0.2.0-alpha` Honest Community Announcements
+# Ahsare `0.2.1-alpha` Honest Community Announcements
 
-> **Not:** Eski `v2.x`/`v3.0` abartılı söylemler yerine artık dürüst **`0.2.0-alpha` (8 kasa, 20.7K satır, genel amaçlı dil + gömülü 1.58-bit/WebGPU motoru)** gerçekleriyle güncellenmiş şeffaf taslaklar:
+> **Not:** Tüm teknik denetim düzeltmeleri (`0.2.1-alpha`) sonrası tamamen dürüst, ölçülmüş sınırları ve kanıtlanmış verileri içeren paylaşım taslaklarıdır.
 
 ---
 
 ## 1. Hacker News (`Show HN`)
 
-**Title:** `Show HN: Ahsare (0.2.0-alpha) – General-purpose lang with units, C99 AOT & 1.58-bit SIMD/WebGPU`
+**Title:** `Show HN: Ahsare (0.2.1-alpha) – General-purpose lang with units, C99 -g AOT & 2-bit SIMD/WebGPU`
 
 **Body:**
-Hi HN! We took harsh, well-deserved feedback on an earlier bloated prototype seriously: we pruned 21 speculative crates down to **8 auditable Rust crates (`20,727` LOC)**, removed all hand-rolled JSON parsers in favor of `serde_json`, fixed our Apache-2.0 metadata, and reset versioning honestly to **`0.2.0-alpha`**.
+Hi HN! Earlier we received candid technical audit criticism on a bloated prototype (silent activation fallbacks, recomputing WGSL loops, quantize returning stats without writing a model file, unbounded MCP allocations, and hand-rolled JSON). We fixed all 20 findings in `0.2.1-alpha` across **8 auditable Rust crates (`Apache-2.0`, `105` passing tests under `-D warnings`)**:
 
-**What Ahsare is today:**
-- **A general-purpose language (`ahsare-lang`):** Readable indented syntax with functions, `model` records, `List`/`Map`, `serde_json` JSON, compile-time physical & financial units (`Meter`, `Second`, `USD`), `secret(...)` leak prevention, source-mapped diagnostics, an interactive REPL, call-stack/µs execution tracer (`ahsare trace`), and a C99 `-O3 -g` AOT compiler (`ahsare build`).
-- **First-class quantized tensor & GPU compute (`ahsare-matrix`, `ahsare-ai-dsl`, `ahsare-gpu`, `ahsare-safetensors`):**
-  - `BitMat158` (`AVX2 vpshufb` / `ARM NEON`) hits **`6,049 µs`** (`3.08x` vs dense FP32 `18,620 µs`) at **`16.00x` lower memory** (`65,544 B` vs `1,048,576 B`), and Bare-Metal C99 FFN hits **`5,692 µs`** (`3.27x`).
-  - Real `wgpu` WebGPU WGSL execution on an RTX 3050 Ti Laptop GPU (Vulkan): **`212 µs`**, **`cos_sim = 1.000000`** vs CPU.
-  - Pure-Rust `.safetensors` (`F32`/`BF16`/`F16`) quantizer (`16.00x` compression) and `ahsare mcp` JSON-RPC 2.0 server.
+- **General-Purpose Core (`ahsare-lang`):** Bilingual EN/TR indented syntax with `model` records, `serde_json`-backed JSON, compile-time physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` leak prevention, rustc-style diagnostics, call-stack/µs `trace`, `fmt`, REPL, and native `clang -std=c99 -O3 -g` AOT compilation (`#line` source directives).
+- **Semantically Checked Tensor Compiler (`ahsare-ai-dsl`, `ahsare-gpu`):** Replaced silent string fallbacks with a typed `Activation` enum (`Identity`, `Relu`, `Silu`, `Gelu`, `Tanh`, `Sigmoid`, row-wise `Softmax`) and sequential `TensorIr` checked against a reference interpreter (`eval_ir_reference`). Fixed WGSL emission to real two-pass `O(2*B*D*H)` compute executed directly in `gpu-bench` (`20` warmup + `50` timed dispatches: `p50=120 µs`, `MAE=1.6e-5`, `MaxAbsErr=1.3e-4`, `CosSim=1.000000` on RTX 3050 Ti Vulkan).
+- **2-Bit Ternary SIMD & Persistent `.ahsq` Quantizer (`ahsare-matrix`, `ahsare-safetensors`):** `BitMat158` (`AVX2 vpshufb` / `ARM NEON`) hits `6,036 µs` (`2.95x` vs dense FP32 `17,827 µs`, `T-MAC vs Ternary CosSim=0.999841`) with `65,544 B` weight memory (`16x` vs FP32, `8x` vs FP16). `ahsare quantize` now writes verified `.ahsq` archives preserving 1D norms/biases verbatim (`ahsare inspect`).
+- **Security & Supply Chain:** Bounded `McpLimits` + canonical `AHSARE_MCP_ROOT` sandboxing in `ahsare-mcp`; `.sha256` verification in `scripts/install.sh`.
 
-**What does NOT exist yet (no hype):**
-- No package registry, PostgreSQL/DB drivers, or web UI framework.
-- AOT C99 currently targets numeric/loop/control-flow/print functions; `Map`/`List`/JSON scripts run on the interpreter.
-- CUDA `.cu` kernels are emitted as standalone source for `nvcc`, not run via an embedded driver binding.
-
-84 unit tests pass across all 8 crates with `RUSTFLAGS="-D warnings"`. Feedback and sharp criticism are very welcome: https://github.com/ocop0909/ahsare
-
----
-
-## 2. Reddit (`r/ProgrammingLanguages` / `r/rust`)
-
-**Title:** `Ahsare 0.2.0-alpha: Rebooted from 29 bloated crates to an 8-crate general-purpose lang with compile-time units, C99 -g AOT & 1.58-bit AVX2/WebGPU`
-
-**Body:**
-Earlier this week we posted an overly ambitious multi-crate prototype and got candid feedback that it felt bloated (`v3.0`, 29 crates, custom JSON parsers, sparse real-world examples). We listened, tore out 21 speculative crates, switched completely to `serde_json`, added real general-purpose programs, and re-launched cleanly as **`0.2.0-alpha`** (`8 crates`, `20.7K` LOC, `84` passing tests under `RUSTFLAGS="-D warnings"`).
-
-Highlights in `0.2.0-alpha`:
-- **General-Purpose Language & Tooling (`ahsare-lang`, `ahsare-cli`):** `word_freq.ahs`, `finance_units.ahs` (compile-time `Meter`/`Second`/`USD` + `secret` flow isolation), `fib_native.ahs` compiling via `clang -std=c99 -O3 -g` with `#line` directives, `ahsare trace`, `ahsare fmt`, `ahsare repl`, and rustc-style error diagnostics.
-- **First-Class Tensor Acceleration:** `AVX2 vpshufb` `BitMat158` (`3.08x` faster than dense FP32 at `16.00x` less RAM), real `wgpu` Vulkan WGSL execution (`212 µs`, `cos=1.000`), `.safetensors` quantization, and MCP `stdio` server.
+**Transparent Scope (What does NOT exist yet):**
+- No package registry, database drivers, or web UI framework.
+- Single-layer benchmarks & synthetic/demo weights (no multi-layer Llama KV-cache perplexity suite yet).
+- CUDA `.cu` codegen emits source for external `nvcc` rather than embedding `nvrtc`.
 
 Repo: https://github.com/ocop0909/ahsare
 
 ---
 
-## 3. Reddit (`r/LocalLLaMA`) & X / LinkedIn
+## 2. Reddit (`r/ProgrammingLanguages` / `r/rust`)
 
-- **Dev.to / X / LinkedIn Summary:**
-  Ahsare `0.2.0-alpha` combines a unit-safe, capability-safe general-purpose programming language (with native `-O3 -g` C99 AOT, `trace`, `fmt`, and REPL) with first-class 1.58-bit `AVX2 vpshufb` SIMD (`3.08x–3.27x` faster than FP32 at `16.00x` less RAM), real Vulkan `wgpu` WGSL execution (`212 µs`), pure-Rust `.safetensors` quantization, and an MCP server — pruned to 8 clean Rust crates under Apache-2.0: https://github.com/ocop0909/ahsare
+**Title:** `Ahsare 0.2.1-alpha: Addressing a 20-point compiler/security audit (typed TensorIr, Softmax, two-pass WGSL, .ahsq models & bounded MCP)`
+
+**Body:**
+We recently got a thorough 20-point technical critique of **Ahsare** pointing out silent backend divergences, an `O(BD²H)` WGSL recomputation bug, quantize not writing an output file, and unbounded MCP memory allocations. In **`0.2.1-alpha`** (8 Rust crates, `105` unit tests passing with `-D warnings`), we fixed every single finding:
+
+- **Compiler & Backend Equivalence:** Typed `Activation` enum (`Identity` default when omitted, real row-wise `Softmax`, preserved multi-activations), sequential `TensorIr`, fixed single-projection `AHSARE_HIDDEN` output buffers, active `@tile` blocking, and `eval_ir_reference` differential parity tests across C99 and Vulkan WGSL (`MAE=1.6e-5`, `p50=120 µs`).
+- **Persistent `.ahsq` Quantization (`ahsare-safetensors`):** Overlapping-offset checks, `Option<f64>` metrics (`None` when 0 layers quantized), sequential `estimated_peak_ram_bytes`, preserved non-2D tensors, group-wise absmean scaling, and `quantize` + `inspect` CLI workflow.
+- **Hardened MCP & Supply Chain:** `checked_mul` OOM guards (`MAX_TENSOR_ELEMENTS = 16_777_216`), canonical `AHSARE_MCP_ROOT` sandboxing, strict benchmark error propagation, dual Triton + concise-PyTorch token comparison, and `.sha256` verified installs.
+
+Repo: https://github.com/ocop0909/ahsare

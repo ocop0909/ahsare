@@ -46,6 +46,21 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${{ matrix.cli_bin }}" "dist/${{ matrix.cli_artifact }}"
+          (
+            cd dist
+            case "${{ runner.os }}" in
+              Linux)
+                sha256sum "${{ matrix.cli_artifact }}" > "${{ matrix.cli_artifact }}.sha256"
+                ;;
+              macOS)
+                shasum -a 256 "${{ matrix.cli_artifact }}" > "${{ matrix.cli_artifact }}.sha256"
+                ;;
+              Windows)
+                hash=$(powershell.exe -NoProfile -Command "(Get-FileHash -Path '${{ matrix.cli_artifact }}' -Algorithm SHA256).Hash.ToLower()" | tr -d '\r\n')
+                printf '%s  %s\n' "$hash" "${{ matrix.cli_artifact }}" > "${{ matrix.cli_artifact }}.sha256"
+                ;;
+            esac
+          )
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

@@ -1,26 +1,27 @@
-# Ahsare Roadmap (`0.2.0-alpha` → `1.0`)
+# Ahsare Roadmap (`0.2.1-alpha` → `1.0`)
 
-> **Türkçe Özet:** Ahsare artık şişirilmiş `v3` etiketlerinden arındırılarak gerçek geliştirme olgunluğunu yansıtan dürüst bir **`0.2.0-alpha`** çekirdek sürümündedir. Bu yol haritası yalnızca mevcut somut yetenekleri ve sıradaki gerçekçi mühendislik hedeflerini listeler.
-
----
-
-## 1. Shipped & Verified in `0.2.0-alpha` (`8 Crates`, `20.7K LOC`, `84 Tests`)
-- **General-Purpose Language (`ahsare-lang`):** Functions, `model` records, `List`/`Map`, loops, `serde_json`-backed JSON, compile-time physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` isolation, `uses` capabilities, source-mapped diagnostics, canonical `ahsare fmt`, execution `ahsare trace`, interactive `ahsare repl`, and C99 `-O3 -g` AOT compilation (`#line` source mappings).
-- **First-Class Quantized Matrix & GPU Engines (`ahsare-matrix`, `ahsare-ai-dsl`, `ahsare-gpu`):** `BitMat158` with `AVX2 vpshufb` / `ARM NEON` LUTs (`3.08x–3.27x` faster than dense FP32 at `16.00x` lower memory), real `wgpu` Vulkan WebGPU compute execution (`212 µs`, `cos_sim = 1.000000`), and SRAM-tiled CUDA `.cu` code generation.
-- **Hugging Face `.safetensors` & AI-Agent MCP (`ahsare-safetensors`, `ahsare-mcp`):** Pure-Rust `F32`/`BF16`/`F16` parsing via `serde_json` + `16.00x` 1.58-bit quantization, plus JSON-RPC 2.0 `stdio` MCP tools.
-- **Enterprise Hygiene:** Zero warnings (`RUSTFLAGS="-D warnings"`), Linux/macOS/Windows CI + Release builds, Apache-2.0 license in both `LICENSE` and `Cargo.toml`.
+> **Türkçe Özet:** `0.2.1-alpha` sürümü kapsamlı teknik denetim raporundaki tüm kritik doğruluk, güvenlik ve tutarlılık eksiklerini kapatır. Bu belge yalnızca doğrulanmış mevcut durumu ve sıradaki hedefleri listeler.
 
 ---
 
-## 2. What Does NOT Exist Yet (Current Limitations)
-- **No Standard Library Ecosystem / Package Registry:** No built-in HTTP client/server framework, ORM, or PostgreSQL/SQLite drivers yet.
-- **Partial AOT Coverage:** `compile_general_native` compiles imperative numeric/logic/loop/print/recursion functions cleanly to C99 `-O3 -g`, while dynamic heterogeneous `Map`/`List`/JSON scripts run via the interpreter.
-- **External `nvcc` for CUDA:** `.cu` kernels are emitted as standalone source rather than compiled/launched via an embedded CUDA driver binding.
-- **Single-Layer Benchmarks:** Multi-layer Transformer KV-cache inference and GGUF import are not yet implemented.
+## 1. Completed & Verified in `0.2.1-alpha` (`8 Crates`, `105 Tests`, `0 Warnings`)
+- **Compiler Semantic Correctness (`ahsare-ai-dsl`, `ahsare-gpu`):** Replaced string-based silent activation fallbacks with typed `Activation` enum + sequential `TensorIr` + `eval_ir_reference` differential verifier; implemented true row-wise `Softmax`, `Identity`, multi-activation ordering, full `[B, H]` single-projection outputs, and active `@tile` blocking.
+- **Unified Two-Pass `O(2*B*D*H)` WGSL & Statistical GPU Runner (`ahsare-gpu`):** Emitted WGSL matches `run_wgsl_gpu_benchmark` 1-to-1; benchmarks report `20` warmup + `50` timed `P50/P90/P99/min/max/mean/std_dev` plus `MAE`/`RMSE`/`MaxAbsErr`.
+- **Persistent `.ahsq` Quantized Model Format (`ahsare-safetensors`, `ahsare-cli`):** Saves and reloads 2-bit packed `t158` layers + verbatim non-2D preserved tensors (norms/biases), rejects overlapping SafeTensors offsets, reports `Option<f64>` (`N/A` on empty layers) and `estimated_peak_ram_bytes`, and adds `ahsare inspect <model.ahsq>`.
+- **MCP Resource Limits & Sandboxing (`ahsare-mcp`):** Enforces `McpLimits` (`checked_mul` before allocation, `MAX_TENSOR_ELEMENTS = 16_777_216`), canonical `AHSARE_MCP_ROOT` sandboxing, and strict error propagation across benchmarks.
+- **Supply-Chain Integrity & Single Version Source (`release.yml`, `install.sh`, `Cargo.toml`):** `.sha256` checksums generated for all release targets and verified before install; version injected via `env!("CARGO_PKG_VERSION")`.
 
 ---
 
-## 3. Near-Term Milestones (`0.3.0-alpha` → `0.5.0`)
-- **`0.3.0-alpha` — Expanded Standard Library & Full AOT Types:** Clean `File`, `Path`, `Net` capability-checked standard library modules and full `List`/`Map`/string ownership lowering in AOT C99/LLVM.
-- **`0.4.0-alpha` — Real Model Runner (`SafeTensors` + `GGUF`):** Run a complete multi-layer Llama/BitNet inference loop end-to-end with KV-cache and external PyTorch logit verification.
-- **`0.5.0-beta` — Package Manifest & Native Debug Symbols:** `ahsare.toml` dependency resolution, LSP editor protocol for VS Code/Neovim/Helix/Zed, and rich DWARF debug info.
+## 2. Current Limitations (Transparent Scope)
+- **No Package Registry, DB Drivers, or Web Framework.**
+- **Partial AOT Coverage:** General-purpose C99 `-O3 -g` AOT targets numeric/loop/control-flow/print functions; `Map`/`List`/`serde_json` scripts execute via interpreter.
+- **External `nvcc` for CUDA:** `.cu` kernels target external CUDA toolchains; embedded driver execution is not implemented.
+- **No Multi-Layer Transformer Inference Yet:** Single-layer parity and synthetic/demo `.safetensors` quantization pass; full Llama/BitNet KV-cache inference and perplexity benchmarking remain ahead.
+
+---
+
+## 3. Next Milestones (`0.3.0-alpha` → `0.5.0`)
+- **`0.3.0-alpha` — Real Model Inference (`SafeTensors` + `.ahsq` + `GGUF`):** Run a complete multi-layer Transformer forward pass with KV-cache and external PyTorch logit & perplexity parity.
+- **`0.4.0-alpha` — `cargo-fuzz` + Property Testing & External `tiktoken` Harness:** Continuous fuzzing on `ahsare-lang`, `ahsare-ai-dsl`, and `ahsare-safetensors`, plus `proptest` backend equivalence across `eval_ir_reference`, C99, and WGSL.
+- **`0.5.0-beta` — Standard Library (`File`, `Path`, `Net`) & Native DWARF / LSP Tooling.**

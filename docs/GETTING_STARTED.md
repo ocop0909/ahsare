@@ -1,62 +1,54 @@
-# Getting Started with Ahsare (`0.2.0-alpha`) in 60 Seconds
+# Getting Started with Ahsare (`0.2.1-alpha`) in 60 Seconds
 
-> **Türkçe Özet:** Ahsare (`0.2.0-alpha`) hem hazır ikili dosyayı (Rust kurmadan) indirerek hem de kaynak koddan kolayca denenebilir. Aşağıda genel amaçlı programları çalıştırma, yerel makine koduna (`-O3 -g`) derleme, `trace` ile izleme ve GPU/SafeTensors test adımları yer alır.
+> **Türkçe Özet:** Ahsare (`0.2.1-alpha`), SHA-256 bütünlük doğrulamalı hazır kurulumla (Rust gerekmeden) veya kaynak koddan çalıştırılabilir.
 
 ---
 
-## Option 1: Prebuilt CLI Binary (No Rust Required)
+## Option 1: Prebuilt CLI Binary with SHA-256 Verification (No Rust Required)
 
-Download the latest release binary from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest):
+Download the latest release binary + `.sha256` checksum from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest):
 
-### Linux (`x86_64`)
+### Linux / macOS (`bash`)
 ```bash
+# Downloads release binary + .sha256 into a temp directory and verifies checksum before installing
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
 ahsare version
 ```
+*(Optional pinned version: `AHSARE_VERSION=core-v0.2.1-alpha curl -fsSL ... | bash`)*
 
 ### Windows (`x86_64`) — PowerShell
 ```powershell
-# After downloading ahsare-windows-x86_64.exe from Releases:
+# Verify SHA-256 after downloading ahsare-windows-x86_64.exe & .sha256 from Releases:
+Get-FileHash .\ahsare-windows-x86_64.exe -Algorithm SHA256
 .\ahsare-windows-x86_64.exe version
 .\ahsare-windows-x86_64.exe bench
 ```
 
-### macOS (`arm64` Apple Silicon)
-```bash
-chmod +x ./ahsare-macos-arm64
-xattr -dr com.apple.quarantine ./ahsare-macos-arm64
-./ahsare-macos-arm64 version
-./ahsare-macos-arm64 bench
-```
-
-*(Note: `ahsare build` and `ahsare bench`'s bare-metal C99 step use `clang` if present on your `PATH`.)*
-
 ---
 
-## Option 2: Run from Source (`cargo`)
+## Option 2: Run from Source (`cargo` + `clang`)
 
 ```bash
 git clone https://github.com/ocop0909/ahsare.git
 cd ahsare
 
-# 1. Run general-purpose examples
+# 1. Run all 105 tests across 8 crates
+RUSTFLAGS="-D warnings" cargo test --workspace -- --quiet
+
+# 2. General-purpose language: run, compile native (-O3 -g), trace, format, REPL
 cargo run --release -p ahsare-cli -- run examples/word_freq.ahs
 cargo run --release -p ahsare-cli -- run examples/finance_units.ahs
-
-# 2. Compile to a native -O3 -g executable and execute it
-cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_native
-./fib_native
-
-# 3. Inspect call stack & per-call timings, format code, or start interactive REPL
+cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_native && ./fib_native
 cargo run --release -p ahsare-cli -- trace examples/fib_native.ahs
-cargo run --release -p ahsare-cli -- fmt examples/word_freq.ahs
 cargo run --release -p ahsare-cli -- repl
 
-# 4. Verify 3-line tensor kernels, run real WebGPU benchmark, quantize SafeTensors
+# 3. Quantize SafeTensors -> persistent .ahsq model & inspect it
+cargo run --release -p ahsare-cli -- quantize --demo -o demo.ahsq
+cargo run --release -p ahsare-cli -- inspect demo.ahsq
+
+# 4. Tensor kernels, two-pass WebGPU benchmark & CPU T-MAC suite
 cargo run --release -p ahsare-cli -- kernel-check examples/ffn_t158.ahs
 cargo run --release -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target wgsl
-cargo run --release -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target cuda
 cargo run --release -p ahsare-cli -- gpu-bench
-cargo run --release -p ahsare-cli -- quantize --demo
 cargo run --release -p ahsare-cli -- bench
 ```

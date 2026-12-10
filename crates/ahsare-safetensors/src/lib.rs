@@ -1,13 +1,18 @@
 //! Phase 4 Hugging Face `.safetensors` Reader, Writer & 1.58-Bit Quantizer for Ahsare v3.0.0.
 
+pub mod ahsq;
 pub mod float_conv;
 
 use std::collections::BTreeMap;
 
-use ahsare_matrix::{BitMat158, DenseMatF32, MatrixError};
+use ahsare_matrix::{DenseMatF32, MatrixError};
 use serde_json::{json, Value};
 use thiserror::Error;
 
+pub use ahsq::{
+    quantize_safetensors_to_ahsq, AhsqModel, AhsqPreservedTensor, AhsqQuantizedLayer,
+    QuantizeOptions, AHSQ_MAGIC,
+};
 pub use float_conv::{
     bf16_bits_to_f32, f16_bits_to_f32, f32_to_bf16_bits, f32_to_f16_bits,
 };
@@ -53,6 +58,9 @@ pub enum SafeTensorError {
         /// Available payload length in bytes.
         payload_len: usize,
     },
+    /// Two or more tensors have overlapping byte ranges in the binary payload.
+    #[error("overlapping tensor data offsets: {0}")]
+    OverlappingOffsets(String),
     /// Byte length `[start..end]` does not match `product(shape) * dtype_size`.
     #[error("byte length mismatch for '{name}': expected {expected}, found {found}")]
     ByteLengthMismatch {
@@ -66,6 +74,20 @@ pub enum SafeTensorError {
     /// Requested tensor name does not exist in the file.
     #[error("tensor not found: {0}")]
     TensorNotFound(String),
+    /// Malformed or unsupported `.ahsq` quantized model archive.
+    #[error("invalid AHSQ format: {0}")]
+    InvalidAhsqFormat(String),
+    /// `.ahsq` payload FNV-1a 64-bit checksum failed verification.
+    #[error("AHSQ payload checksum mismatch: expected 0x{expected:016x}, actual 0x{actual:016x}")]
+    AhsqChecksumMismatch {
+        /// Checksum recorded in the `.ahsq` manifest.
+        expected: u64,
+        /// Checksum computed over the payload bytes.
+        actual: u64,
+    },
+    /// Invalid quantization option was supplied.
+    #[error("invalid quantization option: {0}")]
+    InvalidQuantizeOption(String),
     /// Matrix quantization or validation error.
     #[error("matrix error: {0}")]
     Matrix(#[from] MatrixError),
@@ -184,12 +206,38 @@ impl<'a> SafeTensorFile<'a> {
         // Preserve payload offset ordering (matches encode_safetensors insertion order).
         tensors.sort_by_key(|t| (t.data_offsets.0, t.data_offsets.1));
 
+        for pair in tensors.windows(2) {
+            let prev = &pair[0];
+            let next = &pair[1];
+            if prev.data_offsets.1 > next.data_offsets.0 {
+                return Err(SafeTensorError::OverlappingOffsets(format!(
+                    "'{}' [{}, {}] overlaps '{}' [{}, {}]",
+                    prev.name,
+                    prev.data_offsets.0,
+                    prev.data_offsets.1,
+                    next.name,
+                    next.data_offsets.0,
+                    next.data_offsets.1,
+                )));
+            }
+        }
+
         Ok(Self { tensors, payload })
     }
 
     /// Returns metadata descriptors for all tensors in header order.
     pub fn tensors(&self) -> &[TensorInfo] {
         &self.tensors
+    }
+
+    /// Returns a zero-copy slice of the raw little-endian payload bytes for `name`.
+    pub fn tensor_raw_bytes(&self, name: &str) -> Result<&'a [u8], SafeTensorError> {
+        let info = self
+            .tensors
+            .iter()
+            .find(|t| t.name == name)
+            .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?;
+        Ok(&self.payload[info.data_offsets.0..info.data_offsets.1])
     }
 
     /// Decodes the named tensor into a row-major `Vec<f32>`.
@@ -398,125 +446,73 @@ pub struct QuantizedLayerStats {
     pub source_bytes: usize,
     /// Equivalent `f32` dense weight footprint in bytes.
     pub fp32_bytes: usize,
-    /// Quantized `BitMat158` packed footprint in bytes.
+    /// Quantized `BitMat158` packed footprint in bytes (including scale(s)).
     pub t158_bytes: usize,
     /// Memory compression factor relative to `f32` (`fp32_bytes / t158_bytes`).
     pub ram_reduction_vs_fp32: f64,
-    /// Cosine similarity between `BitMat158::matmul_tmac_simd` and `DenseMatF32::matmul` on a `batch = 4` probe.
+    /// Cosine similarity between quantized forward output and `DenseMatF32::matmul` on a `batch = 4` probe.
     pub cosine_sim_tmac_vs_dense: f64,
+    /// Mean absolute error between quantized forward output and `DenseMatF32::matmul` on the probe.
+    pub mae: f64,
+    /// Root mean squared error between quantized forward output and `DenseMatF32::matmul` on the probe.
+    pub rmse: f64,
+    /// Maximum absolute error between quantized forward output and `DenseMatF32::matmul` on the probe.
+    pub max_abs_err: f64,
 }
 
-/// Model-wide summary produced by [`quantize_safetensors_to_t158`].
+/// Model-wide summary produced by [`quantize_safetensors_to_ahsq`] and [`quantize_safetensors_to_t158`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuantizedModelReport {
-    /// Per-layer quantization and cosine similarity metrics.
+    /// Per-layer quantization and accuracy metrics.
     pub layers: Vec<QuantizedLayerStats>,
-    /// Total original tensor payload bytes across quantized 2D layers.
+    /// Total original tensor payload bytes across all tensors in the archive.
     pub total_source_bytes: usize,
     /// Total equivalent `f32` bytes across quantized 2D layers.
     pub total_fp32_bytes: usize,
-    /// Total `BitMat158` packed bytes across quantized 2D layers.
+    /// Total quantized packed bytes (including scale(s)) across quantized 2D layers.
     pub total_t158_bytes: usize,
-    /// Aggregate memory compression factor (`total_fp32_bytes / total_t158_bytes`).
+    /// Aggregate memory compression factor (`total_fp32_bytes / total_t158_bytes`), or `0.0` if empty.
     pub overall_ram_reduction_vs_fp32: f64,
-    /// Minimum cosine similarity observed across all quantized 2D layers.
-    pub min_cosine_sim: f64,
+    /// Minimum cosine similarity observed across quantized 2D layers (`None` if 0 layers quantized).
+    pub min_cosine_sim: Option<f64>,
+    /// Mean absolute error averaged across quantized 2D layers (`None` if 0 layers quantized).
+    pub mae: Option<f64>,
+    /// Root mean squared error averaged across quantized 2D layers (`None` if 0 layers quantized).
+    pub rmse: Option<f64>,
+    /// Worst-case maximum absolute error across quantized 2D layers (`None` if 0 layers quantized).
+    pub max_abs_err: Option<f64>,
+    /// Percentage of total source tensor bytes covered by 2D quantized layers (`0.0` if empty).
+    pub quantized_coverage_pct: f64,
+    /// Number of non-2D tensors preserved verbatim in the `.ahsq` archive.
+    pub preserved_tensors: usize,
+    /// Estimated peak live RAM working set in bytes during layer-by-layer streaming quantization.
+    pub estimated_peak_ram_bytes: usize,
 }
 
-/// Quantizes every 2D tensor `[rows, cols]` in a `.safetensors` buffer into [`BitMat158`]
-/// and validates T-MAC SIMD output against `DenseMatF32` using a deterministic `batch = 4` probe.
+/// Quantizes every 2D tensor `[rows, cols]` in a `.safetensors` buffer into [`ahsare_matrix::BitMat158`]
+/// using default per-tensor absmean scaling and validates output against `DenseMatF32` on a `batch = 4` probe.
 pub fn quantize_safetensors_to_t158(bytes: &[u8]) -> Result<QuantizedModelReport, SafeTensorError> {
-    let file = SafeTensorFile::parse(bytes)?;
-    let mut layers = Vec::new();
-    let mut total_source_bytes = 0usize;
-    let mut total_fp32_bytes = 0usize;
-    let mut total_t158_bytes = 0usize;
-    let mut min_cosine_sim = f64::INFINITY;
-
-    const VAL_BATCH: usize = 4;
-
-    for (idx, info) in file.tensors().iter().enumerate() {
-        if info.shape.len() != 2 {
-            continue;
-        }
-        let rows = info.shape[0];
-        let cols = info.shape[1];
-        let f32_weights = file.tensor_as_f32(&info.name)?;
-        let dense = DenseMatF32::new(rows, cols, f32_weights)?;
-        let bitmat = BitMat158::from_f32_absmean(&dense.data, rows, cols)?;
-
-        let x = DenseMatF32::deterministic_init(
-            VAL_BATCH,
-            rows,
-            0x5A17_0001u64.wrapping_add(idx as u64),
-        )
-        .data;
-        let mut y_dense = vec![0.0_f32; VAL_BATCH * cols];
-        let mut y_tmac = vec![0.0_f32; VAL_BATCH * cols];
-        dense.matmul(&x, VAL_BATCH, &mut y_dense)?;
-        bitmat.matmul_tmac_simd(&x, VAL_BATCH, &mut y_tmac)?;
-
-        let cosine_sim_tmac_vs_dense = cosine_similarity(&y_dense, &y_tmac);
-        let source_bytes = info.data_offsets.1 - info.data_offsets.0;
-        let fp32_bytes = dense.memory_bytes();
-        let t158_bytes = bitmat.memory_bytes();
-        let ram_reduction_vs_fp32 = if t158_bytes == 0 {
-            0.0
-        } else {
-            fp32_bytes as f64 / t158_bytes as f64
-        };
-
-        total_source_bytes += source_bytes;
-        total_fp32_bytes += fp32_bytes;
-        total_t158_bytes += t158_bytes;
-        if cosine_sim_tmac_vs_dense < min_cosine_sim {
-            min_cosine_sim = cosine_sim_tmac_vs_dense;
-        }
-
-        layers.push(QuantizedLayerStats {
-            name: info.name.clone(),
-            shape: info.shape.clone(),
-            source_dtype: info.dtype,
-            source_bytes,
-            fp32_bytes,
-            t158_bytes,
-            ram_reduction_vs_fp32,
-            cosine_sim_tmac_vs_dense,
-        });
-    }
-
-    if layers.is_empty() {
-        min_cosine_sim = 1.0;
-    }
-
-    let overall_ram_reduction_vs_fp32 = if total_t158_bytes == 0 {
-        0.0
-    } else {
-        total_fp32_bytes as f64 / total_t158_bytes as f64
-    };
-
-    Ok(QuantizedModelReport {
-        layers,
-        total_source_bytes,
-        total_fp32_bytes,
-        total_t158_bytes,
-        overall_ram_reduction_vs_fp32,
-        min_cosine_sim,
-    })
+    quantize_safetensors_to_ahsq(bytes, QuantizeOptions::default()).map(|(_, report)| report)
 }
 
-/// Generates a realistic LLaMA/Qwen-style MLP `.safetensors` archive with mixed `F32`, `BF16`, and `F16` weights.
+/// Generates a realistic LLaMA/Qwen-style MLP `.safetensors` archive with mixed `F32`, `BF16`, and `F16` weights
+/// plus a 1D `F32` layernorm weight tensor.
 pub fn write_demo_safetensors(dim: usize, hidden: usize) -> Vec<u8> {
     let gate_f32 = DenseMatF32::deterministic_init(dim, hidden, 1001).data;
     let up_f32 = DenseMatF32::deterministic_init(dim, hidden, 2002).data;
     let down_f32 = DenseMatF32::deterministic_init(hidden, dim, 3003).data;
+    let norm_f32: Vec<f32> = (0..dim)
+        .map(|i| 0.75 + (i % 16) as f32 * 0.03125)
+        .collect();
 
     let gate_bytes = encode_f32_le(&gate_f32);
     let up_bytes = encode_bf16_le(&up_f32);
     let down_bytes = encode_f16_le(&down_f32);
+    let norm_bytes = encode_f32_le(&norm_f32);
 
     let shape_dh = [dim, hidden];
     let shape_hd = [hidden, dim];
+    let shape_norm = [dim];
 
     encode_safetensors(&[
         (
@@ -536,6 +532,12 @@ pub fn write_demo_safetensors(dim: usize, hidden: usize) -> Vec<u8> {
             TensorDType::F16,
             &shape_hd,
             &down_bytes,
+        ),
+        (
+            "model.layers.0.post_attention_layernorm.weight",
+            TensorDType::F32,
+            &shape_norm,
+            &norm_bytes,
         ),
     ])
 }
@@ -562,29 +564,6 @@ fn encode_f16_le(values: &[f32]) -> Vec<u8> {
         out.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
     }
     out
-}
-
-fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut dot = 0.0_f64;
-    let mut na = 0.0_f64;
-    let mut nb = 0.0_f64;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        let xf = x as f64;
-        let yf = y as f64;
-        dot += xf * yf;
-        na += xf * xf;
-        nb += yf * yf;
-    }
-    if na == 0.0 || nb == 0.0 {
-        if na == 0.0 && nb == 0.0 {
-            1.0
-        } else {
-            0.0
-        }
-    } else {
-        dot / (na.sqrt() * nb.sqrt())
-    }
 }
 
 #[cfg(test)]
@@ -745,11 +724,16 @@ mod tests {
             "expected >= 15.9x RAM reduction, got {:.4}",
             report.overall_ram_reduction_vs_fp32
         );
+        let min_cos = report.min_cosine_sim.expect("expected quantized layers");
         assert!(
-            report.min_cosine_sim >= 0.70,
+            min_cos >= 0.70,
             "expected min_cosine_sim >= 0.70 on random FFN weights, got {:.6}",
-            report.min_cosine_sim
+            min_cos
         );
+        assert_eq!(report.preserved_tensors, 1);
+        assert!(report.quantized_coverage_pct > 99.0 && report.quantized_coverage_pct < 100.0);
+        assert!(report.mae.is_some() && report.rmse.is_some() && report.max_abs_err.is_some());
+        assert!(report.estimated_peak_ram_bytes > bytes.len());
     }
 
     #[test]
@@ -780,10 +764,11 @@ mod tests {
 
         let report = quantize_safetensors_to_t158(&safetensors).unwrap();
         assert_eq!(report.layers.len(), 1);
+        let min_cos = report.min_cosine_sim.expect("expected quantized layer");
         assert!(
-            report.min_cosine_sim >= 0.99,
+            min_cos >= 0.99,
             "expected >= 0.99 cosine on ternary-clustered F16 weights, got {:.6}",
-            report.min_cosine_sim
+            min_cos
         );
     }
 
@@ -816,5 +801,198 @@ mod tests {
         let parsed = SafeTensorFile::parse(&encoded).unwrap();
         assert_eq!(parsed.tensors()[0].name, special_name);
         assert_eq!(parsed.tensor_as_f32(special_name).unwrap(), vec![1.0, -2.0]);
+    }
+
+    #[test]
+    fn rejects_overlapping_payload_offsets() {
+        // Partial overlap: [0, 8] and [4, 12]
+        let header = r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"b":{"dtype":"F32","shape":[2],"data_offsets":[4,12]}}"#;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        buf.extend_from_slice(header.as_bytes());
+        buf.extend_from_slice(&[0u8; 12]);
+        assert!(matches!(
+            SafeTensorFile::parse(&buf).unwrap_err(),
+            SafeTensorError::OverlappingOffsets(_)
+        ));
+
+        // Identical non-empty range: [0, 8] and [0, 8]
+        let header_dup = r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"b":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#;
+        let mut dup_buf = Vec::new();
+        dup_buf.extend_from_slice(&(header_dup.len() as u64).to_le_bytes());
+        dup_buf.extend_from_slice(header_dup.as_bytes());
+        dup_buf.extend_from_slice(&[0u8; 8]);
+        assert!(matches!(
+            SafeTensorFile::parse(&dup_buf).unwrap_err(),
+            SafeTensorError::OverlappingOffsets(_)
+        ));
+    }
+
+    #[test]
+    fn empty_2d_layers_with_1d_tensors_reports_none_and_zero_coverage() {
+        let norm1 = encode_f32_le(&[1.0, 2.0, 3.0, 4.0]);
+        let norm2 = encode_bf16_le(&[0.5, -0.5]);
+        let bytes = encode_safetensors(&[
+            ("model.norm.weight", TensorDType::F32, &[4], &norm1),
+            ("model.bias", TensorDType::BF16, &[2], &norm2),
+        ]);
+
+        let (ahsq_bytes, report) =
+            quantize_safetensors_to_ahsq(&bytes, QuantizeOptions::default()).unwrap();
+        assert!(report.layers.is_empty());
+        assert_eq!(report.min_cosine_sim, None);
+        assert_eq!(report.mae, None);
+        assert_eq!(report.rmse, None);
+        assert_eq!(report.max_abs_err, None);
+        assert_eq!(report.overall_ram_reduction_vs_fp32, 0.0);
+        assert_eq!(report.quantized_coverage_pct, 0.0);
+        assert_eq!(report.preserved_tensors, 2);
+        assert_eq!(report.estimated_peak_ram_bytes, bytes.len());
+
+        let model = AhsqModel::load(&ahsq_bytes).unwrap();
+        assert!(model.quantized_layers().is_empty());
+        assert_eq!(model.preserved_tensors().len(), 2);
+    }
+
+    #[test]
+    fn ahsq_roundtrip_tamper_detection_preserved_tensors_and_forward_linear() {
+        let demo = write_demo_safetensors(128, 256);
+        let orig_file = SafeTensorFile::parse(&demo).unwrap();
+        let expected_norm_bytes = orig_file
+            .tensor_raw_bytes("model.layers.0.post_attention_layernorm.weight")
+            .unwrap()
+            .to_vec();
+
+        let (ahsq_bytes, report) =
+            quantize_safetensors_to_ahsq(&demo, QuantizeOptions::default()).unwrap();
+        assert_eq!(&ahsq_bytes[..8], AHSQ_MAGIC);
+        assert_eq!(report.layers.len(), 3);
+        assert_eq!(report.preserved_tensors, 1);
+
+        // Tampering with payload bytes must fail checksum verification.
+        let mut tampered = ahsq_bytes.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        assert!(matches!(
+            AhsqModel::load(&tampered).unwrap_err(),
+            SafeTensorError::AhsqChecksumMismatch { .. }
+        ));
+
+        // Tampering with magic must fail format validation.
+        let mut bad_magic = ahsq_bytes.clone();
+        bad_magic[0] = b'X';
+        assert!(matches!(
+            AhsqModel::load(&bad_magic).unwrap_err(),
+            SafeTensorError::InvalidAhsqFormat(_)
+        ));
+
+        let model = AhsqModel::load(&ahsq_bytes).unwrap();
+        assert_eq!(model.quantized_layers().len(), 3);
+        assert_eq!(model.preserved_tensors().len(), 1);
+        let preserved = &model.preserved_tensors()[0];
+        assert_eq!(
+            preserved.name,
+            "model.layers.0.post_attention_layernorm.weight"
+        );
+        assert_eq!(preserved.dtype, TensorDType::F32);
+        assert_eq!(preserved.shape, vec![128]);
+        assert_eq!(preserved.raw_bytes, expected_norm_bytes);
+
+        let summary = model.inspect_summary();
+        assert!(summary.contains("model.layers.0.mlp.gate_proj.weight"));
+        assert!(summary.contains("model.layers.0.post_attention_layernorm.weight"));
+
+        // Verify forward_linear matches BitMat158::matmul_tmac_simd bit-for-bit.
+        let layer_name = "model.layers.0.mlp.gate_proj.weight";
+        let x = DenseMatF32::deterministic_init(2, 128, 7777).data;
+        let out = model.forward_linear(layer_name, &x, 2).unwrap();
+        let q_layer = &model.quantized_layers()[0];
+        let bm = ahsare_matrix::BitMat158 {
+            rows: q_layer.rows,
+            cols: q_layer.cols,
+            scale: q_layer.scales[0],
+            packed: q_layer.packed.clone(),
+        };
+        let mut expected_out = vec![0.0_f32; 2 * 256];
+        bm.matmul_tmac_simd(&x, 2, &mut expected_out).unwrap();
+        assert_eq!(out, expected_out);
+
+        assert!(matches!(
+            model.forward_linear("nonexistent.weight", &x, 2).unwrap_err(),
+            SafeTensorError::TensorNotFound(_)
+        ));
+    }
+
+    #[test]
+    fn groupwise_quantization_beats_or_matches_per_tensor_and_validates_options() {
+        let demo = write_demo_safetensors(128, 256);
+
+        // group_size == Some(0) must be rejected.
+        assert!(matches!(
+            quantize_safetensors_to_ahsq(&demo, QuantizeOptions { group_size: Some(0) })
+                .unwrap_err(),
+            SafeTensorError::InvalidQuantizeOption(_)
+        ));
+
+        // Realistic weight matrix with heterogeneous group scales (e.g. outlier channels / varying row norms).
+        let rows = 128usize;
+        let cols = 256usize;
+        let base = DenseMatF32::deterministic_init(rows, cols, 4242).data;
+        let scaled_weights: Vec<f32> = base
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| {
+                let grp = i / 64;
+                let grp_scale = if grp % 8 == 0 { 8.0_f32 } else { 0.25_f32 };
+                w * grp_scale
+            })
+            .collect();
+        let raw_scaled = encode_f32_le(&scaled_weights);
+        let shape = [rows, cols];
+        let multi_scale_st = encode_safetensors(&[(
+            "model.layers.0.attn.q_proj.weight",
+            TensorDType::F32,
+            &shape,
+            &raw_scaled,
+        )]);
+
+        let (_, per_tensor) =
+            quantize_safetensors_to_ahsq(&multi_scale_st, QuantizeOptions::default()).unwrap();
+        let (grouped_bytes, grouped) =
+            quantize_safetensors_to_ahsq(&multi_scale_st, QuantizeOptions { group_size: Some(64) })
+                .unwrap();
+
+        let cos_pt = per_tensor.min_cosine_sim.unwrap();
+        let cos_grp = grouped.min_cosine_sim.unwrap();
+        assert!(
+            cos_grp >= cos_pt,
+            "expected group_size=64 min_cosine_sim ({cos_grp:.6}) >= per-tensor ({cos_pt:.6})"
+        );
+
+        let rmse_pt = per_tensor.rmse.unwrap();
+        let rmse_grp = grouped.rmse.unwrap();
+        assert!(
+            rmse_grp < rmse_pt,
+            "expected group_size=64 rmse ({rmse_grp:.6}) < per-tensor ({rmse_pt:.6})"
+        );
+
+        let model = AhsqModel::load(&grouped_bytes).unwrap();
+        assert_eq!(model.quantized_layers()[0].group_size, Some(64));
+        assert_eq!(
+            model.quantized_layers()[0].scales.len(),
+            (rows * cols).div_ceil(64)
+        );
+        let x = DenseMatF32::deterministic_init(3, rows, 9999).data;
+        let out = model
+            .forward_linear("model.layers.0.attn.q_proj.weight", &x, 3)
+            .unwrap();
+        assert_eq!(out.len(), 3 * cols);
+
+        // Also verify group_size=64 works end-to-end on demo weights.
+        let (demo_grp_bytes, demo_grp_report) =
+            quantize_safetensors_to_ahsq(&demo, QuantizeOptions { group_size: Some(64) }).unwrap();
+        assert!(demo_grp_report.min_cosine_sim.unwrap() >= 0.90);
+        let demo_grp_model = AhsqModel::load(&demo_grp_bytes).unwrap();
+        assert_eq!(demo_grp_model.preserved_tensors().len(), 1);
     }
 }

@@ -153,8 +153,65 @@ fn main() {
         }
         "gpu-bench" => commands::cmd_gpu_bench(),
         "quantize" => {
-            let arg = args.get(2).map(String::as_str).unwrap_or("--demo");
-            commands::cmd_quantize(arg)
+            let mut target_arg: Option<String> = None;
+            let mut out_path: Option<String> = None;
+            let mut group_size: Option<usize> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" | "--out" => {
+                        if i + 1 < args.len() {
+                            out_path = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            eprintln!("Error: Missing value for {}", args[i]);
+                            std::process::exit(1);
+                        }
+                    }
+                    "--group-size" => {
+                        if i + 1 < args.len() {
+                            match args[i + 1].parse::<usize>() {
+                                Ok(n) if n >= 1 => group_size = Some(n),
+                                _ => {
+                                    eprintln!(
+                                        "Error: Invalid --group-size '{}' (expected integer >= 1)",
+                                        args[i + 1]
+                                    );
+                                    std::process::exit(1);
+                                }
+                            }
+                            i += 2;
+                        } else {
+                            eprintln!("Error: Missing value for --group-size");
+                            std::process::exit(1);
+                        }
+                    }
+                    "--demo" | "demo" => {
+                        if target_arg.is_none() {
+                            target_arg = Some("--demo".to_string());
+                        } else {
+                            eprintln!("Error: Unexpected extra argument '{}'", args[i]);
+                            std::process::exit(1);
+                        }
+                        i += 1;
+                    }
+                    other => {
+                        if target_arg.is_none() {
+                            target_arg = Some(other.to_string());
+                        } else {
+                            eprintln!("Error: Unexpected argument '{other}' for 'quantize'");
+                            std::process::exit(1);
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            let target = target_arg.unwrap_or_else(|| "--demo".to_string());
+            commands::cmd_quantize(&target, out_path.as_deref(), group_size)
+        }
+        "inspect" => {
+            let file = require_arg(&args, 2, "inspect", "<model.ahsq>");
+            commands::cmd_inspect(file)
         }
         "bench" => commands::cmd_bench(),
         "mcp" => commands::cmd_mcp(),

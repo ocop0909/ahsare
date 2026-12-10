@@ -58,14 +58,14 @@ pub fn verify_shapes(kernel: &AiKernel) -> Result<ShapeProof, AiDslError> {
                 ternary_add_only,
                 activation,
             } => {
-                let act_label = activation.as_deref().unwrap_or("id");
+                let act_label = activation.map_or("id", |a| a.as_str());
                 let step_name = format!("stage[{idx}] ({weight} ⊕ {act_label})");
                 let next = apply_matmul(
                     kernel,
                     current.as_ref(),
                     weight,
                     *ternary_add_only,
-                    activation.as_deref(),
+                    activation.map(|a| a.as_str()),
                     &step_name,
                     &mut steps,
                 )?;

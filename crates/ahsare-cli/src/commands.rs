@@ -3,6 +3,7 @@ use std::path::Path;
 use ahsare_lang::{
     compile_general_native, format_source, trace_source, AhsareInterpreter, Value,
 };
+use ahsare_safetensors::{quantize_safetensors_to_ahsq, AhsqModel, QuantizeOptions};
 use thiserror::Error;
 
 /// CLI error type.
@@ -30,7 +31,10 @@ pub type Result<T> = std::result::Result<T, CliError>;
 
 /// Prints CLI usage and version information.
 pub fn print_help() {
-    println!("ahsare 0.2.0-alpha - General-Purpose & 1.58-Bit AI Systems Language\n");
+    println!(
+        "ahsare {} - General-Purpose & 1.58-Bit AI Systems Language\n",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("Usage:");
     println!("  ahsare run <file.ahs>                    Execute an Ahsare program");
     println!("  ahsare check <file.ahs>                  Verify types, units, secrets, and capabilities");
@@ -44,8 +48,9 @@ pub fn print_help() {
     println!("  ahsare gpu-emit <file.ahs> --target wgsl|cuda [-o out]");
     println!("                                           Emit WebGPU WGSL or CUDA .cu compute kernel");
     println!("  ahsare gpu-bench                         Run WebGPU (wgpu) 1.58-bit compute benchmark");
-    println!("  ahsare quantize <file.safetensors|--demo>");
-    println!("                                           Quantize SafeTensors weights to 1.58-bit t158");
+    println!("  ahsare quantize <file.safetensors|--demo> [-o <out.ahsq>] [--group-size N]");
+    println!("                                           Quantize SafeTensors weights to 1.58-bit .ahsq");
+    println!("  ahsare inspect <model.ahsq>              Inspect a checksum-verified .ahsq quantized model");
     println!("  ahsare bench                             Run CPU T-MAC SIMD vs Dense/Sparse/LowRank suite");
     println!("  ahsare mcp                               Start stdio MCP JSON-RPC 2.0 server");
     println!("  ahsare version                           Print version information");
@@ -53,7 +58,7 @@ pub fn print_help() {
 
 /// Prints the CLI version banner.
 pub fn print_version() {
-    println!("ahsare 0.2.0-alpha");
+    println!("ahsare {}", env!("CARGO_PKG_VERSION"));
 }
 
 fn read_source_file(file_path: &str) -> Result<String> {
@@ -69,6 +74,13 @@ fn format_observable_value(val: &Value) -> String {
         "<secret>".to_string()
     } else {
         val.to_string()
+    }
+}
+
+fn format_opt_metric(val: Option<f64>) -> String {
+    match val {
+        Some(v) => format!("{v:.6}"),
+        None => "N/A".to_string(),
     }
 }
 
@@ -188,7 +200,7 @@ pub fn cmd_repl() -> Result<()> {
 
 /// Runs the full CPU T-MAC SIMD vs Dense/Sparse/LowRank/Bare-Metal C99 benchmark suite.
 pub fn cmd_bench() -> Result<()> {
-    let report = crate::bench::run_full_benchmark();
+    let report = crate::bench::run_full_benchmark()?;
     print!("{}", report.format_table());
     Ok(())
 }
@@ -201,7 +213,8 @@ pub fn cmd_kernel_check(file_path: &str) -> Result<()> {
     let proof = ahsare_ai_dsl::verify_shapes(&kernel)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let tokens = ahsare_ai_dsl::compare_tokens(ahsare_ai_dsl::PYTORCH_FFN_REF, &source);
-    let c_preview = ahsare_ai_dsl::emit_bare_metal_c(&kernel);
+    let c_preview = ahsare_ai_dsl::emit_bare_metal_c(&kernel)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     let hash_hex = kernel
         .kernel_hash
@@ -217,8 +230,13 @@ pub fn cmd_kernel_check(file_path: &str) -> Result<()> {
         println!("    - {step}");
     }
     println!(
-        "  Token Savings vs PyTorch: {:.2}% ({}/{})",
-        tokens.savings_percent, tokens.ahsare_tokens, tokens.pytorch_tokens
+        "  Token Savings vs Triton/Packing Ref: {:.2}% ({}/{}) | vs PyTorch High-Level Ref: {:.2}% ({}/{})",
+        tokens.savings_percent,
+        tokens.ahsare_tokens,
+        tokens.pytorch_tokens,
+        tokens.savings_vs_highlevel_percent,
+        tokens.ahsare_tokens,
+        tokens.pytorch_highlevel_tokens
     );
     println!("  Generated Bare-Metal C Preview (first 10 lines):");
     for line in c_preview.lines().take(10) {
@@ -236,8 +254,10 @@ pub fn cmd_gpu_emit(file_path: &str, target: &str, out_path: Option<&str>) -> Re
     ahsare_ai_dsl::verify_shapes(&kernel).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     let code = match target.to_ascii_lowercase().as_str() {
-        "wgsl" | "webgpu" => ahsare_gpu::emit_wgsl_shader(&kernel),
-        "cuda" | "cu" => ahsare_gpu::emit_cuda_kernel(&kernel),
+        "wgsl" | "webgpu" => ahsare_gpu::emit_wgsl_shader(&kernel)
+            .map_err(|e| CliError::InvalidArgs(e.to_string()))?,
+        "cuda" | "cu" => ahsare_gpu::emit_cuda_kernel(&kernel)
+            .map_err(|e| CliError::InvalidArgs(e.to_string()))?,
         other => {
             return Err(CliError::InvalidArgs(format!(
                 "unsupported gpu-emit target '{other}' (expected 'wgsl' or 'cuda')"
@@ -275,21 +295,41 @@ pub fn cmd_gpu_bench() -> Result<()> {
     match ahsare_gpu::run_wgsl_gpu_benchmark(&w1, &w2, &x_mat.data, batch) {
         Ok(rep) => {
             println!("========================================================================================");
-            println!("                    AHSARE 0.2.0-alpha WEBGPU (WGSL) GPU BENCHMARK                     ");
+            println!(
+                "                    AHSARE {} WEBGPU (WGSL) GPU BENCHMARK",
+                env!("CARGO_PKG_VERSION")
+            );
             println!("========================================================================================");
             println!("  GPU Adapter:    {}", rep.adapter_name);
             println!("  GPU Backend:    {}", rep.backend);
             println!(
-                "  Shape:          batch={}, dim={}, hidden={}",
-                rep.batch, rep.dim, rep.hidden
+                "  Shape:          batch={}, dim={}, hidden={} (output_len={})",
+                rep.batch, rep.dim, rep.hidden, rep.output_len
             );
             println!("  WGSL Size:      {} bytes", rep.wgsl_bytes);
             println!(
-                "  GPU Dispatch:   {} µs (RMSNorm -> t158 W1 -> SiLU -> t158 W2)",
-                rep.elapsed_us
+                "  Timing ({} warmup, {} timed): elapsed={} µs | min={} µs | p50={} µs | p90={} µs | p99={} µs | max={} µs",
+                rep.warmup_iters,
+                rep.timed_iters,
+                rep.elapsed_us,
+                rep.min_us,
+                rep.p50_us,
+                rep.p90_us,
+                rep.p99_us,
+                rep.max_us
             );
-            println!("  Cosine vs CPU:  {:.6}", rep.cosine_sim_vs_cpu);
-            println!("  Checksum:       {:.6}", rep.checksum);
+            println!(
+                "  Timing Stats:   mean={:.2} µs | std_dev={:.2} µs",
+                rep.mean_us, rep.std_dev_us
+            );
+            println!(
+                "  Error vs CPU:   MAE={:.6} | RMSE={:.6} | MaxAbsErr={:.6} | RelL2={:.6} | CosSim={:.6}",
+                rep.mae, rep.rmse, rep.max_abs_err, rep.rel_l2_err, rep.cosine_sim_vs_cpu
+            );
+            println!(
+                "  Stability:      NaN={} | Inf={} | Checksum={:.6}",
+                rep.nan_count, rep.inf_count, rep.checksum
+            );
             println!("========================================================================================");
             Ok(())
         }
@@ -301,8 +341,13 @@ pub fn cmd_gpu_bench() -> Result<()> {
     }
 }
 
-/// Loads a Hugging Face `.safetensors` file (or `--demo`) and quantizes weights to 1.58-bit `BitMat158`.
-pub fn cmd_quantize(path_or_demo: &str) -> Result<()> {
+/// Loads a Hugging Face `.safetensors` file (or `--demo`), quantizes weights to 1.58-bit
+/// `BitMat158`, optionally writes a checksum-verified `.ahsq` archive, and verifies reload.
+pub fn cmd_quantize(
+    path_or_demo: &str,
+    out_path: Option<&str>,
+    group_size: Option<usize>,
+) -> Result<()> {
     let bytes = if path_or_demo == "--demo" || path_or_demo == "demo" {
         ahsare_safetensors::write_demo_safetensors(256, 512)
     } else {
@@ -313,35 +358,107 @@ pub fn cmd_quantize(path_or_demo: &str) -> Result<()> {
         std::fs::read(p)?
     };
 
-    let report = ahsare_safetensors::quantize_safetensors_to_t158(&bytes)
-        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let (ahsq_bytes, report) =
+        quantize_safetensors_to_ahsq(&bytes, QuantizeOptions { group_size })
+            .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+    let verified_model =
+        AhsqModel::load(&ahsq_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+    if let Some(out) = out_path {
+        if let Some(parent) = Path::new(out).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(out, &ahsq_bytes)?;
+        let reloaded_bytes = std::fs::read(out)?;
+        let reloaded =
+            AhsqModel::load(&reloaded_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+        if reloaded.quantized_layers().len() != report.layers.len()
+            || reloaded.preserved_tensors().len() != report.preserved_tensors
+        {
+            return Err(CliError::InvalidArgs(
+                "AHSQ verification failed after writing to disk".into(),
+            ));
+        }
+    } else if verified_model.quantized_layers().len() != report.layers.len() {
+        return Err(CliError::InvalidArgs(
+            "AHSQ in-memory verification failed".into(),
+        ));
+    }
 
     println!("========================================================================================");
-    println!("            AHSARE 0.2.0-alpha SAFETENSORS -> 1.58-BIT (t158) QUANTIZATION              ");
+    println!(
+        "            AHSARE {} SAFETENSORS -> 1.58-BIT (.ahsq) QUANTIZATION",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("========================================================================================");
-    println!("  Layers Quantized: {}", report.layers.len());
+    println!(
+        "  Layers Quantized: {} | Preserved Non-2D Tensors: {} | Group Size: {}",
+        report.layers.len(),
+        report.preserved_tensors,
+        group_size
+            .map(|g| g.to_string())
+            .unwrap_or_else(|| "per-tensor".to_string())
+    );
     for layer in &report.layers {
         println!(
-            "  - {:<36} {:?} {:?}: {} B -> {} B ({:.2}x vs FP32, cos_sim={:.6})",
+            "  - {:<36} {:?} {:?}: source_bytes={} B -> t158={} B ({:.2}x vs FP32, cos_sim={:.6}, MAE={:.6}, RMSE={:.6}, MaxAbsErr={:.6})",
             layer.name,
             layer.source_dtype,
             layer.shape,
             layer.source_bytes,
             layer.t158_bytes,
             layer.ram_reduction_vs_fp32,
-            layer.cosine_sim_tmac_vs_dense
+            layer.cosine_sim_tmac_vs_dense,
+            layer.mae,
+            layer.rmse,
+            layer.max_abs_err
         );
     }
     println!("----------------------------------------------------------------------------------------");
     println!(
-        "  Total Source Bytes: {} B | FP32 Equivalent: {} B | t158 Packed: {} B",
-        report.total_source_bytes, report.total_fp32_bytes, report.total_t158_bytes
+        "  source_bytes={} B | FP32 Equivalent={} B | total_t158_bytes={} B | estimated_peak_ram_bytes={} B",
+        report.total_source_bytes,
+        report.total_fp32_bytes,
+        report.total_t158_bytes,
+        report.estimated_peak_ram_bytes
     );
     println!(
-        "  Overall RAM Reduction (vs FP32): {:.2}x | Min Cosine Similarity: {:.6}",
-        report.overall_ram_reduction_vs_fp32, report.min_cosine_sim
+        "  Overall RAM Reduction (vs FP32): {:.2}x | quantized_coverage_pct={:.2}% | preserved_tensors={}",
+        report.overall_ram_reduction_vs_fp32,
+        report.quantized_coverage_pct,
+        report.preserved_tensors
     );
+    println!(
+        "  min_cosine_sim={} | MAE={} | RMSE={} | MaxAbsErr={}",
+        format_opt_metric(report.min_cosine_sim),
+        format_opt_metric(report.mae),
+        format_opt_metric(report.rmse),
+        format_opt_metric(report.max_abs_err)
+    );
+    if let Some(out) = out_path {
+        println!(
+            "  Written & Verified .ahsq: '{out}' ({} bytes, layers={}, preserved={})",
+            ahsq_bytes.len(),
+            verified_model.quantized_layers().len(),
+            verified_model.preserved_tensors().len()
+        );
+    }
     println!("========================================================================================");
+    Ok(())
+}
+
+/// Loads a `.ahsq` quantized model archive, verifies its checksum, and prints its inspection summary.
+pub fn cmd_inspect(file_path: &str) -> Result<()> {
+    let path = Path::new(file_path);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(file_path.to_string()));
+    }
+    let bytes = std::fs::read(path)?;
+    let model = AhsqModel::load(&bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    print!("{}", model.inspect_summary());
     Ok(())
 }
 
@@ -403,9 +520,42 @@ mod tests {
         assert!(wgsl.contains("@compute"));
         assert!(cuda.contains("__global__"));
 
-        assert!(cmd_quantize("--demo").is_ok());
+        let ahsq_out = tmp.join("demo.ahsq");
+        cmd_quantize("--demo", Some(ahsq_out.to_str().unwrap()), None).unwrap();
+        assert!(ahsq_out.exists());
+        cmd_inspect(ahsq_out.to_str().unwrap()).unwrap();
+
+        let loaded = AhsqModel::load(&std::fs::read(&ahsq_out).unwrap()).unwrap();
+        assert_eq!(loaded.quantized_layers().len(), 3);
+        assert_eq!(loaded.preserved_tensors().len(), 1);
+        assert!(loaded.inspect_summary().contains("AHSQ Model Summary"));
+
+        // Group-size quantization also writes and inspects cleanly.
+        let ahsq_grouped = tmp.join("demo_g64.ahsq");
+        cmd_quantize("--demo", Some(ahsq_grouped.to_str().unwrap()), Some(64)).unwrap();
+        cmd_inspect(ahsq_grouped.to_str().unwrap()).unwrap();
+
         assert!(cmd_gpu_bench().is_ok());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_cmd_inspect_missing_or_corrupt_file_fails_cleanly() {
+        let missing = std::env::temp_dir().join("ahsare_does_not_exist_12345.ahsq");
+        assert!(matches!(
+            cmd_inspect(missing.to_str().unwrap()),
+            Err(CliError::FileNotFound(_))
+        ));
+
+        let tmp = std::env::temp_dir().join(format!("ahsare_inspect_bad_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let bad_ahsq = tmp.join("bad.ahsq");
+        std::fs::write(&bad_ahsq, b"NOT_AHSQ").unwrap();
+        assert!(matches!(
+            cmd_inspect(bad_ahsq.to_str().unwrap()),
+            Err(CliError::InvalidArgs(_))
+        ));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

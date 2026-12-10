@@ -85,6 +85,61 @@ pub struct KernelParam {
     pub shape: SymbolicShape,
 }
 
+/// Supported elementwise and row-wise activation functions in the Ahsare AI-DSL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Activation {
+    /// Identity (no-op) activation.
+    Identity,
+    /// Sigmoid Linear Unit (`x * sigmoid(x)`), also aliased as `swish`.
+    Silu,
+    /// Rectified Linear Unit (`max(0, x)`).
+    Relu,
+    /// Gaussian Error Linear Unit (tanh approximation).
+    Gelu,
+    /// Hyperbolic tangent.
+    Tanh,
+    /// Logistic sigmoid (`1 / (1 + exp(-x))`).
+    Sigmoid,
+    /// Row-wise numerically stable softmax.
+    Softmax,
+}
+
+impl Activation {
+    /// Parses an activation identifier (case-insensitive).
+    pub fn parse(raw: &str) -> Result<Self, AiDslError> {
+        let trimmed = raw.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
+            "silu" | "swish" => Ok(Self::Silu),
+            "relu" => Ok(Self::Relu),
+            "gelu" => Ok(Self::Gelu),
+            "tanh" => Ok(Self::Tanh),
+            "sigmoid" => Ok(Self::Sigmoid),
+            "softmax" => Ok(Self::Softmax),
+            "identity" | "none" => Ok(Self::Identity),
+            _ => Err(AiDslError::UnsupportedActivation(trimmed.to_string())),
+        }
+    }
+
+    /// Returns the canonical lowercase DSL identifier for this activation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Silu => "silu",
+            Self::Relu => "relu",
+            Self::Gelu => "gelu",
+            Self::Tanh => "tanh",
+            Self::Sigmoid => "sigmoid",
+            Self::Softmax => "softmax",
+        }
+    }
+}
+
+impl fmt::Display for Activation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A single stage inside an AI-DSL dataflow pipeline (`|>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipeOp {
@@ -96,8 +151,8 @@ pub enum PipeOp {
         weight: String,
         /// Whether the weight uses add-only ternary (`t158`) arithmetic.
         ternary_add_only: bool,
-        /// Optional fused activation name (e.g., `"silu"`).
-        activation: Option<String>,
+        /// Optional fused activation.
+        activation: Option<Activation>,
     },
     /// Unfused matrix multiplication against a weight parameter.
     MatMul {
@@ -106,8 +161,8 @@ pub enum PipeOp {
         /// Whether the weight uses add-only ternary (`t158`) arithmetic.
         ternary_add_only: bool,
     },
-    /// Standalone elementwise activation function (e.g., `"silu"`).
-    Activation(String),
+    /// Standalone activation function.
+    Activation(Activation),
 }
 
 /// Parsed Ahsare v2.0 AI-DSL kernel AST and metadata.
@@ -490,27 +545,29 @@ fn parse_pipe_stage(raw: &str, params: &[KernelParam]) -> Result<PipeOp, AiDslEr
 
     if let Some((op_idx, op_len)) = fused_split {
         let weight = inner[..op_idx].trim();
-        let act = inner[op_idx + op_len..].trim();
+        let act_raw = inner[op_idx + op_len..].trim();
         validate_ident(weight, "weight parameter")?;
-        validate_ident(act, "activation")?;
+        validate_ident(act_raw, "activation")?;
+        let act = Activation::parse(act_raw)?;
         let ternary_add_only = is_ternary_param(params, weight);
         return Ok(PipeOp::MatMulAct {
             weight: weight.to_string(),
             ternary_add_only,
-            activation: Some(act.to_string()),
+            activation: Some(act),
         });
     }
 
     // Standalone activation or plain weight matmul.
     validate_ident(inner, "pipeline stage")?;
-    if is_known_activation(inner) && !params.iter().any(|p| p.name == inner) {
-        Ok(PipeOp::Activation(inner.to_string()))
-    } else {
-        Ok(PipeOp::MatMul {
-            weight: inner.to_string(),
-            ternary_add_only: is_ternary_param(params, inner),
-        })
+    if !params.iter().any(|p| p.name == inner) {
+        if let Ok(act) = Activation::parse(inner) {
+            return Ok(PipeOp::Activation(act));
+        }
     }
+    Ok(PipeOp::MatMul {
+        weight: inner.to_string(),
+        ternary_add_only: is_ternary_param(params, inner),
+    })
 }
 
 fn parse_call<'a>(expr: &'a str, names: &[&str]) -> Option<&'a str> {
@@ -563,13 +620,6 @@ fn is_ternary_param(params: &[KernelParam], name: &str) -> bool {
         .find(|p| p.name == name)
         .map(|p| p.dtype == MatrixDType::T158)
         .unwrap_or(false)
-}
-
-fn is_known_activation(name: &str) -> bool {
-    matches!(
-        name,
-        "silu" | "relu" | "gelu" | "tanh" | "sigmoid" | "swish" | "softmax"
-    )
 }
 
 fn split_top_level_commas(s: &str) -> Vec<&str> {
@@ -661,7 +711,7 @@ fn compute_kernel_hash(k: &AiKernel) -> [u8; 32] {
                 h.update(weight.as_bytes());
                 h.update(&[*ternary_add_only as u8]);
                 if let Some(act) = activation {
-                    h.update(act.as_bytes());
+                    h.update(act.as_str().as_bytes());
                 }
             }
             PipeOp::MatMul {
@@ -674,7 +724,7 @@ fn compute_kernel_hash(k: &AiKernel) -> [u8; 32] {
             }
             PipeOp::Activation(act) => {
                 h.update(b"act:");
-                h.update(act.as_bytes());
+                h.update(act.as_str().as_bytes());
             }
         }
         h.update(&[3]);

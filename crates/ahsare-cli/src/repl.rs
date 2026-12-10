@@ -189,7 +189,10 @@ pub fn run_repl() -> io::Result<()> {
         }
     };
 
-    println!("Ahsare 0.2.0-alpha REPL (type :help for commands, :quit to exit)");
+    println!(
+        "Ahsare {} REPL (type :help for commands, :quit to exit)",
+        env!("CARGO_PKG_VERSION")
+    );
 
     let stdin = io::stdin();
     let mut reader = stdin.lock();

@@ -35,6 +35,10 @@ jobs:
           else
             ./ahsare_ci_fib
           fi
+          mkdir -p /tmp
+          cargo run -p ahsare-cli -- quantize --demo -o /tmp/demo.ahsq
+          cargo run -p ahsare-cli -- inspect /tmp/demo.ahsq
+          rm -f /tmp/demo.ahsq
 
   benchmark-verify:
     runs-on: ubuntu-latest

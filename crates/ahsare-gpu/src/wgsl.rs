@@ -1,62 +1,268 @@
-//! WebGPU Shading Language (WGSL) compute shader emitter and validator.
+//! WebGPU Shading Language (WGSL) compute shader emitter and IR pipeline inspector.
 
-use ahsare_ai_dsl::{AiKernel, PipeOp};
+use std::fmt::Write as _;
 
-/// Extracts `(has_rms, activation_name, matmul_count)` from an [`AiKernel`] pipeline.
-pub(crate) fn inspect_pipeline(kernel: &AiKernel) -> (bool, String, usize) {
+use ahsare_ai_dsl::ir::DEFAULT_RMS_EPS;
+use ahsare_ai_dsl::{lower_to_ir, Activation, AiKernel, IrOp, TensorIr};
+
+use crate::GpuError;
+
+/// Lowered GPU execution plan extracted sequentially from [`TensorIr`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PipelinePlan {
+    pub has_rms: bool,
+    pub rms_eps: f32,
+    pub act1: Activation,
+    pub act2: Activation,
+    pub projection_count: usize,
+}
+
+/// Lowers an [`AiKernel`] to [`TensorIr`] and extracts the exact GPU execution plan.
+pub(crate) fn inspect_kernel_pipeline(
+    kernel: &AiKernel,
+) -> Result<(TensorIr, PipelinePlan), GpuError> {
+    let ir = lower_to_ir(kernel).map_err(|e| GpuError::UnsupportedPipeline(e.to_string()))?;
+    let plan = inspect_pipeline_ir(&ir)?;
+    Ok((ir, plan))
+}
+
+/// Inspects a lowered [`TensorIr`] and extracts `(has_rms, rms_eps, act1, act2, projection_count)`
+/// with zero implicit activations (`Activation::Identity` when omitted).
+pub(crate) fn inspect_pipeline_ir(ir: &TensorIr) -> Result<PipelinePlan, GpuError> {
+    if ir.projection_count == 0 || ir.projection_count > 2 {
+        return Err(GpuError::UnsupportedPipeline(format!(
+            "GPU codegen supports 1 or 2 matrix projections, found {}",
+            ir.projection_count
+        )));
+    }
+
     let mut has_rms = false;
-    let mut activation: Option<String> = None;
-    let mut matmul_count = 0usize;
+    let mut rms_eps = DEFAULT_RMS_EPS;
+    let mut act1: Option<Activation> = None;
+    let mut act2: Option<Activation> = None;
+    let mut proj_seen = 0usize;
 
-    for op in &kernel.pipeline {
+    for op in &ir.ops {
         match op {
-            PipeOp::RmsNorm(_) => has_rms = true,
-            PipeOp::MatMulAct {
-                activation: act, ..
-            } => {
-                matmul_count += 1;
-                if let Some(a) = act {
-                    activation = Some(a.to_ascii_lowercase());
+            IrOp::RmsNorm { eps } => {
+                if proj_seen != 0 || has_rms {
+                    return Err(GpuError::UnsupportedPipeline(
+                        "GPU pipeline supports only a single leading rms() stage".into(),
+                    ));
                 }
+                has_rms = true;
+                rms_eps = *eps;
             }
-            PipeOp::MatMul { .. } => {
-                matmul_count += 1;
+            IrOp::MatMul {
+                weight_index,
+                ternary,
+                ..
+            } => {
+                if *weight_index != proj_seen {
+                    return Err(GpuError::UnsupportedPipeline(format!(
+                        "non-sequential weight_index {weight_index} at projection {proj_seen}"
+                    )));
+                }
+                if !*ternary {
+                    return Err(GpuError::UnsupportedPipeline(
+                        "GPU pipeline requires 1.58-bit ternary (t158) weights".into(),
+                    ));
+                }
+                proj_seen += 1;
             }
-            PipeOp::Activation(a) => {
-                activation = Some(a.to_ascii_lowercase());
+            IrOp::Activate(act) => match proj_seen {
+                1 => {
+                    if act1.is_some() {
+                        return Err(GpuError::UnsupportedPipeline(
+                            "multiple activations after first projection are not supported on GPU"
+                                .into(),
+                        ));
+                    }
+                    act1 = Some(*act);
+                }
+                2 => {
+                    if act2.is_some() {
+                        return Err(GpuError::UnsupportedPipeline(
+                            "multiple activations after second projection are not supported on GPU"
+                                .into(),
+                        ));
+                    }
+                    act2 = Some(*act);
+                }
+                _ => {
+                    return Err(GpuError::UnsupportedPipeline(format!(
+                        "activation `{act}` before first projection is not supported on GPU"
+                    )));
+                }
+            },
+        }
+    }
+
+    if proj_seen != ir.projection_count {
+        return Err(GpuError::UnsupportedPipeline(format!(
+            "IR projection count mismatch: expected {}, found {proj_seen}",
+            ir.projection_count
+        )));
+    }
+
+    Ok(PipelinePlan {
+        has_rms,
+        rms_eps,
+        act1: act1.unwrap_or(Activation::Identity),
+        act2: act2.unwrap_or(Activation::Identity),
+        projection_count: proj_seen,
+    })
+}
+
+fn wgsl_activation_helper(act: Activation) -> Option<(&'static str, &'static str)> {
+    match act {
+        Activation::Identity => Some(("identity", "    return v;")),
+        Activation::Relu => Some(("relu", "    return max(v, 0.0);")),
+        Activation::Silu => Some(("silu", "    return v / (1.0 + exp(-v));")),
+        Activation::Gelu => Some((
+            "gelu",
+            "    let c = 0.7978845608;\n    let inner = clamp(c * (v + 0.044715 * v * v * v), -20.0, 20.0);\n    return 0.5 * v * (1.0 + tanh(inner));",
+        )),
+        Activation::Tanh => Some(("tanh", "    return tanh(clamp(v, -20.0, 20.0));")),
+        Activation::Sigmoid => Some(("sigmoid", "    return 1.0 / (1.0 + exp(-v));")),
+        Activation::Softmax => None,
+    }
+}
+
+fn wgsl_apply_expr(act: Activation, expr: &str) -> String {
+    match wgsl_activation_helper(act) {
+        Some((name, _)) => format!("apply_{name}({expr})"),
+        None => expr.to_string(),
+    }
+}
+
+fn emit_wgsl_softmax_pass(out: &mut String, fn_name: &str, buf_name: &str, len_expr: &str) {
+    let _ = writeln!(
+        out,
+        r#"@compute @workgroup_size(64)
+fn {fn_name}(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {{
+    let b = wid.x;
+    let tid = lid.x;
+    let row_len = {len_expr};
+    let base = b * row_len;
+    let valid = b < params.batch;
+
+    var local_max: f32 = -3.40282347e+38;
+    if (valid) {{
+        for (var i: u32 = tid; i < row_len; i = i + 64u) {{
+            local_max = max(local_max, {buf_name}[base + i]);
+        }}
+    }}
+    smem[tid] = local_max;
+    workgroupBarrier();
+    for (var s: u32 = 32u; s > 0u; s = s >> 1u) {{
+        if (tid < s) {{
+            smem[tid] = max(smem[tid], smem[tid + s]);
+        }}
+        workgroupBarrier();
+    }}
+    let row_max = smem[0];
+    workgroupBarrier();
+
+    var local_sum: f32 = 0.0;
+    if (valid) {{
+        for (var i: u32 = tid; i < row_len; i = i + 64u) {{
+            let e = exp({buf_name}[base + i] - row_max);
+            {buf_name}[base + i] = e;
+            local_sum = local_sum + e;
+        }}
+    }}
+    smem[tid] = local_sum;
+    workgroupBarrier();
+    for (var s: u32 = 32u; s > 0u; s = s >> 1u) {{
+        if (tid < s) {{
+            smem[tid] = smem[tid] + smem[tid + s];
+        }}
+        workgroupBarrier();
+    }}
+    let sum_exp = smem[0];
+    workgroupBarrier();
+
+    if (valid && sum_exp > 0.0) {{
+        let inv_sum = 1.0 / sum_exp;
+        for (var i: u32 = tid; i < row_len; i = i + 64u) {{
+            {buf_name}[base + i] = {buf_name}[base + i] * inv_sum;
+        }}
+    }}
+}}
+"#
+    );
+}
+
+/// Emits a standalone WebGPU WGSL compute shader (`@compute @workgroup_size(64)`)
+/// lowered from the [`AiKernel`]'s [`TensorIr`] with zero heap allocation,
+/// `O(2 * B * D * H)` multi-pass execution via `@binding(4) hidden_buf`,
+/// 2-bit ternary unpacking, RMSNorm, and exact sequential activations.
+pub fn emit_wgsl_shader(kernel: &AiKernel) -> Result<String, GpuError> {
+    let (ir, plan) = inspect_kernel_pipeline(kernel)?;
+
+    let mut shader = String::with_capacity(4096);
+    let _ = writeln!(
+        shader,
+        "// Ahsare WebGPU WGSL Compute Shader\n\
+         // kernel: {name} | tile_size: {tile_size} | bare: {bare} | noalloc: {noalloc}\n\
+         // projections: {projs} | act1: {act1} | act2: {act2}\n\
+         \n\
+         struct Params {{\n\
+         \x20   batch: u32,\n\
+         \x20   dim: u32,\n\
+         \x20   hidden: u32,\n\
+         \x20   w1_scale: f32,\n\
+         \x20   w2_scale: f32,\n\
+         \x20   eps: f32,\n\
+         }}\n\
+         \n\
+         @group(0) @binding(0) var<storage, read> x: array<f32>;\n\
+         @group(0) @binding(1) var<storage, read> w1_packed: array<u32>;\n\
+         @group(0) @binding(2) var<storage, read> w2_packed: array<u32>;\n\
+         @group(0) @binding(3) var<storage, read_write> out: array<f32>;\n\
+         @group(0) @binding(4) var<storage, read_write> hidden_buf: array<f32>;\n\
+         @group(0) @binding(5) var<uniform> params: Params;\n",
+        name = ir.name,
+        tile_size = ir.tile_size,
+        bare = ir.bare,
+        noalloc = ir.noalloc,
+        projs = plan.projection_count,
+        act1 = plan.act1,
+        act2 = plan.act2,
+    );
+
+    let needs_softmax =
+        plan.act1 == Activation::Softmax || (plan.projection_count == 2 && plan.act2 == Activation::Softmax);
+    if needs_softmax {
+        let _ = writeln!(shader, "var<workgroup> smem: array<f32, 64>;\n");
+    }
+
+    let _ = writeln!(
+        shader,
+        "fn decode_ternary(code: u32) -> f32 {{\n\
+         \x20   switch (code & 3u) {{\n\
+         \x20       case 1u: {{ return 1.0; }}\n\
+         \x20       case 2u: {{ return -1.0; }}\n\
+         \x20       default: {{ return 0.0; }}\n\
+         \x20   }}\n\
+         }}\n"
+    );
+
+    let mut emitted_acts = Vec::with_capacity(2);
+    if let Some((name, body)) = wgsl_activation_helper(plan.act1) {
+        emitted_acts.push(name);
+        let _ = writeln!(shader, "fn apply_{name}(v: f32) -> f32 {{\n{body}\n}}\n");
+    }
+    if plan.projection_count == 2 {
+        if let Some((name, body)) = wgsl_activation_helper(plan.act2) {
+            if !emitted_acts.contains(&name) {
+                let _ = writeln!(shader, "fn apply_{name}(v: f32) -> f32 {{\n{body}\n}}\n");
             }
         }
     }
 
-    (
-        has_rms,
-        activation.unwrap_or_else(|| "silu".to_string()),
-        matmul_count,
-    )
-}
-
-fn wgsl_activation_body(act: &str) -> (&'static str, &'static str) {
-    match act {
-        "relu" => ("relu", "    return max(v, 0.0);"),
-        "gelu" => (
-            "gelu",
-            "    let c = 0.7978845608;\n    let inner = c * (v + 0.044715 * v * v * v);\n    return 0.5 * v * (1.0 + tanh(inner));",
-        ),
-        "tanh" => ("tanh", "    return tanh(v);"),
-        "sigmoid" => ("sigmoid", "    return 1.0 / (1.0 + exp(-v));"),
-        "swish" => ("swish", "    return v / (1.0 + exp(-v));"),
-        _ => ("silu", "    return v / (1.0 + exp(-v));"),
-    }
-}
-
-/// Emits a standalone WebGPU WGSL compute shader (`@compute @workgroup_size(64)`)
-/// for the given [`AiKernel`] with zero heap allocation, 2-bit ternary unpacking,
-/// RMSNorm, and the kernel's configured activation.
-pub fn emit_wgsl_shader(kernel: &AiKernel) -> String {
-    let (has_rms, act_raw, matmul_count) = inspect_pipeline(kernel);
-    let (act_name, act_body) = wgsl_activation_body(&act_raw);
-
-    let rms_block = if has_rms {
+    let rms_block = if plan.has_rms {
         "\
     var sum_sq: f32 = 0.0;
     for (var i: u32 = 0u; i < params.dim; i = i + 1u) {
@@ -68,215 +274,74 @@ pub fn emit_wgsl_shader(kernel: &AiKernel) -> String {
         "    let inv_rms: f32 = 1.0;"
     };
 
-    let compute_body = if matmul_count <= 1 {
-        format!(
-            "\
-    let total = params.batch * params.hidden;
-    if (idx >= total) {{
-        return;
-    }}
-    let b = idx / params.hidden;
-    let h = idx % params.hidden;
-    let row_base = b * params.dim;
-{rms_block}
-    let w1_words = (params.hidden + 15u) >> 4u;
-    let word_col = h >> 4u;
-    let shift = (h & 15u) * 2u;
-    var acc: f32 = 0.0;
-    for (var r: u32 = 0u; r < params.dim; r = r + 1u) {{
-        let word = w1_packed[r * w1_words + word_col];
-        let w_q = decode_ternary((word >> shift) & 3u);
-        acc = acc + (x[row_base + r] * inv_rms) * w_q;
-    }}
-    out[idx] = apply_{act_name}(acc * params.w1_scale);"
-        )
+    let pass1_target = if plan.projection_count == 1 {
+        "out"
     } else {
-        format!(
-            "\
-    let total = params.batch * params.dim;
-    if (idx >= total) {{
-        return;
-    }}
-    let b = idx / params.dim;
-    let d = idx % params.dim;
-    let row_base = b * params.dim;
-{rms_block}
-    let w1_words = (params.hidden + 15u) >> 4u;
-    let w2_words = (params.dim + 15u) >> 4u;
-    let w2_word_col = d >> 4u;
-    let w2_shift = (d & 15u) * 2u;
-    var out_acc: f32 = 0.0;
-    for (var h: u32 = 0u; h < params.hidden; h = h + 1u) {{
-        let w1_word_col = h >> 4u;
-        let w1_shift = (h & 15u) * 2u;
-        var h_acc: f32 = 0.0;
-        for (var r: u32 = 0u; r < params.dim; r = r + 1u) {{
-            let word1 = w1_packed[r * w1_words + w1_word_col];
-            let w1_q = decode_ternary((word1 >> w1_shift) & 3u);
-            h_acc = h_acc + (x[row_base + r] * inv_rms) * w1_q;
-        }}
-        let h_act = apply_{act_name}(h_acc * params.w1_scale);
-        let word2 = w2_packed[h * w2_words + w2_word_col];
-        let w2_q = decode_ternary((word2 >> w2_shift) & 3u);
-        out_acc = out_acc + h_act * w2_q;
-    }}
-    out[idx] = out_acc * params.w2_scale;"
-        )
+        "hidden_buf"
     };
+    let pass1_val = wgsl_apply_expr(plan.act1, "acc * params.w1_scale");
 
-    format!(
-        "\
-// Ahsare WebGPU WGSL Compute Shader
-// kernel: {name} | tile_size: {tile_size} | bare: {bare} | noalloc: {noalloc}
-// activation: {act_name}
+    let _ = writeln!(
+        shader,
+        "@compute @workgroup_size(64)\n\
+         fn pass1_w1(@builtin(global_invocation_id) gid: vec3<u32>) {{\n\
+         \x20   let idx = gid.x;\n\
+         \x20   let total = params.batch * params.hidden;\n\
+         \x20   if (idx >= total) {{\n\
+         \x20       return;\n\
+         \x20   }}\n\
+         \x20   let b = idx / params.hidden;\n\
+         \x20   let h = idx % params.hidden;\n\
+         \x20   let row_base = b * params.dim;\n\
+         {rms_block}\n\
+         \x20   let w1_words = (params.hidden + 15u) >> 4u;\n\
+         \x20   let word_col = h >> 4u;\n\
+         \x20   let shift = (h & 15u) * 2u;\n\
+         \x20   var acc: f32 = 0.0;\n\
+         \x20   for (var r: u32 = 0u; r < params.dim; r = r + 1u) {{\n\
+         \x20       let word = w1_packed[r * w1_words + word_col];\n\
+         \x20       let w_q = decode_ternary((word >> shift) & 3u);\n\
+         \x20       acc = acc + (x[row_base + r] * inv_rms) * w_q;\n\
+         \x20   }}\n\
+         \x20   {pass1_target}[idx] = {pass1_val};\n\
+         }}\n"
+    );
 
-struct Params {{
-    batch: u32,
-    dim: u32,
-    hidden: u32,
-    w1_scale: f32,
-    w2_scale: f32,
-    eps: f32,
-}}
-
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read> w1_packed: array<u32>;
-@group(0) @binding(2) var<storage, read> w2_packed: array<u32>;
-@group(0) @binding(3) var<storage, read_write> out: array<f32>;
-@group(0) @binding(4) var<uniform> params: Params;
-
-fn decode_ternary(code: u32) -> f32 {{
-    switch (code & 3u) {{
-        case 1u: {{ return 1.0; }}
-        case 2u: {{ return -1.0; }}
-        default: {{ return 0.0; }}
-    }}
-}}
-
-fn apply_{act_name}(v: f32) -> f32 {{
-{act_body}
-}}
-
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
-    let idx = gid.x;
-{compute_body}
-}}
-",
-        name = kernel.name,
-        tile_size = kernel.tile_size,
-        bare = kernel.bare,
-        noalloc = kernel.noalloc,
-        act_name = act_name,
-        act_body = act_body,
-        compute_body = compute_body,
-    )
-}
-
-/// Pass 1 WGSL shader for `run_wgsl_gpu_benchmark`:
-/// computes RMSNorm per row, dots with packed `w1[:, h]`, scales by `w1_scale`,
-/// applies SiLU, and writes `hidden[b * hidden + h]`.
-pub(crate) const PASS1_RMSNORM_W1_SILU_WGSL: &str = r#"
-struct Params {
-    batch: u32,
-    dim: u32,
-    hidden: u32,
-    w1_scale: f32,
-    w2_scale: f32,
-    eps: f32,
-}
-
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read> w1_packed: array<u32>;
-@group(0) @binding(2) var<storage, read_write> hidden_buf: array<f32>;
-@group(0) @binding(3) var<uniform> params: Params;
-
-fn decode_ternary(code: u32) -> f32 {
-    switch (code & 3u) {
-        case 1u: { return 1.0; }
-        case 2u: { return -1.0; }
-        default: { return 0.0; }
-    }
-}
-
-@compute @workgroup_size(64, 1, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let h = gid.x;
-    let b = gid.y;
-    if (b >= params.batch || h >= params.hidden) {
-        return;
+    if plan.act1 == Activation::Softmax {
+        emit_wgsl_softmax_pass(&mut shader, "pass1_softmax", pass1_target, "params.hidden");
     }
 
-    let row_base = b * params.dim;
-    var sum_sq: f32 = 0.0;
-    for (var r: u32 = 0u; r < params.dim; r = r + 1u) {
-        let v = x[row_base + r];
-        sum_sq = sum_sq + v * v;
+    if plan.projection_count == 2 {
+        let pass2_val = wgsl_apply_expr(plan.act2, "out_acc * params.w2_scale");
+        let _ = writeln!(
+            shader,
+            "@compute @workgroup_size(64)\n\
+             fn pass2_w2(@builtin(global_invocation_id) gid: vec3<u32>) {{\n\
+             \x20   let idx = gid.x;\n\
+             \x20   let total = params.batch * params.dim;\n\
+             \x20   if (idx >= total) {{\n\
+             \x20       return;\n\
+             \x20   }}\n\
+             \x20   let b = idx / params.dim;\n\
+             \x20   let d = idx % params.dim;\n\
+             \x20   let h_base = b * params.hidden;\n\
+             \x20   let w2_words = (params.dim + 15u) >> 4u;\n\
+             \x20   let w2_word_col = d >> 4u;\n\
+             \x20   let w2_shift = (d & 15u) * 2u;\n\
+             \x20   var out_acc: f32 = 0.0;\n\
+             \x20   for (var h: u32 = 0u; h < params.hidden; h = h + 1u) {{\n\
+             \x20       let word2 = w2_packed[h * w2_words + w2_word_col];\n\
+             \x20       let w2_q = decode_ternary((word2 >> w2_shift) & 3u);\n\
+             \x20       out_acc = out_acc + hidden_buf[h_base + h] * w2_q;\n\
+             \x20   }}\n\
+             \x20   out[idx] = {pass2_val};\n\
+             }}\n"
+        );
+
+        if plan.act2 == Activation::Softmax {
+            emit_wgsl_softmax_pass(&mut shader, "pass2_softmax", "out", "params.dim");
+        }
     }
-    let inv_rms = inverseSqrt(sum_sq / f32(params.dim) + params.eps);
 
-    let row_words = (params.hidden + 15u) >> 4u;
-    let word_col = h >> 4u;
-    let shift = (h & 15u) * 2u;
-
-    var acc: f32 = 0.0;
-    for (var r: u32 = 0u; r < params.dim; r = r + 1u) {
-        let word = w1_packed[r * row_words + word_col];
-        let w_q = decode_ternary((word >> shift) & 3u);
-        acc = acc + (x[row_base + r] * inv_rms) * w_q;
-    }
-
-    let scaled = acc * params.w1_scale;
-    hidden_buf[b * params.hidden + h] = scaled / (1.0 + exp(-scaled));
+    Ok(shader)
 }
-"#;
-
-/// Pass 2 WGSL shader for `run_wgsl_gpu_benchmark`:
-/// dots `hidden[b, :]` with packed `w2[:, d]`, scales by `w2_scale`,
-/// and writes `out[b * dim + d]`.
-pub(crate) const PASS2_W2_PROJ_WGSL: &str = r#"
-struct Params {
-    batch: u32,
-    dim: u32,
-    hidden: u32,
-    w1_scale: f32,
-    w2_scale: f32,
-    eps: f32,
-}
-
-@group(0) @binding(0) var<storage, read> hidden_buf: array<f32>;
-@group(0) @binding(1) var<storage, read> w2_packed: array<u32>;
-@group(0) @binding(2) var<storage, read_write> out_buf: array<f32>;
-@group(0) @binding(3) var<uniform> params: Params;
-
-fn decode_ternary(code: u32) -> f32 {
-    switch (code & 3u) {
-        case 1u: { return 1.0; }
-        case 2u: { return -1.0; }
-        default: { return 0.0; }
-    }
-}
-
-@compute @workgroup_size(64, 1, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let d = gid.x;
-    let b = gid.y;
-    if (b >= params.batch || d >= params.dim) {
-        return;
-    }
-
-    let row_words = (params.dim + 15u) >> 4u;
-    let word_col = d >> 4u;
-    let shift = (d & 15u) * 2u;
-    let h_base = b * params.hidden;
-
-    var acc: f32 = 0.0;
-    for (var h: u32 = 0u; h < params.hidden; h = h + 1u) {
-        let word = w2_packed[h * row_words + word_col];
-        let w_q = decode_ternary((word >> shift) & 3u);
-        acc = acc + hidden_buf[h_base + h] * w_q;
-    }
-
-    out_buf[b * params.dim + d] = acc * params.w2_scale;
-}
-"#;

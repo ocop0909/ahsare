@@ -1,12 +1,18 @@
-//! Real `wgpu` WebGPU compute execution, packing, and CPU reference verification.
+//! Real `wgpu` WebGPU compute execution, packing, statistical benchmarking, and CPU reference verification.
 
 use std::time::Instant;
 
-use ahsare_matrix::{rms_norm_row, silu, BitMat158, RMS_NORM_EPS};
+use ahsare_ai_dsl::{
+    compute_error_metrics, eval_ir_reference, parse_ai_kernel, Activation, AiKernel, AHSARE_FFN_V2,
+};
+use ahsare_matrix::BitMat158;
 use wgpu::util::DeviceExt;
 
-use crate::wgsl::{PASS1_RMSNORM_W1_SILU_WGSL, PASS2_W2_PROJ_WGSL};
+use crate::wgsl::{emit_wgsl_shader, inspect_kernel_pipeline};
 use crate::{GpuError, GpuRunReport};
+
+const WARMUP_ITERS: usize = 20;
+const TIMED_ITERS: usize = 50;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -17,6 +23,58 @@ struct GpuParams {
     w1_scale: f32,
     w2_scale: f32,
     eps: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LatencyStats {
+    min_us: u64,
+    p50_us: u64,
+    p90_us: u64,
+    p99_us: u64,
+    max_us: u64,
+    mean_us: f64,
+    std_dev_us: f64,
+}
+
+fn compute_latency_stats(samples: &[u64]) -> LatencyStats {
+    debug_assert!(!samples.is_empty());
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+
+    let pct_idx = |pct: usize| -> usize {
+        ((n * pct).div_ceil(100))
+            .saturating_sub(1)
+            .min(n - 1)
+    };
+
+    let min_us = sorted[0];
+    let max_us = sorted[n - 1];
+    let p50_us = sorted[pct_idx(50)];
+    let p90_us = sorted[pct_idx(90)];
+    let p99_us = sorted[pct_idx(99)];
+
+    let sum: f64 = sorted.iter().map(|&v| v as f64).sum();
+    let mean_us = sum / (n as f64);
+    let var = sorted
+        .iter()
+        .map(|&v| {
+            let d = (v as f64) - mean_us;
+            d * d
+        })
+        .sum::<f64>()
+        / (n as f64);
+    let std_dev_us = var.sqrt();
+
+    LatencyStats {
+        min_us,
+        p50_us,
+        p90_us,
+        p99_us,
+        max_us,
+        mean_us,
+        std_dev_us,
+    }
 }
 
 /// Parses and validates a WGSL shader string using `wgpu::naga`.
@@ -54,90 +112,38 @@ pub(crate) fn pack_bitmat_u32(w: &BitMat158) -> Vec<u32> {
     words
 }
 
-fn cosine_similarity_f64(a: &[f32], b: &[f32]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut dot = 0.0_f64;
-    let mut na = 0.0_f64;
-    let mut nb = 0.0_f64;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        let xf = x as f64;
-        let yf = y as f64;
-        dot += xf * yf;
-        na += xf * xf;
-        nb += yf * yf;
+fn unpack_bitmat_f32(w: &BitMat158) -> Vec<f32> {
+    let mut dense = Vec::with_capacity(w.rows * w.cols);
+    for r in 0..w.rows {
+        for c in 0..w.cols {
+            dense.push(f32::from(w.get(r, c)) * w.scale);
+        }
     }
-    if na == 0.0 || nb == 0.0 {
-        return if na == 0.0 && nb == 0.0 { 1.0 } else { 0.0 };
-    }
-    dot / (na.sqrt() * nb.sqrt())
+    dense
 }
 
-fn compute_cpu_reference(
-    w1: &BitMat158,
-    w2: &BitMat158,
-    x: &[f32],
-    batch: usize,
-) -> Result<Vec<f32>, GpuError> {
-    let dim = w1.rows;
-    let hidden = w1.cols;
+fn create_unified_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let storage_entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
 
-    let mut x_norm = vec![0.0_f32; batch * dim];
-    for b in 0..batch {
-        rms_norm_row(
-            &x[b * dim..(b + 1) * dim],
-            &mut x_norm[b * dim..(b + 1) * dim],
-        );
-    }
-
-    let mut h = vec![0.0_f32; batch * hidden];
-    w1.matmul_add_only(&x_norm, batch, &mut h)
-        .map_err(|e| GpuError::DimensionMismatch(e.to_string()))?;
-    for v in &mut h {
-        *v = silu(*v);
-    }
-
-    let mut out = vec![0.0_f32; batch * dim];
-    w2.matmul_add_only(&h, batch, &mut out)
-        .map_err(|e| GpuError::DimensionMismatch(e.to_string()))?;
-    Ok(out)
-}
-
-fn create_compute_bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(label),
+        label: Some("ahsare_unified_bgl"),
         entries: &[
+            storage_entry(0, true),  // x
+            storage_entry(1, true),  // w1_packed
+            storage_entry(2, true),  // w2_packed
+            storage_entry(3, false), // out
+            storage_entry(4, false), // hidden_buf
             wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
+                binding: 5,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -150,15 +156,34 @@ fn create_compute_bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayo
     })
 }
 
-/// Runs a two-pass real WebGPU (`wgpu`) WGSL compute benchmark for
-/// `RMSNorm -> BitMat158(w1) -> SiLU -> BitMat158(w2)` and verifies cosine similarity
-/// against the exact CPU reference.
-pub fn run_wgsl_gpu_benchmark(
+fn create_entry_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    entry_point: &str,
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry_point),
+        layout: Some(layout),
+        module,
+        entry_point,
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+/// Compiles and runs the exact WGSL shader emitted by [`emit_wgsl_shader`] for `kernel`
+/// on a real `wgpu` device, performs 20 warmup + 50 timed dispatches, and verifies
+/// full numerical error metrics against [`eval_ir_reference`].
+pub fn run_kernel_wgsl_benchmark(
+    kernel: &AiKernel,
     w1: &BitMat158,
-    w2: &BitMat158,
+    w2: Option<&BitMat158>,
     x: &[f32],
     batch: usize,
 ) -> Result<GpuRunReport, GpuError> {
+    let (ir, plan) = inspect_kernel_pipeline(kernel)?;
+
     let dim = w1.rows;
     let hidden = w1.cols;
 
@@ -167,12 +192,7 @@ pub fn run_wgsl_gpu_benchmark(
             "batch, dim, and hidden must all be > 0 (got batch={batch}, dim={dim}, hidden={hidden})"
         )));
     }
-    if w1.rows != w2.cols || w1.cols != w2.rows {
-        return Err(GpuError::DimensionMismatch(format!(
-            "w1 ({}x{}) and w2 ({}x{}) must satisfy w1.rows == w2.cols and w1.cols == w2.rows",
-            w1.rows, w1.cols, w2.rows, w2.cols
-        )));
-    }
+
     let expected_x = batch
         .checked_mul(dim)
         .ok_or_else(|| GpuError::DimensionMismatch("batch * dim overflow".into()))?;
@@ -183,10 +203,38 @@ pub fn run_wgsl_gpu_benchmark(
         )));
     }
 
-    // Validate WGSL shaders statically via naga before creating GPU modules.
-    validate_wgsl(PASS1_RMSNORM_W1_SILU_WGSL)?;
-    validate_wgsl(PASS2_W2_PROJ_WGSL)?;
-    let wgsl_bytes = PASS1_RMSNORM_W1_SILU_WGSL.len() + PASS2_W2_PROJ_WGSL.len();
+    let w2_ref = match plan.projection_count {
+        1 => {
+            if w2.is_some() {
+                return Err(GpuError::DimensionMismatch(
+                    "1-projection kernel does not accept a second weight matrix w2".into(),
+                ));
+            }
+            None
+        }
+        2 => {
+            let m2 = w2.ok_or_else(|| {
+                GpuError::DimensionMismatch("2-projection kernel requires weight matrix w2".into())
+            })?;
+            if w1.rows != m2.cols || w1.cols != m2.rows {
+                return Err(GpuError::DimensionMismatch(format!(
+                    "w1 ({}x{}) and w2 ({}x{}) must satisfy w1.rows == w2.cols and w1.cols == w2.rows",
+                    w1.rows, w1.cols, m2.rows, m2.cols
+                )));
+            }
+            Some(m2)
+        }
+        other => {
+            return Err(GpuError::UnsupportedPipeline(format!(
+                "unsupported projection count {other}"
+            )));
+        }
+    };
+
+    // Emit and statically validate the exact WGSL shader executed on the GPU.
+    let wgsl_src = emit_wgsl_shader(kernel)?;
+    validate_wgsl(&wgsl_src)?;
+    let wgsl_bytes = wgsl_src.len();
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -212,7 +260,7 @@ pub fn run_wgsl_gpu_benchmark(
             .map_err(|e| GpuError::DeviceCreation(e.to_string()))?;
 
     let w1_words = pack_bitmat_u32(w1);
-    let w2_words = pack_bitmat_u32(w2);
+    let w2_words = w2_ref.map_or_else(|| vec![0u32; 1], pack_bitmat_u32);
     let params = GpuParams {
         batch: u32::try_from(batch)
             .map_err(|_| GpuError::DimensionMismatch("batch exceeds u32::MAX".into()))?,
@@ -221,8 +269,8 @@ pub fn run_wgsl_gpu_benchmark(
         hidden: u32::try_from(hidden)
             .map_err(|_| GpuError::DimensionMismatch("hidden exceeds u32::MAX".into()))?,
         w1_scale: w1.scale,
-        w2_scale: w2.scale,
-        eps: RMS_NORM_EPS,
+        w2_scale: w2_ref.map_or(1.0, |m| m.scale),
+        eps: plan.rms_eps,
     };
 
     let x_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -246,19 +294,31 @@ pub fn run_wgsl_gpu_benchmark(
         usage: wgpu::BufferUsages::UNIFORM,
     });
 
-    let hidden_byte_len = (batch * hidden * std::mem::size_of::<f32>()) as u64;
-    let out_byte_len = (batch * dim * std::mem::size_of::<f32>()) as u64;
+    let out_cols = if plan.projection_count == 1 {
+        hidden
+    } else {
+        dim
+    };
+    let out_elems = batch
+        .checked_mul(out_cols)
+        .ok_or_else(|| GpuError::DimensionMismatch("output element count overflow".into()))?;
+    let out_byte_len = (out_elems * std::mem::size_of::<f32>()) as u64;
+    let hidden_byte_len = if plan.projection_count == 2 {
+        (batch * hidden * std::mem::size_of::<f32>()) as u64
+    } else {
+        4u64
+    };
 
-    let hidden_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("hidden_buf"),
-        size: hidden_byte_len,
-        usage: wgpu::BufferUsages::STORAGE,
-        mapped_at_creation: false,
-    });
     let out_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("out_buf"),
         size: out_byte_len,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let hidden_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("hidden_buf"),
+        size: hidden_byte_len,
+        usage: wgpu::BufferUsages::STORAGE,
         mapped_at_creation: false,
     });
     let staging_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -268,49 +328,20 @@ pub fn run_wgsl_gpu_benchmark(
         mapped_at_creation: false,
     });
 
-    let p1_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("pass1_rmsnorm_w1_act"),
-        source: wgpu::ShaderSource::Wgsl(PASS1_RMSNORM_W1_SILU_WGSL.into()),
-    });
-    let p2_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("pass2_w2_proj"),
-        source: wgpu::ShaderSource::Wgsl(PASS2_W2_PROJ_WGSL.into()),
+    let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ahsare_emitted_wgsl"),
+        source: wgpu::ShaderSource::Wgsl(wgsl_src.into()),
     });
 
-    let p1_bgl = create_compute_bgl(&device, "pass1_bgl");
-    let p2_bgl = create_compute_bgl(&device, "pass2_bgl");
-
-    let p1_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("pass1_layout"),
-        bind_group_layouts: &[&p1_bgl],
+    let bgl = create_unified_bgl(&device);
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ahsare_unified_layout"),
+        bind_group_layouts: &[&bgl],
         push_constant_ranges: &[],
     });
-    let p2_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("pass2_layout"),
-        bind_group_layouts: &[&p2_bgl],
-        push_constant_ranges: &[],
-    });
-
-    let p1_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("pass1_pipeline"),
-        layout: Some(&p1_layout),
-        module: &p1_module,
-        entry_point: "main",
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    let p2_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("pass2_pipeline"),
-        layout: Some(&p2_layout),
-        module: &p2_module,
-        entry_point: "main",
-        compilation_options: Default::default(),
-        cache: None,
-    });
-
-    let p1_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("pass1_bg"),
-        layout: &p1_bgl,
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ahsare_unified_bg"),
+        layout: &bgl,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -322,74 +353,93 @@ pub fn run_wgsl_gpu_benchmark(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: hidden_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: params_buf.as_entire_binding(),
-            },
-        ],
-    });
-    let p2_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("pass2_bg"),
-        layout: &p2_bgl,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: hidden_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
                 resource: w2_buf.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding: 2,
+                binding: 3,
                 resource: out_buf.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding: 3,
+                binding: 4,
+                resource: hidden_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
                 resource: params_buf.as_entire_binding(),
             },
         ],
     });
 
-    let wg_x_p1 = hidden.div_ceil(64) as u32;
-    let wg_x_p2 = dim.div_ceil(64) as u32;
-    let wg_y = batch as u32;
+    let pass1_w1_pipe = create_entry_pipeline(&device, &layout, &shader_module, "pass1_w1");
+    let pass1_softmax_pipe = (plan.act1 == Activation::Softmax)
+        .then(|| create_entry_pipeline(&device, &layout, &shader_module, "pass1_softmax"));
+    let pass2_w2_pipe = (plan.projection_count == 2)
+        .then(|| create_entry_pipeline(&device, &layout, &shader_module, "pass2_w2"));
+    let pass2_softmax_pipe = (plan.projection_count == 2 && plan.act2 == Activation::Softmax)
+        .then(|| create_entry_pipeline(&device, &layout, &shader_module, "pass2_softmax"));
 
-    let dispatch_both = |device: &wgpu::Device, queue: &wgpu::Queue| {
+    let wg_p1 = u32::try_from((batch * hidden).div_ceil(64))
+        .map_err(|_| GpuError::DimensionMismatch("pass1 workgroup count exceeds u32::MAX".into()))?;
+    let wg_p2 = u32::try_from((batch * dim).div_ceil(64))
+        .map_err(|_| GpuError::DimensionMismatch("pass2 workgroup count exceeds u32::MAX".into()))?;
+    let wg_batch = u32::try_from(batch)
+        .map_err(|_| GpuError::DimensionMismatch("batch exceeds u32::MAX".into()))?;
+
+    let dispatch_kernel = || {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ahsare_compute_encoder"),
         });
         {
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pass1_rmsnorm_w1_act"),
+                label: Some("pass1_w1"),
                 timestamp_writes: None,
             });
-            cpass.set_pipeline(&p1_pipeline);
-            cpass.set_bind_group(0, &p1_bg, &[]);
-            cpass.dispatch_workgroups(wg_x_p1, wg_y, 1);
+            cpass.set_pipeline(&pass1_w1_pipe);
+            cpass.set_bind_group(0, &bg, &[]);
+            cpass.dispatch_workgroups(wg_p1, 1, 1);
         }
-        {
+        if let Some(ref sm_pipe) = pass1_softmax_pipe {
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pass2_w2_proj"),
+                label: Some("pass1_softmax"),
                 timestamp_writes: None,
             });
-            cpass.set_pipeline(&p2_pipeline);
-            cpass.set_bind_group(0, &p2_bg, &[]);
-            cpass.dispatch_workgroups(wg_x_p2, wg_y, 1);
+            cpass.set_pipeline(sm_pipe);
+            cpass.set_bind_group(0, &bg, &[]);
+            cpass.dispatch_workgroups(wg_batch, 1, 1);
+        }
+        if let Some(ref p2_pipe) = pass2_w2_pipe {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pass2_w2"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(p2_pipe);
+            cpass.set_bind_group(0, &bg, &[]);
+            cpass.dispatch_workgroups(wg_p2, 1, 1);
+        }
+        if let Some(ref sm2_pipe) = pass2_softmax_pipe {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pass2_softmax"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(sm2_pipe);
+            cpass.set_bind_group(0, &bg, &[]);
+            cpass.dispatch_workgroups(wg_batch, 1, 1);
         }
         queue.submit(Some(encoder.finish()));
         device.poll(wgpu::Maintain::Wait);
     };
 
-    // Untimed warmup dispatch.
-    dispatch_both(&device, &queue);
+    for _ in 0..WARMUP_ITERS {
+        dispatch_kernel();
+    }
 
-    // Timed GPU compute dispatch.
-    let t0 = Instant::now();
-    dispatch_both(&device, &queue);
-    let elapsed_us = t0.elapsed().as_micros() as u64;
+    let mut samples_us = Vec::with_capacity(TIMED_ITERS);
+    for _ in 0..TIMED_ITERS {
+        let t0 = Instant::now();
+        dispatch_kernel();
+        samples_us.push(t0.elapsed().as_micros() as u64);
+    }
+    let stats = compute_latency_stats(&samples_us);
 
     // Copy output buffer to staging buffer for host readback.
     let mut copy_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -414,9 +464,21 @@ pub fn run_wgsl_gpu_benchmark(
     drop(mapped);
     staging_buf.unmap();
 
-    let cpu_ref = compute_cpu_reference(w1, w2, x, batch)?;
-    let cosine_sim_vs_cpu = cosine_similarity_f64(&gpu_out, &cpu_ref);
-    let checksum: f64 = gpu_out.iter().map(|&v| v as f64).sum();
+    let w1_unpacked = unpack_bitmat_f32(w1);
+    let w2_unpacked = w2_ref.map(unpack_bitmat_f32);
+    let cpu_ref = eval_ir_reference(
+        &ir,
+        x,
+        batch,
+        dim,
+        hidden,
+        &w1_unpacked,
+        w2_unpacked.as_deref(),
+    )
+    .map_err(|e| GpuError::UnsupportedPipeline(e.to_string()))?;
+
+    let metrics = compute_error_metrics(&gpu_out, &cpu_ref);
+    let checksum: f64 = gpu_out.iter().map(|&v| f64::from(v)).sum();
 
     Ok(GpuRunReport {
         adapter_name,
@@ -425,9 +487,37 @@ pub fn run_wgsl_gpu_benchmark(
         dim,
         hidden,
         wgsl_bytes,
-        elapsed_us,
-        cosine_sim_vs_cpu,
+        elapsed_us: stats.p50_us,
+        warmup_iters: WARMUP_ITERS,
+        timed_iters: TIMED_ITERS,
+        p50_us: stats.p50_us,
+        p90_us: stats.p90_us,
+        p99_us: stats.p99_us,
+        min_us: stats.min_us,
+        max_us: stats.max_us,
+        mean_us: stats.mean_us,
+        std_dev_us: stats.std_dev_us,
+        cosine_sim_vs_cpu: metrics.cosine_sim,
+        mae: metrics.mae,
+        rmse: metrics.rmse,
+        max_abs_err: metrics.max_abs_err,
+        rel_l2_err: metrics.rel_l2_err,
+        nan_count: metrics.nan_count,
+        inf_count: metrics.inf_count,
         output_len: gpu_out.len(),
         checksum,
     })
+}
+
+/// Runs a two-pass real WebGPU (`wgpu`) WGSL compute benchmark for [`AHSARE_FFN_V2`]
+/// (`RMSNorm -> BitMat158(w1) -> SiLU -> BitMat158(w2)`) using [`run_kernel_wgsl_benchmark`].
+pub fn run_wgsl_gpu_benchmark(
+    w1: &BitMat158,
+    w2: &BitMat158,
+    x: &[f32],
+    batch: usize,
+) -> Result<GpuRunReport, GpuError> {
+    let kernel = parse_ai_kernel(AHSARE_FFN_V2)
+        .map_err(|e| GpuError::UnsupportedPipeline(e.to_string()))?;
+    run_kernel_wgsl_benchmark(&kernel, w1, Some(w2), x, batch)
 }

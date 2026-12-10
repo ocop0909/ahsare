@@ -404,6 +404,119 @@ mod tests {
     }
 
     #[test]
+    fn test_bitmat158_tmac_simd_boundary_matrix() {
+        let dims = [
+            (1usize, 1usize),
+            (2, 3),
+            (7, 15),
+            (16, 17),
+            (31, 32),
+            (33, 63),
+            (64, 65),
+            (127, 128),
+            (129, 255),
+            (256, 257),
+        ];
+
+        for &batch in &[1usize, 3usize] {
+            for &(rows, cols) in &dims {
+                let dense = DenseMatF32::deterministic_init(rows, cols, 777 + (rows * cols) as u64);
+                let bitmat = BitMat158::from_f32_absmean(&dense.data, rows, cols).unwrap();
+                let x = make_deterministic_vec(batch * rows, 888 + batch as u64);
+
+                let mut expected = vec![0.0_f32; batch * cols];
+                bitmat.matmul_add_only(&x, batch, &mut expected).unwrap();
+
+                let mut actual = vec![99.0_f32; batch * cols];
+                bitmat.matmul_tmac_simd(&x, batch, &mut actual).unwrap();
+
+                assert_eq!(actual.len(), batch * cols);
+                for (i, &v) in actual.iter().enumerate() {
+                    assert!(!v.is_nan(), "NaN at index {i} for dims ({rows}, {cols}), batch {batch}");
+                    assert!(!v.is_infinite(), "Inf at index {i} for dims ({rows}, {cols}), batch {batch}");
+                }
+
+                let norm_sq: f64 = expected.iter().map(|&v| (v as f64) * (v as f64)).sum();
+                if norm_sq > 1e-6 {
+                    let cos = cosine_similarity(&expected, &actual);
+                    assert!(
+                        cos >= 0.990,
+                        "Cosine similarity {cos} < 0.990 for dims ({rows}, {cols}), batch {batch}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_bitmat158_tmac_simd_extreme_values() {
+        // 1. All-zero matrix -> exact zeros
+        let rows = 40;
+        let cols = 48;
+        let batch = 2;
+        let zeros = vec![0.0_f32; rows * cols];
+        let bitmat_zero = BitMat158::from_f32_absmean(&zeros, rows, cols).unwrap();
+        let x = make_deterministic_vec(batch * rows, 123);
+        let mut actual_zero = vec![99.0_f32; batch * cols];
+        bitmat_zero.matmul_tmac_simd(&x, batch, &mut actual_zero).unwrap();
+        assert_eq!(actual_zero, vec![0.0_f32; batch * cols]);
+
+        // 2. All-positive (+1 ternary) and all-negative (-1 ternary) on (65, 65) with batch = 2
+        let r65 = 65usize;
+        let c65 = 65usize;
+        let pos_data = vec![1.0_f32; r65 * c65];
+        let bitmat_pos = BitMat158::from_f32_absmean(&pos_data, r65, c65).unwrap();
+        let x65 = make_deterministic_vec(batch * r65, 456);
+
+        let mut expected_pos = vec![0.0_f32; batch * c65];
+        bitmat_pos.matmul_add_only(&x65, batch, &mut expected_pos).unwrap();
+        let mut actual_pos = vec![0.0_f32; batch * c65];
+        bitmat_pos.matmul_tmac_simd(&x65, batch, &mut actual_pos).unwrap();
+
+        let cos_pos = cosine_similarity(&expected_pos, &actual_pos);
+        assert!(cos_pos >= 0.995, "Positive matrix cosine similarity {cos_pos} < 0.995");
+        for (&e, &a) in expected_pos.iter().zip(actual_pos.iter()) {
+            if e.abs() > 1e-4 {
+                assert_eq!(e.signum(), a.signum(), "Sign mismatch: expected {e}, actual {a}");
+            }
+        }
+
+        let neg_data = vec![-1.0_f32; r65 * c65];
+        let bitmat_neg = BitMat158::from_f32_absmean(&neg_data, r65, c65).unwrap();
+        let mut expected_neg = vec![0.0_f32; batch * c65];
+        bitmat_neg.matmul_add_only(&x65, batch, &mut expected_neg).unwrap();
+        let mut actual_neg = vec![0.0_f32; batch * c65];
+        bitmat_neg.matmul_tmac_simd(&x65, batch, &mut actual_neg).unwrap();
+
+        let cos_neg = cosine_similarity(&expected_neg, &actual_neg);
+        assert!(cos_neg >= 0.995, "Negative matrix cosine similarity {cos_neg} < 0.995");
+
+        // 3. Very small inputs (1e-5) and large inputs (1e3)
+        let dense = DenseMatF32::deterministic_init(r65, c65, 789);
+        let bitmat = BitMat158::from_f32_absmean(&dense.data, r65, c65).unwrap();
+
+        for scale_val in &[1e-5_f32, 1e3_f32] {
+            let x_scaled: Vec<f32> = x65.iter().map(|&v| v * scale_val).collect();
+            let mut expected_s = vec![0.0_f32; batch * c65];
+            bitmat.matmul_add_only(&x_scaled, batch, &mut expected_s).unwrap();
+
+            let mut actual_s = vec![0.0_f32; batch * c65];
+            bitmat.matmul_tmac_simd(&x_scaled, batch, &mut actual_s).unwrap();
+
+            for (i, &v) in actual_s.iter().enumerate() {
+                assert!(!v.is_nan(), "NaN for scale {scale_val} at index {i}");
+                assert!(!v.is_infinite(), "Inf for scale {scale_val} at index {i}");
+            }
+
+            let norm_sq: f64 = expected_s.iter().map(|&v| (v as f64) * (v as f64)).sum();
+            if norm_sq > 1e-6 {
+                let cos_s = cosine_similarity(&expected_s, &actual_s);
+                assert!(cos_s >= 0.995, "Cosine similarity {cos_s} < 0.995 for scale {scale_val}");
+            }
+        }
+    }
+
+    #[test]
     fn test_fused_ffn_tmac_simd_parity() {
         for &(dim, hidden, tile_size, batch) in &[(256usize, 512usize, 64usize, 8usize), (65, 150, 32, 3)] {
             let w1_dense = DenseMatF32::deterministic_init(dim, hidden, 101 + dim as u64);

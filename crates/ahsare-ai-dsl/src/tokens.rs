@@ -1,14 +1,24 @@
+/// Concise high-level PyTorch FFN reference (without Triton tiling or 2-bit packing).
+pub const PYTORCH_HIGHLEVEL_FFN_REF: &str = "\
+def ffn(x, w1, w2):
+    x = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-5)
+    return torch.nn.functional.silu(x @ w1) @ w2";
+
 /// Comparison of LLM token footprint between reference PyTorch code and Ahsare AI-DSL.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TokenSavingsReport {
     /// Subword token count of the reference PyTorch/Triton implementation.
     pub pytorch_tokens: usize,
+    /// Subword token count of the concise high-level PyTorch reference.
+    pub pytorch_highlevel_tokens: usize,
     /// Subword token count of the Ahsare AI-DSL kernel.
     pub ahsare_tokens: usize,
     /// Absolute number of tokens saved (`pytorch_tokens - ahsare_tokens`).
     pub saved_tokens: usize,
-    /// Percentage reduction in token count relative to the PyTorch reference.
+    /// Percentage reduction in token count relative to the full PyTorch/Triton reference.
     pub savings_percent: f64,
+    /// Percentage reduction (or overhead if negative/zero) relative to concise high-level PyTorch.
+    pub savings_vs_highlevel_percent: f64,
 }
 
 /// Estimates BPE-like LLM subword token count for source code.
@@ -103,9 +113,10 @@ fn count_ident_subwords(ident: &str) -> usize {
     count.max(1)
 }
 
-/// Compares the subword token counts of PyTorch/Triton reference code vs. Ahsare AI-DSL.
+/// Compares the subword token counts of PyTorch/Triton and high-level PyTorch vs. Ahsare AI-DSL.
 pub fn compare_tokens(pytorch_src: &str, ahsare_src: &str) -> TokenSavingsReport {
     let pytorch_tokens = count_llm_tokens(pytorch_src);
+    let pytorch_highlevel_tokens = count_llm_tokens(PYTORCH_HIGHLEVEL_FFN_REF);
     let ahsare_tokens = count_llm_tokens(ahsare_src);
     let saved_tokens = pytorch_tokens.saturating_sub(ahsare_tokens);
     let savings_percent = if pytorch_tokens == 0 {
@@ -113,11 +124,20 @@ pub fn compare_tokens(pytorch_src: &str, ahsare_src: &str) -> TokenSavingsReport
     } else {
         (saved_tokens as f64 / pytorch_tokens as f64) * 100.0
     };
+    let savings_vs_highlevel_percent = if pytorch_highlevel_tokens == 0 {
+        0.0
+    } else {
+        ((pytorch_highlevel_tokens as f64 - ahsare_tokens as f64)
+            / pytorch_highlevel_tokens as f64)
+            * 100.0
+    };
 
     TokenSavingsReport {
         pytorch_tokens,
+        pytorch_highlevel_tokens,
         ahsare_tokens,
         saved_tokens,
         savings_percent,
+        savings_vs_highlevel_percent,
     }
 }
