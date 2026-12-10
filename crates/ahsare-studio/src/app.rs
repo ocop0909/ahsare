@@ -1,5 +1,6 @@
 //! GPU-accelerated (`eframe` + `wgpu`) desktop UI for Ahsare Studio.
 
+use crate::ai_studio;
 use crate::canvas;
 use crate::engine::{
     DesignerBlock, ExportTarget, FreeformTemplate, LiveAstOp, StudioEngine, StudioScenario,
@@ -98,8 +99,10 @@ impl ThemePalette {
 /// Top-level workspace mode selectable from the minimal Studio top bar.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Default)]
 pub enum StudioViewMode {
-    /// Default startup view: interactive 2D Living-World canvas with draggable cards & X-Ray PBE.
+    /// Default startup view: AI-First Bare-Metal Matrix IDE (`ahsare-ai-dsl` + `ahsare-matrix`).
     #[default]
+    AiBareMetal,
+    /// Interactive 2D Living-World canvas with draggable cards & X-Ray PBE.
     LivingWorld,
     /// Clean 2-pane bilingual Code Editor -> Live App workspace.
     CodeEditor,
@@ -110,7 +113,7 @@ pub enum StudioViewMode {
 /// Top-level `eframe::App` wrapping [`StudioEngine`] and guided scenario views.
 pub struct AhsareStudioApp {
     engine: StudioEngine,
-    /// Active top-level Studio view mode (defaults to [`StudioViewMode::LivingWorld`]).
+    /// Active top-level Studio view mode (defaults to [`StudioViewMode::AiBareMetal`]).
     pub view_mode: StudioViewMode,
     /// Whether the optional slide-in `🦴 Kod Röntgeni` AST & BLAKE3 drawer is open.
     pub show_xray_drawer: bool,
@@ -138,7 +141,7 @@ impl AhsareStudioApp {
 
         Self {
             engine,
-            view_mode: StudioViewMode::LivingWorld,
+            view_mode: StudioViewMode::AiBareMetal,
             show_xray_drawer: false,
             dark_mode,
             auto_tick: false,
@@ -188,6 +191,7 @@ impl AhsareStudioApp {
                     ui.separator();
 
                     for (mode, label_tr, label_en) in [
+                        (StudioViewMode::AiBareMetal, "⚡ AI Bare-Metal", "⚡ AI Bare-Metal"),
                         (StudioViewMode::LivingWorld, "✨ Canlı Dünya", "✨ Living World"),
                         (StudioViewMode::CodeEditor, "✍️ Kod Editörü", "✍️ Code Editor"),
                         (StudioViewMode::AdvancedLabs, "🔧 Gelişmiş Lab", "🔧 Advanced Labs"),
@@ -2554,6 +2558,14 @@ impl eframe::App for AhsareStudioApp {
                     })),
             )
             .show(ctx, |ui| match self.view_mode {
+                StudioViewMode::AiBareMetal => {
+                    ai_studio::draw_ai_bare_metal(
+                        ui,
+                        &mut self.engine.ai_bare_metal,
+                        self.engine.lang,
+                        self.dark_mode,
+                    );
+                }
                 StudioViewMode::LivingWorld => {
                     living_world::draw_living_world(
                         ui,
@@ -2722,7 +2734,7 @@ mod tests {
     use super::StudioViewMode;
 
     #[test]
-    fn default_startup_view_mode_is_living_world() {
-        assert_eq!(StudioViewMode::default(), StudioViewMode::LivingWorld);
+    fn default_startup_view_mode_is_ai_bare_metal() {
+        assert_eq!(StudioViewMode::default(), StudioViewMode::AiBareMetal);
     }
 }

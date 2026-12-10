@@ -1,5 +1,6 @@
-//! Ahsare Studio — 120 FPS GPU-accelerated Sovereign Binary IDE.
+//! Ahsare Studio v2.0 — AI-First Bare-Metal Matrix IDE.
 
+mod ai_studio;
 mod app;
 mod canvas;
 mod engine;
@@ -30,7 +31,7 @@ fn main() {
     };
 
     if let Err(err) = eframe::run_native(
-        "Ahsare Studio v1.0 — 120 FPS Sovereign Binary IDE",
+        "Ahsare Studio v2.0 — AI-First Bare-Metal Matrix IDE",
         native_options,
         Box::new(|cc| Ok(Box::new(AhsareStudioApp::new(cc)))),
     ) {

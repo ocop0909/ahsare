@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+ahsare-ai-dsl.workspace = true
 ahsare-ast.workspace = true
 ahsare-store.workspace = true
 ahsare-types.workspace = true
@@ -15,6 +16,7 @@ ahsare-codegen.workspace = true
 ahsare-mlir.workspace = true
 ahsare-polyglot.workspace = true
 ahsare-cegis.workspace = true
+ahsare-matrix.workspace = true
 ahsare-mesh.workspace = true
 ahsare-lang.workspace = true
 ahsare-net.workspace = true

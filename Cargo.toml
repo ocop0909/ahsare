@@ -22,13 +22,16 @@ members = [
     "crates/ahsare-p2p",
     "crates/ahsare-workspace",
     "crates/ahsare-pbe",
+    "crates/ahsare-matrix",
+    "crates/ahsare-ai-dsl",
+    "crates/ahsare-bench",
     "crates/ahsare-cli",
     "crates/ahsare-studio",
 ]
 
 [workspace.package]
 edition = "2021"
-version = "1.3.0"
+version = "2.0.0"
 
 [workspace.dependencies]
 blake3 = "1.5"
@@ -61,3 +64,6 @@ ahsare-llvm = { path = "crates/ahsare-llvm" }
 ahsare-p2p = { path = "crates/ahsare-p2p" }
 ahsare-workspace = { path = "crates/ahsare-workspace" }
 ahsare-pbe = { path = "crates/ahsare-pbe" }
+ahsare-matrix = { path = "crates/ahsare-matrix" }
+ahsare-ai-dsl = { path = "crates/ahsare-ai-dsl" }
+ahsare-bench = { path = "crates/ahsare-bench" }

@@ -1,5 +1,6 @@
 //! Headless-testable core engine driving Ahsare Studio and `--headless-check`.
 
+use crate::ai_studio::{AiBareMetalState, PRESET_BAD_SHAPE_TEST, PRESET_FUSED_TERNARY_FFN};
 use crate::living_world::LivingWorldState;
 use ahsare_ast::{BinOp, CapabilityMask, Expr, FnDef, NodeHash, Ownership, Param, TypeExpr};
 use ahsare_cegis::{CegisSynthesizer, IntentSpec, SynthesizedResult};
@@ -918,6 +919,8 @@ pub struct StudioEngine {
     pub workspace_check: WorkspaceCheckState,
     /// Default view: Interactive 2D Tangible Living-World Canvas & X-Ray PBE Rule Engine.
     pub living_world: LivingWorldState,
+    /// New v2.0 default view: AI-First Bare-Metal Matrix IDE (`ahsare-ai-dsl` + `ahsare-matrix`).
+    pub ai_bare_metal: AiBareMetalState,
 }
 
 impl StudioEngine {
@@ -1104,6 +1107,7 @@ impl StudioEngine {
             llvm_export: LlvmExportState::default(),
             workspace_check: WorkspaceCheckState::default(),
             living_world: LivingWorldState::new(),
+            ai_bare_metal: AiBareMetalState::new(),
         };
 
         engine.rebuild_and_hot_patch()?;
@@ -2912,8 +2916,54 @@ rota GET "/api/durum": "Canlı Sayaç: {sayac}"
             return Err("LivingWorld rewind_to_step(0) failed".to_string());
         }
 
+        // 24. AI-First Bare-Metal Matrix IDE (ahsare-ai-dsl + ahsare-matrix)
+        if engine
+            .ai_bare_metal
+            .shape_proof
+            .as_ref()
+            .is_none_or(|p| !p.verified)
+        {
+            return Err("AiBareMetalState default AHSARE_FFN_V2 failed shape proof".to_string());
+        }
+        let token_save_pct = engine.ai_bare_metal.token_report.savings_percent;
+        if token_save_pct < 75.0 {
+            return Err(format!(
+                "expected AI-DSL token savings >= 75%, got {token_save_pct:.2}%"
+            ));
+        }
+
+        // Verify compile-time ShapeMismatch catches w2:t158[D,D]
+        engine.ai_bare_metal.apply_source(PRESET_BAD_SHAPE_TEST);
+        if engine.ai_bare_metal.shape_proof.is_some() || engine.ai_bare_metal.error_msg.is_none() {
+            return Err("AiBareMetalState failed to reject bad [D,D] shape".to_string());
+        }
+        engine.ai_bare_metal.apply_source(PRESET_FUSED_TERNARY_FFN);
+        if engine
+            .ai_bare_metal
+            .shape_proof
+            .as_ref()
+            .is_none_or(|p| !p.verified)
+        {
+            return Err("AiBareMetalState failed to re-verify AHSARE_FFN_V2".to_string());
+        }
+
+        // Verify live CPU matrix benchmarks & BitMat158 16x RAM reduction
+        let bench = engine.ai_bare_metal.run_live_benchmark()?.clone();
+        if bench.bitmat_ram_ratio < 15.9 || bench.bitmat_ram_ratio > 16.1 {
+            return Err(format!(
+                "expected BitMat158 ~16x RAM reduction, got {:.3}x",
+                bench.bitmat_ram_ratio
+            ));
+        }
+
+        // Verify -O3 -march=native clang compile & execution
+        let bare_report = engine.ai_bare_metal.compile_and_run_native()?.clone();
+        if bare_report.binary_size_bytes == 0 || !bare_report.checksum.is_finite() {
+            return Err("AiBareMetalState bare-metal compile/run produced invalid report".to_string());
+        }
+
         Ok(format!(
-            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B | wasm={}B | smt=ok | llvm_elf={}B | p2p_peers=3 | ws_tests=ok | pbe=ok | living_world=ok",
+            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B | wasm={}B | smt=ok | llvm_elf={}B | p2p_peers=3 | ws_tests=ok | pbe=ok | living_world=ok | ai_dsl=ok | token_save={:.1}% | t158_ram=16x",
             &mul_synth.proof_hash.to_hex()[..12],
             engine.last_compile_ms,
             abs_diff_synth.counterexamples_pruned,
@@ -2922,7 +2972,8 @@ rota GET "/api/durum": "Canlı Sayaç: {sayac}"
             targets.energy.estimated_pj,
             web_report.size_bytes,
             wasm_report.size_bytes,
-            llvm_elf_report.binary_size_bytes
+            llvm_elf_report.binary_size_bytes,
+            token_save_pct
         ))
     }
 }

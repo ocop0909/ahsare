@@ -234,6 +234,17 @@ fn main() {
 
             commands::cmd_serve(&file, port)
         }
+        "bench" => {
+            commands::cmd_bench()
+        }
+        "ai-check" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing file argument for 'ai-check'");
+                commands::print_help();
+                std::process::exit(1);
+            }
+            commands::cmd_ai_check(&args[2])
+        }
         unknown => {
             eprintln!("Error: Unknown command '{}'", unknown);
             commands::print_help();

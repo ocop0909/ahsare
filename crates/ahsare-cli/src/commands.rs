@@ -57,8 +57,8 @@ pub type Result<T> = std::result::Result<T, CliError>;
 
 /// Prints bilingual usage and version information.
 pub fn print_help() {
-    println!("ahsare 1.0.0 - The Ahsare Programming Language & Workspace");
-    println!("Ahsare Programlama Dili ve Çalışma Alanı v1.0.0\n");
+    println!("ahsare 2.0.0 - The Ahsare Programming Language & Workspace");
+    println!("Ahsare Programlama Dili ve Çalışma Alanı v2.0.0\n");
     println!("Usage / Kullanım:");
     println!("  ahsare new <dir>                         Create a new Ahsare project / Yeni proje oluştur");
     println!("  ahsare check <file.ahs>                  Type check and verify an Ahsare source file / Kod kontrolü");
@@ -70,11 +70,13 @@ pub fn print_help() {
     println!("    Targets / Hedefler: android, ios, webgpu, mcu, llvm-native");
     println!("  ahsare inspect <file.ahsr> [--lang tr|en]  Inspect a binary .ahsr AST bundle / İncele");
     println!("  ahsare serve <file.ahs> [--port 8080]    Serve interactive UI & API routes / Sunucu başlat");
+    println!("  ahsare bench                             Run full Ahsare v2.0 benchmark suite / Başarım testi");
+    println!("  ahsare ai-check <file.ahs>               Parse and verify an AI-DSL kernel / Yapay zeka çekirdek kontrolü");
     println!("  ahsare version                           Print version information / Sürüm bilgisi");
 }
 
 pub fn print_version() {
-    println!("ahsare 1.0.0");
+    println!("ahsare 2.0.0");
 }
 
 /// Creates a new Ahsare project directory with ahsare.toml and main.ahs, lowering to main.ahsr.
@@ -813,3 +815,56 @@ mod tests {
         server.shutdown();
     }
 }
+
+/// Runs the full benchmark suite and prints the summary report table.
+pub fn cmd_bench() -> Result<()> {
+    let report = ahsare_bench::run_full_benchmark();
+    print!("{}", report.format_table());
+    Ok(())
+}
+
+/// Parses an AI-DSL file, verifies symbolic shapes, computes BLAKE3 hash, token savings, and C preview.
+pub fn cmd_ai_check(file_path: &str) -> Result<()> {
+    let path = Path::new(file_path);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(file_path.to_string()));
+    }
+    let source = std::fs::read_to_string(path)?;
+    let kernel = ahsare_ai_dsl::parse_ai_kernel(&source).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let proof = ahsare_ai_dsl::verify_shapes(&kernel).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let tokens = ahsare_ai_dsl::compare_tokens(ahsare_ai_dsl::PYTORCH_FFN_REF, &source);
+    let c_preview = ahsare_ai_dsl::emit_bare_metal_c(&kernel);
+
+    let hash_hex = kernel.kernel_hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+
+    println!("AI-DSL Kernel Check Passed for '{}'", path.display());
+    println!("  Kernel Name: {}", kernel.name);
+    println!("  Kernel Hash (BLAKE3): 0x{hash_hex}");
+    println!("  Verified Steps ({}):", proof.steps.len());
+    for step in &proof.steps {
+        println!("    - {step}");
+    }
+    println!("  Token Savings vs PyTorch: {:.2}% ({}/{})", tokens.savings_percent, tokens.ahsare_tokens, tokens.pytorch_tokens);
+    println!("  Generated Bare-Metal C Preview (first 10 lines):");
+    for line in c_preview.lines().take(10) {
+        println!("    {line}");
+    }
+
+    Ok(())
+}
+
+    #[test]
+    fn test_cmd_bench_and_ai_check() {
+        // 1. Test cmd_bench
+        assert!(cmd_bench().is_ok());
+
+        // 2. Test cmd_ai_check with a temporary .ahs file
+        let tmp = std::env::temp_dir().join(format!("ahsare_test_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ahs_file = tmp.join("ffn.ahs");
+        std::fs::write(&ahs_file, ahsare_ai_dsl::AHSARE_FFN_V2).unwrap();
+
+        assert!(cmd_ai_check(ahs_file.to_str().unwrap()).is_ok());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
