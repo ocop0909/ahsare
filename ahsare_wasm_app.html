@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ahsare WebAssembly: hesapla_cekirdek</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top, #1e293b 0%, var(--bg) 65%);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      padding: 1.5rem;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.75rem;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
+    }
+    h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.5rem;
+    }
+    .subtitle {
+      margin: 0 0 1.25rem;
+      color: var(--muted);
+      font-size: 0.925rem;
+    }
+    .field {
+      margin-bottom: 1rem;
+    }
+    label {
+      display: block;
+      margin-bottom: 0.35rem;
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+    input {
+      width: 100%;
+      padding: 0.65rem 0.8rem;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      font-size: 1rem;
+    }
+    button {
+      width: 100%;
+      margin-top: 0.5rem;
+      padding: 0.75rem 1rem;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #082f49;
+      font-weight: 700;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    button:hover {
+      background: var(--accent-hover);
+    }
+    .result-box {
+      margin-top: 1.25rem;
+      padding: 0.9rem 1rem;
+      border-radius: 10px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-all;
+    }
+    .meta {
+      margin-top: 0.75rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Ahsare WebAssembly: hesapla_cekirdek</h1>
+    <p class="subtitle">Exported WebAssembly function: <code>hesapla_cekirdek</code> (55 bytes)</p>
+    <form id="wasm-form">
+      <div class="field"><label for="arg-0">Input a (i64)</label><input id="arg-0" name="a" type="number" step="1" value="19" required /></div><div class="field"><label for="arg-1">Input b (i64)</label><input id="arg-1" name="b" type="number" step="1" value="23" required /></div>
+      <button type="submit" id="execute-btn">Execute</button>
+    </form>
+    <div class="result-box" id="result">Loading WebAssembly module...</div>
+    <div class="meta">Powered by Ahsare Binary WebAssembly 1.0 Encoder</div>
+  </main>
+  <script>
+    const WASM_BASE64 = "AGFzbQEAAAABBwFgAn5+AX4DAgEABxQBEGhlc2FwbGFfY2VraXJkZWsAAAoKAQgAIAAgAXwPCw==";
+    const FN_NAME = "hesapla_cekirdek";
+    const PARAM_COUNT = 2;
+
+    function decodeBase64(b64) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    let wasmInstance = null;
+    const resultEl = document.getElementById("result");
+
+    async function initWasm() {
+      try {
+        const bytes = decodeBase64(WASM_BASE64);
+        const instantiated = await WebAssembly.instantiate(bytes, {});
+        wasmInstance = instantiated.instance;
+        resultEl.textContent = "Ready. Enter inputs and click Execute.";
+      } catch (err) {
+        resultEl.textContent = "WebAssembly load failed: " + err.message;
+      }
+    }
+
+    document.getElementById("wasm-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!wasmInstance) {
+        resultEl.textContent = "WebAssembly module not ready yet.";
+        return;
+      }
+      try {
+        const args = [];
+        for (let i = 0; i < PARAM_COUNT; i++) {
+          const raw = document.getElementById("arg-" + i).value.trim() || "0";
+          args.push(BigInt(raw));
+        }
+        const fn = wasmInstance.exports[FN_NAME];
+        const output = fn(...args);
+        resultEl.textContent = "Result: " + output.toString();
+      } catch (err) {
+        resultEl.textContent = "Execution error: " + err.message;
+      }
+    });
+
+    initWasm();
+  </script>
+</body>
+</html>

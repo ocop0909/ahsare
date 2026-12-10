@@ -131,7 +131,10 @@ impl fmt::Display for Value {
             Value::Bool(b) => write!(f, "{b}"),
             Value::Str(s) => write!(f, "{s}"),
             Value::Unit => write!(f, "()"),
-            Value::Qty { raw, label, .. } => write!(f, "{raw} {label}"),
+            Value::Qty { raw, label, .. } => {
+                let clean = if *raw == 0.0 { 0.0 } else { *raw };
+                write!(f, "{clean} {label}")
+            }
             Value::List(items) => {
                 f.write_str("[")?;
                 for (i, item) in items.iter().enumerate() {

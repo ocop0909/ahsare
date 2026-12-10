@@ -85,6 +85,17 @@ impl AhsareInterpreter {
             )?;
             init_vars.insert(g.name.clone(), val);
         }
+        for v in &program.views {
+            let mut view_scopes = vec![HashMap::new()];
+            interp.init_view_state_vars(
+                &v.body,
+                &mut view_scopes,
+                &mut init_vars,
+                false,
+                &program.models,
+                host_ctx,
+            )?;
+        }
 
         interp.program = program;
         interp.vars = init_vars;
@@ -115,6 +126,17 @@ impl AhsareInterpreter {
                 )?;
                 next_vars.insert(g.name.clone(), val);
             }
+        }
+        for v in &new_program.views {
+            let mut view_scopes = vec![HashMap::new()];
+            self.init_view_state_vars(
+                &v.body,
+                &mut view_scopes,
+                &mut next_vars,
+                true,
+                &new_program.models,
+                host_ctx,
+            )?;
         }
 
         self.program = new_program;
@@ -356,11 +378,106 @@ impl AhsareInterpreter {
                     nodes.append(&mut branch_nodes);
                 }
                 UiStmt::Stmt(s) => {
+                    if let Stmt::Assign { name, value, .. } = s {
+                        let in_local = scopes.iter().any(|f| f.contains_key(name));
+                        if !in_local {
+                            if !self.vars.contains_key(name) {
+                                let val = self.eval_expr(value, scopes, 0)?;
+                                self.vars.insert(name.clone(), val);
+                            }
+                            continue;
+                        }
+                    }
                     let _ = self.exec_stmt(s, scopes, 0, ExecCtx::host())?;
                 }
             }
         }
         Ok(nodes)
+    }
+
+    fn init_view_state_vars(
+        &mut self,
+        stmts: &[UiStmt],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        target_vars: &mut BTreeMap<String, Value>,
+        use_live_vars: bool,
+        models: &[ModelDecl],
+        ctx: ExecCtx<'_>,
+    ) -> Result<(), LangError> {
+        for stmt in stmts {
+            match stmt {
+                UiStmt::Stmt(Stmt::Let { name, value, .. }) => {
+                    let val = self.eval_expr_inner(
+                        value,
+                        scopes,
+                        Some(target_vars),
+                        Some(models),
+                        0,
+                        ctx,
+                    )?;
+                    if let Some(frame) = scopes.last_mut() {
+                        frame.insert(name.clone(), val);
+                    }
+                }
+                UiStmt::Stmt(Stmt::Assign { name, value, .. }) => {
+                    let in_local = scopes.iter().any(|s| s.contains_key(name));
+                    if !in_local && !target_vars.contains_key(name) {
+                        if use_live_vars {
+                            if let Some(live_val) = self.vars.get(name).cloned() {
+                                target_vars.insert(name.clone(), live_val);
+                                continue;
+                            }
+                        }
+                        let val = self.eval_expr_inner(
+                            value,
+                            scopes,
+                            Some(target_vars),
+                            Some(models),
+                            0,
+                            ctx,
+                        )?;
+                        target_vars.insert(name.clone(), val);
+                    }
+                }
+                UiStmt::Container { children, .. } => {
+                    scopes.push(HashMap::new());
+                    let res = self.init_view_state_vars(
+                        children,
+                        scopes,
+                        target_vars,
+                        use_live_vars,
+                        models,
+                        ctx,
+                    );
+                    scopes.pop();
+                    res?;
+                }
+                UiStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let c = self
+                        .eval_expr_inner(cond, scopes, Some(target_vars), Some(models), 0, ctx)?
+                        .as_bool()?;
+                    scopes.push(HashMap::new());
+                    let branch = if c { then_body } else { else_body };
+                    let res = self.init_view_state_vars(
+                        branch,
+                        scopes,
+                        target_vars,
+                        use_live_vars,
+                        models,
+                        ctx,
+                    );
+                    scopes.pop();
+                    res?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn exec_stmts(

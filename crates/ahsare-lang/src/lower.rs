@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 /// Lowers a parsed [`surf::Program`] into an [`AstModule`] suitable for `.ahsr` encoding.
 pub fn lower_to_binary_ast(program: &surf::Program, module_name: &str) -> AstModule {
-    let globals: HashSet<String> = program.globals.iter().map(|g| g.name.clone()).collect();
+    let mut globals: HashSet<String> = program.globals.iter().map(|g| g.name.clone()).collect();
+    for v in &program.views {
+        collect_view_globals(&v.body, &mut globals);
+    }
     let mut fn_hashes: HashMap<String, NodeHash> = HashMap::new();
     let mut functions = Vec::with_capacity(program.functions.len());
 
@@ -506,6 +509,28 @@ fn lower_expr(
                 target_hash: NodeHash::from_blake3(name.as_bytes()),
                 args: lowered_args,
             }
+        }
+    }
+}
+
+fn collect_view_globals(stmts: &[surf::UiStmt], globals: &mut HashSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            surf::UiStmt::Stmt(surf::Stmt::Assign { name, .. }) => {
+                globals.insert(name.clone());
+            }
+            surf::UiStmt::Container { children, .. } => {
+                collect_view_globals(children, globals);
+            }
+            surf::UiStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_view_globals(then_body, globals);
+                collect_view_globals(else_body, globals);
+            }
+            _ => {}
         }
     }
 }

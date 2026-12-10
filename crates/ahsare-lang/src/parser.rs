@@ -133,6 +133,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Kw(Keyword::View) => {
                     views.push(self.parse_view_decl()?);
                 }
+                TokenKind::Ident(s) if s == "sayfa" || s == "page" => {
+                    views.push(self.parse_view_decl()?);
+                }
                 TokenKind::Kw(Keyword::Route) => {
                     routes.push(self.parse_route_decl()?);
                 }
@@ -310,12 +313,31 @@ impl<'a> Parser<'a> {
 
     fn parse_view_decl(&mut self) -> Result<ViewDecl, LangError> {
         let line = self.line();
-        self.advance(); // view / ekran
-        let name = self.expect_ident("view")?;
-        if matches!(self.peek_kind(), TokenKind::LParen) {
-            self.advance();
-            self.expect_kind(&TokenKind::RParen, ")")?;
-        }
+        let kw_tok = self.advance(); // view / ekran / sayfa / page
+        let name = match self.peek_kind().clone() {
+            TokenKind::Str(parts) => {
+                self.advance();
+                extract_literal_string(&parts, line, "View title")?
+            }
+            TokenKind::Ident(ident) => {
+                self.advance();
+                if matches!(self.peek_kind(), TokenKind::LParen) {
+                    self.advance();
+                    self.expect_kind(&TokenKind::RParen, ")")?;
+                }
+                ident
+            }
+            TokenKind::Colon => match kw_tok.kind {
+                TokenKind::Ident(s) => s,
+                _ => "View".to_string(),
+            },
+            other => {
+                return Err(LangError::ParseError {
+                    line,
+                    msg: format!("Expected view/page title or name, found {other:?}"),
+                });
+            }
+        };
         self.expect_kind(&TokenKind::Colon, ":")?;
         let body = self.parse_ui_block()?;
         Ok(ViewDecl { name, body, line })
@@ -327,7 +349,7 @@ impl<'a> Parser<'a> {
         let method = self.expect_ident("HTTP method")?.to_ascii_uppercase();
         let path_line = self.line();
         let path = match self.advance().kind {
-            TokenKind::Str(parts) => extract_literal_string(&parts, path_line)?,
+            TokenKind::Str(parts) => extract_literal_string(&parts, path_line, "Route path")?,
             other => {
                 return Err(LangError::ParseError {
                     line: path_line,
@@ -347,15 +369,14 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt_block(&mut self) -> Result<Vec<Stmt>, LangError> {
         if !matches!(self.peek_kind(), TokenKind::Newline) {
-            let single = self.parse_stmt()?;
-            return Ok(vec![single]);
+            return self.parse_stmt_line();
         }
         self.skip_newlines();
         self.expect_kind(&TokenKind::Indent, "indented block")?;
         let mut stmts = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
-            stmts.push(self.parse_stmt()?);
+            stmts.extend(self.parse_stmt_line()?);
             self.skip_newlines();
         }
         if matches!(self.peek_kind(), TokenKind::Dedent) {
@@ -364,28 +385,35 @@ impl<'a> Parser<'a> {
         Ok(stmts)
     }
 
-    fn parse_stmt(&mut self) -> Result<Stmt, LangError> {
+    fn parse_stmt_line(&mut self) -> Result<Vec<Stmt>, LangError> {
+        if matches!(
+            self.peek_kind(),
+            TokenKind::Kw(Keyword::If) | TokenKind::Kw(Keyword::While) | TokenKind::Kw(Keyword::For)
+        ) {
+            return Ok(vec![self.parse_block_stmt()?]);
+        }
+        let mut stmts = Vec::new();
+        loop {
+            stmts.push(self.parse_single_stmt()?);
+            if matches!(self.peek_kind(), TokenKind::Semicolon) {
+                self.advance();
+                if matches!(
+                    self.peek_kind(),
+                    TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+                ) {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        self.consume_newline_or_eof()?;
+        Ok(stmts)
+    }
+
+    fn parse_block_stmt(&mut self) -> Result<Stmt, LangError> {
         let line = self.line();
         match self.peek_kind() {
-            TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
-                self.advance();
-                let name = self.expect_ident("variable")?;
-                let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
-                    self.advance();
-                    Some(self.parse_type_ann()?)
-                } else {
-                    None
-                };
-                self.expect_kind(&TokenKind::Eq, "=")?;
-                let value = self.parse_expr()?;
-                self.consume_newline_or_eof()?;
-                Ok(Stmt::Let {
-                    name,
-                    ty,
-                    value,
-                    line,
-                })
-            }
             TokenKind::Kw(Keyword::If) => self.parse_if_stmt(),
             TokenKind::Kw(Keyword::While) => {
                 self.advance();
@@ -417,24 +445,48 @@ impl<'a> Parser<'a> {
                     line,
                 })
             }
+            _ => unreachable!(),
+        }
+    }
+
+    fn parse_single_stmt(&mut self) -> Result<Stmt, LangError> {
+        let line = self.line();
+        match self.peek_kind() {
+            TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
+                self.advance();
+                let name = self.expect_ident("variable")?;
+                let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    Some(self.parse_type_ann()?)
+                } else {
+                    None
+                };
+                self.expect_kind(&TokenKind::Eq, "=")?;
+                let value = self.parse_expr()?;
+                Ok(Stmt::Let {
+                    name,
+                    ty,
+                    value,
+                    line,
+                })
+            }
             TokenKind::Kw(Keyword::Return) => {
                 self.advance();
                 let value = if matches!(
                     self.peek_kind(),
-                    TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+                    TokenKind::Newline
+                        | TokenKind::Dedent
+                        | TokenKind::Eof
+                        | TokenKind::Semicolon
+                        | TokenKind::RParen
                 ) {
                     None
                 } else {
                     Some(self.parse_expr()?)
                 };
-                self.consume_newline_or_eof()?;
                 Ok(Stmt::Return { value, line })
             }
-            _ => {
-                let stmt = self.parse_assign_or_expr_stmt(line)?;
-                self.consume_newline_or_eof()?;
-                Ok(stmt)
-            }
+            _ => self.parse_assign_or_expr_stmt(line),
         }
     }
 
@@ -513,16 +565,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ui_block(&mut self) -> Result<Vec<UiStmt>, LangError> {
+        let mut stmts = Vec::new();
         if !matches!(self.peek_kind(), TokenKind::Newline) {
-            let single = self.parse_ui_stmt()?;
-            return Ok(vec![single]);
+            self.parse_ui_stmt_into(&mut stmts)?;
+            return Ok(stmts);
         }
         self.skip_newlines();
         self.expect_kind(&TokenKind::Indent, "indented view block")?;
-        let mut stmts = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
-            stmts.push(self.parse_ui_stmt()?);
+            self.parse_ui_stmt_into(&mut stmts)?;
             self.skip_newlines();
         }
         if matches!(self.peek_kind(), TokenKind::Dedent) {
@@ -531,140 +583,191 @@ impl<'a> Parser<'a> {
         Ok(stmts)
     }
 
-    fn parse_ui_stmt(&mut self) -> Result<UiStmt, LangError> {
+    fn parse_one_arg_ui_expr(&mut self) -> Result<Expr, LangError> {
+        let has_parens = matches!(self.peek_kind(), TokenKind::LParen);
+        if has_parens {
+            self.advance();
+        }
+        let expr = self.parse_expr()?;
+        if has_parens {
+            self.expect_kind(&TokenKind::RParen, ")")?;
+        }
+        self.consume_newline_or_eof()?;
+        Ok(expr)
+    }
+
+    fn parse_ui_stmt_into(&mut self, out: &mut Vec<UiStmt>) -> Result<(), LangError> {
         let line = self.line();
         if matches!(self.peek_kind(), TokenKind::Kw(Keyword::If)) {
-            return self.parse_ui_if();
+            out.push(self.parse_ui_if()?);
+            return Ok(());
         }
-        if matches!(
-            self.peek_kind(),
-            TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var)
-        ) {
-            return Ok(UiStmt::Stmt(self.parse_stmt()?));
+        if matches!(self.peek_kind(), TokenKind::Kw(Keyword::Sync)) {
+            self.advance();
+            let _ = self.match_kw(Keyword::Var) || self.match_kw(Keyword::Let);
+            let name = self.expect_ident("state variable")?;
+            if matches!(self.peek_kind(), TokenKind::Colon) {
+                self.advance();
+                let _ = self.parse_type_ann()?;
+            }
+            self.expect_kind(&TokenKind::Eq, "=")?;
+            let value = self.parse_expr()?;
+            self.consume_newline_or_eof()?;
+            out.push(UiStmt::Stmt(Stmt::Assign { name, value, line }));
+            return Ok(());
         }
 
-        if let TokenKind::Ident(name) = self.peek_kind().clone() {
-            match name.as_str() {
-                "Card" | "VStack" | "HStack" => {
-                    self.advance();
-                    if matches!(self.peek_kind(), TokenKind::LParen) {
+        if !matches!(
+            self.peek_n(1),
+            TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq
+        ) {
+            if let TokenKind::Ident(name) = self.peek_kind().clone() {
+                match name.as_str() {
+                    "Card" | "card" | "kart" | "VStack" | "vstack" | "HStack" | "hstack" => {
+                        let canonical = match name.as_str() {
+                            "Card" | "card" | "kart" => "Card".to_string(),
+                            "VStack" | "vstack" => "VStack".to_string(),
+                            "HStack" | "hstack" => "HStack".to_string(),
+                            _ => unreachable!(),
+                        };
                         self.advance();
-                        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-                            let _ = self.parse_expr()?;
-                            if matches!(self.peek_kind(), TokenKind::Comma) {
-                                self.advance();
-                            } else {
-                                break;
+                        if matches!(self.peek_kind(), TokenKind::LParen) {
+                            self.advance();
+                            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                                let _ = self.parse_expr()?;
+                                if matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
                             }
+                            self.expect_kind(&TokenKind::RParen, ")")?;
                         }
-                        self.expect_kind(&TokenKind::RParen, ")")?;
-                    }
-                    self.expect_kind(&TokenKind::Colon, ":")?;
-                    let children = self.parse_ui_block()?;
-                    return Ok(UiStmt::Container {
-                        kind: name,
-                        children,
-                        line,
-                    });
-                }
-                "Title" => {
-                    self.advance();
-                    self.expect_kind(&TokenKind::LParen, "(")?;
-                    let expr = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::RParen, ")")?;
-                    self.consume_newline_or_eof()?;
-                    return Ok(UiStmt::Title { expr, line });
-                }
-                "Text" => {
-                    self.advance();
-                    self.expect_kind(&TokenKind::LParen, "(")?;
-                    let expr = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::RParen, ")")?;
-                    self.consume_newline_or_eof()?;
-                    return Ok(UiStmt::Text { expr, line });
-                }
-                "Badge" => {
-                    self.advance();
-                    self.expect_kind(&TokenKind::LParen, "(")?;
-                    let expr = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::RParen, ")")?;
-                    self.consume_newline_or_eof()?;
-                    return Ok(UiStmt::Badge { expr, line });
-                }
-                "Button" => {
-                    self.advance();
-                    self.expect_kind(&TokenKind::LParen, "(")?;
-                    let label = self.parse_expr()?;
-                    let action = if matches!(self.peek_kind(), TokenKind::Comma) {
-                        self.advance();
-                        let act = self.parse_button_action()?;
-                        self.expect_kind(&TokenKind::RParen, ")")?;
-                        self.consume_newline_or_eof()?;
-                        act
-                    } else {
-                        self.expect_kind(&TokenKind::RParen, ")")?;
                         self.expect_kind(&TokenKind::Colon, ":")?;
-                        let stmts = self.parse_stmt_block()?;
-                        ButtonAction::Stmts(stmts)
-                    };
-                    return Ok(UiStmt::Button {
-                        label,
-                        action,
-                        line,
-                    });
-                }
-                "Slider" => {
-                    self.advance();
-                    self.expect_kind(&TokenKind::LParen, "(")?;
-                    let label = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::Comma, ",")?;
-                    let var_name = self.expect_ident("slider variable")?;
-                    self.expect_kind(&TokenKind::Comma, ",")?;
-                    let min_or_range = self.parse_expr()?;
-                    let (min, max) = match min_or_range {
-                        Expr::Range { start, end, .. } => (*start, *end),
-                        min => {
-                            if matches!(self.peek_kind(), TokenKind::DotDot) {
-                                self.advance();
-                            } else {
-                                self.expect_kind(&TokenKind::Comma, "..")?;
-                            }
-                            let max = self.parse_expr()?;
-                            (min, max)
+                        let children = self.parse_ui_block()?;
+                        out.push(UiStmt::Container {
+                            kind: canonical,
+                            children,
+                            line,
+                        });
+                        return Ok(());
+                    }
+                    "Title" | "başlık" | "heading" => {
+                        self.advance();
+                        let expr = self.parse_one_arg_ui_expr()?;
+                        out.push(UiStmt::Title { expr, line });
+                        return Ok(());
+                    }
+                    "Text" | "yazı" | "label" => {
+                        self.advance();
+                        let expr = self.parse_one_arg_ui_expr()?;
+                        out.push(UiStmt::Text { expr, line });
+                        return Ok(());
+                    }
+                    "Badge" | "rozet" | "badge" => {
+                        self.advance();
+                        let expr = self.parse_one_arg_ui_expr()?;
+                        out.push(UiStmt::Badge { expr, line });
+                        return Ok(());
+                    }
+                    "Button" | "düğme" | "button" => {
+                        self.advance();
+                        let has_parens = matches!(self.peek_kind(), TokenKind::LParen);
+                        if has_parens {
+                            self.advance();
                         }
-                    };
-                    self.expect_kind(&TokenKind::RParen, ")")?;
-                    self.consume_newline_or_eof()?;
-                    return Ok(UiStmt::Slider {
-                        label,
-                        var_name,
-                        min,
-                        max,
-                        line,
-                    });
+                        let label = self.parse_expr()?;
+                        let action = if matches!(self.peek_kind(), TokenKind::Comma) {
+                            self.advance();
+                            let act = self.parse_button_action(has_parens)?;
+                            if has_parens {
+                                self.expect_kind(&TokenKind::RParen, ")")?;
+                            }
+                            self.consume_newline_or_eof()?;
+                            act
+                        } else {
+                            if has_parens {
+                                self.expect_kind(&TokenKind::RParen, ")")?;
+                            }
+                            self.expect_kind(&TokenKind::Colon, ":")?;
+                            let stmts = self.parse_stmt_block()?;
+                            ButtonAction::Stmts(stmts)
+                        };
+                        out.push(UiStmt::Button {
+                            label,
+                            action,
+                            line,
+                        });
+                        return Ok(());
+                    }
+                    "Slider" | "kaydırıcı" | "slider" => {
+                        self.advance();
+                        let has_parens = matches!(self.peek_kind(), TokenKind::LParen);
+                        if has_parens {
+                            self.advance();
+                        }
+                        let label = self.parse_expr()?;
+                        self.expect_kind(&TokenKind::Comma, ",")?;
+                        let var_name = self.expect_ident("slider variable")?;
+                        self.expect_kind(&TokenKind::Comma, ",")?;
+                        let min_or_range = self.parse_expr()?;
+                        let (min, max) = match min_or_range {
+                            Expr::Range { start, end, .. } => (*start, *end),
+                            min => {
+                                if matches!(self.peek_kind(), TokenKind::DotDot) {
+                                    self.advance();
+                                } else {
+                                    self.expect_kind(&TokenKind::Comma, "..")?;
+                                }
+                                let max = self.parse_expr()?;
+                                (min, max)
+                            }
+                        };
+                        if has_parens {
+                            self.expect_kind(&TokenKind::RParen, ")")?;
+                        }
+                        self.consume_newline_or_eof()?;
+                        out.push(UiStmt::Slider {
+                            label,
+                            var_name,
+                            min,
+                            max,
+                            line,
+                        });
+                        return Ok(());
+                    }
+                    "Progress" | "çubuk" | "meter" => {
+                        self.advance();
+                        let has_parens = matches!(self.peek_kind(), TokenKind::LParen);
+                        if has_parens {
+                            self.advance();
+                        }
+                        let label = self.parse_expr()?;
+                        self.expect_kind(&TokenKind::Comma, ",")?;
+                        let value = self.parse_expr()?;
+                        self.expect_kind(&TokenKind::Comma, ",")?;
+                        let max = self.parse_expr()?;
+                        if has_parens {
+                            self.expect_kind(&TokenKind::RParen, ")")?;
+                        }
+                        self.consume_newline_or_eof()?;
+                        out.push(UiStmt::Progress {
+                            label,
+                            value,
+                            max,
+                            line,
+                        });
+                        return Ok(());
+                    }
+                    _ => {}
                 }
-                "Progress" => {
-                    self.advance();
-                    self.expect_kind(&TokenKind::LParen, "(")?;
-                    let label = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::Comma, ",")?;
-                    let value = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::Comma, ",")?;
-                    let max = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::RParen, ")")?;
-                    self.consume_newline_or_eof()?;
-                    return Ok(UiStmt::Progress {
-                        label,
-                        value,
-                        max,
-                        line,
-                    });
-                }
-                _ => {}
             }
         }
 
-        Ok(UiStmt::Stmt(self.parse_stmt()?))
+        for stmt in self.parse_stmt_line()? {
+            out.push(UiStmt::Stmt(stmt));
+        }
+        Ok(())
     }
 
     fn parse_ui_if(&mut self) -> Result<UiStmt, LangError> {
@@ -694,7 +797,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_button_action(&mut self) -> Result<ButtonAction, LangError> {
+    fn parse_button_action(&mut self, in_parens: bool) -> Result<ButtonAction, LangError> {
         if matches!(self.peek_kind(), TokenKind::PipePipe) {
             self.advance();
         } else if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "do")
@@ -703,13 +806,25 @@ impl<'a> Parser<'a> {
             self.advance();
             self.advance();
         }
-        let stmt = self.parse_inline_action_stmt()?;
-        Ok(ButtonAction::Stmts(vec![stmt]))
-    }
-
-    fn parse_inline_action_stmt(&mut self) -> Result<Stmt, LangError> {
-        let line = self.line();
-        self.parse_assign_or_expr_stmt(line)
+        let mut stmts = Vec::new();
+        loop {
+            stmts.push(self.parse_single_stmt()?);
+            if matches!(self.peek_kind(), TokenKind::Semicolon) {
+                self.advance();
+                if (in_parens && matches!(self.peek_kind(), TokenKind::RParen))
+                    || (!in_parens
+                        && matches!(
+                            self.peek_kind(),
+                            TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+                        ))
+                {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(ButtonAction::Stmts(stmts))
     }
 
     fn parse_expr(&mut self) -> Result<Expr, LangError> {
@@ -1099,7 +1214,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn extract_literal_string(parts: &[StrPart], line: usize) -> Result<String, LangError> {
+fn extract_literal_string(parts: &[StrPart], line: usize, ctx: &str) -> Result<String, LangError> {
     if parts.is_empty() {
         return Ok(String::new());
     }
@@ -1110,7 +1225,7 @@ fn extract_literal_string(parts: &[StrPart], line: usize) -> Result<String, Lang
     }
     Err(LangError::ParseError {
         line,
-        msg: "Route path cannot contain `{...}` interpolation".into(),
+        msg: format!("{ctx} cannot contain `{{...}}` interpolation"),
     })
 }
 

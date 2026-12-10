@@ -934,3 +934,319 @@ fn show(p):
         Err(LangError::SecretLeak(_))
     ));
 }
+
+#[test]
+fn pure_turkish_kafe_siparis_example_ui_routes_and_hot_reload() {
+    let src = include_str!("../../../examples/kafe_siparis.ahs");
+    let mut interp = AhsareInterpreter::from_source(src).expect("kafe_siparis.ahs should parse");
+
+    let ui0 = interp.render_ui().unwrap();
+    assert_eq!(
+        ui0,
+        vec![
+            UiNode::Title("☕ Ahsare Kafe — Canlı Kasa".into()),
+            UiNode::Badge("Sipariş: 0 | Brüt: 0 USD | İndirim: 0 USD".into()),
+            UiNode::Progress {
+                label: "Günlük Hedef (200 USD)".into(),
+                value: 0.0,
+                max: 200.0,
+            },
+            UiNode::Button {
+                id: 0,
+                label: "☕ Kahve Ekle (+12 USD)".into(),
+            },
+            UiNode::Button {
+                id: 1,
+                label: "🥐 Kruvasan (+5 USD)".into(),
+            },
+            UiNode::Button {
+                id: 2,
+                label: "🏷️ 2 USD İndirim".into(),
+            },
+            UiNode::Button {
+                id: 3,
+                label: "🔄 Kasayı Sıfırla".into(),
+            },
+        ]
+    );
+
+    // Click Kahve (+12 USD, +1 adet)
+    interp.dispatch_ui_action(0).unwrap();
+    assert_eq!(
+        interp.get_var("ciro"),
+        Some(&Value::Qty {
+            raw: 12.0,
+            dim: DimVec::USD,
+            label: "USD".into(),
+        })
+    );
+    assert_eq!(interp.get_var("adet"), Some(&Value::Int(1)));
+
+    // Click Kruvasan (+5 USD, +1 adet) -> 17 USD, 2
+    interp.dispatch_ui_action(1).unwrap();
+    assert_eq!(
+        interp.get_var("ciro"),
+        Some(&Value::Qty {
+            raw: 17.0,
+            dim: DimVec::USD,
+            label: "USD".into(),
+        })
+    );
+    assert_eq!(interp.get_var("adet"), Some(&Value::Int(2)));
+
+    // Click 2 USD İndirim -> net progress = 15.0
+    interp.dispatch_ui_action(2).unwrap();
+    let ui1 = interp.render_ui().unwrap();
+    assert_eq!(
+        ui1[1],
+        UiNode::Badge("Sipariş: 2 | Brüt: 17 USD | İndirim: 2 USD".into())
+    );
+    assert_eq!(
+        ui1[2],
+        UiNode::Progress {
+            label: "Günlük Hedef (200 USD)".into(),
+            value: 15.0,
+            max: 200.0,
+        }
+    );
+
+    // Route reflects live state declared inside `sayfa`
+    assert_eq!(
+        interp.eval_route("GET", "/api/ciro").unwrap(),
+        "Ciro: 17 USD | Sipariş: 2"
+    );
+
+    // Hot reload preserves live `ciro`, `adet`, and `indirim`, while registering new `bahsis`
+    let reloaded = r#"
+sayfa "☕ Ahsare Kafe":
+    ciro = 0 USD
+    adet = 0
+    indirim = 0 USD
+    bahsis = 3 USD
+
+    başlık "☕ Ahsare Kafe — v2"
+    yazı "Bahşiş: {bahsis}"
+    rozet "Sipariş: {adet} | Brüt: {ciro} | İndirim: {indirim}"
+    çubuk "Günlük Hedef (200 USD)", ciro - indirim, 200
+    kart:
+        düğme "🔄 Kasayı Sıfırla": ciro = 0 USD; adet = 0; indirim = 0 USD
+"#;
+    interp.hot_reload_source(reloaded).unwrap();
+    assert_eq!(
+        interp.get_var("ciro"),
+        Some(&Value::Qty {
+            raw: 17.0,
+            dim: DimVec::USD,
+            label: "USD".into(),
+        })
+    );
+    assert_eq!(interp.get_var("adet"), Some(&Value::Int(2)));
+    assert_eq!(
+        interp.get_var("indirim"),
+        Some(&Value::Qty {
+            raw: 2.0,
+            dim: DimVec::USD,
+            label: "USD".into(),
+        })
+    );
+    assert_eq!(
+        interp.get_var("bahsis"),
+        Some(&Value::Qty {
+            raw: 3.0,
+            dim: DimVec::USD,
+            label: "USD".into(),
+        })
+    );
+    let ui2 = interp.render_ui().unwrap();
+    assert_eq!(ui2[0], UiNode::Title("☕ Ahsare Kafe — v2".into()));
+    assert_eq!(ui2[1], UiNode::Text("Bahşiş: 3 USD".into()));
+    assert_eq!(
+        ui2[2],
+        UiNode::Badge("Sipariş: 2 | Brüt: 17 USD | İndirim: 2 USD".into())
+    );
+
+    // Reset button inside `kart:` resets all live state
+    interp.dispatch_ui_action(0).unwrap();
+    assert_eq!(
+        interp.get_var("ciro"),
+        Some(&Value::Qty {
+            raw: 0.0,
+            dim: DimVec::USD,
+            label: "USD".into(),
+        })
+    );
+    assert_eq!(interp.get_var("adet"), Some(&Value::Int(0)));
+}
+
+#[test]
+fn pure_english_page_with_optional_parens_and_multi_stmt_buttons() {
+    let src = r#"
+page "☕ Cafe":
+    total = 0 USD
+    count = 0
+    tip = 5
+
+    heading "☕ Cafe Register"
+    label "Welcome"
+    badge "Orders: {count} | Total: {total}"
+    meter "Daily Goal", total, 100
+    slider "Tip (%)", tip, 0..30
+    card:
+        button "Add": total += 10 USD; count += 1
+        button("Reset"):
+            total = 0 USD
+            count = 0
+
+route GET "/api/total":
+    "Total: {total} | Count: {count}"
+"#;
+
+    let mut interp = AhsareInterpreter::from_source(src).expect("English page should parse");
+    let ui0 = interp.render_ui().unwrap();
+    assert_eq!(
+        ui0,
+        vec![
+            UiNode::Title("☕ Cafe Register".into()),
+            UiNode::Text("Welcome".into()),
+            UiNode::Badge("Orders: 0 | Total: 0 USD".into()),
+            UiNode::Progress {
+                label: "Daily Goal".into(),
+                value: 0.0,
+                max: 100.0,
+            },
+            UiNode::Slider {
+                var_name: "tip".into(),
+                label: "Tip (%)".into(),
+                current: 5,
+                min: 0,
+                max: 30,
+            },
+            UiNode::Container {
+                kind: "Card".into(),
+                children: vec![
+                    UiNode::Button {
+                        id: 0,
+                        label: "Add".into(),
+                    },
+                    UiNode::Button {
+                        id: 1,
+                        label: "Reset".into(),
+                    },
+                ],
+            },
+        ]
+    );
+
+    interp.dispatch_ui_action(0).unwrap();
+    interp.dispatch_ui_action(0).unwrap();
+    assert_eq!(
+        interp.eval_route("GET", "/api/total").unwrap(),
+        "Total: 20 USD | Count: 2"
+    );
+
+    let ui1 = interp.render_ui().unwrap();
+    assert_eq!(
+        ui1[2],
+        UiNode::Badge("Orders: 2 | Total: 20 USD".into())
+    );
+    assert_eq!(
+        ui1[3],
+        UiNode::Progress {
+            label: "Daily Goal".into(),
+            value: 20.0,
+            max: 100.0,
+        }
+    );
+
+    // Indented block button resets state
+    interp.dispatch_ui_action(1).unwrap();
+    assert_eq!(
+        interp.eval_route("GET", "/api/total").unwrap(),
+        "Total: 0 USD | Count: 0"
+    );
+
+    // Hot reload preserves live state
+    interp.dispatch_ui_action(0).unwrap();
+    interp.hot_reload_source(src).unwrap();
+    assert_eq!(
+        interp.eval_route("GET", "/api/total").unwrap(),
+        "Total: 10 USD | Count: 1"
+    );
+}
+
+#[test]
+fn bilingual_ui_keywords_parens_and_dimension_safety() {
+    // Both parenthesized and unparenthesized Turkish/English UI forms + comma-action `düğme`
+    let src = r#"
+sayfa:
+    puan = 10
+    bakiye = 0 USD
+
+    başlık("Başlık Parantezli")
+    yazı("Alt metin")
+    rozet("Durum: {puan}")
+    çubuk("İlerleme", bakiye, 50)
+    kaydırıcı("Puan", puan, 0..100)
+    düğme "Artır", || bakiye += 25 USD; puan += 5
+
+page:
+    heading("Heading With Parens")
+    label("Body")
+    badge("OK")
+    meter("Meter", 5, 10)
+    slider("Level", puan, 0..10)
+"#;
+    let mut interp = AhsareInterpreter::from_source(src).unwrap();
+    let ui = interp.render_ui().unwrap();
+    assert_eq!(ui[0], UiNode::Title("Başlık Parantezli".into()));
+    assert_eq!(ui[1], UiNode::Text("Alt metin".into()));
+    assert_eq!(ui[2], UiNode::Badge("Durum: 10".into()));
+    assert_eq!(
+        ui[3],
+        UiNode::Progress {
+            label: "İlerleme".into(),
+            value: 0.0,
+            max: 50.0,
+        }
+    );
+    assert_eq!(
+        ui[4],
+        UiNode::Slider {
+            var_name: "puan".into(),
+            label: "Puan".into(),
+            current: 10,
+            min: 0,
+            max: 100,
+        }
+    );
+    assert_eq!(
+        ui[5],
+        UiNode::Button {
+            id: 0,
+            label: "Artır".into(),
+        }
+    );
+    assert_eq!(ui[6], UiNode::Title("Heading With Parens".into()));
+
+    interp.dispatch_ui_action(0).unwrap();
+    assert_eq!(interp.get_var("puan"), Some(&Value::Int(15)));
+    assert_eq!(
+        interp.get_var("bakiye"),
+        Some(&Value::Qty {
+            raw: 25.0,
+            dim: DimVec::USD,
+            label: "USD".into(),
+        })
+    );
+
+    // Static dimension mismatch inside `sayfa` button action must still be rejected
+    let bad_dim = r#"
+sayfa "Hatalı":
+    ciro = 0 USD
+    düğme "Bozuk": ciro += 5 Meter
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(bad_dim),
+        Err(LangError::DimensionMismatch { .. })
+    ));
+}

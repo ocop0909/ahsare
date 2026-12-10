@@ -39,6 +39,16 @@ pub struct NativeLlvmReport {
     pub llvm_ir_bytes: usize,
 }
 
+pub fn resolve_exe_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if path.extension().is_none() || path.extension().unwrap().is_empty() {
+            return path.with_extension("exe");
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Emits LLVM IR via `ahsare_mlir::emit_llvm_ir`, appends a `@printf` declaration
 /// and `@main` entrypoint calling `func` with `(sample_a, sample_b)` (or 0/1 args),
 /// compiles the `.ll` IR with `clang` (`-O3` or `-Oz`), runs the resulting binary,
@@ -69,13 +79,15 @@ pub fn compile_llvm_ir_native(
     ));
     std::fs::write(&temp_ll_path, &full_ir)?;
 
+    let resolved_out = resolve_exe_path(output_path);
+
     let compile_res = Command::new("clang")
         .arg(opt.clang_flag())
         .arg("-x")
         .arg("ir")
         .arg(&temp_ll_path)
         .arg("-o")
-        .arg(output_path)
+        .arg(&resolved_out)
         .output();
 
     let _ = std::fs::remove_file(&temp_ll_path);
@@ -101,8 +113,8 @@ pub fn compile_llvm_ir_native(
         }));
     }
 
-    let binary_size_bytes = std::fs::metadata(output_path)?.len();
-    let run_out = Command::new(output_path).output()?;
+    let binary_size_bytes = std::fs::metadata(&resolved_out)?.len();
+    let run_out = Command::new(&resolved_out).output()?;
     if !run_out.status.success() {
         return Err(LlvmError::ClangFailed(format!(
             "compiled binary exited with status {}",
@@ -111,7 +123,7 @@ pub fn compile_llvm_ir_native(
     }
 
     Ok(NativeLlvmReport {
-        output_path: output_path.to_path_buf(),
+        output_path: resolved_out,
         binary_size_bytes,
         stdout_output: String::from_utf8_lossy(&run_out.stdout).to_string(),
         llvm_ir_bytes,
@@ -163,7 +175,7 @@ fn build_executable_llvm_ir(
     }
     out.push_str(
         &format!(
-            "\n@.ahsare_fmt_ld = private unnamed_addr constant [5 x i8] c\"%ld\\0A\\00\", align 1\n\
+            "\n@.ahsare_fmt_ld = private unnamed_addr constant [6 x i8] c\"%lld\\0A\\00\", align 1\n\
              declare i32 @printf(ptr, ...)\n\n\
              define i32 @main() {{\n\
              entry:\n\

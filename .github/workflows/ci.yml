@@ -17,9 +17,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux windowing libraries
+      - name: Install Linux windowing libraries & clang
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev
+        run: sudo apt-get update && sudo apt-get install -y clang libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev
       - name: Run workspace tests
         run: cargo test --workspace --all-targets
       - name: Verify Ahsare Studio headless pipeline

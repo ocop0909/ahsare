@@ -256,6 +256,19 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         init_checker.globals.insert(g.name.clone(), final_ty);
     }
 
+    // Pre-register direct state declarations inside `sayfa` / `page` / `view` / `ekran`
+    for v in &program.views {
+        let mut view_init_checker = Checker {
+            fn_sigs: &fn_sigs,
+            models: &models,
+            globals: &mut globals,
+            scopes: vec![HashMap::new()],
+            caller_name: None,
+            caller_caps: CapabilityMask(!0),
+        };
+        view_init_checker.collect_view_state_vars(&v.body)?;
+    }
+
     // Check functions
     for f in &program.functions {
         let mut checker = Checker {
@@ -377,10 +390,11 @@ impl<'a> Checker<'a> {
                 Ok(None)
             }
             Stmt::Assign { name, value, .. } => {
-                if self.lookup_var(name).is_none() {
-                    return Err(LangError::UnknownSymbol(name.clone()));
-                }
+                let existing_ty = self
+                    .lookup_var(name)
+                    .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
                 let val_ty = self.check_expr(value)?;
+                check_type_compat(&existing_ty, &val_ty, "=")?;
                 self.set_var_type(name, val_ty)?;
                 Ok(None)
             }
@@ -590,14 +604,17 @@ impl<'a> Checker<'a> {
                     let lty = self.check_expr(label)?;
                     let vty = self.check_expr(value)?;
                     let mty = self.check_expr(max)?;
-                    if lty.is_secret() || vty.is_secret() || mty.is_secret() {
+                    if lty.contains_secret() || vty.contains_secret() || mty.contains_secret() {
                         return Err(LangError::SecretLeak(
                             "Cannot expose secret value in Progress bar".into(),
                         ));
                     }
                 }
                 UiStmt::Container { children, .. } => {
-                    self.check_ui_stmts(children)?;
+                    self.scopes.push(HashMap::new());
+                    let res = self.check_ui_stmts(children);
+                    self.scopes.pop();
+                    res?;
                 }
                 UiStmt::If {
                     cond,
@@ -611,12 +628,77 @@ impl<'a> Checker<'a> {
                             "Cannot branch UI `if` on secret value".into(),
                         ));
                     }
-                    self.check_ui_stmts(then_body)?;
-                    self.check_ui_stmts(else_body)?;
+                    self.scopes.push(HashMap::new());
+                    let res_t = self.check_ui_stmts(then_body);
+                    self.scopes.pop();
+                    res_t?;
+                    self.scopes.push(HashMap::new());
+                    let res_e = self.check_ui_stmts(else_body);
+                    self.scopes.pop();
+                    res_e?;
                 }
                 UiStmt::Stmt(stmt) => {
+                    if let Stmt::Assign { name, value, .. } = stmt {
+                        if self.lookup_var(name).is_none() {
+                            let val_ty = self.check_expr(value)?;
+                            self.globals.insert(name.clone(), val_ty);
+                            continue;
+                        }
+                    }
                     let _ = self.check_stmt(stmt)?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_view_state_vars(&mut self, stmts: &[UiStmt]) -> Result<(), LangError> {
+        for stmt in stmts {
+            match stmt {
+                UiStmt::Stmt(Stmt::Let {
+                    name, ty, value, ..
+                }) => {
+                    let val_ty = self.check_expr(value)?;
+                    let final_ty = match ty {
+                        Some(ann) => {
+                            let expected = StaticType::from_ann(ann);
+                            check_type_compat(&expected, &val_ty, "=")?;
+                            expected
+                        }
+                        None => val_ty,
+                    };
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.insert(name.clone(), final_ty);
+                    }
+                }
+                UiStmt::Stmt(Stmt::Assign { name, value, .. }) => {
+                    let in_local = self.scopes.iter().any(|s| s.contains_key(name));
+                    if !in_local && !self.globals.contains_key(name) {
+                        let val_ty = self.check_expr(value)?;
+                        self.globals.insert(name.clone(), val_ty);
+                    }
+                }
+                UiStmt::Container { children, .. } => {
+                    self.scopes.push(HashMap::new());
+                    let res = self.collect_view_state_vars(children);
+                    self.scopes.pop();
+                    res?;
+                }
+                UiStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.scopes.push(HashMap::new());
+                    let res_t = self.collect_view_state_vars(then_body);
+                    self.scopes.pop();
+                    res_t?;
+                    self.scopes.push(HashMap::new());
+                    let res_e = self.collect_view_state_vars(else_body);
+                    self.scopes.pop();
+                    res_e?;
+                }
+                _ => {}
             }
         }
         Ok(())

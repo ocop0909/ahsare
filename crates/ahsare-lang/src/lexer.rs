@@ -79,6 +79,7 @@ pub enum TokenKind {
     LBrace,
     RBrace,
     Colon,
+    Semicolon,
     Comma,
     Dot,
     DotDot,
@@ -235,6 +236,13 @@ fn lex_with_base_line(
                 ':' => {
                     tokens.push(Token {
                         kind: TokenKind::Colon,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                ';' => {
+                    tokens.push(Token {
+                        kind: TokenKind::Semicolon,
                         line: line_no,
                     });
                     pos += 1;

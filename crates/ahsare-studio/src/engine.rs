@@ -99,6 +99,8 @@ impl StudioScenario {
 /// Starter templates available in the Freeform Live IDE (Tab 0).
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub enum FreeformTemplate {
+    /// Clean 14-line pure-Turkish/English café POS register (`sayfa`/`page`, `USD`, `çubuk`/`meter`, `rota`/`route`).
+    KafeKasasi,
     /// 5-10 line Turkish live counter with `ekran`, `Button`, `Slider`, and `rota GET`.
     TurkishCounter,
     /// Dimensional unit protection demo (`USD`, `Meter`, `Second`, `Slider`).
@@ -111,7 +113,8 @@ pub enum FreeformTemplate {
 
 impl FreeformTemplate {
     /// All starter templates in display order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
+        Self::KafeKasasi,
         Self::TurkishCounter,
         Self::UnitBudgetUsd,
         Self::LiveHttpApi,
@@ -121,21 +124,64 @@ impl FreeformTemplate {
     /// Bilingual chip label for the template selector.
     pub const fn label(self, lang: Lang) -> &'static str {
         match (self, lang) {
-            (Self::TurkishCounter, Lang::Tr) => "🇹🇷 5 Satır Canlı Sayaç",
-            (Self::TurkishCounter, Lang::En) => "🇹🇷 5-Line Live Counter",
-            (Self::UnitBudgetUsd, Lang::Tr) => "💰 Bütçe & Birim Koruması (USD)",
-            (Self::UnitBudgetUsd, Lang::En) => "💰 Budget & Unit Guard (USD)",
-            (Self::LiveHttpApi, Lang::Tr) => "🌐 Canlı HTTP API + Görev Paneli",
-            (Self::LiveHttpApi, Lang::En) => "🌐 Live HTTP API + Task Panel",
-            (Self::ModelTableJson, Lang::Tr) => "📋 Görev Modeli, Döngü & JSON",
-            (Self::ModelTableJson, Lang::En) => "📋 Model, Loop & JSON",
+            (Self::KafeKasasi, Lang::Tr) => "☕ Kafe Kasası",
+            (Self::KafeKasasi, Lang::En) => "☕ Cafe Register",
+            (Self::TurkishCounter, Lang::Tr) => "🇹🇷 Canlı Sayaç",
+            (Self::TurkishCounter, Lang::En) => "🇹🇷 Live Counter",
+            (Self::UnitBudgetUsd, Lang::Tr) => "💰 USD Bütçe",
+            (Self::UnitBudgetUsd, Lang::En) => "💰 USD Budget",
+            (Self::LiveHttpApi, Lang::Tr) => "🌐 HTTP API",
+            (Self::LiveHttpApi, Lang::En) => "🌐 HTTP API",
+            (Self::ModelTableJson, Lang::Tr) => "📋 Model & JSON",
+            (Self::ModelTableJson, Lang::En) => "📋 Model & JSON",
         }
     }
 
-    /// Validated bilingual Ahsare source code for this starter template.
+    /// Validated default (Turkish) Ahsare source code for this starter template.
     pub const fn source(self) -> &'static str {
-        match self {
-            Self::TurkishCounter => {
+        self.source_for(Lang::Tr)
+    }
+
+    /// Validated bilingual Ahsare source code for this starter template in the given language.
+    pub const fn source_for(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::KafeKasasi, Lang::Tr) => {
+                r#"sayfa "☕ Ahsare Kafe":
+    ciro = 0 USD
+    adet = 0
+    indirim = 0 USD
+
+    başlık "☕ Ahsare Kafe — Canlı Kasa"
+    rozet "Sipariş: {adet} | Brüt: {ciro} | İndirim: {indirim}"
+    çubuk "Günlük Hedef (200 USD)", ciro - indirim, 200
+    düğme "☕ Kahve Ekle (+12 USD)": ciro += 12 USD; adet += 1
+    düğme "🥐 Kruvasan (+5 USD)": ciro += 5 USD; adet += 1
+    düğme "🏷️ 2 USD İndirim": indirim += 2 USD
+    düğme "🔄 Kasayı Sıfırla": ciro = 0 USD; adet = 0; indirim = 0 USD
+
+rota GET "/api/ciro":
+    "Ciro: {ciro} | Sipariş: {adet}"
+"#
+            }
+            (Self::KafeKasasi, Lang::En) => {
+                r#"page "☕ Ahsare Cafe":
+    revenue = 0 USD
+    orders = 0
+    discount = 0 USD
+
+    heading "☕ Ahsare Cafe — Live Register"
+    badge "Orders: {orders} | Gross: {revenue} | Discount: {discount}"
+    meter "Daily Goal (200 USD)", revenue - discount, 200
+    button "☕ Add Coffee (+12 USD)": revenue += 12 USD; orders += 1
+    button "🥐 Croissant (+5 USD)": revenue += 5 USD; orders += 1
+    button "🏷️ 2 USD Discount": discount += 2 USD
+    button "🔄 Reset Register": revenue = 0 USD; orders = 0; discount = 0 USD
+
+route GET "/api/ciro":
+    "Revenue: {revenue} | Orders: {orders}"
+"#
+            }
+            (Self::TurkishCounter, _) => {
                 r#"eşzamanlı sayac = 0
 eşzamanlı hedef = 10
 
@@ -153,7 +199,7 @@ rota GET "/api/sayac": "Canlı Sayaç: {sayac}"
 rota GET "/api/durum": "Canlı Sayaç: {sayac}"
 "#
             }
-            Self::UnitBudgetUsd => {
+            (Self::UnitBudgetUsd, _) => {
                 r#"eşzamanlı adet = 5
 değişken birim_fiyat = 120 USD
 değişken mesafe = 100.0 Meter
@@ -177,7 +223,7 @@ ekran ButceEkrani():
 rota GET "/api/durum": "Bütçe={birim_fiyat * adet} Hız={hiz_hesapla()}"
 "#
             }
-            Self::LiveHttpApi => {
+            (Self::LiveHttpApi, _) => {
                 r#"eşzamanlı gorev_sayisi = 3
 eşzamanlı oncelik = 5
 
@@ -200,7 +246,7 @@ route POST "/api/artir":
     return "artirildi -> gorevler={gorev_sayisi}"
 "#
             }
-            Self::ModelTableJson => {
+            (Self::ModelTableJson, _) => {
                 r#"yapı Gorev:
     ad: Metin
     puan: Tam = 10
@@ -254,9 +300,9 @@ pub struct FreeformIdeState {
 }
 
 impl FreeformIdeState {
-    /// Initializes the Freeform Live IDE with the default Turkish live counter template.
+    /// Initializes the Freeform Live IDE with the default clean Kafe Kasası showcase.
     pub fn initial() -> Result<Self, String> {
-        let tpl = FreeformTemplate::TurkishCounter;
+        let tpl = FreeformTemplate::KafeKasasi;
         let source = tpl.source().to_string();
         let t0 = Instant::now();
         let interpreter = AhsareInterpreter::from_source(&source)
@@ -1747,10 +1793,33 @@ impl StudioEngine {
         }
     }
 
-    /// Loads one of the 1-click starter templates into the Freeform Live IDE and applies it.
+    /// Loads one of the 1-click starter templates into the Freeform Live IDE and applies it
+    /// using the engine's current language (`self.lang`).
     pub fn load_freeform_template(&mut self, tpl: FreeformTemplate) {
         self.freeform.active_template = tpl;
-        self.apply_freeform_source(tpl.source());
+        let src = tpl.source_for(self.lang);
+        self.apply_freeform_source(src);
+    }
+
+    /// Reloads the currently active starter template in `self.lang`.
+    pub fn reload_freeform_template(&mut self) {
+        let tpl = self.freeform.active_template;
+        self.load_freeform_template(tpl);
+    }
+
+    /// Switches the Studio UI language (`Lang::Tr` / `Lang::En`) and, if the freeform editor
+    /// still matches the unmodified starter template of the previous language, automatically
+    /// switches the editor source to the new language.
+    pub fn set_language(&mut self, lang: Lang) {
+        let prev_lang = self.lang;
+        self.lang = lang;
+        if prev_lang != lang {
+            let tpl = self.freeform.active_template;
+            let prev_default = tpl.source_for(prev_lang).trim();
+            if self.freeform.source.trim() == prev_default {
+                self.load_freeform_template(tpl);
+            }
+        }
     }
 
     /// Renders the live `UiNode` tree from the active freeform Ahsare interpreter.
@@ -2501,7 +2570,33 @@ impl StudioEngine {
             return Err(".ahsr reload semantic hash mismatch".to_string());
         }
 
-        // 13. Freeform Turkish AhsareInterpreter + action dispatch + state-preserving hot_reload (ahsare-lang)
+        // 13. Default KafeKasasi + Freeform Turkish AhsareInterpreter + action dispatch + state-preserving hot_reload (ahsare-lang)
+        let kafe_ui_before = engine.render_freeform_ui()?;
+        if kafe_ui_before.is_empty() {
+            return Err("expected non-empty KafeKasasi freeform UI".to_string());
+        }
+        engine.dispatch_freeform_action(0);
+        let kafe_ui_after = engine.render_freeform_ui()?;
+        if !format!("{kafe_ui_after:?}").contains("Sipariş: 1 | Brüt: 12 USD") {
+            return Err(format!(
+                "expected KafeKasasi action 0 to increment order and revenue, got {kafe_ui_after:?}"
+            ));
+        }
+        {
+            let mut interp = engine
+                .freeform
+                .interpreter
+                .lock()
+                .map_err(|_| "freeform interpreter lock failed".to_string())?;
+            let ciro = interp
+                .eval_route("GET", "/api/ciro")
+                .map_err(|e| format!("GET /api/ciro failed: {e}"))?;
+            if ciro != "Ciro: 12 USD | Sipariş: 1" {
+                return Err(format!("unexpected /api/ciro output: {ciro}"));
+            }
+        }
+
+        engine.load_freeform_template(FreeformTemplate::TurkishCounter);
         let ui_before = engine.render_freeform_ui()?;
         if ui_before.is_empty() {
             return Err("expected non-empty freeform UI".to_string());
@@ -3488,7 +3583,7 @@ ekran AnaEkran():
         let html = std::fs::read_to_string(&html_path).expect("read exported html");
         let _ = std::fs::remove_file(&html_path);
         assert!(html.contains("<!DOCTYPE html>"));
-        assert!(html.contains("Canlı Sayaç: 1"));
+        assert!(html.contains("Sipariş: 1 | Brüt: 12 USD"));
         assert!(html.contains("updateState"));
 
         // Load UnitBudgetUsd (contains a function `hiz_hesapla`) and export .ahsr bundle
@@ -3704,6 +3799,43 @@ ekran AnaEkran():
         let _ = std::fs::remove_file(&elf_path);
         assert!(elf_bytes.starts_with(b"\x7fELF"));
         assert_eq!(elf_report.stdout_output.trim(), "42");
+    }
+
+    #[test]
+    fn kafe_kasasi_bilingual_tr_en_and_set_language() {
+        let mut engine = StudioEngine::new().expect("engine init");
+        assert_eq!(engine.freeform.active_template, FreeformTemplate::KafeKasasi);
+        assert_eq!(
+            engine.freeform.source.trim(),
+            FreeformTemplate::KafeKasasi.source_for(Lang::Tr).trim()
+        );
+
+        // Turkish KafeKasasi interaction + /api/ciro route
+        engine.dispatch_freeform_action(0); // +12 USD coffee
+        engine.dispatch_freeform_action(1); // +5 USD croissant
+        engine.dispatch_freeform_action(2); // +2 USD discount
+        let tr_ui = format!("{:?}", engine.render_freeform_ui().expect("render TR kafe"));
+        assert!(tr_ui.contains("Sipariş: 2 | Brüt: 17 USD | İndirim: 2 USD"));
+
+        // Switch language to English while source is unmodified -> auto-loads English page
+        engine.set_language(Lang::En);
+        assert_eq!(engine.lang, Lang::En);
+        assert!(engine.freeform.last_error.is_none());
+        assert!(engine.freeform.source.contains("page \"☕ Ahsare Cafe\":"));
+        engine.dispatch_freeform_action(0); // +12 USD coffee
+        let en_ui = format!("{:?}", engine.render_freeform_ui().expect("render EN kafe"));
+        assert!(en_ui.contains("Orders: 1 | Gross: 12 USD | Discount: 0 USD"));
+        {
+            let mut interp = engine.freeform.interpreter.lock().expect("lock");
+            let route_res = interp.eval_route("GET", "/api/ciro").expect("EN /api/ciro");
+            assert_eq!(route_res, "Revenue: 12 USD | Orders: 1");
+        }
+
+        // Custom user edit must NOT be overwritten on language toggle
+        let custom = "page \"Custom\":\n    heading \"My Shop\"\n";
+        engine.apply_freeform_source(custom);
+        engine.set_language(Lang::Tr);
+        assert_eq!(engine.freeform.source, custom);
     }
 
     #[test]

@@ -22,6 +22,16 @@ pub struct NativeBuildReport {
     pub stdout_output: String,
 }
 
+pub fn resolve_exe_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if path.extension().is_none() || path.extension().unwrap().is_empty() {
+            return path.with_extension("exe");
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Emits C89 via `ahsare_codegen::emit_c89`, appends a `main` harness invoking
 /// `func` with `(sample_a, sample_b)`, compiles it with `clang -O2` to `output_path`,
 /// and runs the resulting native executable to capture `stdout_output` and `binary_size_bytes`.
@@ -49,7 +59,7 @@ pub fn compile_native_executable(
     };
 
     let c_source = format!(
-        "#include <stdio.h>\n\n{c89}\nint main(void) {{\n    long res = {}({call_args});\n    printf(\"%ld\\n\", res);\n    return 0;\n}}\n",
+        "#include <stdio.h>\n\n{c89}\nint main(void) {{\n    long long res = (long long){}({call_args});\n    printf(\"%lld\\n\", res);\n    return 0;\n}}\n",
         func.name
     );
 
@@ -68,11 +78,13 @@ pub fn compile_native_executable(
     ));
     std::fs::write(&temp_c_path, c_source)?;
 
+    let resolved_out = resolve_exe_path(output_path);
+
     let compile_res = Command::new("clang")
         .arg("-O2")
         .arg(&temp_c_path)
         .arg("-o")
-        .arg(output_path)
+        .arg(&resolved_out)
         .output();
 
     let _ = std::fs::remove_file(&temp_c_path);
@@ -96,8 +108,8 @@ pub fn compile_native_executable(
         }));
     }
 
-    let binary_size_bytes = std::fs::metadata(output_path)?.len();
-    let run_out = Command::new(output_path).output()?;
+    let binary_size_bytes = std::fs::metadata(&resolved_out)?.len();
+    let run_out = Command::new(&resolved_out).output()?;
     if !run_out.status.success() {
         return Err(MlirError::ClangFailed(format!(
             "compiled binary exited with status {}",
@@ -106,7 +118,7 @@ pub fn compile_native_executable(
     }
 
     Ok(NativeBuildReport {
-        output_path: output_path.to_path_buf(),
+        output_path: resolved_out,
         clang_used: true,
         binary_size_bytes,
         stdout_output: String::from_utf8_lossy(&run_out.stdout).to_string(),

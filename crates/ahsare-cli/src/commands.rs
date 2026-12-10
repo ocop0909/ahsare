@@ -191,12 +191,15 @@ pub fn cmd_build(file_path: &str, target: &str, out_path: &str) -> Result<()> {
     let module = interp.lower_to_binary_ast("main_module");
 
     let out = Path::new(out_path);
-    let first_fn = module.functions.first().ok_or_else(|| {
-        CliError::InvalidArgs("No functions found in module".to_string())
-    })?;
+    let need_fn = || -> Result<&ahsare_ast::FnDef> {
+        module.functions.first().ok_or_else(|| {
+            CliError::InvalidArgs("No functions found in module".to_string())
+        })
+    };
 
     match target {
         "wasm" => {
+            let first_fn = need_fn()?;
             let bytes = emit_wasm_binary(first_fn)?;
             if let Some(parent) = out.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -207,15 +210,18 @@ pub fn cmd_build(file_path: &str, target: &str, out_path: &str) -> Result<()> {
             println!("Successfully built Wasm binary to '{}' ({} bytes)", out.display(), bytes.len());
         }
         "wasm-web" => {
+            let first_fn = need_fn()?;
             let report = package_wasm_web_app("Ahsare Web App", first_fn, out)?;
             println!("{}", report.summary);
         }
         "native" => {
+            let first_fn = need_fn()?;
             ahsare_compiler::compile_fn_to_native(first_fn, 19, 23, out)?;
             let size = std::fs::metadata(out)?.len();
             println!("Successfully compiled native executable to '{}' ({} bytes)", out.display(), size);
         }
         "c89" => {
+            let first_fn = need_fn()?;
             let c_code = emit_c89(first_fn, OptimizeProfile::Latency)?;
             if let Some(parent) = out.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -226,6 +232,7 @@ pub fn cmd_build(file_path: &str, target: &str, out_path: &str) -> Result<()> {
             println!("Successfully emitted C89 source to '{}' ({} bytes)", out.display(), c_code.len());
         }
         "mlir" => {
+            let first_fn = need_fn()?;
             let mlir_code = emit_mlir_dialects(first_fn);
             if let Some(parent) = out.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -236,6 +243,7 @@ pub fn cmd_build(file_path: &str, target: &str, out_path: &str) -> Result<()> {
             println!("Successfully emitted MLIR dialects to '{}' ({} bytes)", out.display(), mlir_code.len());
         }
         "llvm" => {
+            let first_fn = need_fn()?;
             let llvm_code = emit_llvm_ir(first_fn)?;
             if let Some(parent) = out.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -766,40 +774,35 @@ mod tests {
         assert!(hdr.contains("text/html; charset=utf-8"));
         assert!(body.contains("<!DOCTYPE html>"));
         assert!(body.contains("☕ Ahsare Kafe — Canlı Kasa"));
-        assert!(body.contains("Sipariş: 0 | Brüt: 0 USD | Net: 0 USD"));
+        assert!(body.contains("Sipariş: 0 | Brüt: 0 USD | İndirim: 0 USD"));
         assert!(body.contains("<progress"));
         assert!(body.contains("action=\"/__action/0\""));
         assert!(body.contains("☕ Kahve Ekle (+12 USD)"));
 
-        // 2. POST /__action/0 clicks Coffee button (+12 USD)
+        // 2. POST /__action/0 clicks Coffee button (+12 USD, adet +1)
         let (hdr, body) = send_http_request(addr, "POST", "/__action/0", "");
         assert!(hdr.starts_with("HTTP/1.1 200 OK"));
-        assert!(body.contains("Sipariş: 1 | Brüt: 12 USD | Net: 12 USD"));
+        assert!(body.contains("Sipariş: 1 | Brüt: 12 USD | İndirim: 0 USD"));
 
         // 3. GET /api/ciro reflects live state
         let (hdr, body) = send_http_request(addr, "GET", "/api/ciro", "");
         assert!(hdr.starts_with("HTTP/1.1 200 OK"));
-        assert_eq!(body, "Net Kasa: 12 USD | Sipariş: 1");
+        assert_eq!(body, "Ciro: 12 USD | Sipariş: 1");
 
-        // 4. POST /api/kahve triggers route handler and updates state
-        let (hdr, body) = send_http_request(addr, "POST", "/api/kahve", "");
+        // 4. POST /__action/1 clicks Croissant button (+5 USD, adet +1)
+        let (hdr, body) = send_http_request(addr, "POST", "/__action/1", "");
         assert!(hdr.starts_with("HTTP/1.1 200 OK"));
-        assert_eq!(body, "Kahve eklendi! Güncel Ciro: 24 USD");
+        assert!(body.contains("Sipariş: 2 | Brüt: 17 USD | İndirim: 0 USD"));
 
-        // 5. GET /api/ciro confirms cumulative update
-        let (hdr, body) = send_http_request(addr, "GET", "/api/ciro", "");
-        assert!(hdr.starts_with("HTTP/1.1 200 OK"));
-        assert_eq!(body, "Net Kasa: 24 USD | Sipariş: 2");
-
-        // 6. POST /__slider/indirim?val=4 updates slider variable
-        let (hdr, body) = send_http_request(addr, "POST", "/__slider/indirim?val=4", "");
-        assert!(hdr.starts_with("HTTP/1.1 200 OK"));
-        assert!(body.contains("Net: 20 USD"));
-
-        // 7. POST /__action/2 resets register
+        // 5. POST /__action/2 applies 2 USD discount
         let (hdr, body) = send_http_request(addr, "POST", "/__action/2", "");
         assert!(hdr.starts_with("HTTP/1.1 200 OK"));
-        assert!(body.contains("Sipariş: 0 | Brüt: 0 USD | Net: 0 USD"));
+        assert!(body.contains("Sipariş: 2 | Brüt: 17 USD | İndirim: 2 USD"));
+
+        // 6. POST /__action/3 resets register
+        let (hdr, body) = send_http_request(addr, "POST", "/__action/3", "");
+        assert!(hdr.starts_with("HTTP/1.1 200 OK"));
+        assert!(body.contains("Sipariş: 0 | Brüt: 0 USD | İndirim: 0 USD"));
 
         // 8. Unknown route and unknown action return 404
         let (hdr, _) = send_http_request(addr, "GET", "/api/unknown", "");
