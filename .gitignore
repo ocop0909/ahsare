@@ -7,3 +7,5 @@ Thumbs.db
 *.dmg
 *.AppImage
 *.tar.gz
+__pycache__/
+*.py[cod]
