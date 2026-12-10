@@ -152,19 +152,29 @@ fn main() {
             commands::cmd_gpu_emit(&file, &tgt, out_path.as_deref())
         }
         "gpu-bench" => commands::cmd_gpu_bench(),
-        "quantize" => {
+        "sysinfo" => commands::cmd_sysinfo(),
+        "infer" => {
             let mut target_arg: Option<String> = None;
-            let mut out_path: Option<String> = None;
+            let mut tokens: usize = 12;
             let mut group_size: Option<usize> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-o" | "--out" => {
+                    "--tokens" => {
                         if i + 1 < args.len() {
-                            out_path = Some(args[i + 1].clone());
+                            match args[i + 1].parse::<usize>() {
+                                Ok(n) if n >= 1 => tokens = n,
+                                _ => {
+                                    eprintln!(
+                                        "Error: Invalid --tokens '{}' (expected integer >= 1)",
+                                        args[i + 1]
+                                    );
+                                    std::process::exit(1);
+                                }
+                            }
                             i += 2;
                         } else {
-                            eprintln!("Error: Missing value for {}", args[i]);
+                            eprintln!("Error: Missing value for --tokens");
                             std::process::exit(1);
                         }
                     }
@@ -196,6 +206,76 @@ fn main() {
                         i += 1;
                     }
                     other => {
+                        if other.starts_with('-') {
+                            eprintln!("Error: Unknown flag '{other}' for 'infer'");
+                            std::process::exit(1);
+                        }
+                        if target_arg.is_none() {
+                            target_arg = Some(other.to_string());
+                        } else {
+                            eprintln!("Error: Unexpected argument '{other}' for 'infer'");
+                            std::process::exit(1);
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            let target = target_arg.unwrap_or_else(|| "--demo".to_string());
+            commands::cmd_infer(&target, tokens, group_size)
+        }
+        "quantize" => {
+            let mut target_arg: Option<String> = None;
+            let mut out_path: Option<String> = None;
+            let mut group_size: Option<usize> = None;
+            let mut preserve_sensitive = false;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" | "--out" => {
+                        if i + 1 < args.len() {
+                            out_path = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            eprintln!("Error: Missing value for {}", args[i]);
+                            std::process::exit(1);
+                        }
+                    }
+                    "--group-size" => {
+                        if i + 1 < args.len() {
+                            match args[i + 1].parse::<usize>() {
+                                Ok(n) if n >= 1 => group_size = Some(n),
+                                _ => {
+                                    eprintln!(
+                                        "Error: Invalid --group-size '{}' (expected integer >= 1)",
+                                        args[i + 1]
+                                    );
+                                    std::process::exit(1);
+                                }
+                            }
+                            i += 2;
+                        } else {
+                            eprintln!("Error: Missing value for --group-size");
+                            std::process::exit(1);
+                        }
+                    }
+                    "--preserve-sensitive" => {
+                        preserve_sensitive = true;
+                        i += 1;
+                    }
+                    "--demo" | "demo" => {
+                        if target_arg.is_none() {
+                            target_arg = Some("--demo".to_string());
+                        } else {
+                            eprintln!("Error: Unexpected extra argument '{}'", args[i]);
+                            std::process::exit(1);
+                        }
+                        i += 1;
+                    }
+                    other => {
+                        if other.starts_with('-') {
+                            eprintln!("Error: Unknown flag '{other}' for 'quantize'");
+                            std::process::exit(1);
+                        }
                         if target_arg.is_none() {
                             target_arg = Some(other.to_string());
                         } else {
@@ -207,7 +287,7 @@ fn main() {
                 }
             }
             let target = target_arg.unwrap_or_else(|| "--demo".to_string());
-            commands::cmd_quantize(&target, out_path.as_deref(), group_size)
+            commands::cmd_quantize(&target, out_path.as_deref(), group_size, preserve_sensitive)
         }
         "inspect" => {
             let file = require_arg(&args, 2, "inspect", "<model.ahsq>");

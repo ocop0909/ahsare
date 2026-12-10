@@ -13,7 +13,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "0.2.1-alpha"
+version = "0.3.0-alpha"
 license = "Apache-2.0"
 repository = "https://github.com/ocop0909/ahsare"
 description = "A clean general-purpose programming language with compile-time unit/capability safety, native C99 AOT (-O3 -g), and first-class 1.58-bit SIMD & WebGPU compute."

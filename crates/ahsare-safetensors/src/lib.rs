@@ -2,6 +2,8 @@
 
 pub mod ahsq;
 pub mod float_conv;
+pub mod sharded;
+pub mod transformer;
 
 use std::collections::BTreeMap;
 
@@ -15,6 +17,11 @@ pub use ahsq::{
 };
 pub use float_conv::{
     bf16_bits_to_f32, f16_bits_to_f32, f32_to_bf16_bits, f32_to_f16_bits,
+};
+pub use sharded::{quantize_sharded_safetensors_dir, write_demo_sharded_safetensors_dir};
+pub use transformer::{
+    evaluate_fp32_vs_ahsq, write_demo_transformer_safetensors, GenerationResult,
+    InferenceEvalReport, KvCache, LinearWeight, TransformerConfig, TransformerRunner,
 };
 
 /// Maximum permitted `.safetensors` JSON header size (64 MiB).
@@ -88,6 +95,18 @@ pub enum SafeTensorError {
     /// Invalid quantization option was supplied.
     #[error("invalid quantization option: {0}")]
     InvalidQuantizeOption(String),
+    /// Filesystem I/O error.
+    #[error("I/O error: {0}")]
+    Io(String),
+    /// Path traversal or unsafe shard path detected.
+    #[error("unsafe shard path blocked: {0}")]
+    PathTraversal(String),
+    /// Invalid or malformed `model.safetensors.index.json`.
+    #[error("invalid sharded SafeTensors index: {0}")]
+    InvalidIndex(String),
+    /// Invalid transformer configuration or missing/mismatched model dimensions.
+    #[error("invalid transformer model config: {0}")]
+    InvalidModelConfig(String),
     /// Matrix quantization or validation error.
     #[error("matrix error: {0}")]
     Matrix(#[from] MatrixError),
@@ -248,28 +267,32 @@ impl<'a> SafeTensorFile<'a> {
             .find(|t| t.name == name)
             .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?;
         let raw = &self.payload[info.data_offsets.0..info.data_offsets.1];
-        let elem_count = raw.len() / info.dtype.byte_size();
-        let mut out = Vec::with_capacity(elem_count);
+        Ok(decode_raw_to_f32(raw, info.dtype))
+    }
+}
 
-        match info.dtype {
-            TensorDType::F32 => {
-                for chunk in raw.chunks_exact(4) {
-                    out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-                }
-            }
-            TensorDType::F16 => {
-                for chunk in raw.chunks_exact(2) {
-                    out.push(f16_bits_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
-                }
-            }
-            TensorDType::BF16 => {
-                for chunk in raw.chunks_exact(2) {
-                    out.push(bf16_bits_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
-                }
+pub(crate) fn decode_raw_to_f32(raw: &[u8], dtype: TensorDType) -> Vec<f32> {
+    let elem_count = raw.len() / dtype.byte_size();
+    let mut out = Vec::with_capacity(elem_count);
+
+    match dtype {
+        TensorDType::F32 => {
+            for chunk in raw.chunks_exact(4) {
+                out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }
         }
-        Ok(out)
+        TensorDType::F16 => {
+            for chunk in raw.chunks_exact(2) {
+                out.push(f16_bits_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
+            }
+        }
+        TensorDType::BF16 => {
+            for chunk in raw.chunks_exact(2) {
+                out.push(bf16_bits_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
+            }
+        }
     }
+    out
 }
 
 fn parse_tensor_entry(
@@ -542,7 +565,7 @@ pub fn write_demo_safetensors(dim: usize, hidden: usize) -> Vec<u8> {
     ])
 }
 
-fn encode_f32_le(values: &[f32]) -> Vec<u8> {
+pub(crate) fn encode_f32_le(values: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len() * 4);
     for &v in values {
         out.extend_from_slice(&v.to_le_bytes());
@@ -550,7 +573,7 @@ fn encode_f32_le(values: &[f32]) -> Vec<u8> {
     out
 }
 
-fn encode_bf16_le(values: &[f32]) -> Vec<u8> {
+pub(crate) fn encode_bf16_le(values: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len() * 2);
     for &v in values {
         out.extend_from_slice(&f32_to_bf16_bits(v).to_le_bytes());
@@ -558,7 +581,7 @@ fn encode_bf16_le(values: &[f32]) -> Vec<u8> {
     out
 }
 
-fn encode_f16_le(values: &[f32]) -> Vec<u8> {
+pub(crate) fn encode_f16_le(values: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len() * 2);
     for &v in values {
         out.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
@@ -929,7 +952,7 @@ mod tests {
 
         // group_size == Some(0) must be rejected.
         assert!(matches!(
-            quantize_safetensors_to_ahsq(&demo, QuantizeOptions { group_size: Some(0) })
+            quantize_safetensors_to_ahsq(&demo, QuantizeOptions::with_group_size(Some(0)))
                 .unwrap_err(),
             SafeTensorError::InvalidQuantizeOption(_)
         ));
@@ -958,9 +981,11 @@ mod tests {
 
         let (_, per_tensor) =
             quantize_safetensors_to_ahsq(&multi_scale_st, QuantizeOptions::default()).unwrap();
-        let (grouped_bytes, grouped) =
-            quantize_safetensors_to_ahsq(&multi_scale_st, QuantizeOptions { group_size: Some(64) })
-                .unwrap();
+        let (grouped_bytes, grouped) = quantize_safetensors_to_ahsq(
+            &multi_scale_st,
+            QuantizeOptions::with_group_size(Some(64)),
+        )
+        .unwrap();
 
         let cos_pt = per_tensor.min_cosine_sim.unwrap();
         let cos_grp = grouped.min_cosine_sim.unwrap();
@@ -990,9 +1015,85 @@ mod tests {
 
         // Also verify group_size=64 works end-to-end on demo weights.
         let (demo_grp_bytes, demo_grp_report) =
-            quantize_safetensors_to_ahsq(&demo, QuantizeOptions { group_size: Some(64) }).unwrap();
+            quantize_safetensors_to_ahsq(&demo, QuantizeOptions::with_group_size(Some(64)))
+                .unwrap();
         assert!(demo_grp_report.min_cosine_sim.unwrap() >= 0.90);
         let demo_grp_model = AhsqModel::load(&demo_grp_bytes).unwrap();
         assert_eq!(demo_grp_model.preserved_tensors().len(), 1);
+    }
+
+    #[test]
+    fn deterministic_binary_fuzz_safetensors_and_ahsq_never_panic() {
+        let base_st = write_demo_safetensors(16, 32);
+        let (base_ahsq, _) =
+            quantize_safetensors_to_ahsq(&base_st, QuantizeOptions::default()).unwrap();
+
+        let mut state = 0x5EED_F00D_CAFE_1234u64;
+        let mut next_u64 = || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+
+        for iter in 0..150usize {
+            let mut st_mut = base_st.clone();
+            let mut ahsq_mut = base_ahsq.clone();
+
+            match iter % 5 {
+                0 => {
+                    // Truncate at random offset.
+                    let st_len = (next_u64() as usize) % (st_mut.len() + 1);
+                    st_mut.truncate(st_len);
+                    let ahsq_len = (next_u64() as usize) % (ahsq_mut.len() + 1);
+                    ahsq_mut.truncate(ahsq_len);
+                }
+                1 => {
+                    // Mutate 1..8 random bytes across header/manifest/payload.
+                    let flips = 1 + (next_u64() as usize % 8);
+                    for _ in 0..flips {
+                        if !st_mut.is_empty() {
+                            let idx = (next_u64() as usize) % st_mut.len();
+                            st_mut[idx] ^= (next_u64() as u8).max(1);
+                        }
+                        if !ahsq_mut.is_empty() {
+                            let idx = (next_u64() as usize) % ahsq_mut.len();
+                            ahsq_mut[idx] ^= (next_u64() as u8).max(1);
+                        }
+                    }
+                }
+                2 => {
+                    // Corrupt length prefixes.
+                    let fake_len = next_u64();
+                    if st_mut.len() >= 8 {
+                        st_mut[..8].copy_from_slice(&fake_len.to_le_bytes());
+                    }
+                    if ahsq_mut.len() >= 16 {
+                        ahsq_mut[8..16].copy_from_slice(&fake_len.to_le_bytes());
+                    }
+                }
+                3 => {
+                    // Pure pseudo-random garbage buffer.
+                    let len = (next_u64() as usize) % 512;
+                    st_mut = (0..len).map(|_| next_u64() as u8).collect();
+                    ahsq_mut = (0..len).map(|_| next_u64() as u8).collect();
+                }
+                _ => {
+                    // Corrupt JSON bytes in header/manifest region specifically.
+                    if st_mut.len() > 24 {
+                        let idx = 8 + ((next_u64() as usize) % 16);
+                        st_mut[idx] = b'{';
+                    }
+                    if ahsq_mut.len() > 32 {
+                        let idx = 16 + ((next_u64() as usize) % 16);
+                        ahsq_mut[idx] = b'[';
+                    }
+                }
+            }
+
+            let _ = SafeTensorFile::parse(&st_mut);
+            let _ = AhsqModel::load(&ahsq_mut);
+        }
     }
 }

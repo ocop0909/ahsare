@@ -3,7 +3,11 @@ use std::path::Path;
 use ahsare_lang::{
     compile_general_native, format_source, trace_source, AhsareInterpreter, Value,
 };
-use ahsare_safetensors::{quantize_safetensors_to_ahsq, AhsqModel, QuantizeOptions};
+use ahsare_safetensors::{
+    evaluate_fp32_vs_ahsq, quantize_safetensors_to_ahsq, quantize_sharded_safetensors_dir,
+    write_demo_transformer_safetensors, AhsqModel, QuantizeOptions, TransformerConfig,
+    TransformerRunner,
+};
 use thiserror::Error;
 
 /// CLI error type.
@@ -48,8 +52,11 @@ pub fn print_help() {
     println!("  ahsare gpu-emit <file.ahs> --target wgsl|cuda [-o out]");
     println!("                                           Emit WebGPU WGSL or CUDA .cu compute kernel");
     println!("  ahsare gpu-bench                         Run WebGPU (wgpu) 1.58-bit compute benchmark");
-    println!("  ahsare quantize <file.safetensors|--demo> [-o <out.ahsq>] [--group-size N]");
-    println!("                                           Quantize SafeTensors weights to 1.58-bit .ahsq");
+    println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
+    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G]");
+    println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
+    println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive]");
+    println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
     println!("  ahsare inspect <model.ahsq>              Inspect a checksum-verified .ahsq quantized model");
     println!("  ahsare bench                             Run CPU T-MAC SIMD vs Dense/Sparse/LowRank suite");
     println!("  ahsare mcp                               Start stdio MCP JSON-RPC 2.0 server");
@@ -341,26 +348,241 @@ pub fn cmd_gpu_bench() -> Result<()> {
     }
 }
 
-/// Loads a Hugging Face `.safetensors` file (or `--demo`), quantizes weights to 1.58-bit
-/// `BitMat158`, optionally writes a checksum-verified `.ahsq` archive, and verifies reload.
+/// Detects host CPU SIMD backend capabilities at runtime without compile-time assumptions.
+fn detect_cpu_simd_backend() -> (&'static str, &'static str, bool) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let has_avx512bw = std::arch::is_x86_feature_detected!("avx512bw");
+        let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
+        let has_fma = std::arch::is_x86_feature_detected!("fma");
+        if has_avx512bw {
+            ("AVX-512", "AVX-512 T-MAC CPU", true)
+        } else if has_avx2 && has_fma {
+            ("AVX2 + FMA (T-MAC SIMD active)", "AVX2 T-MAC CPU", true)
+        } else if has_avx2 {
+            ("AVX2 (T-MAC SIMD active)", "AVX2 T-MAC CPU", true)
+        } else {
+            ("Scalar x86 fallback", "Scalar CPU", false)
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("neon") {
+            ("ARM64 NEON (T-MAC SIMD active)", "ARM64 NEON T-MAC", true)
+        } else {
+            ("Scalar portable", "Scalar CPU", false)
+        }
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        ("Scalar portable", "Scalar CPU", false)
+    }
+}
+
+/// Probes `clang --version` (or `cc --version`) on `PATH`, returning the first non-empty line.
+fn probe_c99_toolchain() -> String {
+    for tool in ["clang", "cc"] {
+        if let Ok(out) = std::process::Command::new(tool).arg("--version").output() {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if let Some(first_line) = stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                {
+                    return first_line.to_string();
+                }
+                return tool.to_string();
+            }
+        }
+    }
+    "Not found on PATH".to_string()
+}
+
+/// Probes and prints host hardware capabilities (CPU SIMD, `wgpu` GPU adapter, C99 compiler,
+/// and recommended Ahsare execution profile).
+pub fn cmd_sysinfo() -> Result<()> {
+    let version = env!("CARGO_PKG_VERSION");
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let (cpu_simd, cpu_short, has_simd) = detect_cpu_simd_backend();
+    let gpu_info = ahsare_gpu::probe_gpu_adapter_info();
+    let gpu_display = match &gpu_info {
+        Some((name, backend)) => format!("{name} ({backend})"),
+        None => "None (CPU-only / headless)".to_string(),
+    };
+    let c99 = probe_c99_toolchain();
+    let tile = if has_simd || gpu_info.is_some() { 64 } else { 32 };
+    let recommended = match &gpu_info {
+        Some((_, backend)) => format!("{cpu_short} + {backend} WGSL GPU, @tile({tile})"),
+        None => format!("{cpu_short}, @tile({tile})"),
+    };
+
+    println!("========================================================================================");
+    println!("                      AHSARE {version} HOST HARDWARE CAPABILITIES");
+    println!("========================================================================================");
+    println!("  Ahsare Version:       {version}");
+    println!("  OS / Architecture:    {os} / {arch}");
+    println!("  Logical CPU Cores:    {cores}");
+    println!("  CPU SIMD Backend:     {cpu_simd}");
+    println!("  GPU Adapter (wgpu):   {gpu_display}");
+    println!("  Native C99 Toolchain: {c99}");
+    println!("  Recommended Profile:  {recommended}");
+    println!("========================================================================================");
+    Ok(())
+}
+
+/// Runs end-to-end Transformer inference on `--demo` (with FP32 vs `.ahsq` parity evaluation)
+/// or on a pre-quantized `<model.ahsq>` checkpoint.
+pub fn cmd_infer(path_or_demo: &str, tokens: usize, group_size: Option<usize>) -> Result<()> {
+    if tokens == 0 {
+        return Err(CliError::InvalidArgs("tokens must be >= 1".into()));
+    }
+    if group_size == Some(0) {
+        return Err(CliError::InvalidArgs("group_size must be >= 1".into()));
+    }
+
+    let prompt = [1usize, 2, 3, 4];
+
+    if path_or_demo == "--demo" || path_or_demo == "demo" {
+        let cfg = TransformerConfig::demo_micro();
+        let st_bytes = write_demo_transformer_safetensors(&cfg);
+        let eval_tokens: [usize; 16] =
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let opts = QuantizeOptions {
+            group_size,
+            preserve_patterns: QuantizeOptions::llm_default().preserve_patterns,
+        };
+        let rep = evaluate_fp32_vs_ahsq(&st_bytes, &cfg, &prompt, &eval_tokens, tokens, opts)
+            .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+        let group_display = group_size
+            .map(|g| g.to_string())
+            .unwrap_or_else(|| "per-tensor".to_string());
+
+        println!("========================================================================================");
+        println!(
+            "             AHSARE {} TRANSFORMER INFERENCE DEMO (FP32 vs 1.58-BIT .ahsq)",
+            env!("CARGO_PKG_VERSION")
+        );
+        println!("========================================================================================");
+        println!(
+            "  Config:        num_layers={} | dim={} | hidden_dim={} | num_heads={} | vocab_size={} | group_size={group_display}",
+            cfg.num_layers, cfg.dim, cfg.hidden_dim, cfg.num_heads, cfg.vocab_size
+        );
+        println!(
+            "  Footprint:     fp32_model_bytes={} B | ahsq_model_bytes={} B | compression_ratio={:.2}x | quantized_layers={} | preserved_tensors={}",
+            rep.fp32_model_bytes,
+            rep.ahsq_model_bytes,
+            rep.compression_ratio,
+            rep.quantized_layers,
+            rep.preserved_tensors
+        );
+        println!(
+            "  Accuracy/LM:   fp32_perplexity={:.4} | ahsq_perplexity={:.4} | kl_divergence={:.6}",
+            rep.fp32_perplexity, rep.ahsq_perplexity, rep.kl_divergence
+        );
+        println!(
+            "  Logit Parity:  top1_agreement={:.2}% | top5_agreement={:.2}% | MAE={:.6} | RMSE={:.6} | CosSim={:.6}",
+            rep.top1_agreement_pct,
+            rep.top5_agreement_pct,
+            rep.logit_mae,
+            rep.logit_rmse,
+            rep.logit_cosine_sim
+        );
+        println!(
+            "  FP32 Timing:   ttft={} µs | decode={:.2} tok/s | generated={:?}",
+            rep.fp32_ttft_us, rep.fp32_tokens_per_sec, rep.fp32_generated
+        );
+        println!(
+            "  AHSQ Timing:   ttft={} µs | decode={:.2} tok/s | generated={:?}",
+            rep.ahsq_ttft_us, rep.ahsq_tokens_per_sec, rep.ahsq_generated
+        );
+        println!("========================================================================================");
+        return Ok(());
+    }
+
+    let path = Path::new(path_or_demo);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(path_or_demo.to_string()));
+    }
+    let bytes = std::fs::read(path)?;
+    let model = AhsqModel::load(&bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let cfg =
+        TransformerConfig::infer_from_ahsq(&model).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let runner = TransformerRunner::from_ahsq(&model, cfg.clone())
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let gen = runner
+        .generate_greedy(&prompt, tokens)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+    println!("========================================================================================");
+    println!(
+        "                AHSARE {} TRANSFORMER INFERENCE (.ahsq)",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("========================================================================================");
+    println!("  Model Path:    {path_or_demo}");
+    println!(
+        "  Config:        num_layers={} | dim={} | hidden_dim={} | num_heads={} | vocab_size={}",
+        cfg.num_layers, cfg.dim, cfg.hidden_dim, cfg.num_heads, cfg.vocab_size
+    );
+    println!(
+        "  Prompt:        {:?} (len={}) | Requested Tokens: {tokens}",
+        prompt, gen.prompt_len
+    );
+    println!(
+        "  Performance:   TTFT={} µs | Decode={:.2} tok/s (elapsed={} µs)",
+        gen.ttft_us, gen.tokens_per_sec, gen.decode_elapsed_us
+    );
+    println!("  Generated IDs: {:?}", gen.generated_tokens);
+    println!("========================================================================================");
+    Ok(())
+}
+
+/// Loads a Hugging Face `.safetensors` file, sharded directory (`model.safetensors.index.json`),
+/// or `--demo`, quantizes weights to 1.58-bit `BitMat158`, optionally writes a checksum-verified
+/// `.ahsq` archive, and verifies reload.
 pub fn cmd_quantize(
     path_or_demo: &str,
     out_path: Option<&str>,
     group_size: Option<usize>,
+    preserve_sensitive: bool,
 ) -> Result<()> {
-    let bytes = if path_or_demo == "--demo" || path_or_demo == "demo" {
-        ahsare_safetensors::write_demo_safetensors(256, 512)
+    let mut opts = if preserve_sensitive {
+        QuantizeOptions::llm_default()
+    } else {
+        QuantizeOptions::default()
+    };
+    opts.group_size = group_size;
+
+    let (ahsq_bytes, report) = if path_or_demo == "--demo" || path_or_demo == "demo" {
+        let bytes = ahsare_safetensors::write_demo_safetensors(256, 512);
+        quantize_safetensors_to_ahsq(&bytes, opts)
+            .map_err(|e| CliError::InvalidArgs(e.to_string()))?
     } else {
         let p = Path::new(path_or_demo);
         if !p.exists() {
             return Err(CliError::FileNotFound(path_or_demo.to_string()));
         }
-        std::fs::read(p)?
+        let is_sharded = p.is_dir()
+            || p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("index.json"));
+        if is_sharded {
+            quantize_sharded_safetensors_dir(p, opts)
+                .map_err(|e| CliError::InvalidArgs(e.to_string()))?
+        } else {
+            let bytes = std::fs::read(p)?;
+            quantize_safetensors_to_ahsq(&bytes, opts)
+                .map_err(|e| CliError::InvalidArgs(e.to_string()))?
+        }
     };
-
-    let (ahsq_bytes, report) =
-        quantize_safetensors_to_ahsq(&bytes, QuantizeOptions { group_size })
-            .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     let verified_model =
         AhsqModel::load(&ahsq_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
@@ -395,12 +617,13 @@ pub fn cmd_quantize(
     );
     println!("========================================================================================");
     println!(
-        "  Layers Quantized: {} | Preserved Non-2D Tensors: {} | Group Size: {}",
+        "  Layers Quantized: {} | Preserved Tensors: {} | Group Size: {} | Preserve Sensitive: {}",
         report.layers.len(),
         report.preserved_tensors,
         group_size
             .map(|g| g.to_string())
-            .unwrap_or_else(|| "per-tensor".to_string())
+            .unwrap_or_else(|| "per-tensor".to_string()),
+        preserve_sensitive
     );
     for layer in &report.layers {
         println!(
@@ -521,7 +744,7 @@ mod tests {
         assert!(cuda.contains("__global__"));
 
         let ahsq_out = tmp.join("demo.ahsq");
-        cmd_quantize("--demo", Some(ahsq_out.to_str().unwrap()), None).unwrap();
+        cmd_quantize("--demo", Some(ahsq_out.to_str().unwrap()), None, false).unwrap();
         assert!(ahsq_out.exists());
         cmd_inspect(ahsq_out.to_str().unwrap()).unwrap();
 
@@ -532,7 +755,7 @@ mod tests {
 
         // Group-size quantization also writes and inspects cleanly.
         let ahsq_grouped = tmp.join("demo_g64.ahsq");
-        cmd_quantize("--demo", Some(ahsq_grouped.to_str().unwrap()), Some(64)).unwrap();
+        cmd_quantize("--demo", Some(ahsq_grouped.to_str().unwrap()), Some(64), false).unwrap();
         cmd_inspect(ahsq_grouped.to_str().unwrap()).unwrap();
 
         assert!(cmd_gpu_bench().is_ok());
@@ -642,6 +865,78 @@ mod tests {
         cmd_fmt(fmt_file.to_str().unwrap(), true).unwrap();
         let after = std::fs::read_to_string(&fmt_file).unwrap();
         assert_eq!(after, "fn add(a: Int, b: Int) -> Int:\n    return a + b\n");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_cmd_sysinfo() {
+        assert!(cmd_sysinfo().is_ok());
+    }
+
+    #[test]
+    fn test_cmd_infer_demo_and_ahsq_roundtrip() {
+        cmd_infer("--demo", 8, None).unwrap();
+        cmd_infer("--demo", 8, Some(32)).unwrap();
+
+        let tmp = std::env::temp_dir().join(format!("ahsare_infer_cli_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cfg = TransformerConfig::demo_micro();
+        let st_bytes = write_demo_transformer_safetensors(&cfg);
+        let st_path = tmp.join("demo_transformer.safetensors");
+        let ahsq_path = tmp.join("demo_transformer.ahsq");
+        std::fs::write(&st_path, &st_bytes).unwrap();
+
+        cmd_quantize(
+            st_path.to_str().unwrap(),
+            Some(ahsq_path.to_str().unwrap()),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(ahsq_path.exists());
+
+        let loaded = AhsqModel::load(&std::fs::read(&ahsq_path).unwrap()).unwrap();
+        assert!(loaded.get_preserved_tensor("model.embed_tokens.weight").is_some());
+        assert!(loaded.get_preserved_tensor("lm_head.weight").is_some());
+
+        cmd_infer(ahsq_path.to_str().unwrap(), 6, None).unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_cmd_quantize_sharded_directory_and_index() {
+        let tmp = std::env::temp_dir().join(format!("ahsare_sharded_cli_{}", std::process::id()));
+        let shard_dir = tmp.join("shards");
+        std::fs::create_dir_all(&shard_dir).unwrap();
+
+        let index_path =
+            ahsare_safetensors::write_demo_sharded_safetensors_dir(&shard_dir, 64, 128).unwrap();
+        let ahsq_from_dir = tmp.join("sharded_dir.ahsq");
+        let ahsq_from_index = tmp.join("sharded_index.ahsq");
+
+        cmd_quantize(
+            shard_dir.to_str().unwrap(),
+            Some(ahsq_from_dir.to_str().unwrap()),
+            None,
+            true,
+        )
+        .unwrap();
+        cmd_quantize(
+            index_path.to_str().unwrap(),
+            Some(ahsq_from_index.to_str().unwrap()),
+            None,
+            true,
+        )
+        .unwrap();
+
+        let model_dir = AhsqModel::load(&std::fs::read(&ahsq_from_dir).unwrap()).unwrap();
+        let model_idx = AhsqModel::load(&std::fs::read(&ahsq_from_index).unwrap()).unwrap();
+        assert_eq!(model_dir.quantized_layers().len(), 3);
+        assert_eq!(model_dir.preserved_tensors().len(), 1);
+        assert_eq!(model_dir, model_idx);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

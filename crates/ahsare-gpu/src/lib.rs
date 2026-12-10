@@ -8,6 +8,18 @@ pub use cuda::emit_cuda_kernel;
 pub use runner::{run_kernel_wgsl_benchmark, run_wgsl_gpu_benchmark};
 pub use wgsl::emit_wgsl_shader;
 
+/// Probes the host for a WebGPU (`wgpu`) adapter and returns `(adapter_name, backend)`.
+///
+/// Returns `None` gracefully if no compatible GPU or software adapter is available
+/// (for example on headless CI runners).
+pub fn probe_gpu_adapter_info() -> Option<(String, String)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+    let info = adapter.get_info();
+    Some((info.name, format!("{:?}", info.backend)))
+}
+
 /// Errors produced during WGSL/CUDA codegen, adapter discovery, shader validation,
 /// or WebGPU compute execution.
 #[derive(Debug, thiserror::Error)]
@@ -482,5 +494,13 @@ mod tests {
             run_kernel_wgsl_benchmark(&k_gelu_tanh, &w1_odd, Some(&w2_odd), &x_odd, b_odd)
                 .unwrap();
         assert_valid_gpu_report(&rep_gt, b_odd * d_odd, "2proj_gelu_tanh_odd");
+    }
+
+    #[test]
+    fn test_probe_gpu_adapter_info_no_panic() {
+        if let Some((name, backend)) = probe_gpu_adapter_info() {
+            assert!(!name.is_empty());
+            assert!(!backend.is_empty());
+        }
     }
 }

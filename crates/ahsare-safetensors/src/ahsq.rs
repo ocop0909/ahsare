@@ -18,10 +18,46 @@ pub const AHSQ_MAGIC: &[u8; 8] = b"AHSQ\x01\x00\x00\x00";
 const VAL_BATCH: usize = 4;
 
 /// Options controlling 1.58-bit quantization into `.ahsq`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QuantizeOptions {
     /// Optional group size along row/weight elements for group-wise absmean scaling (`None` = per-tensor).
     pub group_size: Option<usize>,
+    /// Case-insensitive tensor name substrings to preserve verbatim instead of quantizing.
+    pub preserve_patterns: Vec<String>,
+}
+
+impl QuantizeOptions {
+    /// Creates options with the given `group_size` and empty `preserve_patterns`.
+    pub fn with_group_size(group_size: Option<usize>) -> Self {
+        Self {
+            group_size,
+            preserve_patterns: Vec::new(),
+        }
+    }
+
+    /// Creates mixed-precision LLM defaults preserving embeddings, LM head, and norm tensors.
+    pub fn llm_default() -> Self {
+        Self {
+            group_size: None,
+            preserve_patterns: vec![
+                "embed_tokens".into(),
+                "lm_head".into(),
+                "norm".into(),
+                "layernorm".into(),
+            ],
+        }
+    }
+
+    /// Returns `true` if `tensor_name` matches any pattern in `preserve_patterns` (case-insensitive).
+    pub fn should_preserve(&self, tensor_name: &str) -> bool {
+        if self.preserve_patterns.is_empty() {
+            return false;
+        }
+        let lower = tensor_name.to_ascii_lowercase();
+        self.preserve_patterns
+            .iter()
+            .any(|p| !p.is_empty() && lower.contains(&p.to_ascii_lowercase()))
+    }
 }
 
 /// A 2D weight matrix quantized into 1.58-bit ternary `{-1, 0, +1}` format inside an [`AhsqModel`].
@@ -41,7 +77,7 @@ pub struct AhsqQuantizedLayer {
     pub packed: Vec<u8>,
 }
 
-/// A non-2D tensor (1D norms, biases, scalars, 3D+ tensors) preserved verbatim in `.ahsq`.
+/// A tensor (non-2D or preserved mixed-precision layer) stored verbatim in `.ahsq`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AhsqPreservedTensor {
     /// Fully qualified tensor name.
@@ -52,6 +88,13 @@ pub struct AhsqPreservedTensor {
     pub shape: Vec<usize>,
     /// Verbatim raw little-endian payload bytes.
     pub raw_bytes: Vec<u8>,
+}
+
+impl AhsqPreservedTensor {
+    /// Decodes the preserved raw bytes (`F32`, `F16`, or `BF16`) into row-major `Vec<f32>`.
+    pub fn to_f32(&self) -> Vec<f32> {
+        crate::decode_raw_to_f32(&self.raw_bytes, self.dtype)
+    }
 }
 
 /// Loaded persistent `.ahsq` quantized model supporting inspection and linear forward execution.
@@ -349,9 +392,26 @@ impl AhsqModel {
         &self.quantized
     }
 
-    /// Returns all verbatim preserved non-2D tensors in the archive.
+    /// Returns all verbatim preserved tensors in the archive.
     pub fn preserved_tensors(&self) -> &[AhsqPreservedTensor] {
         &self.preserved
+    }
+
+    /// Looks up a quantized layer by its exact tensor name.
+    pub fn get_quantized_layer(&self, name: &str) -> Option<&AhsqQuantizedLayer> {
+        self.quantized.iter().find(|l| l.name == name)
+    }
+
+    /// Looks up a preserved tensor by its exact tensor name.
+    pub fn get_preserved_tensor(&self, name: &str) -> Option<&AhsqPreservedTensor> {
+        self.preserved.iter().find(|p| p.name == name)
+    }
+
+    /// Decodes a named preserved tensor into a row-major `Vec<f32>`.
+    pub fn preserved_tensor_f32(&self, name: &str) -> Result<Vec<f32>, SafeTensorError> {
+        self.get_preserved_tensor(name)
+            .map(AhsqPreservedTensor::to_f32)
+            .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))
     }
 
     /// Executes `x[batch, rows] * W[rows, cols]` for the named quantized layer.
@@ -469,29 +529,15 @@ pub fn quantize_safetensors_to_ahsq(
     }
 
     let file = SafeTensorFile::parse(bytes)?;
-    let mut quantized_layers = Vec::new();
-    let mut preserved_tensors = Vec::new();
-    let mut layer_stats = Vec::new();
-
-    let mut total_source_bytes = 0usize;
-    let mut quantized_weight_bytes = 0usize;
-    let mut total_fp32_bytes = 0usize;
-    let mut total_t158_bytes = 0usize;
-    let mut max_single_layer_f32_bytes = 0usize;
-    let mut max_single_layer_eval_bytes = 0usize;
-
-    let mut min_cosine_sim = f64::INFINITY;
-    let mut sum_mae = 0.0_f64;
-    let mut sum_rmse = 0.0_f64;
-    let mut max_abs_err = 0.0_f64;
+    let mut acc = QuantizeReportAccumulator::default();
 
     for (idx, info) in file.tensors().iter().enumerate() {
         let source_bytes = info.data_offsets.1 - info.data_offsets.0;
-        total_source_bytes += source_bytes;
+        acc.total_source_bytes += source_bytes;
 
-        if info.shape.len() != 2 {
+        if info.shape.len() != 2 || opts.should_preserve(&info.name) {
             let raw_bytes = file.tensor_raw_bytes(&info.name)?.to_vec();
-            preserved_tensors.push(AhsqPreservedTensor {
+            acc.preserved_tensors.push(AhsqPreservedTensor {
                 name: info.name.clone(),
                 dtype: info.dtype,
                 shape: info.shape.clone(),
@@ -500,91 +546,128 @@ pub fn quantize_safetensors_to_ahsq(
             continue;
         }
 
-        let (q_layer, stats, eval_bytes) = quantize_and_validate_layer(&file, info, idx, opts)?;
-
-        quantized_weight_bytes += source_bytes;
-        total_fp32_bytes += stats.fp32_bytes;
-        total_t158_bytes += stats.t158_bytes;
-        max_single_layer_f32_bytes = max_single_layer_f32_bytes.max(stats.fp32_bytes);
-        max_single_layer_eval_bytes = max_single_layer_eval_bytes.max(eval_bytes);
-
-        min_cosine_sim = min_cosine_sim.min(stats.cosine_sim_tmac_vs_dense);
-        sum_mae += stats.mae;
-        sum_rmse += stats.rmse;
-        max_abs_err = max_abs_err.max(stats.max_abs_err);
-
-        layer_stats.push(stats);
-        quantized_layers.push(q_layer);
+        let (q_layer, stats, eval_bytes) = quantize_and_validate_layer(&file, info, idx, &opts)?;
+        acc.record_quantized(source_bytes, q_layer, stats, eval_bytes);
     }
 
-    let ahsq_bytes = encode_ahsq(&quantized_layers, &preserved_tensors)?;
+    acc.finalize(bytes.len())
+}
 
-    // Verify encoded archive reloads cleanly with matching layer/tensor counts and checksum.
-    let reloaded = AhsqModel::load(&ahsq_bytes)?;
-    if reloaded.quantized_layers().len() != quantized_layers.len()
-        || reloaded.preserved_tensors().len() != preserved_tensors.len()
-    {
-        return Err(SafeTensorError::InvalidAhsqFormat(
-            "reloaded AHSQ tensor counts do not match encoded counts".into(),
-        ));
+#[derive(Default)]
+pub(crate) struct QuantizeReportAccumulator {
+    pub(crate) quantized_layers: Vec<AhsqQuantizedLayer>,
+    pub(crate) preserved_tensors: Vec<AhsqPreservedTensor>,
+    pub(crate) layer_stats: Vec<QuantizedLayerStats>,
+    pub(crate) total_source_bytes: usize,
+    pub(crate) quantized_weight_bytes: usize,
+    pub(crate) total_fp32_bytes: usize,
+    pub(crate) total_t158_bytes: usize,
+    pub(crate) max_single_layer_f32_bytes: usize,
+    pub(crate) max_single_layer_eval_bytes: usize,
+    pub(crate) min_cosine_sim: Option<f64>,
+    pub(crate) sum_mae: f64,
+    pub(crate) sum_rmse: f64,
+    pub(crate) max_abs_err: f64,
+}
+
+impl QuantizeReportAccumulator {
+    pub(crate) fn record_quantized(
+        &mut self,
+        source_bytes: usize,
+        q_layer: AhsqQuantizedLayer,
+        stats: QuantizedLayerStats,
+        eval_bytes: usize,
+    ) {
+        self.quantized_weight_bytes += source_bytes;
+        self.total_fp32_bytes += stats.fp32_bytes;
+        self.total_t158_bytes += stats.t158_bytes;
+        self.max_single_layer_f32_bytes = self.max_single_layer_f32_bytes.max(stats.fp32_bytes);
+        self.max_single_layer_eval_bytes = self.max_single_layer_eval_bytes.max(eval_bytes);
+
+        self.min_cosine_sim = Some(match self.min_cosine_sim {
+            Some(prev) => prev.min(stats.cosine_sim_tmac_vs_dense),
+            None => stats.cosine_sim_tmac_vs_dense,
+        });
+        self.sum_mae += stats.mae;
+        self.sum_rmse += stats.rmse;
+        self.max_abs_err = self.max_abs_err.max(stats.max_abs_err);
+
+        self.layer_stats.push(stats);
+        self.quantized_layers.push(q_layer);
     }
 
-    let (min_cosine_opt, mae_opt, rmse_opt, max_abs_opt, overall_ram_reduction, coverage_pct) =
-        if layer_stats.is_empty() {
-            (None, None, None, None, 0.0, 0.0)
-        } else {
-            let n = layer_stats.len() as f64;
-            let ram_red = if total_t158_bytes == 0 {
-                0.0
+    pub(crate) fn finalize(
+        self,
+        input_working_bytes: usize,
+    ) -> Result<(Vec<u8>, QuantizedModelReport), SafeTensorError> {
+        let ahsq_bytes = encode_ahsq(&self.quantized_layers, &self.preserved_tensors)?;
+
+        // Verify encoded archive reloads cleanly with matching layer/tensor counts and checksum.
+        let reloaded = AhsqModel::load(&ahsq_bytes)?;
+        if reloaded.quantized_layers().len() != self.quantized_layers.len()
+            || reloaded.preserved_tensors().len() != self.preserved_tensors.len()
+        {
+            return Err(SafeTensorError::InvalidAhsqFormat(
+                "reloaded AHSQ tensor counts do not match encoded counts".into(),
+            ));
+        }
+
+        let (min_cosine_opt, mae_opt, rmse_opt, max_abs_opt, overall_ram_reduction, coverage_pct) =
+            if self.layer_stats.is_empty() {
+                (None, None, None, None, 0.0, 0.0)
             } else {
-                total_fp32_bytes as f64 / total_t158_bytes as f64
+                let n = self.layer_stats.len() as f64;
+                let ram_red = if self.total_t158_bytes == 0 {
+                    0.0
+                } else {
+                    self.total_fp32_bytes as f64 / self.total_t158_bytes as f64
+                };
+                let cov = if self.total_source_bytes == 0 {
+                    0.0
+                } else {
+                    (self.quantized_weight_bytes as f64 / self.total_source_bytes as f64) * 100.0
+                };
+                (
+                    self.min_cosine_sim,
+                    Some(self.sum_mae / n),
+                    Some(self.sum_rmse / n),
+                    Some(self.max_abs_err),
+                    ram_red,
+                    cov,
+                )
             };
-            let cov = if total_source_bytes == 0 {
-                0.0
-            } else {
-                (quantized_weight_bytes as f64 / total_source_bytes as f64) * 100.0
-            };
-            (
-                Some(min_cosine_sim),
-                Some(sum_mae / n),
-                Some(sum_rmse / n),
-                Some(max_abs_err),
-                ram_red,
-                cov,
-            )
+
+        let estimated_peak_ram_bytes = input_working_bytes
+            .saturating_add(self.max_single_layer_f32_bytes)
+            .saturating_add(self.max_single_layer_eval_bytes)
+            .saturating_add(self.total_t158_bytes);
+
+        let report = QuantizedModelReport {
+            layers: self.layer_stats,
+            total_source_bytes: self.total_source_bytes,
+            total_fp32_bytes: self.total_fp32_bytes,
+            total_t158_bytes: self.total_t158_bytes,
+            overall_ram_reduction_vs_fp32: overall_ram_reduction,
+            min_cosine_sim: min_cosine_opt,
+            mae: mae_opt,
+            rmse: rmse_opt,
+            max_abs_err: max_abs_opt,
+            quantized_coverage_pct: coverage_pct,
+            preserved_tensors: self.preserved_tensors.len(),
+            estimated_peak_ram_bytes,
         };
 
-    let estimated_peak_ram_bytes = bytes
-        .len()
-        .saturating_add(max_single_layer_f32_bytes)
-        .saturating_add(max_single_layer_eval_bytes)
-        .saturating_add(total_t158_bytes);
-
-    let report = QuantizedModelReport {
-        layers: layer_stats,
-        total_source_bytes,
-        total_fp32_bytes,
-        total_t158_bytes,
-        overall_ram_reduction_vs_fp32: overall_ram_reduction,
-        min_cosine_sim: min_cosine_opt,
-        mae: mae_opt,
-        rmse: rmse_opt,
-        max_abs_err: max_abs_opt,
-        quantized_coverage_pct: coverage_pct,
-        preserved_tensors: preserved_tensors.len(),
-        estimated_peak_ram_bytes,
-    };
-
-    Ok((ahsq_bytes, report))
+        Ok((ahsq_bytes, report))
+    }
 }
 
 /// Processes a single 2D layer inside its own scope so temporary `Vec<f32>` and `DenseMatF32`
 /// validation buffers drop immediately before moving on to the next layer.
-fn quantize_and_validate_layer(
+pub(crate) fn quantize_and_validate_layer(
     file: &SafeTensorFile<'_>,
     info: &TensorInfo,
     idx: usize,
-    opts: QuantizeOptions,
+    opts: &QuantizeOptions,
 ) -> Result<(AhsqQuantizedLayer, QuantizedLayerStats, usize), SafeTensorError> {
     let rows = info.shape[0];
     let cols = info.shape[1];
@@ -689,7 +772,7 @@ fn quantize_groupwise_ternary(weights: &[f32], group_size: usize) -> (Vec<f32>, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn group_scaled_matmul(
+pub(crate) fn group_scaled_matmul(
     packed: &[u8],
     rows: usize,
     cols: usize,
@@ -809,7 +892,7 @@ const fn decode_2bit(code: u8) -> i8 {
     }
 }
 
-fn encode_ahsq(
+pub(crate) fn encode_ahsq(
     quantized: &[AhsqQuantizedLayer],
     preserved: &[AhsqPreservedTensor],
 ) -> Result<Vec<u8>, SafeTensorError> {
@@ -966,7 +1049,7 @@ fn json_usize(
         })
 }
 
-fn error_metrics(reference: &[f32], approx: &[f32]) -> (f64, f64, f64, f64) {
+pub(crate) fn error_metrics(reference: &[f32], approx: &[f32]) -> (f64, f64, f64, f64) {
     debug_assert_eq!(reference.len(), approx.len());
     if reference.is_empty() {
         return (1.0, 0.0, 0.0, 0.0);
@@ -1027,9 +1110,11 @@ mod tests {
         }
         let st = encode_safetensors(&[("w", TensorDType::F32, &[rows, cols], &raw)]);
 
-        let (ahsq_bytes, report) =
-            quantize_safetensors_to_ahsq(&st, QuantizeOptions { group_size: Some(group_size) })
-                .unwrap();
+        let (ahsq_bytes, report) = quantize_safetensors_to_ahsq(
+            &st,
+            QuantizeOptions::with_group_size(Some(group_size)),
+        )
+        .unwrap();
         assert_eq!(report.layers.len(), 1);
         let model = AhsqModel::load(&ahsq_bytes).unwrap();
         let layer = &model.quantized_layers()[0];
@@ -1080,6 +1165,47 @@ mod tests {
             AhsqModel::load(&zero_manifest).unwrap_err(),
             SafeTensorError::InvalidHeaderLength(0)
         );
+    }
+
+    #[test]
+    fn quantize_options_preserve_patterns_and_preserved_tensor_f32_decode() {
+        let default_opts = QuantizeOptions::default();
+        assert!(default_opts.preserve_patterns.is_empty());
+        assert!(!default_opts.should_preserve("model.embed_tokens.weight"));
+
+        let llm_opts = QuantizeOptions::llm_default();
+        assert!(llm_opts.should_preserve("model.embed_tokens.weight"));
+        assert!(llm_opts.should_preserve("MODEL.EMBED_TOKENS.WEIGHT"));
+        assert!(llm_opts.should_preserve("lm_head.weight"));
+        assert!(llm_opts.should_preserve("model.layers.0.input_layernorm.weight"));
+        assert!(llm_opts.should_preserve("model.norm.weight"));
+        assert!(!llm_opts.should_preserve("model.layers.0.mlp.gate_proj.weight"));
+
+        let vals = [1.0_f32, -2.5, 0.25, 4.0];
+        let raw_f32 = crate::encode_f32_le(&vals);
+        let raw_f16 = crate::encode_f16_le(&vals);
+        let raw_bf16 = crate::encode_bf16_le(&vals);
+
+        let st = encode_safetensors(&[
+            ("t_f32", TensorDType::F32, &[4], &raw_f32),
+            ("t_f16", TensorDType::F16, &[2, 2], &raw_f16),
+            ("t_bf16", TensorDType::BF16, &[4], &raw_bf16),
+        ]);
+        let mut opts = QuantizeOptions::default();
+        opts.preserve_patterns.push("t_f16".into());
+
+        let (ahsq_bytes, report) = quantize_safetensors_to_ahsq(&st, opts).unwrap();
+        assert_eq!(report.preserved_tensors, 3);
+        assert!(report.layers.is_empty());
+
+        let model = AhsqModel::load(&ahsq_bytes).unwrap();
+        assert_eq!(model.preserved_tensor_f32("t_f32").unwrap(), vals);
+        assert_eq!(model.preserved_tensor_f32("t_f16").unwrap(), vals);
+        assert_eq!(model.preserved_tensor_f32("t_bf16").unwrap(), vals);
+        assert!(matches!(
+            model.preserved_tensor_f32("missing").unwrap_err(),
+            SafeTensorError::TensorNotFound(_)
+        ));
     }
 }
 

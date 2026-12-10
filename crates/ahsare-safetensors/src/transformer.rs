@@ -1,0 +1,1466 @@
+//! End-to-end multi-layer Llama-architecture Transformer inference engine supporting both
+//! FP32 SafeTensors and 1.58-bit `.ahsq` quantized checkpoints with pre-allocated KV-cache,
+//! RoPE, causal multi-head attention, SwiGLU MLP, and FP32 vs `.ahsq` evaluation metrics.
+
+use std::time::Instant;
+
+use ahsare_matrix::{silu, BitMat158, DenseMatF32};
+
+use crate::ahsq::{
+    error_metrics, group_scaled_matmul, quantize_safetensors_to_ahsq, AhsqModel,
+    AhsqQuantizedLayer, QuantizeOptions,
+};
+use crate::{encode_f32_le, encode_safetensors, SafeTensorError, SafeTensorFile, TensorDType};
+
+/// Architectural hyperparameters for a Llama-style Transformer model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransformerConfig {
+    /// Vocabulary size (`embed_tokens` rows / `lm_head` cols).
+    pub vocab_size: usize,
+    /// Model hidden dimension (`D`).
+    pub dim: usize,
+    /// SwiGLU FFN intermediate dimension (`H`).
+    pub hidden_dim: usize,
+    /// Number of Transformer decoder blocks.
+    pub num_layers: usize,
+    /// Number of attention heads (`dim % num_heads == 0`).
+    pub num_heads: usize,
+    /// Maximum supported sequence length for the pre-allocated KV-cache.
+    pub max_seq_len: usize,
+    /// RoPE rotary base frequency (`theta`, typically `10_000.0`).
+    pub rope_theta: f32,
+    /// RMSNorm epsilon (`1e-5`).
+    pub rms_eps: f32,
+}
+
+impl TransformerConfig {
+    /// Returns a fast micro-Llama configuration for testing and benchmarking (`2` layers, `dim = 64`).
+    pub fn demo_micro() -> Self {
+        Self {
+            vocab_size: 256,
+            dim: 64,
+            hidden_dim: 128,
+            num_layers: 2,
+            num_heads: 4,
+            max_seq_len: 128,
+            rope_theta: 10_000.0,
+            rms_eps: 1e-5,
+        }
+    }
+
+    /// Validates all architectural invariants required for forward inference.
+    pub fn validate(&self) -> Result<(), SafeTensorError> {
+        if self.vocab_size == 0
+            || self.dim < 2
+            || self.hidden_dim == 0
+            || self.num_layers == 0
+            || self.num_heads == 0
+            || self.max_seq_len == 0
+        {
+            return Err(SafeTensorError::InvalidModelConfig(
+                "all transformer dimensions and counts must be positive (dim >= 2)".into(),
+            ));
+        }
+        if self.dim % self.num_heads != 0 {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "dim ({}) must be divisible by num_heads ({})",
+                self.dim, self.num_heads
+            )));
+        }
+        let head_dim = self.dim / self.num_heads;
+        if head_dim % 2 != 0 {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "head_dim ({head_dim}) must be even for RoPE"
+            )));
+        }
+        if !self.rope_theta.is_finite() || self.rope_theta <= 0.0 {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "invalid rope_theta: {}",
+                self.rope_theta
+            )));
+        }
+        if !self.rms_eps.is_finite() || self.rms_eps <= 0.0 {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "invalid rms_eps: {}",
+                self.rms_eps
+            )));
+        }
+        Ok(())
+    }
+
+    /// Infers a [`TransformerConfig`] directly from tensor shapes inside a loaded [`AhsqModel`].
+    pub fn infer_from_ahsq(model: &AhsqModel) -> Result<Self, SafeTensorError> {
+        let (vocab_size, dim) = ahsq_tensor_shape_2d(model, "model.embed_tokens.weight")?;
+        let (gate_rows, hidden_dim) =
+            ahsq_tensor_shape_2d(model, "model.layers.0.mlp.gate_proj.weight")?;
+        if gate_rows != dim {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "gate_proj rows ({gate_rows}) does not match embed_tokens dim ({dim})"
+            )));
+        }
+
+        let mut num_layers = 0usize;
+        loop {
+            let probe_name = format!("model.layers.{num_layers}.mlp.gate_proj.weight");
+            if ahsq_has_tensor(model, &probe_name) {
+                num_layers += 1;
+            } else {
+                break;
+            }
+        }
+        if num_layers == 0 {
+            return Err(SafeTensorError::InvalidModelConfig(
+                "no transformer layers found in AHSQ model".into(),
+            ));
+        }
+
+        let num_heads = if dim % 16 == 0 && dim / 16 <= 8 {
+            dim / 16
+        } else if dim % 64 == 0 {
+            dim / 64
+        } else {
+            1
+        };
+
+        let cfg = Self {
+            vocab_size,
+            dim,
+            hidden_dim,
+            num_layers,
+            num_heads,
+            max_seq_len: 128,
+            rope_theta: 10_000.0,
+            rms_eps: 1e-5,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+}
+
+/// Pre-allocated per-layer Key/Value cache supporting zero-allocation autoregressive decoding.
+#[derive(Debug, Clone)]
+pub struct KvCache {
+    k: Vec<Vec<f32>>,
+    v: Vec<Vec<f32>>,
+    num_layers: usize,
+    dim: usize,
+    max_seq_len: usize,
+    seq_len: usize,
+}
+
+impl KvCache {
+    /// Allocates K and V buffers of size `[max_seq_len * dim]` for every layer in `cfg`.
+    pub fn new(cfg: &TransformerConfig) -> Self {
+        let cap = cfg.max_seq_len.saturating_mul(cfg.dim);
+        let k = (0..cfg.num_layers).map(|_| vec![0.0_f32; cap]).collect();
+        let v = (0..cfg.num_layers).map(|_| vec![0.0_f32; cap]).collect();
+        Self {
+            k,
+            v,
+            num_layers: cfg.num_layers,
+            dim: cfg.dim,
+            max_seq_len: cfg.max_seq_len,
+            seq_len: 0,
+        }
+    }
+
+    /// Resets the logical sequence length to `0` without releasing or reallocating memory.
+    pub fn reset(&mut self) {
+        self.seq_len = 0;
+    }
+
+    /// Returns the number of cached token positions currently populated.
+    pub fn seq_len(&self) -> usize {
+        self.seq_len
+    }
+}
+
+/// Output and latency metrics returned by [`TransformerRunner::generate_greedy`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenerationResult {
+    /// Number of input prompt tokens processed during prefill.
+    pub prompt_len: usize,
+    /// Autoregressively generated token IDs.
+    pub generated_tokens: Vec<usize>,
+    /// Time-to-first-token (prefill latency up to the first generated token) in microseconds.
+    pub ttft_us: u64,
+    /// Elapsed decode wall-clock time across generated tokens in microseconds.
+    pub decode_elapsed_us: u64,
+    /// Decode throughput in tokens per second.
+    pub tokens_per_sec: f64,
+}
+
+/// Linear projection weight backed by FP32 dense, per-tensor 1.58-bit, or group-scaled 1.58-bit weights.
+#[derive(Debug, Clone)]
+pub enum LinearWeight {
+    /// Full-precision row-major `f32` matrix.
+    Dense(DenseMatF32),
+    /// Per-tensor 1.58-bit ternary `BitMat158` executed via `matmul_tmac_simd`.
+    T158(BitMat158),
+    /// Group-wise 1.58-bit ternary weights executed via `group_scaled_matmul`.
+    T158Group {
+        /// Matrix rows (`in_dim`).
+        rows: usize,
+        /// Matrix columns (`out_dim`).
+        cols: usize,
+        /// Quantization group size.
+        group_size: usize,
+        /// Per-group absmean scales.
+        scales: Vec<f32>,
+        /// Packed 2-bit ternary weights.
+        packed: Vec<u8>,
+    },
+}
+
+impl LinearWeight {
+    /// Computes single-vector `x[rows] * W[rows, cols] -> out[cols]` without cloning weights.
+    pub fn linear_forward(&self, x: &[f32], out: &mut [f32]) -> Result<(), SafeTensorError> {
+        match self {
+            Self::Dense(mat) => Ok(mat.matmul(x, 1, out)?),
+            Self::T158(bitmat) => Ok(bitmat.matmul_tmac_simd(x, 1, out)?),
+            Self::T158Group {
+                rows,
+                cols,
+                group_size,
+                scales,
+                packed,
+            } => group_scaled_matmul(packed, *rows, *cols, scales, *group_size, x, 1, out),
+        }
+    }
+
+    fn from_ahsq_layer(layer: &AhsqQuantizedLayer) -> Self {
+        match layer.group_size {
+            None => Self::T158(BitMat158 {
+                rows: layer.rows,
+                cols: layer.cols,
+                scale: layer.scales.first().copied().unwrap_or(0.0),
+                packed: layer.packed.clone(),
+            }),
+            Some(group_size) => Self::T158Group {
+                rows: layer.rows,
+                cols: layer.cols,
+                group_size,
+                scales: layer.scales.clone(),
+                packed: layer.packed.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TransformerLayerWeights {
+    input_layernorm: Vec<f32>,
+    q_proj: LinearWeight,
+    k_proj: LinearWeight,
+    v_proj: LinearWeight,
+    o_proj: LinearWeight,
+    post_attention_layernorm: Vec<f32>,
+    gate_proj: LinearWeight,
+    up_proj: LinearWeight,
+    down_proj: LinearWeight,
+}
+
+/// Multi-layer Llama-architecture Transformer inference runner.
+#[derive(Debug, Clone)]
+pub struct TransformerRunner {
+    config: TransformerConfig,
+    embed_tokens: Vec<f32>,
+    layers: Vec<TransformerLayerWeights>,
+    final_norm: Vec<f32>,
+    lm_head: LinearWeight,
+}
+
+impl TransformerRunner {
+    /// Loads all weights from a parsed FP32/F16/BF16 [`SafeTensorFile`].
+    pub fn from_safetensors(
+        file: &SafeTensorFile<'_>,
+        cfg: TransformerConfig,
+    ) -> Result<Self, SafeTensorError> {
+        cfg.validate()?;
+
+        let embed_tokens = load_st_1d_or_2d(
+            file,
+            "model.embed_tokens.weight",
+            &[cfg.vocab_size, cfg.dim],
+        )?;
+        let final_norm = load_st_1d_or_2d(file, "model.norm.weight", &[cfg.dim])?;
+        let lm_head = load_st_linear(file, "lm_head.weight", cfg.dim, cfg.vocab_size)?;
+
+        let mut layers = Vec::with_capacity(cfg.num_layers);
+        for l in 0..cfg.num_layers {
+            layers.push(TransformerLayerWeights {
+                input_layernorm: load_st_1d_or_2d(
+                    file,
+                    &format!("model.layers.{l}.input_layernorm.weight"),
+                    &[cfg.dim],
+                )?,
+                q_proj: load_st_linear(
+                    file,
+                    &format!("model.layers.{l}.self_attn.q_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                k_proj: load_st_linear(
+                    file,
+                    &format!("model.layers.{l}.self_attn.k_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                v_proj: load_st_linear(
+                    file,
+                    &format!("model.layers.{l}.self_attn.v_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                o_proj: load_st_linear(
+                    file,
+                    &format!("model.layers.{l}.self_attn.o_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                post_attention_layernorm: load_st_1d_or_2d(
+                    file,
+                    &format!("model.layers.{l}.post_attention_layernorm.weight"),
+                    &[cfg.dim],
+                )?,
+                gate_proj: load_st_linear(
+                    file,
+                    &format!("model.layers.{l}.mlp.gate_proj.weight"),
+                    cfg.dim,
+                    cfg.hidden_dim,
+                )?,
+                up_proj: load_st_linear(
+                    file,
+                    &format!("model.layers.{l}.mlp.up_proj.weight"),
+                    cfg.dim,
+                    cfg.hidden_dim,
+                )?,
+                down_proj: load_st_linear(
+                    file,
+                    &format!("model.layers.{l}.mlp.down_proj.weight"),
+                    cfg.hidden_dim,
+                    cfg.dim,
+                )?,
+            });
+        }
+
+        Ok(Self {
+            config: cfg,
+            embed_tokens,
+            layers,
+            final_norm,
+            lm_head,
+        })
+    }
+
+    /// Loads weights from a quantized [`AhsqModel`], checking both quantized layers and preserved tensors.
+    pub fn from_ahsq(model: &AhsqModel, cfg: TransformerConfig) -> Result<Self, SafeTensorError> {
+        cfg.validate()?;
+
+        let embed_tokens =
+            load_ahsq_embed(model, "model.embed_tokens.weight", cfg.vocab_size, cfg.dim)?;
+        let final_norm = load_ahsq_norm(model, "model.norm.weight", cfg.dim)?;
+        let lm_head = load_ahsq_linear(model, "lm_head.weight", cfg.dim, cfg.vocab_size)?;
+
+        let mut layers = Vec::with_capacity(cfg.num_layers);
+        for l in 0..cfg.num_layers {
+            layers.push(TransformerLayerWeights {
+                input_layernorm: load_ahsq_norm(
+                    model,
+                    &format!("model.layers.{l}.input_layernorm.weight"),
+                    cfg.dim,
+                )?,
+                q_proj: load_ahsq_linear(
+                    model,
+                    &format!("model.layers.{l}.self_attn.q_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                k_proj: load_ahsq_linear(
+                    model,
+                    &format!("model.layers.{l}.self_attn.k_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                v_proj: load_ahsq_linear(
+                    model,
+                    &format!("model.layers.{l}.self_attn.v_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                o_proj: load_ahsq_linear(
+                    model,
+                    &format!("model.layers.{l}.self_attn.o_proj.weight"),
+                    cfg.dim,
+                    cfg.dim,
+                )?,
+                post_attention_layernorm: load_ahsq_norm(
+                    model,
+                    &format!("model.layers.{l}.post_attention_layernorm.weight"),
+                    cfg.dim,
+                )?,
+                gate_proj: load_ahsq_linear(
+                    model,
+                    &format!("model.layers.{l}.mlp.gate_proj.weight"),
+                    cfg.dim,
+                    cfg.hidden_dim,
+                )?,
+                up_proj: load_ahsq_linear(
+                    model,
+                    &format!("model.layers.{l}.mlp.up_proj.weight"),
+                    cfg.dim,
+                    cfg.hidden_dim,
+                )?,
+                down_proj: load_ahsq_linear(
+                    model,
+                    &format!("model.layers.{l}.mlp.down_proj.weight"),
+                    cfg.hidden_dim,
+                    cfg.dim,
+                )?,
+            });
+        }
+
+        Ok(Self {
+            config: cfg,
+            embed_tokens,
+            layers,
+            final_norm,
+            lm_head,
+        })
+    }
+
+    /// Returns the active [`TransformerConfig`].
+    pub fn config(&self) -> &TransformerConfig {
+        &self.config
+    }
+
+    /// Executes a single Llama Transformer forward step for `token_id` at sequence position `pos`,
+    /// updating `cache` in-place and returning output vocabulary logits `[vocab_size]`.
+    pub fn forward_token(
+        &self,
+        token_id: usize,
+        pos: usize,
+        cache: &mut KvCache,
+    ) -> Result<Vec<f32>, SafeTensorError> {
+        let dim = self.config.dim;
+        let hidden_dim = self.config.hidden_dim;
+        let num_heads = self.config.num_heads;
+        let head_dim = dim / num_heads;
+
+        if token_id >= self.config.vocab_size {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "token_id {token_id} out of bounds for vocab_size {}",
+                self.config.vocab_size
+            )));
+        }
+        if pos >= self.config.max_seq_len {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "position {pos} out of bounds for max_seq_len {}",
+                self.config.max_seq_len
+            )));
+        }
+        if cache.num_layers != self.config.num_layers
+            || cache.dim != dim
+            || cache.max_seq_len != self.config.max_seq_len
+        {
+            return Err(SafeTensorError::InvalidModelConfig(
+                "KvCache dimensions do not match TransformerRunner config".into(),
+            ));
+        }
+
+        let emb_start = token_id * dim;
+        let mut x = self.embed_tokens[emb_start..emb_start + dim].to_vec();
+
+        let mut x_norm = vec![0.0_f32; dim];
+        let mut q = vec![0.0_f32; dim];
+        let mut k = vec![0.0_f32; dim];
+        let mut v = vec![0.0_f32; dim];
+        let mut attn_heads = vec![0.0_f32; dim];
+        let mut attn_proj = vec![0.0_f32; dim];
+        let mut gate = vec![0.0_f32; hidden_dim];
+        let mut up = vec![0.0_f32; hidden_dim];
+        let mut act = vec![0.0_f32; hidden_dim];
+        let mut down = vec![0.0_f32; dim];
+        let mut scores = vec![0.0_f32; pos + 1];
+
+        let inv_sqrt_head_dim = 1.0_f32 / (head_dim as f32).sqrt();
+        let slot_start = pos * dim;
+
+        for (layer_idx, layer) in self.layers.iter().enumerate() {
+            rms_norm_with_weight(&x, &layer.input_layernorm, self.config.rms_eps, &mut x_norm);
+
+            layer.q_proj.linear_forward(&x_norm, &mut q)?;
+            layer.k_proj.linear_forward(&x_norm, &mut k)?;
+            layer.v_proj.linear_forward(&x_norm, &mut v)?;
+
+            apply_rope(&mut q, num_heads, head_dim, pos, self.config.rope_theta);
+            apply_rope(&mut k, num_heads, head_dim, pos, self.config.rope_theta);
+
+            cache.k[layer_idx][slot_start..slot_start + dim].copy_from_slice(&k);
+            cache.v[layer_idx][slot_start..slot_start + dim].copy_from_slice(&v);
+
+            attn_heads.fill(0.0);
+            for h in 0..num_heads {
+                let h_off = h * head_dim;
+                let q_head = &q[h_off..h_off + head_dim];
+
+                for (t, score) in scores.iter_mut().enumerate() {
+                    let k_start = t * dim + h_off;
+                    let k_head = &cache.k[layer_idx][k_start..k_start + head_dim];
+                    let dot: f32 = q_head
+                        .iter()
+                        .zip(k_head.iter())
+                        .map(|(&qa, &ka)| qa * ka)
+                        .sum();
+                    *score = dot * inv_sqrt_head_dim;
+                }
+
+                softmax_in_place(&mut scores);
+
+                let out_head = &mut attn_heads[h_off..h_off + head_dim];
+                for (t, &prob) in scores.iter().enumerate() {
+                    let v_start = t * dim + h_off;
+                    let v_head = &cache.v[layer_idx][v_start..v_start + head_dim];
+                    for (o, &vh) in out_head.iter_mut().zip(v_head.iter()) {
+                        *o += prob * vh;
+                    }
+                }
+            }
+
+            layer.o_proj.linear_forward(&attn_heads, &mut attn_proj)?;
+            for (xi, &ao) in x.iter_mut().zip(attn_proj.iter()) {
+                *xi += ao;
+            }
+
+            rms_norm_with_weight(
+                &x,
+                &layer.post_attention_layernorm,
+                self.config.rms_eps,
+                &mut x_norm,
+            );
+            layer.gate_proj.linear_forward(&x_norm, &mut gate)?;
+            layer.up_proj.linear_forward(&x_norm, &mut up)?;
+            for i in 0..hidden_dim {
+                act[i] = silu(gate[i]) * up[i];
+            }
+            layer.down_proj.linear_forward(&act, &mut down)?;
+            for (xi, &dv) in x.iter_mut().zip(down.iter()) {
+                *xi += dv;
+            }
+        }
+
+        cache.seq_len = cache.seq_len.max(pos + 1);
+
+        rms_norm_with_weight(&x, &self.final_norm, self.config.rms_eps, &mut x_norm);
+        let mut logits = vec![0.0_f32; self.config.vocab_size];
+        self.lm_head.linear_forward(&x_norm, &mut logits)?;
+        Ok(logits)
+    }
+
+    /// Prefills `prompt` and autoregressively generates `max_new_tokens` tokens using greedy argmax.
+    pub fn generate_greedy(
+        &self,
+        prompt: &[usize],
+        max_new_tokens: usize,
+    ) -> Result<GenerationResult, SafeTensorError> {
+        if prompt.is_empty() {
+            return Err(SafeTensorError::InvalidModelConfig(
+                "prompt must contain at least 1 token".into(),
+            ));
+        }
+        let total_len = prompt.len().saturating_add(max_new_tokens);
+        if total_len > self.config.max_seq_len {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "prompt_len + max_new_tokens ({total_len}) exceeds max_seq_len ({})",
+                self.config.max_seq_len
+            )));
+        }
+
+        let mut cache = KvCache::new(&self.config);
+        let prefill_start = Instant::now();
+        let mut last_logits = Vec::new();
+        for (pos, &tok) in prompt.iter().enumerate() {
+            last_logits = self.forward_token(tok, pos, &mut cache)?;
+        }
+        let ttft_us = prefill_start.elapsed().as_micros() as u64;
+
+        let mut generated_tokens = Vec::with_capacity(max_new_tokens);
+        if max_new_tokens == 0 {
+            return Ok(GenerationResult {
+                prompt_len: prompt.len(),
+                generated_tokens,
+                ttft_us,
+                decode_elapsed_us: 0,
+                tokens_per_sec: 0.0,
+            });
+        }
+
+        let decode_start = Instant::now();
+        let mut next_tok = argmax_f32(&last_logits);
+        generated_tokens.push(next_tok);
+
+        for step in 1..max_new_tokens {
+            let pos = prompt.len() + step - 1;
+            let logits = self.forward_token(next_tok, pos, &mut cache)?;
+            next_tok = argmax_f32(&logits);
+            generated_tokens.push(next_tok);
+        }
+
+        let decode_elapsed_us = decode_start.elapsed().as_micros() as u64;
+        let tokens_per_sec = if decode_elapsed_us == 0 {
+            generated_tokens.len() as f64 * 1_000_000.0
+        } else {
+            generated_tokens.len() as f64 / (decode_elapsed_us as f64 / 1_000_000.0)
+        };
+
+        Ok(GenerationResult {
+            prompt_len: prompt.len(),
+            generated_tokens,
+            ttft_us,
+            decode_elapsed_us,
+            tokens_per_sec,
+        })
+    }
+}
+
+/// Generates a deterministic multi-layer Llama-architecture `.safetensors` archive whose
+/// attention and MLP projections use BitNet-style ternary-clustered weights (`{-scale, 0, +scale}`
+/// plus small ~8% jitter) and whose embeddings, norms, and LM head are stored cleanly in F32.
+pub fn write_demo_transformer_safetensors(cfg: &TransformerConfig) -> Vec<u8> {
+    let mut seed = 0xA45A_3E00_1234_5678u64;
+
+    let embed_data = gen_dense_f32(cfg.vocab_size * cfg.dim, 0.5, &mut seed);
+    let final_norm_data = gen_norm_f32(cfg.dim, &mut seed);
+    let lm_head_scale = 0.5 / (cfg.dim as f32).sqrt();
+    let lm_head_data = gen_dense_f32(cfg.dim * cfg.vocab_size, lm_head_scale, &mut seed);
+
+    struct OwnedTensor {
+        name: String,
+        shape: Vec<usize>,
+        raw: Vec<u8>,
+    }
+
+    let mut owned = Vec::with_capacity(3 + cfg.num_layers * 9);
+    owned.push(OwnedTensor {
+        name: "model.embed_tokens.weight".into(),
+        shape: vec![cfg.vocab_size, cfg.dim],
+        raw: encode_f32_le(&embed_data),
+    });
+
+    let attn_scale = 1.0 / (cfg.dim as f32).sqrt();
+    let mlp_up_scale = 1.0 / (cfg.dim as f32).sqrt();
+    let mlp_down_scale = 1.0 / (cfg.hidden_dim as f32).sqrt();
+
+    for l in 0..cfg.num_layers {
+        let in_norm = gen_norm_f32(cfg.dim, &mut seed);
+        let q = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
+        let k = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
+        let v = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
+        let o = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
+        let post_norm = gen_norm_f32(cfg.dim, &mut seed);
+        let gate = gen_ternary_clustered_f32(cfg.dim * cfg.hidden_dim, mlp_up_scale, &mut seed);
+        let up = gen_ternary_clustered_f32(cfg.dim * cfg.hidden_dim, mlp_up_scale, &mut seed);
+        let down = gen_ternary_clustered_f32(cfg.hidden_dim * cfg.dim, mlp_down_scale, &mut seed);
+
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.input_layernorm.weight"),
+            shape: vec![cfg.dim],
+            raw: encode_f32_le(&in_norm),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.self_attn.q_proj.weight"),
+            shape: vec![cfg.dim, cfg.dim],
+            raw: encode_f32_le(&q),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.self_attn.k_proj.weight"),
+            shape: vec![cfg.dim, cfg.dim],
+            raw: encode_f32_le(&k),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.self_attn.v_proj.weight"),
+            shape: vec![cfg.dim, cfg.dim],
+            raw: encode_f32_le(&v),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.self_attn.o_proj.weight"),
+            shape: vec![cfg.dim, cfg.dim],
+            raw: encode_f32_le(&o),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.post_attention_layernorm.weight"),
+            shape: vec![cfg.dim],
+            raw: encode_f32_le(&post_norm),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.mlp.gate_proj.weight"),
+            shape: vec![cfg.dim, cfg.hidden_dim],
+            raw: encode_f32_le(&gate),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.mlp.up_proj.weight"),
+            shape: vec![cfg.dim, cfg.hidden_dim],
+            raw: encode_f32_le(&up),
+        });
+        owned.push(OwnedTensor {
+            name: format!("model.layers.{l}.mlp.down_proj.weight"),
+            shape: vec![cfg.hidden_dim, cfg.dim],
+            raw: encode_f32_le(&down),
+        });
+    }
+
+    owned.push(OwnedTensor {
+        name: "model.norm.weight".into(),
+        shape: vec![cfg.dim],
+        raw: encode_f32_le(&final_norm_data),
+    });
+    owned.push(OwnedTensor {
+        name: "lm_head.weight".into(),
+        shape: vec![cfg.dim, cfg.vocab_size],
+        raw: encode_f32_le(&lm_head_data),
+    });
+
+    let refs: Vec<(&str, TensorDType, &[usize], &[u8])> = owned
+        .iter()
+        .map(|t| {
+            (
+                t.name.as_str(),
+                TensorDType::F32,
+                t.shape.as_slice(),
+                t.raw.as_slice(),
+            )
+        })
+        .collect();
+    encode_safetensors(&refs)
+}
+
+/// Comprehensive FP32 vs `.ahsq` quantized inference quality, throughput, and size report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InferenceEvalReport {
+    /// Next-token perplexity of the FP32 reference runner on `eval_tokens`.
+    pub fp32_perplexity: f64,
+    /// Next-token perplexity of the `.ahsq` quantized runner on `eval_tokens`.
+    pub ahsq_perplexity: f64,
+    /// Mean KL-divergence `KL(P_fp32 || P_ahsq)` across evaluation steps.
+    pub kl_divergence: f64,
+    /// Percentage of evaluation steps where `argmax(fp32) == argmax(ahsq)`.
+    pub top1_agreement_pct: f64,
+    /// Percentage of evaluation steps where `argmax(fp32)` appears in the `.ahsq` top-5 logits.
+    pub top5_agreement_pct: f64,
+    /// Mean absolute error across all evaluated logit vectors.
+    pub logit_mae: f64,
+    /// Root mean squared error across all evaluated logit vectors.
+    pub logit_rmse: f64,
+    /// Cosine similarity across all evaluated logit vectors.
+    pub logit_cosine_sim: f64,
+    /// FP32 greedy generation time-to-first-token (microseconds).
+    pub fp32_ttft_us: u64,
+    /// `.ahsq` greedy generation time-to-first-token (microseconds).
+    pub ahsq_ttft_us: u64,
+    /// FP32 decode throughput (tokens/sec).
+    pub fp32_tokens_per_sec: f64,
+    /// `.ahsq` decode throughput (tokens/sec).
+    pub ahsq_tokens_per_sec: f64,
+    /// Tokens generated greedily by the FP32 runner.
+    pub fp32_generated: Vec<usize>,
+    /// Tokens generated greedily by the `.ahsq` runner.
+    pub ahsq_generated: Vec<usize>,
+    /// Input `.safetensors` model byte size.
+    pub fp32_model_bytes: usize,
+    /// Encoded `.ahsq` archive byte size.
+    pub ahsq_model_bytes: usize,
+    /// Overall model size compression ratio (`fp32_model_bytes / ahsq_model_bytes`).
+    pub compression_ratio: f64,
+    /// Number of quantized 2D layers in the `.ahsq` model.
+    pub quantized_layers: usize,
+    /// Number of verbatim preserved tensors in the `.ahsq` model.
+    pub preserved_tensors: usize,
+}
+
+/// Quantizes `safetensors_bytes` to `.ahsq` with `opts`, runs next-token evaluation on
+/// `eval_tokens` and greedy generation on `prompt`, and compares FP32 vs `.ahsq` parity.
+pub fn evaluate_fp32_vs_ahsq(
+    safetensors_bytes: &[u8],
+    cfg: &TransformerConfig,
+    prompt: &[usize],
+    eval_tokens: &[usize],
+    gen_tokens: usize,
+    opts: QuantizeOptions,
+) -> Result<InferenceEvalReport, SafeTensorError> {
+    cfg.validate()?;
+    if eval_tokens.len() < 2 {
+        return Err(SafeTensorError::InvalidModelConfig(
+            "eval_tokens must contain at least 2 tokens".into(),
+        ));
+    }
+    if eval_tokens.len() - 1 > cfg.max_seq_len {
+        return Err(SafeTensorError::InvalidModelConfig(format!(
+            "eval_tokens len - 1 ({}) exceeds max_seq_len ({})",
+            eval_tokens.len() - 1,
+            cfg.max_seq_len
+        )));
+    }
+
+    let st_file = SafeTensorFile::parse(safetensors_bytes)?;
+    let (ahsq_bytes, _q_report) = quantize_safetensors_to_ahsq(safetensors_bytes, opts)?;
+    let ahsq_model = AhsqModel::load(&ahsq_bytes)?;
+
+    let fp32_runner = TransformerRunner::from_safetensors(&st_file, cfg.clone())?;
+    let ahsq_runner = TransformerRunner::from_ahsq(&ahsq_model, cfg.clone())?;
+
+    let mut fp32_cache = KvCache::new(cfg);
+    let mut ahsq_cache = KvCache::new(cfg);
+
+    let steps = eval_tokens.len() - 1;
+    let mut sum_nll_fp32 = 0.0_f64;
+    let mut sum_nll_ahsq = 0.0_f64;
+    let mut sum_kl = 0.0_f64;
+    let mut top1_matches = 0usize;
+    let mut top5_matches = 0usize;
+    let mut all_fp32_logits = Vec::with_capacity(steps * cfg.vocab_size);
+    let mut all_ahsq_logits = Vec::with_capacity(steps * cfg.vocab_size);
+
+    for pos in 0..steps {
+        let tok = eval_tokens[pos];
+        let target = eval_tokens[pos + 1];
+        if target >= cfg.vocab_size {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "eval target token {target} out of bounds for vocab_size {}",
+                cfg.vocab_size
+            )));
+        }
+
+        let logits_fp32 = fp32_runner.forward_token(tok, pos, &mut fp32_cache)?;
+        let logits_ahsq = ahsq_runner.forward_token(tok, pos, &mut ahsq_cache)?;
+
+        let p_fp32 = softmax_f64(&logits_fp32);
+        let p_ahsq = softmax_f64(&logits_ahsq);
+
+        sum_nll_fp32 += -(p_fp32[target].max(1e-30)).ln();
+        sum_nll_ahsq += -(p_ahsq[target].max(1e-30)).ln();
+
+        let mut step_kl = 0.0_f64;
+        for (&pf, &pa) in p_fp32.iter().zip(p_ahsq.iter()) {
+            if pf > 0.0 {
+                step_kl += pf * (pf / pa.max(1e-30)).ln();
+            }
+        }
+        sum_kl += step_kl.max(0.0);
+
+        let fp32_top1 = argmax_f32(&logits_fp32);
+        let ahsq_top1 = argmax_f32(&logits_ahsq);
+        if fp32_top1 == ahsq_top1 {
+            top1_matches += 1;
+        }
+        if is_in_top_k(&logits_ahsq, fp32_top1, 5) {
+            top5_matches += 1;
+        }
+
+        all_fp32_logits.extend_from_slice(&logits_fp32);
+        all_ahsq_logits.extend_from_slice(&logits_ahsq);
+    }
+
+    let steps_f = steps as f64;
+    let fp32_perplexity = (sum_nll_fp32 / steps_f).exp();
+    let ahsq_perplexity = (sum_nll_ahsq / steps_f).exp();
+    let kl_divergence = sum_kl / steps_f;
+    let top1_agreement_pct = (top1_matches as f64 / steps_f) * 100.0;
+    let top5_agreement_pct = (top5_matches as f64 / steps_f) * 100.0;
+    let (logit_cosine_sim, logit_mae, logit_rmse, _) =
+        error_metrics(&all_fp32_logits, &all_ahsq_logits);
+
+    let fp32_gen = fp32_runner.generate_greedy(prompt, gen_tokens)?;
+    let ahsq_gen = ahsq_runner.generate_greedy(prompt, gen_tokens)?;
+
+    let fp32_model_bytes = safetensors_bytes.len();
+    let ahsq_model_bytes = ahsq_bytes.len();
+    let compression_ratio = if ahsq_model_bytes == 0 {
+        0.0
+    } else {
+        fp32_model_bytes as f64 / ahsq_model_bytes as f64
+    };
+
+    Ok(InferenceEvalReport {
+        fp32_perplexity,
+        ahsq_perplexity,
+        kl_divergence,
+        top1_agreement_pct,
+        top5_agreement_pct,
+        logit_mae,
+        logit_rmse,
+        logit_cosine_sim,
+        fp32_ttft_us: fp32_gen.ttft_us,
+        ahsq_ttft_us: ahsq_gen.ttft_us,
+        fp32_tokens_per_sec: fp32_gen.tokens_per_sec,
+        ahsq_tokens_per_sec: ahsq_gen.tokens_per_sec,
+        fp32_generated: fp32_gen.generated_tokens,
+        ahsq_generated: ahsq_gen.generated_tokens,
+        fp32_model_bytes,
+        ahsq_model_bytes,
+        compression_ratio,
+        quantized_layers: ahsq_model.quantized_layers().len(),
+        preserved_tensors: ahsq_model.preserved_tensors().len(),
+    })
+}
+
+fn ahsq_has_tensor(model: &AhsqModel, name: &str) -> bool {
+    model.get_quantized_layer(name).is_some() || model.get_preserved_tensor(name).is_some()
+}
+
+fn ahsq_tensor_shape_2d(
+    model: &AhsqModel,
+    name: &str,
+) -> Result<(usize, usize), SafeTensorError> {
+    if let Some(q) = model.get_quantized_layer(name) {
+        return Ok((q.rows, q.cols));
+    }
+    if let Some(p) = model.get_preserved_tensor(name) {
+        if p.shape.len() != 2 {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "expected 2D tensor '{name}', got shape {:?}",
+                p.shape
+            )));
+        }
+        return Ok((p.shape[0], p.shape[1]));
+    }
+    Err(SafeTensorError::TensorNotFound(name.to_string()))
+}
+
+fn load_st_1d_or_2d(
+    file: &SafeTensorFile<'_>,
+    name: &str,
+    expected_shape: &[usize],
+) -> Result<Vec<f32>, SafeTensorError> {
+    let info = file
+        .tensors()
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?;
+    if info.shape != expected_shape {
+        return Err(SafeTensorError::InvalidModelConfig(format!(
+            "tensor '{name}' shape mismatch: expected {:?}, got {:?}",
+            expected_shape, info.shape
+        )));
+    }
+    file.tensor_as_f32(name)
+}
+
+fn load_st_linear(
+    file: &SafeTensorFile<'_>,
+    name: &str,
+    rows: usize,
+    cols: usize,
+) -> Result<LinearWeight, SafeTensorError> {
+    let data = load_st_1d_or_2d(file, name, &[rows, cols])?;
+    Ok(LinearWeight::Dense(DenseMatF32::new(rows, cols, data)?))
+}
+
+fn load_ahsq_norm(
+    model: &AhsqModel,
+    name: &str,
+    expected_len: usize,
+) -> Result<Vec<f32>, SafeTensorError> {
+    let p = model
+        .get_preserved_tensor(name)
+        .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?;
+    if p.shape != [expected_len] {
+        return Err(SafeTensorError::InvalidModelConfig(format!(
+            "norm tensor '{name}' shape mismatch: expected [{expected_len}], got {:?}",
+            p.shape
+        )));
+    }
+    Ok(p.to_f32())
+}
+
+fn load_ahsq_embed(
+    model: &AhsqModel,
+    name: &str,
+    vocab_size: usize,
+    dim: usize,
+) -> Result<Vec<f32>, SafeTensorError> {
+    if let Some(p) = model.get_preserved_tensor(name) {
+        if p.shape != [vocab_size, dim] {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "embedding '{name}' shape mismatch: expected [{vocab_size}, {dim}], got {:?}",
+                p.shape
+            )));
+        }
+        return Ok(p.to_f32());
+    }
+    if let Some(q) = model.get_quantized_layer(name) {
+        if q.rows != vocab_size || q.cols != dim {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "embedding '{name}' shape mismatch: expected [{vocab_size}, {dim}], got [{}, {}]",
+                q.rows, q.cols
+            )));
+        }
+        return Ok(dequantize_ahsq_layer(q));
+    }
+    Err(SafeTensorError::TensorNotFound(name.to_string()))
+}
+
+fn load_ahsq_linear(
+    model: &AhsqModel,
+    name: &str,
+    rows: usize,
+    cols: usize,
+) -> Result<LinearWeight, SafeTensorError> {
+    if let Some(q) = model.get_quantized_layer(name) {
+        if q.rows != rows || q.cols != cols {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "layer '{name}' shape mismatch: expected [{rows}, {cols}], got [{}, {}]",
+                q.rows, q.cols
+            )));
+        }
+        return Ok(LinearWeight::from_ahsq_layer(q));
+    }
+    if let Some(p) = model.get_preserved_tensor(name) {
+        if p.shape != [rows, cols] {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "preserved layer '{name}' shape mismatch: expected [{rows}, {cols}], got {:?}",
+                p.shape
+            )));
+        }
+        return Ok(LinearWeight::Dense(DenseMatF32::new(
+            rows,
+            cols,
+            p.to_f32(),
+        )?));
+    }
+    Err(SafeTensorError::TensorNotFound(name.to_string()))
+}
+
+fn dequantize_ahsq_layer(layer: &AhsqQuantizedLayer) -> Vec<f32> {
+    let bitmat = BitMat158 {
+        rows: layer.rows,
+        cols: layer.cols,
+        scale: 1.0,
+        packed: layer.packed.clone(),
+    };
+    let mut out = Vec::with_capacity(layer.rows * layer.cols);
+    for r in 0..layer.rows {
+        for c in 0..layer.cols {
+            let q = bitmat.get(r, c) as f32;
+            let s = match layer.group_size {
+                None => layer.scales.first().copied().unwrap_or(0.0),
+                Some(g) => layer.scales[(r * layer.cols + c) / g],
+            };
+            out.push(q * s);
+        }
+    }
+    out
+}
+
+#[inline]
+fn rms_norm_with_weight(x: &[f32], weight: &[f32], eps: f32, out: &mut [f32]) {
+    debug_assert_eq!(x.len(), weight.len());
+    debug_assert_eq!(x.len(), out.len());
+    let mean_sq = x.iter().map(|&v| v * v).sum::<f32>() / (x.len() as f32);
+    let inv_rms = 1.0_f32 / (mean_sq + eps).sqrt();
+    for ((o, &xi), &wi) in out.iter_mut().zip(x.iter()).zip(weight.iter()) {
+        *o = xi * inv_rms * wi;
+    }
+}
+
+#[inline]
+fn apply_rope(vec: &mut [f32], num_heads: usize, head_dim: usize, pos: usize, rope_theta: f32) {
+    let half = head_dim / 2;
+    let pos_f = pos as f32;
+    for h in 0..num_heads {
+        let off = h * head_dim;
+        for i in 0..half {
+            let freq = 1.0_f32 / rope_theta.powf((2 * i) as f32 / head_dim as f32);
+            let (sin_a, cos_a) = (pos_f * freq).sin_cos();
+            let idx0 = off + 2 * i;
+            let idx1 = idx0 + 1;
+            let v0 = vec[idx0];
+            let v1 = vec[idx1];
+            vec[idx0] = v0 * cos_a - v1 * sin_a;
+            vec[idx1] = v0 * sin_a + v1 * cos_a;
+        }
+    }
+}
+
+#[inline]
+fn softmax_in_place(scores: &mut [f32]) {
+    let max_val = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0_f32;
+    for s in scores.iter_mut() {
+        *s = (*s - max_val).exp();
+        sum += *s;
+    }
+    let inv = 1.0_f32 / sum;
+    for s in scores.iter_mut() {
+        *s *= inv;
+    }
+}
+
+fn softmax_f64(logits: &[f32]) -> Vec<f64> {
+    let max_val = logits
+        .iter()
+        .copied()
+        .map(f64::from)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut probs: Vec<f64> = logits
+        .iter()
+        .map(|&v| (f64::from(v) - max_val).exp())
+        .collect();
+    let sum: f64 = probs.iter().sum();
+    let inv = if sum > 0.0 { 1.0 / sum } else { 0.0 };
+    for p in &mut probs {
+        *p *= inv;
+    }
+    probs
+}
+
+fn argmax_f32(values: &[f32]) -> usize {
+    let mut best_idx = 0usize;
+    let mut best_val = f32::NEG_INFINITY;
+    for (i, &v) in values.iter().enumerate() {
+        if v > best_val {
+            best_val = v;
+            best_idx = i;
+        }
+    }
+    best_idx
+}
+
+fn is_in_top_k(logits: &[f32], target_idx: usize, k: usize) -> bool {
+    let target_val = logits[target_idx];
+    let strictly_greater = logits.iter().filter(|&&v| v > target_val).count();
+    strictly_greater < k
+}
+
+#[inline]
+fn next_prng_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[inline]
+fn next_prng_unit(state: &mut u64) -> f32 {
+    let z = next_prng_u64(state);
+    (((z >> 40) as f32) / ((1u32 << 24) as f32)) * 2.0 - 1.0
+}
+
+fn gen_dense_f32(len: usize, scale: f32, state: &mut u64) -> Vec<f32> {
+    (0..len)
+        .map(|_| next_prng_unit(state) * scale)
+        .collect()
+}
+
+fn gen_norm_f32(len: usize, state: &mut u64) -> Vec<f32> {
+    (0..len)
+        .map(|_| 1.0 + 0.1 * next_prng_unit(state))
+        .collect()
+}
+
+fn gen_ternary_clustered_f32(len: usize, scale: f32, state: &mut u64) -> Vec<f32> {
+    (0..len)
+        .map(|_| {
+            let r = next_prng_u64(state);
+            let bucket = (r >> 56) % 10;
+            let t = if bucket == 0 {
+                0.0_f32
+            } else if (bucket & 1) == 1 {
+                -1.0_f32
+            } else {
+                1.0_f32
+            };
+            let jitter = next_prng_unit(state) * (0.06 * scale);
+            t * scale + jitter
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Independent full-sequence (non-KV-cached) Llama forward pass returning logits for the last token.
+    fn full_sequence_reference_last_logits(
+        runner: &TransformerRunner,
+        tokens: &[usize],
+    ) -> Vec<f32> {
+        let cfg = runner.config();
+        let seq_len = tokens.len();
+        let dim = cfg.dim;
+        let hidden_dim = cfg.hidden_dim;
+        let num_heads = cfg.num_heads;
+        let head_dim = dim / num_heads;
+        let inv_sqrt_head_dim = 1.0_f32 / (head_dim as f32).sqrt();
+
+        // Hidden states [seq_len][dim]
+        let mut xs: Vec<Vec<f32>> = tokens
+            .iter()
+            .map(|&tok| runner.embed_tokens[tok * dim..(tok + 1) * dim].to_vec())
+            .collect();
+
+        for layer in &runner.layers {
+            let mut qs = vec![vec![0.0_f32; dim]; seq_len];
+            let mut ks = vec![vec![0.0_f32; dim]; seq_len];
+            let mut vs = vec![vec![0.0_f32; dim]; seq_len];
+            let mut x_norm = vec![0.0_f32; dim];
+
+            for pos in 0..seq_len {
+                rms_norm_with_weight(&xs[pos], &layer.input_layernorm, cfg.rms_eps, &mut x_norm);
+                layer.q_proj.linear_forward(&x_norm, &mut qs[pos]).unwrap();
+                layer.k_proj.linear_forward(&x_norm, &mut ks[pos]).unwrap();
+                layer.v_proj.linear_forward(&x_norm, &mut vs[pos]).unwrap();
+                apply_rope(&mut qs[pos], num_heads, head_dim, pos, cfg.rope_theta);
+                apply_rope(&mut ks[pos], num_heads, head_dim, pos, cfg.rope_theta);
+            }
+
+            let mut attn_proj = vec![0.0_f32; dim];
+            let mut gate = vec![0.0_f32; hidden_dim];
+            let mut up = vec![0.0_f32; hidden_dim];
+            let mut act = vec![0.0_f32; hidden_dim];
+            let mut down = vec![0.0_f32; dim];
+
+            for pos in 0..seq_len {
+                let mut attn_heads = vec![0.0_f32; dim];
+                for h in 0..num_heads {
+                    let h_off = h * head_dim;
+                    let q_head = &qs[pos][h_off..h_off + head_dim];
+                    let mut scores = vec![0.0_f32; pos + 1];
+                    for t in 0..=pos {
+                        let k_head = &ks[t][h_off..h_off + head_dim];
+                        let dot: f32 = q_head
+                            .iter()
+                            .zip(k_head.iter())
+                            .map(|(&qa, &ka)| qa * ka)
+                            .sum();
+                        scores[t] = dot * inv_sqrt_head_dim;
+                    }
+                    softmax_in_place(&mut scores);
+                    for t in 0..=pos {
+                        let v_head = &vs[t][h_off..h_off + head_dim];
+                        for i in 0..head_dim {
+                            attn_heads[h_off + i] += scores[t] * v_head[i];
+                        }
+                    }
+                }
+                layer
+                    .o_proj
+                    .linear_forward(&attn_heads, &mut attn_proj)
+                    .unwrap();
+                for i in 0..dim {
+                    xs[pos][i] += attn_proj[i];
+                }
+
+                rms_norm_with_weight(
+                    &xs[pos],
+                    &layer.post_attention_layernorm,
+                    cfg.rms_eps,
+                    &mut x_norm,
+                );
+                layer.gate_proj.linear_forward(&x_norm, &mut gate).unwrap();
+                layer.up_proj.linear_forward(&x_norm, &mut up).unwrap();
+                for i in 0..hidden_dim {
+                    act[i] = silu(gate[i]) * up[i];
+                }
+                layer.down_proj.linear_forward(&act, &mut down).unwrap();
+                for i in 0..dim {
+                    xs[pos][i] += down[i];
+                }
+            }
+        }
+
+        let mut x_norm = vec![0.0_f32; dim];
+        rms_norm_with_weight(
+            xs.last().unwrap(),
+            &runner.final_norm,
+            cfg.rms_eps,
+            &mut x_norm,
+        );
+        let mut logits = vec![0.0_f32; cfg.vocab_size];
+        runner.lm_head.linear_forward(&x_norm, &mut logits).unwrap();
+        logits
+    }
+
+    #[test]
+    fn kv_cache_incremental_matches_full_recomputation_parity() {
+        let cfg = TransformerConfig::demo_micro();
+        let st_bytes = write_demo_transformer_safetensors(&cfg);
+        let st_file = SafeTensorFile::parse(&st_bytes).unwrap();
+        let fp32_runner = TransformerRunner::from_safetensors(&st_file, cfg.clone()).unwrap();
+
+        let (ahsq_bytes, _) =
+            quantize_safetensors_to_ahsq(&st_bytes, QuantizeOptions::llm_default()).unwrap();
+        let ahsq_model = AhsqModel::load(&ahsq_bytes).unwrap();
+        let ahsq_runner = TransformerRunner::from_ahsq(&ahsq_model, cfg.clone()).unwrap();
+
+        let tokens = [3usize, 17, 42, 99, 128, 7];
+
+        for (label, runner) in [("fp32", &fp32_runner), ("ahsq", &ahsq_runner)] {
+            let mut cache = KvCache::new(&cfg);
+            assert_eq!(cache.seq_len(), 0);
+
+            let mut last_incremental = Vec::new();
+            for (pos, &tok) in tokens.iter().enumerate() {
+                last_incremental = runner.forward_token(tok, pos, &mut cache).unwrap();
+                assert_eq!(cache.seq_len(), pos + 1);
+
+                let ref_logits = full_sequence_reference_last_logits(runner, &tokens[..=pos]);
+                let max_err = last_incremental
+                    .iter()
+                    .zip(ref_logits.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f32, f32::max);
+                assert!(
+                    max_err < 1e-4,
+                    "{label} pos={pos}: incremental vs full recomputation max_abs_err={max_err}"
+                );
+            }
+
+            // Resetting cache and re-running must reproduce identical logits.
+            cache.reset();
+            assert_eq!(cache.seq_len(), 0);
+            let mut rerun = Vec::new();
+            for (pos, &tok) in tokens.iter().enumerate() {
+                rerun = runner.forward_token(tok, pos, &mut cache).unwrap();
+            }
+            assert_eq!(last_incremental, rerun);
+        }
+    }
+
+    #[test]
+    fn llm_default_preserves_embeddings_lm_head_and_norms_while_quantizing_projections() {
+        let cfg = TransformerConfig::demo_micro();
+        let st_bytes = write_demo_transformer_safetensors(&cfg);
+        let st_file = SafeTensorFile::parse(&st_bytes).unwrap();
+        let opts = QuantizeOptions::llm_default();
+
+        let (ahsq_bytes, report) = quantize_safetensors_to_ahsq(&st_bytes, opts).unwrap();
+        let model = AhsqModel::load(&ahsq_bytes).unwrap();
+
+        // 2 layers * 7 projections (q, k, v, o, gate, up, down) = 14 quantized layers.
+        assert_eq!(model.quantized_layers().len(), 14);
+        assert_eq!(report.layers.len(), 14);
+        // Preserved: embed_tokens + lm_head + model.norm + 2 * (input_layernorm + post_attention_layernorm) = 7.
+        assert_eq!(model.preserved_tensors().len(), 7);
+        assert_eq!(report.preserved_tensors, 7);
+
+        assert!(model.get_preserved_tensor("model.embed_tokens.weight").is_some());
+        assert!(model.get_preserved_tensor("lm_head.weight").is_some());
+        assert!(model.get_preserved_tensor("model.norm.weight").is_some());
+        assert!(model.get_quantized_layer("model.embed_tokens.weight").is_none());
+        assert!(model.get_quantized_layer("lm_head.weight").is_none());
+
+        for l in 0..cfg.num_layers {
+            assert!(model
+                .get_quantized_layer(&format!("model.layers.{l}.self_attn.q_proj.weight"))
+                .is_some());
+            assert!(model
+                .get_quantized_layer(&format!("model.layers.{l}.mlp.gate_proj.weight"))
+                .is_some());
+            assert!(model
+                .get_preserved_tensor(&format!("model.layers.{l}.input_layernorm.weight"))
+                .is_some());
+        }
+
+        // Verify preserved_tensor_f32 matches original SafeTensor F32 values exactly.
+        assert_eq!(
+            model.preserved_tensor_f32("model.embed_tokens.weight").unwrap(),
+            st_file.tensor_as_f32("model.embed_tokens.weight").unwrap()
+        );
+        assert_eq!(
+            model.preserved_tensor_f32("lm_head.weight").unwrap(),
+            st_file.tensor_as_f32("lm_head.weight").unwrap()
+        );
+    }
+
+    #[test]
+    fn evaluate_fp32_vs_ahsq_demo_micro_passes_quality_and_compression_thresholds() {
+        let cfg = TransformerConfig::demo_micro();
+        let st_bytes = write_demo_transformer_safetensors(&cfg);
+        let prompt = [1usize, 5, 19, 42];
+        let eval_tokens = [2usize, 8, 15, 23, 44, 67, 89, 101, 140, 200, 12];
+        let gen_tokens = 6usize;
+
+        let report = evaluate_fp32_vs_ahsq(
+            &st_bytes,
+            &cfg,
+            &prompt,
+            &eval_tokens,
+            gen_tokens,
+            QuantizeOptions::llm_default(),
+        )
+        .unwrap();
+
+        assert!(report.fp32_perplexity.is_finite() && report.fp32_perplexity > 0.0);
+        assert!(report.ahsq_perplexity.is_finite() && report.ahsq_perplexity > 0.0);
+        assert!(report.kl_divergence.is_finite() && report.kl_divergence >= 0.0);
+        assert!(
+            report.top1_agreement_pct >= 80.0,
+            "expected top1_agreement_pct >= 80.0, got {:.2}%",
+            report.top1_agreement_pct
+        );
+        assert!(report.top5_agreement_pct >= report.top1_agreement_pct);
+        assert!(
+            report.logit_cosine_sim >= 0.90,
+            "expected logit_cosine_sim >= 0.90, got {:.4}",
+            report.logit_cosine_sim
+        );
+        assert!(
+            report.compression_ratio > 2.0,
+            "expected compression_ratio > 2.0, got {:.2}x",
+            report.compression_ratio
+        );
+        assert!(report.logit_mae.is_finite() && report.logit_rmse.is_finite());
+        assert_eq!(report.fp32_generated.len(), gen_tokens);
+        assert_eq!(report.ahsq_generated.len(), gen_tokens);
+        assert_eq!(report.quantized_layers, 14);
+        assert_eq!(report.preserved_tensors, 7);
+
+        // Verify TransformerConfig::infer_from_ahsq + TransformerRunner::from_ahsq directly.
+        let (ahsq_bytes, _) =
+            quantize_safetensors_to_ahsq(&st_bytes, QuantizeOptions::llm_default()).unwrap();
+        let model = AhsqModel::load(&ahsq_bytes).unwrap();
+        let inferred_cfg = TransformerConfig::infer_from_ahsq(&model).unwrap();
+        assert_eq!(inferred_cfg, cfg);
+
+        let direct_runner = TransformerRunner::from_ahsq(&model, inferred_cfg).unwrap();
+        let direct_gen = direct_runner.generate_greedy(&prompt, gen_tokens).unwrap();
+        assert_eq!(direct_gen.generated_tokens, report.ahsq_generated);
+
+        // Also verify group-wise mixed-precision evaluation works cleanly.
+        let mut grp_opts = QuantizeOptions::llm_default();
+        grp_opts.group_size = Some(64);
+        let grp_report = evaluate_fp32_vs_ahsq(
+            &st_bytes,
+            &cfg,
+            &prompt,
+            &eval_tokens,
+            gen_tokens,
+            grp_opts,
+        )
+        .unwrap();
+        assert!(grp_report.logit_cosine_sim >= 0.90);
+        assert!(grp_report.top1_agreement_pct >= 80.0);
+
+        // Verify non-trivial vocabulary predictions (at least 2 distinct generated tokens).
+        let unique_fp32: std::collections::HashSet<usize> =
+            report.fp32_generated.iter().copied().collect();
+        assert!(
+            unique_fp32.len() >= 2,
+            "expected non-trivial generated token diversity, got {:?}",
+            report.fp32_generated
+        );
+
+        // Verify full-quantized AHSQ (QuantizeOptions::default()) also loads and infers cleanly.
+        let (full_ahsq_bytes, _) =
+            quantize_safetensors_to_ahsq(&st_bytes, QuantizeOptions::default()).unwrap();
+        let full_model = AhsqModel::load(&full_ahsq_bytes).unwrap();
+        assert_eq!(full_model.quantized_layers().len(), 16);
+        assert_eq!(full_model.preserved_tensors().len(), 5);
+        let full_cfg = TransformerConfig::infer_from_ahsq(&full_model).unwrap();
+        assert_eq!(full_cfg, cfg);
+        let full_runner = TransformerRunner::from_ahsq(&full_model, full_cfg).unwrap();
+        let full_gen = full_runner.generate_greedy(&prompt, gen_tokens).unwrap();
+        assert_eq!(full_gen.generated_tokens.len(), gen_tokens);
+    }
+}

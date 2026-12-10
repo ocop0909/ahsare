@@ -25,4 +25,7 @@ pub use ui::UiNode;
 pub use value::Value;
 
 #[cfg(test)]
+mod fuzz_tests;
+
+#[cfg(test)]
 mod tests;

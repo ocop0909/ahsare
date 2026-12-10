@@ -1,6 +1,6 @@
-# Getting Started with Ahsare (`0.2.1-alpha`) in 60 Seconds
+# Getting Started with Ahsare (`0.3.0-alpha`) in 60 Seconds
 
-> **Türkçe Özet:** Ahsare (`0.2.1-alpha`), SHA-256 bütünlük doğrulamalı hazır kurulumla (Rust gerekmeden) veya kaynak koddan çalıştırılabilir.
+> **Türkçe Özet:** Ahsare (`0.3.0-alpha`), SHA-256 bütünlük doğrulamalı hazır kurulumla (Rust gerekmeden) veya kaynak koddan çalıştırılabilir.
 
 ---
 
@@ -14,7 +14,7 @@ Download the latest release binary + `.sha256` checksum from [**GitHub Releases*
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
 ahsare version
 ```
-*(Optional pinned version: `AHSARE_VERSION=core-v0.2.1-alpha curl -fsSL ... | bash`)*
+*(Optional pinned version: `AHSARE_VERSION=core-v0.3.0-alpha curl -fsSL ... | bash`)*
 
 ### Windows (`x86_64`) — PowerShell
 ```powershell
@@ -32,7 +32,7 @@ Get-FileHash .\ahsare-windows-x86_64.exe -Algorithm SHA256
 git clone https://github.com/ocop0909/ahsare.git
 cd ahsare
 
-# 1. Run all 105 tests across 8 crates
+# 1. Run all 120 tests across 8 crates
 RUSTFLAGS="-D warnings" cargo test --workspace -- --quiet
 
 # 2. General-purpose language: run, compile native (-O3 -g), trace, format, REPL
@@ -42,11 +42,15 @@ cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_nati
 cargo run --release -p ahsare-cli -- trace examples/fib_native.ahs
 cargo run --release -p ahsare-cli -- repl
 
-# 3. Quantize SafeTensors -> persistent .ahsq model & inspect it
+# 3. Inspect host hardware + run end-to-end multi-layer Transformer inference (FP32 vs .ahsq)
+cargo run --release -p ahsare-cli -- sysinfo
+cargo run --release -p ahsare-cli -- infer --demo
+
+# 4. Quantize single or sharded SafeTensors -> persistent .ahsq model & inspect it
 cargo run --release -p ahsare-cli -- quantize --demo -o demo.ahsq
 cargo run --release -p ahsare-cli -- inspect demo.ahsq
 
-# 4. Tensor kernels, two-pass WebGPU benchmark & CPU T-MAC suite
+# 5. Tensor kernels, two-pass WebGPU benchmark & CPU T-MAC suite
 cargo run --release -p ahsare-cli -- kernel-check examples/ffn_t158.ahs
 cargo run --release -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target wgsl
 cargo run --release -p ahsare-cli -- gpu-bench
