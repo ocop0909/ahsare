@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahsare_runtime::{CrdtDelta, DeltaCrdtMap};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,21 @@ impl EncryptedP2pPeer {
         Ok(self.try_accept_and_merge_one()?.unwrap_or(0))
     }
 
+    /// Waits up to `timeout` for an incoming TCP connection (mitigating OS loopback
+    /// delivery latency on macOS XNU/Windows), then reads, authenticates, and merges one frame.
+    pub fn accept_and_merge_one_wait(&mut self, timeout: Duration) -> Result<usize, P2pError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(merged) = self.try_accept_and_merge_one()? {
+                return Ok(merged);
+            }
+            if Instant::now() >= deadline {
+                return Ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn try_accept_and_merge_one(&mut self) -> Result<Option<usize>, P2pError> {
         let (mut stream, _) = match self.listener.accept() {
             Ok(conn) => conn,
@@ -216,7 +231,11 @@ impl EncryptedP2pPeer {
         }
 
         let mut total_merged = 0usize;
+        let expected_incoming = count.saturating_sub(1);
         for peer in peers.iter_mut() {
+            for _ in 0..expected_incoming {
+                total_merged += peer.accept_and_merge_one_wait(SOCKET_IO_TIMEOUT)?;
+            }
             while let Some(merged) = peer.try_accept_and_merge_one()? {
                 total_merged += merged;
             }

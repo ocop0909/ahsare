@@ -2214,7 +2214,7 @@ impl StudioEngine {
             .sync_to_peer(rogue_peer.addr())
             .map_err(|e| format!("sync_to_peer rogue failed: {e}"))?;
         let tcp_auth_rejected = matches!(
-            rogue_peer.accept_and_merge_one(),
+            rogue_peer.accept_and_merge_one_wait(std::time::Duration::from_secs(2)),
             Err(P2pError::AuthenticationFailed)
         );
         let mut frame = encrypt_frame(&room_key, [7_u8; NONCE_LEN], b"ahsare-p2p-tamper");

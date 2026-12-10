@@ -156,7 +156,7 @@ fn wrong_key_peer_is_rejected_without_corrupting_honest_state() {
         .sync_to_peer(honest.addr())
         .expect("TCP frame write succeeds");
 
-    let merge_res = honest.accept_and_merge_one();
+    let merge_res = honest.accept_and_merge_one_wait(std::time::Duration::from_secs(2));
     assert!(matches!(merge_res, Err(P2pError::AuthenticationFailed)));
 
     // Honest peer state and clock remain untouched.
@@ -185,7 +185,7 @@ fn tampered_wire_frame_over_tcp_is_rejected_without_corrupting_state() {
     stream.flush().expect("flush");
     drop(stream);
 
-    let res = honest.accept_and_merge_one();
+    let res = honest.accept_and_merge_one_wait(std::time::Duration::from_secs(2));
     assert!(matches!(res, Err(P2pError::AuthenticationFailed)));
     assert_eq!(honest.get("balance"), Some(500));
     assert_eq!(honest.crdt().active_keys(), vec!["balance"]);
