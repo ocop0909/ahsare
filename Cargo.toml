@@ -42,7 +42,7 @@ cranelift-codegen = "0.116"
 cranelift-frontend = "0.116"
 cranelift-jit = "0.116"
 cranelift-module = "0.116"
-eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 ahsare-ast = { path = "crates/ahsare-ast" }
 ahsare-store = { path = "crates/ahsare-store" }
 ahsare-types = { path = "crates/ahsare-types" }
