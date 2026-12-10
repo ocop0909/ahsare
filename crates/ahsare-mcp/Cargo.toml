@@ -1,0 +1,11 @@
+[package]
+name = "ahsare-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ahsare-ai-dsl.workspace = true
+ahsare-gpu.workspace = true
+ahsare-matrix.workspace = true
+ahsare-safetensors.workspace = true
+thiserror.workspace = true

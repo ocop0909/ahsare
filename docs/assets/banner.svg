@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" style="background:#030712; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111a33"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="badgeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="15" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+
+  <!-- Background Card -->
+  <rect x="20" y="20" width="1160" height="260" rx="20" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="2"/>
+  
+  <!-- Subtle Grid Pattern / Matrix Accent -->
+  <g opacity="0.08" stroke="#38bdf8" stroke-width="1">
+    <path d="M 60,60 H 1140 M 60,100 H 1140 M 60,140 H 1140 M 60,180 H 1140 M 60,220 H 1140"/>
+    <path d="M 150,40 V 260 M 350,40 V 260 M 550,40 V 260 M 750,40 V 260 M 950,40 V 260"/>
+  </g>
+
+  <!-- Glowing Accent Orb -->
+  <circle cx="1050" cy="80" r="90" fill="#38bdf8" opacity="0.12" filter="url(#glow)"/>
+  <circle cx="150" cy="220" r="100" fill="#818cf8" opacity="0.10" filter="url(#glow)"/>
+
+  <!-- Logo / Title -->
+  <g transform="translate(60, 75)">
+    <text x="0" y="0" font-size="46" font-weight="900" fill="#f8fafc" letter-spacing="2">AHSARE <tspan fill="url(#accentGrad)">v3.0</tspan></text>
+    <text x="0" y="34" font-size="18" font-weight="600" fill="#94a3b8" letter-spacing="0.5">AI-First · Token-Minimal · Bare-Metal Matrix Language &amp; Studio</text>
+  </g>
+
+  <!-- 4 Pill Badges -->
+  <g transform="translate(60, 155)">
+    <!-- Badge 1 -->
+    <g transform="translate(0, 0)">
+      <rect x="0" y="0" width="250" height="38" rx="19" fill="url(#badgeGrad)" stroke="#38bdf8" stroke-width="1"/>
+      <text x="125" y="24" font-size="13" font-weight="700" fill="#38bdf8" text-anchor="middle">92.91% Fewer LLM Tokens</text>
+    </g>
+    <!-- Badge 2 -->
+    <g transform="translate(265, 0)">
+      <rect x="0" y="0" width="255" height="38" rx="19" fill="url(#badgeGrad)" stroke="#818cf8" stroke-width="1"/>
+      <text x="127" y="24" font-size="13" font-weight="700" fill="#818cf8" text-anchor="middle">16.00x Less RAM (1.58-bit)</text>
+    </g>
+    <!-- Badge 3 -->
+    <g transform="translate(535, 0)">
+      <rect x="0" y="0" width="255" height="38" rx="19" fill="url(#badgeGrad)" stroke="#38bdf8" stroke-width="1"/>
+      <text x="127" y="24" font-size="13" font-weight="700" fill="#38bdf8" text-anchor="middle">3.56x Faster AVX2 T-MAC</text>
+    </g>
+    <!-- Badge 4 -->
+    <g transform="translate(805, 0)">
+      <rect x="0" y="0" width="265" height="38" rx="19" fill="url(#badgeGrad)" stroke="#818cf8" stroke-width="1"/>
+      <text x="132" y="24" font-size="13" font-weight="700" fill="#e2e8f0" text-anchor="middle">WebGPU · CUDA · SafeTensors · MCP</text>
+    </g>
+  </g>
+</svg>

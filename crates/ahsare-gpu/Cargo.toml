@@ -1,0 +1,12 @@
+[package]
+name = "ahsare-gpu"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ahsare-ai-dsl.workspace = true
+ahsare-matrix.workspace = true
+wgpu = "22.1"
+pollster = "0.3"
+bytemuck = { version = "1.18", features = ["derive"] }
+thiserror.workspace = true

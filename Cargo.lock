@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-ai-dsl"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "blake3",
  "thiserror 2.0.21",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-ast"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "bincode",
  "blake3",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-bench"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ai-dsl",
  "ahsare-matrix",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-cegis"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-contracts",
@@ -76,27 +76,30 @@ dependencies = [
 
 [[package]]
 name = "ahsare-cli"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ai-dsl",
  "ahsare-ast",
  "ahsare-bench",
  "ahsare-codegen",
  "ahsare-compiler",
+ "ahsare-gpu",
  "ahsare-lang",
  "ahsare-llvm",
  "ahsare-matrix",
+ "ahsare-mcp",
  "ahsare-mlir",
  "ahsare-net",
  "ahsare-packager",
  "ahsare-projection",
+ "ahsare-safetensors",
  "ahsare-workspace",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ahsare-codegen"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -104,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-compiler"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-mlir",
@@ -113,15 +116,27 @@ dependencies = [
 
 [[package]]
 name = "ahsare-contracts"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "ahsare-gpu"
+version = "3.0.0"
+dependencies = [
+ "ahsare-ai-dsl",
+ "ahsare-matrix",
+ "bytemuck",
+ "pollster",
+ "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
 name = "ahsare-jit"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "cranelift-codegen",
@@ -133,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-lang"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -141,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-llvm"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-codegen",
@@ -152,14 +167,25 @@ dependencies = [
 
 [[package]]
 name = "ahsare-matrix"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "ahsare-mcp"
+version = "3.0.0"
+dependencies = [
+ "ahsare-ai-dsl",
+ "ahsare-gpu",
+ "ahsare-matrix",
+ "ahsare-safetensors",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahsare-mesh"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "blake3",
@@ -168,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-mlir"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-codegen",
@@ -177,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-net"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-runtime",
  "bincode",
@@ -188,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-p2p"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-runtime",
  "bincode",
@@ -199,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-packager"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-mlir",
@@ -208,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-pbe"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -216,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-polyglot"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -224,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-projection"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
@@ -232,15 +258,23 @@ dependencies = [
 
 [[package]]
 name = "ahsare-runtime"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "ahsare-safetensors"
+version = "3.0.0"
+dependencies = [
+ "ahsare-matrix",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahsare-smt"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "blake3",
@@ -249,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-store"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "bincode",
@@ -260,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-studio"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ai-dsl",
  "ahsare-ast",
@@ -291,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-types"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "blake3",
@@ -300,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-workspace"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "ahsare-ast",
  "ahsare-lang",
@@ -876,6 +910,17 @@ name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
+
+[[package]]
+name = "d3d12"
+version = "22.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdbd1f579714e3c809ebd822c81ef148b1ceaeb3d535352afc73fd0c4c6a0017"
+dependencies = [
+ "bitflags 2.13.2",
+ "libloading",
+ "winapi",
+]
 
 [[package]]
 name = "dispatch"
@@ -2334,6 +2379,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
+name = "range-alloc"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
+
+[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3206,10 +3257,12 @@ dependencies = [
  "android_system_properties",
  "arrayvec",
  "ash",
+ "bit-set",
  "bitflags 2.13.2",
  "block",
  "cfg_aliases 0.1.1",
  "core-graphics-types",
+ "d3d12",
  "glow 0.13.1",
  "glutin_wgl_sys",
  "gpu-alloc",
@@ -3228,6 +3281,7 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "profiling",
+ "range-alloc",
  "raw-window-handle",
  "renderdoc-sys",
  "rustc-hash 1.1.0",

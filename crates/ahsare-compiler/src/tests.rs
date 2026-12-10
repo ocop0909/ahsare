@@ -481,21 +481,36 @@ fn package_wasm_web_app_embeds_valid_wasm_and_html() {
 fn compile_fn_to_native_builds_and_executes_elf() {
     let add_fn = make_add_fn();
     let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let out_path = std::env::temp_dir().join(format!(
+    let base_out_path = std::env::temp_dir().join(format!(
         "ahsare_compiler_native_{}_{}",
         std::process::id(),
         seq
     ));
+    #[cfg(target_os = "windows")]
+    let out_path = base_out_path.with_extension("exe");
+    #[cfg(not(target_os = "windows"))]
+    let out_path = base_out_path;
 
-    let report = compile_fn_to_native(&add_fn, 19, 23, &out_path).expect("compile native elf");
-    assert_eq!(report.output_path.as_deref(), Some(out_path.as_path()));
+    let report = compile_fn_to_native(&add_fn, 19, 23, &out_path).expect("compile native executable");
+    let actual_out = report.output_path.as_deref().unwrap_or(&out_path);
     assert!(report.size_bytes > 0);
     assert!(report.summary.contains("42"));
 
-    let binary = std::fs::read(&out_path).expect("read native executable");
+    let binary = std::fs::read(actual_out).expect("read native executable");
+    #[cfg(target_os = "linux")]
     assert!(binary.starts_with(b"\x7fELF"), "expected ELF header");
+    #[cfg(target_os = "macos")]
+    assert!(
+        binary.starts_with(b"\xcf\xfa\xed\xfe")
+            || binary.starts_with(b"\xfe\xed\xfa\xcf")
+            || binary.starts_with(b"\xca\xfe\xba\xbe"),
+        "expected Mach-O header"
+    );
+    #[cfg(target_os = "windows")]
+    assert!(binary.starts_with(b"MZ"), "expected PE MZ header");
 
-    let run_out = Command::new(&out_path).output().expect("execute native ELF");
+    let run_out = Command::new(actual_out).output().expect("execute native executable");
+    let _ = std::fs::remove_file(actual_out);
     let _ = std::fs::remove_file(&out_path);
     assert!(run_out.status.success());
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");

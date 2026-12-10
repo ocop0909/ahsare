@@ -1,0 +1,4 @@
+*.ahs linguist-detectable=true
+*.ahsr binary
+*.svg linguist-generated=true
+scripts/*.sh text eol=lf

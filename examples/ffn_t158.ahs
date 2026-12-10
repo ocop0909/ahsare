@@ -1,0 +1,3 @@
+@bare @noalloc @tile(64)
+fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
+    rms(x) |> (w1 ⊕ silu) |> w2

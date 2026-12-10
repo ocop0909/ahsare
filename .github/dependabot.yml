@@ -5,6 +5,15 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    ignore:
+      - dependency-name: "bincode"
+        versions: [">= 2.0.0"]
+      - dependency-name: "eframe"
+        versions: [">= 0.30.0"]
+    groups:
+      cranelift:
+        patterns:
+          - "cranelift-*"
 
   - package-ecosystem: "github-actions"
     directory: "/"

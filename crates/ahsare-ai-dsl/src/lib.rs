@@ -342,30 +342,37 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
             "ahsare_ffn_werror_{}.c",
             std::process::id()
         ));
-        let bin_path = std::env::temp_dir().join(format!(
+        let base_bin_path = std::env::temp_dir().join(format!(
             "ahsare_ffn_werror_bin_{}",
             std::process::id()
         ));
+        #[cfg(windows)]
+        let bin_path = base_bin_path.with_extension("exe");
+        #[cfg(not(windows))]
+        let bin_path = base_bin_path;
         std::fs::write(&c_path, &c_code).unwrap();
 
-        let status_native = std::process::Command::new("clang")
-            .args([
-                "-std=c99",
-                "-O3",
-                "-march=native",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-DAHSARE_BATCH=3",
-                "-DAHSARE_DIM=65",
-                "-DAHSARE_HIDDEN=130",
-            ])
-            .arg(&c_path)
-            .arg("-o")
-            .arg(&bin_path)
-            .arg("-lm")
-            .output()
-            .unwrap();
+        let mut cmd_native = std::process::Command::new("clang");
+        cmd_native.args([
+            "-std=c99",
+            "-O3",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-DAHSARE_BATCH=3",
+            "-DAHSARE_DIM=65",
+            "-DAHSARE_HIDDEN=130",
+        ]);
+        #[cfg(not(windows))]
+        {
+            cmd_native.arg("-march=native");
+        }
+        cmd_native.arg(&c_path).arg("-o").arg(&bin_path);
+        #[cfg(not(windows))]
+        {
+            cmd_native.arg("-lm");
+        }
+        let status_native = cmd_native.output().unwrap();
         assert!(
             status_native.status.success(),
             "native clang -Werror failed: {}",
@@ -374,24 +381,24 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
 
         #[cfg(target_arch = "x86_64")]
         {
-            let status_portable = std::process::Command::new("clang")
-                .args([
-                    "-std=c99",
-                    "-O3",
-                    "-mno-avx2",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-DAHSARE_BATCH=3",
-                    "-DAHSARE_DIM=65",
-                    "-DAHSARE_HIDDEN=130",
-                ])
-                .arg(&c_path)
-                .arg("-o")
-                .arg(&bin_path)
-                .arg("-lm")
-                .output()
-                .unwrap();
+            let mut cmd_portable = std::process::Command::new("clang");
+            cmd_portable.args([
+                "-std=c99",
+                "-O3",
+                "-mno-avx2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-DAHSARE_BATCH=3",
+                "-DAHSARE_DIM=65",
+                "-DAHSARE_HIDDEN=130",
+            ]);
+            cmd_portable.arg(&c_path).arg("-o").arg(&bin_path);
+            #[cfg(not(windows))]
+            {
+                cmd_portable.arg("-lm");
+            }
+            let status_portable = cmd_portable.output().unwrap();
             assert!(
                 status_portable.status.success(),
                 "portable -mno-avx2 clang -Werror failed: {}",

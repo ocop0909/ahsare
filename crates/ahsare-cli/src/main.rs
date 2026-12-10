@@ -245,6 +245,61 @@ fn main() {
             }
             commands::cmd_ai_check(&args[2])
         }
+        "gpu-emit" => {
+            // ahsare gpu-emit <file.ahs> --target wgsl|cuda [-o out]
+            let mut file_path = None;
+            let mut target = None;
+            let mut out_path = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--target" | "-t" => {
+                        if i + 1 < args.len() {
+                            target = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            eprintln!("Error: Missing value for --target");
+                            std::process::exit(1);
+                        }
+                    }
+                    "-o" => {
+                        if i + 1 < args.len() {
+                            out_path = Some(args[i + 1].clone());
+                            i += 2;
+                        } else {
+                            eprintln!("Error: Missing value for -o");
+                            std::process::exit(1);
+                        }
+                    }
+                    other => {
+                        if file_path.is_none() {
+                            file_path = Some(other.to_string());
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            let file = match file_path {
+                Some(f) => f,
+                None => {
+                    eprintln!("Error: Missing source file argument for 'gpu-emit'");
+                    commands::print_help();
+                    std::process::exit(1);
+                }
+            };
+            let tgt = target.unwrap_or_else(|| "wgsl".to_string());
+            commands::cmd_gpu_emit(&file, &tgt, out_path.as_deref())
+        }
+        "gpu-bench" => {
+            commands::cmd_gpu_bench()
+        }
+        "quantize" => {
+            let arg = args.get(2).map(String::as_str).unwrap_or("--demo");
+            commands::cmd_quantize(arg)
+        }
+        "mcp" => {
+            commands::cmd_mcp()
+        }
         unknown => {
             eprintln!("Error: Unknown command '{}'", unknown);
             commands::print_help();

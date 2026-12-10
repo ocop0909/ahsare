@@ -57,8 +57,8 @@ pub type Result<T> = std::result::Result<T, CliError>;
 
 /// Prints bilingual usage and version information.
 pub fn print_help() {
-    println!("ahsare 2.2.0 - The Ahsare Programming Language & Workspace");
-    println!("Ahsare Programlama Dili ve Çalışma Alanı v2.2.0\n");
+    println!("ahsare 3.0.0 - The Ahsare Programming Language & Workspace");
+    println!("Ahsare Programlama Dili ve Çalışma Alanı v3.0.0\n");
     println!("Usage / Kullanım:");
     println!("  ahsare new <dir>                         Create a new Ahsare project / Yeni proje oluştur");
     println!("  ahsare check <file.ahs>                  Type check and verify an Ahsare source file / Kod kontrolü");
@@ -70,13 +70,17 @@ pub fn print_help() {
     println!("    Targets / Hedefler: android, ios, webgpu, mcu, llvm-native");
     println!("  ahsare inspect <file.ahsr> [--lang tr|en]  Inspect a binary .ahsr AST bundle / İncele");
     println!("  ahsare serve <file.ahs> [--port 8080]    Serve interactive UI & API routes / Sunucu başlat");
-    println!("  ahsare bench                             Run full Ahsare v2.0 benchmark suite / Başarım testi");
+    println!("  ahsare bench                             Run full Ahsare v3.0 CPU T-MAC benchmark suite / CPU testi");
     println!("  ahsare ai-check <file.ahs>               Parse and verify an AI-DSL kernel / Yapay zeka çekirdek kontrolü");
+    println!("  ahsare gpu-emit <file.ahs> --target wgsl|cuda [-o out] Emit WebGPU WGSL or CUDA .cu kernel");
+    println!("  ahsare gpu-bench                         Run real WebGPU (wgpu) 1.58-bit compute benchmark");
+    println!("  ahsare quantize <file.safetensors|--demo> Quantize SafeTensors weights to 1.58-bit t158");
+    println!("  ahsare mcp                               Start stdio MCP JSON-RPC 2.0 server for AI agents");
     println!("  ahsare version                           Print version information / Sürüm bilgisi");
 }
 
 pub fn print_version() {
-    println!("ahsare 2.2.0");
+    println!("ahsare 3.0.0");
 }
 
 /// Creates a new Ahsare project directory with ahsare.toml and main.ahs, lowering to main.ahsr.
@@ -853,12 +857,145 @@ pub fn cmd_ai_check(file_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Emits standalone WebGPU WGSL or NVIDIA CUDA `.cu` code for a verified AI-DSL kernel.
+pub fn cmd_gpu_emit(file_path: &str, target: &str, out_path: Option<&str>) -> Result<()> {
+    let path = Path::new(file_path);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(file_path.to_string()));
+    }
+    let source = std::fs::read_to_string(path)?;
+    let kernel = ahsare_ai_dsl::parse_ai_kernel(&source)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    ahsare_ai_dsl::verify_shapes(&kernel).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+    let code = match target.to_ascii_lowercase().as_str() {
+        "wgsl" | "webgpu" => ahsare_gpu::emit_wgsl_shader(&kernel),
+        "cuda" | "cu" => ahsare_gpu::emit_cuda_kernel(&kernel),
+        other => {
+            return Err(CliError::InvalidArgs(format!(
+                "unsupported gpu-emit target '{other}' (expected 'wgsl' or 'cuda')"
+            )));
+        }
+    };
+
+    if let Some(out) = out_path {
+        if let Some(parent) = Path::new(out).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(out, &code)?;
+        println!(
+            "Emitted {target} GPU kernel ({} bytes) -> {}",
+            code.len(),
+            out
+        );
+    } else {
+        print!("{code}");
+    }
+    Ok(())
+}
+
+/// Runs a real WebGPU (`wgpu`) 1.58-bit FFN compute benchmark on the local GPU adapter.
+pub fn cmd_gpu_bench() -> Result<()> {
+    let batch = 8;
+    let dim = 256;
+    let hidden = 512;
+    let w1_dense = ahsare_matrix::DenseMatF32::deterministic_init(dim, hidden, 42);
+    let w2_dense = ahsare_matrix::DenseMatF32::deterministic_init(hidden, dim, 43);
+    let x_mat = ahsare_matrix::DenseMatF32::deterministic_init(batch, dim, 7);
+    let w1 = ahsare_matrix::BitMat158::from_f32_absmean(&w1_dense.data, dim, hidden)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let w2 = ahsare_matrix::BitMat158::from_f32_absmean(&w2_dense.data, hidden, dim)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+    match ahsare_gpu::run_wgsl_gpu_benchmark(&w1, &w2, &x_mat.data, batch) {
+        Ok(rep) => {
+            println!("========================================================================================");
+            println!("                      AHSARE v3.0 REAL WEBGPU (WGSL) GPU BENCHMARK                      ");
+            println!("========================================================================================");
+            println!("  GPU Adapter:    {}", rep.adapter_name);
+            println!("  GPU Backend:    {}", rep.backend);
+            println!("  Shape:          batch={}, dim={}, hidden={}", rep.batch, rep.dim, rep.hidden);
+            println!("  WGSL Size:      {} bytes", rep.wgsl_bytes);
+            println!("  GPU Dispatch:   {} µs (full RMSNorm -> t158 W1 -> SiLU -> t158 W2)", rep.elapsed_us);
+            println!("  Cosine vs CPU:  {:.6}", rep.cosine_sim_vs_cpu);
+            println!("  Checksum:       {:.6}", rep.checksum);
+            println!("========================================================================================");
+            Ok(())
+        }
+        Err(ahsare_gpu::GpuError::NoAdapter) => {
+            println!("No GPU hardware adapter available in this environment (headless/CI mode).");
+            Ok(())
+        }
+        Err(e) => Err(CliError::InvalidArgs(format!("GPU benchmark error: {e}"))),
+    }
+}
+
+/// Loads a Hugging Face `.safetensors` file (or `--demo`) and quantizes weights to 1.58-bit `BitMat158`.
+pub fn cmd_quantize(path_or_demo: &str) -> Result<()> {
+    let bytes = if path_or_demo == "--demo" || path_or_demo == "demo" {
+        ahsare_safetensors::write_demo_safetensors(256, 512)
+    } else {
+        let p = Path::new(path_or_demo);
+        if !p.exists() {
+            return Err(CliError::FileNotFound(path_or_demo.to_string()));
+        }
+        std::fs::read(p)?
+    };
+
+    let report = ahsare_safetensors::quantize_safetensors_to_t158(&bytes)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+    println!("========================================================================================");
+    println!("               AHSARE v3.0 SAFETENSORS -> 1.58-BIT (t158) QUANTIZATION                  ");
+    println!("========================================================================================");
+    println!("  Layers Quantized: {}", report.layers.len());
+    for layer in &report.layers {
+        println!(
+            "  - {:<36} {:?} {:?}: {} B -> {} B ({:.2}x vs FP32, cos_sim={:.6})",
+            layer.name,
+            layer.source_dtype,
+            layer.shape,
+            layer.source_bytes,
+            layer.t158_bytes,
+            layer.ram_reduction_vs_fp32,
+            layer.cosine_sim_tmac_vs_dense
+        );
+    }
+    println!("----------------------------------------------------------------------------------------");
+    println!(
+        "  Total Source Bytes: {} B | FP32 Equivalent: {} B | t158 Packed: {} B",
+        report.total_source_bytes, report.total_fp32_bytes, report.total_t158_bytes
+    );
+    println!(
+        "  Overall RAM Reduction (vs FP32): {:.2}x | Min Cosine Similarity: {:.6}",
+        report.overall_ram_reduction_vs_fp32, report.min_cosine_sim
+    );
+    println!("========================================================================================");
+    Ok(())
+}
+
+/// Starts the stdio MCP JSON-RPC 2.0 server for AI coding agents.
+pub fn cmd_mcp() -> Result<()> {
+    ahsare_mcp::run_stdio_server()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod v3_tests {
+    use super::*;
+
     #[test]
     fn test_cmd_bench_and_ai_check() {
         // 1. Test cmd_bench
         assert!(cmd_bench().is_ok());
 
-        // 2. Test cmd_ai_check with a temporary .ahs file
+        // 2. Test cmd_ai_check with examples/ffn_t158.ahs and temporary .ahs file
+        let ffn_example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ffn_t158.ahs");
+        assert!(ffn_example.exists());
+        assert!(cmd_ai_check(ffn_example.to_str().unwrap()).is_ok());
+
         let tmp = std::env::temp_dir().join(format!("ahsare_test_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let ahs_file = tmp.join("ffn.ahs");
@@ -868,3 +1005,26 @@ pub fn cmd_ai_check(file_path: &str) -> Result<()> {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_cmd_gpu_emit_and_quantize_demo() {
+        let ffn_example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ffn_t158.ahs");
+        let tmp = std::env::temp_dir().join(format!("ahsare_v3_cli_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let wgsl_out = tmp.join("ffn.wgsl");
+        let cuda_out = tmp.join("ffn.cu");
+        cmd_gpu_emit(ffn_example.to_str().unwrap(), "wgsl", Some(wgsl_out.to_str().unwrap())).unwrap();
+        cmd_gpu_emit(ffn_example.to_str().unwrap(), "cuda", Some(cuda_out.to_str().unwrap())).unwrap();
+
+        let wgsl = std::fs::read_to_string(&wgsl_out).unwrap();
+        let cuda = std::fs::read_to_string(&cuda_out).unwrap();
+        assert!(wgsl.contains("@compute"));
+        assert!(cuda.contains("__global__"));
+
+        assert!(cmd_quantize("--demo").is_ok());
+        assert!(cmd_gpu_bench().is_ok());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

@@ -1,0 +1,3 @@
+@bare @noalloc @tile(32)
+fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
+    rms(x) |> w1 |> silu |> w2
