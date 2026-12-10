@@ -56,3 +56,60 @@ pub enum LangError {
     #[error("Runtime error: {0}")]
     RuntimeError(String),
 }
+
+impl LangError {
+    /// Formats this error as a rustc/Gleam-style source-mapped diagnostic.
+    pub fn format_diagnostic(&self, filename: &str, source: &str) -> String {
+        match self {
+            LangError::LexError { line, msg } | LangError::ParseError { line, msg } => {
+                format_line_diagnostic(msg, filename, *line, source)
+            }
+            LangError::DimensionMismatch { left, right, op } => {
+                let left_dim = crate::value::format_dim(*left);
+                let right_dim = crate::value::format_dim(*right);
+                format!(
+                    "error: dimension mismatch for `{op}`\n  --> {filename}\n   = note: left operand has unit `{left_dim}`, right operand has unit `{right_dim}`"
+                )
+            }
+            LangError::SecretLeak(msg) => {
+                format!(
+                    "error: secret leak detected: {msg}\n  --> {filename}\n   = note: values marked `secret` / `gizli` cannot flow to observable sinks or non-constant-time branches"
+                )
+            }
+            LangError::CapabilityViolation { fn_name, missing } => {
+                format!(
+                    "error: capability violation in `{fn_name}`: missing {missing}\n  --> {filename}\n   = note: declare required permissions with `uses {missing}` / `yetki {missing}`"
+                )
+            }
+            LangError::UnknownSymbol(sym) => {
+                format!(
+                    "error: unknown symbol `{sym}`\n  --> {filename}\n   = note: ensure the identifier is declared before use"
+                )
+            }
+            LangError::RuntimeError(msg) => {
+                format!("error: {msg}\n  --> {filename}")
+            }
+        }
+    }
+}
+
+fn format_line_diagnostic(msg: &str, filename: &str, line: usize, source: &str) -> String {
+    let display_line = line.max(1);
+    let line_str = display_line.to_string();
+    let pad = " ".repeat(line_str.len());
+    let src_line = source
+        .split('\n')
+        .nth(display_line - 1)
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .unwrap_or("");
+
+    if src_line.is_empty() {
+        format!(
+            "error: {msg}\n  --> {filename}:{display_line}\n  {pad}|\n {line_str} |\n  {pad}| ^^^"
+        )
+    } else {
+        format!(
+            "error: {msg}\n  --> {filename}:{display_line}\n  {pad}|\n {line_str} | {src_line}\n  {pad}| ^^^"
+        )
+    }
+}

@@ -2,26 +2,19 @@
 name = "ahsare-cli"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
 
 [[bin]]
 name = "ahsare"
 path = "src/main.rs"
 
 [dependencies]
-ahsare-ai-dsl.workspace = true
-ahsare-ast.workspace = true
-ahsare-bench.workspace = true
-ahsare-codegen.workspace = true
-ahsare-compiler.workspace = true
-ahsare-gpu.workspace = true
 ahsare-lang.workspace = true
-ahsare-llvm.workspace = true
 ahsare-matrix.workspace = true
-ahsare-mcp.workspace = true
-ahsare-mlir.workspace = true
-ahsare-net.workspace = true
-ahsare-packager.workspace = true
-ahsare-projection.workspace = true
+ahsare-ai-dsl.workspace = true
+ahsare-gpu.workspace = true
 ahsare-safetensors.workspace = true
-ahsare-workspace.workspace = true
+ahsare-mcp.workspace = true
 thiserror.workspace = true

@@ -126,6 +126,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("table_count", 1, StaticType::Int, CapabilityMask::PURE);
     reg("file_read", 1, StaticType::Str, CapabilityMask::FS);
     reg("file_write", 2, StaticType::Bool, CapabilityMask::FS);
+    reg("tensor_t158_bench", 3, StaticType::Map, CapabilityMask::PURE);
 }
 
 fn validate_type_ann(
@@ -322,6 +323,19 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
                 )));
             }
         }
+    }
+
+    // Check top-level statements (host-level execution context)
+    if !program.top_stmts.is_empty() {
+        let mut checker = Checker {
+            fn_sigs: &fn_sigs,
+            models: &models,
+            globals: &mut globals,
+            scopes: vec![HashMap::new()],
+            caller_name: None,
+            caller_caps: CapabilityMask(!0),
+        };
+        let _ = checker.check_stmts(&program.top_stmts)?;
     }
 
     Ok(())
@@ -914,6 +928,14 @@ impl<'a> Checker<'a> {
                         }
                         Ok(ret_ty)
                     }
+                    "tensor_t158_bench" => {
+                        if arg_tys.iter().any(|t| t.contains_secret()) {
+                            return Err(LangError::SecretLeak(
+                                "Cannot pass secret value to `tensor_t158_bench`".into(),
+                            ));
+                        }
+                        Ok(StaticType::Map)
+                    }
                     _ => Ok(ret_ty),
                 }
             }
@@ -1026,9 +1048,18 @@ impl<'a> Checker<'a> {
                     check_arity(0)?;
                     Ok(StaticType::Int)
                 }
-                "upper" | "lower" => {
+                "upper" | "lower" | "trim" => {
                     check_arity(0)?;
                     Ok(StaticType::Str)
+                }
+                "split" => {
+                    check_arity(1)?;
+                    if arg_tys[0].contains_secret() {
+                        return Err(LangError::SecretLeak(
+                            "Cannot pass secret separator to Str.split()".into(),
+                        ));
+                    }
+                    Ok(StaticType::List(Box::new(StaticType::Str)))
                 }
                 "contains" => {
                     check_arity(1)?;
@@ -1056,9 +1087,18 @@ impl<'a> Checker<'a> {
                     check_arity(0)?;
                     Ok(StaticType::List(Box::new(StaticType::Str)))
                 }
-                "upper" | "lower" => {
+                "upper" | "lower" | "trim" => {
                     check_arity(0)?;
                     Ok(StaticType::Str)
+                }
+                "split" => {
+                    check_arity(1)?;
+                    if arg_tys[0].contains_secret() {
+                        return Err(LangError::SecretLeak(
+                            "Cannot pass secret argument to `.split()`".into(),
+                        ));
+                    }
+                    Ok(StaticType::List(Box::new(StaticType::Str)))
                 }
                 "contains" => {
                     check_arity(1)?;

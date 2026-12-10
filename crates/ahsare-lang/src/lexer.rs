@@ -507,7 +507,7 @@ fn keyword_from_str(word: &str) -> Option<Keyword> {
         "and" | "ve" => Some(Keyword::And),
         "or" | "veya" => Some(Keyword::Or),
         "not" | "değil" => Some(Keyword::Not),
-        "print" | "yaz" => Some(Keyword::Print),
+        "print" | "println" | "yaz" => Some(Keyword::Print),
         _ => None,
     }
 }

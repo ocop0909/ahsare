@@ -1,8 +1,0 @@
-[package]
-name = "ahsare-bench"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-ahsare-matrix.workspace = true
-ahsare-ai-dsl.workspace = true

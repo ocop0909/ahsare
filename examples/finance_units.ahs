@@ -1,0 +1,36 @@
+# Unit-safe engineering and finance calculation with secret token isolation
+
+model Shipment:
+    route_name: String
+    distance: Meter
+    duration: Second
+    rate_per_meter: USD
+
+fn compute_velocity(dist: Meter, dt: Second):
+    return dist / dt
+
+fn estimate_cost(s: Shipment) -> USD:
+    return (s.distance / 1.0 Meter) * s.rate_per_meter
+
+fn authorize_dispatch(api_token: secret(String), expected: String) -> Bool:
+    return api_token == secret(expected)
+
+fn main() -> Map:
+    let shipment = Shipment(
+        route_name: "Istanbul-Ankara Freight",
+        distance: 450000.0 Meter,
+        duration: 18000.0 Second,
+        rate_per_meter: 0.02 USD
+    )
+    let speed = compute_velocity(shipment.distance, shipment.duration)
+    let total_cost = estimate_cost(shipment)
+    let token = secret("ahs_prod_9912")
+    let authorized = authorize_dispatch(token, "ahs_prod_9912")
+
+    println("Route: {shipment.route_name} | Speed: {speed} | Cost: {total_cost} | Auth: {authorized}")
+    return {
+        "route": shipment.route_name,
+        "speed": speed,
+        "cost": total_cost,
+        "authorized": authorized,
+    }

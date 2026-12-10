@@ -110,6 +110,7 @@ impl<'a> Parser<'a> {
         let mut functions = Vec::new();
         let mut views = Vec::new();
         let mut routes = Vec::new();
+        let mut top_stmts = Vec::new();
 
         self.skip_newlines();
         while !self.is_eof() {
@@ -121,9 +122,23 @@ impl<'a> Parser<'a> {
                 TokenKind::Kw(Keyword::Sync) => {
                     self.advance();
                     let _ = self.match_kw(Keyword::Var) || self.match_kw(Keyword::Let);
+                    if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "mut") {
+                        self.advance();
+                    }
                     globals.push(self.parse_global_var(true, line)?);
                 }
                 TokenKind::Kw(Keyword::Var) | TokenKind::Kw(Keyword::Let) => {
+                    self.advance();
+                    if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "mut") {
+                        self.advance();
+                    }
+                    globals.push(self.parse_global_var(false, line)?);
+                }
+                TokenKind::Ident(s)
+                    if s == "mut"
+                        && matches!(self.peek_n(1), TokenKind::Ident(_))
+                        && matches!(self.peek_n(2), TokenKind::Eq | TokenKind::Colon) =>
+                {
                     self.advance();
                     globals.push(self.parse_global_var(false, line)?);
                 }
@@ -138,6 +153,10 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Kw(Keyword::Route) => {
                     routes.push(self.parse_route_decl()?);
+                }
+                TokenKind::Kw(Keyword::If | Keyword::While | Keyword::For | Keyword::Print)
+                | TokenKind::Ident(_) => {
+                    top_stmts.extend(self.parse_stmt_line()?);
                 }
                 other => {
                     return Err(LangError::ParseError {
@@ -155,6 +174,7 @@ impl<'a> Parser<'a> {
             functions,
             views,
             routes,
+            top_stmts,
         })
     }
 
@@ -454,6 +474,31 @@ impl<'a> Parser<'a> {
         match self.peek_kind() {
             TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
                 self.advance();
+                if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "mut") {
+                    self.advance();
+                }
+                let name = self.expect_ident("variable")?;
+                let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    Some(self.parse_type_ann()?)
+                } else {
+                    None
+                };
+                self.expect_kind(&TokenKind::Eq, "=")?;
+                let value = self.parse_expr()?;
+                Ok(Stmt::Let {
+                    name,
+                    ty,
+                    value,
+                    line,
+                })
+            }
+            TokenKind::Ident(s)
+                if s == "mut"
+                    && matches!(self.peek_n(1), TokenKind::Ident(_))
+                    && matches!(self.peek_n(2), TokenKind::Eq | TokenKind::Colon) =>
+            {
+                self.advance();
                 let name = self.expect_ident("variable")?;
                 let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
                     self.advance();
@@ -539,7 +584,7 @@ impl<'a> Parser<'a> {
 
     fn parse_if_stmt(&mut self) -> Result<Stmt, LangError> {
         let line = self.line();
-        self.advance(); // if / eğer
+        self.advance(); // if / eğer / elif
         let cond = self.parse_expr()?;
         self.expect_kind(&TokenKind::Colon, ":")?;
         let then_body = self.parse_stmt_block()?;
@@ -552,6 +597,8 @@ impl<'a> Parser<'a> {
                 self.expect_kind(&TokenKind::Colon, ":")?;
                 self.parse_stmt_block()?
             }
+        } else if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "elif") {
+            vec![self.parse_if_stmt()?]
         } else {
             Vec::new()
         };

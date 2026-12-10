@@ -1,96 +1,62 @@
-# Getting Started with Ahsare v3.0
+# Getting Started with Ahsare (`0.2.0-alpha`) in 60 Seconds
 
-> **AI-First · Token-Minimal · Bare-Metal Matrix Language & Studio**  
-> *Türkçe İpucu: Rust kurulumuna gerek kalmadan prebuilt ikilileri indirebilir ya da saniyeler içinde kaynak koddan derleyebilirsiniz.*
+> **Türkçe Özet:** Ahsare (`0.2.0-alpha`) hem hazır ikili dosyayı (Rust kurmadan) indirerek hem de kaynak koddan kolayca denenebilir. Aşağıda genel amaçlı programları çalıştırma, yerel makine koduna (`-O3 -g`) derleme, `trace` ile izleme ve GPU/SafeTensors test adımları yer alır.
 
 ---
 
-## Option A: Download Prebuilt Binary (No Rust Needed) / Önceden Derlenmiş İkili Dosya
+## Option 1: Prebuilt CLI Binary (No Rust Required)
 
-### 🐧 Linux (Bash)
+Download the latest release binary from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest):
+
+### Linux (`x86_64`)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"
+ahsare version
 ```
 
-### 🍏 macOS (Apple Silicon / Intel)
-```bash
-curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
-chmod +x ~/.local/bin/ahsare ~/.local/bin/ahsare-studio
-xattr -dr com.apple.quarantine ~/.local/bin/ahsare ~/.local/bin/ahsare-studio 2>/dev/null || true
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-### 🪟 Windows (PowerShell)
+### Windows (`x86_64`) — PowerShell
 ```powershell
-New-Item -ItemType Directory -Force -Path "$HOME\.local\bin"
-Invoke-WebRequest -Uri "https://github.com/ocop0909/ahsare/releases/latest/download/ahsare-cli-windows-x86_64.exe" -OutFile "$HOME\.local\bin\ahsare.exe"
-Invoke-WebRequest -Uri "https://github.com/ocop0909/ahsare/releases/latest/download/ahsare-studio-windows-x86_64.exe" -OutFile "$HOME\.local\bin\ahsare-studio.exe"
-[Environment]::SetEnvironmentVariable("Path", "$env:Path;$HOME\.local\bin", "User")
+# After downloading ahsare-windows-x86_64.exe from Releases:
+.\ahsare-windows-x86_64.exe version
+.\ahsare-windows-x86_64.exe bench
 ```
+
+### macOS (`arm64` Apple Silicon)
+```bash
+chmod +x ./ahsare-macos-arm64
+xattr -dr com.apple.quarantine ./ahsare-macos-arm64
+./ahsare-macos-arm64 version
+./ahsare-macos-arm64 bench
+```
+
+*(Note: `ahsare build` and `ahsare bench`'s bare-metal C99 step use `clang` if present on your `PATH`.)*
 
 ---
 
-## Option B: Build from Source (`cargo`) / Kaynaktan Derleme
+## Option 2: Run from Source (`cargo`)
 
 ```bash
 git clone https://github.com/ocop0909/ahsare.git
 cd ahsare
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --release -p ahsare-cli -p ahsare-studio
+
+# 1. Run general-purpose examples
+cargo run --release -p ahsare-cli -- run examples/word_freq.ahs
+cargo run --release -p ahsare-cli -- run examples/finance_units.ahs
+
+# 2. Compile to a native -O3 -g executable and execute it
+cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_native
+./fib_native
+
+# 3. Inspect call stack & per-call timings, format code, or start interactive REPL
+cargo run --release -p ahsare-cli -- trace examples/fib_native.ahs
+cargo run --release -p ahsare-cli -- fmt examples/word_freq.ahs
+cargo run --release -p ahsare-cli -- repl
+
+# 4. Verify 3-line tensor kernels, run real WebGPU benchmark, quantize SafeTensors
+cargo run --release -p ahsare-cli -- kernel-check examples/ffn_t158.ahs
+cargo run --release -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target wgsl
+cargo run --release -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target cuda
+cargo run --release -p ahsare-cli -- gpu-bench
+cargo run --release -p ahsare-cli -- quantize --demo
+cargo run --release -p ahsare-cli -- bench
 ```
-
----
-
-## 60-Second Verification & Core Commands / Temel Komutlar
-
-Run the following commands to verify your installation and test AI matrix acceleration:
-
-1. **Benchmark T-MAC & Hardware Matrix Operators**:
-   ```bash
-   ahsare bench
-   ```
-   *Expected Output:* AVX2/CUDA/WebGPU throughput metrics and 1.58-bit T-MAC speedups.
-
-2. **AI-First DSL Check (`ffn_t158.ahs`)**:
-   ```bash
-   ahsare ai-check examples/ffn_t158.ahs
-   ```
-   *Expected Output:* Validates 1.58-bit ternary weights (`t158`), silu activation, and zero-allocation tile bounds.
-
-3. **GPU WGSL Code Generation**:
-   ```bash
-   ahsare gpu-emit examples/ffn_t158.ahs --target wgsl
-   ```
-   *Expected Output:* Generated WebGPU compute shaders for browser & Vulkan/Metal runtimes.
-
-4. **GPU Benchmark**:
-   ```bash
-   ahsare gpu-bench
-   ```
-
-5. **1.58-bit Matrix Quantization Demo**:
-   ```bash
-   ahsare quantize --demo
-   ```
-
-6. **Model Context Protocol (MCP) Server**:
-   ```bash
-   ahsare mcp
-   ```
-
-7. **Run English Ahsare Script (`hello_en.ahs`)**:
-   ```bash
-   ahsare run examples/hello_en.ahs
-   ```
-   *Expected Output:*
-   ```text
-   Hello, Ahsare v3.0 AI-First Studio!
-   Computed 40 + 2 = 42
-   ```
-
-8. **Launch Ahsare Studio (GUI)**:
-   ```bash
-   ahsare-studio
-   ```
-   *Expected Output:* Launches the eframe/egui Living World AI Studio dashboard.

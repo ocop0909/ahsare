@@ -1,9 +1,10 @@
-name: Release Ahsare Studio & CLI
+name: Release Ahsare CLI
 
 on:
   push:
     tags:
       - 'v*'
+      - 'core-v*'
 
 permissions:
   contents: write
@@ -16,22 +17,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            studio_bin: ahsare-studio
-            studio_artifact: ahsare-studio-linux-x86_64
             cli_bin: ahsare
-            cli_artifact: ahsare-cli-linux-x86_64
+            cli_artifact: ahsare-linux-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            studio_bin: ahsare-studio.exe
-            studio_artifact: ahsare-studio-windows-x86_64.exe
             cli_bin: ahsare.exe
-            cli_artifact: ahsare-cli-windows-x86_64.exe
+            cli_artifact: ahsare-windows-x86_64.exe
           - os: macos-latest
             target: aarch64-apple-darwin
-            studio_bin: ahsare-studio
-            studio_artifact: ahsare-studio-macos-arm64
             cli_bin: ahsare
-            cli_artifact: ahsare-cli-macos-arm64
+            cli_artifact: ahsare-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -39,18 +34,17 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux windowing libraries & clang
+      - name: Install clang on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev
-      - name: Build and verify release binaries
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Build and verify release binary
         run: |
           cargo test --workspace --release --target ${{ matrix.target }}
-          cargo build --release -p ahsare-studio -p ahsare-cli --target ${{ matrix.target }}
-      - name: Package Ahsare Studio and CLI binaries
+          cargo build --release -p ahsare-cli --target ${{ matrix.target }}
+      - name: Package Ahsare CLI binary
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.studio_bin }}" "dist/${{ matrix.studio_artifact }}"
           cp "target/${{ matrix.target }}/release/${{ matrix.cli_bin }}" "dist/${{ matrix.cli_artifact }}"
       - uses: softprops/action-gh-release@v2
         with:

@@ -937,8 +937,23 @@ fn show(p):
 
 #[test]
 fn pure_turkish_kafe_siparis_example_ui_routes_and_hot_reload() {
-    let src = include_str!("../../../examples/kafe_siparis.ahs");
-    let mut interp = AhsareInterpreter::from_source(src).expect("kafe_siparis.ahs should parse");
+    let src = r#"sayfa "☕ Ahsare Kafe":
+    ciro = 0 USD
+    adet = 0
+    indirim = 0 USD
+
+    başlık "☕ Ahsare Kafe — Canlı Kasa"
+    rozet "Sipariş: {adet} | Brüt: {ciro} | İndirim: {indirim}"
+    çubuk "Günlük Hedef (200 USD)", ciro - indirim, 200
+    düğme "☕ Kahve Ekle (+12 USD)": ciro += 12 USD; adet += 1
+    düğme "🥐 Kruvasan (+5 USD)": ciro += 5 USD; adet += 1
+    düğme "🏷️ 2 USD İndirim": indirim += 2 USD
+    düğme "🔄 Kasayı Sıfırla": ciro = 0 USD; adet = 0; indirim = 0 USD
+
+rota GET "/api/ciro":
+    "Ciro: {ciro} | Sipariş: {adet}"
+"#;
+    let mut interp = AhsareInterpreter::from_source(src).expect("kafe_siparis should parse");
 
     let ui0 = interp.render_ui().unwrap();
     assert_eq!(
@@ -1249,4 +1264,285 @@ sayfa "Hatalı":
         AhsareInterpreter::from_source(bad_dim),
         Err(LangError::DimensionMismatch { .. })
     ));
+}
+
+#[test]
+fn source_mapped_diagnostics_formatting() {
+    let bad_lex_src = "let ok = 1\nlet bad = \"unterminated";
+    let err = AhsareInterpreter::from_source(bad_lex_src).err().unwrap();
+    let diag = err.format_diagnostic("demo.ahs", bad_lex_src);
+    assert!(diag.contains("error: "));
+    assert!(diag.contains("--> demo.ahs:2"));
+    assert!(diag.contains("2 | let bad = \"unterminated"));
+    assert!(diag.contains("^^^"));
+
+    let bad_parse_src = "fn alpha():\n    let x = 1\n    fn(";
+    let p_err = AhsareInterpreter::from_source(bad_parse_src).err().unwrap();
+    let p_diag = p_err.format_diagnostic("syntax.ahs", bad_parse_src);
+    assert!(p_diag.contains("--> syntax.ahs:3"));
+    assert!(p_diag.contains("3 |     fn("));
+
+    let dim_err = LangError::DimensionMismatch {
+        left: DimVec::METER,
+        right: DimVec::USD,
+        op: "+".into(),
+    };
+    let dim_diag = dim_err.format_diagnostic("units.ahs", "");
+    assert!(dim_diag.contains("error: dimension mismatch for `+`"));
+    assert!(dim_diag.contains("--> units.ahs"));
+    assert!(dim_diag.contains("Meter"));
+    assert!(dim_diag.contains("USD"));
+
+    let sec_diag = LangError::SecretLeak("cannot print secret".into())
+        .format_diagnostic("sec.ahs", "");
+    assert!(sec_diag.contains("error: secret leak detected"));
+    assert!(sec_diag.contains("--> sec.ahs"));
+
+    let cap_diag = LangError::CapabilityViolation {
+        fn_name: "worker".into(),
+        missing: "FS".into(),
+    }
+    .format_diagnostic("cap.ahs", "");
+    assert!(cap_diag.contains("capability violation in `worker`"));
+    assert!(cap_diag.contains("--> cap.ahs"));
+
+    let sym_diag = LangError::UnknownSymbol("missing_fn".into()).format_diagnostic("sym.ahs", "");
+    assert!(sym_diag.contains("unknown symbol `missing_fn`"));
+    assert!(sym_diag.contains("--> sym.ahs"));
+
+    let rt_diag = LangError::RuntimeError("division by zero".into()).format_diagnostic("rt.ahs", "");
+    assert!(rt_diag.contains("error: division by zero"));
+    assert!(rt_diag.contains("--> rt.ahs"));
+}
+
+#[test]
+fn canonical_formatter_normalizes_indent_blanks_and_else() {
+    let messy = "fn check(x):   \n\t\n\n\n  if x > 10:\t  \n      println(\"big\")  \n  elif x == 10:\n      println(\"ten\")\n  else:\n      println(\"small\")\n\n\n\n";
+    let formatted = format_source(messy);
+    let expected = "\
+fn check(x):
+
+    if x > 10:
+        println(\"big\")
+    elif x == 10:
+        println(\"ten\")
+    else:
+        println(\"small\")
+";
+    assert_eq!(formatted, expected);
+    // Formatting is strictly idempotent
+    assert_eq!(format_source(&formatted), formatted);
+}
+
+#[test]
+fn tensor_t158_bench_builtin_works_and_blocks_secrets() {
+    let src = r#"
+fn run_bench():
+    return tensor_t158_bench(4, 64, 128)
+"#;
+    let mut interp = AhsareInterpreter::from_source(src).unwrap();
+    let res = interp.eval_fn("run_bench", &[]).unwrap();
+    match res {
+        Value::Map(m) => {
+            let dense_bytes = match m.get("dense_bytes") {
+                Some(Value::Int(v)) => *v,
+                other => panic!("Expected Int dense_bytes, got {other:?}"),
+            };
+            let t158_bytes = match m.get("t158_bytes") {
+                Some(Value::Int(v)) => *v,
+                other => panic!("Expected Int t158_bytes, got {other:?}"),
+            };
+            let ram_ratio = match m.get("ram_ratio") {
+                Some(Value::Float(v)) => *v,
+                other => panic!("Expected Float ram_ratio, got {other:?}"),
+            };
+            let cosine_sim = match m.get("cosine_sim") {
+                Some(Value::Float(v)) => *v,
+                other => panic!("Expected Float cosine_sim, got {other:?}"),
+            };
+            assert!(dense_bytes > t158_bytes);
+            assert!(ram_ratio > 15.0);
+            assert!(cosine_sim > 0.90, "cosine_sim too low: {cosine_sim}");
+            assert!(matches!(m.get("dense_us"), Some(Value::Int(_))));
+            assert!(matches!(m.get("tmac_us"), Some(Value::Int(_))));
+            assert!(matches!(m.get("simd_backend"), Some(Value::Str(s)) if !s.is_empty()));
+        }
+        other => panic!("Expected Value::Map, got {other:?}"),
+    }
+
+    let bad_secret = r#"
+fn bad():
+    return tensor_t158_bench(secret(4), 64, 128)
+"#;
+    assert!(matches!(
+        AhsareInterpreter::from_source(bad_secret),
+        Err(LangError::SecretLeak(_))
+    ));
+}
+
+#[test]
+fn fib_native_example_runs_traces_and_compiles_via_aot_c99() {
+    let src = include_str!("../../../examples/fib_native.ahs");
+
+    // 1. Interpreter execution
+    let mut interp = AhsareInterpreter::from_source(src).expect("fib_native.ahs should parse");
+    let ret = interp.eval_fn("main", &[]).unwrap();
+    assert_eq!(ret, Value::Int(70));
+    assert_eq!(interp.logs(), &["fib(10) = 55, primes(<50) = 15"]);
+
+    // 2. Execution tracer
+    let trace = trace_source(src).expect("trace_source should succeed");
+    assert_eq!(trace.return_value, Value::Int(70));
+    assert_eq!(trace.logs, vec!["fib(10) = 55, primes(<50) = 15".to_string()]);
+    assert!(!trace.events.is_empty());
+    assert_eq!(trace.events[0].depth, 0);
+    assert_eq!(trace.events[0].fn_name, "main");
+    assert_eq!(trace.events[0].result, "70");
+    assert!(trace.events.iter().any(|e| e.fn_name == "fib" && e.depth >= 1));
+    assert!(trace
+        .events
+        .iter()
+        .any(|e| e.fn_name == "count_primes" && e.result == "15"));
+
+    // 3. Emit C99 and compile native executable with clang -O3 -g
+    let c_code = emit_general_c99(src, "examples/fib_native.ahs").expect("emit C99 should succeed");
+    assert!(c_code.contains("#line "));
+    assert!(c_code.contains("examples/fib_native.ahs"));
+    assert!(c_code.contains("int main(void)"));
+
+    let out_bin = std::env::temp_dir().join(format!("ahsare_fib_native_test_{}", std::process::id()));
+    let report = compile_general_native(src, "examples/fib_native.ahs", &out_bin)
+        .expect("clang native build should succeed");
+    assert!(report.c_bytes > 100);
+    assert!(report.binary_bytes > 1000);
+    assert!(report.output_path.exists());
+
+    let run_out = std::process::Command::new(&report.output_path)
+        .output()
+        .expect("compiled binary should execute");
+    let _ = std::fs::remove_file(&report.output_path);
+    assert!(run_out.status.success(), "native binary exited with error");
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    assert_eq!(stdout.trim(), "fib(10) = 55, primes(<50) = 15");
+}
+
+#[test]
+fn aot_c99_top_level_script_units_logical_ops_and_rejections() {
+    let script_src = r#"
+let rate: USD = 12.5 USD
+mut total = 0.0 USD
+for i in 1..5:
+    if i % 2 == 0 and !(i == 4):
+        total += rate * 2.0
+    elif i == 4 || false:
+        total += rate
+    else:
+        total += 5.0 USD
+println("Total USD:", total)
+"#;
+    let interp = AhsareInterpreter::from_source(script_src).unwrap();
+    assert_eq!(interp.logs(), &["Total USD: 47.5 USD"]);
+    assert_eq!(interp.get_var("rate").unwrap().as_f64().unwrap(), 12.5);
+
+    let out_bin = std::env::temp_dir().join(format!("ahsare_script_aot_{}", std::process::id()));
+    let report = compile_general_native(script_src, "script.ahs", &out_bin).unwrap();
+    let run_out = std::process::Command::new(&report.output_path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&report.output_path);
+    assert!(run_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "Total USD: 47.5");
+
+    // Static DimensionMismatch must be rejected BEFORE emitting C99
+    let bad_units = "fn f():\n    return 10 USD + 5 Meter\n";
+    assert!(matches!(
+        emit_general_c99(bad_units, "bad_units.ahs"),
+        Err(LangError::DimensionMismatch { .. })
+    ));
+
+    // Unsupported dynamic construct returns clear RuntimeError
+    let unsupported = "fn f():\n    let m = {\"a\": 1}\n    return m[\"a\"]\n";
+    let err = emit_general_c99(unsupported, "map.ahs").unwrap_err();
+    assert!(matches!(err, LangError::RuntimeError(ref msg) if msg.contains("AOT C99 does not yet support")));
+}
+
+#[test]
+fn tracer_caps_events_on_deep_recursion() {
+    let deep_src = r#"
+fn countdown(n: Int) -> Int:
+    if n <= 0:
+        return 0
+    return 1 + countdown(n - 1)
+
+fn main() -> Int:
+    return countdown(300)
+"#;
+    let err = trace_source(deep_src).unwrap_err();
+    assert!(matches!(err, LangError::RuntimeError(_)));
+
+    // fib(15) makes 1,973 recursive calls (at safe depth <= 15); tracer caps events at 500
+    let many_calls_src = r#"
+fn fib(n: Int) -> Int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn main() -> Int:
+    return fib(15)
+"#;
+    let rep = trace_source(many_calls_src).unwrap();
+    assert_eq!(rep.return_value, Value::Int(610));
+    assert_eq!(rep.events.len(), 500);
+}
+
+#[test]
+fn word_freq_and_finance_units_examples_execute_cleanly() {
+    let wf_src = include_str!("../../../examples/word_freq.ahs");
+    let mut wf_interp =
+        AhsareInterpreter::from_source(wf_src).expect("word_freq.ahs should parse and check");
+    let wf_res = wf_interp.eval_fn("main", &[]).unwrap();
+    match wf_res {
+        Value::Map(m) => {
+            assert_eq!(m.get("top_word"), Some(&Value::Str("and".into())));
+            assert_eq!(m.get("top_count"), Some(&Value::Int(3)));
+            assert_eq!(m.get("unique_words"), Some(&Value::Int(10)));
+        }
+        other => panic!("Expected Map from word_freq.ahs, got {other:?}"),
+    }
+    assert!(wf_interp.logs()[0].starts_with("Word Frequency Summary: {"));
+
+    let fin_src = include_str!("../../../examples/finance_units.ahs");
+    let mut fin_interp =
+        AhsareInterpreter::from_source(fin_src).expect("finance_units.ahs should parse and check");
+    let fin_res = fin_interp.eval_fn("main", &[]).unwrap();
+    match fin_res {
+        Value::Map(m) => {
+            assert_eq!(
+                m.get("route"),
+                Some(&Value::Str("Istanbul-Ankara Freight".into()))
+            );
+            assert_eq!(
+                m.get("speed"),
+                Some(&Value::Qty {
+                    raw: 25.0,
+                    dim: DimVec::VELOCITY,
+                    label: "Meter/Second".into(),
+                })
+            );
+            assert_eq!(
+                m.get("cost"),
+                Some(&Value::Qty {
+                    raw: 9000.0,
+                    dim: DimVec::USD,
+                    label: "USD".into(),
+                })
+            );
+            assert_eq!(m.get("authorized"), Some(&Value::Bool(true)));
+        }
+        other => panic!("Expected Map from finance_units.ahs, got {other:?}"),
+    }
+    assert_eq!(
+        fin_interp.logs(),
+        &["Route: Istanbul-Ankara Freight | Speed: 25 Meter/Second | Cost: 9000 USD | Auth: true"]
+    );
 }

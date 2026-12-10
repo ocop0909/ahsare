@@ -2,75 +2,32 @@
 resolver = "2"
 members = [
     "crates/ahsare-ast",
-    "crates/ahsare-store",
-    "crates/ahsare-types",
-    "crates/ahsare-jit",
-    "crates/ahsare-projection",
-    "crates/ahsare-runtime",
-    "crates/ahsare-contracts",
-    "crates/ahsare-codegen",
-    "crates/ahsare-mlir",
-    "crates/ahsare-polyglot",
-    "crates/ahsare-cegis",
-    "crates/ahsare-mesh",
     "crates/ahsare-lang",
-    "crates/ahsare-net",
-    "crates/ahsare-packager",
-    "crates/ahsare-compiler",
-    "crates/ahsare-smt",
-    "crates/ahsare-llvm",
-    "crates/ahsare-p2p",
-    "crates/ahsare-workspace",
-    "crates/ahsare-pbe",
     "crates/ahsare-matrix",
     "crates/ahsare-ai-dsl",
-    "crates/ahsare-bench",
     "crates/ahsare-gpu",
     "crates/ahsare-safetensors",
     "crates/ahsare-mcp",
     "crates/ahsare-cli",
-    "crates/ahsare-studio",
 ]
 
 [workspace.package]
 edition = "2021"
-version = "3.0.3"
+version = "0.2.0-alpha"
+license = "Apache-2.0"
+repository = "https://github.com/ocop0909/ahsare"
+description = "A clean general-purpose programming language with compile-time unit/capability safety, native C99 AOT (-O3 -g), and first-class 1.58-bit SIMD & WebGPU compute."
 
 [workspace.dependencies]
 blake3 = "1.5"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 bincode = "1.3"
 thiserror = "2"
-cranelift-codegen = "0.116"
-cranelift-frontend = "0.116"
-cranelift-jit = "0.116"
-cranelift-module = "0.116"
-cranelift-native = "0.116"
-eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 ahsare-ast = { path = "crates/ahsare-ast" }
-ahsare-store = { path = "crates/ahsare-store" }
-ahsare-types = { path = "crates/ahsare-types" }
-ahsare-jit = { path = "crates/ahsare-jit" }
-ahsare-projection = { path = "crates/ahsare-projection" }
-ahsare-runtime = { path = "crates/ahsare-runtime" }
-ahsare-contracts = { path = "crates/ahsare-contracts" }
-ahsare-codegen = { path = "crates/ahsare-codegen" }
-ahsare-mlir = { path = "crates/ahsare-mlir" }
-ahsare-polyglot = { path = "crates/ahsare-polyglot" }
-ahsare-cegis = { path = "crates/ahsare-cegis" }
-ahsare-mesh = { path = "crates/ahsare-mesh" }
 ahsare-lang = { path = "crates/ahsare-lang" }
-ahsare-net = { path = "crates/ahsare-net" }
-ahsare-packager = { path = "crates/ahsare-packager" }
-ahsare-compiler = { path = "crates/ahsare-compiler" }
-ahsare-smt = { path = "crates/ahsare-smt" }
-ahsare-llvm = { path = "crates/ahsare-llvm" }
-ahsare-p2p = { path = "crates/ahsare-p2p" }
-ahsare-workspace = { path = "crates/ahsare-workspace" }
-ahsare-pbe = { path = "crates/ahsare-pbe" }
 ahsare-matrix = { path = "crates/ahsare-matrix" }
 ahsare-ai-dsl = { path = "crates/ahsare-ai-dsl" }
-ahsare-bench = { path = "crates/ahsare-bench" }
 ahsare-gpu = { path = "crates/ahsare-gpu" }
 ahsare-safetensors = { path = "crates/ahsare-safetensors" }
 ahsare-mcp = { path = "crates/ahsare-mcp" }

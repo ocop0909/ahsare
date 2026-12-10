@@ -2,7 +2,10 @@
 name = "ahsare-safetensors"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 ahsare-matrix.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

@@ -73,6 +73,15 @@ pub fn program_semantic_hash(program: &surf::Program) -> NodeHash {
         buf.extend_from_slice(route_dbg.as_bytes());
     }
 
+    if !program.top_stmts.is_empty() {
+        buf.extend_from_slice(&(program.top_stmts.len() as u64).to_le_bytes());
+        for s in &program.top_stmts {
+            let stmt_dbg = format!("{s:?}");
+            buf.extend_from_slice(&(stmt_dbg.len() as u64).to_le_bytes());
+            buf.extend_from_slice(stmt_dbg.as_bytes());
+        }
+    }
+
     NodeHash::from_blake3(&buf)
 }
 

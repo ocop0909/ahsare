@@ -1,29 +1,26 @@
-# Ahsare Roadmap (v3.0.0 — Future)
+# Ahsare Roadmap (`0.2.0-alpha` → `1.0`)
 
-> **Türkçe Özet:** Bu yol haritası; `v3.0.0` sürümüne kadar tamamlanan ve gerçek donanımda doğrulanan tüm yetenekleri, mevcut açık sınırları ve sıradaki hedefleri şeffaf biçimde sunar.
-
----
-
-## 1. Shipped & Verified in v3.0.0 (Tamamlanan ve Doğrulananlar)
-- **Real `wgpu` WebGPU WGSL Compute + NVIDIA CUDA `.cu` (`ahsare-gpu`):** Verified two-pass WGSL 1.58-bit FFN execution on **NVIDIA GeForce RTX 3050 Ti (Vulkan)** in **`128 µs`** (`cosine_sim_vs_cpu = 1.000000`), plus SRAM `__shared__` CUDA `.cu` emitter.
-- **Hugging Face `.safetensors` Reader & 1.58-Bit Quantizer (`ahsare-safetensors`):** Pure-Rust `F32`/`BF16`/`F16` parser, writer, and `BitMat158` quantizer achieving **`16.00x` RAM reduction vs FP32**.
-- **AI-Agent MCP `stdio` JSON-RPC 2.0 Server (`ahsare-mcp`):** Exposes `ahsare_verify_kernel`, `ahsare_compile_kernel` (`c99`/`wgsl`/`cuda`), `ahsare_benchmark_matrix`, and `ahsare_quantize_safetensors`.
-- **AVX2 (`vpshufb`) & ARM64 NEON (`vqtbl1q_s8`) T-MAC SIMD (`ahsare-matrix`, `ahsare-ai-dsl`):** `BitMat158` runs **`3.03x` faster** (`6,185 µs` vs `18,765 µs`, `cos_sim = 0.999872`) and Bare-Metal `-O3 -march=native` C99 runs **`3.62x` faster** (`5,445 µs` vs `19,693 µs`) at `16.00x` lower memory.
-- **Token-Minimal AI-DSL (`92.91%` savings, `67` vs `945` tokens), Symbolic Shape Prover, `0.082 ms` Cranelift JIT, SMT/CEGIS, Wasm 1.0, LLVM IR, Bilingual TR/EN Core Language, & `Ahsare Studio`.**
-- **29 Crates, 240 Passing Unit Tests (`RUSTFLAGS="-D warnings"`), Cross-OS CI Fixes, Prebuilt Release Packaging & Enterprise `.github/` Governance.**
+> **Türkçe Özet:** Ahsare artık şişirilmiş `v3` etiketlerinden arındırılarak gerçek geliştirme olgunluğunu yansıtan dürüst bir **`0.2.0-alpha`** çekirdek sürümündedir. Bu yol haritası yalnızca mevcut somut yetenekleri ve sıradaki gerçekçi mühendislik hedeflerini listeler.
 
 ---
 
-## 2. Known Limitations (Honest Scope / Bilinen Kısıtlamalar)
-- **CUDA Runtime Binding:** CUDA `.cu` output targets external `nvcc` builds cleanly rather than linking `libcuda`/`nvrtc` dynamically inside the Rust binary; live portable GPU dispatch uses `wgpu` WGSL.
-- **Model Formats:** `.safetensors` (`F32`/`BF16`/`F16`) is supported directly; **GGUF** (`Q4_K`/`IQ2`) weight import and multi-layer Transformer KV-cache decoding are queued next.
-- **Token Telemetry:** Built-in CLI counts use a deterministic regex/subword heuristic (`scripts/bench_pytorch.py` supports optional external `torch` & `tiktoken` checks).
-- **Reference Crates:** P2P gossip, CRDTs, R1CS enclave proofs, and Quantum state-vector simulation operate as local CPU reference implementations.
+## 1. Shipped & Verified in `0.2.0-alpha` (`8 Crates`, `20.7K LOC`, `84 Tests`)
+- **General-Purpose Language (`ahsare-lang`):** Functions, `model` records, `List`/`Map`, loops, `serde_json`-backed JSON, compile-time physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` isolation, `uses` capabilities, source-mapped diagnostics, canonical `ahsare fmt`, execution `ahsare trace`, interactive `ahsare repl`, and C99 `-O3 -g` AOT compilation (`#line` source mappings).
+- **First-Class Quantized Matrix & GPU Engines (`ahsare-matrix`, `ahsare-ai-dsl`, `ahsare-gpu`):** `BitMat158` with `AVX2 vpshufb` / `ARM NEON` LUTs (`3.08x–3.27x` faster than dense FP32 at `16.00x` lower memory), real `wgpu` Vulkan WebGPU compute execution (`212 µs`, `cos_sim = 1.000000`), and SRAM-tiled CUDA `.cu` code generation.
+- **Hugging Face `.safetensors` & AI-Agent MCP (`ahsare-safetensors`, `ahsare-mcp`):** Pure-Rust `F32`/`BF16`/`F16` parsing via `serde_json` + `16.00x` 1.58-bit quantization, plus JSON-RPC 2.0 `stdio` MCP tools.
+- **Enterprise Hygiene:** Zero warnings (`RUSTFLAGS="-D warnings"`), Linux/macOS/Windows CI + Release builds, Apache-2.0 license in both `LICENSE` and `Cargo.toml`.
 
 ---
 
-## 3. Next Milestones (v3.1+)
-- **v3.1 — GGUF Loader & End-to-End Multi-Layer Transformer Inference:** Run a full tiny Llama/BitNet model forward pass with KV-cache and external PyTorch logit parity check.
-- **v3.2 — AVX-512 VNNI & Apple Silicon M-Series T-MAC Tuning:** Expand hardware CI benchmarks across Intel AVX-512 and Apple Metal/NEON.
-- **v3.3 — Optional `tiktoken-rs` Feature Flag & Studio Live WGSL Preview:** Real BPE telemetry inside CLI and live WGSL compute shader pane inside `ahsare-studio`.
-- **v4.0 — Self-Hosted Ahsare Compiler Bootstrap.**
+## 2. What Does NOT Exist Yet (Current Limitations)
+- **No Standard Library Ecosystem / Package Registry:** No built-in HTTP client/server framework, ORM, or PostgreSQL/SQLite drivers yet.
+- **Partial AOT Coverage:** `compile_general_native` compiles imperative numeric/logic/loop/print/recursion functions cleanly to C99 `-O3 -g`, while dynamic heterogeneous `Map`/`List`/JSON scripts run via the interpreter.
+- **External `nvcc` for CUDA:** `.cu` kernels are emitted as standalone source rather than compiled/launched via an embedded CUDA driver binding.
+- **Single-Layer Benchmarks:** Multi-layer Transformer KV-cache inference and GGUF import are not yet implemented.
+
+---
+
+## 3. Near-Term Milestones (`0.3.0-alpha` → `0.5.0`)
+- **`0.3.0-alpha` — Expanded Standard Library & Full AOT Types:** Clean `File`, `Path`, `Net` capability-checked standard library modules and full `List`/`Map`/string ownership lowering in AOT C99/LLVM.
+- **`0.4.0-alpha` — Real Model Runner (`SafeTensors` + `GGUF`):** Run a complete multi-layer Llama/BitNet inference loop end-to-end with KV-cache and external PyTorch logit verification.
+- **`0.5.0-beta` — Package Manifest & Native Debug Symbols:** `ahsare.toml` dependency resolution, LSP editor protocol for VS Code/Neovim/Helix/Zed, and rich DWARF debug info.

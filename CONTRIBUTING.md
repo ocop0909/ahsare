@@ -1,81 +1,40 @@
-# Contributing to Ahsare
+# Contributing to Ahsare (`0.2.0-alpha`)
 
-> **Türkçe Özet:** Ahsare çalışma alanına katkıda bulunmaktan memnuniyet duyarız! Bu rehber; kararlı Rust araç zinciri ön koşullarını, 26 kasalı çalışma alanı mimarisini, sıfır uyarı (`-D warnings`) politikasını, kıyaslama (benchmark) adalet kurallarını ve Çekme İsteği (PR) iş akışını açıklamaktadır. Katkı yapmadan önce lütfen bu belgelere göz atın.
+> **Türkçe Özet:** Ahsare (`0.2.0-alpha`), 8 sade Rust kasasından oluşan Apache-2.0 lisanslı bir programlama dili çekirdeğidir. Katkı öncesi `RUSTFLAGS="-D warnings" cargo test --workspace` komutunun 0 uyarıyla geçmesi ve sahte/şişirilmiş kod eklenmemesi temel kuraldır.
 
----
+## Prerequisites
+- **Rust** (stable toolchain via `rustup`)
+- **`clang`** (C99 compiler required for native AOT builds `ahsare build` and bare-metal tensor benchmarks)
+- Optional: **Python 3** with `torch` and `tiktoken` if running `scripts/bench_pytorch.py`
 
-## 1. Prerequisites (Ön Koşullar)
-- **Rust Stable Toolchain:** `rustc` and `cargo` (latest stable). Ensure cargo is in your `PATH`.
-- **System Dependencies:** `clang` and LLVM development libraries.
-- **GUI Libraries (for `ahsare-studio`):** Linux X11/Wayland and Vulkan development packages (`libx11-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxkbcommon-dev`, `vulkan-tools`, `libvulkan-dev`).
+## Clean 8-Crate Workspace
+- `crates/ahsare-ast` — Canonical AST/IR, capabilities, dimensional analysis vectors
+- `crates/ahsare-lang` — Lexer, parser, checker, interpreter (`serde_json`), C99 `-O3 -g` AOT, tracer, formatter
+- `crates/ahsare-matrix` — Dense FP32, `BitMat158` (`AVX2 vpshufb` / `NEON`), 2:4 CSR sparse, low-rank, fused FFN
+- `crates/ahsare-ai-dsl` — 3-line tensor kernel DSL, symbolic shape prover, C99 codegen
+- `crates/ahsare-gpu` — WebGPU `wgpu` compute execution + CUDA `.cu` emitter
+- `crates/ahsare-safetensors` — Hugging Face `.safetensors` reader/quantizer (`serde_json`)
+- `crates/ahsare-mcp` — JSON-RPC 2.0 `stdio` MCP server (`serde_json`)
+- `crates/ahsare-cli` — Unified `ahsare` binary, REPL, and benchmark suite
 
----
-
-## 2. 26-Crate Workspace Architecture (Çalışma Alanı Mimarisi)
-Ahsare is structured as a modular 26-crate workspace under `crates/`:
-1. `ahsare-ast` — Canonical De Bruijn BLAKE3 Merkle-DAG binary AST structures.
-2. `ahsare-store` — MVCC persistence and local storage engine.
-3. `ahsare-types` — Bidirectional Hindley-Milner type system & effect inference.
-4. `ahsare-jit` — Cranelift JIT hot-patching runtime engine (`<0.1 ms`).
-5. `ahsare-projection` — Clean Code Projection UI and view models.
-6. `ahsare-runtime` — Core execution primitives, memory arenas, and schedulers.
-7. `ahsare-contracts` — Dependent type refinement contracts and assertions.
-8. `ahsare-codegen` — Code generation pipelines (C99, LLVM, WebAssembly).
-9. `ahsare-mlir` — MLIR lowering passes and tensor operation lowering.
-10. `ahsare-polyglot` — FFI bindings and multi-language interop.
-11. `ahsare-cegis` — Counterexample-Guided Inductive Synthesis engine.
-12. `ahsare-mesh` — P2P synchronization and secure QUIC/WebRTC mesh.
-13. `ahsare-lang` — High-level language syntax and core parser.
-14. `ahsare-net` — Secure networking primitives and transport layers.
-15. `ahsare-packager` — Binary bundler for Wasm 1.0, LLVM IR, and native targets.
-16. `ahsare-compiler` — Main orchestration compiler driver.
-17. `ahsare-smt` — Pure-Rust SMT solver for symbolic shape proofs.
-18. `ahsare-llvm` — LLVM IR generator and optimization passes.
-19. `ahsare-p2p` — Peer discovery and distributed consensus primitives.
-20. `ahsare-workspace` — Project workspace manager and configuration loader.
-21. `ahsare-pbe` — Password-based encryption and key derivation.
-22. `ahsare-matrix` — High-performance matrix kernels (BitMat158, SparseZeroSkipMat, LowRankMat).
-23. `ahsare-ai-dsl` — Token-minimal AI-DSL parser, symbolic shape prover, and bare-metal C99 compiler.
-24. `ahsare-bench` — Apples-to-apples performance benchmarking suite.
-25. `ahsare-cli` — Command-line interface driver (`ahsare`).
-26. `ahsare-studio` — `eframe` + `wgpu` interactive studio GUI.
-
----
-
-## 3. Exact Development Commands (Temel Komutlar)
-
-Run all tests with strict zero-warnings policy:
+## Verification Commands
 ```bash
-export PATH="$HOME/.cargo/bin:$PATH"
+# 1. All tests across all 8 crates must pass with zero warnings
 RUSTFLAGS="-D warnings" cargo test --workspace -- --quiet
-```
 
-Run benchmarks (`ahsare-bench`):
-```bash
+# 2. Verify general-purpose examples and native AOT compilation
+cargo run --release -p ahsare-cli -- run examples/word_freq.ahs
+cargo run --release -p ahsare-cli -- run examples/finance_units.ahs
+cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_test && ./fib_test
+
+# 3. Verify CPU T-MAC, GPU WGSL, and SafeTensors benchmarks
 cargo run --release -p ahsare-cli -- bench
+cargo run --release -p ahsare-cli -- gpu-bench
+cargo run --release -p ahsare-cli -- quantize --demo
 ```
 
-Run Studio headless check:
-```bash
-cargo run --release -p ahsare-studio -- --headless-check
-```
-
----
-
-## 4. Zero-Warnings Policy (Sıfır Uyarı Politikası)
-- CI and local verification enforce `RUSTFLAGS="-D warnings"`. Any compiler warning or Clippy lint failure will reject the PR. Ensure your code is clean and idiomatic.
-
----
-
-## 5. Benchmark Fairness Policy (Adil Kıyaslama Politikası)
-- **Apples-to-Apples:** All benchmarks comparing Ahsare against PyTorch/Triton must use identical batch sizes, hidden dimensions, tile sizes, and iteration counts.
-- **Deterministic Initialization:** Use realistic deterministic tensor initializers (e.g. seeded pseudo-random ternary values in $\{-1, 0, 1\}$).
-- **No Cherry-Picking:** Report median latencies and memory footprints across warm runs without discarding outliers unless hardware anomalies are explicitly documented.
-
----
-
-## 6. Pull Request Checklist & Bilingual Conventions (PR Kontrol Listesi)
-- [ ] Code passes `RUSTFLAGS="-D warnings" cargo test --workspace -- --quiet` 100%.
-- [ ] Comprehensive unit tests added for new features or bug fixes.
-- [ ] Public types and functions include concise docstrings.
-- [ ] Bilingual doc conventions respected (English technical documentation with Turkish summary where applicable).
+## Engineering Rules
+1. **No hand-rolled JSON, crypto, or HTTP parsers:** Use audited ecosystem crates (`serde_json`, etc.).
+2. **Zero warnings (`-D warnings`):** Every PR must compile cleanly across Linux, macOS, and Windows.
+3. **Apples-to-apples benchmarks only:** Use identical matrix dimensions, warmup counts, and timed iterations.
+4. **Honest scope:** Document both what works and what is not yet supported cleanly.

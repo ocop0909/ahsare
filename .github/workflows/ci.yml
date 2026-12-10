@@ -19,13 +19,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux windowing libraries & clang
+      - name: Install clang on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev
+        run: sudo apt-get update && sudo apt-get install -y clang
       - name: Run workspace tests
         run: cargo test --workspace --all-targets
-      - name: Verify Ahsare Studio headless pipeline
-        run: cargo run -p ahsare-studio -- --headless-check
+      - name: Verify Ahsare CLI general-purpose examples and native AOT build
+        shell: bash
+        run: |
+          cargo run -p ahsare-cli -- run examples/word_freq.ahs
+          cargo run -p ahsare-cli -- run examples/finance_units.ahs
+          cargo run -p ahsare-cli -- build examples/fib_native.ahs -o ahsare_ci_fib
+          if [ -f ahsare_ci_fib.exe ]; then
+            ./ahsare_ci_fib.exe
+          else
+            ./ahsare_ci_fib
+          fi
 
   benchmark-verify:
     runs-on: ubuntu-latest

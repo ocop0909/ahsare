@@ -1,18 +1,16 @@
 //! Phase 4 Hugging Face `.safetensors` Reader, Writer & 1.58-Bit Quantizer for Ahsare v3.0.0.
 
 pub mod float_conv;
-mod json;
 
-use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
 
 use ahsare_matrix::{BitMat158, DenseMatF32, MatrixError};
+use serde_json::{json, Value};
 use thiserror::Error;
 
 pub use float_conv::{
     bf16_bits_to_f32, f16_bits_to_f32, f32_to_bf16_bits, f32_to_f16_bits,
 };
-use json::{escape_json_string, parse_json, JsonValue};
 
 /// Maximum permitted `.safetensors` JSON header size (64 MiB).
 pub const MAX_HEADER_LEN: u64 = 64 * 1024 * 1024;
@@ -158,35 +156,33 @@ impl<'a> SafeTensorFile<'a> {
 
         let header_bytes = &bytes[8..data_start];
         let payload = &bytes[data_start..];
-        let header_str =
-            std::str::from_utf8(header_bytes).map_err(|_| SafeTensorError::InvalidUtf8)?;
-        let root = parse_json(header_str).map_err(SafeTensorError::InvalidJson)?;
+        if std::str::from_utf8(header_bytes).is_err() {
+            return Err(SafeTensorError::InvalidUtf8);
+        }
+        let root: Value = serde_json::from_slice::<Value>(header_bytes)
+            .map_err(|e| SafeTensorError::InvalidJson(e.to_string()))?;
         let entries = root
             .as_object()
             .ok_or_else(|| SafeTensorError::InvalidJson("header root must be a JSON object".into()))?;
 
         let mut tensors = Vec::with_capacity(entries.len());
-        let mut seen = HashSet::with_capacity(entries.len());
 
         for (name, val) in entries {
             if name == "__metadata__" {
-                if val.as_object().is_none() {
+                if !val.is_object() {
                     return Err(SafeTensorError::InvalidJson(
                         "__metadata__ must be a JSON object".into(),
                     ));
                 }
                 continue;
             }
-            if !seen.insert(name.as_str()) {
-                return Err(SafeTensorError::InvalidTensorSpec {
-                    name: name.clone(),
-                    detail: "duplicate tensor key in header".into(),
-                });
-            }
 
             let info = parse_tensor_entry(name, val, payload.len())?;
             tensors.push(info);
         }
+
+        // Preserve payload offset ordering (matches encode_safetensors insertion order).
+        tensors.sort_by_key(|t| (t.data_offsets.0, t.data_offsets.1));
 
         Ok(Self { tensors, payload })
     }
@@ -230,10 +226,10 @@ impl<'a> SafeTensorFile<'a> {
 
 fn parse_tensor_entry(
     name: &str,
-    val: &JsonValue,
+    val: &Value,
     payload_len: usize,
 ) -> Result<TensorInfo, SafeTensorError> {
-    if val.as_object().is_none() {
+    if !val.is_object() {
         return Err(SafeTensorError::InvalidTensorSpec {
             name: name.to_string(),
             detail: "tensor entry must be a JSON object".into(),
@@ -242,7 +238,7 @@ fn parse_tensor_entry(
 
     let dtype_str = val
         .get("dtype")
-        .and_then(JsonValue::as_str)
+        .and_then(Value::as_str)
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
             name: name.to_string(),
             detail: "missing or non-string 'dtype'".into(),
@@ -251,7 +247,7 @@ fn parse_tensor_entry(
 
     let shape_arr = val
         .get("shape")
-        .and_then(JsonValue::as_array)
+        .and_then(Value::as_array)
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
             name: name.to_string(),
             detail: "missing or non-array 'shape'".into(),
@@ -259,8 +255,8 @@ fn parse_tensor_entry(
     let mut shape = Vec::with_capacity(shape_arr.len());
     for item in shape_arr {
         let dim = item
-            .as_number()
-            .and_then(|n| n.as_usize())
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
                 name: name.to_string(),
                 detail: "shape dimensions must be non-negative integers".into(),
@@ -270,7 +266,7 @@ fn parse_tensor_entry(
 
     let offsets_arr = val
         .get("data_offsets")
-        .and_then(JsonValue::as_array)
+        .and_then(Value::as_array)
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
             name: name.to_string(),
             detail: "missing or non-array 'data_offsets'".into(),
@@ -282,15 +278,15 @@ fn parse_tensor_entry(
         });
     }
     let start = offsets_arr[0]
-        .as_number()
-        .and_then(|n| n.as_usize())
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
             name: name.to_string(),
             detail: "data_offsets[0] must be a non-negative integer".into(),
         })?;
     let end = offsets_arr[1]
-        .as_number()
-        .and_then(|n| n.as_usize())
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
             name: name.to_string(),
             detail: "data_offsets[1] must be a non-negative integer".into(),
@@ -339,11 +335,11 @@ fn parse_tensor_entry(
 /// # Panics
 /// Panics if any tensor's raw byte length does not equal `product(shape) * dtype.byte_size()`.
 pub fn encode_safetensors(tensors: &[(&str, TensorDType, &[usize], &[u8])]) -> Vec<u8> {
-    let mut header = String::from("{");
+    let mut header_map = BTreeMap::new();
     let mut offset = 0usize;
     let mut payload_len = 0usize;
 
-    for (idx, &(name, dtype, shape, raw)) in tensors.iter().enumerate() {
+    for &(name, dtype, shape, raw) in tensors {
         let numel = shape
             .iter()
             .try_fold(1usize, |acc, &d| acc.checked_mul(d))
@@ -363,34 +359,26 @@ pub fn encode_safetensors(tensors: &[(&str, TensorDType, &[usize], &[u8])]) -> V
         offset = end;
         payload_len += raw.len();
 
-        if idx > 0 {
-            header.push(',');
-        }
-        let escaped_name = escape_json_string(name);
-        let _ = write!(
-            header,
-            "{escaped_name}:{{\"dtype\":\"{}\",\"shape\":[",
-            dtype.as_str()
+        header_map.insert(
+            name,
+            json!({
+                "dtype": dtype.as_str(),
+                "shape": shape,
+                "data_offsets": [start, end],
+            }),
         );
-        for (s_idx, &d) in shape.iter().enumerate() {
-            if s_idx > 0 {
-                header.push(',');
-            }
-            let _ = write!(header, "{d}");
-        }
-        let _ = write!(header, "],\"data_offsets\":[{start},{end}]}}");
     }
-    header.push('}');
+
+    let mut header =
+        serde_json::to_vec(&header_map).expect("SafeTensors JSON header serialization failed");
 
     // Pad JSON header with spaces so header length is a positive multiple of 8 bytes.
     let padded_header_len = ((header.len() + 7) & !7).max(8);
-    while header.len() < padded_header_len {
-        header.push(' ');
-    }
+    header.resize(padded_header_len, b' ');
 
     let mut out = Vec::with_capacity(8 + padded_header_len + payload_len);
     out.extend_from_slice(&(padded_header_len as u64).to_le_bytes());
-    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(&header);
     for &(_, _, _, raw) in tensors {
         out.extend_from_slice(raw);
     }
@@ -797,5 +785,36 @@ mod tests {
             "expected >= 0.99 cosine on ternary-clustered F16 weights, got {:.6}",
             report.min_cosine_sim
         );
+    }
+
+    #[test]
+    fn rejects_invalid_json_headers_and_roundtrips_escaped_names() {
+        // Malformed JSON
+        let bad_json = b"{not valid json";
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(bad_json.len() as u64).to_le_bytes());
+        buf.extend_from_slice(bad_json);
+        assert!(matches!(
+            SafeTensorFile::parse(&buf).unwrap_err(),
+            SafeTensorError::InvalidJson(_)
+        ));
+
+        // Non-object __metadata__
+        let bad_meta = br#"{"__metadata__":"invalid"}"#;
+        let mut meta_buf = Vec::new();
+        meta_buf.extend_from_slice(&(bad_meta.len() as u64).to_le_bytes());
+        meta_buf.extend_from_slice(bad_meta);
+        assert!(matches!(
+            SafeTensorFile::parse(&meta_buf).unwrap_err(),
+            SafeTensorError::InvalidJson(_)
+        ));
+
+        // Escaped special characters in tensor name
+        let raw = encode_f32_le(&[1.0, -2.0]);
+        let special_name = "layer.\"0\"\n\\weight";
+        let encoded = encode_safetensors(&[(special_name, TensorDType::F32, &[2], &raw)]);
+        let parsed = SafeTensorFile::parse(&encoded).unwrap();
+        assert_eq!(parsed.tensors()[0].name, special_name);
+        assert_eq!(parsed.tensor_as_f32(special_name).unwrap(), vec![1.0, -2.0]);
     }
 }

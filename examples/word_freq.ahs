@@ -1,0 +1,40 @@
+# Word-frequency analyzer with JSON summary and 1.58-bit tensor benchmark integration
+
+fn count_words(text: String) -> Map:
+    var counts = {}
+    let tokens = text.lower().trim().split(" ")
+    for raw in tokens:
+        let word = raw.trim()
+        if word != "":
+            if counts.contains(word):
+                counts[word] += 1
+            else:
+                counts[word] = 1
+    return counts
+
+fn top_word(counts: Map) -> String:
+    var best_word = ""
+    var best_count = 0
+    for k in counts.keys():
+        let c = counts[k]
+        if c > best_count:
+            best_count = c
+            best_word = k
+    return best_word
+
+fn main() -> Map:
+    let sample = "Ahsare compiles safe units and runs fast kernels and Ahsare verifies secrets and units"
+    let freq = count_words(sample)
+    let winner = top_word(freq)
+    let bench = tensor_t158_bench(4, 64, 128)
+    let summary = {
+        "unique_words": freq.len(),
+        "top_word": winner,
+        "top_count": freq[winner],
+        "frequencies": freq,
+        "t158_ram_ratio": bench["ram_ratio"],
+        "t158_cosine_sim": bench["cosine_sim"],
+    }
+    let json_out = json_encode(summary)
+    println("Word Frequency Summary: {json_out}")
+    return summary

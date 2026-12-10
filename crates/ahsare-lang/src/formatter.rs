@@ -1,0 +1,192 @@
+//! Canonical source code formatter for the bilingual Ahsare language.
+
+/// Formats Ahsare source code with canonical 4-space indentation, clean blank lines,
+/// trimmed trailing whitespace, and a single trailing newline.
+pub fn format_source(source: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut raw_stack: Vec<usize> = vec![0];
+    let mut expect_indent = false;
+    let mut pending_blank = false;
+    let mut paren_depth: usize = 0;
+    let mut cont_base_indent: Option<usize> = None;
+
+    for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed_end = line.trim_end();
+        let trimmed = trimmed_end.trim_start();
+
+        if trimmed.is_empty() {
+            if !out_lines.is_empty() {
+                pending_blank = true;
+            }
+            continue;
+        }
+
+        if pending_blank {
+            out_lines.push(String::new());
+            pending_blank = false;
+        }
+
+        let raw_indent = measure_indent(trimmed_end);
+
+        if paren_depth > 0 {
+            let base = cont_base_indent.unwrap_or_else(|| (raw_stack.len() - 1) * 4);
+            let norm_indent = if is_closing_delim_start(trimmed) {
+                base
+            } else {
+                base + 4
+            };
+            out_lines.push(format!("{}{}", " ".repeat(norm_indent), trimmed));
+            paren_depth = update_paren_depth(trimmed, paren_depth);
+            if paren_depth == 0 {
+                cont_base_indent = None;
+                expect_indent = code_ends_with_colon(trimmed);
+            }
+            continue;
+        }
+
+        let is_comment = trimmed.starts_with('#') || trimmed.starts_with("//");
+        let norm_level = if is_comment {
+            if expect_indent && raw_indent > *raw_stack.last().unwrap_or(&0) {
+                raw_stack.len()
+            } else {
+                find_comment_level(&raw_stack, raw_indent)
+            }
+        } else {
+            if expect_indent {
+                let top = *raw_stack.last().unwrap_or(&0);
+                if raw_indent > top {
+                    raw_stack.push(raw_indent);
+                }
+                expect_indent = false;
+            }
+            while raw_stack.len() > 1 && raw_indent < *raw_stack.last().unwrap_or(&0) {
+                raw_stack.pop();
+            }
+            if raw_indent > *raw_stack.last().unwrap_or(&0) {
+                raw_stack.push(raw_indent);
+            }
+            // Dedent `else:` / `değilse:` / `elif` / `else if` if raw indent equals current level
+            if is_else_or_elif(trimmed) && raw_stack.len() > 1 && raw_indent < *raw_stack.last().unwrap_or(&0) {
+                raw_stack.pop();
+            }
+            raw_stack.len() - 1
+        };
+
+        let norm_indent = norm_level * 4;
+        out_lines.push(format!("{}{}", " ".repeat(norm_indent), trimmed));
+
+        if !is_comment {
+            let next_depth = update_paren_depth(trimmed, 0);
+            if next_depth > 0 {
+                paren_depth = next_depth;
+                cont_base_indent = Some(norm_indent);
+                expect_indent = false;
+            } else {
+                expect_indent = code_ends_with_colon(trimmed);
+            }
+        }
+    }
+
+    if out_lines.is_empty() {
+        return String::new();
+    }
+
+    let mut result = out_lines.join("\n");
+    result.push('\n');
+    result
+}
+
+fn measure_indent(line: &str) -> usize {
+    let mut indent = 0usize;
+    for ch in line.chars() {
+        match ch {
+            ' ' => indent += 1,
+            '\t' => indent += 4,
+            _ => break,
+        }
+    }
+    indent
+}
+
+fn find_comment_level(raw_stack: &[usize], raw_indent: usize) -> usize {
+    for (idx, &level_indent) in raw_stack.iter().enumerate().rev() {
+        if raw_indent >= level_indent {
+            return idx;
+        }
+    }
+    0
+}
+
+fn is_else_or_elif(trimmed: &str) -> bool {
+    trimmed.starts_with("else:")
+        || trimmed.starts_with("else ")
+        || trimmed.starts_with("elif ")
+        || trimmed.starts_with("değilse:")
+        || trimmed.starts_with("değilse ")
+}
+
+fn is_closing_delim_start(trimmed: &str) -> bool {
+    trimmed.starts_with(')') || trimmed.starts_with(']') || trimmed.starts_with('}')
+}
+
+fn strip_trailing_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+        } else {
+            if b == b'"' {
+                in_str = true;
+                i += 1;
+            } else if b == b'#' || (b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/') {
+                return &line[..i];
+            } else {
+                i += 1;
+            }
+        }
+    }
+    line
+}
+
+fn code_ends_with_colon(line: &str) -> bool {
+    strip_trailing_comment(line).trim_end().ends_with(':')
+}
+
+fn update_paren_depth(line: &str, mut depth: usize) -> usize {
+    let code = strip_trailing_comment(line);
+    let bytes = code.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    depth
+}

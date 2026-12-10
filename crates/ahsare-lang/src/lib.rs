@@ -2,19 +2,25 @@
 //! checker, live state-preserving interpreter, UI renderer, route dispatcher, and `.ahsr`
 //! binary AST lowerer for the Ahsare programming language.
 
+mod aot;
 mod ast;
 mod checker;
 mod error;
+mod formatter;
 mod interpreter;
 mod lexer;
 mod lower;
 mod parser;
+mod tracer;
 mod ui;
 mod value;
 
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
+pub use aot::{compile_general_native, emit_general_c99, AotBuildReport};
 pub use error::LangError;
+pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;
+pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
 pub use value::Value;
 

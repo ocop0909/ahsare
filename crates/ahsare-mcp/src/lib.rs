@@ -1,7 +1,5 @@
 //! Phase 4 Model Context Protocol (MCP) Server for AI Coding Agents (`stdio` JSON-RPC 2.0).
 
-mod json;
-
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::io::{self, BufRead, Write};
@@ -13,8 +11,7 @@ use ahsare_ai_dsl::{
 use ahsare_gpu::{emit_cuda_kernel, emit_wgsl_shader};
 use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32, LowRankMat};
 use ahsare_safetensors::{quantize_safetensors_to_t158, write_demo_safetensors};
-
-use json::{j_int, j_obj, j_str, parse_json, JsonValue};
+use serde_json::{json, Value};
 
 /// MCP protocol version supported by this server.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -33,20 +30,20 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
         return None;
     }
 
-    let req = match parse_json(trimmed) {
+    let req: Value = match serde_json::from_str(trimmed) {
         Ok(v) => v,
         Err(err) => {
             return Some(jsonrpc_error(
-                JsonValue::Null,
+                Value::Null,
                 -32700,
                 &format!("Parse error: {err}"),
             ));
         }
     };
 
-    if req.as_object().is_none() {
+    if !req.is_object() {
         return Some(jsonrpc_error(
-            JsonValue::Null,
+            Value::Null,
             -32600,
             "Invalid Request: JSON-RPC message must be an object",
         ));
@@ -55,7 +52,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     let id = req.get("id").cloned();
 
     // Validate jsonrpc version field if present (must be "2.0").
-    match req.get("jsonrpc").and_then(JsonValue::as_str) {
+    match req.get("jsonrpc").and_then(Value::as_str) {
         Some("2.0") => {}
         _ => {
             return id.map(|req_id| {
@@ -64,11 +61,11 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
         }
     }
 
-    let method = match req.get("method").and_then(JsonValue::as_str) {
+    let method = match req.get("method").and_then(Value::as_str) {
         Some(m) => m,
         None => {
             return Some(jsonrpc_error(
-                id.unwrap_or(JsonValue::Null),
+                id.unwrap_or(Value::Null),
                 -32600,
                 "Invalid Request: missing string 'method'",
             ));
@@ -118,225 +115,151 @@ pub fn run_stdio_server() -> io::Result<()> {
     Ok(())
 }
 
-fn jsonrpc_ok(id: JsonValue, result: JsonValue) -> String {
-    j_obj(vec![
-        ("jsonrpc", j_str("2.0")),
-        ("id", id),
-        ("result", result),
-    ])
-    .to_json_string()
+fn jsonrpc_ok(id: Value, result: Value) -> String {
+    serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    }))
+    .expect("JSON-RPC response serialization must succeed")
 }
 
-fn jsonrpc_error(id: JsonValue, code: i64, message: &str) -> String {
-    j_obj(vec![
-        ("jsonrpc", j_str("2.0")),
-        ("id", id),
-        (
-            "error",
-            j_obj(vec![("code", j_int(code)), ("message", j_str(message))]),
-        ),
-    ])
-    .to_json_string()
+fn jsonrpc_error(id: Value, code: i64, message: &str) -> String {
+    serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message,
+        },
+    }))
+    .expect("JSON-RPC error serialization must succeed")
 }
 
-fn mcp_tool_result(text: String, is_error: bool) -> JsonValue {
-    j_obj(vec![
-        (
-            "content",
-            JsonValue::Array(vec![j_obj(vec![
-                ("type", j_str("text")),
-                ("text", j_str(text)),
-            ])]),
-        ),
-        ("isError", JsonValue::Bool(is_error)),
-    ])
+fn mcp_tool_result(text: String, is_error: bool) -> Value {
+    json!({
+        "content": [
+            {
+                "type": "text",
+                "text": text,
+            }
+        ],
+        "isError": is_error,
+    })
 }
 
-fn handle_initialize(id: JsonValue) -> String {
-    let result = j_obj(vec![
-        ("protocolVersion", j_str(MCP_PROTOCOL_VERSION)),
-        ("capabilities", j_obj(vec![("tools", j_obj(vec![]))])),
-        (
-            "serverInfo",
-            j_obj(vec![
-                ("name", j_str("ahsare-mcp")),
-                ("version", j_str(env!("CARGO_PKG_VERSION"))),
-            ]),
-        ),
-    ]);
+fn handle_initialize(id: Value) -> String {
+    let result = json!({
+        "protocolVersion": MCP_PROTOCOL_VERSION,
+        "capabilities": {
+            "tools": {},
+        },
+        "serverInfo": {
+            "name": "ahsare-mcp",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    });
     jsonrpc_ok(id, result)
 }
 
-fn handle_tools_list(id: JsonValue) -> String {
-    let tools = vec![
-        j_obj(vec![
-            ("name", j_str("ahsare_verify_kernel")),
-            (
-                "description",
-                j_str("Parses Ahsare AI-DSL kernel, proves symbolic tensor shapes, computes subword token savings vs PyTorch/Triton, and reports tile SRAM footprint."),
-            ),
-            (
-                "inputSchema",
-                j_obj(vec![
-                    ("type", j_str("object")),
-                    (
-                        "properties",
-                        j_obj(vec![(
-                            "source",
-                            j_obj(vec![
-                                ("type", j_str("string")),
-                                ("description", j_str("Ahsare AI-DSL kernel source code")),
-                            ]),
-                        )]),
-                    ),
-                    ("required", JsonValue::Array(vec![j_str("source")])),
-                ]),
-            ),
-        ]),
-        j_obj(vec![
-            ("name", j_str("ahsare_compile_kernel")),
-            (
-                "description",
-                j_str("Shape-verifies an Ahsare AI-DSL kernel and emits bare-metal C99/SIMD, WGSL compute shader, or CUDA .cu code."),
-            ),
-            (
-                "inputSchema",
-                j_obj(vec![
-                    ("type", j_str("object")),
-                    (
-                        "properties",
-                        j_obj(vec![
-                            (
-                                "source",
-                                j_obj(vec![
-                                    ("type", j_str("string")),
-                                    ("description", j_str("Ahsare AI-DSL kernel source code")),
-                                ]),
-                            ),
-                            (
-                                "target",
-                                j_obj(vec![
-                                    ("type", j_str("string")),
-                                    (
-                                        "enum",
-                                        JsonValue::Array(vec![
-                                            j_str("c99"),
-                                            j_str("wgsl"),
-                                            j_str("cuda"),
-                                        ]),
-                                    ),
-                                    ("description", j_str("Code generation target: c99, wgsl, or cuda")),
-                                ]),
-                            ),
-                        ]),
-                    ),
-                    (
-                        "required",
-                        JsonValue::Array(vec![j_str("source"), j_str("target")]),
-                    ),
-                ]),
-            ),
-        ]),
-        j_obj(vec![
-            ("name", j_str("ahsare_benchmark_matrix")),
-            (
-                "description",
-                j_str("Benchmarks DenseMatF32 vs BitMat158::matmul_tmac_simd vs LowRankMat (20 timed iterations) and reports RAM reduction, latency in microseconds, active SIMD backend, and cosine similarity."),
-            ),
-            (
-                "inputSchema",
-                j_obj(vec![
-                    ("type", j_str("object")),
-                    (
-                        "properties",
-                        j_obj(vec![
-                            (
-                                "batch",
-                                j_obj(vec![
-                                    ("type", j_str("integer")),
-                                    ("minimum", j_int(1)),
-                                    ("description", j_str("Batch size (B)")),
-                                ]),
-                            ),
-                            (
-                                "dim",
-                                j_obj(vec![
-                                    ("type", j_str("integer")),
-                                    ("minimum", j_int(1)),
-                                    ("description", j_str("Model embedding dimension (D)")),
-                                ]),
-                            ),
-                            (
-                                "hidden",
-                                j_obj(vec![
-                                    ("type", j_str("integer")),
-                                    ("minimum", j_int(1)),
-                                    ("description", j_str("FFN hidden dimension (H)")),
-                                ]),
-                            ),
-                            (
-                                "rank",
-                                j_obj(vec![
-                                    ("type", j_str("integer")),
-                                    ("minimum", j_int(1)),
-                                    ("description", j_str("Low-rank factorization rank (r <= min(dim, hidden))")),
-                                ]),
-                            ),
-                        ]),
-                    ),
-                    (
-                        "required",
-                        JsonValue::Array(vec![
-                            j_str("batch"),
-                            j_str("dim"),
-                            j_str("hidden"),
-                            j_str("rank"),
-                        ]),
-                    ),
-                ]),
-            ),
-        ]),
-        j_obj(vec![
-            ("name", j_str("ahsare_quantize_safetensors")),
-            (
-                "description",
-                j_str("Quantizes a Hugging Face .safetensors model file (or \"demo\" for built-in [128,256] LLaMA/Qwen MLP) to 1.58-bit BitMat158 and reports layer-by-layer RAM reduction and T-MAC cosine similarity."),
-            ),
-            (
-                "inputSchema",
-                j_obj(vec![
-                    ("type", j_str("object")),
-                    (
-                        "properties",
-                        j_obj(vec![(
-                            "path",
-                            j_obj(vec![
-                                ("type", j_str("string")),
-                                ("description", j_str("Path to .safetensors file, or \"demo\" for built-in MLP [128,256]")),
-                            ]),
-                        )]),
-                    ),
-                    ("required", JsonValue::Array(vec![j_str("path")])),
-                ]),
-            ),
-        ]),
-    ];
+fn handle_tools_list(id: Value) -> String {
+    let result = json!({
+        "tools": [
+            {
+                "name": "ahsare_verify_kernel",
+                "description": "Parses Ahsare AI-DSL kernel, proves symbolic tensor shapes, computes subword token savings vs PyTorch/Triton, and reports tile SRAM footprint.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "description": "Ahsare AI-DSL kernel source code",
+                        },
+                    },
+                    "required": ["source"],
+                },
+            },
+            {
+                "name": "ahsare_compile_kernel",
+                "description": "Shape-verifies an Ahsare AI-DSL kernel and emits bare-metal C99/SIMD, WGSL compute shader, or CUDA .cu code.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "description": "Ahsare AI-DSL kernel source code",
+                        },
+                        "target": {
+                            "type": "string",
+                            "enum": ["c99", "wgsl", "cuda"],
+                            "description": "Code generation target: c99, wgsl, or cuda",
+                        },
+                    },
+                    "required": ["source", "target"],
+                },
+            },
+            {
+                "name": "ahsare_benchmark_matrix",
+                "description": "Benchmarks DenseMatF32 vs BitMat158::matmul_tmac_simd vs LowRankMat (20 timed iterations) and reports RAM reduction, latency in microseconds, active SIMD backend, and cosine similarity.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "batch": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Batch size (B)",
+                        },
+                        "dim": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Model embedding dimension (D)",
+                        },
+                        "hidden": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "FFN hidden dimension (H)",
+                        },
+                        "rank": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Low-rank factorization rank (r <= min(dim, hidden))",
+                        },
+                    },
+                    "required": ["batch", "dim", "hidden", "rank"],
+                },
+            },
+            {
+                "name": "ahsare_quantize_safetensors",
+                "description": "Quantizes a Hugging Face .safetensors model file (or \"demo\" for built-in [128,256] LLaMA/Qwen MLP) to 1.58-bit BitMat158 and reports layer-by-layer RAM reduction and T-MAC cosine similarity.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path to .safetensors file, or \"demo\" for built-in MLP [128,256]",
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+        ],
+    });
 
-    jsonrpc_ok(id, j_obj(vec![("tools", JsonValue::Array(tools))]))
+    jsonrpc_ok(id, result)
 }
 
-fn handle_tools_call(id: JsonValue, params: Option<&JsonValue>) -> String {
-    let Some(params_obj) = params.filter(|v| v.as_object().is_some()) else {
+fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
+    let Some(params_obj) = params.filter(|v| v.is_object()) else {
         return jsonrpc_error(id, -32602, "Invalid params: expected params object");
     };
 
-    let Some(tool_name) = params_obj.get("name").and_then(JsonValue::as_str) else {
+    let Some(tool_name) = params_obj.get("name").and_then(Value::as_str) else {
         return jsonrpc_error(id, -32602, "Invalid params: missing tool 'name'");
     };
 
-    let empty_args = JsonValue::Object(Vec::new());
+    let empty_args = Value::Object(serde_json::Map::new());
     let args = match params_obj.get("arguments") {
-        Some(v) if v.as_object().is_some() => v,
+        Some(v) if v.is_object() => v,
         Some(_) => {
             return jsonrpc_error(id, -32602, "Invalid params: 'arguments' must be an object");
         }
@@ -356,8 +279,8 @@ fn handle_tools_call(id: JsonValue, params: Option<&JsonValue>) -> String {
     jsonrpc_ok(id, tool_res)
 }
 
-fn tool_verify_kernel(args: &JsonValue) -> JsonValue {
-    let Some(source) = args.get("source").and_then(JsonValue::as_str) else {
+fn tool_verify_kernel(args: &Value) -> Value {
+    let Some(source) = args.get("source").and_then(Value::as_str) else {
         return mcp_tool_result("Missing required string argument 'source'".into(), true);
     };
 
@@ -396,11 +319,11 @@ fn tool_verify_kernel(args: &JsonValue) -> JsonValue {
     mcp_tool_result(text, false)
 }
 
-fn tool_compile_kernel(args: &JsonValue) -> JsonValue {
-    let Some(source) = args.get("source").and_then(JsonValue::as_str) else {
+fn tool_compile_kernel(args: &Value) -> Value {
+    let Some(source) = args.get("source").and_then(Value::as_str) else {
         return mcp_tool_result("Missing required string argument 'source'".into(), true);
     };
-    let Some(target) = args.get("target").and_then(JsonValue::as_str) else {
+    let Some(target) = args.get("target").and_then(Value::as_str) else {
         return mcp_tool_result("Missing required string argument 'target'".into(), true);
     };
 
@@ -428,37 +351,24 @@ fn tool_compile_kernel(args: &JsonValue) -> JsonValue {
     mcp_tool_result(emitted, false)
 }
 
-fn tool_benchmark_matrix(args: &JsonValue) -> JsonValue {
-    let Some(batch) = args
-        .get("batch")
-        .and_then(JsonValue::as_number)
-        .and_then(|n| n.as_usize())
+fn get_positive_usize(args: &Value, key: &str) -> Option<usize> {
+    args.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
         .filter(|&v| v >= 1)
-    else {
+}
+
+fn tool_benchmark_matrix(args: &Value) -> Value {
+    let Some(batch) = get_positive_usize(args, "batch") else {
         return mcp_tool_result("Argument 'batch' must be a positive integer >= 1".into(), true);
     };
-    let Some(dim) = args
-        .get("dim")
-        .and_then(JsonValue::as_number)
-        .and_then(|n| n.as_usize())
-        .filter(|&v| v >= 1)
-    else {
+    let Some(dim) = get_positive_usize(args, "dim") else {
         return mcp_tool_result("Argument 'dim' must be a positive integer >= 1".into(), true);
     };
-    let Some(hidden) = args
-        .get("hidden")
-        .and_then(JsonValue::as_number)
-        .and_then(|n| n.as_usize())
-        .filter(|&v| v >= 1)
-    else {
+    let Some(hidden) = get_positive_usize(args, "hidden") else {
         return mcp_tool_result("Argument 'hidden' must be a positive integer >= 1".into(), true);
     };
-    let Some(rank) = args
-        .get("rank")
-        .and_then(JsonValue::as_number)
-        .and_then(|n| n.as_usize())
-        .filter(|&v| v >= 1)
-    else {
+    let Some(rank) = get_positive_usize(args, "rank") else {
         return mcp_tool_result("Argument 'rank' must be a positive integer >= 1".into(), true);
     };
 
@@ -582,8 +492,8 @@ fn tool_benchmark_matrix(args: &JsonValue) -> JsonValue {
     mcp_tool_result(text, false)
 }
 
-fn tool_quantize_safetensors(args: &JsonValue) -> JsonValue {
-    let Some(path) = args.get("path").and_then(JsonValue::as_str) else {
+fn tool_quantize_safetensors(args: &Value) -> Value {
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
         return mcp_tool_result("Missing required string argument 'path'".into(), true);
     };
 
@@ -681,18 +591,17 @@ mod tests {
     use ahsare_ai_dsl::AHSARE_FFN_V2;
 
     fn extract_tool_text(resp_line: &str) -> (String, bool) {
-        let v = parse_json(resp_line).expect("response must be valid JSON");
-        assert_eq!(v.get("jsonrpc").unwrap().as_str(), Some("2.0"));
+        let v: Value = serde_json::from_str(resp_line).expect("response must be valid JSON");
+        assert_eq!(v.get("jsonrpc").and_then(Value::as_str), Some("2.0"));
         let res = v.get("result").expect("expected result object");
-        let is_error = matches!(res.get("isError"), Some(JsonValue::Bool(true)));
-        let content = match res.get("content") {
-            Some(JsonValue::Array(arr)) => arr,
-            other => panic!("expected content array, got {other:?}"),
-        };
+        let is_error = res.get("isError").and_then(Value::as_bool) == Some(true);
+        let content = res
+            .get("content")
+            .and_then(Value::as_array)
+            .expect("expected content array");
         let text = content[0]
             .get("text")
-            .unwrap()
-            .as_str()
+            .and_then(Value::as_str)
             .unwrap()
             .to_string();
         (text, is_error)
@@ -702,14 +611,14 @@ mod tests {
     fn mcp_initialize_and_notifications() {
         let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0.1"}}}"#;
         let resp = handle_jsonrpc_line(init_req).expect("initialize must respond");
-        let parsed = parse_json(&resp).unwrap();
+        let parsed: Value = serde_json::from_str(&resp).unwrap();
         let res = parsed.get("result").unwrap();
-        assert_eq!(res.get("protocolVersion").unwrap().as_str(), Some("2024-11-05"));
+        assert_eq!(res.get("protocolVersion").and_then(Value::as_str), Some("2024-11-05"));
         assert!(res.get("capabilities").unwrap().get("tools").is_some());
         let info = res.get("serverInfo").unwrap();
-        assert_eq!(info.get("name").unwrap().as_str(), Some("ahsare-mcp"));
+        assert_eq!(info.get("name").and_then(Value::as_str), Some("ahsare-mcp"));
         assert_eq!(
-            info.get("version").unwrap().as_str(),
+            info.get("version").and_then(Value::as_str),
             Some(env!("CARGO_PKG_VERSION"))
         );
 
@@ -726,16 +635,19 @@ mod tests {
     fn mcp_tools_list_returns_all_four_tools() {
         let req = r#"{"jsonrpc":"2.0","id":"list-1","method":"tools/list"}"#;
         let resp = handle_jsonrpc_line(req).unwrap();
-        let parsed = parse_json(&resp).unwrap();
-        assert_eq!(parsed.get("id").unwrap().as_str(), Some("list-1"));
-        let tools = match parsed.get("result").unwrap().get("tools").unwrap() {
-            JsonValue::Array(arr) => arr,
-            other => panic!("expected tools array, got {other:?}"),
-        };
+        let parsed: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(parsed.get("id").and_then(Value::as_str), Some("list-1"));
+        let tools = parsed
+            .get("result")
+            .unwrap()
+            .get("tools")
+            .unwrap()
+            .as_array()
+            .expect("expected tools array");
         assert_eq!(tools.len(), 4);
         let names: Vec<&str> = tools
             .iter()
-            .map(|t| t.get("name").unwrap().as_str().unwrap())
+            .map(|t| t.get("name").and_then(Value::as_str).unwrap())
             .collect();
         assert_eq!(
             names,
@@ -753,19 +665,18 @@ mod tests {
 
     #[test]
     fn mcp_tool_verify_kernel_succeeds_and_rejects_bad_shapes() {
-        let req = j_obj(vec![
-            ("jsonrpc", j_str("2.0")),
-            ("id", j_int(2)),
-            ("method", j_str("tools/call")),
-            (
-                "params",
-                j_obj(vec![
-                    ("name", j_str("ahsare_verify_kernel")),
-                    ("arguments", j_obj(vec![("source", j_str(AHSARE_FFN_V2))])),
-                ]),
-            ),
-        ])
-        .to_json_string();
+        let req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ahsare_verify_kernel",
+                "arguments": {
+                    "source": AHSARE_FFN_V2,
+                },
+            },
+        }))
+        .unwrap();
         let resp = handle_jsonrpc_line(&req).unwrap();
         let (text, is_error) = extract_tool_text(&resp);
         assert!(!is_error);
@@ -774,19 +685,18 @@ mod tests {
         assert!(text.contains("Token Savings vs PyTorch"));
 
         let bad_src = "@bare @noalloc @tile(64)\nfn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[D,D]) -> f16[B,D]: rms(x) |> (w1 ⊕ silu) |> w2";
-        let bad_req = j_obj(vec![
-            ("jsonrpc", j_str("2.0")),
-            ("id", j_int(3)),
-            ("method", j_str("tools/call")),
-            (
-                "params",
-                j_obj(vec![
-                    ("name", j_str("ahsare_verify_kernel")),
-                    ("arguments", j_obj(vec![("source", j_str(bad_src))])),
-                ]),
-            ),
-        ])
-        .to_json_string();
+        let bad_req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ahsare_verify_kernel",
+                "arguments": {
+                    "source": bad_src,
+                },
+            },
+        }))
+        .unwrap();
         let bad_resp = handle_jsonrpc_line(&bad_req).unwrap();
         let (bad_text, bad_is_err) = extract_tool_text(&bad_resp);
         assert!(bad_is_err);
@@ -800,25 +710,19 @@ mod tests {
             ("wgsl", "@compute @workgroup_size(64)"),
             ("cuda", "__global__ void ahsare_cuda_ffn("),
         ] {
-            let req = j_obj(vec![
-                ("jsonrpc", j_str("2.0")),
-                ("id", j_int(10)),
-                ("method", j_str("tools/call")),
-                (
-                    "params",
-                    j_obj(vec![
-                        ("name", j_str("ahsare_compile_kernel")),
-                        (
-                            "arguments",
-                            j_obj(vec![
-                                ("source", j_str(AHSARE_FFN_V2)),
-                                ("target", j_str(target)),
-                            ]),
-                        ),
-                    ]),
-                ),
-            ])
-            .to_json_string();
+            let req = serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "ahsare_compile_kernel",
+                    "arguments": {
+                        "source": AHSARE_FFN_V2,
+                        "target": target,
+                    },
+                },
+            }))
+            .unwrap();
             let resp = handle_jsonrpc_line(&req).unwrap();
             let (text, is_error) = extract_tool_text(&resp);
             assert!(!is_error, "target {target} failed: {text}");
@@ -830,25 +734,19 @@ mod tests {
 
         // Bad shape must fail with MCP isError: true
         let bad_src = "@bare @noalloc @tile(64)\nfn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,H]: rms(x) |> (w1 ⊕ silu) |> w2";
-        let bad_req = j_obj(vec![
-            ("jsonrpc", j_str("2.0")),
-            ("id", j_int(11)),
-            ("method", j_str("tools/call")),
-            (
-                "params",
-                j_obj(vec![
-                    ("name", j_str("ahsare_compile_kernel")),
-                    (
-                        "arguments",
-                        j_obj(vec![
-                            ("source", j_str(bad_src)),
-                            ("target", j_str("c99")),
-                        ]),
-                    ),
-                ]),
-            ),
-        ])
-        .to_json_string();
+        let bad_req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "ahsare_compile_kernel",
+                "arguments": {
+                    "source": bad_src,
+                    "target": "c99",
+                },
+            },
+        }))
+        .unwrap();
         let bad_resp = handle_jsonrpc_line(&bad_req).unwrap();
         let (bad_text, bad_is_err) = extract_tool_text(&bad_resp);
         assert!(bad_is_err);
@@ -857,27 +755,21 @@ mod tests {
 
     #[test]
     fn mcp_tool_benchmark_matrix_executes_and_reports_telemetry() {
-        let req = j_obj(vec![
-            ("jsonrpc", j_str("2.0")),
-            ("id", j_int(20)),
-            ("method", j_str("tools/call")),
-            (
-                "params",
-                j_obj(vec![
-                    ("name", j_str("ahsare_benchmark_matrix")),
-                    (
-                        "arguments",
-                        j_obj(vec![
-                            ("batch", j_int(4)),
-                            ("dim", j_int(64)),
-                            ("hidden", j_int(128)),
-                            ("rank", j_int(16)),
-                        ]),
-                    ),
-                ]),
-            ),
-        ])
-        .to_json_string();
+        let req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "ahsare_benchmark_matrix",
+                "arguments": {
+                    "batch": 4,
+                    "dim": 64,
+                    "hidden": 128,
+                    "rank": 16,
+                },
+            },
+        }))
+        .unwrap();
         let resp = handle_jsonrpc_line(&req).unwrap();
         let (text, is_error) = extract_tool_text(&resp);
         assert!(!is_error, "benchmark failed: {text}");
@@ -889,19 +781,18 @@ mod tests {
 
     #[test]
     fn mcp_tool_quantize_safetensors_demo_and_error_cases() {
-        let req = j_obj(vec![
-            ("jsonrpc", j_str("2.0")),
-            ("id", j_int(30)),
-            ("method", j_str("tools/call")),
-            (
-                "params",
-                j_obj(vec![
-                    ("name", j_str("ahsare_quantize_safetensors")),
-                    ("arguments", j_obj(vec![("path", j_str("demo"))])),
-                ]),
-            ),
-        ])
-        .to_json_string();
+        let req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "ahsare_quantize_safetensors",
+                "arguments": {
+                    "path": "demo",
+                },
+            },
+        }))
+        .unwrap();
         let resp = handle_jsonrpc_line(&req).unwrap();
         let (text, is_error) = extract_tool_text(&resp);
         assert!(!is_error, "demo safetensors failed: {text}");
@@ -911,22 +802,18 @@ mod tests {
         assert!(text.contains("overall_ram_reduction_vs_fp32="));
         assert!(text.contains("min_cosine_sim="));
 
-        let missing_req = j_obj(vec![
-            ("jsonrpc", j_str("2.0")),
-            ("id", j_int(31)),
-            ("method", j_str("tools/call")),
-            (
-                "params",
-                j_obj(vec![
-                    ("name", j_str("ahsare_quantize_safetensors")),
-                    (
-                        "arguments",
-                        j_obj(vec![("path", j_str("/nonexistent/model.safetensors"))]),
-                    ),
-                ]),
-            ),
-        ])
-        .to_json_string();
+        let missing_req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "ahsare_quantize_safetensors",
+                "arguments": {
+                    "path": "/nonexistent/model.safetensors",
+                },
+            },
+        }))
+        .unwrap();
         let missing_resp = handle_jsonrpc_line(&missing_req).unwrap();
         let (_msg, missing_err) = extract_tool_text(&missing_resp);
         assert!(missing_err);
@@ -935,25 +822,29 @@ mod tests {
     #[test]
     fn mcp_malformed_json_and_unknown_method_errors() {
         let bad_json = handle_jsonrpc_line("{not valid json").unwrap();
-        let parsed = parse_json(&bad_json).unwrap();
-        assert_eq!(parsed.get("id").unwrap(), &JsonValue::Null);
-        assert_eq!(
-            parsed.get("error").unwrap().get("code").unwrap().as_number().unwrap().as_usize(),
-            None
-        );
-        match parsed.get("error").unwrap().get("code").unwrap() {
-            JsonValue::Number(json::JsonNumber::Int(c)) => assert_eq!(*c, -32700),
-            other => panic!("expected -32700, got {other:?}"),
-        }
+        let parsed: Value = serde_json::from_str(&bad_json).unwrap();
+        assert_eq!(parsed.get("id").unwrap(), &Value::Null);
+        assert_eq!(parsed.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32700));
 
         let unknown_method = handle_jsonrpc_line(
             r#"{"jsonrpc":"2.0","id":99,"method":"resources/list"}"#,
         )
         .unwrap();
-        let parsed_unk = parse_json(&unknown_method).unwrap();
-        match parsed_unk.get("error").unwrap().get("code").unwrap() {
-            JsonValue::Number(json::JsonNumber::Int(c)) => assert_eq!(*c, -32601),
-            other => panic!("expected -32601, got {other:?}"),
-        }
+        let parsed_unk: Value = serde_json::from_str(&unknown_method).unwrap();
+        assert_eq!(parsed_unk.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32601));
+
+        let unknown_tool = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}"#,
+        )
+        .unwrap();
+        let parsed_tool: Value = serde_json::from_str(&unknown_tool).unwrap();
+        assert_eq!(parsed_tool.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32602));
+
+        let bad_version = handle_jsonrpc_line(
+            r#"{"jsonrpc":"1.0","id":101,"method":"tools/list"}"#,
+        )
+        .unwrap();
+        let parsed_ver: Value = serde_json::from_str(&bad_version).unwrap();
+        assert_eq!(parsed_ver.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32600));
     }
 }

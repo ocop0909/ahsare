@@ -1,9 +1,0 @@
-[package]
-name = "ahsare-compiler"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-ahsare-ast.workspace = true
-ahsare-mlir.workspace = true
-thiserror.workspace = true

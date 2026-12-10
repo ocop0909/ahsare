@@ -1,8 +1,0 @@
-var greeting = "Hello"
-var target = "Ahsare"
-
-fn main():
-    print("{greeting}, {target} v3.0 AI-First Studio!")
-    let result = 40 + 2
-    print("Computed 40 + 2 = {result}")
-    return result

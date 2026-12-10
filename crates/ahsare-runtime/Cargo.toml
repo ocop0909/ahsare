@@ -1,8 +1,0 @@
-[package]
-name = "ahsare-runtime"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-ahsare-ast.workspace = true
-thiserror.workspace = true

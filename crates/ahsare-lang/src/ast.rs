@@ -15,6 +15,8 @@ pub struct Program {
     pub views: Vec<ViewDecl>,
     /// HTTP route (`route` / `rota`) declarations in source order.
     pub routes: Vec<RouteDecl>,
+    /// Optional top-level imperative statements executed when no explicit `main()` is invoked.
+    pub top_stmts: Vec<Stmt>,
 }
 
 /// Field declaration inside a `model` / `yapı` block.

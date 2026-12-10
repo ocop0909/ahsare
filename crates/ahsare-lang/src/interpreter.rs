@@ -5,15 +5,17 @@ use crate::checker::check_program;
 use crate::lexer::lex;
 use crate::lower::{lower_to_binary_ast, program_semantic_hash};
 use crate::parser::parse;
+use crate::tracer::{format_trace_value, TraceEvent, MAX_TRACE_EVENTS};
 use crate::ui::UiNode;
 use crate::value::{eval_arith, eval_cmp, eval_neg, eval_not, Value};
 use crate::LangError;
 use ahsare_ast::{AstModule, CapabilityMask, NodeHash};
+use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
 
 const MAX_LOOP_ITERATIONS: usize = 100_000;
-const MAX_CALL_DEPTH: usize = 512;
-const MAX_JSON_DEPTH: usize = 256;
+const MAX_CALL_DEPTH: usize = 64;
 
 #[derive(Copy, Clone)]
 struct ExecCtx<'a> {
@@ -48,11 +50,20 @@ pub struct AhsareInterpreter {
     tables: BTreeMap<String, Vec<Value>>,
     logs: Vec<String>,
     ui_actions: Vec<ButtonAction>,
+    trace_events: Option<Vec<TraceEvent>>,
 }
 
 impl AhsareInterpreter {
     /// Lexes, parses, type/unit/secret checks, and initializes an [`AhsareInterpreter`].
     pub fn from_source(src: &str) -> Result<Self, LangError> {
+        Self::from_source_internal(src, false)
+    }
+
+    pub(crate) fn from_source_traced(src: &str) -> Result<Self, LangError> {
+        Self::from_source_internal(src, true)
+    }
+
+    fn from_source_internal(src: &str, enable_trace: bool) -> Result<Self, LangError> {
         let tokens = lex(src)?;
         let program = parse(&tokens)?;
         check_program(&program)?;
@@ -64,11 +75,13 @@ impl AhsareInterpreter {
                 functions: Vec::new(),
                 views: Vec::new(),
                 routes: Vec::new(),
+                top_stmts: Vec::new(),
             },
             vars: BTreeMap::new(),
             tables: BTreeMap::new(),
             logs: Vec::new(),
             ui_actions: Vec::new(),
+            trace_events: if enable_trace { Some(Vec::new()) } else { None },
         };
 
         let mut init_vars = BTreeMap::new();
@@ -97,8 +110,15 @@ impl AhsareInterpreter {
             )?;
         }
 
+        let top_stmts = program.top_stmts.clone();
         interp.program = program;
         interp.vars = init_vars;
+
+        if !top_stmts.is_empty() {
+            let mut scopes = vec![HashMap::new()];
+            let _ = interp.exec_stmts(&top_stmts, &mut scopes, 0, host_ctx)?;
+        }
+
         Ok(interp)
     }
 
@@ -229,6 +249,22 @@ impl AhsareInterpreter {
         program_semantic_hash(&self.program)
     }
 
+    pub(crate) fn has_fn(&self, name: &str) -> bool {
+        self.program.functions.iter().any(|f| f.name == name)
+    }
+
+    pub(crate) fn first_fn_name(&self) -> Option<&str> {
+        self.program.functions.first().map(|f| f.name.as_str())
+    }
+
+    pub(crate) fn has_top_stmts(&self) -> bool {
+        !self.program.top_stmts.is_empty()
+    }
+
+    pub(crate) fn take_trace_events(&mut self) -> Vec<TraceEvent> {
+        self.trace_events.take().unwrap_or_default()
+    }
+
     fn eval_fn_depth(
         &mut self,
         name: &str,
@@ -268,6 +304,24 @@ impl AhsareInterpreter {
             )));
         }
 
+        let trace_slot = if let Some(events) = self.trace_events.as_mut() {
+            if events.len() < MAX_TRACE_EVENTS {
+                let idx = events.len();
+                events.push(TraceEvent {
+                    depth,
+                    fn_name: func.name.clone(),
+                    args: args.iter().map(format_trace_value).collect(),
+                    result: String::new(),
+                    elapsed_us: 0,
+                });
+                Some((idx, Instant::now()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut frame = HashMap::new();
         for (p, arg) in func.params.iter().zip(args.iter()) {
             frame.insert(p.name.clone(), arg.clone());
@@ -278,11 +332,27 @@ impl AhsareInterpreter {
             fn_name: Some(&func.name),
         };
 
-        match self.exec_stmts(&func.body, &mut scopes, depth, fn_ctx)? {
-            ControlFlow::Return(v) => Ok(v),
-            ControlFlow::Continue(Some(v)) => Ok(v),
-            ControlFlow::Continue(None) => Ok(Value::Unit),
+        let res = match self.exec_stmts(&func.body, &mut scopes, depth, fn_ctx) {
+            Ok(ControlFlow::Return(v)) => Ok(v),
+            Ok(ControlFlow::Continue(Some(v))) => Ok(v),
+            Ok(ControlFlow::Continue(None)) => Ok(Value::Unit),
+            Err(e) => Err(e),
+        };
+
+        if let Some((idx, started)) = trace_slot {
+            let elapsed_us = started.elapsed().as_micros() as u64;
+            if let Some(events) = self.trace_events.as_mut() {
+                if let Some(ev) = events.get_mut(idx) {
+                    ev.elapsed_us = elapsed_us;
+                    ev.result = match &res {
+                        Ok(val) => format_trace_value(val),
+                        Err(err) => format!("error: {err}"),
+                    };
+                }
+            }
         }
+
+        res
     }
 
     fn render_ui_stmts(
@@ -497,6 +567,7 @@ impl AhsareInterpreter {
         Ok(ControlFlow::Continue(last_val))
     }
 
+    #[inline(never)]
     fn exec_stmt(
         &mut self,
         stmt: &Stmt,
@@ -538,50 +609,14 @@ impl AhsareInterpreter {
                 op,
                 value,
                 ..
-            } => {
-                let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
-                let idx_val = self.eval_expr_ctx(index, scopes, depth, ctx)?;
-                let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
-                steps.push(PlaceStep::Index(idx_val));
-                let insert_if_missing = op.is_none();
-                self.mutate_place(&root, &steps, scopes, insert_if_missing, |slot| {
-                    if let Some(cop) = op {
-                        let op_str = match cop {
-                            CompoundOp::AddAssign => "+",
-                            CompoundOp::SubAssign => "-",
-                        };
-                        *slot = eval_arith(op_str, slot.clone(), rhs)?;
-                    } else {
-                        *slot = rhs;
-                    }
-                    Ok(())
-                })?;
-                Ok(ControlFlow::Continue(None))
-            }
+            } => self.exec_index_assign(target, index, *op, value, scopes, depth, ctx),
             Stmt::FieldAssign {
                 target,
                 field,
                 op,
                 value,
                 ..
-            } => {
-                let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
-                let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
-                steps.push(PlaceStep::Field(field.clone()));
-                self.mutate_place(&root, &steps, scopes, false, |slot| {
-                    if let Some(cop) = op {
-                        let op_str = match cop {
-                            CompoundOp::AddAssign => "+",
-                            CompoundOp::SubAssign => "-",
-                        };
-                        *slot = eval_arith(op_str, slot.clone(), rhs)?;
-                    } else {
-                        *slot = rhs;
-                    }
-                    Ok(())
-                })?;
-                Ok(ControlFlow::Continue(None))
-            }
+            } => self.exec_field_assign(target, field, *op, value, scopes, depth, ctx),
             Stmt::If {
                 cond,
                 then_body,
@@ -598,93 +633,10 @@ impl AhsareInterpreter {
                 scopes.pop();
                 Ok(res)
             }
-            Stmt::While { cond, body, .. } => {
-                let mut iterations = 0usize;
-                loop {
-                    if iterations >= MAX_LOOP_ITERATIONS {
-                        return Err(LangError::RuntimeError(format!(
-                            "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
-                        )));
-                    }
-                    let c = self.eval_expr_ctx(cond, scopes, depth, ctx)?.as_bool()?;
-                    if !c {
-                        break;
-                    }
-                    iterations += 1;
-                    scopes.push(HashMap::new());
-                    let cf = self.exec_stmts(body, scopes, depth, ctx)?;
-                    scopes.pop();
-                    if let ControlFlow::Return(v) = cf {
-                        return Ok(ControlFlow::Return(v));
-                    }
-                }
-                Ok(ControlFlow::Continue(None))
-            }
+            Stmt::While { cond, body, .. } => self.exec_while_stmt(cond, body, scopes, depth, ctx),
             Stmt::For {
                 var, iter, body, ..
-            } => {
-                if let Expr::Range { start, end, .. } = iter {
-                    let s = extract_range_bound(
-                        &self.eval_expr_ctx(start, scopes, depth, ctx)?,
-                    )?;
-                    let e = extract_range_bound(
-                        &self.eval_expr_ctx(end, scopes, depth, ctx)?,
-                    )?;
-                    let mut curr = s;
-                    let mut iterations = 0usize;
-                    while curr < e {
-                        if iterations >= MAX_LOOP_ITERATIONS {
-                            return Err(LangError::RuntimeError(format!(
-                                "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
-                            )));
-                        }
-                        iterations += 1;
-                        let mut frame = HashMap::new();
-                        frame.insert(var.clone(), Value::Int(curr));
-                        scopes.push(frame);
-                        let cf = self.exec_stmts(body, scopes, depth, ctx)?;
-                        scopes.pop();
-                        if let ControlFlow::Return(v) = cf {
-                            return Ok(ControlFlow::Return(v));
-                        }
-                        curr += 1;
-                    }
-                    return Ok(ControlFlow::Continue(None));
-                }
-
-                let iter_val = self.eval_expr_ctx(iter, scopes, depth, ctx)?;
-                let items = match iter_val {
-                    Value::List(items) => items,
-                    Value::Secret(_) => {
-                        return Err(LangError::SecretLeak(
-                            "Cannot iterate `for` over a secret value".into(),
-                        ))
-                    }
-                    other => {
-                        return Err(LangError::RuntimeError(format!(
-                            "Cannot iterate `for` over {other:?}"
-                        )))
-                    }
-                };
-                let mut iterations = 0usize;
-                for item in items {
-                    if iterations >= MAX_LOOP_ITERATIONS {
-                        return Err(LangError::RuntimeError(format!(
-                            "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
-                        )));
-                    }
-                    iterations += 1;
-                    let mut frame = HashMap::new();
-                    frame.insert(var.clone(), item);
-                    scopes.push(frame);
-                    let cf = self.exec_stmts(body, scopes, depth, ctx)?;
-                    scopes.pop();
-                    if let ControlFlow::Return(v) = cf {
-                        return Ok(ControlFlow::Return(v));
-                    }
-                }
-                Ok(ControlFlow::Continue(None))
-            }
+            } => self.exec_for_stmt(var, iter, body, scopes, depth, ctx),
             Stmt::Return { value, .. } => {
                 let val = match value {
                     Some(expr) => self.eval_expr_ctx(expr, scopes, depth, ctx)?,
@@ -697,6 +649,168 @@ impl AhsareInterpreter {
                 Ok(ControlFlow::Continue(Some(val)))
             }
         }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn exec_index_assign(
+        &mut self,
+        target: &Expr,
+        index: &Expr,
+        op: Option<CompoundOp>,
+        value: &Expr,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<ControlFlow, LangError> {
+        let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+        let idx_val = self.eval_expr_ctx(index, scopes, depth, ctx)?;
+        let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
+        steps.push(PlaceStep::Index(idx_val));
+        let insert_if_missing = op.is_none();
+        self.mutate_place(&root, &steps, scopes, insert_if_missing, |slot| {
+            if let Some(cop) = op {
+                let op_str = match cop {
+                    CompoundOp::AddAssign => "+",
+                    CompoundOp::SubAssign => "-",
+                };
+                *slot = eval_arith(op_str, slot.clone(), rhs)?;
+            } else {
+                *slot = rhs;
+            }
+            Ok(())
+        })?;
+        Ok(ControlFlow::Continue(None))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn exec_field_assign(
+        &mut self,
+        target: &Expr,
+        field: &str,
+        op: Option<CompoundOp>,
+        value: &Expr,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<ControlFlow, LangError> {
+        let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+        let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
+        steps.push(PlaceStep::Field(field.to_string()));
+        self.mutate_place(&root, &steps, scopes, false, |slot| {
+            if let Some(cop) = op {
+                let op_str = match cop {
+                    CompoundOp::AddAssign => "+",
+                    CompoundOp::SubAssign => "-",
+                };
+                *slot = eval_arith(op_str, slot.clone(), rhs)?;
+            } else {
+                *slot = rhs;
+            }
+            Ok(())
+        })?;
+        Ok(ControlFlow::Continue(None))
+    }
+
+    #[inline(never)]
+    fn exec_while_stmt(
+        &mut self,
+        cond: &Expr,
+        body: &[Stmt],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<ControlFlow, LangError> {
+        let mut iterations = 0usize;
+        loop {
+            if iterations >= MAX_LOOP_ITERATIONS {
+                return Err(LangError::RuntimeError(format!(
+                    "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
+                )));
+            }
+            let c = self.eval_expr_ctx(cond, scopes, depth, ctx)?.as_bool()?;
+            if !c {
+                break;
+            }
+            iterations += 1;
+            scopes.push(HashMap::new());
+            let cf = self.exec_stmts(body, scopes, depth, ctx)?;
+            scopes.pop();
+            if let ControlFlow::Return(v) = cf {
+                return Ok(ControlFlow::Return(v));
+            }
+        }
+        Ok(ControlFlow::Continue(None))
+    }
+
+    #[inline(never)]
+    fn exec_for_stmt(
+        &mut self,
+        var: &str,
+        iter: &Expr,
+        body: &[Stmt],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<ControlFlow, LangError> {
+        if let Expr::Range { start, end, .. } = iter {
+            let s = extract_range_bound(&self.eval_expr_ctx(start, scopes, depth, ctx)?)?;
+            let e = extract_range_bound(&self.eval_expr_ctx(end, scopes, depth, ctx)?)?;
+            let mut curr = s;
+            let mut iterations = 0usize;
+            while curr < e {
+                if iterations >= MAX_LOOP_ITERATIONS {
+                    return Err(LangError::RuntimeError(format!(
+                        "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
+                    )));
+                }
+                iterations += 1;
+                let mut frame = HashMap::new();
+                frame.insert(var.to_string(), Value::Int(curr));
+                scopes.push(frame);
+                let cf = self.exec_stmts(body, scopes, depth, ctx)?;
+                scopes.pop();
+                if let ControlFlow::Return(v) = cf {
+                    return Ok(ControlFlow::Return(v));
+                }
+                curr += 1;
+            }
+            return Ok(ControlFlow::Continue(None));
+        }
+
+        let iter_val = self.eval_expr_ctx(iter, scopes, depth, ctx)?;
+        let items = match iter_val {
+            Value::List(items) => items,
+            Value::Secret(_) => {
+                return Err(LangError::SecretLeak(
+                    "Cannot iterate `for` over a secret value".into(),
+                ))
+            }
+            other => {
+                return Err(LangError::RuntimeError(format!(
+                    "Cannot iterate `for` over {other:?}"
+                )))
+            }
+        };
+        let mut iterations = 0usize;
+        for item in items {
+            if iterations >= MAX_LOOP_ITERATIONS {
+                return Err(LangError::RuntimeError(format!(
+                    "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
+                )));
+            }
+            iterations += 1;
+            let mut frame = HashMap::new();
+            frame.insert(var.to_string(), item);
+            scopes.push(frame);
+            let cf = self.exec_stmts(body, scopes, depth, ctx)?;
+            scopes.pop();
+            if let ControlFlow::Return(v) = cf {
+                return Ok(ControlFlow::Return(v));
+            }
+        }
+        Ok(ControlFlow::Continue(None))
     }
 
     fn eval_expr(
@@ -740,27 +854,14 @@ impl AhsareInterpreter {
                 dim: *dim,
                 label: label.clone(),
             }),
-            Expr::StrInterp(parts, _) => {
-                let mut out = String::new();
-                for part in parts {
-                    match part {
-                        InterpPart::Lit(s) => out.push_str(s),
-                        InterpPart::Expr(inner) => {
-                            let val = self.eval_expr_inner(
-                                inner,
-                                scopes,
-                                globals_override,
-                                models_override,
-                                depth,
-                                ctx,
-                            )?;
-                            let s = val.to_observable_string("string interpolation")?;
-                            out.push_str(&s);
-                        }
-                    }
-                }
-                Ok(Value::Str(out))
-            }
+            Expr::StrInterp(parts, _) => self.eval_str_interp(
+                parts,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
             Expr::Var(name, _) => self.lookup_var(name, scopes, globals_override),
             Expr::Unary { op, expr, .. } => {
                 let val = self.eval_expr_inner(
@@ -778,86 +879,16 @@ impl AhsareInterpreter {
             }
             Expr::Binary {
                 op, left, right, ..
-            } => {
-                if *op == BinOp::And {
-                    let l = self
-                        .eval_expr_inner(
-                            left,
-                            scopes,
-                            globals_override,
-                            models_override,
-                            depth,
-                            ctx,
-                        )?
-                        .as_bool()?;
-                    if !l {
-                        return Ok(Value::Bool(false));
-                    }
-                    let r = self
-                        .eval_expr_inner(
-                            right,
-                            scopes,
-                            globals_override,
-                            models_override,
-                            depth,
-                            ctx,
-                        )?
-                        .as_bool()?;
-                    return Ok(Value::Bool(r));
-                }
-                if *op == BinOp::Or {
-                    let l = self
-                        .eval_expr_inner(
-                            left,
-                            scopes,
-                            globals_override,
-                            models_override,
-                            depth,
-                            ctx,
-                        )?
-                        .as_bool()?;
-                    if l {
-                        return Ok(Value::Bool(true));
-                    }
-                    let r = self
-                        .eval_expr_inner(
-                            right,
-                            scopes,
-                            globals_override,
-                            models_override,
-                            depth,
-                            ctx,
-                        )?
-                        .as_bool()?;
-                    return Ok(Value::Bool(r));
-                }
-
-                let l = self.eval_expr_inner(
-                    left,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?;
-                let r = self.eval_expr_inner(
-                    right,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?;
-                match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                        eval_arith(op.as_str(), l, r)
-                    }
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        eval_cmp(op.as_str(), l, r)
-                    }
-                    BinOp::And | BinOp::Or => unreachable!(),
-                }
-            }
+            } => self.eval_binary_expr(
+                *op,
+                left,
+                right,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
             Expr::Secret { expr, .. } => {
                 let inner = self.eval_expr_inner(
                     expr,
@@ -873,85 +904,39 @@ impl AhsareInterpreter {
                     Ok(Value::Secret(Box::new(inner)))
                 }
             }
-            Expr::Print { args, .. } => {
-                let mut rendered = Vec::with_capacity(args.len());
-                for arg in args {
-                    let val = self.eval_expr_inner(
-                        arg,
-                        scopes,
-                        globals_override,
-                        models_override,
-                        depth,
-                        ctx,
-                    )?;
-                    rendered.push(val.to_observable_string("print")?);
-                }
-                self.logs.push(rendered.join(" "));
-                Ok(Value::Unit)
-            }
-            Expr::ListLit(items, _) => {
-                let mut out = Vec::with_capacity(items.len());
-                for item in items {
-                    out.push(self.eval_expr_inner(
-                        item,
-                        scopes,
-                        globals_override,
-                        models_override,
-                        depth,
-                        ctx,
-                    )?);
-                }
-                Ok(Value::List(out))
-            }
-            Expr::MapLit(entries, _) => {
-                let mut map = BTreeMap::new();
-                for (k_expr, v_expr) in entries {
-                    let k_val = self.eval_expr_inner(
-                        k_expr,
-                        scopes,
-                        globals_override,
-                        models_override,
-                        depth,
-                        ctx,
-                    )?;
-                    let k = extract_map_key(k_val)?;
-                    let v = self.eval_expr_inner(
-                        v_expr,
-                        scopes,
-                        globals_override,
-                        models_override,
-                        depth,
-                        ctx,
-                    )?;
-                    map.insert(k, v);
-                }
-                Ok(Value::Map(map))
-            }
-            Expr::Range { start, end, .. } => {
-                let s = extract_range_bound(&self.eval_expr_inner(
-                    start,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?)?;
-                let e = extract_range_bound(&self.eval_expr_inner(
-                    end,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?)?;
-                if e > s && (e - s) as usize > MAX_LOOP_ITERATIONS {
-                    return Err(LangError::RuntimeError(format!(
-                        "Range size exceeds limit ({MAX_LOOP_ITERATIONS})"
-                    )));
-                }
-                let items = (s..e).map(Value::Int).collect();
-                Ok(Value::List(items))
-            }
+            Expr::Print { args, .. } => self.eval_print_expr(
+                args,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
+            Expr::ListLit(items, _) => self.eval_list_lit(
+                items,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
+            Expr::MapLit(entries, _) => self.eval_map_lit(
+                entries,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
+            Expr::Range { start, end, .. } => self.eval_range_expr(
+                start,
+                end,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
             Expr::Index { target, index, .. } => {
                 let tgt = self.eval_expr_inner(
                     target,
@@ -997,58 +982,16 @@ impl AhsareInterpreter {
                 method,
                 args,
                 ..
-            } => {
-                if method == "push" {
-                    if args.len() != 1 {
-                        return Err(LangError::RuntimeError(format!(
-                            "Method `.push()` expects 1 argument, got {}",
-                            args.len()
-                        )));
-                    }
-                    let val = self.eval_expr_inner(
-                        &args[0],
-                        scopes,
-                        globals_override,
-                        models_override,
-                        depth,
-                        ctx,
-                    )?;
-                    let (root, steps) = self.resolve_place(target, scopes, depth, ctx)?;
-                    return self.mutate_place(&root, &steps, scopes, false, |slot| match slot {
-                        Value::List(items) => {
-                            items.push(val);
-                            Ok(Value::Unit)
-                        }
-                        Value::Secret(_) => Err(LangError::SecretLeak(
-                            "Cannot call `.push()` on a secret value".into(),
-                        )),
-                        other => Err(LangError::RuntimeError(format!(
-                            "Method `.push()` is only supported on List, found {other:?}"
-                        ))),
-                    });
-                }
-
-                let tgt = self.eval_expr_inner(
-                    target,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?;
-                let mut eval_args = Vec::with_capacity(args.len());
-                for a in args {
-                    eval_args.push(self.eval_expr_inner(
-                        a,
-                        scopes,
-                        globals_override,
-                        models_override,
-                        depth,
-                        ctx,
-                    )?);
-                }
-                eval_method_call(tgt, method, eval_args)
-            }
+            } => self.eval_method_expr(
+                target,
+                method,
+                args,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
             Expr::ModelInit { name, fields, .. } => self.eval_model_init(
                 name,
                 fields,
@@ -1058,39 +1001,374 @@ impl AhsareInterpreter {
                 depth,
                 ctx,
             ),
-            Expr::Call { name, args, .. } => {
-                let models = models_override.unwrap_or(&self.program.models);
-                if args.is_empty()
-                    && !self.program.functions.iter().any(|f| f.name == *name)
-                    && models.iter().any(|m| m.name == *name)
-                {
-                    return self.eval_model_init(
-                        name,
-                        &[],
+            Expr::Call { name, args, .. } => self.eval_call_expr(
+                name,
+                args,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            ),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_str_interp(
+        &mut self,
+        parts: &[InterpPart],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let mut out = String::new();
+        for part in parts {
+            match part {
+                InterpPart::Lit(s) => out.push_str(s),
+                InterpPart::Expr(inner) => {
+                    let val = self.eval_expr_inner(
+                        inner,
                         scopes,
                         globals_override,
                         models_override,
                         depth,
                         ctx,
-                    );
+                    )?;
+                    let s = val.to_observable_string("string interpolation")?;
+                    out.push_str(&s);
                 }
-                let mut eval_args = Vec::with_capacity(args.len());
-                for arg in args {
-                    eval_args.push(self.eval_expr_inner(
-                        arg,
-                        scopes,
-                        globals_override,
-                        models_override,
-                        depth,
-                        ctx,
-                    )?);
-                }
-                if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
-                    return Ok(res);
-                }
-                self.eval_fn_depth(name, &eval_args, depth + 1, ctx)
             }
         }
+        Ok(Value::Str(out))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_binary_expr(
+        &mut self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        if op == BinOp::And {
+            let l = self
+                .eval_expr_inner(
+                    left,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )?
+                .as_bool()?;
+            if !l {
+                return Ok(Value::Bool(false));
+            }
+            let r = self
+                .eval_expr_inner(
+                    right,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )?
+                .as_bool()?;
+            return Ok(Value::Bool(r));
+        }
+        if op == BinOp::Or {
+            let l = self
+                .eval_expr_inner(
+                    left,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )?
+                .as_bool()?;
+            if l {
+                return Ok(Value::Bool(true));
+            }
+            let r = self
+                .eval_expr_inner(
+                    right,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )?
+                .as_bool()?;
+            return Ok(Value::Bool(r));
+        }
+
+        let l = self.eval_expr_inner(
+            left,
+            scopes,
+            globals_override,
+            models_override,
+            depth,
+            ctx,
+        )?;
+        let r = self.eval_expr_inner(
+            right,
+            scopes,
+            globals_override,
+            models_override,
+            depth,
+            ctx,
+        )?;
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                eval_arith(op.as_str(), l, r)
+            }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                eval_cmp(op.as_str(), l, r)
+            }
+            BinOp::And | BinOp::Or => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_print_expr(
+        &mut self,
+        args: &[Expr],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let mut rendered = Vec::with_capacity(args.len());
+        for arg in args {
+            let val = self.eval_expr_inner(
+                arg,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            )?;
+            rendered.push(val.to_observable_string("print")?);
+        }
+        self.logs.push(rendered.join(" "));
+        Ok(Value::Unit)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_list_lit(
+        &mut self,
+        items: &[Expr],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            out.push(self.eval_expr_inner(
+                item,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            )?);
+        }
+        Ok(Value::List(out))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_map_lit(
+        &mut self,
+        entries: &[(Expr, Expr)],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let mut map = BTreeMap::new();
+        for (k_expr, v_expr) in entries {
+            let k_val = self.eval_expr_inner(
+                k_expr,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            )?;
+            let k = extract_map_key(k_val)?;
+            let v = self.eval_expr_inner(
+                v_expr,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            )?;
+            map.insert(k, v);
+        }
+        Ok(Value::Map(map))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_range_expr(
+        &mut self,
+        start: &Expr,
+        end: &Expr,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let s = extract_range_bound(&self.eval_expr_inner(
+            start,
+            scopes,
+            globals_override,
+            models_override,
+            depth,
+            ctx,
+        )?)?;
+        let e = extract_range_bound(&self.eval_expr_inner(
+            end,
+            scopes,
+            globals_override,
+            models_override,
+            depth,
+            ctx,
+        )?)?;
+        if e > s && (e - s) as usize > MAX_LOOP_ITERATIONS {
+            return Err(LangError::RuntimeError(format!(
+                "Range size exceeds limit ({MAX_LOOP_ITERATIONS})"
+            )));
+        }
+        let items = (s..e).map(Value::Int).collect();
+        Ok(Value::List(items))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_method_expr(
+        &mut self,
+        target: &Expr,
+        method: &str,
+        args: &[Expr],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        if method == "push" {
+            if args.len() != 1 {
+                return Err(LangError::RuntimeError(format!(
+                    "Method `.push()` expects 1 argument, got {}",
+                    args.len()
+                )));
+            }
+            let val = self.eval_expr_inner(
+                &args[0],
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            )?;
+            let (root, steps) = self.resolve_place(target, scopes, depth, ctx)?;
+            return self.mutate_place(&root, &steps, scopes, false, |slot| match slot {
+                Value::List(items) => {
+                    items.push(val);
+                    Ok(Value::Unit)
+                }
+                Value::Secret(_) => Err(LangError::SecretLeak(
+                    "Cannot call `.push()` on a secret value".into(),
+                )),
+                other => Err(LangError::RuntimeError(format!(
+                    "Method `.push()` is only supported on List, found {other:?}"
+                ))),
+            });
+        }
+
+        let tgt = self.eval_expr_inner(
+            target,
+            scopes,
+            globals_override,
+            models_override,
+            depth,
+            ctx,
+        )?;
+        let mut eval_args = Vec::with_capacity(args.len());
+        for a in args {
+            eval_args.push(self.eval_expr_inner(
+                a,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            )?);
+        }
+        eval_method_call(tgt, method, eval_args)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_call_expr(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let models = models_override.unwrap_or(&self.program.models);
+        if args.is_empty()
+            && !self.program.functions.iter().any(|f| f.name == name)
+            && models.iter().any(|m| m.name == name)
+        {
+            return self.eval_model_init(
+                name,
+                &[],
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            );
+        }
+        let mut eval_args = Vec::with_capacity(args.len());
+        for arg in args {
+            eval_args.push(self.eval_expr_inner(
+                arg,
+                scopes,
+                globals_override,
+                models_override,
+                depth,
+                ctx,
+            )?);
+        }
+        if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
+            return Ok(res);
+        }
+        self.eval_fn_depth(name, &eval_args, depth + 1, ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1316,7 +1594,11 @@ impl AhsareInterpreter {
             "json_decode" => {
                 check_arity(1)?;
                 let src = extract_str_arg(&args[0], "json_decode")?;
-                Ok(Some(json_decode_str(src)?))
+                Ok(Some(json_decode_value(src)?))
+            }
+            "tensor_t158_bench" => {
+                check_arity(3)?;
+                Ok(Some(eval_tensor_t158_bench(&args[0], &args[1], &args[2])?))
             }
             "table_insert" => {
                 check_arity(2)?;
@@ -1551,6 +1833,22 @@ fn eval_method_call(target: Value, method: &str, args: Vec<Value>) -> Result<Val
                 check_arity(0)?;
                 Ok(Value::Str(s.to_lowercase()))
             }
+            "trim" => {
+                check_arity(0)?;
+                Ok(Value::Str(s.trim().to_string()))
+            }
+            "split" => {
+                check_arity(1)?;
+                let sep = extract_str_arg(&args[0], "Str.split")?;
+                let parts: Vec<Value> = if sep.is_empty() {
+                    s.split_whitespace()
+                        .map(|p| Value::Str(p.to_string()))
+                        .collect()
+                } else {
+                    s.split(sep).map(|p| Value::Str(p.to_string())).collect()
+                };
+                Ok(Value::List(parts))
+            }
             "contains" => {
                 check_arity(1)?;
                 let sub = extract_str_arg(&args[0], "Str.contains")?;
@@ -1601,402 +1899,188 @@ fn json_encode_value(val: &Value) -> Result<String, LangError> {
             "Cannot encode secret value to JSON".into(),
         ));
     }
-    let mut out = String::new();
-    write_json_value(val, &mut out)?;
-    Ok(out)
+    let json_val = value_to_json(val)?;
+    serde_json::to_string(&json_val)
+        .map_err(|e| LangError::RuntimeError(format!("JSON encoding failed: {e}")))
 }
 
-fn write_json_value(val: &Value, out: &mut String) -> Result<(), LangError> {
+fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
     match val {
-        Value::Int(n) => out.push_str(&n.to_string()),
+        Value::Int(n) => Ok(serde_json::Value::Number(serde_json::Number::from(*n))),
         Value::Float(f) => {
-            if !f.is_finite() {
-                return Err(LangError::RuntimeError(
-                    "Cannot encode non-finite float to JSON".into(),
-                ));
-            }
-            if f.fract() == 0.0 {
-                out.push_str(&format!("{f:.1}"));
-            } else {
-                out.push_str(&f.to_string());
-            }
+            let num = serde_json::Number::from_f64(*f).ok_or_else(|| {
+                LangError::RuntimeError("Cannot encode non-finite float to JSON".into())
+            })?;
+            Ok(serde_json::Value::Number(num))
         }
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Str(s) => write_json_str(s, out),
-        Value::Unit => out.push_str("null"),
+        Value::Bool(b) => Ok(serde_json::Value::Bool(*b)),
+        Value::Str(s) => Ok(serde_json::Value::String(s.clone())),
+        Value::Unit => Ok(serde_json::Value::Null),
         Value::Qty { raw, label, .. } => {
-            if !raw.is_finite() {
-                return Err(LangError::RuntimeError(
-                    "Cannot encode non-finite quantity to JSON".into(),
-                ));
-            }
-            out.push_str("{\"value\":");
-            if raw.fract() == 0.0 {
-                out.push_str(&format!("{raw:.1}"));
-            } else {
-                out.push_str(&raw.to_string());
-            }
-            out.push_str(",\"unit\":");
-            write_json_str(label, out);
-            out.push('}');
+            let num = serde_json::Number::from_f64(*raw).ok_or_else(|| {
+                LangError::RuntimeError("Cannot encode non-finite quantity to JSON".into())
+            })?;
+            let mut obj = serde_json::Map::new();
+            obj.insert("value".to_string(), serde_json::Value::Number(num));
+            obj.insert(
+                "unit".to_string(),
+                serde_json::Value::String(label.clone()),
+            );
+            Ok(serde_json::Value::Object(obj))
         }
         Value::List(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_json_value(item, out)?;
+            let mut arr = Vec::with_capacity(items.len());
+            for item in items {
+                arr.push(value_to_json(item)?);
             }
-            out.push(']');
+            Ok(serde_json::Value::Array(arr))
         }
         Value::Map(map) => {
-            out.push('{');
-            for (i, (k, v)) in map.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_json_str(k, out);
-                out.push(':');
-                write_json_value(v, out)?;
+            let mut obj = serde_json::Map::new();
+            for (k, v) in map {
+                obj.insert(k.clone(), value_to_json(v)?);
             }
-            out.push('}');
+            Ok(serde_json::Value::Object(obj))
         }
         Value::Model { fields, .. } => {
-            out.push('{');
-            for (i, (k, v)) in fields.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_json_str(k, out);
-                out.push(':');
-                write_json_value(v, out)?;
+            let mut obj = serde_json::Map::new();
+            for (k, v) in fields {
+                obj.insert(k.clone(), value_to_json(v)?);
             }
-            out.push('}');
+            Ok(serde_json::Value::Object(obj))
         }
-        Value::Secret(_) => {
-            return Err(LangError::SecretLeak(
-                "Cannot encode secret value to JSON".into(),
-            ));
-        }
+        Value::Secret(_) => Err(LangError::SecretLeak(
+            "Cannot encode secret value to JSON".into(),
+        )),
     }
-    Ok(())
 }
 
-fn write_json_str(s: &str, out: &mut String) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+fn json_decode_value(src: &str) -> Result<Value, LangError> {
+    let parsed = serde_json::from_str::<serde_json::Value>(src)
+        .map_err(|e| LangError::RuntimeError(format!("Invalid JSON: {e}")))?;
+    json_to_value(parsed)
 }
 
-fn json_decode_str(src: &str) -> Result<Value, LangError> {
-    let mut parser = JsonParser {
-        bytes: src.as_bytes(),
-        pos: 0,
-    };
-    let val = parser.parse_value(0)?;
-    parser.skip_ws();
-    if parser.pos < parser.bytes.len() {
-        return Err(LangError::RuntimeError(format!(
-            "Unexpected trailing characters in JSON at byte {}",
-            parser.pos
-        )));
+fn json_to_value(val: serde_json::Value) -> Result<Value, LangError> {
+    match val {
+        serde_json::Value::Null => Ok(Value::Unit),
+        serde_json::Value::Bool(b) => Ok(Value::Bool(b)),
+        serde_json::Value::Number(num) => {
+            if let Some(i) = num.as_i64() {
+                Ok(Value::Int(i))
+            } else if let Some(u) = num.as_u64() {
+                if let Ok(i) = i64::try_from(u) {
+                    Ok(Value::Int(i))
+                } else {
+                    Ok(Value::Float(u as f64))
+                }
+            } else if let Some(f) = num.as_f64() {
+                Ok(Value::Float(f))
+            } else {
+                Err(LangError::RuntimeError(format!(
+                    "Unsupported JSON number `{num}`"
+                )))
+            }
+        }
+        serde_json::Value::String(s) => Ok(Value::Str(s)),
+        serde_json::Value::Array(arr) => {
+            let mut items = Vec::with_capacity(arr.len());
+            for item in arr {
+                items.push(json_to_value(item)?);
+            }
+            Ok(Value::List(items))
+        }
+        serde_json::Value::Object(obj) => {
+            let mut map = BTreeMap::new();
+            for (k, v) in obj {
+                map.insert(k, json_to_value(v)?);
+            }
+            Ok(Value::Map(map))
+        }
     }
-    Ok(val)
 }
 
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+fn extract_pos_dim(val: &Value, name: &str) -> Result<usize, LangError> {
+    match val {
+        Value::Int(n) if *n > 0 => Ok(*n as usize),
+        Value::Int(n) => Err(LangError::RuntimeError(format!(
+            "`tensor_t158_bench` expected positive `{name}`, got {n}"
+        ))),
+        Value::Secret(_) => Err(LangError::SecretLeak(
+            "Cannot pass secret value to `tensor_t158_bench`".into(),
+        )),
+        other => Err(LangError::RuntimeError(format!(
+            "`tensor_t158_bench` expected integer `{name}`, found {other:?}"
+        ))),
+    }
 }
 
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
-                b' ' | b'\t' | b'\n' | b'\r' => self.pos += 1,
-                _ => break,
-            }
-        }
-    }
+fn eval_tensor_t158_bench(
+    batch_val: &Value,
+    dim_val: &Value,
+    hidden_val: &Value,
+) -> Result<Value, LangError> {
+    let batch = extract_pos_dim(batch_val, "batch")?;
+    let dim = extract_pos_dim(dim_val, "dim")?;
+    let hidden = extract_pos_dim(hidden_val, "hidden")?;
 
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
+    let dense = DenseMatF32::deterministic_init(dim, hidden, 42);
+    let bitmat = BitMat158::from_f32_absmean(&dense.data, dim, hidden)
+        .map_err(|e| LangError::RuntimeError(format!("BitMat158 quantization failed: {e}")))?;
+    let x = DenseMatF32::deterministic_init(batch, dim, 1337).data;
 
-    fn parse_value(&mut self, depth: usize) -> Result<Value, LangError> {
-        if depth >= MAX_JSON_DEPTH {
-            return Err(LangError::RuntimeError(
-                "JSON nesting depth limit exceeded".into(),
-            ));
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some(b'n') => self.parse_literal(b"null", Value::Unit),
-            Some(b't') => self.parse_literal(b"true", Value::Bool(true)),
-            Some(b'f') => self.parse_literal(b"false", Value::Bool(false)),
-            Some(b'"') => Ok(Value::Str(self.parse_string()?)),
-            Some(b'[') => self.parse_array(depth),
-            Some(b'{') => self.parse_object(depth),
-            Some(b'-' | b'0'..=b'9') => self.parse_number(),
-            Some(other) => Err(LangError::RuntimeError(format!(
-                "Invalid JSON token `{}` at byte {}",
-                other as char, self.pos
-            ))),
-            None => Err(LangError::RuntimeError("Unexpected end of JSON input".into())),
-        }
-    }
+    let out_len = batch
+        .checked_mul(hidden)
+        .ok_or_else(|| LangError::RuntimeError("tensor_t158_bench output size overflow".into()))?;
+    let mut dense_out = vec![0.0_f32; out_len];
+    let mut tmac_out = vec![0.0_f32; out_len];
 
-    fn parse_literal(&mut self, expected: &[u8], val: Value) -> Result<Value, LangError> {
-        if self.bytes[self.pos..].starts_with(expected) {
-            self.pos += expected.len();
-            Ok(val)
-        } else {
-            Err(LangError::RuntimeError(format!(
-                "Invalid JSON literal at byte {}",
-                self.pos
-            )))
-        }
-    }
+    const ITERS: usize = 20;
 
-    fn parse_string(&mut self) -> Result<String, LangError> {
-        self.pos += 1; // skip opening '"'
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            match b {
-                b'"' => {
-                    self.pos += 1;
-                    return Ok(out);
-                }
-                b'\\' => {
-                    self.pos += 1;
-                    if self.pos >= self.bytes.len() {
-                        return Err(LangError::RuntimeError(
-                            "Unterminated escape in JSON string".into(),
-                        ));
-                    }
-                    let esc = self.bytes[self.pos];
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\x08'),
-                        b'f' => out.push('\x0c'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let cp = self.parse_hex4()?;
-                            if (0xD800..=0xDBFF).contains(&cp) {
-                                if !self.bytes[self.pos..].starts_with(b"\\u") {
-                                    return Err(LangError::RuntimeError(
-                                        "Unpaired UTF-16 high surrogate in JSON string".into(),
-                                    ));
-                                }
-                                self.pos += 2;
-                                let low = self.parse_hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&low) {
-                                    return Err(LangError::RuntimeError(
-                                        "Invalid UTF-16 low surrogate in JSON string".into(),
-                                    ));
-                                }
-                                let combined = 0x10000
-                                    + (((cp as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                                let ch = char::from_u32(combined).ok_or_else(|| {
-                                    LangError::RuntimeError("Invalid Unicode codepoint".into())
-                                })?;
-                                out.push(ch);
-                            } else {
-                                let ch = char::from_u32(cp as u32).ok_or_else(|| {
-                                    LangError::RuntimeError("Invalid Unicode codepoint".into())
-                                })?;
-                                out.push(ch);
-                            }
-                        }
-                        other => {
-                            return Err(LangError::RuntimeError(format!(
-                                "Invalid JSON escape `\\{}`",
-                                other as char
-                            )));
-                        }
-                    }
-                }
-                0x00..=0x1F => {
-                    return Err(LangError::RuntimeError(
-                        "Unescaped control character in JSON string".into(),
-                    ));
-                }
-                _ => {
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|e| {
-                        LangError::RuntimeError(format!("Invalid UTF-8 in JSON string: {e}"))
-                    })?;
-                    let ch = rest.chars().next().unwrap();
-                    out.push(ch);
-                    self.pos += ch.len_utf8();
-                }
-            }
-        }
-        Err(LangError::RuntimeError("Unterminated JSON string".into()))
+    let t_dense = Instant::now();
+    for _ in 0..ITERS {
+        dense
+            .matmul(&x, batch, &mut dense_out)
+            .map_err(|e| LangError::RuntimeError(format!("DenseMatF32::matmul failed: {e}")))?;
     }
+    let dense_us = t_dense.elapsed().as_micros() as i64;
 
-    fn parse_hex4(&mut self) -> Result<u16, LangError> {
-        if self.pos + 4 > self.bytes.len() {
-            return Err(LangError::RuntimeError("Truncated \\uXXXX escape in JSON".into()));
-        }
-        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-            .map_err(|_| LangError::RuntimeError("Invalid \\uXXXX escape in JSON".into()))?;
-        let val = u16::from_str_radix(s, 16)
-            .map_err(|_| LangError::RuntimeError("Invalid hex in \\uXXXX escape".into()))?;
-        self.pos += 4;
-        Ok(val)
+    let t_tmac = Instant::now();
+    for _ in 0..ITERS {
+        bitmat
+            .matmul_tmac_simd(&x, batch, &mut tmac_out)
+            .map_err(|e| LangError::RuntimeError(format!("BitMat158::matmul_tmac_simd failed: {e}")))?;
     }
+    let tmac_us = t_tmac.elapsed().as_micros() as i64;
 
-    fn parse_number(&mut self) -> Result<Value, LangError> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => self.pos += 1,
-            Some(b'1'..=b'9') => {
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => {
-                return Err(LangError::RuntimeError(format!(
-                    "Invalid JSON number at byte {start}"
-                )));
-            }
-        }
-        let mut is_float = false;
-        if self.peek() == Some(b'.') {
-            is_float = true;
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(LangError::RuntimeError(format!(
-                    "Invalid JSON fraction at byte {}",
-                    self.pos
-                )));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_float = true;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(LangError::RuntimeError(format!(
-                    "Invalid JSON exponent at byte {}",
-                    self.pos
-                )));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
+    let dense_bytes = dense.memory_bytes() as i64;
+    let t158_bytes = bitmat.memory_bytes() as i64;
+    let ram_ratio = (dense_bytes as f64) / (t158_bytes.max(1) as f64);
 
-        let num_str = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| LangError::RuntimeError("Invalid UTF-8 in JSON number".into()))?;
-        if !is_float {
-            if let Ok(i) = num_str.parse::<i64>() {
-                return Ok(Value::Int(i));
-            }
-        }
-        let f = num_str.parse::<f64>().map_err(|e| {
-            LangError::RuntimeError(format!("Invalid JSON number `{num_str}`: {e}"))
-        })?;
-        Ok(Value::Float(f))
+    let mut dot = 0.0_f64;
+    let mut norm_a = 0.0_f64;
+    let mut norm_b = 0.0_f64;
+    for (&a, &b) in dense_out.iter().zip(tmac_out.iter()) {
+        let af = a as f64;
+        let bf = b as f64;
+        dot += af * bf;
+        norm_a += af * af;
+        norm_b += bf * bf;
     }
+    let denom = norm_a.sqrt() * norm_b.sqrt();
+    let cosine_sim = if denom > 0.0 { dot / denom } else { 1.0 };
 
-    fn parse_array(&mut self, depth: usize) -> Result<Value, LangError> {
-        self.pos += 1; // skip '['
-        self.skip_ws();
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(Value::List(items));
-        }
-        loop {
-            items.push(self.parse_value(depth + 1)?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(Value::List(items));
-                }
-                _ => {
-                    return Err(LangError::RuntimeError(format!(
-                        "Expected `,` or `]` in JSON array at byte {}",
-                        self.pos
-                    )));
-                }
-            }
-        }
-    }
+    let mut result = BTreeMap::new();
+    result.insert("dense_bytes".to_string(), Value::Int(dense_bytes));
+    result.insert("t158_bytes".to_string(), Value::Int(t158_bytes));
+    result.insert("ram_ratio".to_string(), Value::Float(ram_ratio));
+    result.insert("dense_us".to_string(), Value::Int(dense_us));
+    result.insert("tmac_us".to_string(), Value::Int(tmac_us));
+    result.insert("cosine_sim".to_string(), Value::Float(cosine_sim));
+    result.insert(
+        "simd_backend".to_string(),
+        Value::Str(active_simd_backend().to_string()),
+    );
 
-    fn parse_object(&mut self, depth: usize) -> Result<Value, LangError> {
-        self.pos += 1; // skip '{'
-        self.skip_ws();
-        let mut map = BTreeMap::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(Value::Map(map));
-        }
-        loop {
-            self.skip_ws();
-            if self.peek() != Some(b'"') {
-                return Err(LangError::RuntimeError(format!(
-                    "Expected string key in JSON object at byte {}",
-                    self.pos
-                )));
-            }
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(LangError::RuntimeError(format!(
-                    "Expected `:` in JSON object at byte {}",
-                    self.pos
-                )));
-            }
-            self.pos += 1;
-            let val = self.parse_value(depth + 1)?;
-            map.insert(key, val);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(Value::Map(map));
-                }
-                _ => {
-                    return Err(LangError::RuntimeError(format!(
-                        "Expected `,` or `}}` in JSON object at byte {}",
-                        self.pos
-                    )));
-                }
-            }
-        }
-    }
+    Ok(Value::Map(result))
 }

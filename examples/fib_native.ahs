@@ -1,0 +1,30 @@
+# Recursive Fibonacci & prime-counting benchmark
+# Runs identically under `ahsare run`, `ahsare trace`, and native C99 AOT compilation.
+
+fn fib(n: Int) -> Int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn is_prime(n: Int) -> Bool:
+    if n < 2:
+        return false
+    var d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return false
+        d += 1
+    return true
+
+fn count_primes(limit: Int) -> Int:
+    var count = 0
+    for n in 2..limit:
+        if is_prime(n):
+            count += 1
+    return count
+
+fn main() -> Int:
+    let f10 = fib(10)
+    let primes_under_50 = count_primes(50)
+    println("fib(10) = {f10}, primes(<50) = {primes_under_50}")
+    return f10 + primes_under_50
