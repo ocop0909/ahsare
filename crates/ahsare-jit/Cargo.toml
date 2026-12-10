@@ -9,4 +9,5 @@ cranelift-codegen.workspace = true
 cranelift-frontend.workspace = true
 cranelift-jit.workspace = true
 cranelift-module.workspace = true
+cranelift-native.workspace = true
 thiserror.workspace = true

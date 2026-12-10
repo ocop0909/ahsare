@@ -10,6 +10,12 @@ updates:
         versions: [">= 2.0.0"]
       - dependency-name: "eframe"
         versions: [">= 0.30.0"]
+      - dependency-name: "wgpu"
+        versions: [">= 23.0.0"]
+      - dependency-name: "pollster"
+        versions: [">= 0.4.0"]
+      - dependency-name: "cranelift-*"
+        versions: [">= 0.117.0"]
     groups:
       cranelift:
         patterns:

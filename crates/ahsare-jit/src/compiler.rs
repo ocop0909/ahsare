@@ -3,6 +3,7 @@
 use crate::JitError;
 use ahsare_ast::{BinOp, Expr, FnDef, TypeExpr};
 use cranelift_codegen::ir::{self, condcodes::IntCC, types, AbiParam, InstBuilder};
+use cranelift_codegen::settings::{self, Configurable, Flags};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Linkage, Module};
@@ -23,7 +24,20 @@ pub struct AhsareJit {
 impl AhsareJit {
     /// Creates a new [`AhsareJit`] instance targeting the host CPU architecture.
     pub fn new() -> Result<Self, JitError> {
-        let builder = JITBuilder::new(default_libcall_names())?;
+        let mut flag_builder = settings::builder();
+        flag_builder
+            .set("use_colocated_libcalls", "false")
+            .map_err(|e| JitError::Init(e.to_string()))?;
+        // Disable PIC so aarch64 targets do not attempt x86_64-only PLT emission in Cranelift 0.116.
+        flag_builder
+            .set("is_pic", "false")
+            .map_err(|e| JitError::Init(e.to_string()))?;
+        let isa_builder =
+            cranelift_native::builder().map_err(|e| JitError::Init(e.to_string()))?;
+        let isa = isa_builder
+            .finish(Flags::new(flag_builder))
+            .map_err(|e| JitError::Init(e.to_string()))?;
+        let builder = JITBuilder::with_isa(isa, default_libcall_names());
         let module = JITModule::new(builder);
         let ctx = module.make_context();
         Ok(Self {

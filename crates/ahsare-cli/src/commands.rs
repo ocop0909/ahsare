@@ -57,8 +57,8 @@ pub type Result<T> = std::result::Result<T, CliError>;
 
 /// Prints bilingual usage and version information.
 pub fn print_help() {
-    println!("ahsare 3.0.0 - The Ahsare Programming Language & Workspace");
-    println!("Ahsare Programlama Dili ve Çalışma Alanı v3.0.0\n");
+    println!("ahsare 3.0.1 - The Ahsare Programming Language & Workspace");
+    println!("Ahsare Programlama Dili ve Çalışma Alanı v3.0.1\n");
     println!("Usage / Kullanım:");
     println!("  ahsare new <dir>                         Create a new Ahsare project / Yeni proje oluştur");
     println!("  ahsare check <file.ahs>                  Type check and verify an Ahsare source file / Kod kontrolü");
@@ -80,7 +80,7 @@ pub fn print_help() {
 }
 
 pub fn print_version() {
-    println!("ahsare 3.0.0");
+    println!("ahsare 3.0.1");
 }
 
 /// Creates a new Ahsare project directory with ahsare.toml and main.ahs, lowering to main.ahsr.
@@ -186,6 +186,14 @@ pub fn cmd_run(file_path: &str) -> Result<()> {
     Ok(())
 }
 
+fn resolve_native_out_path(out: &Path) -> std::path::PathBuf {
+    if cfg!(windows) && out.extension().is_none() {
+        out.with_extension("exe")
+    } else {
+        out.to_path_buf()
+    }
+}
+
 /// Builds an Ahsare source file to a specified target.
 pub fn cmd_build(file_path: &str, target: &str, out_path: &str) -> Result<()> {
     let path = Path::new(file_path);
@@ -222,9 +230,25 @@ pub fn cmd_build(file_path: &str, target: &str, out_path: &str) -> Result<()> {
         }
         "native" => {
             let first_fn = need_fn()?;
-            ahsare_compiler::compile_fn_to_native(first_fn, 19, 23, out)?;
-            let size = std::fs::metadata(out)?.len();
-            println!("Successfully compiled native executable to '{}' ({} bytes)", out.display(), size);
+            let report = ahsare_compiler::compile_fn_to_native(first_fn, 19, 23, out)?;
+            let actual = report
+                .output_path
+                .as_deref()
+                .filter(|p| p.exists())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| {
+                    if out.exists() {
+                        out.to_path_buf()
+                    } else {
+                        resolve_native_out_path(out)
+                    }
+                });
+            let size = std::fs::metadata(&actual)?.len();
+            println!(
+                "Successfully compiled native executable to '{}' ({} bytes)",
+                actual.display(),
+                size
+            );
         }
         "c89" => {
             let first_fn = need_fn()?;
@@ -342,7 +366,17 @@ pub fn cmd_export(file_path: &str, target: &str, out_path: &str) -> Result<()> {
         }
         "llvm-native" => {
             let report = compile_llvm_ir_native(f, 19, 23, LlvmOptLevel::LatencyO3, out)?;
-            println!("Successfully compiled LLVM native export to '{}' ({} bytes)", out.display(), std::fs::metadata(out).map(|m| m.len()).unwrap_or(0));
+            let actual = if out.exists() {
+                out.to_path_buf()
+            } else {
+                resolve_native_out_path(out)
+            };
+            let size = std::fs::metadata(&actual).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "Successfully compiled LLVM native export to '{}' ({} bytes)",
+                actual.display(),
+                size
+            );
             let _ = report;
         }
         _ => {
@@ -685,7 +719,10 @@ mod tests {
         for t in targets {
             let out_file = tmp.join(format!("out_{t}"));
             cmd_build(src_path.to_str().unwrap(), t, out_file.to_str().unwrap()).unwrap();
-            assert!(out_file.exists());
+            assert!(
+                out_file.exists() || (t == "native" && resolve_native_out_path(&out_file).exists()),
+                "expected built artifact for target '{t}'"
+            );
         }
 
         cmd_inspect(tmp.join("out_ahsr").to_str().unwrap(), "tr").unwrap();
@@ -719,7 +756,10 @@ mod tests {
         for t in targets {
             let out_p = tmp.join(format!("export_{t}"));
             cmd_export(main_ahs.to_str().unwrap(), t, out_p.to_str().unwrap()).unwrap();
-            assert!(out_p.exists());
+            assert!(
+                out_p.exists() || (t == "llvm-native" && resolve_native_out_path(&out_p).exists()),
+                "expected exported artifact for target '{t}'"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&tmp);

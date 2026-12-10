@@ -13,6 +13,10 @@ pub enum JitError {
     #[error("JIT codegen error: {0}")]
     Codegen(#[from] Box<cranelift_codegen::CodegenError>),
 
+    /// JIT backend / target ISA initialization error.
+    #[error("JIT initialization error: {0}")]
+    Init(String),
+
     /// Function parameter count did not match the requested native signature.
     #[error("invalid function arity: expected {expected} parameters, found {actual}")]
     InvalidArity {
