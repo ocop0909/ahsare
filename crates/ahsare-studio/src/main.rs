@@ -3,6 +3,7 @@
 mod app;
 mod canvas;
 mod engine;
+mod living_world;
 
 use app::AhsareStudioApp;
 use eframe::egui;

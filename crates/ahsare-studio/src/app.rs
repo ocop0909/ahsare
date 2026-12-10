@@ -5,6 +5,7 @@ use crate::engine::{
     DesignerBlock, ExportTarget, FreeformTemplate, LiveAstOp, StudioEngine, StudioScenario,
     ViewMode, LIVE_KERNEL_SLOT,
 };
+use crate::living_world;
 use ahsare_ast::CapabilityMask;
 use ahsare_codegen::OptimizeProfile;
 use ahsare_lang::UiNode;
@@ -94,12 +95,25 @@ impl ThemePalette {
     }
 }
 
+/// Top-level workspace mode selectable from the minimal Studio top bar.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Default)]
+pub enum StudioViewMode {
+    /// Default startup view: interactive 2D Living-World canvas with draggable cards & X-Ray PBE.
+    #[default]
+    LivingWorld,
+    /// Clean 2-pane bilingual Code Editor -> Live App workspace.
+    CodeEditor,
+    /// Deep-tech 6-tab engineering labs (JIT, CEGIS/Tensor, Sandbox, Quantum/Mesh, Designer/SMT/LLVM).
+    AdvancedLabs,
+}
+
 /// Top-level `eframe::App` wrapping [`StudioEngine`] and guided scenario views.
 pub struct AhsareStudioApp {
     engine: StudioEngine,
-    /// When `false` (default), Studio opens into a calm 2-pane Code -> Live App workspace
-    /// and hides the 5 deep-tech engineering lab tabs behind the "🔧 Gelişmiş Lab" toggle.
-    pub show_advanced_labs: bool,
+    /// Active top-level Studio view mode (defaults to [`StudioViewMode::LivingWorld`]).
+    pub view_mode: StudioViewMode,
+    /// Whether the optional slide-in `🦴 Kod Röntgeni` AST & BLAKE3 drawer is open.
+    pub show_xray_drawer: bool,
     dark_mode: bool,
     auto_tick: bool,
     rename_fn_buf: String,
@@ -124,7 +138,8 @@ impl AhsareStudioApp {
 
         Self {
             engine,
-            show_advanced_labs: false,
+            view_mode: StudioViewMode::LivingWorld,
+            show_xray_drawer: false,
             dark_mode,
             auto_tick: false,
             rename_fn_buf,
@@ -170,69 +185,30 @@ impl AhsareStudioApp {
                             .size(18.0)
                             .color(pal.accent_blue),
                     );
+                    ui.separator();
 
-                    if self.show_advanced_labs {
-                        ui.label(
-                            RichText::new(format!("JIT {:.2} ms", self.engine.last_compile_ms))
-                                .monospace()
-                                .size(11.5)
-                                .color(pal.accent_emerald),
-                        );
-                        ui.separator();
-
-                        for scenario in StudioScenario::ALL {
-                            let label = scenario.tab_label(self.engine.lang);
-                            let active = self.engine.active_scenario == scenario;
-                            let text = if active {
-                                RichText::new(label).strong().color(pal.accent_blue)
-                            } else {
-                                RichText::new(label).color(pal.text_primary)
-                            };
-                            if ui.selectable_label(active, text).clicked() {
-                                self.engine.active_scenario = scenario;
-                            }
-                        }
-                    } else {
-                        ui.separator();
-                        for tpl in FreeformTemplate::ALL {
-                            let active = self.engine.freeform.active_template == tpl;
-                            let label = tpl.label(self.engine.lang);
-                            let btn = if active {
-                                egui::Button::new(
-                                    RichText::new(label).strong().color(Color32::WHITE),
-                                )
+                    for (mode, label_tr, label_en) in [
+                        (StudioViewMode::LivingWorld, "✨ Canlı Dünya", "✨ Living World"),
+                        (StudioViewMode::CodeEditor, "✍️ Kod Editörü", "✍️ Code Editor"),
+                        (StudioViewMode::AdvancedLabs, "🔧 Gelişmiş Lab", "🔧 Advanced Labs"),
+                    ] {
+                        let active = self.view_mode == mode;
+                        let label = if is_tr { label_tr } else { label_en };
+                        let btn = if active {
+                            egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
                                 .fill(pal.accent_blue)
-                            } else {
-                                egui::Button::new(label)
-                            };
-                            if ui.add(btn).clicked() {
-                                self.engine.load_freeform_template(tpl);
+                        } else {
+                            egui::Button::new(RichText::new(label).color(pal.text_primary))
+                        };
+                        if ui.add(btn).clicked() {
+                            self.view_mode = mode;
+                            if mode == StudioViewMode::CodeEditor {
                                 self.engine.active_scenario = StudioScenario::FreeformLiveIde;
                             }
                         }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let lab_label = if is_tr {
-                            "🔧 Gelişmiş Lab"
-                        } else {
-                            "🔧 Advanced Labs"
-                        };
-                        let lab_btn = if self.show_advanced_labs {
-                            egui::Button::new(
-                                RichText::new(lab_label).strong().color(Color32::WHITE),
-                            )
-                            .fill(pal.accent_blue)
-                        } else {
-                            egui::Button::new(lab_label)
-                        };
-                        if ui.add(lab_btn).clicked() {
-                            self.show_advanced_labs = !self.show_advanced_labs;
-                            if !self.show_advanced_labs {
-                                self.engine.active_scenario = StudioScenario::FreeformLiveIde;
-                            }
-                        }
-
                         let theme_label = if self.dark_mode {
                             if is_tr { "☀️ Aydınlık" } else { "☀️ Light" }
                         } else if is_tr {
@@ -254,8 +230,53 @@ impl AhsareStudioApp {
                             let next = if is_tr { Lang::En } else { Lang::Tr };
                             self.engine.set_language(next);
                         }
+
+                        if self.view_mode == StudioViewMode::LivingWorld {
+                            let xray_label = if is_tr {
+                                "🦴 Kod Röntgeni"
+                            } else {
+                                "🦴 Code X-Ray"
+                            };
+                            let xray_btn = if self.show_xray_drawer {
+                                egui::Button::new(
+                                    RichText::new(xray_label).strong().color(Color32::WHITE),
+                                )
+                                .fill(pal.accent_blue)
+                            } else {
+                                egui::Button::new(xray_label)
+                            };
+                            if ui.add(xray_btn).clicked() {
+                                self.show_xray_drawer = !self.show_xray_drawer;
+                            }
+                        }
                     });
                 });
+
+                if self.view_mode == StudioViewMode::AdvancedLabs {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("JIT {:.2} ms", self.engine.last_compile_ms))
+                                .monospace()
+                                .size(11.5)
+                                .color(pal.accent_emerald),
+                        );
+                        ui.separator();
+
+                        for scenario in StudioScenario::ALL {
+                            let label = scenario.tab_label(self.engine.lang);
+                            let active = self.engine.active_scenario == scenario;
+                            let text = if active {
+                                RichText::new(label).strong().color(pal.accent_blue)
+                            } else {
+                                RichText::new(label).color(pal.text_primary)
+                            };
+                            if ui.selectable_label(active, text).clicked() {
+                                self.engine.active_scenario = scenario;
+                            }
+                        }
+                    });
+                }
             });
     }
 
@@ -293,26 +314,24 @@ impl AhsareStudioApp {
                     });
                 });
 
-                if self.show_advanced_labs {
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for tpl in FreeformTemplate::ALL {
-                            let active = self.engine.freeform.active_template == tpl;
-                            let label = tpl.label(self.engine.lang);
-                            let btn = if active {
-                                egui::Button::new(
-                                    RichText::new(label).strong().color(Color32::WHITE),
-                                )
-                                .fill(pal.accent_blue)
-                            } else {
-                                egui::Button::new(label)
-                            };
-                            if ui.add(btn).clicked() {
-                                self.engine.load_freeform_template(tpl);
-                            }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for tpl in FreeformTemplate::ALL {
+                        let active = self.engine.freeform.active_template == tpl;
+                        let label = tpl.label(self.engine.lang);
+                        let btn = if active {
+                            egui::Button::new(
+                                RichText::new(label).strong().color(Color32::WHITE),
+                            )
+                            .fill(pal.accent_blue)
+                        } else {
+                            egui::Button::new(label)
+                        };
+                        if ui.add(btn).clicked() {
+                            self.engine.load_freeform_template(tpl);
                         }
-                    });
-                }
+                    }
+                });
 
                 ui.add_space(8.0);
                 let mut source_buf = self.engine.freeform.source.clone();
@@ -2465,22 +2484,89 @@ impl eframe::App for AhsareStudioApp {
 
         let pal = self.palette();
         let is_tr = self.tr();
-        let clean_two_pane = !self.show_advanced_labs
-            || self.engine.active_scenario == StudioScenario::FreeformLiveIde;
         self.render_top_bar(ctx, pal);
+
+        if self.view_mode == StudioViewMode::LivingWorld && self.show_xray_drawer {
+            egui::SidePanel::right("xray_code_drawer")
+                .resizable(true)
+                .default_width(400.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.card_border))
+                        .inner_margin(egui::Margin::same(14.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if is_tr {
+                                "🦴 Kod Röntgeni (Canlı AST)"
+                            } else {
+                                "🦴 Code X-Ray (Live AST)"
+                            })
+                            .strong()
+                            .size(16.0)
+                            .color(pal.accent_blue),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("✕").clicked() {
+                                self.show_xray_drawer = false;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "BLAKE3: {}",
+                            self.engine.living_world.rule_fn_hash.to_hex()
+                        ))
+                        .monospace()
+                        .small()
+                        .color(pal.accent_emerald),
+                    );
+                    ui.add_space(8.0);
+                    let mut xray_code = self
+                        .engine
+                        .living_world
+                        .synthesize_xray_ahsare_code(self.engine.lang);
+                    egui::ScrollArea::vertical()
+                        .id_salt("xray_drawer_scroll")
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut xray_code)
+                                    .font(egui::FontId::monospace(13.0))
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(26)
+                                    .interactive(false),
+                            );
+                        });
+                });
+        }
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(pal.panel_bg)
-                    .inner_margin(egui::Margin::same(16.0)),
+                    .inner_margin(egui::Margin::same(if self.view_mode == StudioViewMode::LivingWorld {
+                        12.0
+                    } else {
+                        16.0
+                    })),
             )
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("main_studio_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if clean_two_pane {
+            .show(ctx, |ui| match self.view_mode {
+                StudioViewMode::LivingWorld => {
+                    living_world::draw_living_world(
+                        ui,
+                        &mut self.engine.living_world,
+                        self.engine.lang,
+                        self.dark_mode,
+                    );
+                }
+                StudioViewMode::CodeEditor => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("main_studio_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                             ui.label(
                                 RichText::new(if is_tr {
                                     "Solda sade Türkçe/İngilizce kodunu düzenle — sağda anında canlı çalışsın."
@@ -2492,7 +2578,13 @@ impl eframe::App for AhsareStudioApp {
                             );
                             ui.add_space(8.0);
                             self.render_scenario_freeform(ui, pal);
-                        } else {
+                        });
+                }
+                StudioViewMode::AdvancedLabs => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("main_studio_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                             self.render_guide_banner(ui, pal);
                             ui.add_space(8.0);
 
@@ -2520,8 +2612,8 @@ impl eframe::App for AhsareStudioApp {
                                     .small()
                                     .color(pal.text_muted),
                             );
-                        }
-                    });
+                        });
+                }
             });
     }
 }
@@ -2622,5 +2714,15 @@ fn scenario_guide(scenario: StudioScenario, lang: Lang) -> (&'static str, &'stat
             "What It Does -> What To Try",
             "Build your UI with visual blocks and transfer it to Tab 1 in one click; prove money conservation or find counterexamples with ahsare-smt; run 3-peer encrypted TCP gossip; and export to Android, iOS, WebGPU+Wasm, Cortex-M4, or native LLVM ELF!",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StudioViewMode;
+
+    #[test]
+    fn default_startup_view_mode_is_living_world() {
+        assert_eq!(StudioViewMode::default(), StudioViewMode::LivingWorld);
     }
 }

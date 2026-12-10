@@ -1,5 +1,6 @@
 //! Headless-testable core engine driving Ahsare Studio and `--headless-check`.
 
+use crate::living_world::LivingWorldState;
 use ahsare_ast::{BinOp, CapabilityMask, Expr, FnDef, NodeHash, Ownership, Param, TypeExpr};
 use ahsare_cegis::{CegisSynthesizer, IntentSpec, SynthesizedResult};
 use ahsare_codegen::{
@@ -915,6 +916,8 @@ pub struct StudioEngine {
     pub llvm_export: LlvmExportState,
     /// Scenario 6: Multi-file workspace & lockfile verification state (`ahsare-workspace`).
     pub workspace_check: WorkspaceCheckState,
+    /// Default view: Interactive 2D Tangible Living-World Canvas & X-Ray PBE Rule Engine.
+    pub living_world: LivingWorldState,
 }
 
 impl StudioEngine {
@@ -1100,6 +1103,7 @@ impl StudioEngine {
             p2p_demo: P2pDemoState::default(),
             llvm_export: LlvmExportState::default(),
             workspace_check: WorkspaceCheckState::default(),
+            living_world: LivingWorldState::new(),
         };
 
         engine.rebuild_and_hot_patch()?;
@@ -2869,8 +2873,47 @@ rota GET "/api/durum": "Canlı Sayaç: {sayac}"
             return Err(format!("unexpected workspace test report: {ws_report:?}"));
         }
 
+        // 23. Living-World Canvas + X-Ray PBE Rule Synthesis + Invariant Shield + Multi-Timeline (ahsare-pbe)
+        let initial_rule_hash = engine.living_world.rule_fn_hash;
+        engine.living_world.trigger_action(0);
+        if engine.living_world.gross_usd != 12
+            || engine.living_world.order_count != 1
+            || engine.living_world.pulses.is_empty()
+        {
+            return Err("LivingWorld trigger_action(0) failed to update vault/pulse".to_string());
+        }
+        engine.living_world.test_illegal_drain();
+        if engine.living_world.gross_usd != 12 || engine.living_world.shield_flash <= 0.0 {
+            return Err("LivingWorld invariant shield failed to block illegal drain".to_string());
+        }
+        engine.living_world.apply_example_preset(
+            ahsare_pbe::ExamplePair {
+                input: 40,
+                output: 40,
+            },
+            ahsare_pbe::ExamplePair {
+                input: 100,
+                output: 90,
+            },
+        );
+        if engine.living_world.rule_error.is_some()
+            || engine.living_world.rule_fn_hash == initial_rule_hash
+        {
+            return Err("LivingWorld X-Ray PBE re-synthesis failed to update rule/hash".to_string());
+        }
+        let futures = engine.living_world.futures();
+        if futures.len() != 3 {
+            return Err(format!("expected 3 future branches, got {}", futures.len()));
+        }
+        if !engine.living_world.rewind_to_step(0)
+            || engine.living_world.gross_usd != 0
+            || engine.living_world.order_count != 0
+        {
+            return Err("LivingWorld rewind_to_step(0) failed".to_string());
+        }
+
         Ok(format!(
-            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B | wasm={}B | smt=ok | llvm_elf={}B | p2p_peers=3 | ws_tests=ok",
+            "PASS | hash={} | jit={:.3}ms | cegis_pruned={} | loss={:.4} | polyglot=sandboxed | mesh_quorum=42 | native={}B | bell=[0.5,0,0,0.5] | energy={:.2}pJ | ahsr=ok | freeform=ok | http=200 | crdt_sync=ok | web_html={}B | wasm={}B | smt=ok | llvm_elf={}B | p2p_peers=3 | ws_tests=ok | pbe=ok | living_world=ok",
             &mul_synth.proof_hash.to_hex()[..12],
             engine.last_compile_ms,
             abs_diff_synth.counterexamples_pruned,
@@ -3850,5 +3893,121 @@ ekran AnaEkran():
         assert_eq!(report.passed, 1);
         assert_eq!(report.failed, 0);
         assert_eq!(engine.workspace_check.module_count, 2);
+    }
+
+    #[test]
+    fn living_world_action_triggers_pulse_and_updates_vault() {
+        let mut lw = LivingWorldState::new();
+        assert_eq!(lw.gross_usd, 0);
+        assert_eq!(lw.order_count, 0);
+        assert!(lw.pulses.is_empty());
+
+        lw.trigger_action(0); // +12 USD Coffee
+        assert_eq!(lw.gross_usd, 12);
+        assert_eq!(lw.order_count, 1);
+        assert_eq!(lw.action_cards[0].pulse_count, 1);
+        assert_eq!(lw.pulses.len(), 1);
+        assert_eq!(lw.pulses[0].label, "+12 USD");
+        assert_eq!(lw.timeline.len(), 2);
+
+        lw.trigger_action(1); // +5 USD Croissant
+        assert_eq!(lw.gross_usd, 17);
+        assert_eq!(lw.order_count, 2);
+        assert_eq!(lw.pulses.len(), 2);
+        assert_eq!(lw.timeline.len(), 3);
+    }
+
+    #[test]
+    fn living_world_invariant_shield_blocks_illegal_drain() {
+        let mut lw = LivingWorldState::new();
+        lw.trigger_action(0);
+        assert_eq!(lw.gross_usd, 12);
+
+        lw.test_illegal_drain();
+        assert_eq!(lw.gross_usd, 12);
+        assert_eq!(lw.order_count, 1);
+        assert!(lw.shield_flash > 0.0);
+        assert!(lw.last_shield_msg.contains("Değişmez Kural Engelledi"));
+
+        // Negative custom action card must also be blocked when gross_usd + delta < 0
+        lw.new_card_title = "💸 İade (-50 USD)".to_string();
+        lw.new_card_delta = -50;
+        lw.create_action_card();
+        let neg_idx = lw.action_cards.len() - 1;
+        lw.shield_flash = 0.0;
+        lw.trigger_action(neg_idx);
+        assert_eq!(lw.gross_usd, 12);
+        assert!(lw.shield_flash > 0.0);
+    }
+
+    #[test]
+    fn living_world_xray_pbe_edits_update_rule_and_hash() {
+        let mut lw = LivingWorldState::new();
+        let orig_hash = lw.rule_fn_hash;
+        assert_eq!(lw.inferred_rule.apply(100), 90);
+        assert!(lw.inferred_rule.describe_tr().contains("%10 İndirim"));
+
+        // Edit examples in X-Ray mode: 40->40, 100->90 => 50+ USD for 10 USD Discount
+        lw.examples[0] = ahsare_pbe::ExamplePair {
+            input: 40,
+            output: 40,
+        };
+        lw.examples[1] = ahsare_pbe::ExamplePair {
+            input: 100,
+            output: 90,
+        };
+        lw.infer_from_examples();
+
+        assert!(lw.rule_error.is_none());
+        assert_ne!(lw.rule_fn_hash, orig_hash);
+        assert_eq!(
+            lw.inferred_rule.kind,
+            ahsare_pbe::LearnedRuleKind::ThresholdDiscount {
+                threshold: 50,
+                discount: 10,
+            }
+        );
+        assert_eq!(lw.inferred_rule.apply(40), 40);
+        assert_eq!(lw.inferred_rule.apply(100), 90);
+
+        // Contradictory examples must surface rule_error cleanly
+        lw.examples[0] = ahsare_pbe::ExamplePair {
+            input: 100,
+            output: 90,
+        };
+        lw.examples[1] = ahsare_pbe::ExamplePair {
+            input: 100,
+            output: 80,
+        };
+        lw.infer_from_examples();
+        assert!(lw.rule_error.is_some());
+    }
+
+    #[test]
+    fn living_world_timeline_rewind_and_future_branches() {
+        let mut lw = LivingWorldState::new();
+        lw.trigger_action(0); // +12
+        lw.trigger_action(0); // +24
+        assert_eq!(lw.gross_usd, 24);
+        assert_eq!(lw.order_count, 2);
+
+        let futures = lw.futures();
+        assert_eq!(futures.len(), 3);
+        assert_eq!(futures[0].projected_gross, 24 + 36);
+        assert_eq!(futures[1].projected_gross, 24 + 120);
+        assert_eq!(futures[2].projected_gross, 24 + 240);
+        assert!(futures[2].reaches_goal);
+
+        assert!(lw.rewind_to_step(0));
+        assert_eq!(lw.gross_usd, 0);
+        assert_eq!(lw.order_count, 0);
+        assert_eq!(lw.active_step, 0);
+
+        // Synthesized X-Ray code includes bilingual AST + BLAKE3 hash
+        let xray_tr = lw.synthesize_xray_ahsare_code(Lang::Tr);
+        assert!(xray_tr.contains("canli_kural"));
+        assert!(xray_tr.contains(&lw.rule_fn_hash.to_hex()));
+        let xray_en = lw.synthesize_xray_ahsare_code(Lang::En);
+        assert!(xray_en.contains("Living World Vault"));
     }
 }

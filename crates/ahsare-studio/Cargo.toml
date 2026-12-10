@@ -24,5 +24,6 @@ ahsare-smt.workspace = true
 ahsare-llvm.workspace = true
 ahsare-p2p.workspace = true
 ahsare-workspace.workspace = true
+ahsare-pbe.workspace = true
 eframe.workspace = true
 thiserror.workspace = true
