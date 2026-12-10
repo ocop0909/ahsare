@@ -7,7 +7,10 @@ pub mod parser;
 pub mod proof;
 pub mod tokens;
 
-pub use codegen::{compile_and_run_bare_metal, emit_bare_metal_c, BareMetalRunReport};
+pub use codegen::{
+    compile_and_run_bare_metal, compile_and_run_bare_metal_iters, emit_bare_metal_c,
+    BareMetalRunReport,
+};
 pub use parser::{
     parse_ai_kernel, AiKernel, KernelParam, MatrixDType, PipeOp, SymbolicShape,
 };
@@ -301,5 +304,33 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
         assert!(report.binary_size_bytes > 0);
         assert!(report.checksum.is_finite());
         let _ = std::fs::remove_file(&report.output_path);
+    }
+
+    #[test]
+    fn bare_metal_iters_runs_and_validates_iters() {
+        let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
+        let c_code = emit_bare_metal_c(&kernel);
+        assert!(c_code.contains("#ifndef AHSARE_ITERS"));
+        assert!(c_code.contains("static uint32_t g_mask_lut[256][4];"));
+        assert!(c_code.contains("static uint32_t g_sign_lut[256][4];"));
+        assert!(c_code.contains("ahsare_init_t158_luts();"));
+        assert!(c_code.contains("volatile double iter_sink = 0.0;"));
+
+        let out_path = std::env::temp_dir().join(format!(
+            "ahsare_ffn_v2_iters_{}",
+            std::process::id()
+        ));
+        let single = compile_and_run_bare_metal(&kernel, 8, 256, 512, &out_path).unwrap();
+        let multi =
+            compile_and_run_bare_metal_iters(&kernel, 8, 256, 512, 25, &out_path).unwrap();
+        assert!(multi.binary_size_bytes > 0);
+        assert!(multi.checksum.is_finite() && multi.checksum != 0.0);
+        assert!((single.checksum - multi.checksum).abs() < 1e-6);
+
+        let err = compile_and_run_bare_metal_iters(&kernel, 8, 256, 512, 0, &out_path)
+            .unwrap_err();
+        assert!(matches!(err, AiDslError::ClangFailed(_)));
+
+        let _ = std::fs::remove_file(&multi.output_path);
     }
 }

@@ -54,6 +54,7 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
     let _ = writeln!(c, "#endif");
     let _ = writeln!(c);
     let _ = writeln!(c, "#include <stdint.h>");
+    let _ = writeln!(c, "#include <string.h>");
     let _ = writeln!(c, "#include <math.h>");
     let _ = writeln!(c, "#include <stdio.h>");
     let _ = writeln!(c, "#include <time.h>");
@@ -67,8 +68,13 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
     let _ = writeln!(c, "#ifndef AHSARE_HIDDEN");
     let _ = writeln!(c, "#define AHSARE_HIDDEN 512");
     let _ = writeln!(c, "#endif");
+    let _ = writeln!(c, "#ifndef AHSARE_ITERS");
+    let _ = writeln!(c, "#define AHSARE_ITERS 1");
+    let _ = writeln!(c, "#endif");
     let _ = writeln!(c, "#define AHSARE_TILE {tile_size}");
     let _ = writeln!(c, "#define AHSARE_TILE_BYTES {tile_bytes}");
+    let _ = writeln!(c, "#define AHSARE_TILE_PAD (AHSARE_TILE_BYTES * 4)");
+    let _ = writeln!(c, "#define AHSARE_B_BLK 8");
     let _ = writeln!(c, "#define W1_ROW_BYTES ((AHSARE_HIDDEN + 3) / 4)");
     let _ = writeln!(c, "#define W2_ROW_BYTES ((AHSARE_DIM + 3) / 4)");
     let _ = writeln!(c, "#define HIDDEN_PAD (W1_ROW_BYTES * 4)");
@@ -103,36 +109,52 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
     let _ = writeln!(c, "}}");
     let _ = writeln!(c);
 
-    // Add-only packed ternary (t158: 4 weights/byte) micro-kernel helper.
-    // Encoding per 2 bits: 01 -> +1 (add), 10 -> -1 (sub), 00/11 -> 0 (skip).
+    // Compile-time equivalent 256-entry L1 LUTs for branchless add-only t158 accumulation.
+    let _ = writeln!(c, "static uint32_t g_mask_lut[256][4];");
+    let _ = writeln!(c, "static uint32_t g_sign_lut[256][4];");
+    let _ = writeln!(c);
+    let _ = writeln!(c, "static void ahsare_init_t158_luts(void) {{");
+    let _ = writeln!(c, "    for (int b = 0; b < 256; ++b) {{");
+    let _ = writeln!(c, "        for (int k = 0; k < 4; ++k) {{");
+    let _ = writeln!(c, "            uint32_t code = ((uint32_t)b >> (k * 2)) & 3u;");
     let _ = writeln!(
         c,
-        "static inline void ahsare_t158_accum4(float * restrict acc, uint8_t packed, float xv) {{"
-    );
-    let _ = writeln!(c, "    uint8_t c0 = (uint8_t)(packed & 0x03u);");
-    let _ = writeln!(c, "    uint8_t c1 = (uint8_t)((packed >> 2) & 0x03u);");
-    let _ = writeln!(c, "    uint8_t c2 = (uint8_t)((packed >> 4) & 0x03u);");
-    let _ = writeln!(c, "    uint8_t c3 = (uint8_t)((packed >> 6) & 0x03u);");
-    let _ = writeln!(
-        c,
-        "    acc[0] += (c0 == 1u) ? xv : ((c0 == 2u) ? -xv : 0.0f);"
+        "            g_mask_lut[b][k] = (code == 1u || code == 2u) ? 0xFFFFFFFFu : 0u;"
     );
     let _ = writeln!(
         c,
-        "    acc[1] += (c1 == 1u) ? xv : ((c1 == 2u) ? -xv : 0.0f);"
+        "            g_sign_lut[b][k] = (code == 2u) ? 0x80000000u : 0u;"
     );
+    let _ = writeln!(c, "        }}");
+    let _ = writeln!(c, "    }}");
+    let _ = writeln!(c, "}}");
+    let _ = writeln!(c);
+    let _ = writeln!(c, "static inline float ahsare_u32_to_f32(uint32_t u) {{");
+    let _ = writeln!(c, "    float f;");
+    let _ = writeln!(c, "    memcpy(&f, &u, sizeof(f));");
+    let _ = writeln!(c, "    return f;");
+    let _ = writeln!(c, "}}");
+    let _ = writeln!(c);
+    let _ = writeln!(c, "static inline uint32_t ahsare_f32_to_u32(float f) {{");
+    let _ = writeln!(c, "    uint32_t u;");
+    let _ = writeln!(c, "    memcpy(&u, &f, sizeof(u));");
+    let _ = writeln!(c, "    return u;");
+    let _ = writeln!(c, "}}");
+    let _ = writeln!(c);
     let _ = writeln!(
         c,
-        "    acc[2] += (c2 == 1u) ? xv : ((c2 == 2u) ? -xv : 0.0f);"
+        "static inline void ahsare_t158_accum4(float * restrict acc, uint8_t packed, uint32_t x_bits) {{"
     );
-    let _ = writeln!(
-        c,
-        "    acc[3] += (c3 == 1u) ? xv : ((c3 == 2u) ? -xv : 0.0f);"
-    );
+    let _ = writeln!(c, "    const uint32_t * restrict m = g_mask_lut[packed];");
+    let _ = writeln!(c, "    const uint32_t * restrict s = g_sign_lut[packed];");
+    let _ = writeln!(c, "    acc[0] += ahsare_u32_to_f32((x_bits & m[0]) ^ s[0]);");
+    let _ = writeln!(c, "    acc[1] += ahsare_u32_to_f32((x_bits & m[1]) ^ s[1]);");
+    let _ = writeln!(c, "    acc[2] += ahsare_u32_to_f32((x_bits & m[2]) ^ s[2]);");
+    let _ = writeln!(c, "    acc[3] += ahsare_u32_to_f32((x_bits & m[3]) ^ s[3]);");
     let _ = writeln!(c, "}}");
     let _ = writeln!(c);
 
-    // Zero-alloc restrict-qualified bare-metal kernel entry point
+    // Zero-alloc restrict-qualified bare-metal kernel entry point with batch-block LUT amortization
     let _ = writeln!(c, "static void ahsare_kernel_{fn_ident}(");
     let _ = writeln!(c, "    const float * restrict x,");
     let _ = writeln!(c, "    const uint8_t * restrict w1_packed,");
@@ -140,168 +162,153 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
     let _ = writeln!(c, "    float * restrict out,");
     let _ = writeln!(c, "    float * restrict scratch");
     let _ = writeln!(c, ") {{");
-    let _ = writeln!(c, "    float * restrict norm_row = scratch;");
-    let _ = writeln!(c, "    float * restrict hidden_row = scratch + AHSARE_DIM;");
+    let _ = writeln!(c, "    (void)scratch;");
+    let _ = writeln!(c, "    float norm_blk[AHSARE_B_BLK][AHSARE_DIM];");
+    let _ = writeln!(c, "    float tile_blk[AHSARE_B_BLK][AHSARE_TILE_PAD];");
+    let _ = writeln!(c, "    float out_blk[AHSARE_B_BLK][DIM_PAD];");
+    let _ = writeln!(c);
     let _ = writeln!(
         c,
-        "    float * restrict out_row = scratch + AHSARE_DIM + HIDDEN_PAD;"
+        "    for (int b0 = 0; b0 < AHSARE_BATCH; b0 += AHSARE_B_BLK) {{"
+    );
+    let _ = writeln!(
+        c,
+        "        int b_len = (b0 + AHSARE_B_BLK < AHSARE_BATCH) ? AHSARE_B_BLK : (AHSARE_BATCH - b0);"
     );
     let _ = writeln!(c);
-    let _ = writeln!(c, "    for (int b = 0; b < AHSARE_BATCH; ++b) {{");
-    let _ = writeln!(c, "        const float * restrict x_row = x + b * AHSARE_DIM;");
-    let _ = writeln!(c);
-    let _ = writeln!(c, "        /* Stage 1: L1-tiled RMSNorm */");
-    let _ = writeln!(c, "        float ss = 0.0f;");
+    let _ = writeln!(c, "        /* Stage 1: L1-tiled RMSNorm for batch block */");
+    let _ = writeln!(c, "        for (int bi = 0; bi < b_len; ++bi) {{");
     let _ = writeln!(
         c,
-        "        for (int k0 = 0; k0 < AHSARE_DIM; k0 += AHSARE_TILE) {{"
+        "            const float * restrict x_row = x + (b0 + bi) * AHSARE_DIM;"
     );
-    let _ = writeln!(
-        c,
-        "            int k_end = (k0 + AHSARE_TILE < AHSARE_DIM) ? (k0 + AHSARE_TILE) : AHSARE_DIM;"
-    );
-    let _ = writeln!(c, "            for (int k = k0; k < k_end; ++k) {{");
+    let _ = writeln!(c, "            float ss = 0.0f;");
+    let _ = writeln!(c, "            for (int k = 0; k < AHSARE_DIM; ++k) {{");
     let _ = writeln!(c, "                float v = x_row[k];");
     let _ = writeln!(c, "                ss += v * v;");
     let _ = writeln!(c, "            }}");
-    let _ = writeln!(c, "        }}");
     let _ = writeln!(
         c,
-        "        float inv_rms = 1.0f / sqrtf(ss / (float)AHSARE_DIM + 1e-6f);"
+        "            float inv_rms = 1.0f / sqrtf(ss / (float)AHSARE_DIM + 1e-6f);"
     );
-    let _ = writeln!(
-        c,
-        "        for (int k0 = 0; k0 < AHSARE_DIM; k0 += AHSARE_TILE) {{"
-    );
-    let _ = writeln!(
-        c,
-        "            int k_end = (k0 + AHSARE_TILE < AHSARE_DIM) ? (k0 + AHSARE_TILE) : AHSARE_DIM;"
-    );
-    let _ = writeln!(c, "            for (int k = k0; k < k_end; ++k) {{");
-    let _ = writeln!(c, "                norm_row[k] = x_row[k] * inv_rms;");
+    let _ = writeln!(c, "            for (int k = 0; k < AHSARE_DIM; ++k) {{");
+    let _ = writeln!(c, "                norm_blk[bi][k] = x_row[k] * inv_rms;");
+    let _ = writeln!(c, "            }}");
+    let _ = writeln!(c, "            for (int d = 0; d < DIM_PAD; ++d) {{");
+    let _ = writeln!(c, "                out_blk[bi][d] = 0.0f;");
     let _ = writeln!(c, "            }}");
     let _ = writeln!(c, "        }}");
     let _ = writeln!(c);
     let _ = writeln!(
         c,
-        "        /* Stage 2: L1-tiled add-only packed t158 MatMul (w1) + {activation} */"
-    );
-    let _ = writeln!(c, "        for (int j = 0; j < HIDDEN_PAD; ++j) {{");
-    let _ = writeln!(c, "            hidden_row[j] = 0.0f;");
-    let _ = writeln!(c, "        }}");
-    let _ = writeln!(
-        c,
-        "        for (int k0 = 0; k0 < AHSARE_DIM; k0 += AHSARE_TILE) {{"
+        "        /* Stage 2+3: L1-tiled add-only packed t158 (w1) + {activation} -> (w2) */"
     );
     let _ = writeln!(
         c,
-        "            int k_end = (k0 + AHSARE_TILE < AHSARE_DIM) ? (k0 + AHSARE_TILE) : AHSARE_DIM;"
+        "        for (int jb0 = 0; jb0 < W1_ROW_BYTES; jb0 += AHSARE_TILE_BYTES) {{"
     );
     let _ = writeln!(
         c,
-        "            for (int jb0 = 0; jb0 < W1_ROW_BYTES; jb0 += AHSARE_TILE_BYTES) {{"
+        "            int jb_len = (jb0 + AHSARE_TILE_BYTES < W1_ROW_BYTES) ? AHSARE_TILE_BYTES : (W1_ROW_BYTES - jb0);"
     );
+    let _ = writeln!(c, "            int h0 = jb0 * 4;");
     let _ = writeln!(
         c,
-        "                int jb_end = (jb0 + AHSARE_TILE_BYTES < W1_ROW_BYTES) ? (jb0 + AHSARE_TILE_BYTES) : W1_ROW_BYTES;"
+        "            int h_end = (h0 + jb_len * 4 < AHSARE_HIDDEN) ? (h0 + jb_len * 4) : AHSARE_HIDDEN;"
     );
-    let _ = writeln!(c, "                for (int k = k0; k < k_end; ++k) {{");
-    let _ = writeln!(c, "                    float xv = norm_row[k];");
+    let _ = writeln!(c, "            int h_len = h_end - h0;");
+    let _ = writeln!(c, "            int pad_len = jb_len * 4;");
+    let _ = writeln!(c, "            for (int bi = 0; bi < b_len; ++bi) {{");
+    let _ = writeln!(c, "                for (int t = 0; t < pad_len; ++t) {{");
+    let _ = writeln!(c, "                    tile_blk[bi][t] = 0.0f;");
+    let _ = writeln!(c, "                }}");
+    let _ = writeln!(c, "            }}");
+    let _ = writeln!(c, "            for (int k = 0; k < AHSARE_DIM; ++k) {{");
+    let _ = writeln!(c, "                uint32_t xb[AHSARE_B_BLK];");
+    let _ = writeln!(c, "                for (int bi = 0; bi < b_len; ++bi) {{");
+    let _ = writeln!(c, "                    xb[bi] = ahsare_f32_to_u32(norm_blk[bi][k]);");
+    let _ = writeln!(c, "                }}");
     let _ = writeln!(
         c,
-        "                    const uint8_t * restrict w_row = w1_packed + k * W1_ROW_BYTES;"
+        "                const uint8_t * restrict w_row = w1_packed + k * W1_ROW_BYTES + jb0;"
     );
-    let _ = writeln!(
-        c,
-        "                    for (int jb = jb0; jb < jb_end; ++jb) {{"
-    );
-    let _ = writeln!(
-        c,
-        "                        ahsare_t158_accum4(&hidden_row[jb * 4], w_row[jb], xv);"
-    );
+    let _ = writeln!(c, "                for (int jbi = 0; jbi < jb_len; ++jbi) {{");
+    let _ = writeln!(c, "                    uint8_t byte = w_row[jbi];");
+    let _ = writeln!(c, "                    const uint32_t * restrict m = g_mask_lut[byte];");
+    let _ = writeln!(c, "                    const uint32_t * restrict s = g_sign_lut[byte];");
+    let _ = writeln!(c, "                    int off = jbi * 4;");
+    let _ = writeln!(c, "                    for (int bi = 0; bi < b_len; ++bi) {{");
+    let _ = writeln!(c, "                        uint32_t x_bits = xb[bi];");
+    let _ = writeln!(c, "                        tile_blk[bi][off + 0] += ahsare_u32_to_f32((x_bits & m[0]) ^ s[0]);");
+    let _ = writeln!(c, "                        tile_blk[bi][off + 1] += ahsare_u32_to_f32((x_bits & m[1]) ^ s[1]);");
+    let _ = writeln!(c, "                        tile_blk[bi][off + 2] += ahsare_u32_to_f32((x_bits & m[2]) ^ s[2]);");
+    let _ = writeln!(c, "                        tile_blk[bi][off + 3] += ahsare_u32_to_f32((x_bits & m[3]) ^ s[3]);");
     let _ = writeln!(c, "                    }}");
     let _ = writeln!(c, "                }}");
     let _ = writeln!(c, "            }}");
-    let _ = writeln!(c, "        }}");
+    let _ = writeln!(c, "            for (int bi = 0; bi < b_len; ++bi) {{");
+    let _ = writeln!(c, "                for (int t = 0; t < h_len; ++t) {{");
     let _ = writeln!(
         c,
-        "        for (int j0 = 0; j0 < AHSARE_HIDDEN; j0 += AHSARE_TILE) {{"
+        "                    tile_blk[bi][t] = ahsare_activate(tile_blk[bi][t]);"
     );
-    let _ = writeln!(
-        c,
-        "            int j_end = (j0 + AHSARE_TILE < AHSARE_HIDDEN) ? (j0 + AHSARE_TILE) : AHSARE_HIDDEN;"
-    );
-    let _ = writeln!(c, "            for (int j = j0; j < j_end; ++j) {{");
-    let _ = writeln!(
-        c,
-        "                hidden_row[j] = ahsare_activate(hidden_row[j]);"
-    );
+    let _ = writeln!(c, "                }}");
     let _ = writeln!(c, "            }}");
-    let _ = writeln!(c, "        }}");
-    let _ = writeln!(c);
 
     if has_second_proj {
+        let _ = writeln!(c, "            for (int t = 0; t < h_len; ++t) {{");
+        let _ = writeln!(c, "                int h = h0 + t;");
+        let _ = writeln!(c, "                uint32_t hb[AHSARE_B_BLK];");
+        let _ = writeln!(c, "                for (int bi = 0; bi < b_len; ++bi) {{");
         let _ = writeln!(
             c,
-            "        /* Stage 3: L1-tiled add-only packed t158 MatMul (w2) */"
+            "                    hb[bi] = ahsare_f32_to_u32(tile_blk[bi][t]);"
         );
-        let _ = writeln!(c, "        for (int d = 0; d < DIM_PAD; ++d) {{");
-        let _ = writeln!(c, "            out_row[d] = 0.0f;");
-        let _ = writeln!(c, "        }}");
+        let _ = writeln!(c, "                }}");
         let _ = writeln!(
             c,
-            "        for (int h0 = 0; h0 < AHSARE_HIDDEN; h0 += AHSARE_TILE) {{"
+            "                const uint8_t * restrict w_row = w2_packed + h * W2_ROW_BYTES;"
         );
+        let _ = writeln!(c, "                for (int db = 0; db < W2_ROW_BYTES; ++db) {{");
+        let _ = writeln!(c, "                    uint8_t byte = w_row[db];");
         let _ = writeln!(
             c,
-            "            int h_end = (h0 + AHSARE_TILE < AHSARE_HIDDEN) ? (h0 + AHSARE_TILE) : AHSARE_HIDDEN;"
-        );
-        let _ = writeln!(
-            c,
-            "            for (int db0 = 0; db0 < W2_ROW_BYTES; db0 += AHSARE_TILE_BYTES) {{"
-        );
-        let _ = writeln!(
-            c,
-            "                int db_end = (db0 + AHSARE_TILE_BYTES < W2_ROW_BYTES) ? (db0 + AHSARE_TILE_BYTES) : W2_ROW_BYTES;"
-        );
-        let _ = writeln!(c, "                for (int h = h0; h < h_end; ++h) {{");
-        let _ = writeln!(c, "                    float hv = hidden_row[h];");
-        let _ = writeln!(
-            c,
-            "                    const uint8_t * restrict w_row = w2_packed + h * W2_ROW_BYTES;"
+            "                    const uint32_t * restrict m = g_mask_lut[byte];"
         );
         let _ = writeln!(
             c,
-            "                    for (int db = db0; db < db_end; ++db) {{"
+            "                    const uint32_t * restrict s = g_sign_lut[byte];"
         );
-        let _ = writeln!(
-            c,
-            "                        ahsare_t158_accum4(&out_row[db * 4], w_row[db], hv);"
-        );
+        let _ = writeln!(c, "                    int off = db * 4;");
+        let _ = writeln!(c, "                    for (int bi = 0; bi < b_len; ++bi) {{");
+        let _ = writeln!(c, "                        uint32_t h_bits = hb[bi];");
+        let _ = writeln!(c, "                        out_blk[bi][off + 0] += ahsare_u32_to_f32((h_bits & m[0]) ^ s[0]);");
+        let _ = writeln!(c, "                        out_blk[bi][off + 1] += ahsare_u32_to_f32((h_bits & m[1]) ^ s[1]);");
+        let _ = writeln!(c, "                        out_blk[bi][off + 2] += ahsare_u32_to_f32((h_bits & m[2]) ^ s[2]);");
+        let _ = writeln!(c, "                        out_blk[bi][off + 3] += ahsare_u32_to_f32((h_bits & m[3]) ^ s[3]);");
         let _ = writeln!(c, "                    }}");
         let _ = writeln!(c, "                }}");
         let _ = writeln!(c, "            }}");
-        let _ = writeln!(c, "        }}");
-        let _ = writeln!(
-            c,
-            "        float * restrict dst_row = out + b * AHSARE_DIM;"
-        );
-        let _ = writeln!(c, "        for (int d = 0; d < AHSARE_DIM; ++d) {{");
-        let _ = writeln!(c, "            dst_row[d] = out_row[d];");
-        let _ = writeln!(c, "        }}");
     } else {
-        let _ = writeln!(c, "        (void)w2_packed;");
-        let _ = writeln!(c, "        (void)out_row;");
-        let _ = writeln!(
-            c,
-            "        float * restrict dst_row = out + b * AHSARE_DIM;"
-        );
-        let _ = writeln!(c, "        int copy_len = (AHSARE_HIDDEN < AHSARE_DIM) ? AHSARE_HIDDEN : AHSARE_DIM;");
-        let _ = writeln!(c, "        for (int d = 0; d < copy_len; ++d) {{");
-        let _ = writeln!(c, "            dst_row[d] = hidden_row[d];");
-        let _ = writeln!(c, "        }}");
+        let _ = writeln!(c, "            (void)w2_packed;");
+        let _ = writeln!(c, "            for (int bi = 0; bi < b_len; ++bi) {{");
+        let _ = writeln!(c, "                for (int t = 0; t < h_len && (h0 + t) < AHSARE_DIM; ++t) {{");
+        let _ = writeln!(c, "                    out_blk[bi][h0 + t] = tile_blk[bi][t];");
+        let _ = writeln!(c, "                }}");
+        let _ = writeln!(c, "            }}");
     }
 
+    let _ = writeln!(c, "        }}");
+    let _ = writeln!(c);
+    let _ = writeln!(c, "        for (int bi = 0; bi < b_len; ++bi) {{");
+    let _ = writeln!(
+        c,
+        "            float * restrict dst_row = out + (b0 + bi) * AHSARE_DIM;"
+    );
+    let _ = writeln!(c, "            for (int d = 0; d < AHSARE_DIM; ++d) {{");
+    let _ = writeln!(c, "                dst_row[d] = out_blk[bi][d];");
+    let _ = writeln!(c, "            }}");
+    let _ = writeln!(c, "        }}");
     let _ = writeln!(c, "    }}");
     let _ = writeln!(c, "}}");
     let _ = writeln!(c);
@@ -317,6 +324,7 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
     );
     let _ = writeln!(c);
     let _ = writeln!(c, "int main(void) {{");
+    let _ = writeln!(c, "    ahsare_init_t158_luts();");
     let _ = writeln!(
         c,
         "    for (int i = 0; i < AHSARE_BATCH * AHSARE_DIM; ++i) {{"
@@ -345,12 +353,24 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
     );
     let _ = writeln!(c, "    }}");
     let _ = writeln!(c);
-    let _ = writeln!(c, "#if defined(_WIN32)");
-    let _ = writeln!(c, "    clock_t t0 = clock();");
     let _ = writeln!(
         c,
         "    ahsare_kernel_{fn_ident}(g_x, g_w1, g_w2, g_out, g_scratch);"
     );
+    let _ = writeln!(c, "    volatile double iter_sink = 0.0;");
+    let _ = writeln!(c);
+    let _ = writeln!(c, "#if defined(_WIN32)");
+    let _ = writeln!(c, "    clock_t t0 = clock();");
+    let _ = writeln!(c, "    for (int iter = 0; iter < AHSARE_ITERS; ++iter) {{");
+    let _ = writeln!(
+        c,
+        "        ahsare_kernel_{fn_ident}(g_x, g_w1, g_w2, g_out, g_scratch);"
+    );
+    let _ = writeln!(
+        c,
+        "        iter_sink += (double)g_out[iter % (AHSARE_BATCH * AHSARE_DIM)];"
+    );
+    let _ = writeln!(c, "    }}");
     let _ = writeln!(c, "    clock_t t1 = clock();");
     let _ = writeln!(
         c,
@@ -359,10 +379,16 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
     let _ = writeln!(c, "#else");
     let _ = writeln!(c, "    struct timespec t0, t1;");
     let _ = writeln!(c, "    clock_gettime(CLOCK_MONOTONIC, &t0);");
+    let _ = writeln!(c, "    for (int iter = 0; iter < AHSARE_ITERS; ++iter) {{");
     let _ = writeln!(
         c,
-        "    ahsare_kernel_{fn_ident}(g_x, g_w1, g_w2, g_out, g_scratch);"
+        "        ahsare_kernel_{fn_ident}(g_x, g_w1, g_w2, g_out, g_scratch);"
     );
+    let _ = writeln!(
+        c,
+        "        iter_sink += (double)g_out[iter % (AHSARE_BATCH * AHSARE_DIM)];"
+    );
+    let _ = writeln!(c, "    }}");
     let _ = writeln!(c, "    clock_gettime(CLOCK_MONOTONIC, &t1);");
     let _ = writeln!(
         c,
@@ -381,6 +407,7 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
         "    uint64_t elapsed_us = (total_us > 0) ? (uint64_t)total_us : 0ULL;"
     );
     let _ = writeln!(c, "#endif");
+    let _ = writeln!(c, "    (void)iter_sink;");
     let _ = writeln!(c);
     let _ = writeln!(c, "    double checksum = 0.0;");
     let _ = writeln!(
@@ -400,7 +427,7 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> String {
 }
 
 /// Compiles [`emit_bare_metal_c`] with `clang -O3` (plus `-march=native` on non-Windows),
-/// executes the resulting native binary, and parses timing + checksum telemetry.
+/// executes a single timed iteration of the resulting native binary, and parses timing + checksum telemetry.
 pub fn compile_and_run_bare_metal(
     kernel: &AiKernel,
     batch: usize,
@@ -408,10 +435,27 @@ pub fn compile_and_run_bare_metal(
     hidden: usize,
     output_path: &Path,
 ) -> Result<BareMetalRunReport, AiDslError> {
+    compile_and_run_bare_metal_iters(kernel, batch, dim, hidden, 1, output_path)
+}
+
+/// Compiles [`emit_bare_metal_c`] with `clang -O3` (plus `-march=native` on non-Windows) and
+/// `-DAHSARE_ITERS={iters}`, executes the native binary (1 warmup + `iters` timed iterations),
+/// and parses timing + checksum telemetry.
+pub fn compile_and_run_bare_metal_iters(
+    kernel: &AiKernel,
+    batch: usize,
+    dim: usize,
+    hidden: usize,
+    iters: usize,
+    output_path: &Path,
+) -> Result<BareMetalRunReport, AiDslError> {
     if batch == 0 || dim == 0 || hidden == 0 {
         return Err(AiDslError::ClangFailed(
             "batch, dim, and hidden must all be >= 1".into(),
         ));
+    }
+    if iters == 0 {
+        return Err(AiDslError::ClangFailed("iters must be >= 1".into()));
     }
 
     let c_src = emit_bare_metal_c(kernel);
@@ -432,7 +476,7 @@ pub fn compile_and_run_bare_metal(
     ));
     std::fs::write(&c_path, &c_src)?;
 
-    let compile_res = run_clang(&c_path, &final_output, batch, dim, hidden);
+    let compile_res = run_clang(&c_path, &final_output, batch, dim, hidden, iters);
     let _ = std::fs::remove_file(&c_path);
     compile_res?;
 
@@ -489,6 +533,7 @@ fn run_clang(
     batch: usize,
     dim: usize,
     hidden: usize,
+    iters: usize,
 ) -> Result<(), AiDslError> {
     let mut cmd = Command::new("clang");
     cmd.arg("-std=c99").arg("-O3");
@@ -503,6 +548,7 @@ fn run_clang(
         .arg(format!("-DAHSARE_BATCH={batch}"))
         .arg(format!("-DAHSARE_DIM={dim}"))
         .arg(format!("-DAHSARE_HIDDEN={hidden}"))
+        .arg(format!("-DAHSARE_ITERS={iters}"))
         .arg(c_path)
         .arg("-o")
         .arg(output_path);

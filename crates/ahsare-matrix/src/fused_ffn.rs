@@ -81,32 +81,148 @@ impl FusedFfnKernel {
         let (norm_buf, rest) = tile_scratch.split_at_mut(norm_len);
         let tile_buf = &mut rest[..self.tile_size];
 
-        for b in 0..batch {
-            let x_row = &x[b * self.dim..(b + 1) * self.dim];
-            let x_norm = &mut norm_buf[b * self.dim..(b + 1) * self.dim];
-            rms_norm_row(x_row, x_norm);
+        if self.tile_size <= 64 {
+            const B_BLK: usize = 8;
+            let mut tile_blk = [[0.0_f32; 64]; B_BLK];
+            let mut b0 = 0usize;
+            while b0 < batch {
+                let b1 = (b0 + B_BLK).min(batch);
+                let b_len = b1 - b0;
 
-            let out_row = &mut out[b * self.dim..(b + 1) * self.dim];
-            let mut k0 = 0usize;
-            while k0 < self.hidden {
-                let k1 = (k0 + self.tile_size).min(self.hidden);
-                let t_len = k1 - k0;
-
-                for (t, tile_slot) in tile_buf[..t_len].iter_mut().enumerate() {
-                    let c = k0 + t;
-                    let acc = self.w1.dot_col_segment_unscaled(c, 0, x_norm);
-                    *tile_slot = silu(acc * self.w1.scale);
+                for bi in 0..b_len {
+                    let b = b0 + bi;
+                    let x_row = &x[b * self.dim..(b + 1) * self.dim];
+                    let x_norm = &mut norm_buf[b * self.dim..(b + 1) * self.dim];
+                    rms_norm_row(x_row, x_norm);
                 }
 
-                for (j, out_elem) in out_row.iter_mut().enumerate() {
-                    *out_elem += self.w2.dot_col_segment_unscaled(j, k0, &tile_buf[..t_len]);
+                let out_blk = &mut out[b0 * self.dim..b1 * self.dim];
+                let mut out_rows: [&mut [f32]; B_BLK] = [
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                ];
+                for (slot, row) in out_rows[..b_len]
+                    .iter_mut()
+                    .zip(out_blk.chunks_exact_mut(self.dim))
+                {
+                    *slot = row;
                 }
 
-                k0 = k1;
+                let mut k0 = 0usize;
+                while k0 < self.hidden {
+                    let k1 = (k0 + self.tile_size).min(self.hidden);
+                    let t_len = k1 - k0;
+
+                    let [t0, t1, t2, t3, t4, t5, t6, t7] = &mut tile_blk;
+                    let mut tile_rows: [&mut [f32]; B_BLK] = [
+                        &mut t0[..t_len],
+                        &mut t1[..t_len],
+                        &mut t2[..t_len],
+                        &mut t3[..t_len],
+                        &mut t4[..t_len],
+                        &mut t5[..t_len],
+                        &mut t6[..t_len],
+                        &mut t7[..t_len],
+                    ];
+                    for row in tile_rows[..b_len].iter_mut() {
+                        row.fill(0.0);
+                    }
+
+                    let mut xb = [0u32; B_BLK];
+                    for d in 0..self.dim {
+                        for (bi, slot) in xb[..b_len].iter_mut().enumerate() {
+                            *slot = norm_buf[(b0 + bi) * self.dim + d].to_bits();
+                        }
+                        self.w1.add_row_slice_block_unscaled(
+                            d,
+                            k0,
+                            k1,
+                            &xb[..b_len],
+                            &mut tile_rows[..b_len],
+                        );
+                    }
+
+                    for row in tile_rows[..b_len].iter_mut() {
+                        for v in row.iter_mut() {
+                            *v = silu(*v * self.w1.scale);
+                        }
+                    }
+
+                    let mut hb = [0u32; B_BLK];
+                    for t in 0..t_len {
+                        let h = k0 + t;
+                        for (bi, slot) in hb[..b_len].iter_mut().enumerate() {
+                            *slot = tile_rows[bi][t].to_bits();
+                        }
+                        self.w2.add_row_slice_block_unscaled(
+                            h,
+                            0,
+                            self.dim,
+                            &hb[..b_len],
+                            &mut out_rows[..b_len],
+                        );
+                    }
+
+                    k0 = k1;
+                }
+
+                for row in out_rows[..b_len].iter_mut() {
+                    for out_elem in row.iter_mut() {
+                        *out_elem *= self.w2.scale;
+                    }
+                }
+
+                b0 = b1;
             }
+        } else {
+            for b in 0..batch {
+                let x_row = &x[b * self.dim..(b + 1) * self.dim];
+                let x_norm = &mut norm_buf[b * self.dim..(b + 1) * self.dim];
+                rms_norm_row(x_row, x_norm);
 
-            for out_elem in out_row.iter_mut() {
-                *out_elem *= self.w2.scale;
+                let out_row = &mut out[b * self.dim..(b + 1) * self.dim];
+                let mut k0 = 0usize;
+                while k0 < self.hidden {
+                    let k1 = (k0 + self.tile_size).min(self.hidden);
+                    let t_len = k1 - k0;
+
+                    tile_buf[..t_len].fill(0.0);
+                    for (d, &xv) in x_norm.iter().enumerate() {
+                        self.w1.add_row_slice_unscaled(
+                            d,
+                            k0,
+                            k1,
+                            xv.to_bits(),
+                            &mut tile_buf[..t_len],
+                        );
+                    }
+
+                    for v in tile_buf[..t_len].iter_mut() {
+                        *v = silu(*v * self.w1.scale);
+                    }
+
+                    for (t, &hv) in tile_buf[..t_len].iter().enumerate() {
+                        self.w2.add_row_slice_unscaled(
+                            k0 + t,
+                            0,
+                            self.dim,
+                            hv.to_bits(),
+                            out_row,
+                        );
+                    }
+
+                    k0 = k1;
+                }
+
+                for out_elem in out_row.iter_mut() {
+                    *out_elem *= self.w2.scale;
+                }
             }
         }
 
@@ -129,7 +245,7 @@ impl FusedFfnKernel {
         if self.w2.rows != self.hidden || self.w2.cols != self.dim {
             return Err(MatrixError::DimensionMismatch {
                 expected: format!("w2 shape {}x{}", self.hidden, self.dim),
-                found: format!("{}x{}", self.w2.rows, self.w2.cols),
+                found: format!("{}x{}", self.w2.rows, self.dim),
             });
         }
         Ok(())
