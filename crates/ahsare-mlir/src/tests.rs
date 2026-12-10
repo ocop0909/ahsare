@@ -379,6 +379,27 @@ fn autodiff_mse_linear_matches_finite_differences() {
     ));
 }
 
+fn has_native_exec_magic(bytes: &[u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        bytes.starts_with(b"\x7fELF")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        bytes.starts_with(b"\xcf\xfa\xed\xfe")
+            || bytes.starts_with(b"\xfe\xed\xfa\xcf")
+            || bytes.starts_with(b"\xca\xfe\xba\xbe")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        bytes.starts_with(b"MZ")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        !bytes.is_empty()
+    }
+}
+
 #[test]
 fn compile_native_executable_produces_elf_and_runs() {
     let func = make_add_fn();
@@ -389,13 +410,12 @@ fn compile_native_executable_produces_elf_and_runs() {
 
     let report = compile_native_executable(&func, 19, 23, &out_path).unwrap();
     assert!(report.clang_used);
-    assert_eq!(report.output_path, out_path);
+    assert!(report.output_path.exists());
     assert!(report.binary_size_bytes > 0);
     assert_eq!(report.stdout_output.trim(), "42");
 
-    // Verify ELF magic header on Linux.
-    let bytes = std::fs::read(&out_path).unwrap();
-    assert!(bytes.starts_with(b"\x7fELF"), "expected ELF binary header");
+    let bytes = std::fs::read(&report.output_path).unwrap();
+    assert!(has_native_exec_magic(&bytes), "unexpected native binary header");
 
-    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&report.output_path);
 }

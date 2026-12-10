@@ -56,6 +56,27 @@ fn make_const_fn() -> FnDef {
     }
 }
 
+fn has_native_exec_magic(bytes: &[u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        bytes.starts_with(b"\x7fELF")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        bytes.starts_with(b"\xcf\xfa\xed\xfe")
+            || bytes.starts_with(b"\xfe\xed\xfa\xcf")
+            || bytes.starts_with(b"\xca\xfe\xba\xbe")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        bytes.starts_with(b"MZ")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        !bytes.is_empty()
+    }
+}
+
 #[test]
 fn test_compile_llvm_ir_native_o3_and_oz() {
     let add_fn = make_add_fn();
@@ -63,24 +84,24 @@ fn test_compile_llvm_ir_native_o3_and_oz() {
     let out_o3 = temp_test_path("add_o3");
     let report_o3 = compile_llvm_ir_native(&add_fn, 19, 23, LlvmOptLevel::LatencyO3, &out_o3)
         .expect("O3 native LLVM compilation should succeed");
-    assert_eq!(report_o3.output_path, out_o3);
+    assert!(report_o3.output_path.exists());
     assert!(report_o3.binary_size_bytes > 0);
     assert!(report_o3.llvm_ir_bytes > 0);
     assert_eq!(report_o3.stdout_output.trim(), "42");
-    let magic_o3 = std::fs::read(&out_o3).unwrap();
-    assert_eq!(&magic_o3[..4], b"\x7fELF");
-    let _ = std::fs::remove_file(&out_o3);
+    let magic_o3 = std::fs::read(&report_o3.output_path).unwrap();
+    assert!(has_native_exec_magic(&magic_o3), "unexpected native executable magic header");
+    let _ = std::fs::remove_file(&report_o3.output_path);
 
     let out_oz = temp_test_path("add_oz");
     let report_oz = compile_llvm_ir_native(&add_fn, 19, 23, LlvmOptLevel::EnergyOz, &out_oz)
         .expect("Oz native LLVM compilation should succeed");
-    assert_eq!(report_oz.output_path, out_oz);
+    assert!(report_oz.output_path.exists());
     assert!(report_oz.binary_size_bytes > 0);
     assert!(report_oz.llvm_ir_bytes > 0);
     assert_eq!(report_oz.stdout_output.trim(), "42");
-    let magic_oz = std::fs::read(&out_oz).unwrap();
-    assert_eq!(&magic_oz[..4], b"\x7fELF");
-    let _ = std::fs::remove_file(&out_oz);
+    let magic_oz = std::fs::read(&report_oz.output_path).unwrap();
+    assert!(has_native_exec_magic(&magic_oz), "unexpected native executable magic header");
+    let _ = std::fs::remove_file(&report_oz.output_path);
 }
 
 #[test]
@@ -90,7 +111,7 @@ fn test_compile_llvm_ir_native_zero_args() {
     let report = compile_llvm_ir_native(&const_fn, 0, 0, LlvmOptLevel::LatencyO3, &out_path)
         .expect("0-arg native LLVM compilation should succeed");
     assert_eq!(report.stdout_output.trim(), "77");
-    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&report.output_path);
 }
 
 #[test]

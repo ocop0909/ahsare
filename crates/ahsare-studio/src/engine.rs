@@ -2829,17 +2829,17 @@ rota GET "/api/durum": "Canlı Sayaç: {sayac}"
             }
         }
 
-        // 20. LLVM IR -> native ELF + Cross-Target exports (ahsare-llvm)
+        // 20. LLVM IR -> native executable + Cross-Target exports (ahsare-llvm)
         let llvm_elf_path = unique_studio_temp_path("llvm_elf_check");
         let llvm_elf_res =
             engine.compile_llvm_native_elf(LlvmOptLevel::LatencyO3, &llvm_elf_path);
-        let llvm_elf_bytes = std::fs::read(&llvm_elf_path).ok();
-        let _ = std::fs::remove_file(&llvm_elf_path);
         let llvm_elf_report = llvm_elf_res?;
+        let llvm_elf_bytes = std::fs::read(&llvm_elf_report.output_path).ok();
+        let _ = std::fs::remove_file(&llvm_elf_report.output_path);
         let elf_magic = llvm_elf_bytes.as_deref().unwrap_or(&[]);
-        if !elf_magic.starts_with(b"\x7fELF") || llvm_elf_report.stdout_output.trim() != "42" {
+        if !has_native_exec_magic(elf_magic) || llvm_elf_report.stdout_output.trim() != "42" {
             return Err(format!(
-                "unexpected LLVM native ELF result: stdout={:?}",
+                "unexpected LLVM native result: stdout={:?}",
                 llvm_elf_report.stdout_output
             ));
         }
@@ -3394,6 +3394,27 @@ fn unique_studio_temp_path(label: &str) -> std::path::PathBuf {
     ))
 }
 
+fn has_native_exec_magic(bytes: &[u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        bytes.starts_with(b"\x7fELF")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        bytes.starts_with(b"\xcf\xfa\xed\xfe")
+            || bytes.starts_with(b"\xfe\xed\xfa\xcf")
+            || bytes.starts_with(b"\xca\xfe\xba\xbe")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        bytes.starts_with(b"MZ")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        !bytes.is_empty()
+    }
+}
+
 fn sanitize_ahsare_ident(input: &str, fallback: &str) -> String {
     let mut cleaned: String = input
         .chars()
@@ -3889,9 +3910,9 @@ ekran AnaEkran():
         let elf_report = engine
             .compile_llvm_native_elf(LlvmOptLevel::EnergyOz, &elf_path)
             .expect("compile_llvm_native_elf");
-        let elf_bytes = std::fs::read(&elf_path).expect("read ELF");
-        let _ = std::fs::remove_file(&elf_path);
-        assert!(elf_bytes.starts_with(b"\x7fELF"));
+        let elf_bytes = std::fs::read(&elf_report.output_path).expect("read native binary");
+        let _ = std::fs::remove_file(&elf_report.output_path);
+        assert!(has_native_exec_magic(&elf_bytes));
         assert_eq!(elf_report.stdout_output.trim(), "42");
     }
 
