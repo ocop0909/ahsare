@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 ahsare-ai-dsl.workspace = true
 ahsare-matrix.workspace = true
-wgpu = "22.1"
+wgpu = "31.0"
 pollster = "0.3"
 bytemuck = { version = "1.18", features = ["derive"] }
 thiserror.workspace = true
