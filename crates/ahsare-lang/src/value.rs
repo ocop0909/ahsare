@@ -308,14 +308,18 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             if r == 0 {
                 Err(LangError::RuntimeError("Division by zero".into()))
             } else {
-                Ok(Value::Int(l / r))
+                l.checked_div(r)
+                    .map(Value::Int)
+                    .ok_or_else(|| LangError::RuntimeError("Integer overflow".into()))
             }
         }
         ("%", Value::Int(l), Value::Int(r)) => {
             if r == 0 {
                 Err(LangError::RuntimeError("Modulo by zero".into()))
             } else {
-                Ok(Value::Int(l % r))
+                l.checked_rem(r)
+                    .map(Value::Int)
+                    .ok_or_else(|| LangError::RuntimeError("Integer overflow".into()))
             }
         }
 
@@ -397,7 +401,7 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
                 raw: rr, dim: rd, ..
             },
         ) => {
-            let dim = ld.mul_dims(rd);
+            let dim = ld.checked_mul_dims(rd).ok_or_else(dim_overflow_error)?;
             let raw = lr * rr;
             if dim.is_scalar() {
                 Ok(Value::Float(raw))
@@ -421,7 +425,7 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             if rr == 0.0 {
                 return Err(LangError::RuntimeError("Division by zero".into()));
             }
-            let dim = ld.div_dims(rd);
+            let dim = ld.checked_div_dims(rd).ok_or_else(dim_overflow_error)?;
             let raw = lr / rr;
             if dim.is_scalar() {
                 Ok(Value::Float(raw))
@@ -479,7 +483,9 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             if raw == 0.0 {
                 return Err(LangError::RuntimeError("Division by zero".into()));
             }
-            let new_dim = DimVec::SCALAR.div_dims(dim);
+            let new_dim = DimVec::SCALAR
+                .checked_div_dims(dim)
+                .ok_or_else(dim_overflow_error)?;
             Ok(Value::Qty {
                 raw: (s as f64) / raw,
                 dim: new_dim,
@@ -490,7 +496,9 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             if raw == 0.0 {
                 return Err(LangError::RuntimeError("Division by zero".into()));
             }
-            let new_dim = DimVec::SCALAR.div_dims(dim);
+            let new_dim = DimVec::SCALAR
+                .checked_div_dims(dim)
+                .ok_or_else(dim_overflow_error)?;
             Ok(Value::Qty {
                 raw: s / raw,
                 dim: new_dim,
@@ -502,6 +510,12 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             "Unsupported operands for `{op_s}`: {l:?} and {r:?}"
         ))),
     }
+}
+
+pub(crate) fn dim_overflow_error() -> LangError {
+    LangError::RuntimeError(
+        "Dimension exponent overflow (unit exponents must fit in -128..=127)".into(),
+    )
 }
 
 fn eval_float_arith(op: &str, l: f64, r: f64) -> Result<Value, LangError> {

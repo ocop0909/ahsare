@@ -30,29 +30,53 @@ impl DimVec {
     pub const ACCELERATION: Self = Self([1, 0, -2, 0, 0, 0, 0]);
 
     /// Combines two unit vectors for multiplication by adding exponents.
+    ///
+    /// Exponents saturate at the `i8` bounds instead of overflowing; use
+    /// [`DimVec::checked_mul_dims`] when overflow must be detected.
     pub const fn mul_dims(self, other: Self) -> Self {
         Self([
-            self.0[0] + other.0[0],
-            self.0[1] + other.0[1],
-            self.0[2] + other.0[2],
-            self.0[3] + other.0[3],
-            self.0[4] + other.0[4],
-            self.0[5] + other.0[5],
-            self.0[6] + other.0[6],
+            self.0[0].saturating_add(other.0[0]),
+            self.0[1].saturating_add(other.0[1]),
+            self.0[2].saturating_add(other.0[2]),
+            self.0[3].saturating_add(other.0[3]),
+            self.0[4].saturating_add(other.0[4]),
+            self.0[5].saturating_add(other.0[5]),
+            self.0[6].saturating_add(other.0[6]),
         ])
     }
 
     /// Combines two unit vectors for division by subtracting exponents.
+    ///
+    /// Exponents saturate at the `i8` bounds instead of overflowing; use
+    /// [`DimVec::checked_div_dims`] when overflow must be detected.
     pub const fn div_dims(self, other: Self) -> Self {
         Self([
-            self.0[0] - other.0[0],
-            self.0[1] - other.0[1],
-            self.0[2] - other.0[2],
-            self.0[3] - other.0[3],
-            self.0[4] - other.0[4],
-            self.0[5] - other.0[5],
-            self.0[6] - other.0[6],
+            self.0[0].saturating_sub(other.0[0]),
+            self.0[1].saturating_sub(other.0[1]),
+            self.0[2].saturating_sub(other.0[2]),
+            self.0[3].saturating_sub(other.0[3]),
+            self.0[4].saturating_sub(other.0[4]),
+            self.0[5].saturating_sub(other.0[5]),
+            self.0[6].saturating_sub(other.0[6]),
         ])
+    }
+
+    /// Like [`DimVec::mul_dims`], but returns `None` if any exponent would overflow `i8`.
+    pub fn checked_mul_dims(self, other: Self) -> Option<Self> {
+        let mut out = [0i8; 7];
+        for (slot, (a, b)) in out.iter_mut().zip(self.0.iter().zip(other.0.iter())) {
+            *slot = a.checked_add(*b)?;
+        }
+        Some(Self(out))
+    }
+
+    /// Like [`DimVec::div_dims`], but returns `None` if any exponent would overflow `i8`.
+    pub fn checked_div_dims(self, other: Self) -> Option<Self> {
+        let mut out = [0i8; 7];
+        for (slot, (a, b)) in out.iter_mut().zip(self.0.iter().zip(other.0.iter())) {
+            *slot = a.checked_sub(*b)?;
+        }
+        Some(Self(out))
     }
 
     /// Returns `true` if all exponents are zero ([`DimVec::SCALAR`]).

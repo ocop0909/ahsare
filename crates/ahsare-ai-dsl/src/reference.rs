@@ -131,14 +131,19 @@ pub fn eval_ir_reference(
             "batch, dim, and hidden must all be >= 1".into(),
         ));
     }
-    if x.len() != batch * dim {
+    ir.check_concrete_dims(batch, dim, hidden)?;
+    let overflow = || AiDslError::UnsupportedOperation("tensor element count overflows usize".into());
+    let x_len = batch.checked_mul(dim).ok_or_else(overflow)?;
+    let w_len = dim.checked_mul(hidden).ok_or_else(overflow)?;
+    batch.checked_mul(hidden).ok_or_else(overflow)?;
+    if x.len() != x_len {
         return Err(AiDslError::ShapeMismatch {
             step: "reference input x".into(),
             expected: format!("[{batch},{dim}] ({} elements)", batch * dim),
             found: format!("{} elements", x.len()),
         });
     }
-    if w1.len() != dim * hidden {
+    if w1.len() != w_len {
         return Err(AiDslError::ShapeMismatch {
             step: "reference weight w1".into(),
             expected: format!("[{dim},{hidden}] ({} elements)", dim * hidden),
@@ -146,7 +151,7 @@ pub fn eval_ir_reference(
         });
     }
     if let Some(w2_slice) = w2 {
-        if w2_slice.len() != hidden * dim {
+        if w2_slice.len() != w_len {
             return Err(AiDslError::ShapeMismatch {
                 step: "reference weight w2".into(),
                 expected: format!("[{hidden},{dim}] ({} elements)", hidden * dim),
@@ -318,7 +323,7 @@ mod tests {
             assert_eq!(out.len(), 2 * 6);
             assert!(out.iter().all(|v| v.is_finite()));
             if act == "softmax" {
-                for row in out.chunks_exact(6) {
+                for row in out.as_chunks::<6>().0 {
                     let sum: f32 = row.iter().sum();
                     assert!((sum - 1.0).abs() < 1e-6);
                 }

@@ -87,6 +87,8 @@ impl StaticType {
 
 struct FnSig {
     arity: usize,
+    /// Declared parameter types (`Unknown` for unannotated parameters); empty for built-ins.
+    param_types: Vec<StaticType>,
     return_type: StaticType,
     capabilities: CapabilityMask,
 }
@@ -106,6 +108,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
             name.to_string(),
             FnSig {
                 arity,
+                param_types: Vec::new(),
                 return_type: ret,
                 capabilities: caps,
             },
@@ -159,8 +162,28 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
     let mut fn_sigs: HashMap<String, FnSig> = HashMap::new();
     register_builtins(&mut fn_sigs);
 
+    let mut user_fn_names: HashSet<&str> = HashSet::new();
     for f in &program.functions {
+        if !user_fn_names.insert(f.name.as_str()) {
+            return Err(LangError::RuntimeError(format!(
+                "Duplicate function declaration `{}`",
+                f.name
+            )));
+        }
+        if fn_sigs.contains_key(&f.name) {
+            return Err(LangError::RuntimeError(format!(
+                "`{}` is a built-in function and cannot be redefined",
+                f.name
+            )));
+        }
+        let mut param_names: HashSet<&str> = HashSet::new();
         for p in &f.params {
+            if !param_names.insert(p.name.as_str()) {
+                return Err(LangError::RuntimeError(format!(
+                    "Duplicate parameter `{}` in function `{}`",
+                    p.name, f.name
+                )));
+            }
             if let Some(ann) = &p.ty {
                 validate_type_ann(ann, &model_names, f.line)?;
             }
@@ -177,6 +200,15 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             f.name.clone(),
             FnSig {
                 arity: f.params.len(),
+                param_types: f
+                    .params
+                    .iter()
+                    .map(|p| {
+                        p.ty.as_ref()
+                            .map(StaticType::from_ann)
+                            .unwrap_or(StaticType::Unknown)
+                    })
+                    .collect(),
                 return_type: ret,
                 capabilities: f.capabilities,
             },
@@ -189,13 +221,17 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
     // Check model field declarations and default expressions
     for m in &program.models {
         let mut fields = HashMap::new();
+        // Field defaults run at every instantiation site, in whatever context instantiates the
+        // model, so they must be pure: otherwise a pure function could reach `file_read` or a
+        // `uses FS` function simply by writing `Model()`.
         let mut field_checker = Checker {
             fn_sigs: &fn_sigs,
             models: &models,
             globals: &mut globals,
             scopes: Vec::new(),
-            caller_name: None,
-            caller_caps: CapabilityMask(!0),
+            caller_name: Some(format!("<model {}>", m.name)),
+            caller_caps: CapabilityMask::PURE,
+            declared_ret: None,
         };
         for field in &m.fields {
             if fields.contains_key(&field.name) {
@@ -214,7 +250,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             let final_ty = match (&field.ty, def_ty) {
                 (Some(ann), Some(dt)) => {
                     let expected = StaticType::from_ann(ann);
-                    check_type_compat(&expected, &dt, "=")?;
+                    check_declared_compat(&expected, &dt, "=")?;
                     expected
                 }
                 (Some(ann), None) => StaticType::from_ann(ann),
@@ -239,6 +275,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         scopes: Vec::new(),
         caller_name: None,
         caller_caps: CapabilityMask(!0),
+        declared_ret: None,
     };
 
     for g in &program.globals {
@@ -249,7 +286,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         let final_ty = match &g.ty {
             Some(ann) => {
                 let expected = StaticType::from_ann(ann);
-                check_type_compat(&expected, &ty, "=")?;
+                check_declared_compat(&expected, &ty, "=")?;
                 expected
             }
             None => ty,
@@ -266,6 +303,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             scopes: vec![HashMap::new()],
             caller_name: None,
             caller_caps: CapabilityMask(!0),
+            declared_ret: None,
         };
         view_init_checker.collect_view_state_vars(&v.body)?;
     }
@@ -279,6 +317,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             scopes: vec![HashMap::new()],
             caller_name: Some(f.name.clone()),
             caller_caps: f.capabilities,
+            declared_ret: f.return_type.as_ref().map(StaticType::from_ann),
         };
         for p in &f.params {
             let p_ty = p
@@ -300,6 +339,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             scopes: vec![HashMap::new()],
             caller_name: None,
             caller_caps: CapabilityMask(!0),
+            declared_ret: None,
         };
         checker.check_ui_stmts(&v.body)?;
     }
@@ -313,6 +353,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             scopes: vec![HashMap::new()],
             caller_name: None,
             caller_caps: CapabilityMask(!0),
+            declared_ret: None,
         };
         let last_ty = checker.check_stmts(&r.body)?;
         if let Some(ty) = last_ty {
@@ -334,6 +375,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             scopes: vec![HashMap::new()],
             caller_name: None,
             caller_caps: CapabilityMask(!0),
+            declared_ret: None,
         };
         let _ = checker.check_stmts(&program.top_stmts)?;
     }
@@ -348,6 +390,8 @@ struct Checker<'a> {
     scopes: Vec<HashMap<String, StaticType>>,
     caller_name: Option<String>,
     caller_caps: CapabilityMask,
+    /// Declared (annotated) return type of the function being checked, if any.
+    declared_ret: Option<StaticType>,
 }
 
 impl<'a> Checker<'a> {
@@ -358,6 +402,14 @@ impl<'a> Checker<'a> {
             }
         }
         self.globals.get(name).cloned()
+    }
+
+    /// Returns `true` if `name` resolves to a binding of the innermost (current) scope.
+    fn declared_in_current_scope(&self, name: &str) -> bool {
+        match self.scopes.iter().rposition(|scope| scope.contains_key(name)) {
+            Some(idx) => idx + 1 == self.scopes.len(),
+            None => false,
+        }
     }
 
     fn set_var_type(&mut self, name: &str, ty: StaticType) -> Result<(), LangError> {
@@ -391,7 +443,7 @@ impl<'a> Checker<'a> {
                 let final_ty = match ty {
                     Some(ann) => {
                         let expected = StaticType::from_ann(ann);
-                        check_type_compat(&expected, &val_ty, "=")?;
+                        check_declared_compat(&expected, &val_ty, "=")?;
                         expected
                     }
                     None => val_ty,
@@ -409,7 +461,20 @@ impl<'a> Checker<'a> {
                     .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
                 let val_ty = self.check_expr(value)?;
                 check_type_compat(&existing_ty, &val_ty, "=")?;
-                self.set_var_type(name, val_ty)?;
+                // Overwriting a secret variable with a public value only makes it public for the
+                // rest of the block that performs the assignment: the other control-flow paths
+                // keep the secret value, so inside a nested block (`if` / loop body) the public
+                // type is recorded as a block-local shadow and the outer binding stays secret.
+                if existing_ty.contains_secret()
+                    && !val_ty.contains_secret()
+                    && !self.declared_in_current_scope(name)
+                {
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.insert(name.clone(), val_ty);
+                    }
+                } else {
+                    self.set_var_type(name, val_ty)?;
+                }
                 Ok(None)
             }
             Stmt::CompoundAssign {
@@ -533,7 +598,7 @@ impl<'a> Checker<'a> {
                         };
                         let _ = check_binop_types(op_str, &field_ty, &vt)?;
                     } else {
-                        check_type_compat(&field_ty, &vt, "=")?;
+                        check_declared_compat(&field_ty, &vt, "=")?;
                     }
                 }
                 Ok(None)
@@ -545,6 +610,9 @@ impl<'a> Checker<'a> {
                         return Err(LangError::SecretLeak(
                             "Route cannot return a secret value".into(),
                         ));
+                    }
+                    if let Some(declared) = &self.declared_ret {
+                        check_declared_compat(declared, &ty, "return")?;
                     }
                     Ok(Some(ty))
                 } else {
@@ -676,7 +744,7 @@ impl<'a> Checker<'a> {
                     let final_ty = match ty {
                         Some(ann) => {
                             let expected = StaticType::from_ann(ann);
-                            check_type_compat(&expected, &val_ty, "=")?;
+                            check_declared_compat(&expected, &val_ty, "=")?;
                             expected
                         }
                         None => val_ty,
@@ -881,9 +949,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let ret_ty = sig.return_type.clone();
+                let param_tys = sig.param_types.clone();
                 let mut arg_tys = Vec::with_capacity(args.len());
                 for arg in args {
                     arg_tys.push(self.check_expr(arg)?);
+                }
+                for (param_ty, arg_ty) in param_tys.iter().zip(arg_tys.iter()) {
+                    check_declared_compat(param_ty, arg_ty, "call argument")?;
                 }
                 match name.as_str() {
                     "abs" => Ok(arg_tys[0].clone()),
@@ -977,7 +1049,7 @@ impl<'a> Checker<'a> {
                 LangError::RuntimeError(format!("Unknown field `{fname}` on model `{name}`"))
             })?;
             let val_ty = self.check_expr(fexpr)?;
-            check_type_compat(&f_sig.ty, &val_ty, "=")?;
+            check_declared_compat(&f_sig.ty, &val_ty, "=")?;
         }
 
         for (fname, fsig) in &model.fields {
@@ -1118,6 +1190,25 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// Compatibility check for a *declared* destination (annotated binding, parameter, return type,
+/// or model field): besides the dimensional check, a secret value may only flow into a
+/// destination whose declared type is itself secret (or untyped).
+fn check_declared_compat(
+    expected: &StaticType,
+    actual: &StaticType,
+    op: &str,
+) -> Result<(), LangError> {
+    if !matches!(expected, StaticType::Unknown)
+        && actual.contains_secret()
+        && !expected.contains_secret()
+    {
+        return Err(LangError::SecretLeak(
+            "Cannot store a secret value in a non-secret declared type".into(),
+        ));
+    }
+    check_type_compat(expected, actual, op)
+}
+
 fn check_type_compat(expected: &StaticType, actual: &StaticType, op: &str) -> Result<(), LangError> {
     if matches!(expected, StaticType::Unknown) || matches!(actual, StaticType::Unknown) {
         return Ok(());
@@ -1186,7 +1277,9 @@ fn check_binop_types(
         }
         "*" => match (left.dim(), right.dim()) {
             (Some(ld), Some(rd)) => {
-                let d = ld.mul_dims(rd);
+                let d = ld
+                    .checked_mul_dims(rd)
+                    .ok_or_else(crate::value::dim_overflow_error)?;
                 if d.is_scalar() {
                     Ok(left.join(right))
                 } else {
@@ -1197,7 +1290,9 @@ fn check_binop_types(
         },
         "/" => match (left.dim(), right.dim()) {
             (Some(ld), Some(rd)) => {
-                let d = ld.div_dims(rd);
+                let d = ld
+                    .checked_div_dims(rd)
+                    .ok_or_else(crate::value::dim_overflow_error)?;
                 if d.is_scalar() {
                     if matches!(left, StaticType::Int) && matches!(right, StaticType::Int) {
                         Ok(StaticType::Int)

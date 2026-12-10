@@ -1,4 +1,5 @@
-//! Phase 3 GPU Compute (WGSL / `wgpu`) & NVIDIA CUDA `.cu` Emitter for Ahsare v3.0.0.
+//! GPU compute for Ahsare AI-DSL kernels: a WGSL emitter with a `wgpu` runner that checks its
+//! output against the CPU reference, and an NVIDIA CUDA `.cu` source emitter.
 
 mod cuda;
 mod runner;
@@ -13,9 +14,10 @@ pub use wgsl::emit_wgsl_shader;
 /// Returns `None` gracefully if no compatible GPU or software adapter is available
 /// (for example on headless CI runners).
 pub fn probe_gpu_adapter_info() -> Option<(String, String)> {
+    // Same selection policy as the benchmark runner, so `sysinfo` names the adapter that
+    // `gpu-bench` will actually use on machines with more than one GPU.
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
-    let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+    let adapter = runner::request_adapter(&instance).ok()?;
     let info = adapter.get_info();
     Some((info.name, format!("{:?}", info.backend)))
 }
@@ -39,6 +41,12 @@ pub enum GpuError {
     /// Failed to map or read back a GPU staging buffer.
     #[error("GPU buffer readback failed: {0}")]
     BufferReadback(String),
+    /// A buffer or dispatch exceeds what the GPU device permits.
+    #[error("GPU resource limit exceeded: {0}")]
+    ResourceLimit(String),
+    /// The GPU device reported a validation or out-of-memory error.
+    #[error("GPU device error: {0}")]
+    DeviceError(String),
     /// Kernel pipeline is invalid or uses operations unsupported on GPU.
     #[error("unsupported GPU pipeline: {0}")]
     UnsupportedPipeline(String),
@@ -65,7 +73,9 @@ pub struct GpuRunReport {
     pub hidden: usize,
     /// Combined WGSL shader source size in bytes.
     pub wgsl_bytes: usize,
-    /// Median (`p50`) GPU compute dispatch latency in microseconds.
+    /// Median (`p50`) host wall-clock latency of one dispatch in microseconds: command
+    /// encoding, submission, and waiting for GPU completion. Upload, shader compilation,
+    /// and readback are excluded and reported in their own fields.
     pub elapsed_us: u64,
     /// Number of untimed warmup dispatches executed prior to measurement.
     pub warmup_iters: usize,
@@ -75,6 +85,8 @@ pub struct GpuRunReport {
     pub p50_us: u64,
     /// 90th-percentile dispatch latency in microseconds.
     pub p90_us: u64,
+    /// 95th-percentile dispatch latency in microseconds.
+    pub p95_us: u64,
     /// 99th-percentile dispatch latency in microseconds.
     pub p99_us: u64,
     /// Minimum observed dispatch latency in microseconds.
@@ -85,6 +97,20 @@ pub struct GpuRunReport {
     pub mean_us: f64,
     /// Population standard deviation of dispatch latency in microseconds.
     pub std_dev_us: f64,
+    /// Number of compute passes submitted per dispatch (RMS, projections, softmax reductions).
+    pub compute_passes: usize,
+    /// One-off host time to create and upload all GPU buffers, in microseconds.
+    pub upload_us: u64,
+    /// One-off host time to compile the shader module and compute pipelines, in microseconds.
+    pub shader_compile_us: u64,
+    /// One-off host time to copy and map the output buffer back to the CPU, in microseconds.
+    pub readback_us: u64,
+    /// Minimum on-device execution time from GPU timestamp queries (`None` if unsupported).
+    pub gpu_time_min_us: Option<f64>,
+    /// Median on-device execution time from GPU timestamp queries (`None` if unsupported).
+    pub gpu_time_p50_us: Option<f64>,
+    /// 99th-percentile on-device execution time from GPU timestamp queries (`None` if unsupported).
+    pub gpu_time_p99_us: Option<f64>,
     /// Cosine similarity between GPU output and exact CPU reference.
     pub cosine_sim_vs_cpu: f64,
     /// Mean absolute error vs exact CPU reference.
@@ -158,6 +184,16 @@ mod tests {
                 .contains("@group(0) @binding(4) var<storage, read_write> hidden_buf: array<f32>;")
         );
         assert!(wgsl_silu.contains("@group(0) @binding(5) var<uniform> params: Params;"));
+        assert!(
+            wgsl_silu
+                .contains("@group(0) @binding(6) var<storage, read_write> row_scale: array<f32>;")
+        );
+        // The RMS reduction runs once per batch row in its own pass, never per output element.
+        assert!(wgsl_silu.contains("fn pass0_rms("));
+        assert_eq!(wgsl_silu.matches("inverseSqrt").count(), 1);
+        assert!(wgsl_silu.contains("//   pass0_rms -> dispatchWorkgroups("));
+        assert!(wgsl_silu.contains("//   pass1_w1 -> dispatchWorkgroups("));
+        assert!(wgsl_silu.contains("//   pass2_w2 -> dispatchWorkgroups("));
         assert!(wgsl_silu.contains("apply_silu"));
         assert!(wgsl_silu.contains("apply_identity"));
         assert!(wgsl_silu.contains("inverseSqrt"));
@@ -253,7 +289,9 @@ mod tests {
         assert!(cu.contains("const uint8_t* __restrict__ w2_packed"));
         assert!(cu.contains("float* __restrict__ out"));
         assert!(cu.contains("__shared__ float tile_buf[128];"));
-        assert!(cu.contains("extern \"C\" void launch_ahsare_cuda_ffn_bitnet("));
+        assert!(cu.contains("extern \"C\" int launch_ahsare_cuda_ffn_bitnet("));
+        assert!(cu.contains("return static_cast<int>(cudaGetLastError());"));
+        assert!(cu.contains("if (w2_packed == nullptr)"));
         assert!(cu.contains("rsqrtf("));
         assert!(cu.contains("ahsare_add_only_ternary"));
         assert!(cu.contains("ahsare_activate_silu"));
@@ -273,7 +311,7 @@ mod tests {
         let src_sm = "@tile(64) fn ffn_sm[B, D, H](x: f32[B, D], w1: t158[D, H]) -> f32[B, H]: rms(x) |> w1 |> softmax";
         let cu_sm = emit_cuda_kernel(&parse_ai_kernel(src_sm).unwrap()).unwrap();
         assert!(cu_sm.contains("ahsare_cuda_softmax_row"));
-        assert!(cu_sm.contains("out + b * hidden"));
+        assert!(cu_sm.contains("out + static_cast<size_t>(b) * static_cast<size_t>(hidden)"));
         assert!(!cu_sm.contains("malloc"));
         assert!(!cu_sm.contains("free"));
 
@@ -376,6 +414,17 @@ mod tests {
         assert!(rep.p99_us <= rep.max_us);
         assert!(rep.mean_us >= rep.min_us as f64);
         assert!(rep.std_dev_us >= 0.0 && rep.std_dev_us.is_finite());
+        assert!(rep.p90_us <= rep.p95_us && rep.p95_us <= rep.p99_us);
+        assert!(rep.compute_passes >= 2, "{label}: rms + at least one projection pass");
+        assert!(rep.shader_compile_us > 0, "{label}: shader compilation must be timed");
+        match (rep.gpu_time_min_us, rep.gpu_time_p50_us, rep.gpu_time_p99_us) {
+            (Some(min), Some(p50), Some(p99)) => {
+                assert!(min.is_finite() && min >= 0.0);
+                assert!(min <= p50 && p50 <= p99, "{label}: gpu timestamps out of order");
+            }
+            (None, None, None) => {}
+            other => panic!("{label}: partial GPU timestamp statistics: {other:?}"),
+        }
         assert_eq!(rep.nan_count, 0);
         assert_eq!(rep.inf_count, 0);
         assert!(
@@ -502,5 +551,254 @@ mod tests {
             assert!(!name.is_empty());
             assert!(!backend.is_empty());
         }
+    }
+
+    #[test]
+    fn test_dispatch_plan_matches_emitted_entry_points() {
+        use crate::wgsl::{inspect_kernel_pipeline, wgsl_dispatch_plan, WorkgroupCount};
+
+        let cases = [
+            (
+                "@tile(64) fn a[B,D,H](x:f32[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1",
+                vec!["pass0_rms", "pass1_w1"],
+            ),
+            (
+                "@tile(64) fn b[B,D,H](x:f32[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1 |> softmax",
+                vec!["pass0_rms", "pass1_w1", "pass1_softmax"],
+            ),
+            (
+                "@tile(64) fn c[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ silu) |> w2",
+                vec!["pass0_rms", "pass1_w1", "pass2_w2"],
+            ),
+            (
+                "@tile(64) fn d[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ softmax) |> (w2 ⊕ softmax)",
+                vec!["pass0_rms", "pass1_w1", "pass1_softmax", "pass2_w2", "pass2_softmax"],
+            ),
+        ];
+        for (src, expected) in cases {
+            let kernel = parse_ai_kernel(src).unwrap();
+            let (_ir, plan) = inspect_kernel_pipeline(&kernel).unwrap();
+            let steps = wgsl_dispatch_plan(&plan);
+            let names: Vec<&str> = steps.iter().map(|s| s.entry_point).collect();
+            assert_eq!(names, expected, "{src}");
+
+            // Every planned entry point exists in the shader, and the shader has no others.
+            let wgsl = emit_wgsl_shader(&kernel).unwrap();
+            for name in &names {
+                assert!(wgsl.contains(&format!("fn {name}(")), "missing `{name}` in {src}");
+            }
+            assert_eq!(wgsl.matches("@compute").count(), names.len(), "{src}");
+        }
+
+        // Workgroup counts cover every element exactly once (64 invocations per workgroup).
+        assert_eq!(WorkgroupCount::BatchRows.resolve(130, 7, 9), Some(3));
+        assert_eq!(WorkgroupCount::BatchTimesHidden.resolve(3, 65, 130), Some(7));
+        assert_eq!(WorkgroupCount::BatchTimesDim.resolve(3, 65, 130), Some(4));
+        assert_eq!(WorkgroupCount::OnePerBatchRow.resolve(5, 65, 130), Some(5));
+        assert_eq!(WorkgroupCount::BatchTimesHidden.resolve(usize::MAX, 2, 2), None);
+    }
+
+    #[test]
+    fn test_device_limits_reject_oversized_buffers_and_dispatches() {
+        use crate::runner::check_device_limits;
+
+        let limits = wgpu::Limits {
+            max_storage_buffer_binding_size: 1024,
+            max_buffer_size: 4096,
+            max_compute_workgroups_per_dimension: 16,
+            ..wgpu::Limits::default()
+        };
+        check_device_limits(&limits, &[("x", 1024)], &[("pass1_w1", 16)]).unwrap();
+
+        let err = check_device_limits(&limits, &[("x", 512), ("hidden_buf", 1025)], &[]).unwrap_err();
+        match err {
+            GpuError::ResourceLimit(msg) => assert!(msg.contains("hidden_buf"), "{msg}"),
+            other => panic!("expected ResourceLimit, got {other}"),
+        }
+
+        let err = check_device_limits(&limits, &[], &[("pass2_w2", 17)]).unwrap_err();
+        match err {
+            GpuError::ResourceLimit(msg) => assert!(msg.contains("pass2_w2"), "{msg}"),
+            other => panic!("expected ResourceLimit, got {other}"),
+        }
+    }
+
+    #[test]
+    fn test_gpu_runner_rejects_signature_violations_before_touching_the_device() {
+        // `w1: t158[D, D]` forces dim == hidden; a rectangular weight must be refused.
+        let square = parse_ai_kernel(
+            "@tile(64) fn sq[B,D](x:f32[B,D], w1:t158[D,D]) -> f32[B,D]: rms(x) |> w1",
+        )
+        .unwrap();
+        let w_rect = BitMat158::from_f32_absmean(
+            &DenseMatF32::deterministic_init(8, 12, 1).data,
+            8,
+            12,
+        )
+        .unwrap();
+        let x = make_test_vec(2 * 8, 9);
+        let err = run_kernel_wgsl_benchmark(&square, &w_rect, None, &x, 2).unwrap_err();
+        assert!(
+            matches!(err, GpuError::UnsupportedPipeline(_) | GpuError::DimensionMismatch(_)),
+            "unexpected error: {err}"
+        );
+
+        // A two-projection kernel without its second weight is a caller error, not a panic.
+        let two = parse_ai_kernel(
+            "@tile(64) fn two[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> w1 |> w2",
+        )
+        .unwrap();
+        let err = run_kernel_wgsl_benchmark(&two, &w_rect, None, &x, 2).unwrap_err();
+        assert!(matches!(err, GpuError::DimensionMismatch(_)), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_cuda_launch_guards_follow_the_kernel_signature() {
+        // One symbol for both roles: the wrapper must refuse dim != hidden.
+        let cu_sq = emit_cuda_kernel(
+            &parse_ai_kernel(
+                "@tile(64) fn sq[B,D](x:f32[B,D], w1:t158[D,D], w2:t158[D,D]) -> f32[B,D]: rms(x) |> w1 |> w2",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(cu_sq.contains("if (dim != hidden) {"));
+
+        // Literal dimensions are pinned at launch time.
+        let cu_lit = emit_cuda_kernel(
+            &parse_ai_kernel(
+                "@tile(32) fn lit[B,H](x:f32[B,24], w1:t158[24,H]) -> f32[B,H]: rms(x) |> w1",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(cu_lit.contains("if (dim != 24) {"));
+        assert!(!cu_lit.contains("if (w2_packed == nullptr)"));
+
+        // Distinct symbols add no cross-dimension guard.
+        let cu_free = emit_cuda_kernel(
+            &parse_ai_kernel(
+                "@tile(64) fn ffn[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> w1 |> w2",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!cu_free.contains("if (dim != hidden)"));
+        assert!(!cu_free.contains("cudaErrorInvalidConfiguration"));
+
+        // Softmax-first keeps the hidden row in dynamic shared memory and bounds it:
+        // 48 KiB - 2 KiB reduction scratch - 64 * 4 tile bytes = 46848 bytes = 11712 floats.
+        let cu_sm = emit_cuda_kernel(
+            &parse_ai_kernel(
+                "@tile(64) fn sm[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ softmax) |> w2",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(cu_sm.contains("if (hidden > 11712) {"));
+        assert!(cu_sm.contains("cudaErrorInvalidConfiguration"));
+
+        // A tile that cannot fit in shared memory is rejected when the kernel is emitted. The
+        // parser only admits small tiles, so build the oversized kernel value directly.
+        let mut huge_tile = parse_ai_kernel(
+            "@tile(64) fn big[B,D,H](x:f32[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1",
+        )
+        .unwrap();
+        huge_tile.tile_size = 20_000;
+        assert!(matches!(
+            emit_cuda_kernel(&huge_tile),
+            Err(GpuError::UnsupportedPipeline(_))
+        ));
+    }
+
+    /// Minimal stand-in for `cuda_runtime.h`, enough for clang's CUDA front end to parse and
+    /// type-check the generated translation unit without an installed CUDA toolkit.
+    #[cfg(target_os = "linux")]
+    const CUDA_STUB_HEADER: &str = r#"#pragma once
+#include <stddef.h>
+#define __global__ __attribute__((global))
+#define __device__ __attribute__((device))
+#define __host__ __attribute__((host))
+#define __shared__ __attribute__((shared))
+#define __forceinline__ __attribute__((always_inline))
+struct dim3 {
+    unsigned int x, y, z;
+    __host__ __device__ dim3(unsigned int vx = 1, unsigned int vy = 1, unsigned int vz = 1) : x(vx), y(vy), z(vz) {}
+};
+struct uint3 { unsigned int x, y, z; };
+typedef struct CUstream_st* cudaStream_t;
+enum cudaError { cudaSuccess = 0, cudaErrorInvalidValue = 1, cudaErrorInvalidConfiguration = 9 };
+typedef enum cudaError cudaError_t;
+extern "C" cudaError_t cudaGetLastError(void);
+extern "C" int cudaConfigureCall(dim3 grid, dim3 block, size_t shared = 0, cudaStream_t stream = 0);
+extern "C" unsigned __cudaPushCallConfiguration(dim3 grid, dim3 block, size_t shared = 0, void* stream = 0);
+extern const __device__ uint3 threadIdx;
+extern const __device__ uint3 blockIdx;
+extern const __device__ dim3 blockDim;
+__device__ float rsqrtf(float);
+__device__ float expf(float);
+__device__ float tanhf(float);
+"#;
+
+    /// The generated source is platform independent, so one host OS is enough to check it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_emitted_cuda_passes_clang_cuda_front_end() {
+        use std::process::Command;
+
+        let dir = std::env::temp_dir().join(format!("ahsare_cuda_syntax_{}", std::process::id()));
+        let stub_dir = dir.join("stub");
+        std::fs::create_dir_all(&stub_dir).unwrap();
+        std::fs::write(stub_dir.join("cuda_runtime.h"), CUDA_STUB_HEADER).unwrap();
+
+        let check = |file: &std::path::Path| {
+            Command::new("clang")
+                .args(["-x", "cuda", "-nocudainc", "-nocudalib", "-fsyntax-only", "-I"])
+                .arg(&stub_dir)
+                .arg(file)
+                .output()
+        };
+
+        // Probe: skip when clang is missing or was built without the CUDA front end.
+        let probe = dir.join("probe.cu");
+        std::fs::write(
+            &probe,
+            "#include <cuda_runtime.h>\n__global__ void probe_kernel(float* p) { p[threadIdx.x] = 0.0f; }\n",
+        )
+        .unwrap();
+        match check(&probe) {
+            Ok(out) if out.status.success() => {}
+            _ => {
+                eprintln!("[cuda syntax] skipped: clang with CUDA front end is not available");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        }
+
+        let kernels = [
+            "@tile(128) fn ffn_bitnet[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> w1 +^ silu |> w2",
+            "@tile(64) fn ident[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> w1 |> w2",
+            "@tile(64) fn one[B,D,H](x:f32[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1",
+            "@tile(64) fn one_sm[B,D,H](x:f32[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1 |> softmax",
+            "@tile(64) fn two_act[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ relu) |> (w2 ⊕ sigmoid)",
+            "@tile(64) fn gelu_tanh[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ gelu) |> (w2 ⊕ tanh)",
+            "@tile(64) fn sm_first[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ softmax) |> w2",
+            "@tile(64) fn sm_both[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ softmax) |> (w2 ⊕ softmax)",
+            "@tile(64) fn sm_last[B,D,H](x:f32[B,D], w1:t158[D,H], w2:t158[H,D]) -> f32[B,D]: rms(x) |> w1 |> (w2 ⊕ softmax)",
+            "@tile(64) fn sq[B,D](x:f32[B,D], w1:t158[D,D], w2:t158[D,D]) -> f32[B,D]: rms(x) |> (w1 ⊕ silu) |> w2",
+            "@tile(32) fn lit[B,H](x:f32[B,24], w1:t158[24,H]) -> f32[B,H]: rms(x) |> w1 |> softmax",
+        ];
+        for (i, src) in kernels.iter().enumerate() {
+            let cu = emit_cuda_kernel(&parse_ai_kernel(src).unwrap()).unwrap();
+            let file = dir.join(format!("kernel_{i}.cu"));
+            std::fs::write(&file, &cu).unwrap();
+            let out = check(&file).unwrap();
+            assert!(
+                out.status.success(),
+                "clang rejected the CUDA emitted for `{src}`:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

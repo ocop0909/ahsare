@@ -212,10 +212,8 @@ pub fn run_repl() -> io::Result<()> {
         let mut line = String::new();
         let bytes = reader.read_line(&mut line)?;
         if bytes == 0 {
-            if !buffer.trim().is_empty() {
-                if handle_outcome(session.eval_input(&buffer)) {
-                    break;
-                }
+            if !buffer.trim().is_empty() && handle_outcome(session.eval_input(&buffer)) {
+                break;
             }
             println!();
             break;

@@ -32,8 +32,14 @@ pub fn lower_to_binary_ast(program: &surf::Program, module_name: &str) -> AstMod
 }
 
 /// Computes an aggregate semantic [`NodeHash`] for the entire [`surf::Program`].
+///
+/// Source line numbers are not part of a program's meaning, so they are erased before the
+/// declarations are hashed: adding a comment or blank line never changes the hash.
 pub fn program_semantic_hash(program: &surf::Program) -> NodeHash {
     let module = lower_to_binary_ast(program, "module");
+    let mut program = program.clone();
+    erase_program_lines(&mut program);
+    let program = &program;
     let mut buf = Vec::new();
     buf.extend_from_slice(b"ahsare.lang.Program.v1");
 
@@ -549,4 +555,246 @@ fn lookup_debruijn(env: &[String], name: &str) -> Option<u32> {
         .rev()
         .position(|n| n == name)
         .map(|pos| pos as u32)
+}
+
+fn erase_program_lines(program: &mut surf::Program) {
+    for m in &mut program.models {
+        m.line = 0;
+        for field in &mut m.fields {
+            field.line = 0;
+            if let Some(def) = &mut field.default {
+                erase_expr_lines(def);
+            }
+        }
+    }
+    for g in &mut program.globals {
+        g.line = 0;
+        erase_expr_lines(&mut g.init);
+    }
+    for v in &mut program.views {
+        v.line = 0;
+        erase_ui_lines(&mut v.body);
+    }
+    for r in &mut program.routes {
+        r.line = 0;
+        erase_stmts_lines(&mut r.body);
+    }
+    erase_stmts_lines(&mut program.top_stmts);
+}
+
+fn erase_stmts_lines(stmts: &mut [surf::Stmt]) {
+    for stmt in stmts {
+        erase_stmt_lines(stmt);
+    }
+}
+
+fn erase_stmt_lines(stmt: &mut surf::Stmt) {
+    match stmt {
+        surf::Stmt::Let { value, line, .. }
+        | surf::Stmt::Assign { value, line, .. }
+        | surf::Stmt::CompoundAssign { value, line, .. } => {
+            *line = 0;
+            erase_expr_lines(value);
+        }
+        surf::Stmt::IndexAssign {
+            target,
+            index,
+            value,
+            line,
+            ..
+        } => {
+            *line = 0;
+            erase_expr_lines(target);
+            erase_expr_lines(index);
+            erase_expr_lines(value);
+        }
+        surf::Stmt::FieldAssign {
+            target,
+            value,
+            line,
+            ..
+        } => {
+            *line = 0;
+            erase_expr_lines(target);
+            erase_expr_lines(value);
+        }
+        surf::Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            line,
+        } => {
+            *line = 0;
+            erase_expr_lines(cond);
+            erase_stmts_lines(then_body);
+            erase_stmts_lines(else_body);
+        }
+        surf::Stmt::While { cond, body, line } => {
+            *line = 0;
+            erase_expr_lines(cond);
+            erase_stmts_lines(body);
+        }
+        surf::Stmt::For {
+            iter, body, line, ..
+        } => {
+            *line = 0;
+            erase_expr_lines(iter);
+            erase_stmts_lines(body);
+        }
+        surf::Stmt::Return { value, line } => {
+            *line = 0;
+            if let Some(v) = value {
+                erase_expr_lines(v);
+            }
+        }
+        surf::Stmt::Expr { expr, line } => {
+            *line = 0;
+            erase_expr_lines(expr);
+        }
+    }
+}
+
+fn erase_ui_lines(stmts: &mut [surf::UiStmt]) {
+    for stmt in stmts {
+        match stmt {
+            surf::UiStmt::Title { expr, line }
+            | surf::UiStmt::Text { expr, line }
+            | surf::UiStmt::Badge { expr, line } => {
+                *line = 0;
+                erase_expr_lines(expr);
+            }
+            surf::UiStmt::Button {
+                label,
+                action,
+                line,
+            } => {
+                *line = 0;
+                erase_expr_lines(label);
+                let surf::ButtonAction::Stmts(body) = action;
+                erase_stmts_lines(body);
+            }
+            surf::UiStmt::Slider {
+                label,
+                min,
+                max,
+                line,
+                ..
+            } => {
+                *line = 0;
+                erase_expr_lines(label);
+                erase_expr_lines(min);
+                erase_expr_lines(max);
+            }
+            surf::UiStmt::Progress {
+                label,
+                value,
+                max,
+                line,
+            } => {
+                *line = 0;
+                erase_expr_lines(label);
+                erase_expr_lines(value);
+                erase_expr_lines(max);
+            }
+            surf::UiStmt::Container { children, line, .. } => {
+                *line = 0;
+                erase_ui_lines(children);
+            }
+            surf::UiStmt::If {
+                cond,
+                then_body,
+                else_body,
+                line,
+            } => {
+                *line = 0;
+                erase_expr_lines(cond);
+                erase_ui_lines(then_body);
+                erase_ui_lines(else_body);
+            }
+            surf::UiStmt::Stmt(inner) => erase_stmt_lines(inner),
+        }
+    }
+}
+
+fn erase_expr_lines(expr: &mut surf::Expr) {
+    match expr {
+        surf::Expr::IntLit(_, line)
+        | surf::Expr::FloatLit(_, line)
+        | surf::Expr::BoolLit(_, line)
+        | surf::Expr::StrLit(_, line)
+        | surf::Expr::UnitLit(line)
+        | surf::Expr::Var(_, line) => *line = 0,
+        surf::Expr::QtyLit { line, .. } => *line = 0,
+        surf::Expr::StrInterp(parts, line) => {
+            *line = 0;
+            for part in parts {
+                if let surf::InterpPart::Expr(inner) = part {
+                    erase_expr_lines(inner);
+                }
+            }
+        }
+        surf::Expr::Unary { expr, line, .. } | surf::Expr::Secret { expr, line } => {
+            *line = 0;
+            erase_expr_lines(expr);
+        }
+        surf::Expr::Binary {
+            left, right, line, ..
+        } => {
+            *line = 0;
+            erase_expr_lines(left);
+            erase_expr_lines(right);
+        }
+        surf::Expr::Call { args, line, .. } | surf::Expr::Print { args, line } => {
+            *line = 0;
+            for arg in args {
+                erase_expr_lines(arg);
+            }
+        }
+        surf::Expr::ListLit(items, line) => {
+            *line = 0;
+            for item in items {
+                erase_expr_lines(item);
+            }
+        }
+        surf::Expr::MapLit(entries, line) => {
+            *line = 0;
+            for (k, v) in entries {
+                erase_expr_lines(k);
+                erase_expr_lines(v);
+            }
+        }
+        surf::Expr::Range { start, end, line } => {
+            *line = 0;
+            erase_expr_lines(start);
+            erase_expr_lines(end);
+        }
+        surf::Expr::Index {
+            target,
+            index,
+            line,
+        } => {
+            *line = 0;
+            erase_expr_lines(target);
+            erase_expr_lines(index);
+        }
+        surf::Expr::FieldAccess { target, line, .. } => {
+            *line = 0;
+            erase_expr_lines(target);
+        }
+        surf::Expr::MethodCall {
+            target, args, line, ..
+        } => {
+            *line = 0;
+            erase_expr_lines(target);
+            for arg in args {
+                erase_expr_lines(arg);
+            }
+        }
+        surf::Expr::ModelInit { fields, line, .. } => {
+            *line = 0;
+            for (_, value) in fields {
+                erase_expr_lines(value);
+            }
+        }
+    }
 }

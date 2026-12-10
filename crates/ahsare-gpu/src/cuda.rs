@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use ahsare_ai_dsl::{Activation, AiKernel};
+use ahsare_ai_dsl::{is_literal_dim, Activation, AiKernel, TensorIr};
 
 use crate::wgsl::inspect_kernel_pipeline;
 use crate::GpuError;
@@ -20,6 +20,51 @@ fn sanitize_c_ident(name: &str) -> String {
         out.push_str("kernel");
     }
     out
+}
+
+/// Threads per block used by the generated launch wrapper. The in-kernel tree reductions
+/// (`rms_reduce`, `smem`) are sized for exactly this many threads and need a power of two.
+const CUDA_BLOCK_THREADS: usize = 256;
+
+/// Default per-block shared-memory ceiling on every CUDA-capable device (48 KiB). Larger
+/// opt-in ceilings exist on newer hardware, but the generated code never requests them.
+const CUDA_SHARED_MEMORY_BYTES: usize = 48 * 1024;
+
+/// Static shared memory the kernel always reserves besides `tile_buf`: the RMS reduction
+/// scratch and the softmax reduction scratch, one `float` per thread each.
+const CUDA_REDUCTION_SMEM_BYTES: usize = 2 * CUDA_BLOCK_THREADS * std::mem::size_of::<f32>();
+
+/// Emits the launch-time checks that tie the runtime `batch`/`dim`/`hidden` arguments to the
+/// kernel signature: literal dimensions must match exactly and a symbol that is used for two
+/// roles forces both arguments to be equal.
+fn cuda_signature_guards(ir: &TensorIr) -> String {
+    let roles = [
+        ("batch", ir.batch_symbol.as_str()),
+        ("dim", ir.dim_symbol.as_str()),
+        ("hidden", ir.hidden_symbol.as_str()),
+    ];
+    let mut guards = String::new();
+    for (var, symbol) in roles {
+        if is_literal_dim(symbol) {
+            let _ = writeln!(
+                guards,
+                "    if ({var} != {symbol}) {{\n        return static_cast<int>(cudaErrorInvalidValue);\n    }}"
+            );
+        }
+    }
+    for i in 0..roles.len() {
+        for j in (i + 1)..roles.len() {
+            let (var_a, sym_a) = roles[i];
+            let (var_b, sym_b) = roles[j];
+            if sym_a == sym_b && !is_literal_dim(sym_a) {
+                let _ = writeln!(
+                    guards,
+                    "    if ({var_a} != {var_b}) {{\n        return static_cast<int>(cudaErrorInvalidValue);\n    }}"
+                );
+            }
+        }
+    }
+    guards
 }
 
 fn cuda_activation_helper(act: Activation) -> Option<(&'static str, &'static str)> {
@@ -103,17 +148,42 @@ const CUDA_SOFTMAX_ROW_FN: &str = r#"__device__ __forceinline__ void ahsare_cuda
 /// row-wise shared-memory softmax (`ahsare_cuda_softmax_row`), exact sequential
 /// `act1` and `act2` activations, and a `launch_ahsare_cuda_{name}` host wrapper
 /// with zero heap allocation.
+///
+/// The wrapper returns `0` on success and a `cudaError_t` value otherwise: it rejects null
+/// pointers, non-positive sizes, sizes that contradict the kernel signature (literal
+/// dimensions, one symbol used for two roles), a hidden row that does not fit the dynamic
+/// shared memory of the softmax-first path, and any error the launch itself reports.
+/// A `@tile` size that cannot fit in CUDA shared memory is rejected at emission time.
 pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
     let (ir, plan) = inspect_kernel_pipeline(kernel)?;
     let name = sanitize_c_ident(&ir.name);
     let tile_size = ir.tile_size.max(1);
+
+    let tile_bytes = tile_size
+        .checked_mul(std::mem::size_of::<f32>())
+        .filter(|bytes| *bytes <= CUDA_SHARED_MEMORY_BYTES - CUDA_REDUCTION_SMEM_BYTES)
+        .ok_or_else(|| {
+            GpuError::UnsupportedPipeline(format!(
+                "@tile({tile_size}) does not fit the {CUDA_SHARED_MEMORY_BYTES}-byte CUDA shared-memory budget \
+                 (at most {} elements after the reduction scratch)",
+                (CUDA_SHARED_MEMORY_BYTES - CUDA_REDUCTION_SMEM_BYTES) / std::mem::size_of::<f32>()
+            ))
+        })?;
+    // Floats left for the dynamically sized hidden row of the softmax-first two-projection path.
+    let dynamic_smem_floats = (CUDA_SHARED_MEMORY_BYTES - CUDA_REDUCTION_SMEM_BYTES - tile_bytes)
+        / std::mem::size_of::<f32>();
 
     let mut cu = String::with_capacity(6144);
     let _ = writeln!(
         cu,
         "// Ahsare NVIDIA CUDA Kernel (zero heap allocation, SRAM-tiled add-only 1.58-bit ternary)\n\
          // kernel: {name} | tile_size: {tile_size} | projections: {projs} | act1: {act1} | act2: {act2}\n\
+         // dims: batch={batch_sym} dim={dim_sym} hidden={hidden_sym} | output: out[batch * {out_cols}]\n\
+         // launch: one block per batch row, {CUDA_BLOCK_THREADS} threads per block (the reductions need this\n\
+         // power-of-two block size). Always call launch_ahsare_cuda_{name}; it returns 0 on success\n\
+         // or a cudaError_t value when the arguments or the device reject the launch.\n\
          #include <cuda_runtime.h>\n\
+         #include <stddef.h>\n\
          #include <stdint.h>\n\
          #include <math.h>\n\
          \n\
@@ -128,6 +198,10 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
         projs = plan.projection_count,
         act1 = plan.act1,
         act2 = plan.act2,
+        batch_sym = ir.batch_symbol,
+        dim_sym = ir.dim_symbol,
+        hidden_sym = ir.hidden_symbol,
+        out_cols = if plan.projection_count == 1 { "hidden" } else { "dim" },
     );
 
     let mut emitted_acts = Vec::with_capacity(2);
@@ -158,7 +232,7 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
     let rms_block = if plan.has_rms {
         format!(
             "\
-    __shared__ float rms_reduce[256];
+    __shared__ float rms_reduce[{CUDA_BLOCK_THREADS}];
     float local_sq = 0.0f;
     for (int i = tid; i < dim; i += blockDim.x) {{
         const float v = x_row[i];
@@ -190,8 +264,8 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
             "\
     (void)w2_packed;
     (void)w2_scale;
-    float* __restrict__ out_row = out + b * hidden;
-    const int w1_row_bytes = (hidden + 3) >> 2;
+    float* __restrict__ out_row = out + static_cast<size_t>(b) * static_cast<size_t>(hidden);
+    const size_t w1_row_bytes = (static_cast<size_t>(hidden) + 3u) >> 2;
     for (int h0 = 0; h0 < hidden; h0 += {tile_size}) {{
         const int rem = hidden - h0;
         const int tile_len = rem < {tile_size} ? rem : {tile_size};
@@ -200,7 +274,7 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
             float acc = 0.0f;
             for (int r = 0; r < dim; ++r) {{
                 const float x_norm = x_row[r] * inv_rms;
-                const uint8_t packed_byte = w1_packed[r * w1_row_bytes + (h >> 2)];
+                const uint8_t packed_byte = w1_packed[static_cast<size_t>(r) * w1_row_bytes + static_cast<size_t>(h >> 2)];
                 const uint8_t code = (packed_byte >> ((h & 3) * 2)) & 0x03u;
                 acc = ahsare_add_only_ternary(acc, x_norm, code);
             }}
@@ -224,15 +298,15 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
             "\
     (void)tile_buf;
     extern __shared__ float hidden_smem[];
-    float* __restrict__ out_row = out + b * dim;
-    const int w1_row_bytes = (hidden + 3) >> 2;
-    const int w2_row_bytes = (dim + 3) >> 2;
+    float* __restrict__ out_row = out + static_cast<size_t>(b) * static_cast<size_t>(dim);
+    const size_t w1_row_bytes = (static_cast<size_t>(hidden) + 3u) >> 2;
+    const size_t w2_row_bytes = (static_cast<size_t>(dim) + 3u) >> 2;
 
     for (int h = tid; h < hidden; h += blockDim.x) {{
         float acc = 0.0f;
         for (int r = 0; r < dim; ++r) {{
             const float x_norm = x_row[r] * inv_rms;
-            const uint8_t packed_byte = w1_packed[r * w1_row_bytes + (h >> 2)];
+            const uint8_t packed_byte = w1_packed[static_cast<size_t>(r) * w1_row_bytes + static_cast<size_t>(h >> 2)];
             const uint8_t code = (packed_byte >> ((h & 3) * 2)) & 0x03u;
             acc = ahsare_add_only_ternary(acc, x_norm, code);
         }}
@@ -244,7 +318,7 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
     for (int d = tid; d < dim; d += blockDim.x) {{
         float acc = 0.0f;
         for (int h = 0; h < hidden; ++h) {{
-            const uint8_t packed_byte = w2_packed[h * w2_row_bytes + (d >> 2)];
+            const uint8_t packed_byte = w2_packed[static_cast<size_t>(h) * w2_row_bytes + static_cast<size_t>(d >> 2)];
             const uint8_t code = (packed_byte >> ((d & 3) * 2)) & 0x03u;
             acc = ahsare_add_only_ternary(acc, hidden_smem[h], code);
         }}
@@ -260,14 +334,14 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
         };
         format!(
             "\
-    float* __restrict__ out_row = out + b * dim;
+    float* __restrict__ out_row = out + static_cast<size_t>(b) * static_cast<size_t>(dim);
     for (int d = tid; d < dim; d += blockDim.x) {{
         out_row[d] = 0.0f;
     }}
     __syncthreads();
 
-    const int w1_row_bytes = (hidden + 3) >> 2;
-    const int w2_row_bytes = (dim + 3) >> 2;
+    const size_t w1_row_bytes = (static_cast<size_t>(hidden) + 3u) >> 2;
+    const size_t w2_row_bytes = (static_cast<size_t>(dim) + 3u) >> 2;
 
     for (int h0 = 0; h0 < hidden; h0 += {tile_size}) {{
         const int rem = hidden - h0;
@@ -277,7 +351,7 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
             float acc = 0.0f;
             for (int r = 0; r < dim; ++r) {{
                 const float x_norm = x_row[r] * inv_rms;
-                const uint8_t packed_byte = w1_packed[r * w1_row_bytes + (h >> 2)];
+                const uint8_t packed_byte = w1_packed[static_cast<size_t>(r) * w1_row_bytes + static_cast<size_t>(h >> 2)];
                 const uint8_t code = (packed_byte >> ((h & 3) * 2)) & 0x03u;
                 acc = ahsare_add_only_ternary(acc, x_norm, code);
             }}
@@ -289,7 +363,7 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
             float acc = 0.0f;
             for (int t = 0; t < tile_len; ++t) {{
                 const int h = h0 + t;
-                const uint8_t packed_byte = w2_packed[h * w2_row_bytes + (d >> 2)];
+                const uint8_t packed_byte = w2_packed[static_cast<size_t>(h) * w2_row_bytes + static_cast<size_t>(d >> 2)];
                 const uint8_t code = (packed_byte >> ((d & 3) * 2)) & 0x03u;
                 acc = ahsare_add_only_ternary(acc, tile_buf[t], code);
             }}
@@ -304,11 +378,27 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
         )
     };
 
-    let launch_smem = if plan.projection_count == 2 && plan.act1 == Activation::Softmax {
+    let softmax_first = plan.projection_count == 2 && plan.act1 == Activation::Softmax;
+    let launch_smem = if softmax_first {
         "static_cast<size_t>(hidden) * sizeof(float)"
     } else {
         "0"
     };
+    let mut launch_guards = cuda_signature_guards(&ir);
+    if plan.projection_count == 2 {
+        launch_guards.push_str(
+            "    if (w2_packed == nullptr) {\n        return static_cast<int>(cudaErrorInvalidValue);\n    }\n",
+        );
+    }
+    if softmax_first {
+        let _ = writeln!(
+            launch_guards,
+            "    // The hidden row lives in dynamic shared memory; larger rows cannot be launched.\n\
+             \x20   if (hidden > {dynamic_smem_floats}) {{\n\
+             \x20       return static_cast<int>(cudaErrorInvalidConfiguration);\n\
+             \x20   }}"
+        );
+    }
 
     let _ = writeln!(
         cu,
@@ -330,12 +420,12 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
          \x20   }}\n\
          \n\
          \x20   __shared__ float tile_buf[{tile_size}];\n\
-         \x20   const float* __restrict__ x_row = x + b * dim;\n\
+         \x20   const float* __restrict__ x_row = x + static_cast<size_t>(b) * static_cast<size_t>(dim);\n\
          {rms_block}\n\
          {stage_body}\n\
          }}\n\
          \n\
-         extern \"C\" void launch_ahsare_cuda_{name}(\n\
+         extern \"C\" int launch_ahsare_cuda_{name}(\n\
          \x20   const float* x,\n\
          \x20   const uint8_t* w1_packed,\n\
          \x20   const uint8_t* w2_packed,\n\
@@ -347,14 +437,19 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
          \x20   float w2_scale,\n\
          \x20   cudaStream_t stream\n\
          ) {{\n\
-         \x20   if (batch <= 0 || dim <= 0 || hidden <= 0) {{\n\
-         \x20       return;\n\
+         \x20   if (x == nullptr || w1_packed == nullptr || out == nullptr) {{\n\
+         \x20       return static_cast<int>(cudaErrorInvalidValue);\n\
          \x20   }}\n\
+         \x20   if (batch <= 0 || dim <= 0 || hidden <= 0) {{\n\
+         \x20       return static_cast<int>(cudaErrorInvalidValue);\n\
+         \x20   }}\n\
+         {launch_guards}\
          \x20   const dim3 grid(static_cast<unsigned int>(batch), 1u, 1u);\n\
-         \x20   const dim3 block(256u, 1u, 1u);\n\
+         \x20   const dim3 block({CUDA_BLOCK_THREADS}u, 1u, 1u);\n\
          \x20   ahsare_cuda_{name}<<<grid, block, {launch_smem}, stream>>>(\n\
          \x20       x, w1_packed, w2_packed, out, batch, dim, hidden, w1_scale, w2_scale\n\
          \x20   );\n\
+         \x20   return static_cast<int>(cudaGetLastError());\n\
          }}"
     );
 

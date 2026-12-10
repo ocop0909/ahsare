@@ -114,6 +114,82 @@ pub(crate) fn inspect_pipeline_ir(ir: &TensorIr) -> Result<PipelinePlan, GpuErro
     })
 }
 
+/// Number of workgroups an entry point must be dispatched with (`workgroup_size` is 64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkgroupCount {
+    /// `ceil(batch / 64)`: one invocation per batch row.
+    BatchRows,
+    /// `ceil(batch * hidden / 64)`: one invocation per hidden activation.
+    BatchTimesHidden,
+    /// `ceil(batch * dim / 64)`: one invocation per output element.
+    BatchTimesDim,
+    /// `batch`: one whole workgroup cooperates on each batch row.
+    OnePerBatchRow,
+}
+
+impl WorkgroupCount {
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            Self::BatchRows => "ceil(batch / 64)",
+            Self::BatchTimesHidden => "ceil(batch * hidden / 64)",
+            Self::BatchTimesDim => "ceil(batch * dim / 64)",
+            Self::OnePerBatchRow => "batch",
+        }
+    }
+
+    /// Resolves the count for concrete sizes, or `None` on arithmetic overflow.
+    pub(crate) fn resolve(self, batch: usize, dim: usize, hidden: usize) -> Option<usize> {
+        match self {
+            Self::BatchRows => Some(batch.div_ceil(64)),
+            Self::BatchTimesHidden => batch.checked_mul(hidden).map(|n| n.div_ceil(64)),
+            Self::BatchTimesDim => batch.checked_mul(dim).map(|n| n.div_ceil(64)),
+            Self::OnePerBatchRow => Some(batch),
+        }
+    }
+}
+
+/// One compute pass of the emitted shader: its entry point and dispatch size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DispatchStep {
+    pub entry_point: &'static str,
+    pub workgroups: WorkgroupCount,
+}
+
+/// Ordered list of compute passes for `plan`. The emitted shader header documents exactly this
+/// list and the runner executes exactly this list, so the two cannot drift apart.
+pub(crate) fn wgsl_dispatch_plan(plan: &PipelinePlan) -> Vec<DispatchStep> {
+    let mut steps = Vec::with_capacity(5);
+    if plan.has_rms {
+        steps.push(DispatchStep {
+            entry_point: "pass0_rms",
+            workgroups: WorkgroupCount::BatchRows,
+        });
+    }
+    steps.push(DispatchStep {
+        entry_point: "pass1_w1",
+        workgroups: WorkgroupCount::BatchTimesHidden,
+    });
+    if plan.act1 == Activation::Softmax {
+        steps.push(DispatchStep {
+            entry_point: "pass1_softmax",
+            workgroups: WorkgroupCount::OnePerBatchRow,
+        });
+    }
+    if plan.projection_count == 2 {
+        steps.push(DispatchStep {
+            entry_point: "pass2_w2",
+            workgroups: WorkgroupCount::BatchTimesDim,
+        });
+        if plan.act2 == Activation::Softmax {
+            steps.push(DispatchStep {
+                entry_point: "pass2_softmax",
+                workgroups: WorkgroupCount::OnePerBatchRow,
+            });
+        }
+    }
+    steps
+}
+
 fn wgsl_activation_helper(act: Activation) -> Option<(&'static str, &'static str)> {
     match act {
         Activation::Identity => Some(("identity", "    return v;")),
@@ -197,9 +273,28 @@ fn {fn_name}(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
 /// Emits a standalone WebGPU WGSL compute shader (`@compute @workgroup_size(64)`)
 /// lowered from the [`AiKernel`]'s [`TensorIr`] with zero heap allocation,
 /// `O(2 * B * D * H)` multi-pass execution via `@binding(4) hidden_buf`,
-/// 2-bit ternary unpacking, RMSNorm, and exact sequential activations.
+/// a single per-row RMSNorm reduction cached in `@binding(6) row_scale`,
+/// 2-bit ternary unpacking, and exact sequential activations.
+///
+/// The shader header lists the compute passes in dispatch order together with the workgroup
+/// count each one needs; softmax passes use one workgroup per batch row.
 pub fn emit_wgsl_shader(kernel: &AiKernel) -> Result<String, GpuError> {
     let (ir, plan) = inspect_kernel_pipeline(kernel)?;
+
+    let dim_note = if ir.dim_symbol == ir.hidden_symbol {
+        " (signature requires dim == hidden)"
+    } else {
+        ""
+    };
+    let mut dispatch_plan = String::new();
+    for step in wgsl_dispatch_plan(&plan) {
+        let _ = writeln!(
+            dispatch_plan,
+            "//   {} -> dispatchWorkgroups({})",
+            step.entry_point,
+            step.workgroups.describe()
+        );
+    }
 
     let mut shader = String::with_capacity(4096);
     let _ = writeln!(
@@ -207,6 +302,10 @@ pub fn emit_wgsl_shader(kernel: &AiKernel) -> Result<String, GpuError> {
         "// Ahsare WebGPU WGSL Compute Shader\n\
          // kernel: {name} | tile_size: {tile_size} | bare: {bare} | noalloc: {noalloc}\n\
          // projections: {projs} | act1: {act1} | act2: {act2}\n\
+         // dims: params.batch={batch_sym} params.dim={dim_sym} params.hidden={hidden_sym}{dim_note}\n\
+         // output: out[batch * {out_cols}] | f16 tensors are computed in f32 | @tile only affects the C99/CUDA backends\n\
+         // dispatch order (one compute pass each):\n\
+         {dispatch_plan}\
          \n\
          struct Params {{\n\
          \x20   batch: u32,\n\
@@ -222,7 +321,8 @@ pub fn emit_wgsl_shader(kernel: &AiKernel) -> Result<String, GpuError> {
          @group(0) @binding(2) var<storage, read> w2_packed: array<u32>;\n\
          @group(0) @binding(3) var<storage, read_write> out: array<f32>;\n\
          @group(0) @binding(4) var<storage, read_write> hidden_buf: array<f32>;\n\
-         @group(0) @binding(5) var<uniform> params: Params;\n",
+         @group(0) @binding(5) var<uniform> params: Params;\n\
+         @group(0) @binding(6) var<storage, read_write> row_scale: array<f32>;\n",
         name = ir.name,
         tile_size = ir.tile_size,
         bare = ir.bare,
@@ -230,6 +330,16 @@ pub fn emit_wgsl_shader(kernel: &AiKernel) -> Result<String, GpuError> {
         projs = plan.projection_count,
         act1 = plan.act1,
         act2 = plan.act2,
+        batch_sym = ir.batch_symbol,
+        dim_sym = ir.dim_symbol,
+        hidden_sym = ir.hidden_symbol,
+        dim_note = dim_note,
+        out_cols = if plan.projection_count == 2 {
+            "dim"
+        } else {
+            "hidden"
+        },
+        dispatch_plan = dispatch_plan,
     );
 
     let needs_softmax =
@@ -262,14 +372,29 @@ pub fn emit_wgsl_shader(kernel: &AiKernel) -> Result<String, GpuError> {
         }
     }
 
-    let rms_block = if plan.has_rms {
-        "\
-    var sum_sq: f32 = 0.0;
-    for (var i: u32 = 0u; i < params.dim; i = i + 1u) {
-        let v = x[row_base + i];
-        sum_sq = sum_sq + v * v;
+    // RMSNorm is reduced once per batch row in its own pass; pass1 only reads the cached
+    // reciprocal instead of re-summing `dim` squares for every one of the `hidden` outputs.
+    if plan.has_rms {
+        let _ = writeln!(
+            shader,
+            "@compute @workgroup_size(64)\n\
+             fn pass0_rms(@builtin(global_invocation_id) gid: vec3<u32>) {{\n\
+             \x20   let b = gid.x;\n\
+             \x20   if (b >= params.batch) {{\n\
+             \x20       return;\n\
+             \x20   }}\n\
+             \x20   let row_base = b * params.dim;\n\
+             \x20   var sum_sq: f32 = 0.0;\n\
+             \x20   for (var i: u32 = 0u; i < params.dim; i = i + 1u) {{\n\
+             \x20       let v = x[row_base + i];\n\
+             \x20       sum_sq = sum_sq + v * v;\n\
+             \x20   }}\n\
+             \x20   row_scale[b] = inverseSqrt(sum_sq / f32(params.dim) + params.eps);\n\
+             }}\n"
+        );
     }
-    let inv_rms = inverseSqrt(sum_sq / f32(params.dim) + params.eps);"
+    let rms_block = if plan.has_rms {
+        "    let inv_rms = row_scale[b];"
     } else {
         "    let inv_rms: f32 = 1.0;"
     };

@@ -51,14 +51,16 @@ pub fn print_help() {
     println!("  ahsare kernel-check <file.ahs>           Verify 3-line AI-DSL kernel shapes (alias: ai-check)");
     println!("  ahsare gpu-emit <file.ahs> --target wgsl|cuda [-o out]");
     println!("                                           Emit WebGPU WGSL or CUDA .cu compute kernel");
-    println!("  ahsare gpu-bench                         Run WebGPU (wgpu) 1.58-bit compute benchmark");
+    println!("  ahsare gpu-bench [--batch N] [--dim N] [--hidden N]");
+    println!("                                           Run WebGPU (wgpu) 1.58-bit compute benchmark");
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
     println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
     println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive]");
     println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
     println!("  ahsare inspect <model.ahsq>              Inspect a checksum-verified .ahsq quantized model");
-    println!("  ahsare bench                             Run CPU T-MAC SIMD vs Dense/Sparse/LowRank suite");
+    println!("  ahsare bench [--batch N] [--dim N] [--hidden N] [--rank N] [--iters N]");
+    println!("                                           Run CPU T-MAC SIMD vs Dense/Sparse/LowRank suite");
     println!("  ahsare mcp                               Start stdio MCP JSON-RPC 2.0 server");
     println!("  ahsare version                           Print version information");
 }
@@ -206,22 +208,31 @@ pub fn cmd_repl() -> Result<()> {
 }
 
 /// Runs the full CPU T-MAC SIMD vs Dense/Sparse/LowRank/Bare-Metal C99 benchmark suite.
-pub fn cmd_bench() -> Result<()> {
-    let report = crate::bench::run_full_benchmark()?;
+pub fn cmd_bench(config: &crate::bench::BenchConfig) -> Result<()> {
+    let report = crate::bench::run_benchmark(config)?;
     print!("{}", report.format_table());
     Ok(())
 }
 
-/// Parses an AI-DSL kernel, verifies symbolic shapes, computes BLAKE3 hash, token savings, and C preview.
+/// Parses an AI-DSL kernel, proves its symbolic shapes, lowers it to the tensor IR, and
+/// reports which code generators can execute it.
+///
+/// The command fails when the kernel does not parse, its shapes do not verify, or it cannot be
+/// lowered to the IR. A backend that does not implement one of the kernel's weight formats is
+/// reported as unsupported with the reason; it never silently substitutes another format.
 pub fn cmd_kernel_check(file_path: &str) -> Result<()> {
     let source = read_source_file(file_path)?;
     let kernel = ahsare_ai_dsl::parse_ai_kernel(&source)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let proof = ahsare_ai_dsl::verify_shapes(&kernel)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    let tokens = ahsare_ai_dsl::compare_tokens(ahsare_ai_dsl::PYTORCH_FFN_REF, &source);
-    let c_preview = ahsare_ai_dsl::emit_bare_metal_c(&kernel)
+    let ir = ahsare_ai_dsl::lower_to_ir(&kernel)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let tokens = ahsare_ai_dsl::compare_tokens(ahsare_ai_dsl::PYTORCH_FFN_REF, &source);
+
+    let c99 = ahsare_ai_dsl::emit_bare_metal_c(&kernel).map_err(|e| e.to_string());
+    let wgsl = ahsare_gpu::emit_wgsl_shader(&kernel).map_err(|e| e.to_string());
+    let cuda = ahsare_gpu::emit_cuda_kernel(&kernel).map_err(|e| e.to_string());
 
     let hash_hex = kernel
         .kernel_hash
@@ -237,6 +248,27 @@ pub fn cmd_kernel_check(file_path: &str) -> Result<()> {
         println!("    - {step}");
     }
     println!(
+        "  Lowered IR: {} op(s), {} projection(s), dims batch={} dim={} hidden={}",
+        ir.ops.len(),
+        ir.projection_count,
+        ir.batch_symbol,
+        ir.dim_symbol,
+        ir.hidden_symbol
+    );
+    println!("  Scope: shapes are proven; numerical correctness is only established by running a backend against the reference evaluator.");
+    println!("  Backend Support:");
+    println!("    - Reference evaluator (f32/f64): ok");
+    for (label, result) in [
+        ("Bare-metal C99", &c99),
+        ("WebGPU WGSL", &wgsl),
+        ("NVIDIA CUDA", &cuda),
+    ] {
+        match result {
+            Ok(code) => println!("    - {label}: ok ({} bytes generated)", code.len()),
+            Err(reason) => println!("    - {label}: unsupported ({reason})"),
+        }
+    }
+    println!(
         "  Token Savings vs Triton/Packing Ref: {:.2}% ({}/{}) | vs PyTorch High-Level Ref: {:.2}% ({}/{})",
         tokens.savings_percent,
         tokens.ahsare_tokens,
@@ -245,9 +277,11 @@ pub fn cmd_kernel_check(file_path: &str) -> Result<()> {
         tokens.ahsare_tokens,
         tokens.pytorch_highlevel_tokens
     );
-    println!("  Generated Bare-Metal C Preview (first 10 lines):");
-    for line in c_preview.lines().take(10) {
-        println!("    {line}");
+    if let Ok(c_preview) = &c99 {
+        println!("  Generated Bare-Metal C Preview (first 10 lines):");
+        for line in c_preview.lines().take(10) {
+            println!("    {line}");
+        }
     }
 
     Ok(())
@@ -286,11 +320,20 @@ pub fn cmd_gpu_emit(file_path: &str, target: &str, out_path: Option<&str>) -> Re
     Ok(())
 }
 
-/// Runs a real WebGPU (`wgpu`) 1.58-bit FFN compute benchmark on the local GPU adapter.
-pub fn cmd_gpu_bench() -> Result<()> {
-    let batch = 8;
-    let dim = 256;
-    let hidden = 512;
+/// Runs a real WebGPU (`wgpu`) 1.58-bit FFN compute benchmark on the local GPU adapter for
+/// the given workload shape.
+pub fn cmd_gpu_bench(batch: usize, dim: usize, hidden: usize) -> Result<()> {
+    if batch == 0 || dim == 0 || hidden == 0 {
+        return Err(CliError::InvalidArgs(
+            "gpu-bench: --batch, --dim and --hidden must all be >= 1".into(),
+        ));
+    }
+    const MAX_WEIGHT_ELEMENTS: usize = 1 << 26;
+    if batch > 4096 || dim.checked_mul(hidden).is_none_or(|n| n > MAX_WEIGHT_ELEMENTS) {
+        return Err(CliError::InvalidArgs(format!(
+            "gpu-bench: --batch is limited to 4096 and dim * hidden to {MAX_WEIGHT_ELEMENTS} weight elements"
+        )));
+    }
     let w1_dense = ahsare_matrix::DenseMatF32::deterministic_init(dim, hidden, 42);
     let w2_dense = ahsare_matrix::DenseMatF32::deterministic_init(hidden, dim, 43);
     let x_mat = ahsare_matrix::DenseMatF32::deterministic_init(batch, dim, 7);
@@ -313,21 +356,34 @@ pub fn cmd_gpu_bench() -> Result<()> {
                 "  Shape:          batch={}, dim={}, hidden={} (output_len={})",
                 rep.batch, rep.dim, rep.hidden, rep.output_len
             );
-            println!("  WGSL Size:      {} bytes", rep.wgsl_bytes);
             println!(
-                "  Timing ({} warmup, {} timed): elapsed={} µs | min={} µs | p50={} µs | p90={} µs | p99={} µs | max={} µs",
+                "  Shader:         {} bytes WGSL, {} compute pass(es) per dispatch (the emitted shader itself is what runs)",
+                rep.wgsl_bytes, rep.compute_passes
+            );
+            println!(
+                "  Host dispatch ({} warmup, {} timed): min={} µs | p50={} µs | p90={} µs | p95={} µs | p99={} µs | max={} µs",
                 rep.warmup_iters,
                 rep.timed_iters,
-                rep.elapsed_us,
                 rep.min_us,
                 rep.p50_us,
                 rep.p90_us,
+                rep.p95_us,
                 rep.p99_us,
                 rep.max_us
             );
             println!(
-                "  Timing Stats:   mean={:.2} µs | std_dev={:.2} µs",
+                "  Host dispatch:  mean={:.2} µs | std_dev={:.2} µs (encode + submit + wait for completion)",
                 rep.mean_us, rep.std_dev_us
+            );
+            match (rep.gpu_time_min_us, rep.gpu_time_p50_us, rep.gpu_time_p99_us) {
+                (Some(min), Some(p50), Some(p99)) => println!(
+                    "  On-device time: min={min:.2} µs | p50={p50:.2} µs | p99={p99:.2} µs (GPU timestamp queries)"
+                ),
+                _ => println!("  On-device time: n/a (adapter has no timestamp queries)"),
+            }
+            println!(
+                "  One-off costs:  buffer upload={} µs | shader+pipeline compile={} µs | readback={} µs (excluded above)",
+                rep.upload_us, rep.shader_compile_us, rep.readback_us
             );
             println!(
                 "  Error vs CPU:   MAE={:.6} | RMSE={:.6} | MaxAbsErr={:.6} | RelL2={:.6} | CosSim={:.6}",
@@ -346,6 +402,32 @@ pub fn cmd_gpu_bench() -> Result<()> {
         }
         Err(e) => Err(CliError::InvalidArgs(format!("GPU benchmark error: {e}"))),
     }
+}
+
+/// Best-effort CPU model string (`model name` from `/proc/cpuinfo` on Linux).
+fn cpu_model_name() -> Option<String> {
+    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    cpuinfo.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        let key = key.trim();
+        (key == "model name" || key == "Hardware" || key == "Model")
+            .then(|| value.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// One-line host description used by benchmark headers: OS, architecture, CPU model when the
+/// platform exposes it, and the number of logical cores.
+pub(crate) fn host_description() -> String {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let cpu = cpu_model_name().unwrap_or_else(|| "unknown CPU model".to_string());
+    format!(
+        "{} / {} | {cpu} | {cores} logical core(s)",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
 }
 
 /// Detects host CPU SIMD backend capabilities at runtime without compile-time assumptions.
@@ -428,6 +510,10 @@ pub fn cmd_sysinfo() -> Result<()> {
     println!("========================================================================================");
     println!("  Ahsare Version:       {version}");
     println!("  OS / Architecture:    {os} / {arch}");
+    println!(
+        "  CPU Model:            {}",
+        cpu_model_name().unwrap_or_else(|| "unknown".to_string())
+    );
     println!("  Logical CPU Cores:    {cores}");
     println!("  CPU SIMD Backend:     {cpu_simd}");
     println!("  GPU Adapter (wgpu):   {gpu_display}");
@@ -593,20 +679,31 @@ pub fn cmd_quantize(
                 std::fs::create_dir_all(parent)?;
             }
         }
-        std::fs::write(out, &ahsq_bytes)?;
-        let reloaded_bytes = std::fs::read(out)?;
-        let reloaded =
-            AhsqModel::load(&reloaded_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-        if reloaded.quantized_layers().len() != report.layers.len()
-            || reloaded.preserved_tensors().len() != report.preserved_tensors
-        {
-            return Err(CliError::InvalidArgs(
-                "AHSQ verification failed after writing to disk".into(),
-            ));
+        // Write to a sibling temporary file, verify what actually reached the disk, and only
+        // then rename it over the destination: a failed or interrupted run never leaves a
+        // truncated or unverified model at the requested path.
+        let out_file = Path::new(out);
+        let tmp_name = format!(
+            ".{}.tmp-{}",
+            out_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("model.ahsq"),
+            std::process::id()
+        );
+        let tmp_path = out_file.with_file_name(tmp_name);
+        let written = write_and_verify_ahsq(&tmp_path, &ahsq_bytes, &verified_model)
+            .and_then(|()| std::fs::rename(&tmp_path, out_file).map_err(CliError::from));
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
         }
-    } else if verified_model.quantized_layers().len() != report.layers.len() {
+    }
+    if verified_model.quantized_layers().len() != report.layers.len()
+        || verified_model.preserved_tensors().len() != report.preserved_tensors
+    {
         return Err(CliError::InvalidArgs(
-            "AHSQ in-memory verification failed".into(),
+            "AHSQ verification failed: the encoded model does not match the quantization report".into(),
         ));
     }
 
@@ -648,6 +745,12 @@ pub fn cmd_quantize(
         report.total_t158_bytes,
         report.estimated_peak_ram_bytes
     );
+    // The estimate above is a model of the quantizer's buffers; this is what the operating
+    // system actually recorded for the whole process (input file, output archive, verification).
+    match ahsare_safetensors::peak_rss_bytes() {
+        Some(peak) => println!("  measured_process_peak_rss_bytes={peak} B (OS high-water mark for this run)"),
+        None => println!("  measured_process_peak_rss_bytes=n/a (not reported on this platform)"),
+    }
     println!(
         "  Overall RAM Reduction (vs FP32): {:.2}x | quantized_coverage_pct={:.2}% | preserved_tensors={}",
         report.overall_ram_reduction_vs_fp32,
@@ -670,6 +773,32 @@ pub fn cmd_quantize(
         );
     }
     println!("========================================================================================");
+    Ok(())
+}
+
+/// Writes `bytes` to `path`, flushes them to stable storage, reads the file back, and checks
+/// that it is byte-identical and decodes to the same model that was verified in memory.
+fn write_and_verify_ahsq(path: &Path, bytes: &[u8], expected: &AhsqModel) -> Result<()> {
+    use std::io::Write as _;
+
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+
+    let reloaded_bytes = std::fs::read(path)?;
+    if reloaded_bytes != bytes {
+        return Err(CliError::InvalidArgs(
+            "AHSQ verification failed: bytes read back from disk differ from what was written".into(),
+        ));
+    }
+    let reloaded =
+        AhsqModel::load(&reloaded_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    if &reloaded != expected {
+        return Err(CliError::InvalidArgs(
+            "AHSQ verification failed after writing to disk".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -703,7 +832,24 @@ mod tests {
 
     #[test]
     fn test_cmd_bench_and_kernel_check() {
-        assert!(cmd_bench().is_ok());
+        let quick = crate::bench::BenchConfig {
+            batch: 2,
+            dim: 32,
+            hidden: 48,
+            rank: 4,
+            iters: 2,
+        };
+        assert!(cmd_bench(&quick).is_ok());
+        assert!(matches!(
+            cmd_bench(&crate::bench::BenchConfig { rank: 0, ..quick }),
+            Err(CliError::InvalidArgs(_))
+        ));
+
+        // A kernel with a weight format the C99/GPU generators do not implement still passes
+        // the shape check and is reported per backend instead of being compiled as ternary.
+        let sparse_example = example_path("mlp_sparse.ahs");
+        assert!(sparse_example.exists());
+        assert!(cmd_kernel_check(sparse_example.to_str().unwrap()).is_ok());
 
         let ffn_example = example_path("ffn_t158.ahs");
         assert!(ffn_example.exists());
@@ -758,7 +904,12 @@ mod tests {
         cmd_quantize("--demo", Some(ahsq_grouped.to_str().unwrap()), Some(64), false).unwrap();
         cmd_inspect(ahsq_grouped.to_str().unwrap()).unwrap();
 
-        assert!(cmd_gpu_bench().is_ok());
+        assert!(cmd_gpu_bench(4, 64, 128).is_ok());
+        assert!(matches!(cmd_gpu_bench(0, 64, 128), Err(CliError::InvalidArgs(_))));
+        assert!(matches!(
+            cmd_gpu_bench(1, usize::MAX, 2),
+            Err(CliError::InvalidArgs(_))
+        ));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

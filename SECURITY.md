@@ -2,23 +2,31 @@
 
 ## Supported Versions
 
-Ahsare follows semantic versioning. Security updates are provided for the current active major/minor release series.
+Ahsare is alpha software. Only the current `0.3.x` alpha line receives security fixes.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 2.x     | :white_check_mark: |
-| < 2.0   | :x:                |
+| 0.3.x (alpha) | :white_check_mark: |
+| < 0.3   | :x:                |
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability within the Ahsare workspace (including memory safety issues in `ahsare-matrix` raw SIMD intrinsics, JIT code injection vulnerabilities in `ahsare-jit`, or capability sandbox escapes in runtime/P2P), please report it responsibly.
+Please report vulnerabilities responsibly, for example memory-safety problems in the `unsafe` SIMD code of `ahsare-matrix`, sandbox escapes or limit bypasses in `ahsare-mcp`, crashes or resource exhaustion from untrusted `.safetensors` / `.ahsq` input, injection through generated C, or weaknesses in the installer.
 
-- **Email**: Security reports can be sent directly to maintainers or disclosed via GitHub Security Advisories private vulnerability reporting.
-- **Response Time**: You can expect an initial acknowledgment within 48 hours and a detailed assessment within 7 days.
+- **How:** use GitHub Security Advisories (private vulnerability reporting) on the repository, or contact the maintainers directly.
+- **Response time:** we aim to acknowledge within 48 hours and give a detailed assessment within 7 days. This is a best-effort target for a small alpha project.
 
-## Security Scope & Sandboxing Note
+## Real Security Surface
 
-Ahsare enforces rigorous safety guarantees across its subsystems:
-- **`secret<T>`**: Confidential tensor and token streams are designed with zero-copy cryptographic pinning and memory wiping primitives to prevent side-channel leaks.
-- **`uses` Capabilities**: Ahsare runtime modules enforce fine-grained capability tokens restricting network access, file system I/O, and raw memory manipulation.
-- **JIT & Bare-Metal Compilation**: JIT code generation and bare-metal C99 emitters sanitize symbolic dimensions and bounds to eliminate buffer overflows and arbitrary code execution vectors.
+- **MCP server (`ahsare mcp`, stdio JSON-RPC, 4 tools):** request lines are limited to 4 MiB, kernel sources to 64 KiB, and tensors and files are bounded. The benchmark tool has a 10 s wall-clock budget. File access is confined to `AHSARE_MCP_ROOT` (default: the current directory) and only `.safetensors` files are read, through a single size-capped handle. Limits can be changed with `AHSARE_MCP_MAX_FILE_BYTES`, `AHSARE_MCP_MAX_LINE_BYTES` and `AHSARE_MCP_BENCH_BUDGET_MS`. Run the server with a dedicated, minimal `AHSARE_MCP_ROOT`.
+- **Untrusted model files:** the SafeTensors parser enforces the layout rules (contiguous, fully covering, no overlap, no duplicate keys, string-to-string metadata) and rejects NaN/Inf weights; sharded `index.json` files are protected against path traversal; `.ahsq` files are checksum-verified, and `ahsare quantize` writes to a temp file, reads it back, verifies it and renames it atomically. Treat model files from unknown sources as untrusted input anyway and report any crash or hang.
+- **Generated C compiled by `clang`:** `ahsare build` and the bare-metal C99 path generate C source and invoke `clang`. Only build `.ahs` programs you trust, as you would any source you compile. Generated code is differential-tested against the reference evaluator, which is not a proof of absence of bugs.
+- **GPU code:** the WGSL path runs on a real `wgpu` device (device limits are checked before allocation and device errors are returned). The CUDA emitter produces source only; it has never been compiled with `nvcc` or executed in this repository.
+- **Installer and releases:** `scripts/install.sh` downloads prebuilt binaries only for linux-x86_64 and macos-arm64, verifies the SHA-256 checksum, smoke-tests the binary, installs atomically and keeps the previous binary as `ahsare.previous`. Releases carry GitHub build-provenance attestations (`gh attestation verify`). Prefer downloading the script, reading it, then running it over piping `curl` into `bash`, and pin a version with `AHSARE_VERSION`.
+- **Supply chain in CI:** warnings and clippy lints are errors, and `cargo audit` checks `Cargo.lock` against the RustSec database.
+
+## What Is Not Guaranteed
+
+- `secret(...)` and `uses` capabilities are **compile-time checks** performed by the Ahsare checker. There is no cryptographic memory pinning or wiping, no runtime sandbox for Ahsare programs, and no side-channel protection. Do not rely on them to protect real secrets.
+- `verify_shapes` checks symbolic shapes, not numerical correctness or safety.
+- Testing limits: no coverage-guided fuzzing and no `miri` runs yet (only deterministic fuzz-style tests); the NEON path is not exercised by local x86 development; CUDA is not executed anywhere.

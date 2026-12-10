@@ -1546,3 +1546,288 @@ fn word_freq_and_finance_units_examples_execute_cleanly() {
         &["Route: Istanbul-Ankara Freight | Speed: 25 Meter/Second | Cost: 9000 USD | Auth: true"]
     );
 }
+
+/// Compiles `src` and asserts it is rejected with a message containing `needle`.
+fn assert_rejected(src: &str, needle: &str) {
+    let err = match AhsareInterpreter::from_source(src) {
+        Ok(_) => panic!("program unexpectedly accepted:\n{src}"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().to_lowercase().contains(&needle.to_lowercase()),
+        "expected `{needle}` in `{err}` for:\n{src}"
+    );
+}
+
+/// Compiles `src` and runs `main`, returning the runtime error message.
+fn run_main_err(src: &str) -> String {
+    let mut interp = AhsareInterpreter::from_source(src).expect("program should compile");
+    interp
+        .eval_fn("main", &[])
+        .expect_err("main should fail at runtime")
+        .to_string()
+}
+
+#[test]
+fn integer_division_and_modulo_overflow_are_runtime_errors_not_panics() {
+    let div = "fn main():\n    let a = -9223372036854775807 - 1\n    return a / -1\n";
+    assert!(run_main_err(div).contains("Integer overflow"));
+    let rem = "fn main():\n    let a = -9223372036854775807 - 1\n    return a % -1\n";
+    assert!(run_main_err(rem).contains("Integer overflow"));
+    assert!(run_main_err("fn main():\n    return 1 / 0\n").contains("Division by zero"));
+    assert!(run_main_err("fn main():\n    return 1 % 0\n").contains("Modulo by zero"));
+}
+
+#[test]
+fn huge_range_bounds_are_a_size_error_not_an_i64_overflow_panic() {
+    let src = "fn main():\n    let a = -9223372036854775807 - 1\n    let r = a..9223372036854775807\n    return r.len()\n";
+    assert!(run_main_err(src).contains("Range size exceeds limit"));
+    let for_src = "fn main():\n    let a = -9223372036854775807 - 1\n    for i in a..9223372036854775807:\n        println(i)\n";
+    assert!(run_main_err(for_src).contains("Loop iteration limit"));
+}
+
+#[test]
+fn dimension_exponent_overflow_is_rejected_statically_and_at_runtime() {
+    // Statically: Meter^128 does not fit in an i8 exponent.
+    let mut src = String::from("fn main():\n    let a = 2 Meter\n");
+    let mut prev = "a".to_string();
+    for i in 0..7 {
+        src.push_str(&format!("    let b{i} = {prev} * {prev}\n"));
+        prev = format!("b{i}");
+    }
+    src.push_str(&format!("    return {prev}\n"));
+    assert_rejected(&src, "exponent overflow");
+
+    // Dynamically, bypassing the checker: the value model never wraps or panics either.
+    let big = |e: i8| Value::Qty {
+        raw: 2.0,
+        dim: DimVec([e, 0, 0, 0, 0, 0, 0]),
+        label: "big".into(),
+    };
+    for op in ["*", "/"] {
+        let res = value::eval_arith(op, big(100), big(if op == "*" { 100 } else { -100 }));
+        assert!(
+            matches!(&res, Err(LangError::RuntimeError(m)) if m.contains("overflow")),
+            "{op}: {res:?}"
+        );
+    }
+    let inv = value::eval_arith("/", Value::Int(1), big(-128));
+    assert!(matches!(inv, Err(LangError::RuntimeError(_))), "{inv:?}");
+    // In-range exponents still work.
+    let ok = value::eval_arith("*", big(60), big(60)).unwrap();
+    assert!(matches!(ok, Value::Qty { dim: DimVec([120, 0, 0, 0, 0, 0, 0]), .. }));
+}
+
+#[test]
+fn lexer_strips_bom_and_rejects_out_of_range_float_literals() {
+    let mut interp = AhsareInterpreter::from_source("\u{feff}fn main():\n    return 1\n")
+        .expect("a UTF-8 BOM must not break lexing");
+    assert_eq!(interp.eval_fn("main", &[]).unwrap(), Value::Int(1));
+
+    let huge = format!("fn main():\n    return 1{}.0\n", "0".repeat(400));
+    assert_rejected(&huge, "out of range");
+}
+
+#[test]
+fn parser_bounds_nesting_instead_of_overflowing_the_stack() {
+    let deep = |open: &str, inner: &str, close: &str, n: usize| {
+        format!(
+            "fn main():\n    return {}{inner}{}\n",
+            open.repeat(n),
+            close.repeat(n)
+        )
+    };
+    for n in [200usize, 5000] {
+        assert_rejected(&deep("(", "1", ")", n), "nesting too deep");
+        assert_rejected(&deep("[", "1", "]", n), "nesting too deep");
+        assert_rejected(&deep("- ", "1", "", n), "nesting too deep");
+        assert_rejected(&deep("not ", "true", "", n), "nesting too deep");
+        assert_rejected(
+            &format!("fn main():\n    return 1{}\n", " + 1".repeat(n)),
+            "nesting too deep",
+        );
+        assert_rejected(&deep("abs(", "1", ")", n), "nesting too deep");
+        let mut ifs = String::from("fn main():\n");
+        for i in 0..n {
+            ifs.push_str(&"    ".repeat(i + 1));
+            ifs.push_str("if true:\n");
+        }
+        ifs.push_str(&"    ".repeat(n + 1));
+        ifs.push_str("print(1)\n");
+        assert_rejected(&ifs, "nesting too deep");
+        let mut interp = String::from("1");
+        for _ in 0..n {
+            interp = format!("\"{{{interp}}}\"");
+        }
+        assert_rejected(&format!("fn main():\n    return {interp}\n"), "nesting too deep");
+    }
+
+    // Realistic nesting is unaffected.
+    let mut ok = AhsareInterpreter::from_source(&deep("(", "7", ")", 20)).unwrap();
+    assert_eq!(ok.eval_fn("main", &[]).unwrap(), Value::Int(7));
+    let chain = format!("fn main():\n    return 1{}\n", " + 1".repeat(60));
+    let mut ok = AhsareInterpreter::from_source(&chain).unwrap();
+    assert_eq!(ok.eval_fn("main", &[]).unwrap(), Value::Int(61));
+
+    // The deepest accepted programs still lower to an AST that survives an .ahsr round trip.
+    let mut nested = String::from("fn main():\n");
+    for i in 0..45 {
+        nested.push_str(&"    ".repeat(i + 1));
+        nested.push_str("if true:\n");
+    }
+    nested.push_str(&"    ".repeat(46));
+    nested.push_str("return 1\n");
+    let interp = AhsareInterpreter::from_source(&nested).unwrap();
+    let module = interp.lower_to_binary_ast("deep");
+    assert_eq!(
+        AstModule::decode_ahsr(&module.encode_ahsr().unwrap()).unwrap(),
+        module
+    );
+}
+
+#[test]
+fn evaluation_depth_is_bounded_across_recursive_calls_and_nested_expressions() {
+    // 60 active calls, each sitting inside 40 nested negations, used to exhaust the native stack.
+    let src = format!(
+        "fn f(n):\n    if n <= 0:\n        return 0\n    return {}f(n - 1)\n\nfn main():\n    return f(60)\n",
+        "- ".repeat(40)
+    );
+    let handle = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run_main_err(&src))
+        .unwrap();
+    let msg = handle.join().expect("interpreter must not overflow the stack");
+    assert!(msg.contains("nesting too deep"), "{msg}");
+
+    // Plain deep recursion within the call-depth limit keeps working.
+    let ok = "fn count(n: Int) -> Int:\n    if n <= 0:\n        return 0\n    return 1 + count(n - 1)\n\nfn main() -> Int:\n    return count(60)\n";
+    let mut interp = AhsareInterpreter::from_source(ok).unwrap();
+    assert_eq!(interp.eval_fn("main", &[]).unwrap(), Value::Int(60));
+}
+
+#[test]
+fn secrets_cannot_flow_into_non_secret_declared_types() {
+    let cases = [
+        // annotated binding
+        "fn main():\n    let x: Int = secret(5)\n    print(x)\n",
+        // annotated parameter
+        "fn show(x: Int):\n    print(x)\nfn main():\n    show(secret(5))\n",
+        // annotated return type
+        "fn f() -> Int:\n    return secret(5)\nfn main():\n    print(f())\n",
+        // annotated model field
+        "model U:\n    pw: String\nfn main():\n    let u = U(pw: secret(\"x\"))\n    println(u)\n",
+    ];
+    for src in cases {
+        let err = AhsareInterpreter::from_source(src).err();
+        assert!(
+            matches!(err, Some(LangError::SecretLeak(_))),
+            "expected SecretLeak for:\n{src}\ngot {err:?}"
+        );
+    }
+    // Declared secret destinations and untyped destinations are fine.
+    let ok = "fn keep(x: secret(Int)) -> secret(Int):\n    return x\nfn main():\n    let t: secret(Int) = keep(secret(5))\n    return t == secret(5)\n";
+    let mut interp = AhsareInterpreter::from_source(ok).unwrap();
+    assert_eq!(interp.eval_fn("main", &[]).unwrap(), Value::Bool(true));
+}
+
+#[test]
+fn declared_parameter_and_return_units_are_enforced() {
+    assert_rejected(
+        "fn f(d: Meter) -> Meter:\n    return d\nfn main():\n    return f(5 Second)\n",
+        "call argument",
+    );
+    assert_rejected(
+        "fn f(d: Meter) -> Meter:\n    return d\nfn main():\n    return f(5)\n",
+        "call argument",
+    );
+    assert_rejected(
+        "fn f() -> Meter:\n    return 5 Second\nfn main():\n    return f()\n",
+        "return",
+    );
+    let ok = "fn f(d: Meter) -> Meter:\n    return d\nfn main():\n    return f(5 Meter)\n";
+    assert!(AhsareInterpreter::from_source(ok).is_ok());
+}
+
+#[test]
+fn overwriting_a_secret_is_public_only_on_the_paths_that_overwrite_it() {
+    // Straight-line overwrite really does make the variable public.
+    let straight = "fn main():\n    var x = secret(1)\n    x = 5\n    println(x)\n";
+    let mut interp = AhsareInterpreter::from_source(straight).unwrap();
+    interp.eval_fn("main", &[]).unwrap();
+    assert_eq!(interp.logs(), &["5"]);
+
+    // Within the overwriting block the value is public...
+    let inner = "fn main():\n    var x = secret(1)\n    if true:\n        x = 5\n        println(x)\n";
+    assert!(AhsareInterpreter::from_source(inner).is_ok());
+
+    // ...but after the block the other path may still hold the secret.
+    let after = "fn main():\n    var x = secret(1)\n    if true:\n        x = 5\n    println(x)\n";
+    let err = AhsareInterpreter::from_source(after).err();
+    assert!(matches!(err, Some(LangError::SecretLeak(_))), "{err:?}");
+}
+
+#[test]
+fn duplicate_functions_parameters_and_builtin_redefinitions_are_rejected() {
+    assert_rejected(
+        "fn f(a):\n    return a\nfn f(a, b):\n    return a + b\nfn main():\n    return f(1, 2)\n",
+        "duplicate function",
+    );
+    assert_rejected(
+        "fn f(a, a):\n    return a\nfn main():\n    return f(1, 2)\n",
+        "duplicate parameter",
+    );
+    assert_rejected(
+        "fn max(a, b, c):\n    return a\nfn main():\n    return max(1, 2, 3)\n",
+        "built-in",
+    );
+}
+
+#[test]
+fn model_field_defaults_cannot_bypass_capability_checks() {
+    // A pure function must not reach the filesystem just by instantiating a model.
+    let direct = "model M:\n    a: String = file_read(\"/etc/hostname\")\nfn main():\n    let m = M()\n    return m.a\n";
+    let err = AhsareInterpreter::from_source(direct).err();
+    assert!(matches!(err, Some(LangError::CapabilityViolation { .. })), "{err:?}");
+
+    let via_fn = "fn peek() uses FS:\n    return file_read(\"/etc/hostname\")\nmodel M:\n    a: String = peek()\nfn main():\n    let m = M()\n    return m.a\n";
+    let err = AhsareInterpreter::from_source(via_fn).err();
+    assert!(matches!(err, Some(LangError::CapabilityViolation { .. })), "{err:?}");
+
+    // Pure defaults, including calls to pure user functions, keep working.
+    let pure = "fn base():\n    return 40\nmodel M:\n    a: Int = base() + 2\nfn main():\n    let m = M()\n    return m.a\n";
+    let mut interp = AhsareInterpreter::from_source(pure).unwrap();
+    assert_eq!(interp.eval_fn("main", &[]).unwrap(), Value::Int(42));
+}
+
+#[test]
+fn program_semantic_hash_ignores_comments_blank_lines_and_line_shifts() {
+    let base = "model M:\n    a: Int = 1\nsync var s = 3\nroute GET \"/x\":\n    return \"hi\"\nfn f(x):\n    return x\nview V():\n    VStack:\n        Title(\"t\")\n";
+    let shifted = format!("# header comment\n\n\n{base}");
+    let h1 = AhsareInterpreter::from_source(base).unwrap().semantic_hash();
+    let h2 = AhsareInterpreter::from_source(&shifted).unwrap().semantic_hash();
+    assert_eq!(h1, h2);
+    let edited = base.replace("a: Int = 1", "a: Int = 2");
+    assert_ne!(
+        h1,
+        AhsareInterpreter::from_source(&edited).unwrap().semantic_hash()
+    );
+}
+
+#[test]
+fn formatter_ignores_brackets_inside_nested_strings_of_interpolations() {
+    let src = "fn main():\n    let m = {\"k\": 2}\n    let t = \"a{m[\"(\" ]}b\"\n    println(t)\n    return 1\n";
+    let formatted = format_source(src);
+    assert_eq!(formatted, src);
+    assert_eq!(format_source(&formatted), formatted);
+    // Brackets inside plain strings and trailing comments were already ignored.
+    let plain = "fn main():\n    let a = \"(\"  # (\n    return 1\n";
+    assert_eq!(format_source(plain), "fn main():\n    let a = \"(\"  # (\n    return 1\n");
+}
+
+#[test]
+fn aot_c99_escapes_trigraphs_and_control_characters_in_string_literals() {
+    let src = "fn main() -> Int:\n    println(\"a??/b ??= \u{1}a\")\n    return 0\n";
+    let c = emit_general_c99(src, "t.ahs").unwrap();
+    assert!(!c.contains("??"), "unescaped trigraph start in:\n{c}");
+    assert!(c.contains("a\\?\\?/b \\?\\?= \\001a"), "{c}");
+}

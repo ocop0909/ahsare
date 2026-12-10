@@ -108,6 +108,8 @@ fn lex_with_base_line(
     base_line: usize,
     track_indentation: bool,
 ) -> Result<Vec<Token>, LangError> {
+    // A UTF-8 byte-order mark (written by some Windows editors) is not part of the program.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut tokens = Vec::new();
     let mut indent_stack: Vec<usize> = vec![0];
     let mut paren_depth: usize = 0;
@@ -539,6 +541,12 @@ fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, us
             line: line_no,
             msg: format!("Invalid float literal `{raw}`: {e}"),
         })?;
+        if !val.is_finite() {
+            return Err(LangError::LexError {
+                line: line_no,
+                msg: "Float literal is out of range".into(),
+            });
+        }
         Ok((
             Token {
                 kind: TokenKind::Float(val),

@@ -1,18 +1,22 @@
-//! Phase 4 Model Context Protocol (MCP) Server for AI Coding Agents (`stdio` JSON-RPC 2.0).
+//! Model Context Protocol (MCP) server for AI coding agents (`stdio` JSON-RPC 2.0).
+//!
+//! Every request is bounded: input lines, kernel sources, tensor sizes, file sizes and the
+//! wall-clock time of the benchmark tool all have limits, and file access is confined to
+//! `AHSARE_MCP_ROOT`. See [`McpLimits`].
 
 use std::fmt::Write as _;
 use std::hint::black_box;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ahsare_ai_dsl::{
-    compare_tokens, compute_error_metrics, emit_bare_metal_c, parse_ai_kernel, verify_shapes,
-    PYTORCH_FFN_REF,
+    compare_tokens, compute_error_metrics, emit_bare_metal_c, lower_to_ir, parse_ai_kernel,
+    verify_shapes, PYTORCH_FFN_REF,
 };
 use ahsare_gpu::{emit_cuda_kernel, emit_wgsl_shader};
 use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32, LowRankMat};
-use ahsare_safetensors::{quantize_safetensors_to_t158, write_demo_safetensors};
+use ahsare_safetensors::{peak_rss_bytes, quantize_safetensors_to_t158, write_demo_safetensors};
 use serde_json::{json, Value};
 
 /// MCP protocol version supported by this server.
@@ -32,6 +36,52 @@ impl McpLimits {
     pub const MAX_TENSOR_ELEMENTS: usize = 16_777_216;
     /// Maximum permitted `.safetensors` file size in bytes (64 MiB).
     pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+    /// Maximum length of one JSON-RPC request line in bytes (4 MiB). Longer lines are
+    /// discarded without being buffered and answered with an error.
+    pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+    /// Maximum length of an AI-DSL kernel source passed to a tool, in bytes (64 KiB).
+    pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+    /// Wall-clock budget for the timed loops of `ahsare_benchmark_matrix`, in milliseconds.
+    pub const BENCH_BUDGET_MS: u64 = 10_000;
+
+    /// Effective `.safetensors` size limit: `AHSARE_MCP_MAX_FILE_BYTES` when it is set to a
+    /// positive integer, otherwise [`Self::MAX_FILE_BYTES`]. Never above 16 GiB.
+    pub fn max_file_bytes() -> u64 {
+        env_limit("AHSARE_MCP_MAX_FILE_BYTES", Self::MAX_FILE_BYTES, 16 * 1024 * 1024 * 1024)
+    }
+
+    /// Effective request-line limit: `AHSARE_MCP_MAX_LINE_BYTES` when it is set to a positive
+    /// integer, otherwise [`Self::MAX_LINE_BYTES`]. Never above 256 MiB.
+    pub fn max_line_bytes() -> usize {
+        let limit = env_limit(
+            "AHSARE_MCP_MAX_LINE_BYTES",
+            Self::MAX_LINE_BYTES as u64,
+            256 * 1024 * 1024,
+        );
+        usize::try_from(limit).unwrap_or(Self::MAX_LINE_BYTES)
+    }
+
+    /// Effective benchmark time budget: `AHSARE_MCP_BENCH_BUDGET_MS` when it is set to a
+    /// positive integer, otherwise [`Self::BENCH_BUDGET_MS`]. Never above ten minutes.
+    pub fn bench_budget() -> Duration {
+        Duration::from_millis(env_limit(
+            "AHSARE_MCP_BENCH_BUDGET_MS",
+            Self::BENCH_BUDGET_MS,
+            600_000,
+        ))
+    }
+}
+
+/// Reads a positive integer limit from the environment, falling back to `default` when the
+/// variable is unset or malformed and clamping it to `hard_max`.
+fn env_limit(name: &str, default: u64, hard_max: u64) -> u64 {
+    parse_limit(std::env::var(name).ok().as_deref(), default, hard_max)
+}
+
+fn parse_limit(raw: Option<&str>, default: u64, hard_max: u64) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&v| v >= 1)
+        .map_or(default, |v| v.min(hard_max))
 }
 
 /// Benchmark iterations per matrix representation in `ahsare_benchmark_matrix`.
@@ -91,10 +141,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     };
 
     // JSON-RPC 2.0 notifications omit `id` and must receive no response.
-    let req_id = match id {
-        Some(v) => v,
-        None => return None,
-    };
+    let req_id = id?;
 
     if method.starts_with("notifications/") {
         return None;
@@ -112,21 +159,97 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Runs the blocking `stdio` MCP JSON-RPC 2.0 event loop, reading lines from `stdin`
-/// and flushing responses immediately to `stdout`.
-pub fn run_stdio_server() -> io::Result<()> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
+/// One request line read by [`read_bounded_line`].
+#[derive(Debug, PartialEq, Eq)]
+enum RequestLine {
+    /// A complete line (without its terminator) that fits the limit.
+    Line(Vec<u8>),
+    /// A line longer than the limit; its bytes were consumed and dropped, never buffered.
+    TooLong,
+}
 
-    for line_res in stdin.lock().lines() {
-        let line = line_res?;
-        if let Some(resp) = handle_jsonrpc_line(&line) {
-            writeln!(out, "{resp}")?;
-            out.flush()?;
+/// Reads one `\n`-terminated line of at most `max_bytes` bytes. Returns `Ok(None)` at end of
+/// input. An over-long line is drained up to its terminator so the stream stays in sync.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> io::Result<Option<RequestLine>> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    let mut saw_any = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            break;
+        }
+        saw_any = true;
+        let (chunk, terminated) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (&available[..pos], true),
+            None => (available, false),
+        };
+        if !too_long {
+            if line.len() + chunk.len() > max_bytes {
+                too_long = true;
+                line = Vec::new();
+            } else {
+                line.extend_from_slice(chunk);
+            }
+        }
+        let consumed = chunk.len() + usize::from(terminated);
+        reader.consume(consumed);
+        if terminated {
+            break;
+        }
+    }
+    if !saw_any {
+        return Ok(None);
+    }
+    if too_long {
+        return Ok(Some(RequestLine::TooLong));
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok(Some(RequestLine::Line(line)))
+}
+
+/// Runs the MCP JSON-RPC 2.0 loop over arbitrary streams: one request per line, one response
+/// line per request. Over-long and non-UTF-8 lines are answered with an error and do not
+/// terminate the server.
+pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W) -> io::Result<()> {
+    let max_line = McpLimits::max_line_bytes();
+    while let Some(request) = read_bounded_line(&mut input, max_line)? {
+        let response = match request {
+            RequestLine::TooLong => Some(jsonrpc_error(
+                Value::Null,
+                -32600,
+                &format!("Invalid Request: line exceeds the {max_line}-byte limit"),
+            )),
+            RequestLine::Line(bytes) => match String::from_utf8(bytes) {
+                Ok(line) => handle_jsonrpc_line(&line),
+                Err(_) => Some(jsonrpc_error(
+                    Value::Null,
+                    -32700,
+                    "Parse error: request is not valid UTF-8",
+                )),
+            },
+        };
+        if let Some(resp) = response {
+            writeln!(output, "{resp}")?;
+            output.flush()?;
         }
     }
     Ok(())
+}
+
+/// Runs the blocking `stdio` MCP JSON-RPC 2.0 event loop, reading lines from `stdin`
+/// and flushing responses immediately to `stdout`.
+pub fn run_stdio_server() -> io::Result<()> {
+    serve(io::stdin().lock(), io::stdout().lock())
 }
 
 fn jsonrpc_ok(id: Value, result: Value) -> String {
@@ -301,6 +424,10 @@ fn tool_verify_kernel(args: &Value) -> Value {
         return mcp_tool_result("Missing required string argument 'source'".into(), true);
     };
 
+    if let Err(msg) = check_source_size(source) {
+        return mcp_tool_result(msg, true);
+    }
+
     let kernel = match parse_ai_kernel(source) {
         Ok(k) => k,
         Err(e) => return mcp_tool_result(format!("AI-DSL parse error: {e}"), true),
@@ -310,6 +437,11 @@ fn tool_verify_kernel(args: &Value) -> Value {
         Ok(p) => p,
         Err(e) => return mcp_tool_result(format!("Shape verification error: {e}"), true),
     };
+    // Shapes alone do not make a kernel executable: dtype and weight-usage rules are
+    // enforced when the pipeline is lowered to the tensor IR.
+    if let Err(e) = lower_to_ir(&kernel) {
+        return mcp_tool_result(format!("Kernel semantics error: {e}"), true);
+    }
 
     let tokens = compare_tokens(PYTORCH_FFN_REF, source);
     let tile_sram_bytes = kernel.tile_size * std::mem::size_of::<f32>();
@@ -349,6 +481,10 @@ fn tool_compile_kernel(args: &Value) -> Value {
         return mcp_tool_result("Missing required string argument 'target'".into(), true);
     };
 
+    if let Err(msg) = check_source_size(source) {
+        return mcp_tool_result(msg, true);
+    }
+
     let kernel = match parse_ai_kernel(source) {
         Ok(k) => k,
         Err(e) => return mcp_tool_result(format!("AI-DSL parse error: {e}"), true),
@@ -374,6 +510,17 @@ fn tool_compile_kernel(args: &Value) -> Value {
         Ok(code) => mcp_tool_result(code, false),
         Err(msg) => mcp_tool_result(msg, true),
     }
+}
+
+fn check_source_size(source: &str) -> Result<(), String> {
+    if source.len() > McpLimits::MAX_SOURCE_BYTES {
+        return Err(format!(
+            "Argument 'source' ({} bytes) exceeds maximum limit {} bytes",
+            source.len(),
+            McpLimits::MAX_SOURCE_BYTES
+        ));
+    }
+    Ok(())
 }
 
 fn get_positive_usize(args: &Value, key: &str) -> Option<usize> {
@@ -480,11 +627,51 @@ fn tool_benchmark_matrix(args: &Value) -> Value {
     }
 }
 
+/// Runs `step` for [`MCP_BENCH_WARMUP`] untimed and up to [`MCP_BENCH_ITERS`] timed iterations,
+/// stopping early once `budget` is spent (at least one timed iteration always completes).
+/// Returns `(completed_iterations, total_elapsed)`.
+fn run_budgeted(
+    budget: Duration,
+    mut step: impl FnMut() -> Result<(), String>,
+) -> Result<(usize, Duration), String> {
+    let deadline = Instant::now() + budget;
+    for _ in 0..MCP_BENCH_WARMUP {
+        step()?;
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    let mut completed = 0usize;
+    let start = Instant::now();
+    for _ in 0..MCP_BENCH_ITERS {
+        step()?;
+        completed += 1;
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    Ok((completed, start.elapsed()))
+}
+
+fn avg_us(completed: usize, total: Duration) -> f64 {
+    total.as_secs_f64() * 1e6 / completed.max(1) as f64
+}
+
 fn run_benchmark_matrix_inner(
     batch: usize,
     dim: usize,
     hidden: usize,
     rank: usize,
+) -> Result<String, String> {
+    run_benchmark_matrix_with_budget(batch, dim, hidden, rank, McpLimits::bench_budget())
+}
+
+fn run_benchmark_matrix_with_budget(
+    batch: usize,
+    dim: usize,
+    hidden: usize,
+    rank: usize,
+    budget: Duration,
 ) -> Result<String, String> {
     let dense_w1 = DenseMatF32::deterministic_init(dim, hidden, 42);
     let dense_w2 = DenseMatF32::deterministic_init(hidden, dim, 43);
@@ -494,6 +681,8 @@ fn run_benchmark_matrix_inner(
         .map_err(|e| format!("BitMat158 w1 init failed: {e}"))?;
     let t158_w2 = BitMat158::from_f32_absmean(&dense_w2.data, hidden, dim)
         .map_err(|e| format!("BitMat158 w2 init failed: {e}"))?;
+    // Synthetic factors: this tool reports the low-rank engine's memory and latency only,
+    // never an accuracy figure, because these factors do not approximate the dense weights.
     let lr_w1 = LowRankMat::deterministic_init(dim, hidden, rank, 42)
         .map_err(|e| format!("LowRankMat w1 init failed: {e}"))?;
     let lr_w2 = LowRankMat::deterministic_init(hidden, dim, rank, 43)
@@ -506,21 +695,13 @@ fn run_benchmark_matrix_inner(
     let ram_reduction_t158 = dense_bytes as f64 / t158_bytes.max(1) as f64;
     let ram_reduction_lowrank = dense_bytes as f64 / lowrank_bytes.max(1) as f64;
 
+    // Each of the three timed engines gets an equal share of the wall-clock budget.
+    let share = budget / 3;
+
     // 1. DenseMatF32 benchmark
     let mut out_dense_h = vec![0.0_f32; batch * hidden];
     let mut out_dense = vec![0.0_f32; batch * dim];
-    for _ in 0..MCP_BENCH_WARMUP {
-        dense_w1
-            .matmul(black_box(&x), batch, &mut out_dense_h)
-            .map_err(|e| format!("DenseMatF32 w1 warmup failed: {e}"))?;
-        dense_w2
-            .matmul(&out_dense_h, batch, &mut out_dense)
-            .map_err(|e| format!("DenseMatF32 w2 warmup failed: {e}"))?;
-        black_box(&out_dense);
-    }
-    let mut dense_completed = 0usize;
-    let t0 = Instant::now();
-    for _ in 0..MCP_BENCH_ITERS {
+    let (dense_completed, dense_total) = run_budgeted(share, || {
         dense_w1
             .matmul(black_box(&x), batch, &mut out_dense_h)
             .map_err(|e| format!("DenseMatF32 w1 matmul failed: {e}"))?;
@@ -528,26 +709,14 @@ fn run_benchmark_matrix_inner(
             .matmul(&out_dense_h, batch, &mut out_dense)
             .map_err(|e| format!("DenseMatF32 w2 matmul failed: {e}"))?;
         black_box(&out_dense);
-        dense_completed += 1;
-    }
-    let dense_us = t0.elapsed().as_micros() as u64;
+        Ok(())
+    })?;
     ensure_all_finite("DenseMatF32", &out_dense)?;
 
     // 2. BitMat158::matmul_tmac_simd benchmark
     let mut out_tmac_h = vec![0.0_f32; batch * hidden];
     let mut out_tmac = vec![0.0_f32; batch * dim];
-    for _ in 0..MCP_BENCH_WARMUP {
-        t158_w1
-            .matmul_tmac_simd(black_box(&x), batch, &mut out_tmac_h)
-            .map_err(|e| format!("BitMat158 T-MAC w1 warmup failed: {e}"))?;
-        t158_w2
-            .matmul_tmac_simd(&out_tmac_h, batch, &mut out_tmac)
-            .map_err(|e| format!("BitMat158 T-MAC w2 warmup failed: {e}"))?;
-        black_box(&out_tmac);
-    }
-    let mut tmac_completed = 0usize;
-    let t0 = Instant::now();
-    for _ in 0..MCP_BENCH_ITERS {
+    let (tmac_completed, tmac_total) = run_budgeted(share, || {
         t158_w1
             .matmul_tmac_simd(black_box(&x), batch, &mut out_tmac_h)
             .map_err(|e| format!("BitMat158 T-MAC w1 matmul failed: {e}"))?;
@@ -555,12 +724,11 @@ fn run_benchmark_matrix_inner(
             .matmul_tmac_simd(&out_tmac_h, batch, &mut out_tmac)
             .map_err(|e| format!("BitMat158 T-MAC w2 matmul failed: {e}"))?;
         black_box(&out_tmac);
-        tmac_completed += 1;
-    }
-    let tmac_us = t0.elapsed().as_micros() as u64;
+        Ok(())
+    })?;
     ensure_all_finite("BitMat158 T-MAC SIMD", &out_tmac)?;
 
-    // 3. Exact add-only BitMat158 reference
+    // 3. Exact add-only BitMat158 reference (run once, untimed)
     let mut out_exact_h = vec![0.0_f32; batch * hidden];
     let mut out_exact = vec![0.0_f32; batch * dim];
     t158_w1
@@ -575,18 +743,7 @@ fn run_benchmark_matrix_inner(
     let mut out_lr_h = vec![0.0_f32; batch * hidden];
     let mut out_lr = vec![0.0_f32; batch * dim];
     let mut lr_scratch = vec![0.0_f32; batch * rank];
-    for _ in 0..MCP_BENCH_WARMUP {
-        lr_w1
-            .matmul_factorized(black_box(&x), batch, &mut lr_scratch, &mut out_lr_h)
-            .map_err(|e| format!("LowRankMat w1 warmup failed: {e}"))?;
-        lr_w2
-            .matmul_factorized(&out_lr_h, batch, &mut lr_scratch, &mut out_lr)
-            .map_err(|e| format!("LowRankMat w2 warmup failed: {e}"))?;
-        black_box(&out_lr);
-    }
-    let mut lr_completed = 0usize;
-    let t0 = Instant::now();
-    for _ in 0..MCP_BENCH_ITERS {
+    let (lr_completed, lr_total) = run_budgeted(share, || {
         lr_w1
             .matmul_factorized(black_box(&x), batch, &mut lr_scratch, &mut out_lr_h)
             .map_err(|e| format!("LowRankMat w1 matmul failed: {e}"))?;
@@ -594,9 +751,8 @@ fn run_benchmark_matrix_inner(
             .matmul_factorized(&out_lr_h, batch, &mut lr_scratch, &mut out_lr)
             .map_err(|e| format!("LowRankMat w2 matmul failed: {e}"))?;
         black_box(&out_lr);
-        lr_completed += 1;
-    }
-    let lowrank_us = t0.elapsed().as_micros() as u64;
+        Ok(())
+    })?;
     ensure_all_finite("LowRankMat", &out_lr)?;
 
     let completed_iters = dense_completed.min(tmac_completed).min(lr_completed);
@@ -619,6 +775,13 @@ fn run_benchmark_matrix_inner(
         "Ahsare Matrix Benchmark (batch={batch}, dim={dim}, hidden={hidden}, rank={rank}, completed_iters={completed_iters})"
     );
     let _ = writeln!(text, "SIMD Backend: {simd_backend}");
+    if completed_iters < MCP_BENCH_ITERS {
+        let _ = writeln!(
+            text,
+            "Time budget of {} ms reached: iterations per engine were dense={dense_completed}, tmac={tmac_completed}, lowrank={lr_completed} of {MCP_BENCH_ITERS}",
+            budget.as_millis()
+        );
+    }
     let _ = writeln!(
         text,
         "Memory: Dense={} bytes | BitMat158={} bytes ({:.2}x RAM reduction) | LowRank={} bytes ({:.2}x RAM reduction)",
@@ -626,7 +789,14 @@ fn run_benchmark_matrix_inner(
     );
     let _ = writeln!(
         text,
-        "Latency: DenseMatF32={dense_us} us | BitMat158 T-MAC SIMD={tmac_us} us | LowRankMat={lowrank_us} us"
+        "Latency (avg per iteration): DenseMatF32={:.2} us | BitMat158 T-MAC SIMD={:.2} us | LowRankMat={:.2} us (synthetic factors: latency and memory only)",
+        avg_us(dense_completed, dense_total),
+        avg_us(tmac_completed, tmac_total),
+        avg_us(lr_completed, lr_total)
+    );
+    let _ = writeln!(
+        text,
+        "Scope: one synthetic single-threaded workload on this host; results do not transfer to other shapes, models or machines."
     );
     let _ = writeln!(
         text,
@@ -687,21 +857,33 @@ fn load_sandboxed_safetensors(raw_path: &str) -> Result<(String, Vec<u8>), Strin
         return Err("Invalid file type: expected a .safetensors regular file".to_string());
     }
 
-    let meta = std::fs::metadata(&canon_path)
+    // Open once and take both the metadata and the contents from that handle, so the file
+    // that is size-checked is the file that is read. The read itself is capped as well: a
+    // file that grows after the check can never make the server buffer more than the limit.
+    let max_bytes = McpLimits::max_file_bytes();
+    let file = std::fs::File::open(&canon_path)
+        .map_err(|_| "Failed to open safetensors file within allowed MCP root".to_string())?;
+    let meta = file
+        .metadata()
         .map_err(|_| "Safetensors file metadata could not be read".to_string())?;
     if !meta.is_file() {
         return Err("Invalid path: expected a regular .safetensors file".to_string());
     }
-    if meta.len() > McpLimits::MAX_FILE_BYTES {
+    if meta.len() > max_bytes {
         return Err(format!(
-            "File size ({} bytes) exceeds maximum limit ({} bytes)",
-            meta.len(),
-            McpLimits::MAX_FILE_BYTES
+            "File size ({} bytes) exceeds maximum limit ({max_bytes} bytes)",
+            meta.len()
         ));
     }
-
-    let bytes = std::fs::read(&canon_path)
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|_| "Failed to read safetensors file within allowed MCP root".to_string())?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "File size exceeds maximum limit ({max_bytes} bytes)"
+        ));
+    }
     let label = canon_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -775,6 +957,13 @@ fn tool_quantize_safetensors(args: &Value) -> Value {
         format_opt_metric(report.mae),
         format_opt_metric(report.rmse),
         format_opt_metric(report.max_abs_err)
+    );
+    // The server process is long-lived, so its high-water mark covers every earlier request
+    // too; it is an upper bound for this call, not a per-call measurement.
+    let _ = write!(
+        text,
+        "\nserver_process_peak_rss_bytes={}",
+        peak_rss_bytes().map_or_else(|| "N/A".to_string(), |b| format!("{b} B"))
     );
 
     mcp_tool_result(text, false)
@@ -1105,6 +1294,133 @@ mod tests {
         let (ok_text, ok_err) = extract_tool_text(&ok_resp);
         assert!(!ok_err, "expected sandboxed file to succeed: {ok_text}");
         assert!(ok_text.contains("overall_ram_reduction_vs_fp32="));
+    }
+
+    #[test]
+    fn mcp_serve_bounds_request_lines_and_survives_bad_input() {
+        // read_bounded_line: exact-limit lines pass, longer ones are dropped but drained.
+        let mut input = io::Cursor::new(b"abcd\nabcde\r\nxy\n\nlast".to_vec());
+        assert_eq!(
+            read_bounded_line(&mut input, 4).unwrap(),
+            Some(RequestLine::Line(b"abcd".to_vec()))
+        );
+        assert_eq!(read_bounded_line(&mut input, 4).unwrap(), Some(RequestLine::TooLong));
+        assert_eq!(
+            read_bounded_line(&mut input, 4).unwrap(),
+            Some(RequestLine::Line(b"xy".to_vec()))
+        );
+        assert_eq!(read_bounded_line(&mut input, 4).unwrap(), Some(RequestLine::Line(Vec::new())));
+        assert_eq!(
+            read_bounded_line(&mut input, 4).unwrap(),
+            Some(RequestLine::Line(b"last".to_vec()))
+        );
+        assert_eq!(read_bounded_line(&mut input, 4).unwrap(), None);
+
+        // A tiny reader buffer forces the over-long line to span many fill_buf calls.
+        let huge = vec![b'x'; 10_000];
+        let mut stream = huge.clone();
+        stream.extend_from_slice(b"\nok\n");
+        let mut small_buf = io::BufReader::with_capacity(16, io::Cursor::new(stream));
+        assert_eq!(read_bounded_line(&mut small_buf, 64).unwrap(), Some(RequestLine::TooLong));
+        assert_eq!(
+            read_bounded_line(&mut small_buf, 64).unwrap(),
+            Some(RequestLine::Line(b"ok".to_vec()))
+        );
+
+        // End to end: an over-long line, invalid UTF-8 and malformed JSON each get an error
+        // response and the server keeps answering the requests that follow.
+        let mut session = Vec::new();
+        session.extend_from_slice(&vec![b'{'; McpLimits::MAX_LINE_BYTES + 1]);
+        session.push(b'\n');
+        session.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        session.extend_from_slice(b"{not json\n");
+        session.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+        session.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}");
+        let mut output = Vec::new();
+        serve(io::Cursor::new(session), &mut output).unwrap();
+        let responses: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 4, "notification must not be answered");
+        let code = |v: &Value| v.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64);
+        assert_eq!(code(&responses[0]), Some(-32600));
+        assert!(responses[0]["error"]["message"].as_str().unwrap().contains("byte limit"));
+        assert_eq!(code(&responses[1]), Some(-32700));
+        assert_eq!(code(&responses[2]), Some(-32700));
+        assert_eq!(responses[3]["id"], json!(7));
+        assert!(responses[3]["result"]["tools"].is_array());
+    }
+
+    #[test]
+    fn mcp_limits_parse_environment_overrides_safely() {
+        assert_eq!(parse_limit(None, 10, 100), 10);
+        assert_eq!(parse_limit(Some("25"), 10, 100), 25);
+        assert_eq!(parse_limit(Some(" 25 "), 10, 100), 25);
+        assert_eq!(parse_limit(Some("1000"), 10, 100), 100, "clamped to the hard maximum");
+        for bad in ["0", "-5", "abc", "", "1e3", "18446744073709551616"] {
+            assert_eq!(parse_limit(Some(bad), 10, 100), 10, "`{bad}` must fall back");
+        }
+    }
+
+    #[test]
+    fn mcp_benchmark_honours_time_budget() {
+        // A zero budget still completes exactly one timed iteration per engine and says so.
+        let text = run_benchmark_matrix_with_budget(2, 32, 48, 4, Duration::ZERO).unwrap();
+        assert!(text.contains("completed_iters=1"), "{text}");
+        assert!(text.contains("Time budget of 0 ms reached"), "{text}");
+        assert!(text.contains("dense=1, tmac=1, lowrank=1 of 20"), "{text}");
+
+        let mut calls = 0usize;
+        let (completed, _) = run_budgeted(Duration::from_secs(3600), || {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(completed, MCP_BENCH_ITERS);
+        assert_eq!(calls, MCP_BENCH_ITERS + MCP_BENCH_WARMUP);
+
+        let failing: Result<(usize, Duration), String> =
+            run_budgeted(Duration::from_secs(1), || Err("boom".to_string()));
+        assert_eq!(failing.unwrap_err(), "boom");
+    }
+
+    #[test]
+    fn mcp_tools_reject_oversized_and_semantically_invalid_kernels() {
+        let call = |name: &str, args: Value| {
+            let req = serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args },
+            }))
+            .unwrap();
+            extract_tool_text(&handle_jsonrpc_line(&req).unwrap())
+        };
+
+        let huge_source = " ".repeat(McpLimits::MAX_SOURCE_BYTES + 1);
+        for (name, args) in [
+            ("ahsare_verify_kernel", json!({ "source": huge_source })),
+            ("ahsare_compile_kernel", json!({ "source": huge_source, "target": "c99" })),
+        ] {
+            let (text, is_error) = call(name, args);
+            assert!(is_error && text.contains("exceeds maximum limit"), "{name}: {text}");
+        }
+
+        // Shapes line up, but the kernel returns an integer tensor from a float pipeline:
+        // verification must not report it as verified.
+        let bad_dtype = "@tile(64) fn k[B,D,H](x:f32[B,D], w1:t158[D,H]) -> i8[B,H]: rms(x) |> w1";
+        let (text, is_error) = call("ahsare_verify_kernel", json!({ "source": bad_dtype }));
+        assert!(is_error, "expected a semantics error, got: {text}");
+
+        // A weight format the C99 generator does not implement is an error, never ternary code.
+        let sparse = "@tile(64) fn k[B,D,H](x:f32[B,D], w1:sp24[D,H]) -> f32[B,H]: rms(x) |> w1";
+        let (text, is_error) =
+            call("ahsare_compile_kernel", json!({ "source": sparse, "target": "c99" }));
+        assert!(is_error && text.contains("C99 codegen failed"), "{text}");
+        let (text, is_error) = call("ahsare_verify_kernel", json!({ "source": sparse }));
+        assert!(!is_error, "sp24 kernels still verify: {text}");
     }
 
     #[test]

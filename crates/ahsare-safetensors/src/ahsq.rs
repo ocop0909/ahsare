@@ -91,9 +91,20 @@ pub struct AhsqPreservedTensor {
 }
 
 impl AhsqPreservedTensor {
-    /// Decodes the preserved raw bytes (`F32`, `F16`, or `BF16`) into row-major `Vec<f32>`.
+    /// Decodes the preserved raw bytes (`F32`, `F16`, `BF16`, or `F64`) into row-major `Vec<f32>`.
+    ///
+    /// Integer and `BOOL` tensors (and byte buffers whose length is not a multiple of the
+    /// element size) are never reinterpreted as floats: this method returns an empty vector
+    /// for them. Use [`AhsqPreservedTensor::try_to_f32`] to receive the reason as an error.
     pub fn to_f32(&self) -> Vec<f32> {
-        crate::decode_raw_to_f32(&self.raw_bytes, self.dtype)
+        self.try_to_f32().unwrap_or_default()
+    }
+
+    /// Fallible variant of [`AhsqPreservedTensor::to_f32`].
+    ///
+    /// Returns [`SafeTensorError::NonFloatTensor`] for `BOOL`/integer dtypes.
+    pub fn try_to_f32(&self) -> Result<Vec<f32>, SafeTensorError> {
+        crate::decode_raw_to_f32(&self.name, &self.raw_bytes, self.dtype)
     }
 }
 
@@ -151,6 +162,12 @@ impl AhsqModel {
         let obj = root.as_object().ok_or_else(|| {
             SafeTensorError::InvalidAhsqFormat("AHSQ manifest root must be a JSON object".into())
         })?;
+        if let Some(dup) = crate::json_keys::find_duplicate_key(manifest_bytes) {
+            return Err(SafeTensorError::DuplicateKey {
+                context: dup.context,
+                key: dup.key,
+            });
+        }
 
         if obj.get("format").and_then(Value::as_str) != Some("ahsq") {
             return Err(SafeTensorError::InvalidAhsqFormat(
@@ -202,7 +219,7 @@ impl AhsqModel {
             .ok_or_else(|| {
                 SafeTensorError::InvalidAhsqFormat("missing 'quantized_layers' array".into())
             })?;
-        let mut quantized = Vec::with_capacity(q_arr.len());
+        let mut quantized = Vec::new();
 
         for entry in q_arr {
             let layer_obj = entry.as_object().ok_or_else(|| {
@@ -256,7 +273,11 @@ impl AhsqModel {
                     "layer '{name}' scales_len mismatch: expected {expected_scales_bytes}, got {scales_len}"
                 )));
             }
-            let expected_packed = expected_packed_byte_len(rows, cols);
+            let expected_packed = expected_packed_byte_len(rows, cols).ok_or_else(|| {
+                SafeTensorError::InvalidAhsqFormat(format!(
+                    "layer '{name}' packed byte length overflows usize"
+                ))
+            })?;
             if packed_len != expected_packed {
                 return Err(SafeTensorError::InvalidAhsqFormat(format!(
                     "layer '{name}' packed_len mismatch: expected {expected_packed}, got {packed_len}"
@@ -279,8 +300,9 @@ impl AhsqModel {
             ranges.push((format!("{name}.packed"), packed_offset, packed_end));
 
             let mut scales = Vec::with_capacity(expected_scales);
-            for chunk in payload[scales_offset..scales_end].chunks_exact(4) {
-                scales.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            let (scale_chunks, _) = payload[scales_offset..scales_end].as_chunks::<4>();
+            for chunk in scale_chunks {
+                scales.push(f32::from_le_bytes(*chunk));
             }
             let packed = payload[packed_offset..packed_end].to_vec();
 
@@ -300,7 +322,7 @@ impl AhsqModel {
             .ok_or_else(|| {
                 SafeTensorError::InvalidAhsqFormat("missing 'preserved_tensors' array".into())
             })?;
-        let mut preserved = Vec::with_capacity(p_arr.len());
+        let mut preserved = Vec::new();
 
         for entry in p_arr {
             let p_obj = entry.as_object().ok_or_else(|| {
@@ -408,10 +430,12 @@ impl AhsqModel {
     }
 
     /// Decodes a named preserved tensor into a row-major `Vec<f32>`.
+    ///
+    /// Fails with [`SafeTensorError::NonFloatTensor`] if the tensor is an integer or `BOOL` tensor.
     pub fn preserved_tensor_f32(&self, name: &str) -> Result<Vec<f32>, SafeTensorError> {
         self.get_preserved_tensor(name)
-            .map(AhsqPreservedTensor::to_f32)
-            .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))
+            .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?
+            .try_to_f32()
     }
 
     /// Executes `x[batch, rows] * W[rows, cols]` for the named quantized layer.
@@ -429,6 +453,7 @@ impl AhsqModel {
             .iter()
             .find(|l| l.name == layer_name)
             .ok_or_else(|| SafeTensorError::TensorNotFound(layer_name.to_string()))?;
+        validate_layer_consistency(layer)?;
 
         let out_len = batch.checked_mul(layer.cols).ok_or_else(|| {
             SafeTensorError::Matrix(MatrixError::DimensionMismatch {
@@ -535,14 +560,8 @@ pub fn quantize_safetensors_to_ahsq(
         let source_bytes = info.data_offsets.1 - info.data_offsets.0;
         acc.total_source_bytes += source_bytes;
 
-        if info.shape.len() != 2 || opts.should_preserve(&info.name) {
-            let raw_bytes = file.tensor_raw_bytes(&info.name)?.to_vec();
-            acc.preserved_tensors.push(AhsqPreservedTensor {
-                name: info.name.clone(),
-                dtype: info.dtype,
-                shape: info.shape.clone(),
-                raw_bytes,
-            });
+        if !is_quantizable(info, &opts) {
+            acc.preserved_tensors.push(preserve_tensor(&file, info)?);
             continue;
         }
 
@@ -551,6 +570,26 @@ pub fn quantize_safetensors_to_ahsq(
     }
 
     acc.finalize(bytes.len())
+}
+
+/// Returns `true` if `info` is a 2D floating-point tensor that `opts` does not ask to preserve.
+///
+/// Integer and `BOOL` tensors are never quantizable, whatever their shape.
+pub(crate) fn is_quantizable(info: &TensorInfo, opts: &QuantizeOptions) -> bool {
+    info.shape.len() == 2 && info.dtype.is_float() && !opts.should_preserve(&info.name)
+}
+
+/// Copies `info`'s raw bytes verbatim, keeping its true dtype and shape.
+pub(crate) fn preserve_tensor(
+    file: &SafeTensorFile<'_>,
+    info: &TensorInfo,
+) -> Result<AhsqPreservedTensor, SafeTensorError> {
+    Ok(AhsqPreservedTensor {
+        name: info.name.clone(),
+        dtype: info.dtype,
+        shape: info.shape.clone(),
+        raw_bytes: file.tensor_raw_bytes(&info.name)?.to_vec(),
+    })
 }
 
 #[derive(Default)]
@@ -669,9 +708,26 @@ pub(crate) fn quantize_and_validate_layer(
     idx: usize,
     opts: &QuantizeOptions,
 ) -> Result<(AhsqQuantizedLayer, QuantizedLayerStats, usize), SafeTensorError> {
+    if opts.group_size == Some(0) {
+        return Err(SafeTensorError::InvalidQuantizeOption(
+            "group_size must be >= 1".into(),
+        ));
+    }
+    if info.shape.len() != 2 {
+        return Err(SafeTensorError::InvalidTensorSpec {
+            name: info.name.clone(),
+            detail: format!("only 2D tensors can be quantized, got shape {:?}", info.shape),
+        });
+    }
     let rows = info.shape[0];
     let cols = info.shape[1];
     let f32_weights = file.tensor_as_f32(&info.name)?;
+    if let Some(index) = f32_weights.iter().position(|w| !w.is_finite()) {
+        return Err(SafeTensorError::NonFiniteWeight {
+            name: info.name.clone(),
+            index,
+        });
+    }
     let dense = DenseMatF32::new(rows, cols, f32_weights)?;
     let fp32_bytes = dense.memory_bytes();
 
@@ -684,6 +740,12 @@ pub(crate) fn quantize_and_validate_layer(
     let mut y_dense = vec![0.0_f32; VAL_BATCH * cols];
     let mut y_quant = vec![0.0_f32; VAL_BATCH * cols];
     dense.matmul(&x, VAL_BATCH, &mut y_dense)?;
+    if y_dense.iter().any(|v| !v.is_finite()) {
+        return Err(SafeTensorError::Matrix(MatrixError::NonFinite(format!(
+            "dense validation output of '{}' overflows f32",
+            info.name
+        ))));
+    }
 
     let (scales, packed, t158_bytes) = match opts.group_size {
         None => {
@@ -746,8 +808,9 @@ pub(crate) fn quantize_and_validate_layer(
     Ok((layer, stats, eval_bytes))
 }
 
+/// Group-wise absmean ternary quantization; `group_size` must be at least 1.
 fn quantize_groupwise_ternary(weights: &[f32], group_size: usize) -> (Vec<f32>, Vec<i8>) {
-    if weights.is_empty() {
+    if weights.is_empty() || group_size == 0 {
         return (Vec::new(), Vec::new());
     }
     let num_groups = weights.len().div_ceil(group_size);
@@ -761,9 +824,16 @@ fn quantize_groupwise_ternary(weights: &[f32], group_size: usize) -> (Vec<f32>, 
         if absmean == 0.0 {
             q.resize(q.len() + chunk.len(), 0i8);
         } else {
+            // For subnormal `absmean` the reciprocal overflows to infinity (turning every
+            // non-zero weight into +-1), so fall back to a true division in that case.
             let inv_scale = 1.0 / absmean;
             for &w in chunk {
-                q.push((w * inv_scale).round().clamp(-1.0, 1.0) as i8);
+                let ratio = if inv_scale.is_finite() {
+                    w * inv_scale
+                } else {
+                    w / absmean
+                };
+                q.push(ratio.round().clamp(-1.0, 1.0) as i8);
             }
         }
     }
@@ -993,16 +1063,50 @@ fn expected_scale_count(numel: usize, group_size: Option<usize>) -> usize {
     }
 }
 
-#[inline]
-fn expected_packed_byte_len(rows: usize, cols: usize) -> usize {
+/// Packed byte length of the 64-column-blocked K-pair layout, or `None` on `usize` overflow.
+fn expected_packed_byte_len(rows: usize, cols: usize) -> Option<usize> {
     if rows == 0 || cols == 0 {
-        return 0;
+        return Some(0);
     }
     let row_pairs = rows.div_ceil(2);
     let num_blocks = cols.div_ceil(64);
     let last_blk_cols = cols - (num_blocks - 1) * 64;
     let last_blk_bytes = last_blk_cols.div_ceil(2);
-    ((num_blocks - 1) * 32 + last_blk_bytes) * row_pairs
+    (num_blocks - 1)
+        .checked_mul(32)?
+        .checked_add(last_blk_bytes)?
+        .checked_mul(row_pairs)
+}
+
+/// Verifies that a (possibly hand-built) layer has consistent dimensions, scale count and
+/// packed length so that matmul kernels can index it without going out of bounds.
+fn validate_layer_consistency(layer: &AhsqQuantizedLayer) -> Result<(), SafeTensorError> {
+    let bad = |detail: String| SafeTensorError::InvalidAhsqFormat(format!("layer '{}' {detail}", layer.name));
+    if layer.group_size == Some(0) {
+        return Err(SafeTensorError::InvalidQuantizeOption(
+            "group_size must be >= 1".into(),
+        ));
+    }
+    let numel = layer
+        .rows
+        .checked_mul(layer.cols)
+        .ok_or_else(|| bad(format!("dimensions {}x{} overflow usize", layer.rows, layer.cols)))?;
+    let expected_scales = expected_scale_count(numel, layer.group_size);
+    if layer.scales.len() != expected_scales {
+        return Err(bad(format!(
+            "has {} scales, expected {expected_scales}",
+            layer.scales.len()
+        )));
+    }
+    let expected_packed = expected_packed_byte_len(layer.rows, layer.cols)
+        .ok_or_else(|| bad("packed byte length overflows usize".into()))?;
+    if layer.packed.len() != expected_packed {
+        return Err(bad(format!(
+            "has {} packed bytes, expected {expected_packed}",
+            layer.packed.len()
+        )));
+    }
+    Ok(())
 }
 
 fn check_payload_bounds(
@@ -1207,5 +1311,292 @@ mod tests {
             SafeTensorError::TensorNotFound(_)
         ));
     }
-}
 
+    /// Assembles an `.ahsq` buffer from manifest fields (everything after `payload_fnv64`) and a payload.
+    fn build_ahsq(manifest_tail: &str, payload: &[u8]) -> Vec<u8> {
+        let manifest = format!(
+            r#"{{"format":"ahsq","version":1,"payload_fnv64":{},{manifest_tail}}}"#,
+            fnv1a_64(payload)
+        );
+        let mut out = Vec::new();
+        out.extend_from_slice(AHSQ_MAGIC);
+        out.extend_from_slice(&(manifest.len() as u64).to_le_bytes());
+        out.extend_from_slice(manifest.as_bytes());
+        out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn preserved_entry(name: &str, dtype: &str, shape: &str, offset: usize, len: usize) -> String {
+        format!(
+            r#"{{"name":"{name}","dtype":"{dtype}","shape":{shape},"data_offset":{offset},"data_len":{len}}}"#
+        )
+    }
+
+    #[test]
+    fn legacy_manifest_with_float_dtypes_still_loads_and_decodes() {
+        // Hand-written exactly like the original writer did: dtype stored as a plain string.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&crate::encode_f16_le(&[1.0, -2.0]));
+        payload.extend_from_slice(&crate::encode_bf16_le(&[0.5, 4.0]));
+        payload.extend_from_slice(&crate::encode_f32_le(&[3.0]));
+        let tail = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{},{},{}]"#,
+            preserved_entry("h", "F16", "[2]", 0, 4),
+            preserved_entry("b", "BF16", "[2]", 4, 4),
+            preserved_entry("f", "F32", "[]", 8, 4),
+        );
+        let model = AhsqModel::load(&build_ahsq(&tail, &payload)).unwrap();
+        assert_eq!(model.preserved_tensor_f32("h").unwrap(), vec![1.0, -2.0]);
+        assert_eq!(model.preserved_tensor_f32("b").unwrap(), vec![0.5, 4.0]);
+        assert_eq!(model.preserved_tensor_f32("f").unwrap(), vec![3.0]);
+    }
+
+    #[test]
+    fn integer_dtypes_roundtrip_through_ahsq_bytes_exactly() {
+        for dtype in TensorDType::ALL {
+            let numel = 5usize;
+            let raw: Vec<u8> = (0..numel * dtype.byte_size()).map(|i| (i * 13 + 1) as u8).collect();
+            let st = encode_safetensors(&[("t", dtype, &[numel], &raw)]);
+            let (ahsq_bytes, _) = quantize_safetensors_to_ahsq(&st, QuantizeOptions::default()).unwrap();
+            let model = AhsqModel::load(&ahsq_bytes).unwrap();
+            let p = model.get_preserved_tensor("t").unwrap();
+            assert_eq!((p.dtype, p.raw_bytes.as_slice()), (dtype, raw.as_slice()));
+            // Re-encoding the loaded model reproduces the identical archive.
+            let again = encode_ahsq(model.quantized_layers(), model.preserved_tensors()).unwrap();
+            assert_eq!(again, ahsq_bytes, "{}", dtype.as_str());
+        }
+    }
+
+    #[test]
+    fn loader_rejects_duplicate_names_and_duplicate_json_keys() {
+        let payload = [0u8; 8];
+        // Two preserved tensors with the same name.
+        let tail = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{},{}]"#,
+            preserved_entry("x", "U8", "[4]", 0, 4),
+            preserved_entry("x", "U8", "[4]", 4, 4),
+        );
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(&tail, &payload)).unwrap_err(),
+            SafeTensorError::InvalidAhsqFormat(m) if m.contains("duplicate tensor name")
+        ));
+
+        // A quantized layer and a preserved tensor sharing a name.
+        let mut p = crate::encode_f32_le(&[0.5]);
+        p.extend_from_slice(&[0u8; 4]);
+        let tail = format!(
+            r#""quantized_layers":[{{"name":"x","rows":0,"cols":0,"group_size":null,"scales_offset":0,"scales_len":4,"packed_offset":4,"packed_len":0}}],"preserved_tensors":[{}]"#,
+            preserved_entry("x", "U8", "[4]", 4, 4),
+        );
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(&tail, &p)).unwrap_err(),
+            SafeTensorError::InvalidAhsqFormat(m) if m.contains("duplicate tensor name")
+        ));
+
+        // The same JSON key twice inside one entry (last one would silently win in serde_json::Value).
+        let tail = r#""quantized_layers":[],"preserved_tensors":[{"name":"x","dtype":"U8","shape":[4],"data_offset":0,"data_offset":4,"data_len":4}]"#;
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(tail, &payload)).unwrap_err(),
+            SafeTensorError::DuplicateKey { key, .. } if key == "data_offset"
+        ));
+        // Duplicated top-level manifest key.
+        let tail = r#""quantized_layers":[],"preserved_tensors":[],"preserved_tensors":[]"#;
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(tail, &[])).unwrap_err(),
+            SafeTensorError::DuplicateKey { key, .. } if key == "preserved_tensors"
+        ));
+    }
+
+    #[test]
+    fn loader_rejects_overlapping_out_of_range_and_overflowing_regions() {
+        let payload = [7u8; 8];
+        let overlap = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{},{}]"#,
+            preserved_entry("a", "U8", "[4]", 0, 4),
+            preserved_entry("b", "U8", "[4]", 2, 4),
+        );
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(&overlap, &payload)).unwrap_err(),
+            SafeTensorError::OverlappingOffsets(_)
+        ));
+        let identical = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{},{}]"#,
+            preserved_entry("a", "U8", "[4]", 0, 4),
+            preserved_entry("b", "U8", "[4]", 0, 4),
+        );
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(&identical, &payload)).unwrap_err(),
+            SafeTensorError::OverlappingOffsets(_)
+        ));
+        // Zero-length tensors may sit at region boundaries and inside none of them.
+        let adjacent = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{},{},{},{}]"#,
+            preserved_entry("a", "U8", "[4]", 0, 4),
+            preserved_entry("e", "U8", "[0]", 4, 0),
+            preserved_entry("b", "U8", "[4]", 4, 4),
+            preserved_entry("e2", "I64", "[2,0]", 8, 0),
+        );
+        assert_eq!(
+            AhsqModel::load(&build_ahsq(&adjacent, &payload)).unwrap().preserved_tensors().len(),
+            4
+        );
+        // Beyond the payload, and offset + len overflowing usize.
+        for (offset, len) in [(6usize, 4usize), (9, 0), (usize::MAX, 1), (usize::MAX - 1, 4)] {
+            let tail = format!(
+                r#""quantized_layers":[],"preserved_tensors":[{}]"#,
+                preserved_entry("a", "U8", &format!("[{len}]"), offset, len),
+            );
+            assert!(
+                matches!(
+                    AhsqModel::load(&build_ahsq(&tail, &payload)).unwrap_err(),
+                    SafeTensorError::InvalidOffsets { .. }
+                ),
+                "offset {offset} len {len}"
+            );
+        }
+        // data_len inconsistent with shape * dtype size.
+        let mismatch = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{}]"#,
+            preserved_entry("a", "I32", "[2]", 0, 4),
+        );
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(&mismatch, &payload)).unwrap_err(),
+            SafeTensorError::ByteLengthMismatch { expected: 8, found: 4, .. }
+        ));
+        // Shape product overflow.
+        let shape_overflow = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{}]"#,
+            preserved_entry("a", "U8", "[4294967296,4294967296,2]", 0, 0),
+        );
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(&shape_overflow, &payload)).unwrap_err(),
+            SafeTensorError::InvalidAhsqFormat(_)
+        ));
+        // Unknown dtype string.
+        let unknown = format!(
+            r#""quantized_layers":[],"preserved_tensors":[{}]"#,
+            preserved_entry("a", "F8", "[1]", 0, 1),
+        );
+        assert!(matches!(
+            AhsqModel::load(&build_ahsq(&unknown, &payload)).unwrap_err(),
+            SafeTensorError::UnsupportedDType(_)
+        ));
+    }
+
+    #[test]
+    fn loader_validates_scale_counts_packed_lengths_and_zero_dimensions() {
+        let payload = vec![0u8; 64];
+        let layer = |rows: usize, cols: usize, group: &str, sl: usize, pl: usize| {
+            format!(
+                r#""quantized_layers":[{{"name":"l","rows":{rows},"cols":{cols},"group_size":{group},"scales_offset":0,"scales_len":{sl},"packed_offset":32,"packed_len":{pl}}}],"preserved_tensors":[]"#
+            )
+        };
+        // 4x8 per-tensor: 1 scale (4 bytes), packed = 2 row pairs * 4 bytes = 8.
+        assert!(AhsqModel::load(&build_ahsq(&layer(4, 8, "null", 4, 8), &payload)).is_ok());
+        // Wrong scale byte count / packed length.
+        for tail in [
+            layer(4, 8, "null", 8, 8),
+            layer(4, 8, "null", 4, 7),
+            layer(4, 8, "4", 4, 8),
+            layer(4, 8, "4", 4 * 8, 9),
+            layer(4, 8, "0", 4, 8),
+            layer(4, 8, "-1", 4, 8),
+            layer(usize::MAX, 2, "null", 4, 8),
+        ] {
+            assert!(AhsqModel::load(&build_ahsq(&tail, &payload)).is_err(), "{tail}");
+        }
+        // Group-wise: 4x8 = 32 elements, group 5 -> 7 scales = 28 bytes.
+        assert!(AhsqModel::load(&build_ahsq(&layer(4, 8, "5", 28, 8), &payload)).is_ok());
+        // Zero rows or columns: no packed bytes; per-tensor keeps one scale, grouped has none.
+        for (r, c) in [(0usize, 8usize), (4, 0), (0, 0)] {
+            let model = AhsqModel::load(&build_ahsq(&layer(r, c, "null", 4, 0), &payload)).unwrap();
+            let out = model.forward_linear("l", &vec![1.0; 3 * r], 3).unwrap();
+            assert_eq!(out, vec![0.0; 3 * c]);
+            let grouped = AhsqModel::load(&build_ahsq(&layer(r, c, "3", 0, 0), &payload)).unwrap();
+            assert_eq!(
+                grouped.forward_linear("l", &vec![1.0; 3 * r], 3).unwrap(),
+                vec![0.0; 3 * c]
+            );
+        }
+        // Huge claimed dimension with zero columns costs nothing and does not panic.
+        let huge = layer(1 << 60, 0, "null", 4, 0);
+        let m = AhsqModel::load(&build_ahsq(&huge, &payload)).unwrap();
+        assert!(m.forward_linear("l", &[], 0).is_err() || m.forward_linear("l", &[], 0).unwrap().is_empty());
+        assert!(m.forward_linear("l", &[], 2).is_err());
+    }
+
+    #[test]
+    fn forward_linear_rejects_inconsistent_hand_built_layers_instead_of_panicking() {
+        let good = AhsqQuantizedLayer {
+            name: "l".into(),
+            rows: 4,
+            cols: 8,
+            group_size: Some(5),
+            scales: vec![1.0; 7],
+            packed: vec![0u8; 8],
+        };
+        let make = |layer: AhsqQuantizedLayer| AhsqModel {
+            quantized: vec![layer],
+            preserved: Vec::new(),
+            payload_fnv64: 0,
+        };
+        let x = vec![1.0_f32; 4];
+        assert!(make(good.clone()).forward_linear("l", &x, 1).is_ok());
+
+        let mut short_scales = good.clone();
+        short_scales.scales.truncate(3);
+        let mut short_packed = good.clone();
+        short_packed.packed.truncate(2);
+        let mut zero_group = good.clone();
+        zero_group.group_size = Some(0);
+        let mut overflow_dims = good.clone();
+        overflow_dims.rows = usize::MAX;
+        overflow_dims.cols = 2;
+        let mut no_scale = good.clone();
+        no_scale.group_size = None;
+        no_scale.scales.clear();
+        for (label, bad) in [
+            ("short scales", short_scales),
+            ("short packed", short_packed),
+            ("zero group", zero_group),
+            ("overflowing dims", overflow_dims),
+            ("per-tensor without scale", no_scale),
+        ] {
+            assert!(
+                make(bad).forward_linear("l", &x, 1).is_err(),
+                "{label} must be an error"
+            );
+        }
+    }
+
+    #[test]
+    fn preserved_to_f32_never_decodes_integer_bytes_as_floats() {
+        let ints = AhsqPreservedTensor {
+            name: "ids".into(),
+            dtype: TensorDType::U32,
+            shape: vec![2],
+            raw_bytes: vec![0, 0, 0x80, 0x3F, 1, 0, 0, 0],
+        };
+        // Raw bytes that would decode to 1.0 as F32 must not be exposed as floats.
+        assert!(ints.to_f32().is_empty());
+        assert_eq!(
+            ints.try_to_f32().unwrap_err(),
+            SafeTensorError::NonFloatTensor {
+                name: "ids".into(),
+                dtype: "U32".into()
+            }
+        );
+        let as_f32 = AhsqPreservedTensor {
+            dtype: TensorDType::F32,
+            ..ints.clone()
+        };
+        assert_eq!(as_f32.to_f32(), vec![1.0, f32::from_bits(1)]);
+        let misaligned = AhsqPreservedTensor {
+            raw_bytes: vec![0; 7],
+            ..as_f32
+        };
+        assert!(misaligned.try_to_f32().is_err());
+        assert!(misaligned.to_f32().is_empty());
+    }
+}

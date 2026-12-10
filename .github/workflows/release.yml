@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -37,6 +39,16 @@ jobs:
       - name: Install clang on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Tag must match the workspace version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#core-}"
+          tag="${tag#v}"
+          crate_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ "$tag" != "$crate_version" ]; then
+            echo "Tag '${GITHUB_REF_NAME}' does not match Cargo.toml workspace version '${crate_version}'" >&2
+            exit 1
+          fi
       - name: Build and verify release binary
         run: |
           cargo test --workspace --release --target ${{ matrix.target }}
@@ -61,6 +73,15 @@ jobs:
                 ;;
             esac
           )
+      - name: Binary must report the tagged version
+        shell: bash
+        run: |
+          crate_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          "dist/${{ matrix.cli_artifact }}" version | grep -F "$crate_version"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ matrix.cli_artifact }}
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

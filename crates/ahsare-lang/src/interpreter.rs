@@ -16,6 +16,10 @@ use std::time::Instant;
 
 const MAX_LOOP_ITERATIONS: usize = 100_000;
 const MAX_CALL_DEPTH: usize = 64;
+/// Maximum number of simultaneously active expression/statement evaluations (across nested
+/// calls). Bounds native stack usage: the call-depth limit alone is not enough, because every
+/// active call may itself sit deep inside a nested expression.
+const MAX_EVAL_DEPTH: usize = 400;
 
 #[derive(Copy, Clone)]
 struct ExecCtx<'a> {
@@ -51,6 +55,7 @@ pub struct AhsareInterpreter {
     logs: Vec<String>,
     ui_actions: Vec<ButtonAction>,
     trace_events: Option<Vec<TraceEvent>>,
+    eval_depth: usize,
 }
 
 impl AhsareInterpreter {
@@ -82,6 +87,7 @@ impl AhsareInterpreter {
             logs: Vec::new(),
             ui_actions: Vec::new(),
             trace_events: if enable_trace { Some(Vec::new()) } else { None },
+            eval_depth: 0,
         };
 
         let mut init_vars = BTreeMap::new();
@@ -575,6 +581,20 @@ impl AhsareInterpreter {
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
+        self.enter_eval()?;
+        let res = self.exec_stmt_node(stmt, scopes, depth, ctx);
+        self.eval_depth -= 1;
+        res
+    }
+
+    #[inline(never)]
+    fn exec_stmt_node(
+        &mut self,
+        stmt: &Stmt,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<ControlFlow, LangError> {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
@@ -793,14 +813,12 @@ impl AhsareInterpreter {
                 )))
             }
         };
-        let mut iterations = 0usize;
-        for item in items {
+        for (iterations, item) in items.into_iter().enumerate() {
             if iterations >= MAX_LOOP_ITERATIONS {
                 return Err(LangError::RuntimeError(format!(
                     "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
                 )));
             }
-            iterations += 1;
             let mut frame = HashMap::new();
             frame.insert(var.to_string(), item);
             scopes.push(frame);
@@ -833,6 +851,33 @@ impl AhsareInterpreter {
     }
 
     fn eval_expr_inner(
+        &mut self,
+        expr: &Expr,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        self.enter_eval()?;
+        let res =
+            self.eval_expr_node(expr, scopes, globals_override, models_override, depth, ctx);
+        self.eval_depth -= 1;
+        res
+    }
+
+    /// Charges one level of evaluation nesting; fails once [`MAX_EVAL_DEPTH`] is exceeded.
+    fn enter_eval(&mut self) -> Result<(), LangError> {
+        if self.eval_depth >= MAX_EVAL_DEPTH {
+            return Err(LangError::RuntimeError(format!(
+                "Evaluation nesting too deep (limit is {MAX_EVAL_DEPTH})"
+            )));
+        }
+        self.eval_depth += 1;
+        Ok(())
+    }
+
+    fn eval_expr_node(
         &mut self,
         expr: &Expr,
         scopes: &mut Vec<HashMap<String, Value>>,
@@ -1253,7 +1298,7 @@ impl AhsareInterpreter {
             depth,
             ctx,
         )?)?;
-        if e > s && (e - s) as usize > MAX_LOOP_ITERATIONS {
+        if e > s && (i128::from(e) - i128::from(s)) > MAX_LOOP_ITERATIONS as i128 {
             return Err(LangError::RuntimeError(format!(
                 "Range size exceeds limit ({MAX_LOOP_ITERATIONS})"
             )));
@@ -1419,13 +1464,18 @@ impl AhsareInterpreter {
                 fields.insert(fdecl.name.clone(), v);
             } else if let Some(def_expr) = &fdecl.default {
                 let mut empty_scopes = Vec::new();
+                // Defaults are pure: they never inherit the host's all-capabilities context.
+                let default_ctx = ExecCtx {
+                    caps: CapabilityMask::PURE,
+                    fn_name: Some("<model default>"),
+                };
                 let v = self.eval_expr_inner(
                     def_expr,
                     &mut empty_scopes,
                     globals_override,
                     models_override,
                     depth,
-                    ExecCtx::host(),
+                    default_ctx,
                 )?;
                 fields.insert(fdecl.name.clone(), v);
             } else {

@@ -95,7 +95,8 @@ impl SparseZeroSkipMat {
         for r in 0..rows {
             let row = &weights[r * cols..(r + 1) * cols];
             for (c, &w) in row.iter().enumerate() {
-                if w != 0.0 && w.abs() > eps {
+                // A NaN weight is kept (and propagates), consistent with the 2:4 builder.
+                if w != 0.0 && (w.is_nan() || w.abs() > eps) {
                     col_idx.push(c as u16);
                     values.push(w);
                 }
@@ -121,11 +122,11 @@ impl SparseZeroSkipMat {
 
     /// Returns the fraction of pruned/zero entries in `[0.0, 1.0]`.
     pub fn sparsity_ratio(&self) -> f32 {
-        let total = self.rows * self.cols;
+        let total = self.rows.saturating_mul(self.cols);
         if total == 0 {
             return 0.0;
         }
-        (total - self.values.len()) as f32 / total as f32
+        total.saturating_sub(self.values.len()) as f32 / total as f32
     }
 
     /// Computes `out[batch, cols] = x[batch, rows] * self[rows, cols]`, skipping both zero
@@ -136,6 +137,7 @@ impl SparseZeroSkipMat {
         batch: usize,
         out: &mut [f32],
     ) -> Result<(), MatrixError> {
+        self.validate_structure()?;
         validate_matmul_dims(batch, self.rows, self.cols, x.len(), out.len())?;
         out.fill(0.0);
 
@@ -153,6 +155,37 @@ impl SparseZeroSkipMat {
                     out_row[c] += xv * self.values[idx];
                 }
             }
+        }
+        Ok(())
+    }
+}
+
+impl SparseZeroSkipMat {
+    /// Verifies the CSR invariants of the public fields (`row_ptr` shape and monotonicity,
+    /// `col_idx`/`values` lengths, every column index `< cols`).
+    fn validate_structure(&self) -> Result<(), MatrixError> {
+        let bad = |what: String| MatrixError::DimensionMismatch {
+            expected: format!("valid CSR for {}x{}", self.rows, self.cols),
+            found: what,
+        };
+        if self.row_ptr.len() != self.rows.saturating_add(1) {
+            return Err(bad(format!("row_ptr.len() == {}", self.row_ptr.len())));
+        }
+        if self.col_idx.len() != self.values.len() {
+            return Err(bad(format!(
+                "col_idx.len() == {} but values.len() == {}",
+                self.col_idx.len(),
+                self.values.len()
+            )));
+        }
+        if self.row_ptr[0] != 0
+            || self.row_ptr.windows(2).any(|w| w[0] > w[1])
+            || self.row_ptr[self.rows] != self.values.len()
+        {
+            return Err(bad("row_ptr not monotone from 0 to values.len()".to_string()));
+        }
+        if let Some(&c) = self.col_idx.iter().find(|&&c| c as usize >= self.cols) {
+            return Err(bad(format!("column index {c}")));
         }
         Ok(())
     }

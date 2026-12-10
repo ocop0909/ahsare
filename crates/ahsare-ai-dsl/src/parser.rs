@@ -165,7 +165,7 @@ pub enum PipeOp {
     Activation(Activation),
 }
 
-/// Parsed Ahsare v2.0 AI-DSL kernel AST and metadata.
+/// Parsed Ahsare AI-DSL kernel AST and metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiKernel {
     /// Kernel function name.
@@ -192,7 +192,7 @@ pub struct AiKernel {
     pub kernel_hash: [u8; 32],
 }
 
-/// Parses an Ahsare v2.0 AI-DSL kernel definition into an [`AiKernel`] AST.
+/// Parses an Ahsare AI-DSL kernel definition into an [`AiKernel`] AST.
 pub fn parse_ai_kernel(src: &str) -> Result<AiKernel, AiDslError> {
     let cleaned = strip_comments(src);
     let trimmed = cleaned.trim();

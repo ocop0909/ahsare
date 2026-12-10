@@ -8,7 +8,8 @@ use ahsare_matrix::DenseMatF32;
 use serde_json::{json, Value};
 
 use crate::ahsq::{
-    quantize_and_validate_layer, AhsqPreservedTensor, QuantizeOptions, QuantizeReportAccumulator,
+    is_quantizable, preserve_tensor, quantize_and_validate_layer, QuantizeOptions,
+    QuantizeReportAccumulator,
 };
 use crate::{
     encode_bf16_le, encode_f16_le, encode_f32_le, encode_safetensors, QuantizedModelReport,
@@ -72,6 +73,12 @@ fn parse_weight_map_by_shard(
     let root_obj = root
         .as_object()
         .ok_or_else(|| SafeTensorError::InvalidIndex("index root must be a JSON object".into()))?;
+    if let Some(dup) = crate::json_keys::find_duplicate_key(index_bytes) {
+        return Err(SafeTensorError::DuplicateKey {
+            context: dup.context,
+            key: dup.key,
+        });
+    }
     let weight_map = root_obj
         .get("weight_map")
         .and_then(Value::as_object)
@@ -144,20 +151,36 @@ pub fn quantize_sharded_safetensors_dir(
     let mut shard_paths = Vec::with_capacity(by_shard.len());
     for (shard_name, tensor_names) in by_shard {
         let shard_path = resolve_safe_shard_path(&base_dir, &shard_name)?;
-        shard_paths.push((shard_path, tensor_names));
+        if !shard_path.is_file() {
+            return Err(SafeTensorError::Io(format!(
+                "shard '{shard_name}' listed in the index is missing: {}",
+                shard_path.display()
+            )));
+        }
+        shard_paths.push((shard_name, shard_path, tensor_names));
     }
 
     let mut acc = QuantizeReportAccumulator::default();
     let mut max_shard_bytes = 0usize;
     let mut layer_idx = 0usize;
 
-    for (shard_path, tensor_names) in shard_paths {
+    for (shard_name, shard_path, tensor_names) in shard_paths {
         let shard_bytes = std::fs::read(&shard_path)
             .map_err(|e| SafeTensorError::Io(format!("{}: {e}", shard_path.display())))?;
         max_shard_bytes = max_shard_bytes.max(shard_bytes.len());
 
         {
             let file = SafeTensorFile::parse(&shard_bytes)?;
+            if let Some(unlisted) = file
+                .tensors()
+                .iter()
+                .find(|t| tensor_names.binary_search(&t.name).is_err())
+            {
+                return Err(SafeTensorError::InvalidIndex(format!(
+                    "shard '{shard_name}' contains tensor '{}' that the index does not map to it",
+                    unlisted.name
+                )));
+            }
             for tensor_name in &tensor_names {
                 let info = file
                     .tensors()
@@ -168,14 +191,8 @@ pub fn quantize_sharded_safetensors_dir(
                 let source_bytes = info.data_offsets.1 - info.data_offsets.0;
                 acc.total_source_bytes += source_bytes;
 
-                if info.shape.len() != 2 || opts.should_preserve(&info.name) {
-                    let raw_bytes = file.tensor_raw_bytes(&info.name)?.to_vec();
-                    acc.preserved_tensors.push(AhsqPreservedTensor {
-                        name: info.name.clone(),
-                        dtype: info.dtype,
-                        shape: info.shape.clone(),
-                        raw_bytes,
-                    });
+                if !is_quantizable(info, &opts) {
+                    acc.preserved_tensors.push(preserve_tensor(&file, info)?);
                     continue;
                 }
 
@@ -416,6 +433,158 @@ mod tests {
             SafeTensorError::InvalidIndex(_)
         ));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_index(dir: &Path, weight_map: &Value) {
+        let index = json!({ "weight_map": weight_map });
+        std::fs::write(
+            dir.join(SAFETENSORS_INDEX_FILENAME),
+            serde_json::to_vec(&index).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sharded_index_pointing_at_missing_shard_fails_before_reading_any_shard() {
+        let dir = unique_temp_dir("missing_shard");
+        let st = encode_safetensors(&[("a", TensorDType::U8, &[1], &[1])]);
+        std::fs::write(dir.join("present.safetensors"), &st).unwrap();
+        write_index(
+            &dir,
+            &json!({"a": "present.safetensors", "b": "gone.safetensors"}),
+        );
+        match quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err() {
+            SafeTensorError::Io(msg) => {
+                assert!(msg.contains("gone.safetensors") && msg.contains("missing"), "{msg}")
+            }
+            other => panic!("expected Io error, got {other:?}"),
+        }
+        // A shard name that resolves to a directory is not a shard file either.
+        std::fs::create_dir_all(dir.join("subdir")).unwrap();
+        write_index(&dir, &json!({"a": "subdir"}));
+        assert!(matches!(
+            quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err(),
+            SafeTensorError::Io(_)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sharded_index_listing_tensor_absent_from_its_shard_is_an_error() {
+        let dir = unique_temp_dir("absent_tensor");
+        let st = encode_safetensors(&[("a", TensorDType::U8, &[1], &[1])]);
+        std::fs::write(dir.join("s.safetensors"), &st).unwrap();
+        write_index(&dir, &json!({"a": "s.safetensors", "ghost": "s.safetensors"}));
+        assert_eq!(
+            quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err(),
+            SafeTensorError::TensorNotFound("ghost".into())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sharded_shard_tensors_missing_from_index_are_not_silently_dropped() {
+        let dir = unique_temp_dir("unlisted_tensor");
+        let st = encode_safetensors(&[
+            ("a", TensorDType::U8, &[1], &[1]),
+            ("unlisted", TensorDType::U8, &[1], &[2]),
+        ]);
+        std::fs::write(dir.join("s.safetensors"), &st).unwrap();
+        write_index(&dir, &json!({"a": "s.safetensors"}));
+        match quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err() {
+            SafeTensorError::InvalidIndex(msg) => assert!(msg.contains("unlisted"), "{msg}"),
+            other => panic!("expected InvalidIndex, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sharded_index_with_duplicate_tensor_keys_is_rejected() {
+        let dir = unique_temp_dir("dup_index");
+        let st = encode_safetensors(&[("a", TensorDType::U8, &[1], &[1])]);
+        std::fs::write(dir.join("one.safetensors"), &st).unwrap();
+        std::fs::write(dir.join("two.safetensors"), &st).unwrap();
+        std::fs::write(
+            dir.join(SAFETENSORS_INDEX_FILENAME),
+            br#"{"weight_map":{"a":"one.safetensors","a":"two.safetensors"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err(),
+            SafeTensorError::DuplicateKey {
+                context: "the object at 'weight_map'".into(),
+                key: "a".into()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sharded_symlink_escaping_the_directory_is_blocked() {
+        let outer = unique_temp_dir("symlink_outer");
+        let dir = outer.join("model");
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = encode_safetensors(&[("a", TensorDType::U8, &[1], &[1])]);
+        std::fs::write(outer.join("secret.safetensors"), &st).unwrap();
+        std::os::unix::fs::symlink(outer.join("secret.safetensors"), dir.join("link.safetensors"))
+            .unwrap();
+        write_index(&dir, &json!({"a": "link.safetensors"}));
+        assert!(matches!(
+            quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err(),
+            SafeTensorError::PathTraversal(_)
+        ));
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn sharded_quantization_preserves_integer_tensors_verbatim() {
+        let dir = unique_temp_dir("int_shards");
+        let w = encode_f32_le(&DenseMatF32::deterministic_init(8, 16, 9).data);
+        let ids: Vec<u8> = (0..16u64).flat_map(|v| v.to_le_bytes()).collect();
+        let table: Vec<u8> = (0..12u32).flat_map(|v| v.to_le_bytes()).collect();
+        let s1 = encode_safetensors(&[
+            ("w", TensorDType::F32, &[8, 16], &w),
+            ("position_ids", TensorDType::I64, &[1, 16], &ids),
+        ]);
+        let s2 = encode_safetensors(&[("int_table", TensorDType::U32, &[3, 4], &table)]);
+        std::fs::write(dir.join("a.safetensors"), &s1).unwrap();
+        std::fs::write(dir.join("b.safetensors"), &s2).unwrap();
+        write_index(
+            &dir,
+            &json!({"w": "a.safetensors", "position_ids": "a.safetensors", "int_table": "b.safetensors"}),
+        );
+        let (ahsq, report) = quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap();
+        assert_eq!(report.layers.len(), 1);
+        assert_eq!(report.preserved_tensors, 2);
+        let model = AhsqModel::load(&ahsq).unwrap();
+        let p = model.get_preserved_tensor("position_ids").unwrap();
+        assert_eq!((p.dtype, p.shape.clone(), p.raw_bytes.clone()), (TensorDType::I64, vec![1, 16], ids));
+        let t = model.get_preserved_tensor("int_table").unwrap();
+        assert_eq!((t.dtype, t.raw_bytes.clone()), (TensorDType::U32, table));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sharded_group_size_zero_and_non_finite_weights_are_errors() {
+        let dir = unique_temp_dir("bad_opts");
+        let mut w = DenseMatF32::deterministic_init(4, 8, 2).data;
+        w[3] = f32::NAN;
+        let st = encode_safetensors(&[("w", TensorDType::F32, &[4, 8], &encode_f32_le(&w))]);
+        std::fs::write(dir.join("s.safetensors"), &st).unwrap();
+        write_index(&dir, &json!({"w": "s.safetensors"}));
+        assert!(matches!(
+            quantize_sharded_safetensors_dir(&dir, QuantizeOptions::with_group_size(Some(0)))
+                .unwrap_err(),
+            SafeTensorError::InvalidQuantizeOption(_)
+        ));
+        for opts in [QuantizeOptions::default(), QuantizeOptions::with_group_size(Some(4))] {
+            assert_eq!(
+                quantize_sharded_safetensors_dir(&dir, opts).unwrap_err(),
+                SafeTensorError::NonFiniteWeight { name: "w".into(), index: 3 }
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

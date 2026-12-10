@@ -1,94 +1,93 @@
 # Ahsare Good First Issues
 
-> **Important:** This document outlines 7 ready-to-copy GitHub Issue templates for contributors looking to jump into the Ahsare workspace.
+> **Important:** This document outlines 7 ready-to-copy GitHub Issue templates for contributors. Every crate and file named below exists in the current workspace (`0.3.0-alpha`, 8 crates). Run `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` before opening a PR (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ---
 
-## Issue 1: AVX2 (`vpshufb`) 1.58-Bit Ternary Matmul Kernel in `ahsare-matrix`
+## Issue 1: Scalar-vs-NEON parity tests for the `BitMat158` T-MAC path
 
-- **Labels:** `good first issue`, `performance`, `SIMD`, `ahsare-matrix`
-- **Target Crate / Files:** `crates/ahsare-matrix/src/ternary.rs`
-- **Background:** Ahsare's `BitMat158` currently uses scalar unpacking for ternary (`-1, 0, 1`) weights packed 4-to-a-byte (2 bits per weight). On x86_64 CPUs supporting AVX2, we can accelerate packed ternary matrix multiplication significantly using the `vpshufb` instruction (table lookup) to unpack and accumulate vector dot products in parallel.
+- **Labels:** `good first issue`, `testing`, `ARM64`, `SIMD`, `ahsare-matrix`
+- **Target Crate / Files:** `crates/ahsare-matrix/src/bitmat.rs` (`tmac_block64_neon`), `crates/ahsare-matrix/src/audit_tests.rs`
+- **Background:** `BitMat158` already has an AVX2 (`vpshufb`) path and a NEON (`vqtbl1q_s8`) path next to a portable lookup-table path. Local development happens on x86, so the NEON code is not exercised there. We want tests that compare the NEON result bit-exactly against the portable/scalar result, so a run on an ARM64 machine (or the macOS CI runner if it is arm64) actually covers it.
 - **Acceptance Criteria:**
-  1. Implement an AVX2-accelerated ternary matmul routine in `crates/ahsare-matrix/src/ternary.rs` guarded by `#[target_feature(enable = "avx2")]`.
-  2. Provide fallback scalar execution for non-AVX2 x86_64 targets.
-  3. Add comprehensive unit tests verifying bit-exact parity between scalar and AVX2 implementations across various matrix dimensions.
-  4. Ensure `cargo test -p ahsare-matrix` passes with zero warnings (`RUSTFLAGS="-D warnings"`).
+  1. Add `#[cfg(target_arch = "aarch64")]` tests that compare the NEON path with the portable path for many shapes (odd `K`, `N` not a multiple of 64, all-zero and all-one weights).
+  2. Make sure the tests are skipped (not failing) on other architectures.
+  3. `RUSTFLAGS="-D warnings" cargo test -p ahsare-matrix` passes.
+  4. If you have no ARM64 hardware, say so in the PR; do not claim the NEON path was tested.
 
 ---
 
-## Issue 2: ARM64 NEON (`vtbl`) 1.58-Bit Ternary Matmul Kernel in `ahsare-matrix`
+## Issue 2: Document and test the AVX2 fallback selection in `ahsare-matrix`
 
-- **Labels:** `good first issue`, `performance`, `ARM64`, `SIMD`, `ahsare-matrix`
-- **Target Crate / Files:** `crates/ahsare-matrix/src/ternary.rs`
-- **Background:** To ensure cross-platform high performance on Apple Silicon and ARM64 servers, we need a native NEON implementation of packed 1.58-bit ternary matrix multiplication using `vtbl` / table lookup instructions.
+- **Labels:** `good first issue`, `documentation`, `testing`, `SIMD`, `ahsare-matrix`
+- **Target Crate / Files:** `crates/ahsare-matrix/src/bitmat.rs`, `crates/ahsare-matrix/src/lib.rs`
+- **Background:** The active SIMD backend is chosen at runtime (`ahsare sysinfo` and `ahsare bench` print it). The selection logic is easy to break silently.
 - **Acceptance Criteria:**
-  1. Implement an ARM64 NEON accelerated ternary matmul routine in `crates/ahsare-matrix/src/ternary.rs` using `core::arch::aarch64::*`.
-  2. Provide fallback scalar execution for non-NEON targets.
-  3. Add unit tests and benchmark integration.
-  4. Pass `cargo test -p ahsare-matrix` with zero warnings.
+  1. Add a unit test that forces the portable path and checks it matches the dispatching path on random packed weights.
+  2. Add a short doc comment describing how the backend is selected.
+  3. `RUSTFLAGS="-D warnings" cargo test -p ahsare-matrix` passes.
 
 ---
 
-## Issue 3: Optional `tiktoken-rs` BPE Tokenizer Validation Benchmark in `ahsare-ai-dsl` / `ahsare-bench`
+## Issue 3: Optional exact BPE token counts for the token comparison
 
 - **Labels:** `good first issue`, `benchmarks`, `tokenization`, `ahsare-ai-dsl`
-- **Target Crate / Files:** `crates/ahsare-ai-dsl/src/tokens.rs`, `crates/ahsare-bench/src/lib.rs`
-- **Background:** Ahsare currently estimates subword token savings using a robust regex/subword heuristic. Adding an optional cargo feature `tiktoken-rs` allows exact byte-accurate validation against OpenAI/LLaMA BPE tokenizers during benchmarking.
+- **Target Crate / Files:** `crates/ahsare-ai-dsl/src/tokens.rs`, `crates/ahsare-ai-dsl/Cargo.toml`, `crates/ahsare-cli/src/bench.rs`
+- **Background:** `count_llm_tokens` / `compare_tokens` in `tokens.rs` use a heuristic, and `ahsare bench` / `ahsare kernel-check` print two comparisons: the DSL is shorter than a low-level Triton/packing reference but longer than a concise high-level PyTorch FFN. An optional exact tokenizer would make these numbers less hand-wavy. (`scripts/bench_pytorch.py` already computes `tiktoken` counts outside the workspace.)
 - **Acceptance Criteria:**
-  1. Add an optional dependency `tiktoken-rs` under a cargo feature flag `bpe-validate` in `crates/ahsare-ai-dsl/Cargo.toml` and `crates/ahsare-bench/Cargo.toml`.
-  2. Implement an optional exact BPE tokenizer validation function in `crates/ahsare-ai-dsl/src/tokens.rs`.
-  3. Update `cargo run --release -p ahsare-cli -- bench` to report exact BPE token counts when `--features bpe-validate` is enabled.
-  4. Pass workspace tests with zero warnings.
+  1. Add an optional cargo feature (for example `bpe-validate`) that pulls a BPE tokenizer crate and exposes an exact count next to the heuristic one.
+  2. The default build must not gain new dependencies.
+  3. Both comparisons (low-level and high-level reference) must keep being reported; do not report only the favourable one.
+  4. Workspace tests and clippy pass with warnings as errors.
 
 ---
 
-## Issue 4: WGSL WebGPU Compute Shader Emitter in `ahsare-ai-dsl`
+## Issue 4: Support `f32` weights in the C99 generator (or improve the "unsupported" message)
 
-- **Labels:** `good first issue`, `GPU`, `WebGPU`, `WGSL`, `ahsare-ai-dsl`
-- **Target Crate / Files:** `crates/ahsare-ai-dsl/src/codegen.rs`
-- **Background:** Ahsare's AI-DSL currently compiles kernels to bare-metal C99 and Cranelift JIT. To support browser execution and GPU acceleration via `wgpu`, we need a WGSL compute shader code generator that lowers parsed AI-DSL kernels into valid WebGPU compute shaders.
+- **Labels:** `good first issue`, `codegen`, `ahsare-ai-dsl`
+- **Target Crate / Files:** `crates/ahsare-ai-dsl/src/codegen.rs`, `crates/ahsare-ai-dsl/src/semantic_tests.rs`, `examples/mlp_sparse.ahs`
+- **Background:** The C99, WGSL and CUDA generators implement only packed ternary `t158` weights and 1-2 projections; `ahsare kernel-check examples/mlp_sparse.ahs` lists the other weight kinds as unsupported. Dense `f32` weights are the simplest next step for the C99 generator.
 - **Acceptance Criteria:**
-  1. Implement `emit_wgsl_compute(kernel: &AiKernel) -> String` in `crates/ahsare-ai-dsl/src/codegen.rs`.
-  2. Generate correct WGSL workgroup bindings for `@tile(N)` tensor operations (RMSNorm + ternary matmul).
-  3. Add unit tests verifying generated WGSL syntax and buffer layouts.
-  4. Pass workspace tests with zero warnings.
+  1. Either implement dense `f32` projections in the C99 generator, with a differential test against `eval_ir_reference`, **or** (smaller scope) extend the unsupported-backend message and its tests so they say exactly which weight kind and projection count are unsupported.
+  2. A kernel with `sp24` or `lr` weights must still be reported as unsupported, never silently compiled as ternary.
+  3. Update the `kernel-check` backend list if the support changes.
+  4. Workspace tests and clippy pass with warnings as errors.
 
 ---
 
-## Issue 5: True IEEE-754 `f16`/`bf16` Activation & Scale Support in `ahsare-matrix` and Bare-Metal C Codegen
+## Issue 5: Real `nvcc` compile check for generated CUDA (opt-in test)
 
-- **Labels:** `good first issue`, `datatypes`, `half-precision`, `ahsare-matrix`
-- **Target Crate / Files:** `crates/ahsare-matrix/src/lib.rs`, `crates/ahsare-ai-dsl/src/codegen.rs`
-- **Background:** AI-DSL kernel signatures support `f16[B,D]` and `bf16[B,D]` type annotations, but the current bare-metal C emitter casts calculations to `f32` for accumulation. We want to support true half-precision storage buffers and scale factors using `_Float16` or `uint16_t` bit manipulation where supported by the compiler.
+- **Labels:** `good first issue`, `GPU`, `CUDA`, `testing`, `ahsare-gpu`
+- **Target Crate / Files:** `crates/ahsare-gpu/src/cuda.rs` (`emit_cuda_kernel`)
+- **Background:** The CUDA emitter produces source only and is currently syntax-checked with clang's CUDA front end. It has never been compiled with `nvcc` or run on a GPU in this repository.
 - **Acceptance Criteria:**
-  1. Update `crates/ahsare-matrix` buffer representations to support packed `f16` and `bf16` arrays.
-  2. Update `crates/ahsare-ai-dsl/src/codegen.rs` to emit `_Float16` types in generated C code when `f16` is annotated.
-  3. Add test cases verifying correct half-precision kernel compilation and execution.
-  4. Pass workspace tests with zero warnings.
+  1. Add a test that compiles the emitted `.cu` with `nvcc` **only when `nvcc` is found** on `PATH` (otherwise it prints a skip notice and passes).
+  2. If you have a CUDA GPU, add an opt-in run that compares the output with the reference evaluator, and report the exact GPU and driver in the PR. Without hardware, do not claim it ran.
+  3. Check that the `launch_ahsare_cuda_<name>` wrapper returns an `int` error code and test the error path.
+  4. Workspace tests and clippy pass with warnings as errors.
 
 ---
 
-## Issue 6: Python PyTorch / NumPy Apples-to-Apples External Comparison Harness (`scripts/bench_pytorch.py`)
+## Issue 6: Make `scripts/bench_pytorch.py` match the `ahsare bench` flags
 
 - **Labels:** `good first issue`, `benchmarks`, `Python`, `PyTorch`
-- **Target Crate / Files:** `scripts/bench_pytorch.py`, `crates/ahsare-bench/src/lib.rs`
-- **Background:** To provide airtight verification of Ahsare's performance claims against Python/PyTorch/Triton, we need a standalone Python benchmark script (`scripts/bench_pytorch.py`) that runs the exact same tensor shapes, ternary packing, and FFN RMSNorm sequence using PyTorch and outputs JSON timing statistics.
+- **Target Crate / Files:** `scripts/bench_pytorch.py`, `crates/ahsare-cli/src/bench.rs`
+- **Background:** The script mirrors the default `ahsare bench` workload (`batch=8, dim=256, hidden=512`) with PyTorch on CPU. `ahsare bench` now accepts `--batch`, `--dim`, `--hidden`, `--rank` and `--iters`. For a fair comparison both tools must run the identical shape, thread setting and iteration count, and both must print the host machine.
 - **Acceptance Criteria:**
-  1. Create `scripts/bench_pytorch.py` implementing `TernaryPackedFFN` benchmark with PyTorch/Triton.
-  2. Add a runner integration in `ahsare-bench` or CLI to execute the Python script and compare latencies against Ahsare's bare C kernel.
-  3. Document usage instructions in `CONTRIBUTING.md`.
-  4. Verify script runs successfully on standard PyTorch installations.
+  1. Make the script accept the same shape/iteration flags and print the CPU model and thread count.
+  2. State in the output that the numbers are for one synthetic workload on one machine and do not transfer.
+  3. Document how to run both side by side in [GETTING_STARTED.md](GETTING_STARTED.md).
+  4. The script keeps exiting cleanly when `torch` / `tiktoken` are not installed.
 
 ---
 
-## Issue 7: `ahsare-studio` Keyboard Shortcuts, Font/Theme Ergonomics & Sample Kernel Presets
+## Issue 7: A small real-weights accuracy report for `ahsare quantize`
 
-- **Labels:** `good first issue`, `GUI`, `ahsare-studio`, `UX`
-- **Target Crate / Files:** `crates/ahsare-studio/src/main.rs`, `crates/ahsare-studio/src/app.rs`
-- **Background:** `ahsare-studio` provides a 120 FPS `eframe` + `wgpu` IDE for Ahsare. To improve developer ergonomics, we want to add standard keyboard shortcuts (e.g. `Ctrl+Enter` to compile/run current kernel, `Ctrl+S` to save AST), theme toggles (dark/light clean code projection), and a dropdown menu of sample AI-DSL kernel presets.
+- **Labels:** `good first issue`, `quantization`, `evaluation`, `ahsare-safetensors`
+- **Target Crate / Files:** `crates/ahsare-safetensors/src/ahsq.rs`, `crates/ahsare-cli/src/commands.rs`
+- **Background:** `ahsare quantize` is post-training absmean ternarisation without calibration, and the demo metrics come from random weights, so they say nothing about real model quality. A per-tensor error report (cosine similarity, relative Frobenius error) on a user-supplied `.safetensors` file would make the real cost visible.
 - **Acceptance Criteria:**
-  1. Implement keyboard shortcut handling in `ahsare-studio` for quick compilation and saving.
-  2. Add sample kernel preset selection dropdown in the studio UI sidebar.
-  3. Ensure headless check mode (`--headless-check`) passes cleanly without opening a window display server.
-  4. Pass workspace tests with zero warnings.
+  1. Print per-tensor reconstruction error for the quantized 2-D float tensors, sorted worst-first.
+  2. Make clear in the output that these are weight-space errors, not model accuracy.
+  3. Add a unit test on a small synthetic file; all non-2-D and non-float tensors must stay preserved verbatim.
+  4. Workspace tests and clippy pass with warnings as errors.

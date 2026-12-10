@@ -130,63 +130,74 @@ fn is_closing_delim_start(trimmed: &str) -> bool {
     trimmed.starts_with(')') || trimmed.starts_with(']') || trimmed.starts_with('}')
 }
 
-fn strip_trailing_comment(line: &str) -> &str {
+/// Lexical state of the formatter's single-line scanner, mirroring the lexer's string rules.
+#[derive(Copy, Clone)]
+enum ScanState {
+    Code,
+    /// Inside a string literal, outside any `{...}` interpolation.
+    Str,
+    /// Inside a `{...}` interpolation of a string, with the current brace nesting.
+    Interp(usize),
+    /// Inside a nested string literal within an interpolation (braces and parentheses there are
+    /// plain text); the payload is the enclosing interpolation's brace nesting.
+    NestedStr(usize),
+}
+
+/// Scans one source line, starting at bracket depth `depth`. Returns the bracket depth at the
+/// end of the line (brackets inside strings and interpolations are ignored) and the byte offset
+/// where a trailing `#` / `//` comment starts (or the line length if there is none).
+fn scan_line(line: &str, mut depth: usize) -> (usize, usize) {
     let bytes = line.as_bytes();
+    let mut state = ScanState::Code;
     let mut i = 0usize;
-    let mut in_str = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if in_str {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_str = false;
-            }
-            i += 1;
-        } else {
-            if b == b'"' {
-                in_str = true;
-                i += 1;
-            } else if b == b'#' || (b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/') {
-                return &line[..i];
-            } else {
-                i += 1;
-            }
+        match state {
+            ScanState::Code => match b {
+                b'"' => state = ScanState::Str,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'#' => return (depth, i),
+                b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => return (depth, i),
+                _ => {}
+            },
+            ScanState::Str => match b {
+                b'\\' => i += 1,
+                b'"' => state = ScanState::Code,
+                b'{' => state = ScanState::Interp(1),
+                _ => {}
+            },
+            ScanState::Interp(braces) => match b {
+                b'"' => state = ScanState::NestedStr(braces),
+                b'{' => state = ScanState::Interp(braces + 1),
+                b'}' => {
+                    state = if braces <= 1 {
+                        ScanState::Str
+                    } else {
+                        ScanState::Interp(braces - 1)
+                    }
+                }
+                _ => {}
+            },
+            ScanState::NestedStr(braces) => match b {
+                b'\\' => i += 1,
+                b'"' => state = ScanState::Interp(braces),
+                _ => {}
+            },
         }
+        i += 1;
     }
-    line
+    (depth, line.len())
+}
+
+fn strip_trailing_comment(line: &str) -> &str {
+    &line[..scan_line(line, 0).1]
 }
 
 fn code_ends_with_colon(line: &str) -> bool {
     strip_trailing_comment(line).trim_end().ends_with(':')
 }
 
-fn update_paren_depth(line: &str, mut depth: usize) -> usize {
-    let code = strip_trailing_comment(line);
-    let bytes = code.as_bytes();
-    let mut i = 0usize;
-    let mut in_str = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_str {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_str = false;
-            }
-        } else {
-            match b {
-                b'"' => in_str = true,
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    depth
+fn update_paren_depth(line: &str, depth: usize) -> usize {
+    scan_line(line, depth).0
 }

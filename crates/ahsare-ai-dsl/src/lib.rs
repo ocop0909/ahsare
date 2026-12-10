@@ -1,4 +1,4 @@
-//! Ahsare v2.0 Token-Saving AI-DSL parser, compile-time symbolic shape proof
+//! Ahsare AI-DSL parser, compile-time symbolic shape proof
 //! engine, subword token savings analyzer, and bare-metal `-O3 -march=native`
 //! C99/SIMD compiler.
 
@@ -18,7 +18,7 @@ pub use ir::{lower_to_ir, IrOp, TensorIr};
 pub use parser::{
     parse_ai_kernel, Activation, AiKernel, KernelParam, MatrixDType, PipeOp, SymbolicShape,
 };
-pub use proof::{verify_shapes, ShapeProof};
+pub use proof::{is_literal_dim, validate_signature, verify_shapes, ShapeProof};
 pub use reference::{compute_error_metrics, eval_ir_reference, NumericalErrorMetrics};
 pub use tokens::{
     compare_tokens, count_llm_tokens, TokenSavingsReport, PYTORCH_HIGHLEVEL_FFN_REF,
@@ -90,7 +90,7 @@ class TernaryPackedFFN(nn.Module):
         return torch.matmul(h, w2)
 "#;
 
-/// Ultra-minimal 3-line Ahsare v2.0 zero-alloc tiled ternary FFN kernel.
+/// Minimal 3-line zero-alloc tiled ternary FFN kernel in the Ahsare AI-DSL.
 pub const AHSARE_FFN_V2: &str = "\
 @bare @noalloc @tile(64)
 fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
@@ -112,6 +112,9 @@ pub enum AiDslError {
         /// Actual symbolic shape encountered.
         found: String,
     },
+    /// Kernel signature is inconsistent (undeclared or duplicate dimensions or parameters).
+    #[error("invalid kernel signature: {0}")]
+    InvalidSignature(String),
     /// Unsupported activation identifier encountered during parsing or lowering.
     #[error("unsupported activation: `{0}`")]
     UnsupportedActivation(String),
@@ -131,6 +134,9 @@ pub enum AiDslError {
 
 #[cfg(test)]
 mod fuzz_tests;
+
+#[cfg(test)]
+mod semantic_tests;
 
 #[cfg(test)]
 mod tests {
@@ -616,6 +622,7 @@ fn two_act[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
                     weight_index: 0,
                     weight_name: "w1".into(),
                     ternary: true,
+                    weight_dtype: MatrixDType::T158,
                     in_dim: "D".into(),
                     out_dim: "H".into(),
                 },
@@ -624,6 +631,7 @@ fn two_act[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
                     weight_index: 1,
                     weight_name: "w2".into(),
                     ternary: true,
+                    weight_dtype: MatrixDType::T158,
                     in_dim: "H".into(),
                     out_dim: "D".into(),
                 },

@@ -23,8 +23,8 @@ pub struct TokenSavingsReport {
 
 /// Estimates BPE-like LLM subword token count for source code.
 ///
-/// Splits identifiers along underscore/CamelCase boundaries (chunking long stems
-/// > 6 chars into 5-char subwords), chunks numeric literals into 3-digit groups,
+/// Splits identifiers along underscore/CamelCase boundaries (chunking stems longer
+/// than 6 chars into 5-char subwords), chunks numeric literals into 3-digit groups,
 /// and treats multi-character operators (`|>`, `->`, `+^`, `==`, etc.) and single
 /// punctuation symbols as individual tokens.
 pub fn count_llm_tokens(src: &str) -> usize {

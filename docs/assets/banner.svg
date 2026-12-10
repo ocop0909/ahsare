@@ -19,20 +19,20 @@
   </text>
 
   <text x="64" y="150" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="23" font-weight="500" fill="#cbd5e1">
-    General-Purpose Language · Units &amp; Secrets · C99 -g AOT · Multi-Layer Transformer Inference &amp; WebGPU
+    Experimental Language Core · Units &amp; Secrets · C99 -g AOT · 1.58-Bit Kernels · WebGPU
   </text>
 
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="600">
     <rect x="64" y="192" width="195" height="38" rx="19" fill="#0f2537" stroke="#38bdf8" stroke-width="1.5"/>
-    <text x="161" y="216" text-anchor="middle" fill="#e0f2fe">8 Crates · 120 Tests</text>
+    <text x="161" y="216" text-anchor="middle" fill="#e0f2fe">8 Crates · alpha</text>
 
     <rect x="275" y="192" width="235" height="38" rx="19" fill="#171e3f" stroke="#818cf8" stroke-width="1.5"/>
     <text x="392" y="216" text-anchor="middle" fill="#e0e7ff">Units, Secrets &amp; Native -g</text>
 
     <rect x="526" y="192" width="275" height="38" rx="19" fill="#0f292b" stroke="#2dd4bf" stroke-width="1.5"/>
-    <text x="663" y="216" text-anchor="middle" fill="#ccfbf1">RoPE + KV-Cache 65.9K tok/s</text>
+    <text x="663" y="216" text-anchor="middle" fill="#ccfbf1">Shape-Checked AI-DSL Kernels</text>
 
     <rect x="817" y="192" width="320" height="38" rx="19" fill="#1e1b38" stroke="#a78bfa" stroke-width="1.5"/>
-    <text x="977" y="216" text-anchor="middle" fill="#ede9fe">WebGPU p50=112µs · Sharded .ahsq</text>
+    <text x="977" y="216" text-anchor="middle" fill="#ede9fe">WGSL / CUDA Emit · Sharded .ahsq</text>
   </g>
 </svg>

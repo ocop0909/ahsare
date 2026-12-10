@@ -1,7 +1,7 @@
 //! Zero-DRAM L1-tiled fused FFN kernel (`RMSNorm -> BitMat158 -> SiLU -> BitMat158`).
 
 use crate::bitmat::{
-    quantize_chunk_with_inv_scale, quantize_row_to_kpair_luts, BitMat158,
+    quantize_chunk_with_inv_scale, quantize_row_to_kpair_luts, tmac_rows_supported, BitMat158,
 };
 use crate::error::MatrixError;
 use crate::{checked_numel, validate_matmul_dims};
@@ -236,9 +236,12 @@ impl FusedFfnKernel {
         if self.w1.scale == 0.0 || self.w2.scale == 0.0 {
             return Ok(());
         }
-
-        let norm_len = batch * self.dim;
-        let (norm_buf, _rest) = tile_scratch.split_at_mut(norm_len);
+        if !tmac_rows_supported(self.dim) {
+            return Err(MatrixError::DimensionMismatch {
+                expected: "dim within the i32 T-MAC accumulator bound".to_string(),
+                found: self.dim.to_string(),
+            });
+        }
 
         let row_pairs_x = self.dim.div_ceil(2);
         let eff_tile = self.tile_size.min(64);
@@ -252,14 +255,23 @@ impl FusedFfnKernel {
 
         for b in 0..batch {
             let x_row = &x[b * self.dim..(b + 1) * self.dim];
-            let x_norm = &mut norm_buf[b * self.dim..(b + 1) * self.dim];
+            let out_row = &mut out[b * self.dim..(b + 1) * self.dim];
+
+            // NaN/Inf rows cannot go through the 7-bit activation quantizer (NaN would silently
+            // become 0); run them through the exact f32 path so they propagate as in `forward`.
+            if x_row.iter().any(|v| !v.is_finite()) {
+                self.forward(x_row, 1, &mut tile_scratch[..self.dim + self.tile_size], out_row)?;
+                continue;
+            }
+
+            let x_norm = &mut tile_scratch[b * self.dim..(b + 1) * self.dim];
             rms_norm_row(x_row, x_norm);
 
             let absmax = x_norm.iter().fold(0.0_f32, |m, &v| m.max(v.abs()));
-            if absmax == 0.0 {
+            let x_scale = absmax / 63.0;
+            if absmax == 0.0 || x_scale == 0.0 {
                 continue;
             }
-            let x_scale = absmax / 63.0;
             let inv_x_scale = 1.0 / x_scale;
 
             if row_pairs_x <= STACK_X_PAIRS {
@@ -267,12 +279,12 @@ impl FusedFfnKernel {
                     x_norm,
                     0,
                     self.dim,
+                    x_scale,
                     inv_x_scale,
                     &mut x_luts[..row_pairs_x],
                 );
             }
 
-            let out_row = &mut out[b * self.dim..(b + 1) * self.dim];
             let w1_dequant = x_scale * self.w1.scale;
 
             let mut k0 = 0usize;
@@ -299,6 +311,7 @@ impl FusedFfnKernel {
                             x_norm,
                             r0,
                             r1,
+                            x_scale,
                             inv_x_scale,
                             &mut x_luts[..g_len],
                         );
@@ -409,9 +422,11 @@ impl FusedFfnKernel {
         if self.w2.rows != self.hidden || self.w2.cols != self.dim {
             return Err(MatrixError::DimensionMismatch {
                 expected: format!("w2 shape {}x{}", self.hidden, self.dim),
-                found: format!("{}x{}", self.w2.rows, self.dim),
+                found: format!("{}x{}", self.w2.rows, self.w2.cols),
             });
         }
+        self.w1.validate()?;
+        self.w2.validate()?;
         Ok(())
     }
 }
@@ -423,8 +438,10 @@ pub fn rms_norm_row(x: &[f32], out: &mut [f32]) {
     if x.is_empty() {
         return;
     }
-    let sum_sq: f32 = x.iter().map(|&v| v * v).sum();
-    let inv_rms = 1.0 / ((sum_sq / x.len() as f32) + RMS_NORM_EPS).sqrt();
+    // Accumulate in f64: squares of large f32 values overflow f32 (-> inv_rms == 0, output 0).
+    let sum_sq: f64 = x.iter().map(|&v| (v as f64) * (v as f64)).sum();
+    let inv_rms =
+        (1.0 / ((sum_sq / x.len() as f64) + RMS_NORM_EPS as f64).sqrt()) as f32;
     for (o, &v) in out.iter_mut().zip(x.iter()) {
         *o = v * inv_rms;
     }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Standalone PyTorch & Tiktoken Benchmark Script for Ahsare v2.0 AI-DSL.
+Standalone PyTorch & Tiktoken Benchmark Script for the Ahsare AI-DSL.
 
 Mirrors batch=8, dim=256, hidden=512, iters=100 (2 warmup iters) FP32 dense FFN
 (RMSNorm -> Linear(dim, hidden) -> SiLU -> Linear(hidden, dim)) on CPU using torch,
@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--iters", type=int, default=100, help="Benchmark iterations (default: 100)")
     args = parser.parse_args()
 
-    print("=== Ahsare v2.0 PyTorch & Tiktoken Benchmark ===")
+    print("=== Ahsare PyTorch & Tiktoken Benchmark ===")
     print(f"Configuration: batch={args.batch}, dim={args.dim}, hidden={args.hidden}, iters={args.iters}")
 
     # Check torch availability

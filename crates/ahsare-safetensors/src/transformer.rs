@@ -61,14 +61,14 @@ impl TransformerConfig {
                 "all transformer dimensions and counts must be positive (dim >= 2)".into(),
             ));
         }
-        if self.dim % self.num_heads != 0 {
+        if !self.dim.is_multiple_of(self.num_heads) {
             return Err(SafeTensorError::InvalidModelConfig(format!(
                 "dim ({}) must be divisible by num_heads ({})",
                 self.dim, self.num_heads
             )));
         }
         let head_dim = self.dim / self.num_heads;
-        if head_dim % 2 != 0 {
+        if !head_dim.is_multiple_of(2) {
             return Err(SafeTensorError::InvalidModelConfig(format!(
                 "head_dim ({head_dim}) must be even for RoPE"
             )));
@@ -969,7 +969,7 @@ fn load_ahsq_norm(
             p.shape
         )));
     }
-    Ok(p.to_f32())
+    p.try_to_f32()
 }
 
 fn load_ahsq_embed(
@@ -985,7 +985,7 @@ fn load_ahsq_embed(
                 p.shape
             )));
         }
-        return Ok(p.to_f32());
+        return p.try_to_f32();
     }
     if let Some(q) = model.get_quantized_layer(name) {
         if q.rows != vocab_size || q.cols != dim {
@@ -1024,7 +1024,7 @@ fn load_ahsq_linear(
         return Ok(LinearWeight::Dense(DenseMatF32::new(
             rows,
             cols,
-            p.to_f32(),
+            p.try_to_f32()?,
         )?));
     }
     Err(SafeTensorError::TensorNotFound(name.to_string()))

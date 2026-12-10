@@ -1,7 +1,8 @@
-//! Phase 4 Hugging Face `.safetensors` Reader, Writer & 1.58-Bit Quantizer for Ahsare v3.0.0.
+//! Hugging Face `.safetensors` reader and writer, 1.58-bit quantizer and `.ahsq` container.
 
 pub mod ahsq;
 pub mod float_conv;
+mod json_keys;
 pub mod sharded;
 pub mod transformer;
 
@@ -110,9 +111,40 @@ pub enum SafeTensorError {
     /// Matrix quantization or validation error.
     #[error("matrix error: {0}")]
     Matrix(#[from] MatrixError),
+    /// A JSON object repeats a key (duplicate tensor name, duplicate field, duplicate shard mapping).
+    #[error("duplicate key '{key}' in {context}")]
+    DuplicateKey {
+        /// Location of the object that repeats the key.
+        context: String,
+        /// The repeated key.
+        key: String,
+    },
+    /// The tensor byte layout is not the contiguous, hole-free layout required by the
+    /// safetensors specification.
+    #[error("invalid safetensors layout: {0}")]
+    InvalidLayout(String),
+    /// A non-floating-point tensor (`BOOL`/integer dtype) was decoded as `f32` or offered for quantization.
+    #[error("tensor '{name}' has non-float dtype {dtype}: it cannot be decoded as f32 or quantized")]
+    NonFloatTensor {
+        /// Tensor name (empty when the caller only had raw bytes).
+        name: String,
+        /// Canonical dtype string of the tensor.
+        dtype: String,
+    },
+    /// A weight matrix contains `NaN` or infinite values and cannot be quantized.
+    #[error("tensor '{name}' contains a non-finite weight at element {index}")]
+    NonFiniteWeight {
+        /// Tensor name.
+        name: String,
+        /// Row-major element index of the first non-finite value.
+        index: usize,
+    },
 }
 
-/// Supported Hugging Face `.safetensors` element data types.
+/// Hugging Face `.safetensors` element data types (every dtype defined by the specification).
+///
+/// Only [`TensorDType::F16`], [`TensorDType::BF16`], [`TensorDType::F32`] and [`TensorDType::F64`]
+/// can be decoded to `f32` or quantized; the remaining dtypes are parsed and carried verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TensorDType {
     /// IEEE-754 32-bit float (`"F32"`).
@@ -121,36 +153,90 @@ pub enum TensorDType {
     F16,
     /// Brain floating-point 16-bit (`"BF16"`).
     BF16,
+    /// IEEE-754 64-bit float (`"F64"`).
+    F64,
+    /// Boolean stored as one byte (`"BOOL"`).
+    Bool,
+    /// Unsigned 8-bit integer (`"U8"`).
+    U8,
+    /// Signed 8-bit integer (`"I8"`).
+    I8,
+    /// Unsigned 16-bit integer (`"U16"`).
+    U16,
+    /// Signed 16-bit integer (`"I16"`).
+    I16,
+    /// Unsigned 32-bit integer (`"U32"`).
+    U32,
+    /// Signed 32-bit integer (`"I32"`).
+    I32,
+    /// Unsigned 64-bit integer (`"U64"`).
+    U64,
+    /// Signed 64-bit integer (`"I64"`).
+    I64,
 }
 
 impl TensorDType {
+    /// Every dtype defined by the safetensors specification.
+    pub const ALL: [TensorDType; 13] = [
+        Self::Bool,
+        Self::U8,
+        Self::I8,
+        Self::I16,
+        Self::U16,
+        Self::I32,
+        Self::U32,
+        Self::I64,
+        Self::U64,
+        Self::F16,
+        Self::BF16,
+        Self::F32,
+        Self::F64,
+    ];
+
     /// Size of a single element in bytes.
     #[inline]
     pub const fn byte_size(self) -> usize {
         match self {
-            Self::F32 => 4,
-            Self::F16 | Self::BF16 => 2,
+            Self::Bool | Self::U8 | Self::I8 => 1,
+            Self::F16 | Self::BF16 | Self::U16 | Self::I16 => 2,
+            Self::F32 | Self::U32 | Self::I32 => 4,
+            Self::F64 | Self::U64 | Self::I64 => 8,
         }
+    }
+
+    /// Returns `true` for the floating-point dtypes (`F16`, `BF16`, `F32`, `F64`).
+    #[inline]
+    pub const fn is_float(self) -> bool {
+        matches!(self, Self::F16 | Self::BF16 | Self::F32 | Self::F64)
     }
 
     /// Canonical Hugging Face SafeTensors dtype string.
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::F32 => "F32",
+            Self::Bool => "BOOL",
+            Self::U8 => "U8",
+            Self::I8 => "I8",
+            Self::I16 => "I16",
+            Self::U16 => "U16",
+            Self::I32 => "I32",
+            Self::U32 => "U32",
+            Self::I64 => "I64",
+            Self::U64 => "U64",
             Self::F16 => "F16",
             Self::BF16 => "BF16",
+            Self::F32 => "F32",
+            Self::F64 => "F64",
         }
     }
 
-    /// Parses a SafeTensors dtype string (`"F32"`, `"F16"`, or `"BF16"`).
+    /// Parses a SafeTensors dtype string (`"BOOL"`, `"U8"`, ..., `"F32"`, `"F64"`).
     pub fn from_str_name(s: &str) -> Result<Self, SafeTensorError> {
-        match s {
-            "F32" => Ok(Self::F32),
-            "F16" => Ok(Self::F16),
-            "BF16" => Ok(Self::BF16),
-            other => Err(SafeTensorError::UnsupportedDType(other.to_string())),
-        }
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|d| d.as_str() == s)
+            .ok_or_else(|| SafeTensorError::UnsupportedDType(s.to_string()))
     }
 }
 
@@ -176,6 +262,12 @@ pub struct SafeTensorFile<'a> {
 
 impl<'a> SafeTensorFile<'a> {
     /// Parses and strictly validates a `.safetensors` binary buffer.
+    ///
+    /// Beyond JSON well-formedness this enforces the safetensors layout rules: no duplicate
+    /// keys, `__metadata__` is a string-to-string object, tensor entries carry exactly
+    /// `dtype`/`shape`/`data_offsets`, every byte length equals `product(shape) * dtype size`
+    /// (checked arithmetic), and the tensors tile the data buffer contiguously with no
+    /// overlap, hole or trailing unused byte.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, SafeTensorError> {
         if bytes.len() < 8 {
             return Err(SafeTensorError::TruncatedHeader);
@@ -205,16 +297,18 @@ impl<'a> SafeTensorFile<'a> {
         let entries = root
             .as_object()
             .ok_or_else(|| SafeTensorError::InvalidJson("header root must be a JSON object".into()))?;
+        if let Some(dup) = json_keys::find_duplicate_key(header_bytes) {
+            return Err(SafeTensorError::DuplicateKey {
+                context: dup.context,
+                key: dup.key,
+            });
+        }
 
         let mut tensors = Vec::with_capacity(entries.len());
 
         for (name, val) in entries {
             if name == "__metadata__" {
-                if !val.is_object() {
-                    return Err(SafeTensorError::InvalidJson(
-                        "__metadata__ must be a JSON object".into(),
-                    ));
-                }
+                validate_metadata(val)?;
                 continue;
             }
 
@@ -222,29 +316,46 @@ impl<'a> SafeTensorFile<'a> {
             tensors.push(info);
         }
 
-        // Preserve payload offset ordering (matches encode_safetensors insertion order).
+        // Tensors are ordered by payload offset (matches encode_safetensors insertion order).
         tensors.sort_by_key(|t| (t.data_offsets.0, t.data_offsets.1));
 
-        for pair in tensors.windows(2) {
-            let prev = &pair[0];
-            let next = &pair[1];
-            if prev.data_offsets.1 > next.data_offsets.0 {
+        // The sorted tensors must tile the payload exactly: no overlap, no hole, no trailing bytes.
+        let mut expected_start = 0usize;
+        let mut prev: Option<&TensorInfo> = None;
+        for t in &tensors {
+            let (start, end) = t.data_offsets;
+            if start < expected_start {
+                let p = prev.unwrap_or(t);
                 return Err(SafeTensorError::OverlappingOffsets(format!(
                     "'{}' [{}, {}] overlaps '{}' [{}, {}]",
-                    prev.name,
-                    prev.data_offsets.0,
-                    prev.data_offsets.1,
-                    next.name,
-                    next.data_offsets.0,
-                    next.data_offsets.1,
+                    p.name, p.data_offsets.0, p.data_offsets.1, t.name, start, end,
                 )));
             }
+            if start > expected_start {
+                return Err(SafeTensorError::InvalidLayout(format!(
+                    "hole of {} bytes in the data buffer before '{}' (expected offset {}, found {})",
+                    start - expected_start,
+                    t.name,
+                    expected_start,
+                    start,
+                )));
+            }
+            expected_start = end;
+            prev = Some(t);
+        }
+        if expected_start != payload.len() {
+            return Err(SafeTensorError::InvalidLayout(format!(
+                "{} trailing bytes in the data buffer are not covered by any tensor (tensors end at {}, buffer holds {})",
+                payload.len() - expected_start,
+                expected_start,
+                payload.len(),
+            )));
         }
 
         Ok(Self { tensors, payload })
     }
 
-    /// Returns metadata descriptors for all tensors in header order.
+    /// Returns metadata descriptors for all tensors, ordered by their payload offset.
     pub fn tensors(&self) -> &[TensorInfo] {
         &self.tensors
     }
@@ -256,43 +367,104 @@ impl<'a> SafeTensorFile<'a> {
             .iter()
             .find(|t| t.name == name)
             .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?;
-        Ok(&self.payload[info.data_offsets.0..info.data_offsets.1])
+        self.payload
+            .get(info.data_offsets.0..info.data_offsets.1)
+            .ok_or_else(|| SafeTensorError::InvalidOffsets {
+                name: name.to_string(),
+                start: info.data_offsets.0,
+                end: info.data_offsets.1,
+                payload_len: self.payload.len(),
+            })
     }
 
     /// Decodes the named tensor into a row-major `Vec<f32>`.
+    ///
+    /// Supported for `F32`, `F16`, `BF16` and `F64` (narrowed to `f32`); integer and `BOOL`
+    /// tensors yield [`SafeTensorError::NonFloatTensor`].
     pub fn tensor_as_f32(&self, name: &str) -> Result<Vec<f32>, SafeTensorError> {
         let info = self
             .tensors
             .iter()
             .find(|t| t.name == name)
             .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?;
-        let raw = &self.payload[info.data_offsets.0..info.data_offsets.1];
-        Ok(decode_raw_to_f32(raw, info.dtype))
+        let raw = self.tensor_raw_bytes(name)?;
+        decode_raw_to_f32(name, raw, info.dtype)
     }
 }
 
-pub(crate) fn decode_raw_to_f32(raw: &[u8], dtype: TensorDType) -> Vec<f32> {
-    let elem_count = raw.len() / dtype.byte_size();
-    let mut out = Vec::with_capacity(elem_count);
+/// Decodes little-endian `raw` bytes of a floating-point `dtype` into `f32` values.
+///
+/// `F64` values are narrowed to `f32` (out-of-range magnitudes become infinite). Non-float
+/// dtypes and byte lengths that are not a multiple of the element size are errors.
+pub(crate) fn decode_raw_to_f32(
+    name: &str,
+    raw: &[u8],
+    dtype: TensorDType,
+) -> Result<Vec<f32>, SafeTensorError> {
+    let non_float = || SafeTensorError::NonFloatTensor {
+        name: name.to_string(),
+        dtype: dtype.as_str().to_string(),
+    };
+    if !dtype.is_float() {
+        return Err(non_float());
+    }
+    let elem_size = dtype.byte_size();
+    if !raw.len().is_multiple_of(elem_size) {
+        return Err(SafeTensorError::InvalidTensorSpec {
+            name: name.to_string(),
+            detail: format!(
+                "{} raw bytes are not a multiple of the {} element size {elem_size}",
+                raw.len(),
+                dtype.as_str()
+            ),
+        });
+    }
+    let mut out = Vec::with_capacity(raw.len() / elem_size);
 
     match dtype {
         TensorDType::F32 => {
-            for chunk in raw.chunks_exact(4) {
-                out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-            }
+            let (chunks, _) = raw.as_chunks::<4>();
+            out.extend(chunks.iter().map(|c| f32::from_le_bytes(*c)));
         }
         TensorDType::F16 => {
-            for chunk in raw.chunks_exact(2) {
-                out.push(f16_bits_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
-            }
+            let (chunks, _) = raw.as_chunks::<2>();
+            out.extend(chunks.iter().map(|c| f16_bits_to_f32(u16::from_le_bytes(*c))));
         }
         TensorDType::BF16 => {
-            for chunk in raw.chunks_exact(2) {
-                out.push(bf16_bits_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
-            }
+            let (chunks, _) = raw.as_chunks::<2>();
+            out.extend(chunks.iter().map(|c| bf16_bits_to_f32(u16::from_le_bytes(*c))));
+        }
+        TensorDType::F64 => {
+            let (chunks, _) = raw.as_chunks::<8>();
+            out.extend(chunks.iter().map(|c| f64::from_le_bytes(*c) as f32));
+        }
+        _ => return Err(non_float()),
+    }
+    Ok(out)
+}
+
+/// Checks that `__metadata__` is a JSON object whose values are all strings.
+fn validate_metadata(val: &Value) -> Result<(), SafeTensorError> {
+    let obj = val.as_object().ok_or_else(|| {
+        SafeTensorError::InvalidJson("__metadata__ must be a JSON object".into())
+    })?;
+    for (key, v) in obj {
+        if !v.is_string() {
+            return Err(SafeTensorError::InvalidJson(format!(
+                "__metadata__ value for '{key}' must be a string"
+            )));
         }
     }
-    out
+    Ok(())
+}
+
+fn offset_field(name: &str, val: &Value, field: &str) -> Result<usize, SafeTensorError> {
+    val.as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
+            name: name.to_string(),
+            detail: format!("{field} must be a non-negative integer"),
+        })
 }
 
 fn parse_tensor_entry(
@@ -300,14 +472,23 @@ fn parse_tensor_entry(
     val: &Value,
     payload_len: usize,
 ) -> Result<TensorInfo, SafeTensorError> {
-    if !val.is_object() {
-        return Err(SafeTensorError::InvalidTensorSpec {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
             name: name.to_string(),
             detail: "tensor entry must be a JSON object".into(),
+        })?;
+    if let Some(unknown) = obj
+        .keys()
+        .find(|k| !matches!(k.as_str(), "dtype" | "shape" | "data_offsets"))
+    {
+        return Err(SafeTensorError::InvalidTensorSpec {
+            name: name.to_string(),
+            detail: format!("unknown field '{unknown}'"),
         });
     }
 
-    let dtype_str = val
+    let dtype_str = obj
         .get("dtype")
         .and_then(Value::as_str)
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
@@ -316,7 +497,7 @@ fn parse_tensor_entry(
         })?;
     let dtype = TensorDType::from_str_name(dtype_str)?;
 
-    let shape_arr = val
+    let shape_arr = obj
         .get("shape")
         .and_then(Value::as_array)
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
@@ -325,17 +506,10 @@ fn parse_tensor_entry(
         })?;
     let mut shape = Vec::with_capacity(shape_arr.len());
     for item in shape_arr {
-        let dim = item
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
-                name: name.to_string(),
-                detail: "shape dimensions must be non-negative integers".into(),
-            })?;
-        shape.push(dim);
+        shape.push(offset_field(name, item, "shape dimensions")?);
     }
 
-    let offsets_arr = val
+    let offsets_arr = obj
         .get("data_offsets")
         .and_then(Value::as_array)
         .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
@@ -348,20 +522,8 @@ fn parse_tensor_entry(
             detail: "'data_offsets' must have length 2".into(),
         });
     }
-    let start = offsets_arr[0]
-        .as_u64()
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
-            name: name.to_string(),
-            detail: "data_offsets[0] must be a non-negative integer".into(),
-        })?;
-    let end = offsets_arr[1]
-        .as_u64()
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| SafeTensorError::InvalidTensorSpec {
-            name: name.to_string(),
-            detail: "data_offsets[1] must be a non-negative integer".into(),
-        })?;
+    let start = offset_field(name, &offsets_arr[0], "data_offsets[0]")?;
+    let end = offset_field(name, &offsets_arr[1], "data_offsets[1]")?;
 
     if end < start || end > payload_len {
         return Err(SafeTensorError::InvalidOffsets {
@@ -403,14 +565,22 @@ fn parse_tensor_entry(
 
 /// Encodes tensors into a valid Hugging Face `.safetensors` archive with an 8-byte aligned JSON header.
 ///
+/// The output satisfies every rule enforced by [`SafeTensorFile::parse`] for all [`TensorDType`]s.
+///
 /// # Panics
-/// Panics if any tensor's raw byte length does not equal `product(shape) * dtype.byte_size()`.
+/// Panics if any tensor's raw byte length does not equal `product(shape) * dtype.byte_size()`,
+/// if two tensors share a name, or if a tensor is named `__metadata__`.
 pub fn encode_safetensors(tensors: &[(&str, TensorDType, &[usize], &[u8])]) -> Vec<u8> {
     let mut header_map = BTreeMap::new();
     let mut offset = 0usize;
     let mut payload_len = 0usize;
 
     for &(name, dtype, shape, raw) in tensors {
+        assert_ne!(name, "__metadata__", "'__metadata__' is not a valid tensor name");
+        assert!(
+            !header_map.contains_key(name),
+            "duplicate tensor name '{name}'"
+        );
         let numel = shape
             .iter()
             .try_fold(1usize, |acc, &d| acc.checked_mul(d))
@@ -426,9 +596,11 @@ pub fn encode_safetensors(tensors: &[(&str, TensorDType, &[usize], &[u8])]) -> V
         );
 
         let start = offset;
-        let end = offset + raw.len();
+        let end = start
+            .checked_add(raw.len())
+            .expect("safetensors payload length overflows usize");
         offset = end;
-        payload_len += raw.len();
+        payload_len = end;
 
         header_map.insert(
             name,
@@ -454,6 +626,34 @@ pub fn encode_safetensors(tensors: &[(&str, TensorDType, &[usize], &[u8])]) -> V
         out.extend_from_slice(raw);
     }
     out
+}
+
+/// Returns the process peak resident set size (high-water mark) in bytes.
+///
+/// On Linux this is `VmHWM` from `/proc/self/status`; on other platforms, or if the value
+/// cannot be read, it returns `None`.
+pub fn peak_rss_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        parse_vm_hwm_bytes(&status)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Extracts the `VmHWM:` line (reported in kibibytes) from `/proc/self/status` text as bytes.
+#[cfg_attr(not(target_os = "linux"), cfg(test))]
+fn parse_vm_hwm_bytes(status: &str) -> Option<u64> {
+    let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let mut fields = line["VmHWM:".len()..].split_whitespace();
+    let kib: u64 = fields.next()?.parse().ok()?;
+    match fields.next() {
+        Some("kB") | Some("KB") | Some("kb") => kib.checked_mul(1024),
+        _ => None,
+    }
 }
 
 /// Per-layer statistics from quantizing a 2D `.safetensors` weight tensor into `BitMat158`.
@@ -679,15 +879,15 @@ mod tests {
             SafeTensorError::InvalidUtf8
         );
 
-        // Unsupported dtype
-        let bad_dtype = r#"{"w":{"dtype":"I64","shape":[1],"data_offsets":[0,8]}}"#;
+        // Unsupported dtype (I64 is a valid safetensors dtype, FP8 is not handled)
+        let bad_dtype = r#"{"w":{"dtype":"F8_E4M3","shape":[1],"data_offsets":[0,8]}}"#;
         let mut bad_dtype_buf = Vec::new();
         bad_dtype_buf.extend_from_slice(&(bad_dtype.len() as u64).to_le_bytes());
         bad_dtype_buf.extend_from_slice(bad_dtype.as_bytes());
         bad_dtype_buf.extend_from_slice(&[0u8; 8]);
         assert_eq!(
             SafeTensorFile::parse(&bad_dtype_buf).unwrap_err(),
-            SafeTensorError::UnsupportedDType("I64".into())
+            SafeTensorError::UnsupportedDType("F8_E4M3".into())
         );
 
         // Out-of-bounds offsets
@@ -1094,6 +1294,780 @@ mod tests {
 
             let _ = SafeTensorFile::parse(&st_mut);
             let _ = AhsqModel::load(&ahsq_mut);
+        }
+    }
+
+    /// Builds a `.safetensors` buffer from a raw JSON header string and payload bytes.
+    fn st_with_header(header: &str, payload: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        buf.extend_from_slice(header.as_bytes());
+        buf.extend_from_slice(payload);
+        buf
+    }
+
+    fn sample_bytes(dtype: TensorDType, numel: usize) -> Vec<u8> {
+        (0..numel * dtype.byte_size())
+            .map(|i| match dtype {
+                // Keep float payloads finite: fill with small exponents / benign patterns.
+                TensorDType::F16 | TensorDType::BF16 | TensorDType::F32 | TensorDType::F64 => {
+                    if i % dtype.byte_size() == dtype.byte_size() - 1 {
+                        0x3F
+                    } else {
+                        (i * 7 + 3) as u8
+                    }
+                }
+                _ => (i * 31 + 5) as u8,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dtype_table_has_correct_sizes_names_and_float_flags() {
+        let expected = [
+            ("BOOL", 1, false),
+            ("U8", 1, false),
+            ("I8", 1, false),
+            ("I16", 2, false),
+            ("U16", 2, false),
+            ("I32", 4, false),
+            ("U32", 4, false),
+            ("I64", 8, false),
+            ("U64", 8, false),
+            ("F16", 2, true),
+            ("BF16", 2, true),
+            ("F32", 4, true),
+            ("F64", 8, true),
+        ];
+        assert_eq!(TensorDType::ALL.len(), expected.len());
+        for (name, size, is_float) in expected {
+            let dtype = TensorDType::from_str_name(name).unwrap();
+            assert_eq!(dtype.as_str(), name);
+            assert_eq!(dtype.byte_size(), size, "{name}");
+            assert_eq!(dtype.is_float(), is_float, "{name}");
+        }
+        assert_eq!(
+            TensorDType::from_str_name("F8_E5M2").unwrap_err(),
+            SafeTensorError::UnsupportedDType("F8_E5M2".into())
+        );
+        assert_eq!(
+            TensorDType::from_str_name("f32").unwrap_err(),
+            SafeTensorError::UnsupportedDType("f32".into())
+        );
+    }
+
+    #[test]
+    fn every_dtype_encodes_parses_and_roundtrips_bytes() {
+        let owned: Vec<(String, TensorDType, Vec<u8>)> = TensorDType::ALL
+            .iter()
+            .map(|&d| (format!("t.{}", d.as_str()), d, sample_bytes(d, 6)))
+            .collect();
+        let shape = [2usize, 3];
+        let refs: Vec<(&str, TensorDType, &[usize], &[u8])> = owned
+            .iter()
+            .map(|(n, d, raw)| (n.as_str(), *d, &shape[..], raw.as_slice()))
+            .collect();
+        let bytes = encode_safetensors(&refs);
+        let parsed = SafeTensorFile::parse(&bytes).expect("every dtype must parse");
+        assert_eq!(parsed.tensors().len(), TensorDType::ALL.len());
+        for (name, dtype, raw) in &owned {
+            let info = parsed.tensors().iter().find(|t| &t.name == name).unwrap();
+            assert_eq!(info.dtype, *dtype);
+            assert_eq!(info.shape, vec![2, 3]);
+            assert_eq!(parsed.tensor_raw_bytes(name).unwrap(), raw.as_slice());
+        }
+    }
+
+    #[test]
+    fn float_decoding_supports_f64_and_rejects_integer_and_bool_tensors() {
+        let f64_vals = [1.5_f64, -2.25, 1e300, 0.0];
+        let mut raw64 = Vec::new();
+        for v in f64_vals {
+            raw64.extend_from_slice(&v.to_le_bytes());
+        }
+        let ints: Vec<u8> = vec![7, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0];
+        let bools = [1u8, 0, 1, 1];
+        let bytes = encode_safetensors(&[
+            ("d", TensorDType::F64, &[4], &raw64),
+            ("ids", TensorDType::I64, &[2], &ints),
+            ("mask", TensorDType::Bool, &[4], &bools),
+        ]);
+        let parsed = SafeTensorFile::parse(&bytes).unwrap();
+        let d = parsed.tensor_as_f32("d").unwrap();
+        assert_eq!(&d[..2], &[1.5, -2.25]);
+        assert_eq!(d[2], f32::INFINITY, "out-of-range f64 narrows to inf");
+        assert_eq!(d[3], 0.0);
+
+        for (name, dtype) in [("ids", "I64"), ("mask", "BOOL")] {
+            assert_eq!(
+                parsed.tensor_as_f32(name).unwrap_err(),
+                SafeTensorError::NonFloatTensor {
+                    name: name.into(),
+                    dtype: dtype.into()
+                }
+            );
+        }
+        for dtype in TensorDType::ALL.into_iter().filter(|d| !d.is_float()) {
+            assert!(matches!(
+                decode_raw_to_f32("x", &[0u8; 16], dtype),
+                Err(SafeTensorError::NonFloatTensor { .. })
+            ));
+        }
+        // Misaligned raw buffers are an error, not silently truncated.
+        assert!(matches!(
+            decode_raw_to_f32("x", &[0u8; 7], TensorDType::F32),
+            Err(SafeTensorError::InvalidTensorSpec { .. })
+        ));
+        assert_eq!(decode_raw_to_f32("x", &[], TensorDType::F64).unwrap(), Vec::<f32>::new());
+    }
+
+    #[test]
+    fn mixed_integer_and_float_file_quantizes_floats_and_preserves_integers_verbatim() {
+        let w = encode_f32_le(&DenseMatF32::deterministic_init(16, 32, 11).data);
+        let position_ids: Vec<u8> = (0..32u64).flat_map(|v| v.to_le_bytes()).collect();
+        let attention_mask = vec![1u8; 32];
+        let token_types: Vec<u8> = (0..8u32).flat_map(|v| (v as i32 - 3).to_le_bytes()).collect();
+        // A 2D integer tensor must never be quantized even though it has a matrix shape.
+        let table: Vec<u8> = (0..4 * 8u16).flat_map(|v| v.to_le_bytes()).collect();
+        let bytes = encode_safetensors(&[
+            ("layer.weight", TensorDType::F32, &[16, 32], &w),
+            ("position_ids", TensorDType::I64, &[1, 32], &position_ids),
+            ("attention_mask", TensorDType::Bool, &[32], &attention_mask),
+            ("token_type_ids", TensorDType::I32, &[8], &token_types),
+            ("int_table", TensorDType::U16, &[4, 8], &table),
+        ]);
+
+        for opts in [
+            QuantizeOptions::default(),
+            QuantizeOptions::with_group_size(Some(64)),
+        ] {
+            let (ahsq_bytes, report) = quantize_safetensors_to_ahsq(&bytes, opts).unwrap();
+            assert_eq!(report.layers.len(), 1);
+            assert_eq!(report.layers[0].name, "layer.weight");
+            assert_eq!(report.preserved_tensors, 4);
+            assert_eq!(report.total_source_bytes, bytes.len() - 8 - {
+                u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize
+            });
+            assert!(report.min_cosine_sim.unwrap() > 0.5);
+            assert!(report.quantized_coverage_pct > 0.0 && report.quantized_coverage_pct < 100.0);
+
+            let model = AhsqModel::load(&ahsq_bytes).unwrap();
+            assert_eq!(model.quantized_layers().len(), 1);
+            let parsed = SafeTensorFile::parse(&bytes).unwrap();
+            for (name, dtype) in [
+                ("position_ids", TensorDType::I64),
+                ("attention_mask", TensorDType::Bool),
+                ("token_type_ids", TensorDType::I32),
+                ("int_table", TensorDType::U16),
+            ] {
+                let p = model.get_preserved_tensor(name).unwrap();
+                assert_eq!(p.dtype, dtype);
+                assert_eq!(p.raw_bytes, parsed.tensor_raw_bytes(name).unwrap());
+                assert_eq!(
+                    p.shape,
+                    parsed.tensors().iter().find(|t| t.name == name).unwrap().shape
+                );
+                assert!(matches!(
+                    model.preserved_tensor_f32(name),
+                    Err(SafeTensorError::NonFloatTensor { .. })
+                ));
+                assert!(p.try_to_f32().is_err());
+                assert!(p.to_f32().is_empty(), "to_f32 must never decode integers as floats");
+            }
+        }
+
+        // The one-shot report API accepts the same file.
+        assert_eq!(quantize_safetensors_to_t158(&bytes).unwrap().layers.len(), 1);
+    }
+
+    #[test]
+    fn file_of_only_integer_tensors_quantizes_to_pure_preserved_archive() {
+        let ids: Vec<u8> = (0..6u32).flat_map(|v| v.to_le_bytes()).collect();
+        let bytes = encode_safetensors(&[("ids", TensorDType::U32, &[2, 3], &ids)]);
+        let (ahsq, report) = quantize_safetensors_to_ahsq(&bytes, QuantizeOptions::default()).unwrap();
+        assert!(report.layers.is_empty());
+        assert_eq!(report.min_cosine_sim, None);
+        assert_eq!(report.quantized_coverage_pct, 0.0);
+        let model = AhsqModel::load(&ahsq).unwrap();
+        assert_eq!(model.preserved_tensors()[0].raw_bytes, ids);
+    }
+
+    #[test]
+    fn f64_matrix_is_quantized_like_other_float_dtypes() {
+        let vals: Vec<f64> = DenseMatF32::deterministic_init(8, 16, 5)
+            .data
+            .iter()
+            .map(|&v| f64::from(v))
+            .collect();
+        let raw: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let bytes = encode_safetensors(&[("w", TensorDType::F64, &[8, 16], &raw)]);
+        let report = quantize_safetensors_to_t158(&bytes).unwrap();
+        assert_eq!(report.layers.len(), 1);
+        assert_eq!(report.layers[0].source_dtype, TensorDType::F64);
+        assert_eq!(report.layers[0].source_bytes, 8 * 16 * 8);
+    }
+
+    #[test]
+    fn scalar_zero_sized_and_overflowing_shapes_are_handled_exactly() {
+        // Scalar: shape [] holds exactly one element.
+        let scalar = encode_safetensors(&[("s", TensorDType::F32, &[], &1.25f32.to_le_bytes())]);
+        let parsed = SafeTensorFile::parse(&scalar).unwrap();
+        assert_eq!(parsed.tensors()[0].shape, Vec::<usize>::new());
+        assert_eq!(parsed.tensor_as_f32("s").unwrap(), vec![1.25]);
+
+        // A scalar with zero bytes is a length mismatch.
+        let bad = st_with_header(r#"{"s":{"dtype":"F32","shape":[],"data_offsets":[0,0]}}"#, &[]);
+        assert_eq!(
+            SafeTensorFile::parse(&bad).unwrap_err(),
+            SafeTensorError::ByteLengthMismatch {
+                name: "s".into(),
+                expected: 4,
+                found: 0
+            }
+        );
+
+        // Zero in the shape means zero bytes.
+        let empty = encode_safetensors(&[("e", TensorDType::I64, &[3, 0, 2], &[])]);
+        let parsed = SafeTensorFile::parse(&empty).unwrap();
+        assert_eq!(parsed.tensor_raw_bytes("e").unwrap().len(), 0);
+
+        // Shape product overflowing usize is rejected, never wrapped.
+        let huge = st_with_header(
+            r#"{"w":{"dtype":"U8","shape":[4294967296,4294967296,4],"data_offsets":[0,0]}}"#,
+            &[],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&huge).unwrap_err(),
+            SafeTensorError::InvalidTensorSpec { .. }
+        ));
+        // numel fits but numel * dtype size overflows.
+        let huge_bytes = st_with_header(
+            r#"{"w":{"dtype":"F64","shape":[2305843009213693952],"data_offsets":[0,0]}}"#,
+            &[],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&huge_bytes).unwrap_err(),
+            SafeTensorError::InvalidTensorSpec { .. }
+        ));
+        // Offsets beyond usize / u64 range.
+        let big_off = st_with_header(
+            r#"{"w":{"dtype":"U8","shape":[1],"data_offsets":[0,18446744073709551616]}}"#,
+            &[0],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&big_off).unwrap_err(),
+            SafeTensorError::InvalidTensorSpec { .. }
+        ));
+        let max_off = st_with_header(
+            r#"{"w":{"dtype":"U8","shape":[1],"data_offsets":[18446744073709551615,18446744073709551615]}}"#,
+            &[0],
+        );
+        assert!(SafeTensorFile::parse(&max_off).is_err());
+    }
+
+    #[test]
+    fn layout_must_be_contiguous_without_holes_overlaps_or_trailing_bytes() {
+        // Hole: first tensor starts at 4 instead of 0.
+        let hole = st_with_header(
+            r#"{"a":{"dtype":"U8","shape":[4],"data_offsets":[4,8]}}"#,
+            &[0u8; 8],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&hole).unwrap_err(),
+            SafeTensorError::InvalidLayout(m) if m.contains("hole")
+        ));
+        // Hole between two tensors.
+        let gap = st_with_header(
+            r#"{"a":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"b":{"dtype":"U8","shape":[2],"data_offsets":[4,6]}}"#,
+            &[0u8; 6],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&gap).unwrap_err(),
+            SafeTensorError::InvalidLayout(m) if m.contains("hole of 2 bytes")
+        ));
+        // Trailing unused bytes.
+        let trailing = st_with_header(
+            r#"{"a":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}"#,
+            &[0u8; 5],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&trailing).unwrap_err(),
+            SafeTensorError::InvalidLayout(m) if m.contains("3 trailing bytes")
+        ));
+        // Payload with no tensor at all.
+        let orphan = st_with_header(r#"{"__metadata__":{"k":"v"}}"#, &[1, 2, 3]);
+        assert!(matches!(
+            SafeTensorFile::parse(&orphan).unwrap_err(),
+            SafeTensorError::InvalidLayout(_)
+        ));
+        // Empty file with metadata only is valid.
+        let none = st_with_header(r#"{"__metadata__":{"k":"v"}}"#, &[]);
+        assert!(SafeTensorFile::parse(&none).unwrap().tensors().is_empty());
+        let none = st_with_header("{}", &[]);
+        assert!(SafeTensorFile::parse(&none).unwrap().tensors().is_empty());
+
+        // Adjacent tensors in any header order, with zero-length tensors at boundaries, are fine.
+        let adjacent = st_with_header(
+            concat!(
+                r#"{"z_last":{"dtype":"U8","shape":[3],"data_offsets":[2,5]},"#,
+                r#""a_first":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"#,
+                r#""empty_mid":{"dtype":"U8","shape":[0],"data_offsets":[2,2]},"#,
+                r#""empty_start":{"dtype":"F32","shape":[0,4],"data_offsets":[0,0]},"#,
+                r#""empty_end":{"dtype":"U8","shape":[0],"data_offsets":[5,5]}}"#
+            ),
+            &[1, 2, 3, 4, 5],
+        );
+        let parsed = SafeTensorFile::parse(&adjacent).unwrap();
+        assert_eq!(parsed.tensors().len(), 5);
+        assert_eq!(parsed.tensor_raw_bytes("z_last").unwrap(), &[3, 4, 5]);
+        assert_eq!(parsed.tensor_raw_bytes("a_first").unwrap(), &[1, 2]);
+
+        // A zero-length tensor strictly inside another tensor overlaps it.
+        let inside = st_with_header(
+            r#"{"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]},"e":{"dtype":"U8","shape":[0],"data_offsets":[2,2]}}"#,
+            &[0u8; 4],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&inside).unwrap_err(),
+            SafeTensorError::OverlappingOffsets(_)
+        ));
+        // Two identical non-empty ranges overlap even when a zero-length tensor sorts between.
+        let dup_ranges = st_with_header(
+            r#"{"a":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"b":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"c":{"dtype":"U8","shape":[0],"data_offsets":[1,1]}}"#,
+            &[0u8; 2],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&dup_ranges).unwrap_err(),
+            SafeTensorError::OverlappingOffsets(_)
+        ));
+    }
+
+    #[test]
+    fn duplicate_keys_are_rejected_instead_of_last_one_winning() {
+        // Duplicate tensor name: the second entry would silently hide the first.
+        let dup_tensor = st_with_header(
+            r#"{"w":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"w":{"dtype":"U8","shape":[2],"data_offsets":[2,4]}}"#,
+            &[0u8; 4],
+        );
+        assert_eq!(
+            SafeTensorFile::parse(&dup_tensor).unwrap_err(),
+            SafeTensorError::DuplicateKey {
+                context: "the top-level object".into(),
+                key: "w".into()
+            }
+        );
+        // Duplicate name spelled through an escape sequence.
+        let dup_escaped = st_with_header(
+            r#"{"w":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"w":{"dtype":"U8","shape":[2],"data_offsets":[2,4]}}"#,
+            &[0u8; 4],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&dup_escaped).unwrap_err(),
+            SafeTensorError::DuplicateKey { .. }
+        ));
+        // Duplicate field inside one tensor entry.
+        let dup_field = st_with_header(
+            r#"{"w":{"dtype":"U8","dtype":"F32","shape":[2],"data_offsets":[0,2]}}"#,
+            &[0u8; 2],
+        );
+        assert_eq!(
+            SafeTensorFile::parse(&dup_field).unwrap_err(),
+            SafeTensorError::DuplicateKey {
+                context: "the object at 'w'".into(),
+                key: "dtype".into()
+            }
+        );
+        // Duplicate key inside __metadata__.
+        let dup_meta = st_with_header(r#"{"__metadata__":{"a":"1","a":"2"}}"#, &[]);
+        assert_eq!(
+            SafeTensorFile::parse(&dup_meta).unwrap_err(),
+            SafeTensorError::DuplicateKey {
+                context: "the object at '__metadata__'".into(),
+                key: "a".into()
+            }
+        );
+        // Duplicate __metadata__ itself.
+        let dup_meta_root = st_with_header(r#"{"__metadata__":{},"__metadata__":{}}"#, &[]);
+        assert!(matches!(
+            SafeTensorFile::parse(&dup_meta_root).unwrap_err(),
+            SafeTensorError::DuplicateKey { .. }
+        ));
+    }
+
+    #[test]
+    fn metadata_must_be_string_to_string_and_entries_reject_unknown_fields() {
+        for bad_meta in [
+            r#"{"__metadata__":"x"}"#,
+            r#"{"__metadata__":[]}"#,
+            r#"{"__metadata__":null}"#,
+            r#"{"__metadata__":{"k":1}}"#,
+            r#"{"__metadata__":{"k":{"n":"v"}}}"#,
+            r#"{"__metadata__":{"k":null}}"#,
+        ] {
+            assert!(
+                matches!(
+                    SafeTensorFile::parse(&st_with_header(bad_meta, &[])).unwrap_err(),
+                    SafeTensorError::InvalidJson(_)
+                ),
+                "{bad_meta}"
+            );
+        }
+        let unknown = st_with_header(
+            r#"{"w":{"dtype":"U8","shape":[1],"data_offsets":[0,1],"extra":1}}"#,
+            &[0],
+        );
+        assert!(matches!(
+            SafeTensorFile::parse(&unknown).unwrap_err(),
+            SafeTensorError::InvalidTensorSpec { name, detail }
+                if name == "w" && detail.contains("unknown field 'extra'")
+        ));
+        // Non-object header roots and trailing garbage.
+        for bad in ["[]", "1", "\"s\"", "null", "{} x", "{}{}"] {
+            assert!(
+                matches!(
+                    SafeTensorFile::parse(&st_with_header(bad, &[])).unwrap_err(),
+                    SafeTensorError::InvalidJson(_)
+                ),
+                "{bad}"
+            );
+        }
+        // Entry that is not an object.
+        assert!(matches!(
+            SafeTensorFile::parse(&st_with_header(r#"{"w":[]}"#, &[])).unwrap_err(),
+            SafeTensorError::InvalidTensorSpec { .. }
+        ));
+    }
+
+    #[test]
+    fn header_length_is_validated_against_file_size_before_use() {
+        // Claims a 1 MiB header in a 16-byte file.
+        let mut lie = Vec::new();
+        lie.extend_from_slice(&(1u64 << 20).to_le_bytes());
+        lie.extend_from_slice(&[b' '; 8]);
+        assert_eq!(
+            SafeTensorFile::parse(&lie).unwrap_err(),
+            SafeTensorError::TruncatedHeader
+        );
+        // u64::MAX and header_len that would overflow `8 + len`.
+        for len in [u64::MAX, u64::MAX - 7, MAX_HEADER_LEN + 1] {
+            assert_eq!(
+                SafeTensorFile::parse(&len.to_le_bytes()).unwrap_err(),
+                SafeTensorError::InvalidHeaderLength(len)
+            );
+        }
+        // Header length exactly at the end of file with no payload is fine when empty.
+        assert!(SafeTensorFile::parse(&st_with_header("{}", &[])).is_ok());
+    }
+
+    #[test]
+    fn encoder_output_passes_strict_parser_for_every_dtype_and_shape_kind() {
+        // Empty archive.
+        let empty = encode_safetensors(&[]);
+        assert!(SafeTensorFile::parse(&empty).unwrap().tensors().is_empty());
+        // Scalars, empty tensors and regular tensors of every dtype, in non-alphabetical order.
+        let mut owned: Vec<(String, TensorDType, Vec<usize>, Vec<u8>)> = Vec::new();
+        for (i, &d) in TensorDType::ALL.iter().rev().enumerate() {
+            for (kind, shape) in [("scalar", vec![]), ("empty", vec![0, 3]), ("mat", vec![3, 2])] {
+                let numel: usize = shape.iter().product();
+                owned.push((format!("{i}.{kind}"), d, shape, sample_bytes(d, numel)));
+            }
+        }
+        let refs: Vec<(&str, TensorDType, &[usize], &[u8])> = owned
+            .iter()
+            .map(|(n, d, sh, raw)| (n.as_str(), *d, sh.as_slice(), raw.as_slice()))
+            .collect();
+        let parsed_bytes = encode_safetensors(&refs);
+        let parsed = SafeTensorFile::parse(&parsed_bytes).unwrap();
+        assert_eq!(parsed.tensors().len(), owned.len());
+        for (n, d, sh, raw) in &owned {
+            let info = parsed.tensors().iter().find(|t| &t.name == n).unwrap();
+            assert_eq!((info.dtype, &info.shape), (*d, sh));
+            assert_eq!(parsed.tensor_raw_bytes(n).unwrap(), raw.as_slice());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate tensor name")]
+    fn encoder_refuses_duplicate_tensor_names() {
+        let _ = encode_safetensors(&[
+            ("a", TensorDType::U8, &[1], &[1]),
+            ("a", TensorDType::U8, &[1], &[2]),
+        ]);
+    }
+
+    #[test]
+    fn demo_writers_emit_strictly_valid_files() {
+        let demo = write_demo_safetensors(16, 32);
+        assert!(SafeTensorFile::parse(&demo).is_ok());
+        let cfg = TransformerConfig::demo_micro();
+        let tf = write_demo_transformer_safetensors(&cfg);
+        assert!(SafeTensorFile::parse(&tf).is_ok());
+        let dir = std::env::temp_dir().join(format!(
+            "ahsare_demo_strict_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let index = write_demo_sharded_safetensors_dir(&dir, 8, 16).unwrap();
+        assert!(index.exists());
+        for shard in ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"] {
+            let bytes = std::fs::read(dir.join(shard)).unwrap();
+            assert!(SafeTensorFile::parse(&bytes).is_ok(), "{shard}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_finite_weights_are_rejected_for_per_tensor_and_groupwise_quantization() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut weights = DenseMatF32::deterministic_init(4, 8, 3).data;
+            weights[13] = bad;
+            let raw = encode_f32_le(&weights);
+            let bytes = encode_safetensors(&[("w", TensorDType::F32, &[4, 8], &raw)]);
+            for opts in [
+                QuantizeOptions::default(),
+                QuantizeOptions::with_group_size(Some(4)),
+                QuantizeOptions::with_group_size(Some(1000)),
+            ] {
+                assert_eq!(
+                    quantize_safetensors_to_ahsq(&bytes, opts).unwrap_err(),
+                    SafeTensorError::NonFiniteWeight {
+                        name: "w".into(),
+                        index: 13
+                    },
+                    "{bad}"
+                );
+            }
+        }
+        // F16 infinity (decoded to f32 inf) and a preserved (1D) NaN tensor behave sensibly.
+        let raw16 = encode_f16_le(&[1.0, f32::INFINITY, 0.5, 0.25]);
+        let bytes = encode_safetensors(&[("h", TensorDType::F16, &[2, 2], &raw16)]);
+        assert!(matches!(
+            quantize_safetensors_to_t158(&bytes).unwrap_err(),
+            SafeTensorError::NonFiniteWeight { .. }
+        ));
+        let nan_norm = encode_f32_le(&[f32::NAN, 1.0]);
+        let ok = encode_safetensors(&[("norm", TensorDType::F32, &[2], &nan_norm)]);
+        let (ahsq, _) = quantize_safetensors_to_ahsq(&ok, QuantizeOptions::default()).unwrap();
+        let model = AhsqModel::load(&ahsq).unwrap();
+        assert_eq!(model.preserved_tensors()[0].raw_bytes, nan_norm);
+    }
+
+    #[test]
+    fn dense_probe_overflow_is_an_error_not_nan_statistics() {
+        // Finite weights whose dense probe output overflows f32 must not yield NaN metrics.
+        let big = vec![f32::MAX; 4 * 8];
+        let raw = encode_f32_le(&big);
+        let bytes = encode_safetensors(&[("w", TensorDType::F32, &[4, 8], &raw)]);
+        assert!(matches!(
+            quantize_safetensors_to_t158(&bytes).unwrap_err(),
+            SafeTensorError::Matrix(_)
+        ));
+    }
+
+    #[test]
+    fn group_size_edge_cases_larger_than_tensor_one_and_zero() {
+        let weights = DenseMatF32::deterministic_init(6, 10, 21).data;
+        let raw = encode_f32_le(&weights);
+        let bytes = encode_safetensors(&[("w", TensorDType::F32, &[6, 10], &raw)]);
+
+        // Group larger than the tensor behaves as a single group covering everything.
+        let (ahsq, report) = quantize_safetensors_to_ahsq(
+            &bytes,
+            QuantizeOptions::with_group_size(Some(usize::MAX)),
+        )
+        .unwrap();
+        assert_eq!(report.layers.len(), 1);
+        let model = AhsqModel::load(&ahsq).unwrap();
+        assert_eq!(model.quantized_layers()[0].scales.len(), 1);
+        let x = DenseMatF32::deterministic_init(2, 6, 4).data;
+        assert_eq!(model.forward_linear("w", &x, 2).unwrap().len(), 20);
+
+        // Group size 1 gives one scale per element.
+        let (ahsq1, _) =
+            quantize_safetensors_to_ahsq(&bytes, QuantizeOptions::with_group_size(Some(1))).unwrap();
+        let m1 = AhsqModel::load(&ahsq1).unwrap();
+        assert_eq!(m1.quantized_layers()[0].scales.len(), 60);
+        assert!(m1.forward_linear("w", &x, 2).is_ok());
+
+        // Group size 0 is rejected on every public entry point.
+        let zero = QuantizeOptions::with_group_size(Some(0));
+        assert!(matches!(
+            quantize_safetensors_to_ahsq(&bytes, zero.clone()).unwrap_err(),
+            SafeTensorError::InvalidQuantizeOption(_)
+        ));
+        let file = SafeTensorFile::parse(&bytes).unwrap();
+        assert!(matches!(
+            ahsq::quantize_and_validate_layer(&file, &file.tensors()[0], 0, &zero).unwrap_err(),
+            SafeTensorError::InvalidQuantizeOption(_)
+        ));
+    }
+
+    #[test]
+    fn subnormal_group_scales_do_not_collapse_weights_to_plus_minus_one() {
+        // absmean of this group is subnormal, so 1/absmean overflows to infinity.
+        let tiny = f32::from_bits(1); // smallest positive subnormal
+        let mut weights = vec![0.0_f32; 8];
+        weights[0] = tiny * 30.0;
+        weights[1] = tiny;
+        weights[2] = -tiny;
+        let raw = encode_f32_le(&weights);
+        let bytes = encode_safetensors(&[("w", TensorDType::F32, &[2, 4], &raw)]);
+        let (ahsq, _) =
+            quantize_safetensors_to_ahsq(&bytes, QuantizeOptions::with_group_size(Some(8))).unwrap();
+        let model = AhsqModel::load(&ahsq).unwrap();
+        let layer = &model.quantized_layers()[0];
+        let bm = ahsare_matrix::BitMat158 {
+            rows: 2,
+            cols: 4,
+            scale: 1.0,
+            packed: layer.packed.clone(),
+        };
+        // absmean = 32 * tiny / 8 = 4 * tiny: ratios 7.5, 0.25, -0.25.
+        assert_eq!(bm.get(0, 0), 1);
+        assert_eq!(bm.get(0, 1), 0, "tiny/absmean must round to 0, not saturate to +1");
+        assert_eq!(bm.get(0, 2), 0, "-tiny/absmean must round to 0, not saturate to -1");
+        assert_eq!(bm.get(0, 3), 0);
+    }
+
+    #[test]
+    fn zero_sized_matrices_quantize_and_roundtrip() {
+        for shape in [[0usize, 5], [5, 0], [0, 0]] {
+            let bytes = encode_safetensors(&[("z", TensorDType::F32, &shape, &[])]);
+            for opts in [
+                QuantizeOptions::default(),
+                QuantizeOptions::with_group_size(Some(3)),
+            ] {
+                let (ahsq, report) = quantize_safetensors_to_ahsq(&bytes, opts).unwrap();
+                assert_eq!(report.layers.len(), 1, "{shape:?}");
+                let model = AhsqModel::load(&ahsq).unwrap();
+                let layer = &model.quantized_layers()[0];
+                assert_eq!((layer.rows, layer.cols), (shape[0], shape[1]));
+                let x = vec![0.0_f32; shape[0] * 2];
+                assert_eq!(
+                    model.forward_linear("z", &x, 2).unwrap(),
+                    vec![0.0_f32; 2 * shape[1]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn peak_rss_reports_a_plausible_high_water_mark_on_linux_and_none_elsewhere() {
+        let first = peak_rss_bytes();
+        if cfg!(target_os = "linux") {
+            let before = first.expect("VmHWM must be readable on Linux");
+            assert!(before > 0);
+            // Touch 48 MiB of non-zero pages; the high-water mark can only grow.
+            let big: Vec<u8> = (0..48usize << 20).map(|i| (i % 251) as u8 | 1).collect();
+            let checksum: u64 = big.iter().step_by(4096).map(|&b| u64::from(b)).sum();
+            assert!(checksum > 0);
+            let after = peak_rss_bytes().unwrap();
+            assert!(after >= before);
+            assert!(after >= 48 << 20, "peak {after} must cover the touched 48 MiB");
+            drop(big);
+            let freed = peak_rss_bytes().unwrap();
+            // The kernel batches RSS accounting, so allow tiny jitter but the peak must survive the free.
+            assert!(freed >= 48 << 20, "peak fell from {after} to {freed} after freeing");
+        } else {
+            assert_eq!(first, None);
+        }
+    }
+
+    #[test]
+    fn vm_hwm_line_parsing_handles_units_and_garbage() {
+        let status = "Name:\tcat\nVmPeak:\t  999 kB\nVmHWM:\t   12345 kB\nVmRSS:\t 1 kB\n";
+        assert_eq!(parse_vm_hwm_bytes(status), Some(12345 * 1024));
+        assert_eq!(parse_vm_hwm_bytes("VmRSS: 5 kB\n"), None);
+        assert_eq!(parse_vm_hwm_bytes("VmHWM: abc kB\n"), None);
+        assert_eq!(parse_vm_hwm_bytes("VmHWM: 5 MB\n"), None);
+        assert_eq!(parse_vm_hwm_bytes("VmHWM: 5\n"), None);
+        assert_eq!(parse_vm_hwm_bytes("VmHWM: 18446744073709551615 kB\n"), None);
+        assert_eq!(parse_vm_hwm_bytes(""), None);
+    }
+
+    /// Runs `f` and fails the test if it panics, naming the mutation in the message.
+    fn assert_no_panic<R>(what: impl std::fmt::Display, f: impl FnOnce() -> R) -> R {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(r) => r,
+            Err(_) => panic!("panicked on {what}"),
+        }
+    }
+
+    /// Exercises every public read path on a successfully parsed archive.
+    fn exercise_safetensors(bytes: &[u8]) {
+        if let Ok(file) = SafeTensorFile::parse(bytes) {
+            for t in file.tensors() {
+                let _ = file.tensor_raw_bytes(&t.name);
+                let _ = file.tensor_as_f32(&t.name);
+            }
+        }
+        let _ = quantize_safetensors_to_ahsq(bytes, QuantizeOptions::default());
+    }
+
+    /// Exercises every public read path on a successfully loaded `.ahsq` model.
+    fn exercise_ahsq(bytes: &[u8]) {
+        if let Ok(model) = AhsqModel::load(bytes) {
+            let _ = model.inspect_summary();
+            for l in model.quantized_layers() {
+                if l.rows <= 1 << 12 {
+                    let x = vec![0.5_f32; l.rows];
+                    let _ = model.forward_linear(&l.name, &x, 1);
+                }
+            }
+            for p in model.preserved_tensors() {
+                let _ = model.preserved_tensor_f32(&p.name);
+                let _ = p.to_f32();
+            }
+        }
+    }
+
+    #[test]
+    fn exhaustive_truncation_and_byte_flip_fuzz_never_panics() {
+        let w16 = encode_f16_le(&DenseMatF32::deterministic_init(4, 6, 1).data);
+        let w32 = encode_f32_le(&DenseMatF32::deterministic_init(5, 3, 2).data);
+        let ids: Vec<u8> = (0..4u64).flat_map(|v| v.to_le_bytes()).collect();
+        let st = encode_safetensors(&[
+            ("a.weight", TensorDType::F16, &[4, 6], &w16),
+            ("b.weight", TensorDType::F32, &[5, 3], &w32),
+            ("ids", TensorDType::I64, &[4], &ids),
+            ("flag", TensorDType::Bool, &[], &[1]),
+        ]);
+        let (ahsq_bytes, _) =
+            quantize_safetensors_to_ahsq(&st, QuantizeOptions::with_group_size(Some(5))).unwrap();
+        let (ahsq_pt, _) = quantize_safetensors_to_ahsq(&st, QuantizeOptions::default()).unwrap();
+
+        for (label, base) in [("safetensors", &st), ("ahsq-group", &ahsq_bytes), ("ahsq", &ahsq_pt)] {
+            let is_st = *label == *"safetensors";
+            let run = |buf: &[u8]| {
+                if is_st {
+                    exercise_safetensors(buf)
+                } else {
+                    exercise_ahsq(buf)
+                }
+            };
+
+            // (a) truncate at every length.
+            for len in 0..=base.len() {
+                assert_no_panic(format!("{label} truncated to {len}"), || run(&base[..len]));
+            }
+
+            // (b) flip every byte of the header/manifest region and a sample of payload bytes.
+            let header_end = if is_st {
+                8 + u64::from_le_bytes(base[..8].try_into().unwrap()) as usize
+            } else {
+                16 + u64::from_le_bytes(base[8..16].try_into().unwrap()) as usize + 8
+            };
+            let sample_step = ((base.len() - header_end) / 64).max(1);
+            let positions: Vec<usize> = (0..header_end)
+                .chain((header_end..base.len()).step_by(sample_step))
+                .collect();
+            for pos in positions {
+                for mask in [0x01u8, 0x80, 0xFF] {
+                    let mut buf = base.to_vec();
+                    buf[pos] ^= mask;
+                    assert_no_panic(format!("{label} byte {pos} ^ {mask:#x}"), || run(&buf));
+                }
+            }
         }
     }
 }

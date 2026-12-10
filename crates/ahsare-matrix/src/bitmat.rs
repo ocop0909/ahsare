@@ -64,6 +64,12 @@ impl BitMat158 {
             });
         }
 
+        if let Some(bad) = weights.iter().find(|w| !w.is_finite()) {
+            return Err(MatrixError::NonFinite(format!(
+                "weight {bad} in from_f32_absmean"
+            )));
+        }
+
         if total == 0 {
             return Ok(Self {
                 rows,
@@ -84,11 +90,17 @@ impl BitMat158 {
             });
         }
 
+        // For subnormal `absmean` the reciprocal overflows to infinity (turning every non-zero
+        // weight into +-1), so fall back to a true division in that case.
         let inv_scale = 1.0 / absmean;
         let packed = pack_blocked_kpair(rows, cols, |r, c| {
-            (weights[r * cols + c] * inv_scale)
-                .round()
-                .clamp(-1.0, 1.0) as i8
+            let w = weights[r * cols + c];
+            let ratio = if inv_scale.is_finite() {
+                w * inv_scale
+            } else {
+                w / absmean
+            };
+            ratio.round().clamp(-1.0, 1.0) as i8
         });
 
         Ok(Self {
@@ -113,6 +125,11 @@ impl BitMat158 {
                 found: weights.len().to_string(),
             });
         }
+        if !scale.is_finite() {
+            return Err(MatrixError::NonFinite(format!(
+                "scale {scale} in from_ternary_i8"
+            )));
+        }
 
         let packed = if total == 0 {
             Vec::new()
@@ -126,6 +143,23 @@ impl BitMat158 {
             scale,
             packed,
         })
+    }
+
+    /// Verifies that the public fields are mutually consistent
+    /// (`rows * cols` does not overflow and `packed.len()` matches the blocked layout).
+    ///
+    /// Every matmul entry point calls this first, so a hand-built or corrupted `BitMat158`
+    /// yields an error instead of a panic or an out-of-bounds SIMD read.
+    pub fn validate(&self) -> Result<(), MatrixError> {
+        checked_numel(self.rows, self.cols)?;
+        let expected = packed_byte_len(self.rows, self.cols);
+        if self.packed.len() != expected {
+            return Err(MatrixError::DimensionMismatch {
+                expected: format!("packed.len() == {expected} ({}x{})", self.rows, self.cols),
+                found: self.packed.len().to_string(),
+            });
+        }
+        Ok(())
     }
 
     /// Returns the unpacked ternary weight `{-1, 0, +1}` at `(row, col)` in O(1) time.
@@ -168,6 +202,7 @@ impl BitMat158 {
         batch: usize,
         out: &mut [f32],
     ) -> Result<(), MatrixError> {
+        self.validate()?;
         validate_matmul_dims(batch, self.rows, self.cols, x.len(), out.len())?;
         out.fill(0.0);
 
@@ -230,7 +265,14 @@ impl BitMat158 {
         batch: usize,
         out: &mut [f32],
     ) -> Result<(), MatrixError> {
+        self.validate()?;
         validate_matmul_dims(batch, self.rows, self.cols, x.len(), out.len())?;
+        if !tmac_rows_supported(self.rows) {
+            return Err(MatrixError::DimensionMismatch {
+                expected: format!("rows <= {TMAC_MAX_ROWS} (i32 accumulator bound)"),
+                found: self.rows.to_string(),
+            });
+        }
 
         if batch == 0 || self.rows == 0 || self.cols == 0 || self.scale == 0.0 {
             out.fill(0.0);
@@ -255,13 +297,20 @@ impl BitMat158 {
         while b + 1 < batch {
             let x_row0 = &x[b * self.rows..(b + 1) * self.rows];
             let x_row1 = &x[(b + 1) * self.rows..(b + 2) * self.rows];
-            let x_scale0 = quantize_row_to_kpair_luts(x_row0, 0, self.rows, luts0);
-            let x_scale1 = quantize_row_to_kpair_luts(x_row1, 0, self.rows, luts1);
-
             let (out_row0, out_row1) = {
                 let slice = &mut out[b * self.cols..(b + 2) * self.cols];
                 slice.split_at_mut(self.cols)
             };
+
+            if !(all_finite(x_row0) && all_finite(x_row1)) {
+                self.tmac_one_row(x_row0, luts0, out_row0);
+                self.tmac_one_row(x_row1, luts1, out_row1);
+                b += 2;
+                continue;
+            }
+
+            let x_scale0 = quantize_row_to_kpair_luts(x_row0, 0, self.rows, luts0);
+            let x_scale1 = quantize_row_to_kpair_luts(x_row1, 0, self.rows, luts1);
 
             if x_scale0 == 0.0 && x_scale1 == 0.0 {
                 out_row0.fill(0.0);
@@ -287,16 +336,38 @@ impl BitMat158 {
 
         if b < batch {
             let x_row = &x[b * self.rows..(b + 1) * self.rows];
-            let x_scale = quantize_row_to_kpair_luts(x_row, 0, self.rows, luts0);
             let out_row = &mut out[b * self.cols..(b + 1) * self.cols];
-            if x_scale == 0.0 {
-                out_row.fill(0.0);
-            } else {
-                self.tmac_full_row_from_luts(luts0, x_scale * self.scale, out_row);
-            }
+            self.tmac_one_row(x_row, luts0, out_row);
         }
 
         Ok(())
+    }
+
+    /// Single-row T-MAC. Rows containing NaN/Inf cannot be represented by the 7-bit activation
+    /// quantizer (NaN would silently become 0), so they use the exact `f32` add-only kernel,
+    /// which propagates non-finite values exactly like the reference.
+    fn tmac_one_row(&self, x_row: &[f32], luts: &mut [[i8; 16]], out_row: &mut [f32]) {
+        if !all_finite(x_row) {
+            out_row.fill(0.0);
+            self.add_block_range_unscaled(
+                0,
+                self.rows,
+                0,
+                self.cols,
+                &[x_row],
+                &mut [&mut *out_row],
+            );
+            for v in out_row.iter_mut() {
+                *v *= self.scale;
+            }
+            return;
+        }
+        let x_scale = quantize_row_to_kpair_luts(x_row, 0, self.rows, luts);
+        if x_scale == 0.0 {
+            out_row.fill(0.0);
+        } else {
+            self.tmac_full_row_from_luts(luts, x_scale * self.scale, out_row);
+        }
     }
 
     /// Exact `f32` add-only accumulation over `self[row_start..row_end, col_start..col_end]`
@@ -569,6 +640,21 @@ impl BitMat158 {
     }
 }
 
+/// Largest row count the T-MAC kernels accept: every K-pair LUT entry is at most 126 in
+/// magnitude and the per-column `i32` accumulator must hold `row_pairs * 126`.
+pub(crate) const TMAC_MAX_ROWS: usize = 2 * (i32::MAX as usize / 126);
+
+/// Returns `true` if `rows` cannot overflow the `i32` T-MAC accumulators.
+#[inline]
+pub(crate) fn tmac_rows_supported(rows: usize) -> bool {
+    rows <= TMAC_MAX_ROWS
+}
+
+#[inline]
+fn all_finite(v: &[f32]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
 /// Computes packed byte length for the 64-col-blocked K-pair nibble layout.
 #[inline]
 pub(crate) fn packed_byte_len(rows: usize, cols: usize) -> usize {
@@ -685,29 +771,25 @@ pub(crate) fn quantize_row_to_kpair_luts(
     debug_assert_eq!(luts.len(), g_end - g_start);
 
     let absmax = x_vals.iter().fold(0.0_f32, |m, &v| m.max(v.abs()));
-    if absmax == 0.0 {
+    let x_scale = absmax / 63.0;
+    if absmax == 0.0 || x_scale == 0.0 {
         for lut in luts.iter_mut() {
             *lut = [0i8; 16];
         }
         return 0.0;
     }
 
-    let x_scale = absmax / 63.0;
     let inv_scale = 1.0 / x_scale;
     for (idx, g) in (g_start..g_end).enumerate() {
         let r0 = g * 2;
         let r1 = r0 + 1;
         let q0 = if r0 >= row_start && r0 < row_end {
-            (x_vals[r0 - row_start] * inv_scale)
-                .round()
-                .clamp(-63.0, 63.0) as i8
+            quantize_act(x_vals[r0 - row_start], x_scale, inv_scale)
         } else {
             0
         };
         let q1 = if r1 >= row_start && r1 < row_end {
-            (x_vals[r1 - row_start] * inv_scale)
-                .round()
-                .clamp(-63.0, 63.0) as i8
+            quantize_act(x_vals[r1 - row_start], x_scale, inv_scale)
         } else {
             0
         };
@@ -717,12 +799,25 @@ pub(crate) fn quantize_row_to_kpair_luts(
     x_scale
 }
 
+/// Quantizes one activation to `[-63, 63]`; uses a true division when `1 / x_scale` overflows
+/// (subnormal `x_scale`), where multiplying by the infinite reciprocal would saturate everything.
+#[inline]
+pub(crate) fn quantize_act(v: f32, x_scale: f32, inv_scale: f32) -> i8 {
+    let q = if inv_scale.is_finite() {
+        v * inv_scale
+    } else {
+        v / x_scale
+    };
+    q.round().clamp(-63.0, 63.0) as i8
+}
+
 /// Builds K-pair LUTs for a sub-chunk `chunk_row_start..chunk_row_end` using a known `inv_scale`.
 #[inline]
 pub(crate) fn quantize_chunk_with_inv_scale(
     x_full: &[f32],
     chunk_row_start: usize,
     chunk_row_end: usize,
+    x_scale: f32,
     inv_scale: f32,
     luts: &mut [[i8; 16]],
 ) {
@@ -734,12 +829,12 @@ pub(crate) fn quantize_chunk_with_inv_scale(
         let r0 = g * 2;
         let r1 = r0 + 1;
         let q0 = if r0 >= chunk_row_start && r0 < chunk_row_end {
-            (x_full[r0] * inv_scale).round().clamp(-63.0, 63.0) as i8
+            quantize_act(x_full[r0], x_scale, inv_scale)
         } else {
             0
         };
         let q1 = if r1 >= chunk_row_start && r1 < chunk_row_end {
-            (x_full[r1] * inv_scale).round().clamp(-63.0, 63.0) as i8
+            quantize_act(x_full[r1], x_scale, inv_scale)
         } else {
             0
         };
@@ -749,6 +844,8 @@ pub(crate) fn quantize_chunk_with_inv_scale(
 
 #[inline]
 fn tmac_block64_dispatch(luts: &[[i8; 16]], blk_packed: &[u8], acc_out: &mut [i32; 64]) {
+    // Hard (release-mode) precondition of the unsafe SIMD kernels: 32 packed bytes per K-pair.
+    assert_eq!(blk_packed.len(), luts.len() * 32);
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
@@ -779,6 +876,9 @@ fn tmac_block64_two_dispatch(
     acc_out0: &mut [i32; 64],
     acc_out1: &mut [i32; 64],
 ) {
+    // Hard (release-mode) preconditions of the unsafe SIMD kernel.
+    assert_eq!(luts0.len(), luts1.len());
+    assert_eq!(blk_packed.len(), luts0.len() * 32);
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {

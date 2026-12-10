@@ -151,7 +151,19 @@ fn main() {
             let tgt = target.unwrap_or_else(|| "wgsl".to_string());
             commands::cmd_gpu_emit(&file, &tgt, out_path.as_deref())
         }
-        "gpu-bench" => commands::cmd_gpu_bench(),
+        "gpu-bench" => {
+            let (mut batch, mut dim, mut hidden) = (8usize, 256usize, 512usize);
+            parse_usize_flags(
+                &args[2..],
+                "gpu-bench",
+                &mut [
+                    ("--batch", &mut batch),
+                    ("--dim", &mut dim),
+                    ("--hidden", &mut hidden),
+                ],
+            );
+            commands::cmd_gpu_bench(batch, dim, hidden)
+        }
         "sysinfo" => commands::cmd_sysinfo(),
         "infer" => {
             let mut target_arg: Option<String> = None;
@@ -293,7 +305,21 @@ fn main() {
             let file = require_arg(&args, 2, "inspect", "<model.ahsq>");
             commands::cmd_inspect(file)
         }
-        "bench" => commands::cmd_bench(),
+        "bench" => {
+            let mut config = bench::BenchConfig::default();
+            parse_usize_flags(
+                &args[2..],
+                "bench",
+                &mut [
+                    ("--batch", &mut config.batch),
+                    ("--dim", &mut config.dim),
+                    ("--hidden", &mut config.hidden),
+                    ("--rank", &mut config.rank),
+                    ("--iters", &mut config.iters),
+                ],
+            );
+            commands::cmd_bench(&config)
+        }
         "mcp" => commands::cmd_mcp(),
         unknown => {
             eprintln!("Error: Unknown command '{unknown}'");
@@ -316,5 +342,30 @@ fn require_arg<'a>(args: &'a [String], idx: usize, cmd: &str, expected: &str) ->
             commands::print_help();
             std::process::exit(1);
         }
+    }
+}
+
+/// Parses `--name <positive integer>` flags for `cmd`, exiting with a usage error on an
+/// unknown flag, a missing value, or a value that is not an integer >= 1.
+fn parse_usize_flags(rest: &[String], cmd: &str, flags: &mut [(&str, &mut usize)]) {
+    let mut i = 0;
+    while i < rest.len() {
+        let name = rest[i].as_str();
+        let Some((_, slot)) = flags.iter_mut().find(|(flag, _)| *flag == name) else {
+            eprintln!("Error: Unknown argument '{name}' for '{cmd}'");
+            std::process::exit(1);
+        };
+        let Some(raw) = rest.get(i + 1) else {
+            eprintln!("Error: Missing value for {name}");
+            std::process::exit(1);
+        };
+        match raw.parse::<usize>() {
+            Ok(n) if n >= 1 => **slot = n,
+            _ => {
+                eprintln!("Error: Invalid {name} '{raw}' (expected integer >= 1)");
+                std::process::exit(1);
+            }
+        }
+        i += 2;
     }
 }

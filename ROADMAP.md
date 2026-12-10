@@ -1,27 +1,41 @@
 # Ahsare Roadmap (`0.3.0-alpha` → `1.0`)
 
-> **Türkçe Özet:** `0.3.0-alpha` sürümü uçtan uca çok katmanlı Transformer çıkarımı (`RoPE` + `KV-Cache` + `SwiGLU`, FP32 vs `.ahsq` Perplexity / KL-Divergence), parçalı Hugging Face `index.json` yükleyicisi, donanım profiler (`ahsare sysinfo`) ve deterministik diferansiyel/fuzz doğrulama paketini ekler.
+> **Türkçe Özet:** `0.3.0-alpha` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT, stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/SPECIFICATION.md](docs/SPECIFICATION.md) uzun vadeli bir vizyondur). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---
 
-## 1. Completed & Verified (`8 Crates`, `120 Tests`, `0 Warnings`)
-- **Multi-Layer Transformer Inference Engine (`0.3.0-alpha`, `ahsare-safetensors`, `ahsare-cli`):** Real Llama-style decoder execution with RMSNorm, RoPE, Causal Multi-Head Attention, pre-allocated zero-realloc `KvCache`, and SwiGLU MLP running over both FP32 SafeTensors and persistent mixed-precision `.ahsq` checkpoints (`QuantizeOptions::llm_default()` preserves `embed_tokens`, `lm_head`, and `norm` layers while quantizing attention/MLP projections to `t158`). Evaluated via `ahsare infer --demo` (`2.96x` full-model compression, `FP32 ppl=282.38` vs `.ahsq ppl=287.60`, `KL=0.002429`, `Top-5=100%`, `65,934 tok/s`).
-- **Sharded SafeTensors & Streaming Quantizer (`0.3.0-alpha`, `ahsare-safetensors`):** Parses `model.safetensors.index.json`, blocks path traversal (`SafeTensorError::PathTraversal`), streams one shard at a time, and packs into verified `.ahsq`.
-- **Hardware-Aware System Profiler (`0.3.0-alpha`, `ahsare-cli`, `ahsare-gpu`):** `ahsare sysinfo` reports host OS/arch, logical cores, runtime SIMD (`AVX2 + FMA` / `AVX-512` / `NEON`), `wgpu` GPU adapter, C99 toolchain, and recommended `@tile`.
-- **Differential Property & Crash-Fuzz Verification (`0.3.0-alpha`, `ahsare-ai-dsl`, `ahsare-lang`, `ahsare-safetensors`):** 40 randomized `TensorIr` pipelines checked against `eval_ir_reference` & `clang -O3` C99 (`cosine_sim >= 0.999852`, zero NaNs/Infs), plus 520+ mutated/corrupted inputs across AI-DSL, bilingual Ahsare syntax, SafeTensors, and `.ahsq` decoders with zero panics.
-- **Compiler Correctness, Two-Pass WGSL, Bounded MCP & Supply Chain (`0.2.1-alpha`):** Typed `Activation` enum, row-wise `Softmax`, `O(2*B*D*H)` WGSL runner (`20` warmup / `50` timed `P50/P90/P99`), `McpLimits` + `AHSARE_MCP_ROOT` sandboxing, and `.sha256` verified release binaries.
+## 1. Implemented (8 crates; test status: see the CI badge or run `cargo test --workspace`)
+- **Language core (`ahsare-lang`, `ahsare-ast`):** bilingual indented syntax, `model` records, `List`/`Map`, JSON, REPL, formatter, tracer, compile-time unit / `secret` / `uses` checks, tree-walking interpreter, and C99 AOT through `clang` for numeric / control-flow programs.
+- **AI-DSL (`ahsare-ai-dsl`):** 3-line kernel DSL; `verify_shapes` checks symbolic shapes and signature validity (not numerics); semantic rules are enforced when lowering to the IR; reference evaluator; C99 generator. `ahsare kernel-check` prints a per-backend support list.
+- **Backends (`ahsare-ai-dsl`, `ahsare-gpu`):** C99, WGSL and CUDA generators support only packed ternary `t158` weights and 1-2 projections; other weight kinds are reported as unsupported. `ahsare gpu-bench` runs the emitted WGSL on a real `wgpu` device, checks it against the CPU reference and reports dispatch latency percentiles, GPU timestamp-query time (when available) and one-off upload / compile / readback costs.
+- **CPU kernels (`ahsare-matrix`):** dense FP32, packed ternary `BitMat158` (AVX2 path; a NEON path exists but is not exercised by local x86 development), 2:4 sparse, low-rank, fused FFN. `ahsare bench` is a single synthetic single-threaded workload whose numbers do not transfer to other shapes or hosts.
+- **SafeTensors / `.ahsq` (`ahsare-safetensors`):** layout-validating SafeTensors parser (all 13 dtypes parsed, NaN/Inf weights rejected), sharded `index.json` streaming, post-training absmean ternarisation of 2-D float tensors into a verified, atomically written `.ahsq` file (other tensors preserved verbatim), and a tiny randomly initialised Transformer for `ahsare infer --demo`.
+- **MCP server (`ahsare-mcp`):** 4 tools over stdio with request, source, tensor and file size limits, a 10 s benchmark budget and a path sandbox (`AHSARE_MCP_ROOT`).
+- **Supply chain:** SHA-256 verified installer for linux-x86_64 and macos-arm64 with atomic install and rollback copy, GitHub build-provenance attestations on releases, `cargo audit` in CI.
+- **Testing:** CI runs tests on Linux/macOS/Windows with warnings as errors, clippy with warnings as errors and CLI smoke runs; deterministic fuzz-style tests cover the parsers and decoders.
 
 ---
 
 ## 2. Current Limitations (Transparent Scope)
-- **No Package Registry, DB Drivers, or Web Framework.**
-- **Partial AOT Coverage:** General-purpose C99 `-O3 -g` AOT targets numeric/loop/control-flow/print functions; `Map`/`List`/`serde_json` scripts execute via interpreter.
-- **External `nvcc` for CUDA:** `.cu` kernels target external CUDA toolchains; embedded `nvrtc`/`libcuda` driver execution is not implemented.
-- **Token-ID Inference Only (No `tokenizer.json` / GGUF Import Yet):** `ahsare infer` runs over integer token IDs on micro-Llama / `.ahsq` models; real BPE tokenizer loading, GGUF reader, and external PyTorch logit/perplexity tests against public Llama/BitNet weights remain for `0.4.0-alpha`.
+- **No package registry, DB drivers or web framework.**
+- **Partial AOT coverage:** `ahsare build` handles numeric/loop/control-flow/print functions; `Map`/`List`/JSON scripts run on the interpreter.
+- **CUDA is unvalidated:** the emitter produces source that is only syntax-checked with clang's CUDA front end; it has never been compiled with `nvcc` or run on a GPU here.
+- **Backend coverage:** C99/WGSL/CUDA implement only `t158` weights with 1-2 projections.
+- **Naive quantization:** no calibration or fine-tuning; accuracy loss on real models is large and has not been evaluated on real checkpoints.
+- **Token-ID inference only:** no `tokenizer.json` / GGUF import yet.
+- **Not implemented, vision only:** JIT, studio/IDE, P2P/mesh, quantum, TEE, autodiff, database, CRDT (see [docs/SPECIFICATION.md](docs/SPECIFICATION.md)).
 
 ---
 
-## 3. Next Milestones (`0.4.0-alpha` → `1.0`)
-- **`0.4.0-alpha` — Hugging Face `tokenizer.json` (BPE), `GGUF` Import & External PyTorch Parity:** Run `ahsare infer` directly on real Hugging Face checkpoints with text prompts and automated PyTorch reference checks.
-- **`0.5.0-alpha` — Continuous `cargo-fuzz` + `tiktoken` Harness & Grouped-Query Attention (GQA):** Support modern Llama-3/Qwen GQA checkpoints and continuous CI fuzz targets.
-- **`0.6.0-beta` — Standard Library (`File`, `Path`, `Net`) & Native DWARF / LSP Tooling.**
+## 3. Open Items
+- **CUDA validation:** compile the generated `.cu` with `nvcc` and run it on a real GPU, comparing against the reference evaluator.
+- **NEON coverage:** run the NEON `BitMat158` path in CI on an ARM runner.
+- **Stronger fuzzing:** `miri` runs and coverage-guided fuzzing (`cargo-fuzz`) beyond the current deterministic fuzz-style tests.
+- **Calibration-based quantization** with **accuracy evaluation on real models** against reference runs.
+- **More release targets:** prebuilt binaries beyond linux-x86_64 and macos-arm64 (for example linux-arm64 and a Windows installer path).
+- **Backend breadth:** `f32`, `sp24` and low-rank weights, and more than 2 projections, in the C99/WGSL/CUDA generators.
+
+## 4. Next Milestones (`0.4.0-alpha` → `1.0`, tentative)
+- **`0.4.0-alpha`:** Hugging Face `tokenizer.json` (BPE) and `GGUF` import; external PyTorch parity checks on real checkpoints.
+- **`0.5.0-alpha`:** grouped-query attention (GQA) and continuous fuzz targets in CI.
+- **`0.6.0-beta`:** standard library (`File`, `Path`, `Net`) and DWARF / LSP tooling.

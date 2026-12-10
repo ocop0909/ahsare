@@ -1463,8 +1463,12 @@ fn push_escaped_c_char(ch: char, out: &mut String) {
         '\n' => out.push_str("\\n"),
         '\r' => out.push_str("\\r"),
         '\t' => out.push_str("\\t"),
+        // `??x` is a trigraph in strict C99 and would silently rewrite string contents.
+        '?' => out.push_str("\\?"),
         c if (c as u32) < 0x20 => {
-            let _ = write!(out, "\\x{:02x}", c as u32);
+            // Three-digit octal escapes stop at exactly three digits, unlike greedy `\x` escapes
+            // that would swallow a following hex-digit character.
+            let _ = write!(out, "\\{:03o}", c as u32);
         }
         c => out.push(c),
     }

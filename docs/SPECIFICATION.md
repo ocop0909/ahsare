@@ -1,11 +1,30 @@
 # Ahsare Programlama Dili ve Ahsare Studio — Baş Derleyici Mimarisi ve Tam Teknik Spesifikasyon
 
+> [!WARNING]
+> **DURUM (0.3.0-alpha): Bu belge uzun vadeli bir TASARIM VİZYONUDUR; bugünkü ürünün tarifi değildir.**
+>
+> **Bugün gerçekten var olan (tam olarak 8 Rust kasası, sürüm `0.3.0-alpha`):**
+> - `ahsare-ast` — kanonik AST/IR düğümleri, yetenek (capability) ve boyut vektörleri.
+> - `ahsare-lang` — lexer, parser, birim/`secret`/`uses` denetleyicisi (derleme zamanı), ağaç gezen yorumlayıcı (interpreter), `clang` ile C99 AOT, tracer, formatter.
+> - `ahsare-matrix` — yoğun FP32, paketli üçlü (`t158`, 2 bit/ağırlık) matris, 2:4 seyrek, düşük rank ve birleşik FFN çekirdekleri.
+> - `ahsare-ai-dsl` — 3 satırlık tensör çekirdek DSL'i; `verify_shapes` yalnızca sembolik ŞEKİLLERİ doğrular (sayısal doğruluk iddia etmez), IR'ye indirgeme, referans değerlendirici, C99 üreteci.
+> - `ahsare-gpu` — `wgpu` ile WGSL çalıştırma/ölçüm ve CUDA `.cu` kaynak üreteci (CUDA bu depoda nvcc ile derlenmemiş, GPU'da çalıştırılmamıştır).
+> - `ahsare-safetensors` — SafeTensors okuyucu, kalıcı `.ahsq` biçimi, eğitim sonrası absmean üçlüleştirme, küçük Transformer çıkarım demosu.
+> - `ahsare-mcp` — `stdio` JSON-RPC MCP sunucusu (4 araç, sınırlı ve dizin-kum havuzlu).
+> - `ahsare-cli` — tek `ahsare` komut satırı programı.
+>
+> **Bugün OLMAYAN her şey:** Ahsare Studio / IDE, JIT, P2P / Planetary Mesh, kuantum ve nöromorfik tipler, TEE, yerleşik veritabanı, CRDT (`sync var`), ikili Merkle-DAG `.ahsr` depo, Z3/SMT sözleşme kanıtlayıcı, `intent` sentezi, otomatik türetme (autodiff), 29 kasalık klasör ağacı ve bu belgedeki tüm performans/boyut/gecikme tabloları. Bunlar tasarım HEDEFLERİdir, ölçüm değildir; "kanıt", "garanti" ve "sıfır maliyet" ifadeleri hedeflenen davranışı anlatır, mevcut kodun yaptığını değil.
+>
+> Bugünkü gerçek durum için bkz. [README.md](../README.md), [ROADMAP.md](../ROADMAP.md) ve [SECURITY.md](../SECURITY.md).
+
 > [!IMPORTANT]
 > Bu spesifikasyon; yalnızca kendi kapalı devre **Rust + wgpu + GPUI** tabanlı 120 FPS stüdyosu (**Ahsare Studio**) içinde kriptografik ikili AST (`.ahsr`) olarak yazılabilen, ancak çıktıları gelmiş geçmiş tüm donanım ve işletim sistemlerinde (eski 32-bit ve gömülü mikrodenetleyicilerden modern masaüstü/mobil/web, bulut, TEE ve kuantum/nöromorfik çiplere kadar) yerel hızda çalışan, gerektiğinde tüm yazılım ekosistemlerinin kütüphanelerini güvenli yetenek kafesiyle kullanabilen ve yeni başlayanlar için bile son derece kolay **Ahsare** programlama dilinin tam mühendislik planını tanımlar.
 
 ---
 
 ## 1. Dil Kimliği ve Sözdizimi Rehberi (Principal Language & Type-System Reference)
+
+> **Planlanan / uygulanmadı:** Bu bölümdeki sözdiziminin yalnızca küçük bir alt kümesi (birimler, `secret`, `uses`, `model`, `List`/`Map`) bugünkü `ahsare-lang` içinde vardır; `sync var`, kuantum tipleri, sözleşmeler, `intent`, ikili `.ahsr` kaynak ve GC-free bellek modeli yoktur. `secret` ve `uses` derleme zamanı denetimleridir; kriptografik bellek sabitleme/silme yoktur.
 
 Ahsare'de diskteki gerçek kaynak düz metin değil, **De Bruijn kanonikleştirilmiş BLAKE3 Merkle-DAG ikili AST**'dir (`.ahsr`). Aşağıdaki tüm sözdizimi kuralları, Ahsare Studio'nun **Temiz Kod Projeksiyonu (Clean Code Projection)** görünümünü ve alttaki zorunlu tip/derleyici mekaniklerini tanımlar.
 
@@ -179,6 +198,8 @@ Rust'ın açık yaşam süresi işaretleri (`'a`, `'b`), **İkinci Sınıf Sözc
 ---
 
 ## 2. Tek Modüllük Gerçek Dünya Kod Örnekleri
+
+> **Planlanan / uygulanmadı:** Aşağıdaki örnekler çalışan kod değil, tasarım taslağıdır; mevcut yorumlayıcı/derleyici bunları çalıştırmaz.
 
 ### Örnek 1: Canlı Ekrana Yansıyan, Çok Kullanıcılı ve Güvenli Full-Stack Uygulama
 *Harici framework yok (React/Express/Prisma/Redis sıfır): `Stateful Live-Canvas`, `sync var` (CRDT), `secret<T>`, `USD` sabit noktalı birim güvenliği, yerleşik `table` veritabanı, `query` (LINQ), `uses` yetenek güvenliği ve reaktif 120 FPS `view` tek modülde.*
@@ -456,9 +477,13 @@ route STREAM "/v2/ingest" (inbound: chan<IngestPacket>, outbound: chan<Ack>)
 
 ## 3. Rust + wgpu/GPUI + MLIR/LLVM Mimari ve Klasör Yapısı Planı
 
+> **Planlanan / uygulanmadı:** Bu bölüm hedef mimariyi anlatır. Depoda yalnızca 8 kasa vardır (`ahsare-ast`, `ahsare-lang`, `ahsare-matrix`, `ahsare-ai-dsl`, `ahsare-gpu`, `ahsare-safetensors`, `ahsare-mcp`, `ahsare-cli`); aşağıdaki 29 kasalık ağacın çoğu (studio, jit, store, borrowck, contracts, mesh, polyglot vb.) yoktur.
+
 VS Code, Language Server Protocol (LSP) ve düz metin tabanlı derleyici mimarisi tamamen dışlanmıştır. Tüm **Ahsare** motoru ve **Ahsare Studio** arayüzü tek bir **Rust Cargo Workspace** içinde, sıkı katman sınırlarıyla organize edilir.
 
 ### 3.1. Crate Bağımlılık Grafı (Architectural DAG)
+
+> **Planlanan / uygulanmadı:** Hedef grafik; çoğu düğüm uygulanmamıştır.
 
 ```mermaid
 flowchart TD
@@ -503,6 +528,8 @@ flowchart TD
 ```
 
 ### 3.2. Eksiksiz Rust Workspace Klasör ve Modül Planı
+
+> **Planlanan / uygulanmadı:** Hedef klasör planı; bugünkü depo yalnızca 8 kasa içerir.
 
 ```text
 ahsare/
@@ -656,6 +683,8 @@ pub trait IncrementalCompilerEngine: Send + Sync {
 
 ## 4. Tek İkili Dosya (Unified Studio Binary) Çalışma Prensibi
 
+> **Planlanan / uygulanmadı:** Studio, çok süreçli mimari, JIT, hot-swap ve Planetary Mesh dağıtımı uygulanmamıştır; yalnızca vizyondur.
+
 Geliştirici bilgisayarında SDK, VS Code, Node.js, Python, Docker, LLVM araç zinciri veya harici derleyici kurulumu yapmaz. İndirdiği **tek bir çalıştırılabilir dosya** (`ahsare-studio.exe`, `Ahsare Studio.app` veya `ahsare-studio` Linux ELF) tüm geliştirme ve dağıtım yaşam döngüsünü tek çatı altında birleştirir.
 
 ### 4.1. Çok Süreçli İç Mimari (Tek İkili, İzole Süreç Rolleri)
@@ -700,6 +729,8 @@ flowchart LR
 
 ### 4.3. Tek İkili Dosya Boyut ve Bellek Bütçesi (Hedef Mühendislik Metrikleri)
 
+> **Planlanan / uygulanmadı:** Tablodaki tüm boyut ve süreler HEDEFTİR; hiçbiri ölçülmemiştir ve böyle bir ikili yoktur.
+
 | Gömülü Bileşen | Sıkıştırılmış İkili Payı | Açılış / Çalışma Notu |
 | :--- | :---: | :--- |
 | Ahsare Studio (`wgpu` + GPUI + SDF Fontlar + Projeksiyon) | `~18 MB` | Soğuk açılış `<180 ms`; sabit 120 FPS |
@@ -712,9 +743,13 @@ flowchart LR
 
 ## 5. Tamamlayıcı Kritik Katmanlar: Evrensel Cihaz & Kütüphane Uyumluluğu, Dayanıklılık ve Ultra-Kolay Kullanım
 
+> **Planlanan / uygulanmadı:** Bu bölümün tamamı hedef/vizyondur. Bugün yalnızca `ahsare build` ile yerel C99 AOT (clang) ve `wgpu` ile WGSL çalıştırma vardır.
+
 Ahsare'nin gerçek üretim dünyasında kusursuz çalışması, gelmiş geçmiş tüm cihazlarda koşması, gerektiğinde dünyadaki tüm yazılım kütüphanelerini tek satırla kullanabilmesi ve yeni başlayanların bile dakikalar içinde ürün çıkarabilmesi için aşağıdaki 7 tamamlayıcı mimari katman çekirdeğe eklenmiştir:
 
 ### 5.1. Gelmiş Geçmiş Tüm Platform ve Cihaz Uyumluluğu (Universal Target Matrix)
+
+> **Planlanan / uygulanmadı:** Tablo bir hedef matrisidir; bugün bu platformların hiçbiri için bu arka uçlar (MLIR/LLVM, Wasm, MCU, kuantum) mevcut değildir. Hazır ikili yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows exe elle indirilir).
 Ahsare, yalnızca en yeni donanımları değil, eski cihazlardan en küçük mikrodenetleyicilere ve geleceğin çiplerine kadar tüm spektrumu tek kaynaktan hedefler:
 
 | Cihaz / Platform Sınıfı | Derleme Arka Ucu & Çalışma Stratejisi | Grafik / Arayüz Uyumluluğu |

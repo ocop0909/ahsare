@@ -1,4 +1,6 @@
-use crate::parser::{AiKernel, PipeOp, SymbolicShape};
+use std::collections::HashSet;
+
+use crate::parser::{AiKernel, MatrixDType, PipeOp, SymbolicShape};
 use crate::AiDslError;
 
 /// Compile-time symbolic shape verification certificate for an [`AiKernel`].
@@ -12,8 +14,86 @@ pub struct ShapeProof {
     pub proof_hash: [u8; 32],
 }
 
+/// Returns `true` when `dim` is a strictly positive decimal integer literal such as `256`.
+pub fn is_literal_dim(dim: &str) -> bool {
+    !dim.is_empty()
+        && dim.bytes().all(|b| b.is_ascii_digit())
+        && dim.parse::<usize>().is_ok_and(|v| v > 0)
+}
+
+fn is_symbol_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+}
+
+/// Validates the kernel signature before any shape reasoning takes place.
+///
+/// Rejects duplicate or non-symbolic entries in the `[B,D,H]` dimension list, duplicate or
+/// malformed parameter names, and every shape dimension that is neither a declared symbol
+/// nor a strictly positive integer literal. Without this check a typo such as `w1:t158[D,Q]`
+/// would silently introduce a fresh, unconstrained dimension.
+pub fn validate_signature(kernel: &AiKernel) -> Result<(), AiDslError> {
+    let mut declared: HashSet<&str> = HashSet::with_capacity(kernel.symbolic_dims.len());
+    for dim in &kernel.symbolic_dims {
+        if !is_symbol_name(dim) {
+            return Err(AiDslError::InvalidSignature(format!(
+                "symbolic dimension `{dim}` must start with a letter or underscore"
+            )));
+        }
+        if !declared.insert(dim.as_str()) {
+            return Err(AiDslError::InvalidSignature(format!(
+                "symbolic dimension `{dim}` is declared more than once"
+            )));
+        }
+    }
+
+    let check_shape = |owner: &str, shape: &SymbolicShape| -> Result<(), AiDslError> {
+        for dim in &shape.dims {
+            if declared.contains(dim.as_str()) || is_literal_dim(dim) {
+                continue;
+            }
+            let detail = if dim.bytes().all(|b| b.is_ascii_digit()) {
+                format!("dimension `{dim}` of {owner} must be a positive integer literal")
+            } else {
+                format!(
+                    "dimension `{dim}` of {owner} is not declared in the kernel's symbolic dimension list [{}]",
+                    kernel.symbolic_dims.join(",")
+                )
+            };
+            return Err(AiDslError::InvalidSignature(detail));
+        }
+        Ok(())
+    };
+
+    let mut param_names: HashSet<&str> = HashSet::with_capacity(kernel.params.len());
+    for param in &kernel.params {
+        if !is_symbol_name(&param.name) {
+            return Err(AiDslError::InvalidSignature(format!(
+                "parameter name `{}` must start with a letter or underscore",
+                param.name
+            )));
+        }
+        if !param_names.insert(param.name.as_str()) {
+            return Err(AiDslError::InvalidSignature(format!(
+                "parameter `{}` is declared more than once",
+                param.name
+            )));
+        }
+        check_shape(&format!("parameter `{}`", param.name), &param.shape)?;
+    }
+    check_shape("the return type", &kernel.return_shape)
+}
+
 /// Verifies symbolic tensor shapes across every stage of an [`AiKernel`] pipeline.
+///
+/// This is a *shape* proof only: it establishes that every matrix product is dimensionally
+/// consistent and that the final tensor matches the declared return shape. It makes no claim
+/// about numerical accuracy, activation semantics, or backend equivalence; those are covered
+/// by [`crate::eval_ir_reference`] differential tests.
 pub fn verify_shapes(kernel: &AiKernel) -> Result<ShapeProof, AiDslError> {
+    validate_signature(kernel)?;
+
     if kernel.pipeline.is_empty() {
         return Err(AiDslError::ShapeMismatch {
             step: "pipeline".into(),
@@ -37,16 +117,12 @@ pub fn verify_shapes(kernel: &AiKernel) -> Result<ShapeProof, AiDslError> {
                 ));
                 current = Some(param.shape.clone());
             }
-            PipeOp::MatMul {
-                weight,
-                ternary_add_only,
-            } => {
+            PipeOp::MatMul { weight, .. } => {
                 let step_name = format!("stage[{idx}] matmul({weight})");
                 let next = apply_matmul(
                     kernel,
                     current.as_ref(),
                     weight,
-                    *ternary_add_only,
                     None,
                     &step_name,
                     &mut steps,
@@ -55,8 +131,8 @@ pub fn verify_shapes(kernel: &AiKernel) -> Result<ShapeProof, AiDslError> {
             }
             PipeOp::MatMulAct {
                 weight,
-                ternary_add_only,
                 activation,
+                ..
             } => {
                 let act_label = activation.map_or("id", |a| a.as_str());
                 let step_name = format!("stage[{idx}] ({weight} ⊕ {act_label})");
@@ -64,7 +140,6 @@ pub fn verify_shapes(kernel: &AiKernel) -> Result<ShapeProof, AiDslError> {
                     kernel,
                     current.as_ref(),
                     weight,
-                    *ternary_add_only,
                     activation.map(|a| a.as_str()),
                     &step_name,
                     &mut steps,
@@ -148,7 +223,6 @@ fn apply_matmul(
     kernel: &AiKernel,
     current: Option<&SymbolicShape>,
     weight: &str,
-    ternary_add_only: bool,
     activation: Option<&str>,
     step_name: &str,
     steps: &mut Vec<String>,
@@ -177,7 +251,14 @@ fn apply_matmul(
     }
 
     let out = SymbolicShape::new(vec![cur_rows.clone(), w_cols.clone()]);
-    let mode = if ternary_add_only { "t158 add-only" } else { "dense" };
+    // Label the step with the weight's declared representation, not with the operator spelling:
+    // a `sp24` or `lr` weight must never be described as dense or as ternary.
+    let mode = match w_param.dtype {
+        MatrixDType::T158 => "t158 add-only",
+        MatrixDType::Sp24 => "sp24 2:4 sparse",
+        MatrixDType::Lr => "lr low-rank",
+        MatrixDType::F32 | MatrixDType::F16 | MatrixDType::I8 => "dense",
+    };
     match activation {
         Some(act) => steps.push(format!(
             "({weight} ⊕ {act}) [{mode}]: {cur} @ {} -> {out}",

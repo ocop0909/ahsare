@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ir::{lower_to_ir, IrOp, TensorIr};
 use crate::parser::{Activation, AiKernel};
+use crate::proof::is_literal_dim;
 use crate::AiDslError;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -45,10 +46,21 @@ impl LoweredSchedule {
                 IrOp::RmsNorm { eps } => {
                     rms_eps = Some(*eps);
                 }
-                IrOp::MatMul { weight_index, .. } => {
+                IrOp::MatMul {
+                    weight_index,
+                    weight_name,
+                    ternary,
+                    weight_dtype,
+                    ..
+                } => {
                     if *weight_index != proj_seen {
                         return Err(AiDslError::UnsupportedOperation(format!(
                             "non-sequential weight_index {weight_index} at projection {proj_seen}"
+                        )));
+                    }
+                    if !*ternary {
+                        return Err(AiDslError::UnsupportedOperation(format!(
+                            "C99 backend only implements packed t158 (ternary) weights; `{weight_name}` is {weight_dtype}"
                         )));
                     }
                     proj_seen += 1;
@@ -103,6 +115,11 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> Result<String, AiDslError> {
         tile_size,
         ir.projection_count
     );
+    let _ = writeln!(
+        c,
+        "/* dims: AHSARE_BATCH={} AHSARE_DIM={} AHSARE_HIDDEN={} | f16 tensors are computed in binary32 | harness uses synthetic deterministic t158 weights */",
+        ir.batch_symbol, ir.dim_symbol, ir.hidden_symbol
+    );
     let _ = writeln!(c, "#if !defined(_WIN32)");
     let _ = writeln!(c, "#ifndef _POSIX_C_SOURCE");
     let _ = writeln!(c, "#define _POSIX_C_SOURCE 200809L");
@@ -121,15 +138,31 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> Result<String, AiDslError> {
     let _ = writeln!(c, "#include <arm_neon.h>");
     let _ = writeln!(c, "#endif");
     let _ = writeln!(c);
+    // Default sizes follow the signature: integer-literal dimensions become the defaults, and a
+    // symbol shared by two roles (for example `w1:t158[D,D]`) makes one default track the other.
+    let batch_default = literal_or(&ir.batch_symbol, "8");
+    let dim_default = if ir.dim_symbol == ir.batch_symbol {
+        "AHSARE_BATCH".to_string()
+    } else {
+        literal_or(&ir.dim_symbol, "256")
+    };
+    let hidden_default = if ir.hidden_symbol == ir.dim_symbol {
+        "AHSARE_DIM".to_string()
+    } else if ir.hidden_symbol == ir.batch_symbol {
+        "AHSARE_BATCH".to_string()
+    } else {
+        literal_or(&ir.hidden_symbol, "512")
+    };
     let _ = writeln!(c, "#ifndef AHSARE_BATCH");
-    let _ = writeln!(c, "#define AHSARE_BATCH 8");
+    let _ = writeln!(c, "#define AHSARE_BATCH {batch_default}");
     let _ = writeln!(c, "#endif");
     let _ = writeln!(c, "#ifndef AHSARE_DIM");
-    let _ = writeln!(c, "#define AHSARE_DIM 256");
+    let _ = writeln!(c, "#define AHSARE_DIM {dim_default}");
     let _ = writeln!(c, "#endif");
     let _ = writeln!(c, "#ifndef AHSARE_HIDDEN");
-    let _ = writeln!(c, "#define AHSARE_HIDDEN 512");
+    let _ = writeln!(c, "#define AHSARE_HIDDEN {hidden_default}");
     let _ = writeln!(c, "#endif");
+    emit_dim_static_asserts(&mut c, &ir);
     let _ = writeln!(c, "#ifndef AHSARE_ITERS");
     let _ = writeln!(c, "#define AHSARE_ITERS 1");
     let _ = writeln!(c, "#endif");
@@ -332,6 +365,49 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> Result<String, AiDslError> {
     emit_harness_main(&mut c, &fn_ident, sched.has_second_proj);
 
     Ok(c)
+}
+
+fn literal_or(symbol: &str, fallback: &str) -> String {
+    if is_literal_dim(symbol) {
+        symbol.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// Emits C99-compatible compile-time assertions (negative-size array typedefs) tying the
+/// `-DAHSARE_*` sizes to the verified signature, so a standalone `clang -DAHSARE_DIM=...`
+/// build cannot silently contradict it.
+fn emit_dim_static_asserts(c: &mut String, ir: &TensorIr) {
+    let roles = [
+        ("batch", "AHSARE_BATCH", ir.batch_symbol.as_str()),
+        ("dim", "AHSARE_DIM", ir.dim_symbol.as_str()),
+        ("hidden", "AHSARE_HIDDEN", ir.hidden_symbol.as_str()),
+    ];
+    for (role, macro_name, _) in roles {
+        let _ = writeln!(
+            c,
+            "typedef char ahsare_assert_{role}_positive[({macro_name} >= 1) ? 1 : -1];"
+        );
+    }
+    for (role, macro_name, symbol) in roles {
+        if is_literal_dim(symbol) {
+            let _ = writeln!(
+                c,
+                "typedef char ahsare_assert_{role}_literal[({macro_name} == {symbol}) ? 1 : -1];"
+            );
+        }
+    }
+    for (i, (role_a, macro_a, sym_a)) in roles.iter().enumerate() {
+        for (role_b, macro_b, sym_b) in roles.iter().skip(i + 1) {
+            if sym_a == sym_b {
+                let _ = writeln!(
+                    c,
+                    "typedef char ahsare_assert_{role_a}_eq_{role_b}[({macro_a} == {macro_b}) ? 1 : -1];"
+                );
+            }
+        }
+    }
 }
 
 fn emit_activation_helpers(c: &mut String, sched: &LoweredSchedule) {
@@ -963,6 +1039,7 @@ fn compile_and_exec(
         return Err(AiDslError::ClangFailed("iters must be >= 1".into()));
     }
 
+    lower_to_ir(kernel)?.check_concrete_dims(batch, dim, hidden)?;
     let c_src = emit_bare_metal_c(kernel)?;
     let c_bytes = c_src.len();
 

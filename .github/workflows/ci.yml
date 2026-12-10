@@ -6,7 +6,34 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (all targets, warnings are errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Installer script syntax
+        run: bash -n scripts/install.sh
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit Cargo.lock against the RustSec advisory database
+        run: cargo audit
+
   test:
     strategy:
       fail-fast: false
@@ -40,6 +67,11 @@ jobs:
           cargo run -p ahsare-cli -- inspect /tmp/demo.ahsq
           cargo run -p ahsare-cli -- sysinfo
           cargo run -p ahsare-cli -- infer --demo --tokens 8
+          cargo run -p ahsare-cli -- kernel-check examples/ffn_t158.ahs
+          cargo run -p ahsare-cli -- kernel-check examples/mlp_sparse.ahs
+          cargo run -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target wgsl -o /tmp/ffn.wgsl
+          cargo run -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target cuda -o /tmp/ffn.cu
+          cargo run -p ahsare-cli -- bench --batch 2 --dim 64 --hidden 96 --rank 8 --iters 5
           rm -f /tmp/demo.ahsq ahsare_ci_fib ahsare_ci_fib.exe
 
   benchmark-verify:

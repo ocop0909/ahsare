@@ -1,4 +1,4 @@
-//! Ahsare v2.0 bare-metal radical matrix engine.
+//! Ahsare matrix engine.
 //!
 //! Provides five complementary matrix representations and fused kernels:
 //! - [`DenseMatF32`]: Baseline `f32` row-major dense matrix.
@@ -20,6 +20,9 @@ pub use error::MatrixError;
 pub use fused_ffn::{rms_norm_row, silu, FusedFfnKernel, RMS_NORM_EPS};
 pub use lowrank::LowRankMat;
 pub use sparse::SparseZeroSkipMat;
+
+#[cfg(test)]
+mod audit_tests;
 
 #[inline]
 pub(crate) fn checked_numel(rows: usize, cols: usize) -> Result<usize, MatrixError> {

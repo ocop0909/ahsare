@@ -1,18 +1,15 @@
 use super::*;
 use std::collections::HashSet;
 
+/// Builds a sample function; `names` is `[fn, param a, param b, let, var a, var b]`.
 fn sample_fn(
-    fn_name: &str,
-    param_a_name: &str,
-    param_b_name: &str,
-    let_name: &str,
-    var_a_name: &str,
-    var_b_name: &str,
+    names: [&str; 6],
     op: BinOp,
     debruijn_a: u32,
     caps: CapabilityMask,
     ret_ty: TypeExpr,
 ) -> FnDef {
+    let [fn_name, param_a_name, param_b_name, let_name, var_a_name, var_b_name] = names;
     FnDef {
         name: fn_name.to_string(),
         params: vec![
@@ -114,7 +111,7 @@ fn capability_mask_operations_and_names() {
     );
 
     assert_eq!(mask & allowed, CapabilityMask::NET);
-    assert_eq!((!CapabilityMask::PURE).contains(CapabilityMask::MESH), true);
+    assert!((!CapabilityMask::PURE).contains(CapabilityMask::MESH));
 }
 
 #[test]
@@ -151,14 +148,35 @@ fn dim_vec_arithmetic() {
 }
 
 #[test]
+fn dim_vec_exponent_overflow_is_detected_and_never_panics() {
+    let m64 = DimVec([64, 0, 0, 0, 0, 0, 0]);
+    // 64 + 64 = 128 does not fit in i8: checked variant reports it, plain variant saturates.
+    assert_eq!(m64.checked_mul_dims(m64), None);
+    assert_eq!(m64.mul_dims(m64), DimVec([127, 0, 0, 0, 0, 0, 0]));
+    let neg = DimVec([-100, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(neg.checked_mul_dims(neg), None);
+    assert_eq!(neg.mul_dims(neg), DimVec([-128, 0, 0, 0, 0, 0, 0]));
+    // Division: -100 - 100 = -200 overflows, 100 - (-100) = 200 overflows.
+    let pos = DimVec([100, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(neg.checked_div_dims(pos), None);
+    assert_eq!(neg.div_dims(pos), DimVec([-128, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(pos.checked_div_dims(neg), None);
+    assert_eq!(pos.div_dims(neg), DimVec([127, 0, 0, 0, 0, 0, 0]));
+    // In-range results are identical for both variants.
+    assert_eq!(
+        DimVec::METER.checked_mul_dims(DimVec::METER),
+        Some(DimVec([2, 0, 0, 0, 0, 0, 0]))
+    );
+    assert_eq!(
+        DimVec::METER.checked_div_dims(DimVec::SECOND),
+        Some(DimVec::VELOCITY)
+    );
+}
+
+#[test]
 fn semantic_hash_is_alpha_equivalent_across_renames() {
     let f1 = sample_fn(
-        "compute_velocity",
-        "distance",
-        "elapsed",
-        "speed",
-        "distance",
-        "elapsed",
+        ["compute_velocity", "distance", "elapsed", "speed", "distance", "elapsed"],
         BinOp::Div,
         0,
         CapabilityMask::PURE,
@@ -166,12 +184,7 @@ fn semantic_hash_is_alpha_equivalent_across_renames() {
     );
 
     let f2 = sample_fn(
-        "completely_different_fn_name",
-        "x0",
-        "x1",
-        "tmp_result",
-        "renamed_x0",
-        "renamed_x1",
+        ["completely_different_fn_name", "x0", "x1", "tmp_result", "renamed_x0", "renamed_x1"],
         BinOp::Div,
         0,
         CapabilityMask::PURE,
@@ -185,12 +198,7 @@ fn semantic_hash_is_alpha_equivalent_across_renames() {
 #[test]
 fn semantic_hash_distinguishes_semantic_changes() {
     let base = sample_fn(
-        "f",
-        "a",
-        "b",
-        "r",
-        "a",
-        "b",
+        ["f", "a", "b", "r", "a", "b"],
         BinOp::Div,
         0,
         CapabilityMask::PURE,
@@ -200,12 +208,7 @@ fn semantic_hash_distinguishes_semantic_changes() {
 
     // Changing operator changes hash.
     let diff_op = sample_fn(
-        "f",
-        "a",
-        "b",
-        "r",
-        "a",
-        "b",
+        ["f", "a", "b", "r", "a", "b"],
         BinOp::Mul,
         0,
         CapabilityMask::PURE,
@@ -215,12 +218,7 @@ fn semantic_hash_distinguishes_semantic_changes() {
 
     // Changing capability mask changes hash.
     let diff_cap = sample_fn(
-        "f",
-        "a",
-        "b",
-        "r",
-        "a",
-        "b",
+        ["f", "a", "b", "r", "a", "b"],
         BinOp::Div,
         0,
         CapabilityMask::NET,
@@ -230,12 +228,7 @@ fn semantic_hash_distinguishes_semantic_changes() {
 
     // Changing return type changes hash.
     let diff_ret = sample_fn(
-        "f",
-        "a",
-        "b",
-        "r",
-        "a",
-        "b",
+        ["f", "a", "b", "r", "a", "b"],
         BinOp::Div,
         0,
         CapabilityMask::PURE,
@@ -245,12 +238,7 @@ fn semantic_hash_distinguishes_semantic_changes() {
 
     // Changing De Bruijn index changes hash.
     let diff_idx = sample_fn(
-        "f",
-        "a",
-        "b",
-        "r",
-        "a",
-        "b",
+        ["f", "a", "b", "r", "a", "b"],
         BinOp::Div,
         2,
         CapabilityMask::PURE,
@@ -360,12 +348,7 @@ fn ahsr_roundtrip_and_tamper_detection() {
         name: "physics_and_crypto".to_string(),
         functions: vec![
             sample_fn(
-                "velocity",
-                "d",
-                "t",
-                "v",
-                "d",
-                "t",
+                ["velocity", "d", "t", "v", "d", "t"],
                 BinOp::Div,
                 0,
                 CapabilityMask::PURE,
@@ -470,6 +453,65 @@ fn ahsr_roundtrip_and_tamper_detection() {
     corrupt_file.extend_from_slice(corrupt_payload);
     assert!(matches!(
         AstModule::decode_ahsr(&corrupt_file),
+        Err(AstError::Serialization(_))
+    ));
+}
+
+fn crafted_module_bytes(depth: usize) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&0u64.to_le_bytes()); // module name ""
+    payload.extend_from_slice(&1u64.to_le_bytes()); // one function
+    payload.extend_from_slice(&0u64.to_le_bytes()); // fn name ""
+    payload.extend_from_slice(&0u64.to_le_bytes()); // no params
+    payload.extend_from_slice(&3u32.to_le_bytes()); // return type Unit
+    payload.extend_from_slice(&0u64.to_le_bytes()); // capabilities
+    for _ in 0..depth {
+        payload.extend_from_slice(&10u32.to_le_bytes()); // Expr::Log(..)
+    }
+    payload.extend_from_slice(&11u32.to_le_bytes()); // Expr::QubitNew
+    let mut out = Vec::new();
+    out.extend_from_slice(AHSR_MAGIC);
+    out.extend_from_slice(blake3::hash(&payload).as_bytes());
+    out.extend_from_slice(&payload);
+    out
+}
+
+#[test]
+fn decode_ahsr_rejects_pathologically_deep_nesting_instead_of_overflowing_the_stack() {
+    // A payload with a valid checksum but 1M nested `Log(..)` nodes must be rejected, not abort.
+    let err = AstModule::decode_ahsr(&crafted_module_bytes(1_000_000))
+        .expect_err("deeply nested payload must be rejected");
+    assert!(
+        matches!(&err, AstError::Serialization(msg) if msg.contains("nesting")),
+        "unexpected error: {err:?}"
+    );
+
+    // Reasonable nesting still round-trips, and the depth counter is reset after the failure.
+    let decoded = AstModule::decode_ahsr(&crafted_module_bytes(400))
+        .expect("moderately nested payload should decode");
+    assert_eq!(decoded.functions.len(), 1);
+    let _ = decoded.functions[0].semantic_hash();
+    let reencoded = decoded.encode_ahsr().expect("re-encode");
+    assert_eq!(AstModule::decode_ahsr(&reencoded), Ok(decoded));
+
+    // Deeply nested types are bounded as well.
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    payload.extend_from_slice(&1u64.to_le_bytes());
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    payload.extend_from_slice(&1u64.to_le_bytes()); // one param
+    payload.extend_from_slice(&0u64.to_le_bytes()); // param name ""
+    payload.extend_from_slice(&0u32.to_le_bytes()); // Ownership::Own
+    for _ in 0..1_000_000 {
+        payload.extend_from_slice(&6u32.to_le_bytes()); // TypeExpr::Secret(..)
+    }
+    payload.extend_from_slice(&0u32.to_le_bytes()); // TypeExpr::Int64
+    let mut file = Vec::new();
+    file.extend_from_slice(AHSR_MAGIC);
+    file.extend_from_slice(blake3::hash(&payload).as_bytes());
+    file.extend_from_slice(&payload);
+    assert!(matches!(
+        AstModule::decode_ahsr(&file),
         Err(AstError::Serialization(_))
     ));
 }

@@ -1,7 +1,59 @@
 //! Core Ahsare AST types and alpha-equivalent De Bruijn semantic hashing.
 
 use crate::{CapabilityMask, DimVec, NodeHash};
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+
+/// Maximum nesting depth of [`Expr`] and [`TypeExpr`] trees accepted when deserializing.
+///
+/// Decoding is recursive, so an unauthenticated (merely re-checksummed) `.ahsr` payload with
+/// millions of nested nodes would otherwise overflow the stack and abort the process.
+pub(crate) const MAX_DECODE_DEPTH: usize = 512;
+
+thread_local! {
+    static DECODE_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// RAII guard accounting for one level of recursive deserialization.
+struct DepthGuard;
+
+impl DepthGuard {
+    fn enter<E: de::Error>() -> Result<Self, E> {
+        DECODE_DEPTH.with(|depth| {
+            if depth.get() >= MAX_DECODE_DEPTH {
+                return Err(E::custom(format!(
+                    "AST nesting exceeds the maximum depth of {MAX_DECODE_DEPTH}"
+                )));
+            }
+            depth.set(depth.get() + 1);
+            Ok(DepthGuard)
+        })
+    }
+}
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        DECODE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn de_boxed<'de, D, T>(deserializer: D) -> Result<Box<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let _guard = DepthGuard::enter()?;
+    Box::<T>::deserialize(deserializer)
+}
+
+fn de_exprs<'de, D>(deserializer: D) -> Result<Vec<Expr>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let _guard = DepthGuard::enter()?;
+    Vec::<Expr>::deserialize(deserializer)
+}
 
 /// Ownership discipline for a function parameter.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Serialize, Deserialize)]
@@ -30,11 +82,11 @@ pub enum TypeExpr {
     /// Linear quantum bit handle.
     Qubit,
     /// Numeric value tagged with a seven-element [`DimVec`].
-    Qty(Box<TypeExpr>, DimVec),
+    Qty(#[serde(deserialize_with = "de_boxed")] Box<TypeExpr>, DimVec),
     /// Secret-tainted value subject to constant-time / non-leakage rules.
-    Secret(Box<TypeExpr>),
+    Secret(#[serde(deserialize_with = "de_boxed")] Box<TypeExpr>),
     /// Fallible computation returning an `Ok` type or a named error tag.
-    Result(Box<TypeExpr>, String),
+    Result(#[serde(deserialize_with = "de_boxed")] Box<TypeExpr>, String),
 }
 
 /// Binary operators supported in expressions.
@@ -94,6 +146,7 @@ pub enum Expr {
         /// Optional explicit type annotation.
         ty: Option<TypeExpr>,
         /// Bound initializer expression.
+        #[serde(deserialize_with = "de_boxed")]
         value: Box<Expr>,
     },
     /// Binary operation.
@@ -101,17 +154,22 @@ pub enum Expr {
         /// Operator kind.
         op: BinOp,
         /// Left operand.
+        #[serde(deserialize_with = "de_boxed")]
         left: Box<Expr>,
         /// Right operand.
+        #[serde(deserialize_with = "de_boxed")]
         right: Box<Expr>,
     },
     /// Conditional branch expression.
     If {
         /// Condition expression.
+        #[serde(deserialize_with = "de_boxed")]
         cond: Box<Expr>,
         /// Evaluated when `cond` is true.
+        #[serde(deserialize_with = "de_boxed")]
         then_branch: Box<Expr>,
         /// Evaluated when `cond` is false.
+        #[serde(deserialize_with = "de_boxed")]
         else_branch: Box<Expr>,
     },
     /// Content-addressed call to another function identified by its semantic hash.
@@ -119,18 +177,22 @@ pub enum Expr {
         /// Semantic [`NodeHash`] of the callee function.
         target_hash: NodeHash,
         /// Call arguments.
+        #[serde(deserialize_with = "de_exprs")]
         args: Vec<Expr>,
     },
     /// Wraps an inner value in a `Secret<T>` taint boundary.
-    SecretWrap(Box<Expr>),
+    SecretWrap(#[serde(deserialize_with = "de_boxed")] Box<Expr>),
     /// Constant-time equality comparison on secret values.
-    CtEq(Box<Expr>, Box<Expr>),
+    CtEq(
+        #[serde(deserialize_with = "de_boxed")] Box<Expr>,
+        #[serde(deserialize_with = "de_boxed")] Box<Expr>,
+    ),
     /// Emits a value to an observable log sink (disallowed on secrets).
-    Log(Box<Expr>),
+    Log(#[serde(deserialize_with = "de_boxed")] Box<Expr>),
     /// Allocates a new linear qubit.
     QubitNew,
     /// Consumes and measures a linear qubit into a classical boolean.
-    QubitMeasure(Box<Expr>),
+    QubitMeasure(#[serde(deserialize_with = "de_boxed")] Box<Expr>),
     /// Reads a replicated mesh state key.
     SyncRead {
         /// Replicated key identifier.
@@ -141,12 +203,13 @@ pub enum Expr {
         /// Replicated key identifier.
         key: String,
         /// Value expression to persist.
+        #[serde(deserialize_with = "de_boxed")]
         value: Box<Expr>,
     },
     /// Early return from the enclosing function.
-    Return(Box<Expr>),
+    Return(#[serde(deserialize_with = "de_boxed")] Box<Expr>),
     /// Sequential block of expressions evaluating to the final expression (or `Unit` if empty).
-    Block(Vec<Expr>),
+    Block(#[serde(deserialize_with = "de_exprs")] Vec<Expr>),
 }
 
 impl Expr {

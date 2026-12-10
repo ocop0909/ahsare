@@ -40,6 +40,27 @@ impl DenseMatF32 {
         Self { rows, cols, data }
     }
 
+    /// Fallible variant of [`DenseMatF32::deterministic_init`]: returns an error instead of
+    /// panicking when `rows * cols` overflows or the buffer cannot be allocated.
+    pub fn try_deterministic_init(
+        rows: usize,
+        cols: usize,
+        seed: u64,
+    ) -> Result<Self, MatrixError> {
+        let len = checked_numel(rows, cols)?;
+        let mut data: Vec<f32> = Vec::new();
+        data.try_reserve_exact(len)
+            .map_err(|_| MatrixError::DimensionMismatch {
+                expected: "allocatable matrix buffer".to_string(),
+                found: format!("{rows}x{cols}"),
+            })?;
+        let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..len {
+            data.push(next_prng_f32(&mut state));
+        }
+        Ok(Self { rows, cols, data })
+    }
+
     /// Returns the weight buffer size in bytes (`data.len() * 4`).
     pub fn memory_bytes(&self) -> usize {
         self.data.len() * std::mem::size_of::<f32>()
@@ -47,6 +68,13 @@ impl DenseMatF32 {
 
     /// Computes `out[batch, cols] = x[batch, rows] * self[rows, cols]`.
     pub fn matmul(&self, x: &[f32], batch: usize, out: &mut [f32]) -> Result<(), MatrixError> {
+        let expected = checked_numel(self.rows, self.cols)?;
+        if self.data.len() != expected {
+            return Err(MatrixError::DimensionMismatch {
+                expected: format!("data.len() == {expected} ({}x{})", self.rows, self.cols),
+                found: self.data.len().to_string(),
+            });
+        }
         validate_matmul_dims(batch, self.rows, self.cols, x.len(), out.len())?;
         out.fill(0.0);
 

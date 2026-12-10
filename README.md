@@ -1,103 +1,118 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Ahsare 0.3.0-alpha — General-Purpose Programming Language Core" width="100%">
+  <img src="docs/assets/banner.svg" alt="Ahsare 0.3.0-alpha — experimental language core and 1.58-bit AI toolkit" width="100%">
 </p>
 
 <p align="center">
   <a href="https://github.com/ocop0909/ahsare/actions/workflows/ci.yml"><img src="https://github.com/ocop0909/ahsare/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Core-8%20Crates%20%7C%20120%20Tests%20%7C%200%20Warnings-orange.svg" alt="Rust"></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Core-8%20Crates%20%7C%20alpha-orange.svg" alt="Rust workspace: 8 crates, alpha"></a>
   <a href="https://github.com/ocop0909/ahsare/releases/latest"><img src="https://img.shields.io/github/v/release/ocop0909/ahsare?color=38bdf8" alt="Latest Release"></a>
 </p>
 
-**Ahsare (`0.3.0-alpha`)** is an open-source, experimental **general-purpose programming language** written in Rust (`Apache-2.0`) featuring:
-1. **Clean Bilingual (EN/TR) Indented Syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL**, canonical **formatter (`ahsare fmt`)**, source-mapped **diagnostics**, and a call-stack/latency **tracer (`ahsare trace`)**.
-2. **Compile-Time Safety Beyond Standard Types:** Physical & financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow isolation, and explicit function capabilities (`uses FileSystem`).
-3. **Native C99 AOT Compilation (`ahsare build`):** Compiles numeric/control-flow Ahsare programs via `clang -std=c99 -O3 -g` with `#line` directives into native executables debuggable with `gdb`/`lldb`.
-4. **End-to-End Multi-Layer Transformer Inference, Sharded SafeTensors & Verified SIMD/WebGPU Compute:**
-   - **Real Llama-Architecture Inference (`ahsare infer`):** Multi-layer **RoPE + Causal Multi-Head Attention + pre-allocated KV-Cache + SwiGLU MLP** executing on both **FP32 SafeTensors** and **mixed-precision `.ahsq` quantized checkpoints** (preserving `embed_tokens`, `lm_head`, and `norm` layers while quantizing attention/MLP projections to 2-bit `t158`), with Perplexity, KL-Divergence, Top-K agreement, TTFT, and tok/s evaluation.
-   - **Sharded SafeTensors & Persistent `.ahsq` (`ahsare-safetensors`):** Streams Hugging Face `model.safetensors.index.json` shard-by-shard with path-traversal protection and FNV-1a payload verification.
-   - **Verified Kernel Compiler & Hardware Profiler (`ahsare-ai-dsl`, `ahsare-gpu`, `ahsare sysinfo`):** Structured `TensorIr` differential-tested across randomized pipelines (`eval_ir_reference` vs C99 & two-pass `wgpu` WGSL), runtime SIMD/GPU profiler (`sysinfo`), and resource-bounded MCP server (`ahsare mcp`).
+**Ahsare (`0.3.0-alpha`)** is an open-source, experimental programming language core and AI-kernel toolkit written in Rust (`Apache-2.0`). It is alpha software: interfaces and file formats may change, and several parts are deliberately small. What it contains today:
+1. **Indented bilingual (EN/TR) syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL** (`ahsare repl`), a canonical **formatter** (`ahsare fmt`), source-mapped diagnostics and a call-tree/latency **tracer** (`ahsare trace`). Programs run on a **tree-walking interpreter**.
+2. **Compile-time checks beyond standard types:** physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow checks and explicit function capabilities (`uses FileSystem`). These are static-checker features of the interpreter; there is no cryptographic memory pinning or wiping.
+3. **Native C99 AOT (`ahsare build`):** numeric / control-flow programs are compiled through `clang -std=c99 -O3 -g` (with `#line` directives) into native executables.
+4. **A small 1.58-bit AI toolkit:**
+   - **AI-DSL kernels (`ahsare-ai-dsl`, `ahsare kernel-check`):** a 3-line tensor kernel DSL. `verify_shapes` proves *symbolic shapes* only (and signature validity); it says nothing about numerical correctness. Semantic rules (dtype of `rms`, one projection per weight, role/size consistency, literal dimensions) are enforced when the kernel is lowered to the IR. Numerics are checked by running a backend against the reference evaluator.
+   - **Backends:** the reference evaluator runs any lowered kernel. The C99, WGSL and CUDA generators implement **only packed ternary `t158` weights and 1-2 projections**; kernels with `f32` / `sp24` / `lr` weights are reported as unsupported by those backends (never silently compiled as ternary).
+   - **SafeTensors, `.ahsq` and `ahsare quantize` (`ahsare-safetensors`):** post-training absmean ternarisation into a persistent `.ahsq` file, plus `ahsare infer --demo`, a tiny randomly initialised Transformer that demonstrates the pipeline.
+   - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 4 tools.
 
-> **Türkçe Özet:** **Ahsare (`0.3.0-alpha`)**, 8 temiz Rust kasası ve 120 birim testinden (`0` uyarı) oluşan genel amaçlı dil + donanım yapay zekâ çekirdeğidir. `0.3.0-alpha` sürümüyle birlikte uçtan uca çok katmanlı **Transformer çıkarımı (`RoPE` + `KV-Cache` + `SwiGLU`, FP32 vs `.ahsq` Perplexity / KL-Divergence / Top-K / TTFT / tok/s)**, parçalı Hugging Face `model.safetensors.index.json` akışlı yükleyicisi, donanım algılayıcı `ahsare sysinfo` ve rastgele çekirdek/ayrıştırıcı fuzz doğrulama testleri eklendi. Hızlı başlangıç: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
+> **Türkçe Özet:** **Ahsare (`0.3.0-alpha`)**, 8 Rust kasasından oluşan, deneysel (alfa) bir dil çekirdeği ve 1.58-bit yapay zekâ araç takımıdır. Programlar ağaç gezen bir yorumlayıcıda çalışır; `ahsare build` ile sayısal/akış-kontrollü programlar `clang` üzerinden C99 AOT ile derlenir. Birim, `secret` ve `uses` denetimleri yalnızca derleme zamanı denetimleridir (kriptografik bellek silme/sabitleme yoktur). AI-DSL'de `verify_shapes` yalnızca sembolik ŞEKİLLERİ doğrular, sayısal doğruluk iddia etmez. C99/WGSL/CUDA üreteçleri yalnızca paketli üçlü (`t158`) ağırlık ve 1-2 projeksiyonu destekler; CUDA kaynağı bu depoda nvcc ile derlenmemiş ve GPU'da çalıştırılmamıştır. Nicemleme (`ahsare quantize`) kalibrasyonsuz, eğitim sonrası absmean üçlüleştirmedir; gerçek modellerde doğruluk kaybı büyüktür ve demo sayıları rastgele ağırlıklardandır. `ahsare infer --demo` rastgele başlatılmış küçük bir modeldir, model kalitesini göstermez. Hız/oran/benzerlik sayıları yalnızca ölçüldükleri makine ve şekil için geçerlidir, genelleştirilemez. Test durumu için `cargo test --workspace` ve CI rozetine bakın. Hızlı başlangıç: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ---
 
 ## General-Purpose Language Examples
 
-* **`examples/fib_native.ahs`** — Recursive Fibonacci + prime counter compiling to native `-O3 -g` C99 (`./fib_native` → `fib(10) = 55, primes(<50) = 15`), plus `ahsare trace`.
-* **`examples/finance_units.ahs`** — Compile-time dimensional analysis (`Meter / Second`, `USD`) and `secret(...)` token isolation.
-* **`examples/word_freq.ahs`** — Word-frequency analyzer using `Map`/`List`, `serde_json` encoding, and built-in `tensor_t158_bench(4, 64, 128)`.
-* **`examples/ffn_t158.ahs`** — Standalone 3-line kernel DSL:
+* **`examples/fib_native.ahs`** — Recursive Fibonacci + prime counter compiling to native `-O3 -g` C99 (`./fib_native` prints `fib(10) = 55, primes(<50) = 15`), plus `ahsare trace`.
+* **`examples/finance_units.ahs`** — Compile-time dimensional analysis (`Meter / Second`, `USD`) and `secret(...)` checks.
+* **`examples/word_freq.ahs`** — Word-frequency analyzer using `Map`/`List`, `serde_json` encoding, and the built-in `tensor_t158_bench(4, 64, 128)`.
+* **`examples/ffn_t158.ahs`** — Standalone 3-line kernel DSL (supported by every backend):
 ```ahsare
 @bare @noalloc @tile(64)
 fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
     rms(x) |> (w1 ⊕ silu) |> w2
 ```
+* **`examples/mlp_sparse.ahs`** — An `f32` kernel with an `sp24` weight. The reference evaluator runs it; `ahsare kernel-check` prints that the C99/WGSL/CUDA backends do not support it.
+
+Kernel details: `@tile(N)` accepts 16/32/64/128/256 and affects the C99 and CUDA output only (the WGSL shader uses a fixed workgroup size of 64). Activations are exactly what the source says (identity when none is written; `relu`, `silu`, `gelu`, `tanh`, `sigmoid`, `softmax` are supported). `f16` tensors are computed in 32-bit float.
 
 ---
 
-## Measured Hardware Benchmarks & End-to-End Inference (`0.3.0-alpha`, Transparent Scope)
+## Commands and What They Actually Do
 
-> **Storage Note:** Ternary weights `{-1, 0, +1}` have theoretical information entropy `log2(3) ≈ 1.585` bits/weight. Ahsare's current physical `BitMat158` format packs 4 weights per byte (**`2` bits/weight physical storage**), giving up to **`~16x` weight-storage reduction vs FP32** (and **`~8x` vs FP16/BF16**) before scales, preserved high-precision layers (`embed_tokens`, `lm_head`, `norm`), and conversion RSS.
-
-### 1. End-to-End Multi-Layer Transformer Inference (`./target/release/ahsare infer --demo`)
-*2-layer Llama-style micro-Transformer (`dim=64, hidden=128, heads=4, vocab=256`, RoPE + Causal MHA + KV-Cache + SwiGLU), mixed-precision `.ahsq` (`14` quantized `t158` attention/MLP projections + `7` preserved FP32 `embed_tokens`/`norm`/`lm_head` tensors):*
-- **Model Footprint:** `462,144 B` (FP32) → **`156,047 B` (`.ahsq`, `2.96x` overall model compression including FP32 embeddings & LM head)**.
-- **Perplexity & Logit Parity:** `FP32 Perplexity = 282.3790` vs **`.ahsq Perplexity = 287.6045`**, **`KL-Divergence = 0.002429`**, `Top-1 = 66.67%` (per-tensor), **`Top-5 = 100.00%`**, **`CosSim = 0.970938`**, `MAE = 0.053804`, `RMSE = 0.069770`.
-- **TTFT & Decode Throughput:** FP32 `ttft = 74 µs` · `55,299.54 tok/s` vs **`.ahsq` `ttft = 70 µs` · `65,934.07 tok/s`** (`+19.2%` faster decode via `BitMat158` AVX2 T-MAC).
-
-### 2. CPU Microbenchmark (`./target/release/ahsare bench`)
-*Workload: `RMSNorm(x) -> W1[256,512] -> SiLU -> W2[512,256]`, `batch=8, rank=32, 100 iters`, `x86_64 AVX2 (vpshufb)`:*
-- **Token Comparison (Dual Baseline):**
-  - vs low-level PyTorch + Triton + bit-packing reference (`945` heuristic tokens): `67` vs `945` (**`92.91%` fewer tokens** for packed/tiled DSL expression).
-  - vs concise high-level PyTorch FFN (`55` heuristic tokens): `67` vs `55` (`-21.82%` — unquantized high-level PyTorch is slightly shorter because it omits dtype/tile annotations and packing).
-- **Ternary Fidelity (`BitMat158 T-MAC` vs `BitMat158 f32` reference):** `CosSim = 0.999841`, `MAE = 0.671650`, `RMSE = 0.846022`, `MaxAbsErr = 2.919890`.
-- **Speed & Weight Footprint (`100 iters`):**
-  - `DenseMatF32` (baseline): `1,048,576 B` · `17,952 µs` (`1.00x`)
-  - **`BitMat158 T-MAC (AVX2 vpshufb)`:** `65,544 B` (`16.00x` vs FP32) · **`6,509 µs` (`2.76x`)** · vs FP32 `CosSim = 0.876195` (random uniform FP32 weights quantized without QAT)
-  - **`FusedFfnKernel (L1-tiled)`:** `65,544 B` · **`7,111 µs` (`2.52x`)**
-  - **Bare-Metal C99 (`clang -O3 -march=native`):** `65,544 B` · **`5,863 µs` (`3.06x`, `28,792 B` binary)**
-  - `LowRankMat (rank=32, independent U·V)`: `196,608 B` (`5.33x`) · `4,963 µs` (`3.62x`)
-
-### 3. Real Two-Pass WebGPU Compute (`./target/release/ahsare gpu-bench`)
-Runs the **exact WGSL emitted by `emit_wgsl_shader`** (`O(2*B*D*H)` two-pass compute via `hidden_buf`) on `NVIDIA GeForce RTX 3050 Ti Laptop GPU` (`Vulkan`, `20` warmup + `50` timed dispatches, `batch=8, dim=256, hidden=512`):
-- **Latency Distribution:** `min = 110 µs` · **`p50 = 112 µs`** · `p90 = 121 µs` · `p99 = 130 µs` · `mean = 115.28 µs` · `std_dev = 5.13 µs` *(host dispatch + queue wait; staging buffer readback excluded and timed transparently)*
-- **Differential Parity vs CPU `eval_ir_reference`:** `CosSim = 1.000000` · `MAE = 0.000016` · `RMSE = 0.000021` · `MaxAbsErr = 0.000130` · `NaN = 0` · `Inf = 0`.
-- Dedicated differential GPU parity & randomized property tests also pass across all 7 `Activation` variants, odd dimensions, and multi-pass pipelines (`cosine_sim >= 0.999852` across 40 randomized AI-DSL kernels).
-
-### 4. Sharded SafeTensors & Persistent `.ahsq` Quantization (`./target/release/ahsare quantize` & `inspect`)
 ```bash
-# Quantize single SafeTensors, sharded HF directory (model.safetensors.index.json), or --demo -> .ahsq
+# Build once, then use the binary (or prefix with `cargo run --release -p ahsare-cli --`)
+cargo build --release -p ahsare-cli
+```
+
+| Command | Behaviour |
+| :--- | :--- |
+| `ahsare kernel-check <file.ahs>` | Verifies symbolic shapes, lowers to the IR and prints a **per-backend support list** (reference / C99 / WGSL / CUDA), plus both token comparisons. |
+| `ahsare gpu-emit <file.ahs> --target wgsl\|cuda [-o out]` | Emits WGSL or CUDA source (ternary `t158`, 1-2 projections only). The CUDA wrapper `launch_ahsare_cuda_<name>` returns an `int` error code. |
+| `ahsare gpu-bench [--batch N] [--dim N] [--hidden N]` | Runs the very shader `gpu-emit` produces on a real `wgpu` device and checks the output against the CPU reference. Reports host dispatch-latency percentiles (20 warmup + 50 timed), on-device time from GPU timestamp queries when the adapter supports them, and one-off upload / shader-compile / readback costs separately. Device limits are checked before allocation and device errors are returned, not aborted on. |
+| `ahsare bench [--batch N] [--dim N] [--hidden N] [--rank N] [--iters N]` | One **synthetic, single-threaded FFN workload**. Prints the host CPU, warns on debug builds, reports avg/p50/min per engine. Error columns compare against FP32 on **random** weights, so they say nothing about real model quality. The low-rank row is the optimal rank-r truncation of the same dense weights (its reconstruction error is printed). The bare-metal C99 row runs the harness's own synthetic weights in a separate process: timing only, accuracy columns are `n/a`, and its real output is verified against the IR reference evaluator. |
+| `ahsare quantize <file\|dir\|index.json\|--demo> [-o out.ahsq] [--group-size N] [--preserve-sensitive]` | Writes a real persistent `.ahsq` file (temp file, read back and verified, then atomically renamed). Only 2-D float tensors are quantized; every other tensor, including all integer/bool dtypes (all 13 SafeTensors dtypes are parsed), is preserved verbatim. Prints an estimated peak RAM and, on Linux, the OS-measured process peak RSS. The parser enforces the SafeTensors layout rules (contiguous, fully covering, no overlap, no duplicate keys, string-to-string metadata) and rejects NaN/Inf weights. |
+| `ahsare inspect <model.ahsq>` | Inspects a checksum-verified `.ahsq` file. |
+| `ahsare infer [--demo\|<model.ahsq>] [--tokens N] [--group-size G]` | Runs a Transformer over integer token IDs. `--demo` is a tiny **randomly initialised** model: it demonstrates the pipeline, not model quality. |
+| `ahsare sysinfo` | Reports host CPU SIMD, `wgpu` adapter and C99 toolchain. |
+| `ahsare mcp` | Starts the stdio MCP server (see [SECURITY.md](SECURITY.md) for its limits). |
+
+```bash
+cargo run --release -p ahsare-cli -- kernel-check examples/mlp_sparse.ahs
+cargo run --release -p ahsare-cli -- gpu-bench --batch 8 --dim 256 --hidden 512
+cargo run --release -p ahsare-cli -- bench --iters 100
 cargo run --release -p ahsare-cli -- quantize --demo -o demo.ahsq
 cargo run --release -p ahsare-cli -- inspect demo.ahsq
-cargo run --release -p ahsare-cli -- sysinfo
 ```
-- `Total Source: 1,049,600 B` (`FP32 equiv: 1,572,864 B`) → **`98,316 B` `t158` (`16.00x` vs FP32 weight storage, `99.90%` coverage, `1` preserved 1D tensor, `min_cosine_sim = 0.933925`, `MAE = 1.94`, `RMSE = 2.45`)**.
+
+### How to read numbers
+
+* **Storage:** ternary weights `{-1, 0, +1}` carry `log2(3) ≈ 1.585` bits of information, but `BitMat158` stores them at **2 bits per weight** (4 per byte). "1.58-bit" is the information content, not the on-disk size. The `16x` figure is the weight-storage reduction **versus FP32 weights only** (about `8x` vs FP16); it is not a whole-model or peak-process memory reduction (scales, preserved tensors and conversion RSS are extra).
+* **Timings, speedups and cosine/error numbers** printed by `bench`, `gpu-bench`, `quantize` and `infer --demo` are valid only for the machine, build profile and shape they were measured on, and the accuracy columns use random weights. They are **not** general properties of Ahsare and this README deliberately quotes none; run the commands on your own hardware.
+* **Token counts:** `bench` and `kernel-check` print two comparisons. The DSL is shorter than a low-level Triton/bit-packing reference but **longer** than a concise high-level PyTorch FFN; both are reported, and the counts are a heuristic, not a real tokenizer.
 
 ---
 
-## Try in 60 Seconds (SHA-256 Verified Install)
+## Try in 60 Seconds
 
-Download prebuilt binaries & `.sha256` checksums from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest):
+Prebuilt binaries are published **only for `linux-x86_64` and `macos-arm64`** (the Windows `.exe` is a manual download from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest)). Other platforms build from source.
+
+Safer path (download, inspect, then run):
 ```bash
-# Linux / macOS (verifies SHA-256 checksum inside temp staging dir before installing)
-curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh
+less install.sh          # read it first
+bash install.sh
 ahsare version
 ```
-Or build & verify from source:
+Shortcut (executes a remote script without inspection; only if you trust the source):
 ```bash
-RUSTFLAGS="-D warnings" cargo test --workspace -- --quiet
+curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
+```
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.3.0-alpha` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
+
+Build from source:
+```bash
+cargo install --git https://github.com/ocop0909/ahsare ahsare-cli
+# or, inside a checkout, run the same checks CI runs:
+RUSTFLAGS="-D warnings" cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ---
 
-## Honest Current Scope & What Does NOT Exist Yet
+## Limitations / What Is Not Claimed
 
-- **No package registry, database drivers (e.g. PostgreSQL), or web UI framework.**
-- **Partial AOT C99 coverage:** General-purpose AOT (`ahsare build`) targets numeric, string-print, loop, and recursive functions; scripts using heterogeneous `Map`/`List`/JSON run on the interpreter.
-- **External `nvcc` for CUDA:** `ahsare gpu-emit --target cuda` emits SRAM-tiled `.cu` source cleanly; embedded `nvrtc`/`libcuda` execution does not exist yet (portable live GPU execution uses `wgpu` WGSL).
-- **Synthetic / Micro-Scale Checkpoints & No BPE Tokenizer Yet:** `ahsare infer` runs real multi-layer Transformer math (RoPE + Causal MHA + KV-Cache + SwiGLU) over integer token IDs on `TransformerConfig::demo_micro()` or user `.ahsq` checkpoints; GGUF import, Hugging Face `tokenizer.json` BPE decoding, and multi-billion-parameter real Llama/BitNet weights are queued for `0.4.0`+ ([ROADMAP.md](ROADMAP.md)).
-- **Why GitHub shows `Rust 100%`:** GitHub Linguist counts compiler source files; `.ahs` is a new extension not yet in GitHub's upstream Linguist dictionary.
+- **Not a finished language.** No package registry, database drivers or web UI framework. There is no JIT, no studio/IDE, no P2P/mesh, no quantum or TEE support, no autodiff, no database and no CRDT. [docs/SPECIFICATION.md](docs/SPECIFICATION.md) is a long-term vision, not a feature list.
+- **`verify_shapes` is a shape check, not a proof of correct numerics.**
+- **Partial AOT coverage:** `ahsare build` targets numeric, string-print, loop and recursive functions; programs using heterogeneous `Map`/`List`/JSON run on the interpreter only.
+- **`secret` and `uses` are compile-time checks** of this interpreter. No cryptographic memory pinning or wiping exists.
+- **GPU/CUDA:** the WGSL path runs on real devices through `wgpu`. The CUDA emitter produces source only; it is syntax-checked with clang's CUDA front end in tests but has **never been compiled with `nvcc` or run on a GPU** in this repository. C99/WGSL/CUDA support only packed ternary `t158` weights with 1-2 projections.
+- **Quantization is naive:** post-training absmean ternarisation with no calibration or fine-tuning, so accuracy loss on real models is large. No evaluation on real public checkpoints has been done; the demo's metrics come from random weights.
+- **No tokenizer or GGUF import:** `ahsare infer` works on integer token IDs; real checkpoints, a BPE tokenizer and GGUF are future work ([ROADMAP.md](ROADMAP.md)).
+- **Testing limits:** CI runs tests on Linux/macOS/Windows with warnings as errors, clippy with warnings as errors, `cargo audit` and CLI smoke runs. There are deterministic fuzz-style tests, but no coverage-guided fuzzing and no miri. The NEON code path is not exercised by local x86 development, and CUDA is not executed anywhere. For the current test status see the CI badge or run `cargo test --workspace`.
+- **Why GitHub shows `Rust 100%`:** `.ahs` is not in GitHub's Linguist dictionary.
 
 ---
 
@@ -106,13 +121,13 @@ RUSTFLAGS="-D warnings" cargo test --workspace -- --quiet
 | Crate | Purpose |
 | :--- | :--- |
 | `ahsare-ast` | Canonical IR/AST nodes, De Bruijn indexing, capabilities, dimensional vectors |
-| `ahsare-lang` | Lexer, parser, static unit/secret/capability checker, interpreter (`serde_json`), C99 `-O3 -g` AOT, tracer, formatter |
-| `ahsare-matrix` | `DenseMatF32`, `BitMat158` (`AVX2 vpshufb` / `NEON vqtbl1q_s8`), 2:4 CSR sparse, low-rank, fused L1 FFN |
-| `ahsare-ai-dsl` | Tensor kernel parser (`Activation` enum), sequential `TensorIr`, `eval_ir_reference`, C99 codegen, dual token metrics |
-| `ahsare-gpu` | Real two-pass `wgpu` WGSL compute execution + statistical runner + CUDA `.cu` emitter |
-| `ahsare-safetensors` | SafeTensors reader (`serde_json`), sharded `index.json` streaming quantizer, persistent `.ahsq`, multi-layer Transformer KV-cache inference |
-| `ahsare-mcp` | Resource-bounded (`McpLimits`) & path-sandboxed JSON-RPC 2.0 `stdio` MCP server (`serde_json`) |
-| `ahsare-cli` | Unified `ahsare` CLI (`run`, `check`, `build`, `trace`, `fmt`, `repl`, `infer`, `sysinfo`, `quantize`, `inspect`, `gpu-emit`, `gpu-bench`, `bench`, `mcp`) |
+| `ahsare-lang` | Lexer, parser, static unit/secret/capability checker, tree-walking interpreter (`serde_json`), C99 `-O3 -g` AOT, tracer, formatter |
+| `ahsare-matrix` | `DenseMatF32`, `BitMat158` (`AVX2 vpshufb` / `NEON vqtbl1q_s8`), 2:4 sparse, low-rank, fused L1 FFN |
+| `ahsare-ai-dsl` | Tensor kernel parser, symbolic shape check, lowering to `TensorIr`, reference evaluator, C99 codegen, token metrics |
+| `ahsare-gpu` | `wgpu` WGSL execution + benchmark runner, CUDA `.cu` source emitter |
+| `ahsare-safetensors` | SafeTensors reader, sharded `index.json` quantizer, persistent `.ahsq`, small Transformer inference demo |
+| `ahsare-mcp` | Resource-bounded, path-sandboxed JSON-RPC 2.0 `stdio` MCP server |
+| `ahsare-cli` | The `ahsare` binary (`run`, `check`, `build`, `trace`, `fmt`, `repl`, `kernel-check`, `gpu-emit`, `gpu-bench`, `sysinfo`, `infer`, `quantize`, `inspect`, `bench`, `mcp`, `version`) |
 
 ---
 

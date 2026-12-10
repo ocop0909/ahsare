@@ -1,39 +1,49 @@
 # Getting Started with Ahsare (`0.3.0-alpha`) in 60 Seconds
 
-> **Türkçe Özet:** Ahsare (`0.3.0-alpha`), SHA-256 bütünlük doğrulamalı hazır kurulumla (Rust gerekmeden) veya kaynak koddan çalıştırılabilir.
+> **Türkçe Özet:** Ahsare (`0.3.0-alpha`) alfa bir sürümdür. Hazır ikililer yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows `.exe` elle indirilir); diğer platformlarda kaynaktan derleyin. Kurulum betiği SHA-256'yı doğrular; betiği önce indirip okumak, doğrudan `curl | bash` yapmaktan daha güvenlidir. Aşağıdaki komutlar tek bir makinede, tek bir şekil için ölçüm yapar; sayılar genelleştirilemez.
 
 ---
 
-## Option 1: Prebuilt CLI Binary with SHA-256 Verification (No Rust Required)
+## Option 1: Prebuilt CLI Binary (No Rust Required)
 
-Download the latest release binary + `.sha256` checksum from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest):
+Prebuilt binaries are published **only for linux-x86_64 and macos-arm64** on [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). On any other platform use Option 2.
 
-### Linux / macOS (`bash`)
+### Linux / macOS (`bash`) - download, inspect, run
 ```bash
-# Downloads release binary + .sha256 into a temp directory and verifies checksum before installing
-curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh
+less install.sh
+bash install.sh
 ahsare version
 ```
-*(Optional pinned version: `AHSARE_VERSION=core-v0.3.0-alpha curl -fsSL ... | bash`)*
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically into `~/.local/bin` (override with `AHSARE_INSTALL_DIR`) and keeps the previous binary as `ahsare.previous`. Pin a release with `AHSARE_VERSION=core-v0.3.0-alpha bash install.sh`.
 
-### Windows (`x86_64`) — PowerShell
+If you trust the source you can skip the inspection step (this runs a remote script unread):
+```bash
+curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
+```
+
+Releases carry GitHub build-provenance attestations; after downloading an artifact you can check it with `gh attestation verify <file> --repo ocop0909/ahsare`.
+
+### Windows (`x86_64`) - manual download, PowerShell
 ```powershell
-# Verify SHA-256 after downloading ahsare-windows-x86_64.exe & .sha256 from Releases:
+# Download ahsare-windows-x86_64.exe and its .sha256 from Releases, then compare:
 Get-FileHash .\ahsare-windows-x86_64.exe -Algorithm SHA256
 .\ahsare-windows-x86_64.exe version
-.\ahsare-windows-x86_64.exe bench
 ```
 
 ---
 
-## Option 2: Run from Source (`cargo` + `clang`)
+## Option 2: Build from Source (`cargo` + `clang`)
 
 ```bash
 git clone https://github.com/ocop0909/ahsare.git
 cd ahsare
 
-# 1. Run all 120 tests across 8 crates
-RUSTFLAGS="-D warnings" cargo test --workspace -- --quiet
+# Or install just the CLI:
+#   cargo install --git https://github.com/ocop0909/ahsare ahsare-cli
+
+# 1. Run the workspace tests the way CI does (status: see the CI badge)
+RUSTFLAGS="-D warnings" cargo test --workspace --all-targets
 
 # 2. General-purpose language: run, compile native (-O3 -g), trace, format, REPL
 cargo run --release -p ahsare-cli -- run examples/word_freq.ahs
@@ -42,17 +52,35 @@ cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_nati
 cargo run --release -p ahsare-cli -- trace examples/fib_native.ahs
 cargo run --release -p ahsare-cli -- repl
 
-# 3. Inspect host hardware + run end-to-end multi-layer Transformer inference (FP32 vs .ahsq)
+# 3. Inspect the host and run the tiny randomly initialised Transformer demo
+#    (demonstrates the pipeline, not model quality)
 cargo run --release -p ahsare-cli -- sysinfo
 cargo run --release -p ahsare-cli -- infer --demo
 
-# 4. Quantize single or sharded SafeTensors -> persistent .ahsq model & inspect it
+# 4. Quantize SafeTensors -> persistent .ahsq and inspect it.
+#    Accepts a file, a directory, a model.safetensors.index.json or --demo.
+#    Naive post-training absmean ternarisation: accuracy loss on real models is large;
+#    the demo metrics come from random weights.
 cargo run --release -p ahsare-cli -- quantize --demo -o demo.ahsq
 cargo run --release -p ahsare-cli -- inspect demo.ahsq
+#    Optional: --group-size N, --preserve-sensitive
 
-# 5. Tensor kernels, two-pass WebGPU benchmark & CPU T-MAC suite
+# 5. Tensor kernels. kernel-check prints which backends support the kernel.
 cargo run --release -p ahsare-cli -- kernel-check examples/ffn_t158.ahs
+cargo run --release -p ahsare-cli -- kernel-check examples/mlp_sparse.ahs   # sp24: C99/WGSL/CUDA unsupported
 cargo run --release -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target wgsl
-cargo run --release -p ahsare-cli -- gpu-bench
-cargo run --release -p ahsare-cli -- bench
+cargo run --release -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target cuda -o ffn.cu   # source only, not nvcc-validated
+
+# 6. Benchmarks (use --release; debug builds print a warning)
+cargo run --release -p ahsare-cli -- gpu-bench --batch 8 --dim 256 --hidden 512
+cargo run --release -p ahsare-cli -- bench --batch 8 --dim 256 --hidden 512 --rank 32 --iters 100
 ```
+
+### Reading the benchmark output
+- `bench` is **one synthetic, single-threaded FFN workload**. It prints your host CPU; timings and ratios do not transfer to other shapes, models or machines. Error columns compare against FP32 on **random** weights and say nothing about real model quality. The bare-metal C99 row runs the harness's own synthetic weights in a separate process (timing only, accuracy `n/a`; its real output is verified against the IR reference evaluator).
+- `gpu-bench` runs the exact shader that `gpu-emit` produces on a real `wgpu` device and checks it against the CPU reference. It reports host dispatch latency percentiles (20 warmup + 50 timed), on-device time from GPU timestamp queries when your adapter supports them, and upload / shader-compile / readback costs separately. It needs a working GPU adapter.
+- Storage: ternary weights are stored at 2 bits per weight; "1.58-bit" is the information content. The `16x` reduction is versus FP32 weights only, not whole-model or peak-process memory.
+- Token counts: the DSL is shorter than a low-level Triton/packing reference but longer than concise high-level PyTorch; the tool prints both.
+
+### MCP server
+`ahsare mcp` starts a stdio JSON-RPC MCP server with 4 tools. It only reads `.safetensors` files below `AHSARE_MCP_ROOT` (default: the current directory); see [SECURITY.md](../SECURITY.md) for its limits.

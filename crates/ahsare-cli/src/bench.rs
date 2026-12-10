@@ -1,12 +1,19 @@
-//! Apples-to-apples CPU matrix and bare-metal FFN benchmark suite for Ahsare CLI.
+//! CPU matrix and bare-metal FFN benchmark suite for the Ahsare CLI.
+//!
+//! Every Rust row runs the same workload on the same inputs and on weights derived from the
+//! same dense matrices, and its accuracy columns are measured against the dense FP32 output.
+//! The bare-metal C99 row is a separate process with the harness's own synthetic weights, so
+//! it reports timing only; its correctness is measured against the IR reference evaluator.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use ahsare_ai_dsl::{
-    compare_tokens, compile_and_run_bare_metal_iters, compute_error_metrics, parse_ai_kernel,
-    verify_shapes, NumericalErrorMetrics, AHSARE_FFN_V2, PYTORCH_FFN_REF,
+    compare_tokens, compile_and_capture_bare_metal_outputs, compile_and_run_bare_metal_iters,
+    compute_error_metrics, deterministic_test_inputs, eval_ir_reference, lower_to_ir,
+    parse_ai_kernel, verify_shapes, NumericalErrorMetrics, AHSARE_FFN_V2, PYTORCH_FFN_REF,
 };
 use ahsare_matrix::{
     active_simd_backend, rms_norm_row, silu, BitMat158, DenseMatF32, FusedFfnKernel, LowRankMat,
@@ -15,13 +22,64 @@ use ahsare_matrix::{
 
 use crate::commands::{CliError, Result};
 
-const BENCH_BATCH: usize = 8;
-const BENCH_DIM: usize = 256;
-const BENCH_HIDDEN: usize = 512;
-const BENCH_RANK: usize = 32;
-const BENCH_ITERS: usize = 100;
 const BENCH_WARMUP: usize = 2;
 const BENCH_TILE_SIZE: usize = 64;
+
+/// Largest accepted `dim * hidden` (elements of one weight matrix) for an interactive run.
+const MAX_WEIGHT_ELEMENTS: usize = 1 << 26;
+
+/// Workload shape and repetition count for [`run_benchmark`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BenchConfig {
+    /// Batch size (`B`).
+    pub batch: usize,
+    /// Embedding dimension (`D`).
+    pub dim: usize,
+    /// Hidden FFN dimension (`H`).
+    pub hidden: usize,
+    /// Rank of the truncated low-rank factorization.
+    pub rank: usize,
+    /// Timed iterations per engine.
+    pub iters: usize,
+}
+
+impl Default for BenchConfig {
+    fn default() -> Self {
+        Self {
+            batch: 8,
+            dim: 256,
+            hidden: 512,
+            rank: 32,
+            iters: 100,
+        }
+    }
+}
+
+impl BenchConfig {
+    /// Rejects shapes the suite cannot run (zero sizes, rank above `min(dim, hidden)`,
+    /// or sizes large enough to exhaust memory on an ordinary workstation).
+    pub fn validate(&self) -> Result<()> {
+        let fail = |msg: String| Err(CliError::InvalidArgs(msg));
+        if self.batch == 0 || self.dim == 0 || self.hidden == 0 || self.iters == 0 {
+            return fail("bench: --batch, --dim, --hidden and --iters must all be >= 1".into());
+        }
+        if self.rank == 0 || self.rank > self.dim.min(self.hidden) {
+            return fail(format!(
+                "bench: --rank must be between 1 and min(dim, hidden) = {}",
+                self.dim.min(self.hidden)
+            ));
+        }
+        if self.batch > 4096 || self.iters > 1_000_000 {
+            return fail("bench: --batch is limited to 4096 and --iters to 1000000".into());
+        }
+        match self.dim.checked_mul(self.hidden) {
+            Some(n) if n <= MAX_WEIGHT_ELEMENTS => Ok(()),
+            _ => fail(format!(
+                "bench: dim * hidden must not exceed {MAX_WEIGHT_ELEMENTS} weight elements"
+            )),
+        }
+    }
+}
 
 /// Single row in the Ahsare benchmark comparison table.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,19 +94,18 @@ pub struct BenchmarkRow {
     pub total_us: u64,
     /// Average per-iteration latency in microseconds.
     pub avg_us: f64,
-    /// Speedup factor relative to `DenseMatF32`.
+    /// Median per-iteration latency in microseconds (`None` when only a total was measured).
+    pub p50_us: Option<f64>,
+    /// Fastest iteration in microseconds (`None` when only a total was measured).
+    pub min_us: Option<f64>,
+    /// Speedup factor relative to `DenseMatF32` (ratio of average latencies).
     pub speedup: f64,
-    /// Cosine similarity against the `DenseMatF32` FP32 reference output.
-    pub cosine_sim: f64,
-    /// Mean absolute error relative to the `DenseMatF32` FP32 reference output.
-    pub mae: f64,
-    /// Root mean squared error relative to the `DenseMatF32` FP32 reference output.
-    pub rmse: f64,
-    /// Maximum absolute error relative to the `DenseMatF32` FP32 reference output.
-    pub max_abs_err: f64,
+    /// Error metrics against the `DenseMatF32` FP32 output of the same inputs and weights.
+    /// `None` when the engine did not run those weights, so no such comparison exists.
+    pub vs_fp32: Option<NumericalErrorMetrics>,
 }
 
-/// Complete report produced by [`run_full_benchmark`].
+/// Complete report produced by [`run_benchmark`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct BenchmarkSuiteReport {
     /// Batch size (`B`).
@@ -61,14 +118,27 @@ pub struct BenchmarkSuiteReport {
     pub rank: usize,
     /// Number of timed iterations per engine.
     pub iters: usize,
+    /// Untimed warmup iterations run before each engine is measured.
+    pub warmup_iters: usize,
     /// Active CPU SIMD backend detected at runtime.
     pub simd_backend: String,
+    /// Host description: operating system, architecture, CPU model and logical core count.
+    pub host: String,
+    /// `true` when the suite itself was compiled without optimizations.
+    pub debug_build: bool,
     /// Benchmark rows ordered from baseline to bare-metal.
     pub rows: Vec<BenchmarkRow>,
     /// T-MAC SIMD error metrics against the exact add-only ternary reference (`0.9998+` CosSim).
     pub tmac_vs_ternary: NumericalErrorMetrics,
     /// Fused L1-tiled kernel error metrics against the exact add-only ternary reference.
     pub fused_vs_ternary: NumericalErrorMetrics,
+    /// Relative Frobenius error of the rank-`rank` truncation of `W1` (`||W - UV|| / ||W||`).
+    pub lowrank_rel_error_w1: f64,
+    /// Relative Frobenius error of the rank-`rank` truncation of `W2`.
+    pub lowrank_rel_error_w2: f64,
+    /// Bare-metal C99 output against the IR reference evaluator on the harness's own inputs
+    /// (`None` when the C toolchain was unavailable).
+    pub c99_vs_reference: Option<NumericalErrorMetrics>,
     /// Subword token count for PyTorch/Triton packing FFN reference.
     pub pytorch_tokens: usize,
     /// Subword token count for concise high-level PyTorch FFN reference.
@@ -88,30 +158,42 @@ pub struct BenchmarkSuiteReport {
 impl BenchmarkSuiteReport {
     /// Formats the benchmark results into a readable ASCII summary table.
     pub fn format_table(&self) -> String {
+        const RULE: &str = "==================================================================================================================================================";
+        const THIN: &str = "--------------------------------------------------------------------------------------------------------------------------------------------------";
         let mut out = String::new();
         let version = env!("CARGO_PKG_VERSION");
+        let _ = writeln!(out, "{RULE}");
         let _ = writeln!(
             out,
-            "=================================================================================================================================="
+            "                                               AHSARE {version} BENCHMARK SUITE"
         );
+        let _ = writeln!(out, "{RULE}");
         let _ = writeln!(
             out,
-            "                                       AHSARE {version} BENCHMARK SUITE"
-        );
-        let _ = writeln!(
-            out,
-            "=================================================================================================================================="
-        );
-        let _ = writeln!(
-            out,
-            "  Workload: RMSNorm(x) -> W1[{dim},{hidden}] -> SiLU -> W2[{hidden},{dim}]  |  batch={batch}, rank={rank}, iters={iters}",
+            "  Workload: RMSNorm(x) -> W1[{dim},{hidden}] -> SiLU -> W2[{hidden},{dim}]  |  batch={batch}, rank={rank}, iters={iters} (+{warmup} warmup)",
             dim = self.dim,
             hidden = self.hidden,
             batch = self.batch,
             rank = self.rank,
             iters = self.iters,
+            warmup = self.warmup_iters,
         );
+        let _ = writeln!(out, "  Host: {}", self.host);
         let _ = writeln!(out, "  Active SIMD Backend: {}", self.simd_backend);
+        if self.debug_build {
+            let _ = writeln!(
+                out,
+                "  WARNING: unoptimized (debug) build; timings are not representative, use `cargo run --release`."
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  Scope: one synthetic, single-threaded workload on this machine. Timings and ratios do not transfer"
+        );
+        let _ = writeln!(
+            out,
+            "         to other shapes, models or hosts; error columns compare against FP32 on random weights."
+        );
         let _ = writeln!(
             out,
             "  AI-DSL Tokens (Triton/packing ref):  {} vs {} Triton/packing ref ({:.2}% saved)",
@@ -140,66 +222,93 @@ impl BenchmarkSuiteReport {
             self.fused_vs_ternary.rmse,
             self.fused_vs_ternary.max_abs_err,
         );
+        let _ = writeln!(
+            out,
+            "  LowRank truncation (same weights):   rel. Frobenius error W1={:.4} | W2={:.4} (rank {} of {})",
+            self.lowrank_rel_error_w1,
+            self.lowrank_rel_error_w2,
+            self.rank,
+            self.dim.min(self.hidden),
+        );
         if let Some(bin_bytes) = self.bare_metal_binary_bytes {
             let _ = writeln!(out, "  Bare-Metal C99 Binary:               {} bytes (-O3)", bin_bytes);
-        } else if let Some(note) = &self.bare_metal_note {
+        }
+        if let Some(c99) = &self.c99_vs_reference {
+            let _ = writeln!(
+                out,
+                "  Bare-Metal C99 vs IR Reference:      CosSim={:.6} | MAE={:.6} | RMSE={:.6} | MaxAbsErr={:.6} (harness weights)",
+                c99.cosine_sim, c99.mae, c99.rmse, c99.max_abs_err,
+            );
+        }
+        if let Some(note) = &self.bare_metal_note {
             let _ = writeln!(out, "  Bare-Metal C99 Note:                 {note}");
         }
+        let _ = writeln!(out, "{THIN}");
         let _ = writeln!(
             out,
-            "----------------------------------------------------------------------------------------------------------------------------------"
-        );
-        let _ = writeln!(
-            out,
-            "  {:<26} {:>11} {:>8} {:>10} {:>9} {:>8} {:>12} {:>10} {:>10} {:>10}",
+            "  {:<30} {:>11} {:>8} {:>10} {:>10} {:>10} {:>10} {:>8} {:>12} {:>10} {:>10} {:>10}",
             "Engine",
             "Weights",
             "RAM Red.",
             "Total (µs)",
             "Avg (µs)",
+            "p50 (µs)",
+            "Min (µs)",
             "Speedup",
             "vs FP32 Cos",
             "MAE",
             "RMSE",
             "MaxAbsErr"
         );
-        let _ = writeln!(
-            out,
-            "----------------------------------------------------------------------------------------------------------------------------------"
-        );
+        let _ = writeln!(out, "{THIN}");
+        let opt_us = |v: Option<f64>| v.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"));
         for row in &self.rows {
+            let (cos, mae, rmse, max_abs) = match &row.vs_fp32 {
+                Some(m) => (
+                    format!("{:.6}", m.cosine_sim),
+                    format!("{:.5}", m.mae),
+                    format!("{:.5}", m.rmse),
+                    format!("{:.5}", m.max_abs_err),
+                ),
+                None => ("n/a".to_string(), "n/a".to_string(), "n/a".to_string(), "n/a".to_string()),
+            };
             let _ = writeln!(
                 out,
-                "  {:<26} {:>9} B {:>7.2}x {:>10} {:>9.2} {:>7.2}x {:>12.6} {:>10.5} {:>10.5} {:>10.5}",
+                "  {:<30} {:>9} B {:>7.2}x {:>10} {:>10.2} {:>10} {:>10} {:>7.2}x {:>12} {:>10} {:>10} {:>10}",
                 row.name,
                 row.memory_bytes,
                 row.ram_reduction,
                 row.total_us,
                 row.avg_us,
+                opt_us(row.p50_us),
+                opt_us(row.min_us),
                 row.speedup,
-                row.cosine_sim,
-                row.mae,
-                row.rmse,
-                row.max_abs_err
+                cos,
+                mae,
+                rmse,
+                max_abs
             );
         }
-        let _ = writeln!(
-            out,
-            "=================================================================================================================================="
-        );
+        let _ = writeln!(out, "{RULE}");
         out
     }
 }
 
-/// Executes the apples-to-apples Ahsare FFN benchmark suite across all matrix engines
-/// (`DenseMatF32`, `BitMat158 T-MAC SIMD`, `BitMat158 add-only f32`, `SparseZeroSkipMat`,
-/// `LowRankMat`, `FusedFfnKernel`, and `Bare-Metal C99`).
-pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
-    let batch = BENCH_BATCH;
-    let dim = BENCH_DIM;
-    let hidden = BENCH_HIDDEN;
-    let rank = BENCH_RANK;
-    let iters = BENCH_ITERS;
+/// Executes the Ahsare FFN benchmark suite across all matrix engines (`DenseMatF32`,
+/// `BitMat158 T-MAC SIMD`, `BitMat158 add-only f32`, `SparseZeroSkipMat`, `LowRankMat`,
+/// `FusedFfnKernel`, and `Bare-Metal C99`) for the given workload.
+///
+/// The sparse, ternary and low-rank engines are all derived from the same two dense weight
+/// matrices, so their accuracy columns are comparable with each other.
+pub fn run_benchmark(config: &BenchConfig) -> Result<BenchmarkSuiteReport> {
+    config.validate()?;
+    let BenchConfig {
+        batch,
+        dim,
+        hidden,
+        rank,
+        iters,
+    } = *config;
 
     let w1_dense = DenseMatF32::deterministic_init(dim, hidden, 42);
     let w2_dense = DenseMatF32::deterministic_init(hidden, dim, 43);
@@ -215,9 +324,16 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
     let w2_sparse = SparseZeroSkipMat::from_2_4_structured(&w2_dense.data, hidden, dim)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
-    let w1_lr = LowRankMat::deterministic_init(dim, hidden, rank, 42)
+    // Best rank-`rank` approximations of the same dense weights (not unrelated matrices).
+    let w1_lr = LowRankMat::from_dense_truncated(&w1_dense.data, dim, hidden, rank, 42)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    let w2_lr = LowRankMat::deterministic_init(hidden, dim, rank, 43)
+    let w2_lr = LowRankMat::from_dense_truncated(&w2_dense.data, hidden, dim, rank, 43)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let lowrank_rel_error_w1 = w1_lr
+        .reconstruction_rel_error(&w1_dense.data)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let lowrank_rel_error_w2 = w2_lr
+        .reconstruction_rel_error(&w2_dense.data)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     let fused_kernel = FusedFfnKernel::new(
@@ -244,9 +360,10 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
     let mut out_fused = vec![0.0_f32; batch * dim];
     let mut lr_scratch = vec![0.0_f32; batch * rank];
     let mut fused_scratch = vec![0.0_f32; batch * dim + BENCH_TILE_SIZE];
+    let lowrank_name = format!("LowRankMat (rank={rank})");
 
     // 1. DenseMatF32 baseline
-    let dense_us = time_ffn(iters, || {
+    let dense_time = time_ffn(iters, || {
         run_rmsnorm(&x, batch, dim, &mut x_norm);
         w1_dense
             .matmul(black_box(&x_norm), batch, &mut h_buf)
@@ -261,7 +378,7 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
     let dense_metrics = verified_metrics("DenseMatF32", &out_dense, &out_dense)?;
 
     // 2. BitMat158 T-MAC SIMD
-    let tmac_us = time_ffn(iters, || {
+    let tmac_time = time_ffn(iters, || {
         run_rmsnorm(&x, batch, dim, &mut x_norm);
         w1_t158
             .matmul_tmac_simd(black_box(&x_norm), batch, &mut h_buf)
@@ -276,7 +393,7 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
     let tmac_vs_fp32 = verified_metrics("BitMat158 T-MAC SIMD", &out_tmac, &out_dense)?;
 
     // 3. BitMat158 add-only f32 (also serves as exact ternary reference)
-    let add_only_us = time_ffn(iters, || {
+    let add_only_time = time_ffn(iters, || {
         run_rmsnorm(&x, batch, dim, &mut x_norm);
         w1_t158
             .matmul_add_only(black_box(&x_norm), batch, &mut h_buf)
@@ -293,7 +410,7 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
         verified_metrics("T-MAC vs Ternary Ref", &out_tmac, &out_ternary)?;
 
     // 4. SparseZeroSkipMat (2:4 structured)
-    let sparse_us = time_ffn(iters, || {
+    let sparse_time = time_ffn(iters, || {
         run_rmsnorm(&x, batch, dim, &mut x_norm);
         w1_sparse
             .matmul_zero_skip(black_box(&x_norm), batch, &mut h_buf)
@@ -308,7 +425,7 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
     let sparse_vs_fp32 = verified_metrics("SparseZeroSkipMat (2:4)", &out_sparse, &out_dense)?;
 
     // 5. LowRankMat (rank = 32)
-    let lr_us = time_ffn(iters, || {
+    let lr_time = time_ffn(iters, || {
         run_rmsnorm(&x, batch, dim, &mut x_norm);
         w1_lr
             .matmul_factorized(black_box(&x_norm), batch, &mut lr_scratch, &mut h_buf)
@@ -320,10 +437,10 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
         black_box(&out_lr);
         Ok(())
     })?;
-    let lr_vs_fp32 = verified_metrics("LowRankMat (rank=32)", &out_lr, &out_dense)?;
+    let lr_vs_fp32 = verified_metrics(&lowrank_name, &out_lr, &out_dense)?;
 
     // 6. FusedFfnKernel (L1-tiled zero-DRAM T-MAC SIMD)
-    let fused_us = time_ffn(iters, || {
+    let fused_time = time_ffn(iters, || {
         fused_kernel
             .forward_tmac_simd(black_box(&x), batch, &mut fused_scratch, &mut out_fused)
             .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
@@ -334,42 +451,42 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
     let fused_vs_ternary =
         verified_metrics("Fused L1 vs Ternary Ref", &out_fused, &out_ternary)?;
 
+    let baseline = dense_time.total_us;
     let mut rows = vec![
-        make_row("DenseMatF32 (baseline)", dense_mem, dense_mem, dense_us, dense_us, iters, &dense_metrics),
-        make_row("BitMat158 T-MAC SIMD", t158_mem, dense_mem, tmac_us, dense_us, iters, &tmac_vs_fp32),
-        make_row("BitMat158 add-only f32", t158_mem, dense_mem, add_only_us, dense_us, iters, &add_only_vs_fp32),
-        make_row("SparseZeroSkipMat (2:4)", sparse_mem, dense_mem, sparse_us, dense_us, iters, &sparse_vs_fp32),
-        make_row("LowRankMat (rank=32)", lr_mem, dense_mem, lr_us, dense_us, iters, &lr_vs_fp32),
-        make_row("FusedFfnKernel (L1-tiled)", t158_mem, dense_mem, fused_us, dense_us, iters, &fused_vs_fp32),
+        make_row("DenseMatF32 (baseline)", dense_mem, dense_mem, &dense_time, baseline, iters, Some(dense_metrics)),
+        make_row("BitMat158 T-MAC SIMD", t158_mem, dense_mem, &tmac_time, baseline, iters, Some(tmac_vs_fp32)),
+        make_row("BitMat158 add-only f32", t158_mem, dense_mem, &add_only_time, baseline, iters, Some(add_only_vs_fp32)),
+        make_row("SparseZeroSkipMat (2:4)", sparse_mem, dense_mem, &sparse_time, baseline, iters, Some(sparse_vs_fp32)),
+        make_row(&lowrank_name, lr_mem, dense_mem, &lr_time, baseline, iters, Some(lr_vs_fp32)),
+        make_row("FusedFfnKernel (L1-tiled)", t158_mem, dense_mem, &fused_time, baseline, iters, Some(fused_vs_fp32)),
     ];
 
-    // 7. Bare-Metal C99 (-O3)
+    // 7. Bare-Metal C99 (-O3): a separate process running the harness's own synthetic ternary
+    // weights. Only its timing belongs in the table; its accuracy is checked against the IR
+    // reference evaluator on those same harness inputs, never copied from another engine.
     let mut bare_metal_binary_bytes = None;
     let mut bare_metal_note = None;
-    if let Ok(kernel) = parse_ai_kernel(AHSARE_FFN_V2) {
-        if verify_shapes(&kernel).is_ok() {
-            let out_bin = std::env::temp_dir().join(format!(
-                "ahsare_cli_bench_c99_{}",
-                std::process::id()
+    let mut c99_vs_reference = None;
+    match run_bare_metal_c99(batch, dim, hidden, iters) {
+        Ok(c99) => {
+            bare_metal_binary_bytes = Some(c99.binary_size_bytes);
+            rows.push(make_row(
+                "Bare-Metal C99 (-O3, own wts)",
+                t158_mem,
+                dense_mem,
+                &Timing {
+                    total_us: c99.elapsed_us,
+                    p50_us: None,
+                    min_us: None,
+                },
+                baseline,
+                iters,
+                None,
             ));
-            match compile_and_run_bare_metal_iters(&kernel, batch, dim, hidden, iters, &out_bin) {
-                Ok(rep) => {
-                    bare_metal_binary_bytes = Some(rep.binary_size_bytes);
-                    rows.push(make_row(
-                        "Bare-Metal C99 (-O3)",
-                        t158_mem,
-                        dense_mem,
-                        rep.elapsed_us,
-                        dense_us,
-                        iters,
-                        &fused_vs_fp32,
-                    ));
-                    let _ = std::fs::remove_file(&rep.output_path);
-                }
-                Err(err) => {
-                    bare_metal_note = Some(format!("skipped ({err})"));
-                }
-            }
+            c99_vs_reference = Some(c99.vs_reference);
+        }
+        Err(err) => {
+            bare_metal_note = Some(format!("skipped ({err})"));
         }
     }
 
@@ -381,10 +498,16 @@ pub fn run_full_benchmark() -> Result<BenchmarkSuiteReport> {
         hidden,
         rank,
         iters,
+        warmup_iters: BENCH_WARMUP,
         simd_backend: active_simd_backend().to_string(),
+        host: crate::commands::host_description(),
+        debug_build: cfg!(debug_assertions),
         rows,
         tmac_vs_ternary,
         fused_vs_ternary,
+        lowrank_rel_error_w1,
+        lowrank_rel_error_w2,
+        c99_vs_reference,
         pytorch_tokens: tokens.pytorch_tokens,
         pytorch_highlevel_tokens: tokens.pytorch_highlevel_tokens,
         ahsare_tokens: tokens.ahsare_tokens,
@@ -410,15 +533,97 @@ fn verified_metrics(
     Ok(metrics)
 }
 
-fn time_ffn(iters: usize, mut f: impl FnMut() -> Result<()>) -> Result<u64> {
+/// Timing of one engine: the summed duration plus per-iteration order statistics.
+struct Timing {
+    total_us: u64,
+    p50_us: Option<f64>,
+    min_us: Option<f64>,
+}
+
+fn time_ffn(iters: usize, mut f: impl FnMut() -> Result<()>) -> Result<Timing> {
     for _ in 0..BENCH_WARMUP {
         f()?;
     }
+    let mut samples_ns = Vec::with_capacity(iters);
     let start = Instant::now();
     for _ in 0..iters {
+        let iter_start = Instant::now();
         f()?;
+        samples_ns.push(iter_start.elapsed().as_nanos() as u64);
     }
-    Ok(start.elapsed().as_micros() as u64)
+    let total_us = start.elapsed().as_micros() as u64;
+    samples_ns.sort_unstable();
+    let to_us = |ns: u64| ns as f64 / 1000.0;
+    let median = match samples_ns.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(to_us(samples_ns[n / 2])),
+        n => Some((to_us(samples_ns[n / 2 - 1]) + to_us(samples_ns[n / 2])) / 2.0),
+    };
+    Ok(Timing {
+        total_us,
+        p50_us: median,
+        min_us: samples_ns.first().copied().map(to_us),
+    })
+}
+
+/// Outcome of compiling and running the generated C99 kernel for the benchmark shape.
+struct BareMetalC99Run {
+    binary_size_bytes: u64,
+    elapsed_us: u64,
+    vs_reference: NumericalErrorMetrics,
+}
+
+/// Compiles the `AHSARE_FFN_V2` kernel to C99, measures `iters` iterations, and verifies the
+/// binary's actual output against [`eval_ir_reference`] on the harness's deterministic inputs.
+fn run_bare_metal_c99(
+    batch: usize,
+    dim: usize,
+    hidden: usize,
+    iters: usize,
+) -> std::result::Result<BareMetalC99Run, String> {
+    let kernel = parse_ai_kernel(AHSARE_FFN_V2).map_err(|e| e.to_string())?;
+    verify_shapes(&kernel).map_err(|e| e.to_string())?;
+    let ir = lower_to_ir(&kernel).map_err(|e| e.to_string())?;
+
+    // Unique per call: concurrent benchmark runs in one process must never share a binary.
+    static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let out_bin = std::env::temp_dir().join(format!(
+        "ahsare_cli_bench_c99_{}_{}",
+        std::process::id(),
+        RUN_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let timed = compile_and_run_bare_metal_iters(&kernel, batch, dim, hidden, iters, &out_bin)
+        .map_err(|e| e.to_string());
+    let captured = compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_bin)
+        .map_err(|e| e.to_string());
+    for rep in timed.iter().chain(captured.iter().map(|(rep, _)| rep)) {
+        let _ = std::fs::remove_file(&rep.output_path);
+    }
+    let timed = timed?;
+    let (_, c_out) = captured?;
+
+    let (x, w1, w2) = deterministic_test_inputs(batch, dim, hidden);
+    let reference = eval_ir_reference(&ir, &x, batch, dim, hidden, &w1, Some(&w2))
+        .map_err(|e| e.to_string())?;
+    if c_out.len() != reference.len() {
+        return Err(format!(
+            "C99 binary produced {} outputs but the IR reference produced {}",
+            c_out.len(),
+            reference.len()
+        ));
+    }
+    let vs_reference = compute_error_metrics(&c_out, &reference);
+    if vs_reference.nan_count > 0 || vs_reference.inf_count > 0 {
+        return Err(format!(
+            "C99 binary produced non-finite outputs (nan={}, inf={})",
+            vs_reference.nan_count, vs_reference.inf_count
+        ));
+    }
+    Ok(BareMetalC99Run {
+        binary_size_bytes: timed.binary_size_bytes,
+        elapsed_us: timed.elapsed_us,
+        vs_reference,
+    })
 }
 
 fn run_rmsnorm(x: &[f32], batch: usize, dim: usize, out: &mut [f32]) {
@@ -438,33 +643,32 @@ fn make_row(
     name: &str,
     memory_bytes: usize,
     baseline_bytes: usize,
-    total_us: u64,
+    timing: &Timing,
     baseline_us: u64,
     iters: usize,
-    metrics: &NumericalErrorMetrics,
+    vs_fp32: Option<NumericalErrorMetrics>,
 ) -> BenchmarkRow {
     let ram_reduction = if memory_bytes == 0 {
         0.0
     } else {
         baseline_bytes as f64 / memory_bytes as f64
     };
-    let avg_us = total_us as f64 / iters.max(1) as f64;
-    let speedup = if total_us == 0 {
+    let avg_us = timing.total_us as f64 / iters.max(1) as f64;
+    let speedup = if timing.total_us == 0 {
         0.0
     } else {
-        baseline_us as f64 / total_us as f64
+        baseline_us as f64 / timing.total_us as f64
     };
     BenchmarkRow {
         name: name.to_string(),
         memory_bytes,
         ram_reduction,
-        total_us,
+        total_us: timing.total_us,
         avg_us,
+        p50_us: timing.p50_us,
+        min_us: timing.min_us,
         speedup,
-        cosine_sim: metrics.cosine_sim,
-        mae: metrics.mae,
-        rmse: metrics.rmse,
-        max_abs_err: metrics.max_abs_err,
+        vs_fp32,
     }
 }
 
@@ -474,7 +678,8 @@ mod tests {
 
     #[test]
     fn benchmark_suite_runs_and_formats_clean_table() {
-        let report = run_full_benchmark().expect("benchmark suite should succeed without errors");
+        let report = run_benchmark(&BenchConfig::default())
+            .expect("benchmark suite should succeed without errors");
         assert_eq!(report.batch, 8);
         assert_eq!(report.dim, 256);
         assert_eq!(report.hidden, 512);
@@ -506,5 +711,103 @@ mod tests {
         assert!(table.contains("SparseZeroSkipMat (2:4)"));
         assert!(table.contains("LowRankMat (rank=32)"));
         assert!(table.contains("FusedFfnKernel (L1-tiled)"));
+        assert!(table.contains("Host: "));
+        assert!(table.contains("Scope: one synthetic, single-threaded workload"));
+        assert!(table.contains("LowRank truncation (same weights)"));
+        assert_eq!(table.contains("WARNING: unoptimized (debug) build"), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn every_row_reports_only_what_it_measured() {
+        let config = BenchConfig {
+            batch: 3,
+            dim: 24,
+            hidden: 40,
+            rank: 5,
+            iters: 4,
+        };
+        let report = run_benchmark(&config).unwrap();
+        assert_eq!(
+            (report.batch, report.dim, report.hidden, report.rank, report.iters),
+            (3, 24, 40, 5, 4)
+        );
+
+        // The baseline compared with itself is exact; every Rust row has its own measurement.
+        let baseline = &report.rows[0];
+        let base_metrics = baseline.vs_fp32.as_ref().unwrap();
+        assert_eq!(base_metrics.max_abs_err, 0.0);
+        assert!((baseline.speedup - 1.0).abs() < 1e-12);
+        for row in report.rows.iter().take(6) {
+            let metrics = row.vs_fp32.as_ref().unwrap_or_else(|| panic!("{} has no metrics", row.name));
+            assert_eq!(metrics.nan_count, 0);
+            assert!(row.p50_us.is_some() && row.min_us.is_some(), "{}", row.name);
+            assert!(row.min_us.unwrap() <= row.p50_us.unwrap(), "{}", row.name);
+        }
+
+        // The low-rank row follows the requested rank and is built from the dense weights:
+        // a rank-5 truncation of a 24x40 random matrix loses energy but not all of it.
+        let lowrank = report.rows.iter().find(|r| r.name == "LowRankMat (rank=5)").unwrap();
+        assert!(report.lowrank_rel_error_w1 > 0.05 && report.lowrank_rel_error_w1 < 1.0);
+        assert!(report.lowrank_rel_error_w2 > 0.05 && report.lowrank_rel_error_w2 < 1.0);
+        let lr_metrics = lowrank.vs_fp32.as_ref().unwrap();
+        assert!(
+            lr_metrics.cosine_sim > 0.0,
+            "a truncation of the same weights must correlate with FP32, got {}",
+            lr_metrics.cosine_sim
+        );
+
+        // The C99 row never borrows another engine's accuracy. When the toolchain exists its
+        // real output is verified against the IR reference instead.
+        match report.rows.iter().find(|r| r.name.starts_with("Bare-Metal C99")) {
+            Some(c99) => {
+                assert!(c99.vs_fp32.is_none());
+                assert!(c99.p50_us.is_none() && c99.min_us.is_none());
+                // The generated kernel quantizes activations to 7 bits (T-MAC), so it tracks the
+                // exact reference closely but not bit for bit.
+                let check = report.c99_vs_reference.as_ref().unwrap();
+                assert!(check.cosine_sim >= 0.995, "C99 vs reference CosSim {}", check.cosine_sim);
+                assert!(check.rel_l2_err < 0.08, "C99 vs reference RelL2 {}", check.rel_l2_err);
+                let table = report.format_table();
+                assert!(table.contains("Bare-Metal C99 vs IR Reference"));
+                let line = table.lines().find(|l| l.contains("Bare-Metal C99 (-O3")).unwrap();
+                assert!(line.contains("n/a"), "{line}");
+            }
+            None => {
+                // Only acceptable when there is no C toolchain to run the kernel with.
+                let clang_available = std::process::Command::new("clang")
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|out| out.status.success());
+                assert!(
+                    !clang_available,
+                    "clang is installed but the C99 row is missing: {:?}",
+                    report.bare_metal_note
+                );
+                assert!(report.bare_metal_note.is_some());
+                assert!(report.c99_vs_reference.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_configurations_are_rejected() {
+        let base = BenchConfig::default();
+        for bad in [
+            BenchConfig { batch: 0, ..base },
+            BenchConfig { dim: 0, ..base },
+            BenchConfig { hidden: 0, ..base },
+            BenchConfig { iters: 0, ..base },
+            BenchConfig { rank: 0, ..base },
+            BenchConfig { rank: 257, ..base },
+            BenchConfig { batch: 5000, ..base },
+            BenchConfig { dim: 1 << 14, hidden: 1 << 14, ..base },
+            BenchConfig { dim: usize::MAX, hidden: 2, rank: 1, ..base },
+        ] {
+            assert!(
+                matches!(run_benchmark(&bad), Err(CliError::InvalidArgs(_))),
+                "{bad:?} must be rejected"
+            );
+        }
+        assert!(BenchConfig { rank: 256, ..base }.validate().is_ok());
     }
 }

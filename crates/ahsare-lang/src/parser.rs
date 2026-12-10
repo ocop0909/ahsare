@@ -8,13 +8,31 @@ use ahsare_ast::{CapabilityMask, DimVec};
 
 /// Parses a slice of lexed [`Token`]s into a [`Program`].
 pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        depth: 0,
+    };
     parser.parse_program()
 }
+
+/// Maximum syntactic nesting (parenthesised/unary/postfix/binary expression depth plus nested
+/// blocks) accepted by the parser. Every later stage (checker, interpreter, lowering, hashing,
+/// AOT emission, drop glue) recurses over the AST, so unbounded depth would overflow the stack.
+const MAX_NESTING_DEPTH: usize = 100;
+
+/// Depth charged for every nested [`Parser::parse_expr`] call (parentheses, list literals, call
+/// arguments), which are the most stack-hungry constructs in the parser.
+const EXPR_DEPTH_COST: usize = 2;
+
+/// Extra depth charged for every level of `"{...}"` string interpolation, whose sub-expression is
+/// parsed and later evaluated through noticeably larger stack frames.
+const INTERP_DEPTH_COST: usize = 4;
 
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -37,6 +55,23 @@ impl<'a> Parser<'a> {
 
     fn line(&self) -> usize {
         self.peek().line
+    }
+
+    /// Charges one level of nesting depth; fails once [`MAX_NESTING_DEPTH`] is exceeded.
+    fn bump_depth(&mut self) -> Result<(), LangError> {
+        self.bump_depth_by(1)
+    }
+
+    /// Charges `cost` levels of nesting depth at once.
+    fn bump_depth_by(&mut self, cost: usize) -> Result<(), LangError> {
+        if self.depth + cost > MAX_NESTING_DEPTH {
+            return Err(LangError::ParseError {
+                line: self.line(),
+                msg: format!("Nesting too deep (limit is {MAX_NESTING_DEPTH} levels)"),
+            });
+        }
+        self.depth += cost;
+        Ok(())
     }
 
     fn advance(&mut self) -> Token {
@@ -388,6 +423,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt_block(&mut self) -> Result<Vec<Stmt>, LangError> {
+        let base_depth = self.depth;
+        self.bump_depth()?;
+        let res = self.parse_stmt_block_inner();
+        self.depth = base_depth;
+        res
+    }
+
+    fn parse_stmt_block_inner(&mut self) -> Result<Vec<Stmt>, LangError> {
         if !matches!(self.peek_kind(), TokenKind::Newline) {
             return self.parse_stmt_line();
         }
@@ -612,6 +655,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ui_block(&mut self) -> Result<Vec<UiStmt>, LangError> {
+        let base_depth = self.depth;
+        self.bump_depth()?;
+        let res = self.parse_ui_block_inner();
+        self.depth = base_depth;
+        res
+    }
+
+    fn parse_ui_block_inner(&mut self) -> Result<Vec<UiStmt>, LangError> {
         let mut stmts = Vec::new();
         if !matches!(self.peek_kind(), TokenKind::Newline) {
             self.parse_ui_stmt_into(&mut stmts)?;
@@ -875,7 +926,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, LangError> {
-        self.parse_range()
+        let base_depth = self.depth;
+        // Parenthesised / bracketed / argument sub-expressions walk the whole precedence ladder
+        // (about ten parser frames per level), so each one is charged double.
+        self.bump_depth_by(EXPR_DEPTH_COST)?;
+        let res = self.parse_range();
+        self.depth = base_depth;
+        res
     }
 
     fn parse_range(&mut self) -> Result<Expr, LangError> {
@@ -894,12 +951,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_or(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
         let mut left = self.parse_and()?;
         while matches!(
             self.peek_kind(),
             TokenKind::Kw(Keyword::Or) | TokenKind::PipePipe
         ) {
             let line = self.line();
+            self.bump_depth()?;
             self.advance();
             let right = self.parse_and()?;
             left = Expr::Binary {
@@ -909,16 +968,19 @@ impl<'a> Parser<'a> {
                 line,
             };
         }
+        self.depth = base_depth;
         Ok(left)
     }
 
     fn parse_and(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
         let mut left = self.parse_cmp()?;
         while matches!(
             self.peek_kind(),
             TokenKind::Kw(Keyword::And) | TokenKind::AmpAmp
         ) {
             let line = self.line();
+            self.bump_depth()?;
             self.advance();
             let right = self.parse_cmp()?;
             left = Expr::Binary {
@@ -928,10 +990,12 @@ impl<'a> Parser<'a> {
                 line,
             };
         }
+        self.depth = base_depth;
         Ok(left)
     }
 
     fn parse_cmp(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
         let mut left = self.parse_add()?;
         loop {
             let op = match self.peek_kind() {
@@ -944,6 +1008,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             let line = self.line();
+            self.bump_depth()?;
             self.advance();
             let right = self.parse_add()?;
             left = Expr::Binary {
@@ -953,10 +1018,12 @@ impl<'a> Parser<'a> {
                 line,
             };
         }
+        self.depth = base_depth;
         Ok(left)
     }
 
     fn parse_add(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
         let mut left = self.parse_mul()?;
         loop {
             let op = match self.peek_kind() {
@@ -965,6 +1032,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             let line = self.line();
+            self.bump_depth()?;
             self.advance();
             let right = self.parse_mul()?;
             left = Expr::Binary {
@@ -974,10 +1042,12 @@ impl<'a> Parser<'a> {
                 line,
             };
         }
+        self.depth = base_depth;
         Ok(left)
     }
 
     fn parse_mul(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
         let mut left = self.parse_unary()?;
         loop {
             let op = match self.peek_kind() {
@@ -987,6 +1057,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             let line = self.line();
+            self.bump_depth()?;
             self.advance();
             let right = self.parse_unary()?;
             left = Expr::Binary {
@@ -996,6 +1067,7 @@ impl<'a> Parser<'a> {
                 line,
             };
         }
+        self.depth = base_depth;
         Ok(left)
     }
 
@@ -1004,7 +1076,10 @@ impl<'a> Parser<'a> {
         match self.peek_kind() {
             TokenKind::Minus => {
                 self.advance();
+                let base_depth = self.depth;
+                self.bump_depth()?;
                 let expr = self.parse_unary()?;
+                self.depth = base_depth;
                 Ok(Expr::Unary {
                     op: UnaryOp::Neg,
                     expr: Box::new(expr),
@@ -1013,7 +1088,10 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Kw(Keyword::Not) | TokenKind::Bang => {
                 self.advance();
+                let base_depth = self.depth;
+                self.bump_depth()?;
                 let expr = self.parse_unary()?;
+                self.depth = base_depth;
                 Ok(Expr::Unary {
                     op: UnaryOp::Not,
                     expr: Box::new(expr),
@@ -1025,9 +1103,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
         let mut expr = self.parse_primary()?;
         loop {
             let line = self.line();
+            if matches!(self.peek_kind(), TokenKind::LBracket | TokenKind::Dot) {
+                self.bump_depth()?;
+            }
             match self.peek_kind() {
                 TokenKind::LBracket => {
                     self.advance();
@@ -1063,6 +1145,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
+        self.depth = base_depth;
         Ok(expr)
     }
 
@@ -1242,7 +1325,16 @@ impl<'a> Parser<'a> {
                     let mut sub_parser = Parser {
                         tokens: &toks,
                         pos: 0,
+                        depth: self.depth + INTERP_DEPTH_COST,
                     };
+                    if sub_parser.depth >= MAX_NESTING_DEPTH {
+                        return Err(LangError::ParseError {
+                            line: expr_line,
+                            msg: format!(
+                                "Nesting too deep (limit is {MAX_NESTING_DEPTH} levels)"
+                            ),
+                        });
+                    }
                     let expr = sub_parser.parse_expr()?;
                     if !sub_parser.is_eof() {
                         return Err(LangError::ParseError {

@@ -17,4 +17,8 @@ pub enum MatrixError {
     /// Requested factorization rank is invalid (for example, `0` or exceeding matrix bounds).
     #[error("invalid rank: {0}")]
     InvalidRank(usize),
+
+    /// An input value that must be finite (weight, scale, ...) was NaN or infinite.
+    #[error("non-finite value: {0}")]
+    NonFinite(String),
 }
