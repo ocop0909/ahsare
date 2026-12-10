@@ -311,9 +311,9 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
         let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
         let c_code = emit_bare_metal_c(&kernel);
         assert!(c_code.contains("#ifndef AHSARE_ITERS"));
-        assert!(c_code.contains("static uint32_t g_mask_lut[256][4];"));
-        assert!(c_code.contains("static uint32_t g_sign_lut[256][4];"));
-        assert!(c_code.contains("ahsare_init_t158_luts();"));
+        assert!(c_code.contains("_mm256_shuffle_epi8"));
+        assert!(c_code.contains("vqtbl1q_s8"));
+        assert!(c_code.contains("ahsare_tmac_block64"));
         assert!(c_code.contains("volatile double iter_sink = 0.0;"));
 
         let out_path = std::env::temp_dir().join(format!(
@@ -332,5 +332,76 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
         assert!(matches!(err, AiDslError::ClangFailed(_)));
 
         let _ = std::fs::remove_file(&multi.output_path);
+    }
+
+    #[test]
+    fn bare_metal_clang_zero_warnings_avx2_and_portable() {
+        let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
+        let c_code = emit_bare_metal_c(&kernel);
+        let c_path = std::env::temp_dir().join(format!(
+            "ahsare_ffn_werror_{}.c",
+            std::process::id()
+        ));
+        let bin_path = std::env::temp_dir().join(format!(
+            "ahsare_ffn_werror_bin_{}",
+            std::process::id()
+        ));
+        std::fs::write(&c_path, &c_code).unwrap();
+
+        let status_native = std::process::Command::new("clang")
+            .args([
+                "-std=c99",
+                "-O3",
+                "-march=native",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-DAHSARE_BATCH=3",
+                "-DAHSARE_DIM=65",
+                "-DAHSARE_HIDDEN=130",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .arg("-lm")
+            .output()
+            .unwrap();
+        assert!(
+            status_native.status.success(),
+            "native clang -Werror failed: {}",
+            String::from_utf8_lossy(&status_native.stderr)
+        );
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            let status_portable = std::process::Command::new("clang")
+                .args([
+                    "-std=c99",
+                    "-O3",
+                    "-mno-avx2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-DAHSARE_BATCH=3",
+                    "-DAHSARE_DIM=65",
+                    "-DAHSARE_HIDDEN=130",
+                ])
+                .arg(&c_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .arg("-lm")
+                .output()
+                .unwrap();
+            assert!(
+                status_portable.status.success(),
+                "portable -mno-avx2 clang -Werror failed: {}",
+                String::from_utf8_lossy(&status_portable.stderr)
+            );
+            let run_out = std::process::Command::new(&bin_path).output().unwrap();
+            assert!(run_out.status.success());
+        }
+
+        let _ = std::fs::remove_file(&c_path);
+        let _ = std::fs::remove_file(&bin_path);
     }
 }

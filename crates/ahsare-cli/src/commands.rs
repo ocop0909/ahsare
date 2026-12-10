@@ -57,8 +57,8 @@ pub type Result<T> = std::result::Result<T, CliError>;
 
 /// Prints bilingual usage and version information.
 pub fn print_help() {
-    println!("ahsare 2.1.0 - The Ahsare Programming Language & Workspace");
-    println!("Ahsare Programlama Dili ve Çalışma Alanı v2.1.0\n");
+    println!("ahsare 2.2.0 - The Ahsare Programming Language & Workspace");
+    println!("Ahsare Programlama Dili ve Çalışma Alanı v2.2.0\n");
     println!("Usage / Kullanım:");
     println!("  ahsare new <dir>                         Create a new Ahsare project / Yeni proje oluştur");
     println!("  ahsare check <file.ahs>                  Type check and verify an Ahsare source file / Kod kontrolü");
@@ -76,7 +76,7 @@ pub fn print_help() {
 }
 
 pub fn print_version() {
-    println!("ahsare 2.1.0");
+    println!("ahsare 2.2.0");
 }
 
 /// Creates a new Ahsare project directory with ahsare.toml and main.ahs, lowering to main.ahsr.

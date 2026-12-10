@@ -14,7 +14,7 @@ pub mod fused_ffn;
 pub mod lowrank;
 pub mod sparse;
 
-pub use bitmat::BitMat158;
+pub use bitmat::{active_simd_backend, BitMat158};
 pub use dense::DenseMatF32;
 pub use error::MatrixError;
 pub use fused_ffn::{rms_norm_row, silu, FusedFfnKernel, RMS_NORM_EPS};
@@ -352,5 +352,82 @@ mod tests {
         let mut exact_scratch = vec![0.0; 8];
         let mut empty_out = Vec::new();
         k.forward(&[], 0, &mut exact_scratch, &mut empty_out).unwrap();
+    }
+
+    fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+        assert_eq!(a.len(), b.len());
+        let mut dot = 0.0_f64;
+        let mut na = 0.0_f64;
+        let mut nb = 0.0_f64;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            let xf = x as f64;
+            let yf = y as f64;
+            dot += xf * yf;
+            na += xf * xf;
+            nb += yf * yf;
+        }
+        if na == 0.0 || nb == 0.0 {
+            return if na == 0.0 && nb == 0.0 { 1.0 } else { 0.0 };
+        }
+        dot / (na.sqrt() * nb.sqrt())
+    }
+
+    #[test]
+    fn test_bitmat158_tmac_simd_cosine_parity() {
+        assert!(!active_simd_backend().is_empty());
+
+        for &(rows, cols, batch) in &[(256usize, 512usize, 8usize), (37, 29, 5)] {
+            let dense = DenseMatF32::deterministic_init(rows, cols, 1234 + rows as u64);
+            let bitmat = BitMat158::from_f32_absmean(&dense.data, rows, cols).unwrap();
+            let x = make_deterministic_vec(batch * rows, 99 + cols as u64);
+
+            let mut exact = vec![0.0_f32; batch * cols];
+            bitmat.matmul_add_only(&x, batch, &mut exact).unwrap();
+
+            let mut tmac = vec![0.0_f32; batch * cols];
+            bitmat.matmul_tmac_simd(&x, batch, &mut tmac).unwrap();
+
+            let cos = cosine_similarity(&exact, &tmac);
+            assert!(
+                cos >= 0.998,
+                "BitMat158 T-MAC SIMD cosine similarity too low for ({rows}, {cols}, {batch}): {cos}"
+            );
+        }
+
+        // All-zero input must yield exact zeros.
+        let dense = DenseMatF32::deterministic_init(37, 29, 42);
+        let bitmat = BitMat158::from_f32_absmean(&dense.data, 37, 29).unwrap();
+        let x_zero = vec![0.0_f32; 5 * 37];
+        let mut tmac_zero = vec![99.0_f32; 5 * 29];
+        bitmat.matmul_tmac_simd(&x_zero, 5, &mut tmac_zero).unwrap();
+        assert_eq!(tmac_zero, vec![0.0_f32; 5 * 29]);
+    }
+
+    #[test]
+    fn test_fused_ffn_tmac_simd_parity() {
+        for &(dim, hidden, tile_size, batch) in &[(256usize, 512usize, 64usize, 8usize), (65, 150, 32, 3)] {
+            let w1_dense = DenseMatF32::deterministic_init(dim, hidden, 101 + dim as u64);
+            let w2_dense = DenseMatF32::deterministic_init(hidden, dim, 202 + hidden as u64);
+            let w1 = BitMat158::from_f32_absmean(&w1_dense.data, dim, hidden).unwrap();
+            let w2 = BitMat158::from_f32_absmean(&w2_dense.data, hidden, dim).unwrap();
+
+            let kernel = FusedFfnKernel::new(dim, hidden, tile_size, w1, w2).unwrap();
+            let x = make_deterministic_vec(batch * dim, 303 + batch as u64);
+
+            let mut scratch = vec![0.0_f32; batch * dim + tile_size];
+            let mut exact = vec![0.0_f32; batch * dim];
+            kernel.forward(&x, batch, &mut scratch, &mut exact).unwrap();
+
+            let mut tmac = vec![0.0_f32; batch * dim];
+            kernel
+                .forward_tmac_simd(&x, batch, &mut scratch, &mut tmac)
+                .unwrap();
+
+            let cos = cosine_similarity(&exact, &tmac);
+            assert!(
+                cos >= 0.995,
+                "FusedFfnKernel T-MAC SIMD cosine similarity too low for ({dim}, {hidden}, {tile_size}): {cos}"
+            );
+        }
     }
 }

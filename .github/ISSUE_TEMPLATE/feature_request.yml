@@ -1,0 +1,37 @@
+name: Feature Request
+description: Suggest an idea or enhancement for Ahsare
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      description: Select the category of the feature request
+      options:
+        - AI-DSL
+        - AVX2/NEON/GPU SIMD
+        - Studio IDE
+        - Compiler/JIT
+        - Runtime/P2P
+        - Governance/Docs
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation & Use Case
+      description: Why is this feature needed? What problem does it solve?
+    validations:
+      required: true
+  - type: textarea
+    id: sketch
+    attributes:
+      label: API / Syntax Sketch
+      description: Proposed code snippet, AI-DSL syntax, or API signature
+      placeholder: |
+        @bare @noalloc @tile(128)
+        fn attention[B,H,S,D](q:f16[B,H,S,D], k:f16[B,H,S,D], v:f16[B,H,S,D]) -> f16[B,H,S,D]:
+            ...
+    validations:
+      required: true

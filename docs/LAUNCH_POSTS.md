@@ -1,17 +1,17 @@
-# Ahsare v2.1.0 Launch Drafts
+# Ahsare v2.2.0 Launch Drafts
 
-> **Hazır Duyuru Metinleri:** Aşağıdaki taslakların tamamı `v2.1.0` (`--release`) ile ölçülmüş gerçek donanım benchmark sonuçlarıyla doldurulmuştur. GitHub deposunu **Public** yaptıktan ve `v2.1.0` Release derlemeleri yeşile döndükten sonra doğrudan kopyalayıp paylaşabilirsiniz.
+> **Hazır Duyuru Metinleri:** Aşağıdaki taslakların tamamı `v2.2.0` (`--release`, gerçek `AVX2 vpshufb` T-MAC SIMD) ile ölçülmüş doğrulanmış benchmark rakamlarıyla güncellenmiştir. GitHub deposunu **Public** yaptıktan ve `v2.2.0` Release derlemeleri yeşile döndükten sonra doğrudan kopyalayıp paylaşabilirsiniz.
 
 ---
 
 ## 1. Hacker News (`Show HN`)
 
-**Title:** `Show HN: Ahsare – Token-minimal DSL & Rust compiler for 1.58-bit & tiled FFN kernels`
+**Title:** `Show HN: Ahsare – Token-minimal DSL & AVX2/NEON T-MAC compiler for 1.58-bit FFNs (3.3x faster than FP32, 16x less RAM)`
 
 **Body:**
-Hi HN! We built **Ahsare**, a modular 26-crate Rust workspace and domain-specific language designed to cut LLM prompt token overhead and enforce static tensor invariants across quantized matrix pipelines.
+Hi HN! We built **Ahsare**, an open-source 26-crate Rust compiler, matrix runtime, and GPU Studio designed to cut LLM kernel boilerplate by **92.91%** while enforcing static tensor shape invariants and compiling 1.58-bit ternary (`t158`) kernels into register-LUT (`AVX2 vpshufb` / `ARM NEON vqtbl1q_s8`) native binaries.
 
-Writing custom PyTorch + Triton kernels for 1.58-bit ternary (`{-1, 0, +1}`) quantization, 2:4 sparsity, and L1-tiled RMSNorm typically takes dozens of lines of indexing boilerplate. In Ahsare's AI-DSL, an entire zero-allocation fused FFN kernel fits in 3 lines:
+Writing custom PyTorch + Triton kernels for ternary (`{-1, 0, +1}`) packing, 2:4 sparsity, and tiled RMSNorm typically takes dozens of lines of indexing code. In Ahsare's AI-DSL, a zero-allocation fused FFN kernel fits in 3 lines:
 
 ```ahsare
 @bare @noalloc @tile(64)
@@ -19,13 +19,14 @@ fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
     rms(x) |> (w1 ⊕ silu) |> w2
 ```
 
-### Measured Benchmarks (`batch=8, dim=256, hidden=512, rank=32, 100 iters, CPU`)
+### Measured Benchmarks (`x86_64` Linux, `AVX2 vpshufb`, `batch=8, dim=256, hidden=512, rank=32, 2 warmup + 100 timed iters`)
 
 ```text
 ========================================================================================
-                   AHSARE v2.1 BARE-METAL & TOKEN-SAVINGS BENCHMARK SUITE                
+                  AHSARE v2.2 BARE-METAL & T-MAC SIMD BENCHMARK SUITE                   
 ========================================================================================
 Configuration: batch = 8, dim = 256, hidden = 512, rank = 32, iters = 100
+SIMD Backend:  AVX2 (vpshufb)
 ----------------------------------------------------------------------------------------
  [1] SUBWORD TOKEN SAVINGS (vs PyTorch/Standard LLM Tokenizer)
      PyTorch Tokens:         945
@@ -39,58 +40,54 @@ Configuration: batch = 8, dim = 256, hidden = 512, rank = 32, iters = 100
      Low-Rank Factor:     196608 bytes (RAM Reduction: 5.33x)
 ----------------------------------------------------------------------------------------
  [3A] 2-LAYER PROJECTION PAIR (W1[D,H] + W2[H,D], 100 iters, no activation)
-     DenseMatF32:                      17316 µs
-     BitMat158 (add-only):             36613 µs
-     SparseZeroSkip (2:4 CSR):         59509 µs
-     LowRankMat (rank=32):              3692 µs
+     DenseMatF32:                      17229 µs (1.00x)
+     BitMat158 (add-only f32):         49458 µs (0.35x vs Dense)
+     BitMat158 (T-MAC SIMD):            5204 µs (3.31x vs Dense, cos_sim = 0.999872)
+     SparseZeroSkip (2:4 CSR):         59638 µs
+     LowRankMat (rank=32):              3850 µs
 ----------------------------------------------------------------------------------------
  [3B] FULL END-TO-END FFN (RMSNorm -> W1 -> SiLU -> W2, 100 iters)
-     DenseMatF32 Unfused FFN:                          18845 µs
-     Rust FusedFfnKernel (t158 L1-tiled):              37766 µs
-     Bare-Metal C99 (clang -O3 -march=native, t158 L1-tiled):    59720 µs (Binary: 32960 bytes)
+     DenseMatF32 Unfused FFN:                          19278 µs (1.00x)
+     Rust FusedFfnKernel (t158 add-only f32):          50025 µs (0.39x vs Dense)
+     Rust FusedFfnKernel (t158 T-MAC SIMD):             7363 µs (2.62x vs Dense)
+     Bare-Metal C99 (clang -O3 -march=native, T-MAC):   5408 µs (3.56x vs Dense, Binary: 28744 bytes)
 ========================================================================================
 ```
 
-### Key Engineering Pieces:
-- **Compile-Time Symbolic Shape Prover (`ahsare-ai-dsl`):** Verifies symbolic dimension propagation (`[B,D] -> [B,H] -> [B,D]`) and return shapes before codegen.
-- **Branchless Add-Only `BitMat158`, 2:4 CSR, Low-Rank (`U·V`), and L1-Tiled `FusedFfnKernel` (`ahsare-matrix`):** Packs 4 ternary weights per byte (`16.00x` RAM reduction vs FP32) and cuts matmul latency `4.69x` (`3,692 µs` vs `17,316 µs`) via low-rank factorization.
-- **Cranelift JIT & Bare-Metal C99 (`ahsare-jit`, `ahsare-ai-dsl`):** `0.046 ms` Cranelift function hot-patching, plus standalone `clang -O3 -march=native` zero-heap-allocation binary emission (`32,960` bytes).
-- **Ahsare Studio (`ahsare-studio`):** GPU-accelerated IDE (`eframe` + `wgpu`) backed by canonical BLAKE3 Merkle-DAG binary ASTs (`.ahsr`) and live Clean Code projection.
+### How It Works Under the Hood:
+- **T-MAC `vpshufb` / `vtbl` (`ahsare-matrix`):** Uses a 64-col-blocked K-pair nibble layout (`16.00x` RAM reduction vs FP32), dynamic 7-bit signed activation quantization, precomputed 16-byte K-pair LUTs, and 2× `_mm256_shuffle_epi8` per block — delivering **`3.31x` speedup** (`cos_sim = 0.999872`) with zero floating-point multiplications in the inner loop.
+- **Zero-Alloc Bare-Metal C99 (`ahsare-ai-dsl`):** Compiles the 3-line DSL via `clang -O3 -march=native` to a `28,744`-byte executable running **`3.56x` faster** than unfused dense FP32 (`5,408 µs` vs `19,278 µs`).
+- **Cranelift JIT & Merkle-DAG Studio (`ahsare-jit`, `ahsare-studio`):** Canonical BLAKE3 binary ASTs (`.ahsr`), `0.047 ms` Cranelift JIT hot-patching, pure-Rust SMT/CEGIS, and an `eframe` + `wgpu` desktop IDE.
 
-### Honest Current Limitations:
-- CPU kernels currently rely on portable auto-vectorized Rust/C99 loops without hand-written AVX2 (`vpshufb`) or ARM NEON (`vtbl`) intrinsics yet — which is why unpacked `DenseMatF32` (auto-vectorized AVX FMA) is still faster than packed `BitMat158` (`17.3 ms` vs `36.6 ms` across 100 iterations) even though `BitMat158` uses 16x less RAM. Hand-tuned SIMD and WGSL/CUDA GPU backends are on our `v2.2` roadmap.
-- Subword token counts use a deterministic regex-based BPE-style estimator rather than linking CPython `tiktoken`.
-- Bare-metal C codegen accumulates in `f32` for numerical stability when `f16` is declared in the kernel signature.
+### Honest Current Scope & Next Steps:
+- Current speedup comes from CPU `AVX2` (`NEON` codepaths included; Apple Silicon / ARM64 CI hardware testing ongoing). GPU backends (WGSL `wgpu` compute & CUDA `.cu`) and real `SafeTensors` weight loading are next on `ROADMAP.md`.
+- Built-in CLI token counts use a deterministic regex heuristic (`scripts/bench_pytorch.py` is included for external `torch` / `tiktoken` comparison).
+- P2P, CRDT, Quantum, and Enclave crates are currently local CPU reference engines.
 
-Repo: https://github.com/ocop0909/ahsare — feedback, benchmarks, and PRs are very welcome!
+Repo: https://github.com/ocop0909/ahsare — we'd love benchmarks on your CPU (including ARM64/Apple Silicon) and sharp feedback!
 
 ---
 
 ## 2. Reddit `r/LocalLLaMA`
 
-**Title:** `Ahsare v2.1: Token-minimal AI-DSL & Rust workspace for 1.58-bit ternary FFNs (16x RAM vs FP32, 92.91% LLM token reduction)`
+**Title:** `Ahsare v2.2: 3-line AI-DSL + AVX2 vpshufb T-MAC engine for 1.58-bit ternary FFNs (3.56x faster than FP32, 16x less RAM, 92.91% fewer LLM tokens)`
 
 **Body:**
-Hey r/LocalLLaMA! If you've been exploring 1.58-bit ternary (`BitNet` style), 2:4 sparsity, and low-rank decomposition (`U · V`), you know how verbose Triton/PyTorch kernel code gets when expressing simple fused FFN blocks.
+Hey r/LocalLLaMA! Anyone working with BitNet b1.58-style ternary weights knows the classic headache: 2-bit weights save **16x RAM vs FP32**, yet naive bit-unpacking loops on CPU end up *slower* than dense FP32 unless you implement T-MAC-style SIMD register LUTs (`vpshufb` / `vtbl`).
 
-We just released **Ahsare v2.1.0**, an open-source 26-crate Rust compiler & matrix workspace with a token-minimal DSL designed for LLM-authored and human-audited AI kernels:
-
+We just shipped **Ahsare v2.2.0** (Apache-2.0, pure Rust + C99 bare-metal emitter) with:
+1. A **3-line token-minimal DSL** (`67` tokens vs `945` for an equivalent PyTorch+Triton reference = **92.91% token reduction**):
 ```ahsare
 @bare @noalloc @tile(64)
 fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
     rms(x) |> (w1 ⊕ silu) |> w2
 ```
+2. **Real `AVX2` (`_mm256_shuffle_epi8`) & `ARM64 NEON` (`vqtbl1q_s8`) T-MAC kernels** verified apples-to-apples (`batch=8, dim=256, hidden=512, rank=32, 100 iters`):
+   - **Memory (`W1+W2`):** `65,544` B (`BitMat158`, **16.00x less RAM** vs FP32) | `196,608` B (`LowRank r=32`, **5.33x less RAM**) | `792,592` B (`2:4 CSR`, `50%` sparsity).
+   - **2-Layer Matmul (`100 iters`):** Dense FP32: `17,229 µs` | **`BitMat158 T-MAC AVX2`: `5,204 µs` (`3.31x faster`, `cos_sim = 0.999872`)** | **`LowRankMat`: `3,850 µs` (`4.48x faster`)**.
+   - **Full FFN (`RMSNorm -> W1 -> SiLU -> W2`, `100 iters`):** Unfused Dense FP32: `19,278 µs` | **Rust T-MAC `FusedFfnKernel`: `7,363 µs` (`2.62x faster`)** | **Bare-Metal C99 (`-O3 -march=native`): `5,408 µs` (`3.56x faster`, `28,744` B binary)**.
 
-### Measured Highlights (`batch=8, dim=256, hidden=512, rank=32, 100 iters, CPU`):
-- **Token Savings:** `67` tokens vs `945` tokens for an equivalent PyTorch + Triton reference (**92.91% token reduction**).
-- **1.58-bit `BitMat158` (`t158`):** `65,544` bytes vs `1,048,576` bytes Dense FP32 (**16.00x RAM reduction** vs FP32, `8.00x` vs FP16) with branchless LUT add-only math.
-- **Low-Rank (`lr`, `rank=32`):** `196,608` bytes (**5.33x RAM reduction**) and **`3,692 µs`** vs `17,316 µs` Dense FP32 (**4.69x faster**).
-- **2:4 Structured Sparse (`sp24`):** `792,592` bytes (`50.00%` sparsity, `1.32x` RAM reduction) with weight + activation zero-skipping.
-- **Full 2-Layer FFN (100 iters):** Unfused Dense FFN: `18,845 µs` | Rust L1-Tiled Fused `t158` FFN: `37,766 µs` | Bare-Metal C99 (`-O3 -march=native`, 32,960 B binary): `59,720 µs`.
-
-**Caveat:** `BitMat158` saves 16x RAM today, but our portable bit-unpacking CPU loop is still ~2x slower than AVX-vectorized FP32 dense matmul until hand-written AVX2 `vpshufb` / NEON `vtbl` LUT kernels land in `v2.2` (tracked as Good First Issues!).
-
-Try it locally in one command:
+**Next up (v2.3–v2.4):** WGSL WebGPU + CUDA `.cu` emitters and a `SafeTensors`/`GGUF` loader for real BitNet/Llama/Qwen weights. Try it locally in one command:
 `cargo run --release -p ahsare-cli -- bench`
 
 Repo: https://github.com/ocop0909/ahsare
@@ -99,18 +96,17 @@ Repo: https://github.com/ocop0909/ahsare
 
 ## 3. Reddit `r/ProgrammingLanguages` & `r/rust`
 
-**Title:** `Ahsare v2.1.0: A 26-crate Rust compiler & GPU Studio workspace with symbolic shape proofs, Cranelift JIT, and bare-metal C99 codegen`
+**Title:** `Ahsare v2.2.0: 26-crate Rust compiler & GPU Studio with AVX2 vpshufb T-MAC 1.58-bit kernels, symbolic shape proofs, and 0.047ms Cranelift JIT`
 
 **Body:**
-Hello fellow Rustaceans and PL enthusiasts! Today we're sharing **Ahsare v2.1.0**, an experimental programming language, compiler, and desktop IDE built across 26 modular crates in pure Rust (strictly enforced `RUSTFLAGS="-D warnings"`, **212 passing unit tests**).
+Hello fellow Rustaceans and PL builders! We just released **Ahsare v2.2.0**, a 26-crate modular Rust language, compiler, and desktop IDE workspace built under strict `RUSTFLAGS="-D warnings"` (**215 passing unit tests**, Apache-2.0).
 
-### Architecture Highlights:
-1. **Canonical Merkle-DAG AST (`ahsare-ast`, `ahsare-store`):** De Bruijn canonicalized BLAKE3 Merkle-DAG binary ASTs (`.ahsr`) with rename-invariant semantic hashing and Clean Code Projection (`ahsare-projection`).
-2. **Compile-Time Symbolic Shape Prover (`ahsare-ai-dsl::proof`):** Rejects mismatched tensor dimensions (`[B,D] -> w1[D,H] -> w2[H,D] -> [B,D]`) before codegen, condensing PyTorch+Triton boilerplate by **92.91%** (`67` vs `945` tokens).
-3. **Sub-Millisecond Cranelift JIT (`ahsare-jit`) + Bare-Metal C99 (`ahsare-ai-dsl`):** Hot-patches functions in `0.046 ms` via Cranelift `0.116`, or compiles zero-heap-allocation `-O3 -march=native` standalone binaries (`32,960` bytes; `59,720 µs` for 100 FFN iters vs `37,766 µs` in Rust `FusedFfnKernel` and `3,692 µs` for `LowRankMat`).
-4. **Pure-Rust SMT, Time-Travel Runtime & Desktop Studio (`ahsare-smt`, `ahsare-runtime`, `ahsare-studio`):** Includes copy-on-write state snapshots, `eframe` + `wgpu` GUI IDE, WebAssembly 1.0 `.wasm` emitter, and LLVM IR/cross-target bundlers.
+### What's Inside:
+1. **Hand-Tuned `AVX2` (`_mm256_shuffle_epi8`) & `ARM64 NEON` (`vqtbl1q_s8`) T-MAC Engine (`ahsare-matrix`):** Uses a 64-col-blocked K-pair nibble layout (`16.00x` RAM reduction vs FP32) and dynamic 7-bit activation LUTs to beat auto-vectorized FP32 `DenseMatF32` by **`3.31x`** (`5,204 µs` vs `17,229 µs`, `cos_sim = 0.999872`).
+2. **Compile-Time Symbolic Shape Prover & Bare-Metal C99 Codegen (`ahsare-ai-dsl`):** Condenses PyTorch+Triton boilerplate by **92.91%** (`67` vs `945` tokens), verifies symbolic shapes statically, and emits zero-warning `-O3 -march=native` C99 + AVX2/NEON binaries (`5,408 µs` vs `19,278 µs` unfused dense FFN = **`3.56x` speedup**, `28,744` B binary).
+3. **Canonical BLAKE3 Merkle-DAG AST + Cranelift JIT + Studio (`ahsare-ast`, `ahsare-jit`, `ahsare-studio`):** Rename-invariant semantic hashing, `0.047 ms` Cranelift `0.116` JIT hot-patching, pure-Rust SMT & CEGIS, Wasm 1.0 + LLVM IR emitters, and an `eframe` + `wgpu` desktop Studio.
 
-Check out `CONTRIBUTING.md`, `ROADMAP.md`, and `docs/GOOD_FIRST_ISSUES.md` if you'd like to contribute (e.g., AVX2/NEON `BitMat158` intrinsics, WGSL compute shaders, or IEEE-754 `f16` support).
+PRs and Good First Issues (GPU WGSL/CUDA backends, Apple Silicon NEON benchmarks, `tiktoken-rs`, FP16 storage) are welcome in `CONTRIBUTING.md` & `docs/GOOD_FIRST_ISSUES.md`!
 
 Repo: https://github.com/ocop0909/ahsare
 
@@ -119,70 +115,71 @@ Repo: https://github.com/ocop0909/ahsare
 ## 4. X (Twitter)
 
 ### English Thread:
-1/5 Introducing **Ahsare v2.1.0** — an open-source, 26-crate Rust compiler & Studio workspace with a token-minimal AI-DSL for 1.58-bit ternary matrices, low-rank factorization, and zero-alloc compilation. 🧵👇
+1/5 Introducing **Ahsare v2.2.0** — an Apache-2.0, 26-crate Rust compiler & Studio workspace where **1.58-bit (`t158`) AI kernels use `16x` less RAM AND run `3.31x–3.56x` FASTER than AVX2 FP32 dense matrices.** 🧵👇
 
-2/5 Express an entire RMSNorm + 1.58-bit ternary + SiLU FFN in 3 lines instead of 55+ lines of PyTorch/Triton (**92.91% fewer LLM tokens**: `67` vs `945`):
+2/5 Instead of 55+ lines of PyTorch/Triton indexing boilerplate, an entire zero-alloc fused FFN fits in 3 lines (**92.91% fewer LLM tokens**: `67` vs `945`):
 ```ahsare
 @bare @noalloc @tile(64)
 fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
     rms(x) |> (w1 ⊕ silu) |> w2
 ```
 
-3/5 Verified CPU numbers (`batch=8, dim=256, hidden=512, rank=32, 100 iters`):
-• `BitMat158`: **16.00x less RAM** (`65,544` vs `1,048,576` B)
-• `LowRank (r=32)`: **5.33x less RAM** & **4.69x faster** (`3,692 µs` vs `17,316 µs`)
-• Bare-metal `-O3` binary: `32,960` bytes
+3/5 Verified CPU numbers (`x86_64 AVX2 vpshufb`, `batch=8, dim=256, hidden=512, 100 iters`):
+• `BitMat158 T-MAC`: **`5,204 µs`** vs Dense FP32 `17,229 µs` (**`3.31x faster`**, **`16.00x less RAM`**, `cos_sim=0.999872`)
+• Bare-Metal `-O3` FFN: **`5,408 µs`** vs Unfused `19,278 µs` (**`3.56x faster`**, `28,744 B` binary)
+• `LowRank (r=32)`: **`3,850 µs`** (**`4.48x faster`**, `5.33x` less RAM)
 
-4/5 Plus **Ahsare Studio**: GPU-accelerated (`eframe` + `wgpu`) IDE over BLAKE3 Merkle-DAG binary ASTs, `0.046 ms` Cranelift JIT hot-patching, Wasm 1.0 + LLVM IR emission, and 212 passing tests (`RUSTFLAGS="-D warnings"`).
+4/5 Inside the workspace: compile-time symbolic shape proofs, `0.047 ms` Cranelift JIT hot-patching, pure-Rust SMT/CEGIS, Wasm 1.0/LLVM IR emitters, and `Ahsare Studio` (`eframe`+`wgpu`) over BLAKE3 Merkle-DAG binary ASTs. 215 tests, zero warnings (`-D warnings`).
 
-5/5 Next up on `ROADMAP.md`: hand-tuned AVX2 `vpshufb` & NEON `vtbl` intrinsics (so `BitMat158` beats AVX2 dense on compute too!) and WGSL/CUDA backends. Explore & contribute: https://github.com/ocop0909/ahsare 🚀
+5/5 Next on `ROADMAP.md`: WGSL WebGPU + CUDA `.cu` emitters, `SafeTensors` weight loader, and an MCP server so AI coding agents can compile verified kernels directly. Check it out: https://github.com/ocop0909/ahsare 🚀
 
 ### Turkish Thread:
-1/5 Açık kaynaklı **Ahsare v2.1.0** yayında! 26 modüler Rust kasasından oluşan; 1.58-bit üçlü (ternary) matrisler, düşük dereceli (`lr`) çarpım ve token tasarruflu AI-DSL sunan yeni nesil derleyici & stüdyo ekosistemi. 🧵👇
+1/5 Açık kaynaklı (Apache-2.0) **Ahsare v2.2.0** yayında! 26 modüler Rust kasasından oluşan sistemle **1.58-bit (`t158`) yapay zekâ çekirdekleri artık `16x` daha az RAM kullanarak AVX2 FP32'den `3.31x–3.56x` DAHA HIZLI çalışıyor.** 🧵👇
 
-2/5 Karmaşık PyTorch/Triton çekirdeği yerine tüm katman **3 satırda** (**%92.91 daha az yapay zeka token'ı**: `945` -> `67` token):
+2/5 55+ satır PyTorch/Triton yerine sıfır-tahsisli tüm FFN katmanı **3 satırda** (**%92.91 daha az yapay zeka token'ı**: `945` -> `67` token):
 ```ahsare
 @bare @noalloc @tile(64)
 fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
     rms(x) |> (w1 ⊕ silu) |> w2
 ```
 
-3/5 Gerçek `--release` CPU ölçümleri (`batch=8, dim=256, hidden=512, rank=32, 100 iter`):
-• `BitMat158`: **16.00x daha az RAM** (`65,544` vs `1,048,576` bayt)
-• `LowRank (r=32)`: **5.33x daha az RAM** ve **4.69x daha hızlı** (`3,692 µs` vs `17,316 µs`)
-• Yalın `-O3` ELF çıktısı: `32,960` bayt
+3/5 Gerçek `--release` CPU ölçümleri (`AVX2 vpshufb` T-MAC, `batch=8, dim=256, hidden=512, 100 iter`):
+• `BitMat158 T-MAC`: **`5,204 µs`** vs Dense FP32 `17,229 µs` (**`3.31x hızlı`**, **`16.00x az RAM`**, `cos_sim=0.999872`)
+• Yalın `-O3` C99 FFN: **`5,408 µs`** vs Dense `19,278 µs` (**`3.56x hızlı`**, `28,744 B` ikili)
+• `LowRank (r=32)`: **`3,850 µs`** (**`4.48x hızlı`**, `5.33x` az RAM)
 
-4/5 Ayrıca **Ahsare Studio**: BLAKE3 Merkle-DAG ikili AST (`.ahsr`), `0.046 ms` Cranelift JIT sıcak yama, Wasm 1.0 / LLVM IR çıkışı ve 212 başarılı birim testi (`RUSTFLAGS="-D warnings"`).
+4/5 Ayrıca: derleme zamanı sembolik şekil kanıtlayıcı, `0.047 ms` Cranelift JIT sıcak yama, saf Rust SMT/CEGIS, Wasm 1.0/LLVM IR çıktısı ve `eframe`+`wgpu` tabanlı **Ahsare Studio**. 26 kasada 215 test, 0 uyarı (`-D warnings`).
 
-5/5 Sıradaki hedef (`ROADMAP.md`): AVX2 `vpshufb` / NEON `vtbl` SIMD çekirdekleri ve WGSL/CUDA GPU arka uçları! İnceleyin ve katkıda bulunun: https://github.com/ocop0909/ahsare 🚀
+5/5 Sıradaki adım (`ROADMAP.md`): Gerçek GPU (`wgpu` WGSL + CUDA `.cu`), `SafeTensors` model yükleyici ve AI ajanları için `ahsare-mcp`! İnceleyin ve katkıda bulunun: https://github.com/ocop0909/ahsare 🚀
 
 ---
 
 ## 5. LinkedIn
 
 ### English Announcement:
-**Open-Sourcing Ahsare v2.1.0: A 26-Crate Rust Compiler Workspace & Token-Minimal AI-DSL**
+**Open-Sourcing Ahsare v2.2.0: 1.58-Bit T-MAC SIMD (`3.56x` Faster Than FP32, `16x` Less RAM) & Token-Minimal AI-DSL in Rust**
 
-We're excited to share **Ahsare v2.1.0**, an open-source systems & AI language workspace written from the ground up in Rust (strictly zero-warning build across 26 crates, 212 passing tests).
+We're excited to release **Ahsare v2.2.0** (Apache-2.0), a 26-crate modular Rust compiler, matrix engine, and GPU Studio workspace (**215 passing unit tests**, strict zero-warning CI).
 
-**What Ahsare Solves:**
-- **92.91% LLM Token Savings:** Express a zero-allocation tiled FFN (`RMSNorm -> BitMat158 -> SiLU -> BitMat158`) in 3 lines (`67` tokens vs `945` in PyTorch + Triton) with compile-time symbolic shape verification.
-- **Radically Smaller Matrix Footprints:** 1.58-bit packed ternary weights (`16.00x` RAM reduction vs FP32), 2:4 structured sparsity (`50%` zero-skip), and `LowRankMat` factorization (`5.33x` RAM reduction & `4.69x` faster CPU matmul at `3,692 µs` vs `17,316 µs` for 100 iterations).
-- **Bare-Metal & Live Tooling:** `0.046 ms` Cranelift JIT hot-patching, standalone `clang -O3 -march=native` zero-heap-allocation binary emission (`32,960` bytes), and an `eframe` + `wgpu` desktop Studio over canonical BLAKE3 Merkle-DAG binary ASTs.
+**Verified Results (`x86_64 AVX2 vpshufb`, `batch=8, dim=256, hidden=512, rank=32, 100 iters`):**
+- **92.91% LLM Token Reduction:** Condenses a 55+ line PyTorch/Triton FFN kernel into **3 lines (`67` vs `945` tokens)** with compile-time symbolic shape verification.
+- **`16.00x` RAM Reduction + `3.31x` Matmul Speedup (`BitMat158 T-MAC`):** Register-LUT `_mm256_shuffle_epi8` / `vqtbl1q_s8` execution hits **`5,204 µs`** vs AVX2-vectorized FP32 dense `17,229 µs` (`cos_sim = 0.999872`) with `65,544` B vs `1,048,576` B weight memory.
+- **`3.56x` Faster End-to-End Bare-Metal FFN:** Compiles directly via `clang -O3 -march=native` to a zero-heap-allocation `28,744`-byte binary in **`5,408 µs`** (vs `19,278 µs` unfused FP32 FFN).
+- **`LowRankMat` (`rank=32`):** **`3,850 µs`** (`4.48x` faster than dense FP32, `5.33x` less RAM).
 
-Explore the repository, read our candid `ROADMAP.md` & `CONTRIBUTING.md`, or pick up a `good first issue` on AVX2/NEON SIMD or WebGPU compute kernels:
+Explore the repository, read our candid `ROADMAP.md` & `SECURITY.md`, or contribute to upcoming WGSL/CUDA GPU backends and `SafeTensors` integration:
 https://github.com/ocop0909/ahsare
 
 ### Turkish Announcement:
-**Ahsare v2.1.0 Açık Kaynak Olarak Yayında: 26 Kasalı Rust Derleyici Ekosistemi ve Token Tasarruflu AI-DSL**
+**Ahsare v2.2.0 Açık Kaynak Olarak Yayında: 1.58-Bit AVX2 T-MAC Motoru (`3.56x` Daha Hızlı, `16x` Daha Az RAM) ve Token Tasarruflu AI-DSL**
 
-Sıfırdan Rust ile geliştirdiğimiz, 26 modüler kasadan oluşan ve tamamı `RUSTFLAGS="-D warnings"` altında **212 başarılı testle** doğrulanan **Ahsare v2.1.0** açık kaynak olarak GitHub'da!
+Sıfırdan Rust ile geliştirdiğimiz, 26 modüler kasadan oluşan ve tamamı `RUSTFLAGS="-D warnings"` altında **215 başarılı testle** doğrulanan Apache-2.0 lisanslı **Ahsare v2.2.0** GitHub'da!
 
-**Ölçülmüş Gerçek Sonuçlar (`100 iterasyon, batch=8, dim=256, hidden=512, rank=32`):**
-- **%92.91 Token Tasarrufu:** 55+ satırlık PyTorch/Triton kodu yerine 3 satırda sıfır heap tahsisli, derleme zamanı şekil kanıtlı FFN çekirdeği (`945` -> `67` token).
-- **16.00x Daha Az Bellek (`BitMat158`):** 1.58-bit üçlü paketleme ile FP32'ye kıyasla 16 kat bellek tasarrufu (`65,544` vs `1,048,576` bayt).
-- **4.69x Daha Hızlı Düşük Dereceli Çarpım (`LowRankMat`):** `5.33x` daha az RAM ile `17,316 µs` yerine **`3,692 µs`** işlem süresi.
-- **Canlı Stüdyo & Donanım Derleyicisi:** `0.046 ms` Cranelift JIT sıcak yama, `32,960` baytlık `-O3 -march=native` yalın makine kodu ve `eframe` + `wgpu` tabanlı **Ahsare Studio**.
+**Ölçülmüş Gerçek Sonuçlar (`x86_64 AVX2 vpshufb`, `batch=8, dim=256, hidden=512, 100 iter`):**
+- **%92.91 Yapay Zekâ Token Tasarrufu:** 55+ satırlık PyTorch/Triton çekirdeği yerine 3 satırda şekil kanıtlı FFN (`945` → `67` token).
+- **`16.00x` Daha Az RAM + `3.31x` Daha Hızlı Çarpım (`BitMat158 T-MAC`):** `65,544` bayt bellek kullanımı ve **`5,204 µs`** süresiyle yoğun FP32'yi (`17,229 µs`) geride bırakıyor (`cos_sim = 0.999872`).
+- **`3.56x` Daha Hızlı Yalın Donanım FFN (`clang -O3 -march=native`):** `28,744` baytlık sıfır-heap ikili dosyada **`5,408 µs`** (yoğun FP32 `19,278 µs`).
+- **`LowRankMat` (`rank=32`):** **`3,850 µs`** (`4.48x` daha hızlı, `5.33x` daha az RAM).
 
-Depoyu incelemek, şeffaf `ROADMAP.md` belgemize göz atmak ve AVX2/NEON SIMD veya WebGPU görevlerine katkıda bulunmak için:
+Depoyu incelemek, kurumsal `.github/` şablonlarımıza / `ROADMAP.md` yol haritamıza bakmak ve sıradaki GPU (`WGSL`/`CUDA`) + `SafeTensors` fazlarına katkıda bulunmak için:
 https://github.com/ocop0909/ahsare

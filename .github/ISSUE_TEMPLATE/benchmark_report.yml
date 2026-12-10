@@ -1,0 +1,42 @@
+name: Benchmark Report
+description: Share hardware benchmark results from cargo run --release -p ahsare-cli -- bench
+title: "[Benchmark]: "
+labels: ["benchmark"]
+body:
+  - type: input
+    id: hardware
+    attributes:
+      label: CPU / GPU Hardware Model
+      description: e.g. AMD Ryzen 9 7950X, Apple M3 Max, Intel Core i9-14900K, NVIDIA RTX 4090
+      placeholder: AMD Ryzen 9 7950X / 64GB DDR5
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: Operating System & Kernel
+      description: e.g. Ubuntu 24.04 LTS (Linux 6.8), macOS 14.5
+      placeholder: Ubuntu 24.04 LTS
+    validations:
+      required: true
+  - type: input
+    id: rustc_version
+    attributes:
+      label: Rust & Cargo Version
+      description: e.g. rustc 1.85.0-nightly (abc123xyz 2024-12-01)
+      placeholder: rustc 1.80.0
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Benchmark Output Table
+      description: Paste the exact output of cargo run --release -p ahsare-cli -- bench
+      placeholder: |
+        +--------------------------+-----------------+-----------------+
+        | Kernel                   | PyTorch/Triton  | Ahsare v2.0     |
+        +--------------------------+-----------------+-----------------+
+        | FFN (RMSNorm+SiLU)       | 142.5 µs        | 18.2 µs         |
+        +--------------------------+-----------------+-----------------+
+    validations:
+      required: true

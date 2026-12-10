@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contributing Guide
+    url: https://github.com/ocop0909/ahsare/blob/main/CONTRIBUTING.md
+    about: Learn how to contribute code, report bugs, and run benchmarks.
+  - name: Roadmap & Milestones
+    url: https://github.com/ocop0909/ahsare/blob/main/ROADMAP.md
+    about: Explore planned architectural milestones and future releases.
+  - name: Good First Issues
+    url: https://github.com/ocop0909/ahsare/blob/main/docs/GOOD_FIRST_ISSUES.md
+    about: Find beginner-friendly tasks and get started with Ahsare.

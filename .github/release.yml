@@ -1,0 +1,28 @@
+changelog:
+  exclude:
+    labels:
+      - "skip-changelog"
+      - "duplicate"
+      - "invalid"
+      - "question"
+  categories:
+    - title: "AI-DSL & Matrix Engines"
+      labels:
+        - "AI-DSL"
+        - "ahsare-ai-dsl"
+        - "ahsare-matrix"
+    - title: "Compilers & JIT"
+      labels:
+        - "ahsare-jit"
+        - "ahsare-lang"
+        - "AVX2/NEON/GPU SIMD"
+    - title: "Studio & CLI"
+      labels:
+        - "ahsare-studio"
+        - "ahsare-cli"
+        - "Studio IDE"
+    - title: "Governance & Docs"
+      labels:
+        - "documentation"
+        - "governance"
+        - "good first issue"

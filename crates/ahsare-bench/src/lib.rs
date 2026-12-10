@@ -1,4 +1,4 @@
-//! Ahsare v2.1 benchmark suite and performance reporting.
+//! Ahsare v2.2 benchmark suite and performance reporting.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -8,11 +8,13 @@ use ahsare_ai_dsl::{
     AHSARE_FFN_V2, PYTORCH_FFN_REF,
 };
 use ahsare_matrix::{
-    rms_norm_row, silu, BitMat158, DenseMatF32, FusedFfnKernel, LowRankMat, SparseZeroSkipMat,
+    active_simd_backend, rms_norm_row, silu, BitMat158, DenseMatF32, FusedFfnKernel, LowRankMat,
+    SparseZeroSkipMat,
 };
 
-/// Comprehensive benchmark report comparing dense baseline matrices, 1.58-bit ternary,
-/// sparse zero-skip, low-rank factorized, fused FFN kernels, and bare-metal compiled C binaries.
+/// Comprehensive benchmark report comparing dense baseline matrices, 1.58-bit ternary
+/// (add-only & T-MAC SIMD), sparse zero-skip, low-rank factorized, fused FFN kernels,
+/// and bare-metal compiled C binaries.
 #[derive(Clone, Debug)]
 pub struct BenchmarkSuiteReport {
     /// Batch size (`B`).
@@ -47,6 +49,8 @@ pub struct BenchmarkSuiteReport {
     pub dense_us: u64,
     /// Elapsed time (µs) for `BitMat158` add-only 2-layer projection pair.
     pub t158_us: u64,
+    /// Elapsed time (µs) for `BitMat158` T-MAC SIMD 2-layer projection pair.
+    pub t158_tmac_us: u64,
     /// Elapsed time (µs) for `SparseZeroSkipMat` 2:4 CSR 2-layer projection pair.
     pub sparse_us: u64,
     /// Elapsed time (µs) for `LowRankMat` factorized 2-layer projection pair.
@@ -55,24 +59,35 @@ pub struct BenchmarkSuiteReport {
     pub dense_ffn_us: u64,
     /// Elapsed time (µs) for Rust `FusedFfnKernel` (`RMSNorm -> t158 -> SiLU -> t158`).
     pub fused_ffn_us: u64,
-    /// Elapsed time (µs) for bare-metal C99 (`clang -O3 -march=native`) full FFN.
+    /// Elapsed time (µs) for Rust `FusedFfnKernel` T-MAC SIMD (`forward_tmac_simd`).
+    pub fused_ffn_tmac_us: u64,
+    /// Elapsed time (µs) for bare-metal C99/SIMD (`clang -O3 -march=native`) full FFN.
     pub bare_metal_c_us: u64,
     /// Compiled native binary size in bytes.
     pub bare_metal_binary_bytes: u64,
+    /// Cosine similarity between `matmul_tmac_simd` and exact `matmul_add_only`.
+    pub tmac_cosine_sim: f64,
+    /// Active SIMD backend detected at runtime (`AVX2 (vpshufb)`, `NEON (vqtbl1q)`, or `Portable LUT`).
+    pub simd_backend: String,
 }
 
 impl BenchmarkSuiteReport {
     /// Formats a clean aligned ASCII/Unicode summary table showing Token %, RAM bytes & reduction factor,
-    /// and real CPU execution times in µs.
+    /// real CPU execution times in µs, speedups vs Dense, and T-MAC cosine similarity.
     pub fn format_table(&self) -> String {
         let mut s = String::new();
+        let tmac_speedup = ratio_f64(self.dense_us, self.t158_tmac_us);
+        let fused_tmac_speedup = ratio_f64(self.dense_ffn_us, self.fused_ffn_tmac_us);
+        let c_tmac_speedup = ratio_f64(self.dense_ffn_us, self.bare_metal_c_us);
+
         s.push_str("========================================================================================\n");
-        s.push_str("                   AHSARE v2.1 BARE-METAL & TOKEN-SAVINGS BENCHMARK SUITE                \n");
+        s.push_str("                  AHSARE v2.2 BARE-METAL & T-MAC SIMD BENCHMARK SUITE                   \n");
         s.push_str("========================================================================================\n");
         s.push_str(&format!(
             "Configuration: batch = {}, dim = {}, hidden = {}, rank = {}, iters = {}\n",
             self.batch, self.dim, self.hidden, self.rank, self.iterations
         ));
+        s.push_str(&format!("SIMD Backend:  {}\n", self.simd_backend));
         s.push_str("----------------------------------------------------------------------------------------\n");
         s.push_str(" [1] SUBWORD TOKEN SAVINGS (vs PyTorch/Standard LLM Tokenizer)\n");
         s.push_str(&format!(
@@ -111,12 +126,17 @@ impl BenchmarkSuiteReport {
             self.iterations
         ));
         s.push_str(&format!(
-            "     DenseMatF32:                   {:>8} µs\n",
+            "     DenseMatF32:                   {:>8} µs (1.00x)\n",
             self.dense_us
         ));
         s.push_str(&format!(
-            "     BitMat158 (add-only):          {:>8} µs\n",
-            self.t158_us
+            "     BitMat158 (add-only f32):      {:>8} µs ({:.2}x vs Dense)\n",
+            self.t158_us,
+            ratio_f64(self.dense_us, self.t158_us)
+        ));
+        s.push_str(&format!(
+            "     BitMat158 (T-MAC SIMD):        {:>8} µs ({:.2}x vs Dense, cos_sim = {:.6})\n",
+            self.t158_tmac_us, tmac_speedup, self.tmac_cosine_sim
         ));
         s.push_str(&format!(
             "     SparseZeroSkip (2:4 CSR):      {:>8} µs\n",
@@ -132,24 +152,61 @@ impl BenchmarkSuiteReport {
             self.iterations
         ));
         s.push_str(&format!(
-            "     DenseMatF32 Unfused FFN:                       {:>8} µs\n",
+            "     DenseMatF32 Unfused FFN:                       {:>8} µs (1.00x)\n",
             self.dense_ffn_us
         ));
         s.push_str(&format!(
-            "     Rust FusedFfnKernel (t158 L1-tiled):           {:>8} µs\n",
-            self.fused_ffn_us
+            "     Rust FusedFfnKernel (t158 add-only f32):       {:>8} µs ({:.2}x vs Dense)\n",
+            self.fused_ffn_us,
+            ratio_f64(self.dense_ffn_us, self.fused_ffn_us)
         ));
         s.push_str(&format!(
-            "     Bare-Metal C99 (clang -O3 -march=native, t158 L1-tiled): {:>8} µs (Binary: {} bytes)\n",
-            self.bare_metal_c_us, self.bare_metal_binary_bytes
+            "     Rust FusedFfnKernel (t158 T-MAC SIMD):         {:>8} µs ({:.2}x vs Dense)\n",
+            self.fused_ffn_tmac_us, fused_tmac_speedup
+        ));
+        s.push_str(&format!(
+            "     Bare-Metal C99 (clang -O3 -march=native, T-MAC): {:>6} µs ({:.2}x vs Dense, Binary: {} bytes)\n",
+            self.bare_metal_c_us, c_tmac_speedup, self.bare_metal_binary_bytes
         ));
         s.push_str("========================================================================================\n");
         s
     }
 }
 
+fn ratio_f64(num: u64, denom: u64) -> f64 {
+    if denom == 0 {
+        0.0
+    } else {
+        num as f64 / denom as f64
+    }
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+    debug_assert_eq!(a.len(), b.len());
+    let mut dot = 0.0_f64;
+    let mut na = 0.0_f64;
+    let mut nb = 0.0_f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = x as f64;
+        let yf = y as f64;
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    if na == 0.0 || nb == 0.0 {
+        if na == 0.0 && nb == 0.0 {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
 /// Runs the full apples-to-apples benchmark suite across all matrix representations,
-/// unfused dense FFN vs fused FFN kernels, subword token savings, and bare-metal C execution.
+/// unfused dense FFN vs fused FFN kernels (add-only & T-MAC SIMD), subword token savings,
+/// and bare-metal C execution.
 pub fn run_full_benchmark() -> BenchmarkSuiteReport {
     let batch = 8;
     let dim = 256;
@@ -157,6 +214,8 @@ pub fn run_full_benchmark() -> BenchmarkSuiteReport {
     let rank = 32;
     let warmup = 2;
     let iterations = 100;
+
+    let simd_backend = active_simd_backend().to_string();
 
     // 1. Token Savings
     let tokens = compare_tokens(PYTORCH_FFN_REF, AHSARE_FFN_V2);
@@ -218,6 +277,23 @@ pub fn run_full_benchmark() -> BenchmarkSuiteReport {
         black_box(&out_t158_2);
     }
     let t158_us = start.elapsed().as_micros() as u64;
+
+    let mut out_tmac = vec![0.0_f32; batch * hidden];
+    let mut out_tmac_2 = vec![0.0_f32; batch * dim];
+    for _ in 0..warmup {
+        t158_w1.matmul_tmac_simd(black_box(&x), batch, &mut out_tmac).unwrap();
+        t158_w2.matmul_tmac_simd(&out_tmac, batch, &mut out_tmac_2).unwrap();
+        black_box(&out_tmac_2);
+    }
+    let start = Instant::now();
+    for _ in 0..iterations {
+        t158_w1.matmul_tmac_simd(black_box(&x), batch, &mut out_tmac).unwrap();
+        t158_w2.matmul_tmac_simd(&out_tmac, batch, &mut out_tmac_2).unwrap();
+        black_box(&out_tmac_2);
+    }
+    let t158_tmac_us = start.elapsed().as_micros() as u64;
+
+    let tmac_cosine_sim = cosine_similarity(&out_t158_2, &out_tmac_2);
 
     let mut out_sparse = vec![0.0_f32; batch * hidden];
     let mut out_sparse2 = vec![0.0_f32; batch * dim];
@@ -289,7 +365,7 @@ pub fn run_full_benchmark() -> BenchmarkSuiteReport {
     }
     let dense_ffn_us = start.elapsed().as_micros() as u64;
 
-    let fused_kernel = FusedFfnKernel::new(dim, hidden, 64, t158_w1.clone(), t158_w2.clone()).unwrap();
+    let fused_kernel = FusedFfnKernel::new(dim, hidden, 64, t158_w1, t158_w2).unwrap();
     let mut out_fused = vec![0.0_f32; batch * dim];
     let mut scratch = vec![0.0_f32; batch * dim + 64];
     for _ in 0..warmup {
@@ -306,6 +382,22 @@ pub fn run_full_benchmark() -> BenchmarkSuiteReport {
         black_box(&out_fused);
     }
     let fused_ffn_us = start.elapsed().as_micros() as u64;
+
+    let mut out_fused_tmac = vec![0.0_f32; batch * dim];
+    for _ in 0..warmup {
+        fused_kernel
+            .forward_tmac_simd(black_box(&x), batch, &mut scratch, &mut out_fused_tmac)
+            .unwrap();
+        black_box(&out_fused_tmac);
+    }
+    let start = Instant::now();
+    for _ in 0..iterations {
+        fused_kernel
+            .forward_tmac_simd(black_box(&x), batch, &mut scratch, &mut out_fused_tmac)
+            .unwrap();
+        black_box(&out_fused_tmac);
+    }
+    let fused_ffn_tmac_us = start.elapsed().as_micros() as u64;
 
     // Bare-metal C compilation & execution (matching `iterations` = 100)
     let ai_kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
@@ -334,12 +426,16 @@ pub fn run_full_benchmark() -> BenchmarkSuiteReport {
         ram_reduction_lowrank,
         dense_us,
         t158_us,
+        t158_tmac_us,
         sparse_us,
         lowrank_us,
         dense_ffn_us,
         fused_ffn_us,
+        fused_ffn_tmac_us,
         bare_metal_c_us,
         bare_metal_binary_bytes,
+        tmac_cosine_sim,
+        simd_backend,
     }
 }
 
@@ -371,11 +467,18 @@ mod tests {
             "Token savings must be >= 75.0%, got {}%",
             report.tokens.savings_percent
         );
+        assert!(
+            report.tmac_cosine_sim >= 0.998,
+            "T-MAC cosine similarity must be >= 0.998, got {}",
+            report.tmac_cosine_sim
+        );
         assert_eq!(report.iterations, 100);
         assert!(report.dense_ffn_us > 0, "dense_ffn_us must be > 0");
         assert!(report.bare_metal_binary_bytes > 0);
+        assert!(!report.simd_backend.is_empty());
         let table = report.format_table();
-        assert!(table.contains("AHSARE v2.1"));
+        assert!(table.contains("AHSARE v2.2"));
+        assert!(table.contains("SIMD Backend:"));
         assert!(table.contains("[3A]"));
         assert!(table.contains("[3B]"));
     }

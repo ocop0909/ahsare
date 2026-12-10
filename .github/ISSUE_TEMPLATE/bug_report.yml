@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in the Ahsare workspace
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: crate
+    attributes:
+      label: Affected Crate
+      description: Select the crate where the bug occurs
+      options:
+        - ahsare-matrix
+        - ahsare-ai-dsl
+        - ahsare-bench
+        - ahsare-jit
+        - ahsare-lang
+        - ahsare-studio
+        - ahsare-cli
+        - other
+    validations:
+      required: true
+  - type: input
+    id: os_cpu
+    attributes:
+      label: OS and CPU Architecture
+      description: e.g. Ubuntu 24.04 x86_64, macOS 14.5 Apple Silicon M2, Windows 11 x86_64
+      placeholder: Ubuntu 24.04 x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Command
+      description: Exact RUSTFLAGS and cargo command to reproduce
+      placeholder: |
+        RUSTFLAGS="-D warnings" cargo test -p ahsare-matrix --test matrix_ops
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: What actually happened? Include logs or stack traces.
+    validations:
+      required: true

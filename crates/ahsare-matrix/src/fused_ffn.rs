@@ -1,11 +1,16 @@
 //! Zero-DRAM L1-tiled fused FFN kernel (`RMSNorm -> BitMat158 -> SiLU -> BitMat158`).
 
-use crate::bitmat::BitMat158;
+use crate::bitmat::{
+    quantize_chunk_with_inv_scale, quantize_row_to_kpair_luts, BitMat158,
+};
 use crate::error::MatrixError;
 use crate::{checked_numel, validate_matmul_dims};
 
 /// Epsilon used in RMSNorm denominator stability.
 pub const RMS_NORM_EPS: f32 = 1e-5;
+
+/// Stack K-pair buffer capacity for zero-heap-allocation `forward_tmac_simd`.
+const STACK_X_PAIRS: usize = 1024;
 
 /// Zero-DRAM L1-tiled fused FFN kernel: `RMSNorm(x) -> w1 -> SiLU -> w2`.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,33 +56,14 @@ impl FusedFfnKernel {
         tile_scratch: &mut [f32],
         out: &mut [f32],
     ) -> Result<(), MatrixError> {
-        self.validate_shapes()?;
-        validate_matmul_dims(batch, self.dim, self.dim, x.len(), out.len())?;
-
-        let norm_len = checked_numel(batch, self.dim)?;
-        let required_scratch =
-            norm_len
-                .checked_add(self.tile_size)
-                .ok_or_else(|| MatrixError::DimensionMismatch {
-                    expected: "non-overflowing tile_scratch size".to_string(),
-                    found: format!("{norm_len} + {}", self.tile_size),
-                })?;
-
-        if tile_scratch.len() < required_scratch {
-            return Err(MatrixError::DimensionMismatch {
-                expected: format!(
-                    "tile_scratch.len() >= {required_scratch} ({batch}*{} + {})",
-                    self.dim, self.tile_size
-                ),
-                found: tile_scratch.len().to_string(),
-            });
-        }
+        self.validate_forward_inputs(x, batch, tile_scratch, out)?;
 
         out.fill(0.0);
         if batch == 0 || self.dim == 0 || self.hidden == 0 {
             return Ok(());
         }
 
+        let norm_len = batch * self.dim;
         let (norm_buf, rest) = tile_scratch.split_at_mut(norm_len);
         let tile_buf = &mut rest[..self.tile_size];
 
@@ -96,17 +82,15 @@ impl FusedFfnKernel {
                     rms_norm_row(x_row, x_norm);
                 }
 
+                let mut x_rows: [&[f32]; B_BLK] = [&[]; B_BLK];
+                for (bi, slot) in x_rows[..b_len].iter_mut().enumerate() {
+                    let start = (b0 + bi) * self.dim;
+                    *slot = &norm_buf[start..start + self.dim];
+                }
+
                 let out_blk = &mut out[b0 * self.dim..b1 * self.dim];
-                let mut out_rows: [&mut [f32]; B_BLK] = [
-                    &mut [],
-                    &mut [],
-                    &mut [],
-                    &mut [],
-                    &mut [],
-                    &mut [],
-                    &mut [],
-                    &mut [],
-                ];
+                let mut out_rows: [&mut [f32]; B_BLK] =
+                    [&mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut []];
                 for (slot, row) in out_rows[..b_len]
                     .iter_mut()
                     .zip(out_blk.chunks_exact_mut(self.dim))
@@ -134,16 +118,13 @@ impl FusedFfnKernel {
                         row.fill(0.0);
                     }
 
-                    let mut xb = [0u32; B_BLK];
-                    for d in 0..self.dim {
-                        for (bi, slot) in xb[..b_len].iter_mut().enumerate() {
-                            *slot = norm_buf[(b0 + bi) * self.dim + d].to_bits();
-                        }
-                        self.w1.add_row_slice_block_unscaled(
-                            d,
+                    if self.w1.scale != 0.0 {
+                        self.w1.add_block_range_unscaled(
+                            0,
+                            self.dim,
                             k0,
                             k1,
-                            &xb[..b_len],
+                            &x_rows[..b_len],
                             &mut tile_rows[..b_len],
                         );
                     }
@@ -154,17 +135,17 @@ impl FusedFfnKernel {
                         }
                     }
 
-                    let mut hb = [0u32; B_BLK];
-                    for t in 0..t_len {
-                        let h = k0 + t;
-                        for (bi, slot) in hb[..b_len].iter_mut().enumerate() {
-                            *slot = tile_rows[bi][t].to_bits();
+                    if self.w2.scale != 0.0 {
+                        let mut h_rows: [&[f32]; B_BLK] = [&[]; B_BLK];
+                        for bi in 0..b_len {
+                            h_rows[bi] = &tile_rows[bi][..t_len];
                         }
-                        self.w2.add_row_slice_block_unscaled(
-                            h,
+                        self.w2.add_block_range_unscaled(
+                            k0,
+                            k1,
                             0,
                             self.dim,
-                            &hb[..b_len],
+                            &h_rows[..b_len],
                             &mut out_rows[..b_len],
                         );
                     }
@@ -187,19 +168,22 @@ impl FusedFfnKernel {
                 rms_norm_row(x_row, x_norm);
 
                 let out_row = &mut out[b * self.dim..(b + 1) * self.dim];
+                let x_slice: [&[f32]; 1] = [x_norm];
                 let mut k0 = 0usize;
                 while k0 < self.hidden {
                     let k1 = (k0 + self.tile_size).min(self.hidden);
                     let t_len = k1 - k0;
 
                     tile_buf[..t_len].fill(0.0);
-                    for (d, &xv) in x_norm.iter().enumerate() {
-                        self.w1.add_row_slice_unscaled(
-                            d,
+                    if self.w1.scale != 0.0 {
+                        let mut tile_slice: [&mut [f32]; 1] = [&mut tile_buf[..t_len]];
+                        self.w1.add_block_range_unscaled(
+                            0,
+                            self.dim,
                             k0,
                             k1,
-                            xv.to_bits(),
-                            &mut tile_buf[..t_len],
+                            &x_slice,
+                            &mut tile_slice,
                         );
                     }
 
@@ -207,13 +191,16 @@ impl FusedFfnKernel {
                         *v = silu(*v * self.w1.scale);
                     }
 
-                    for (t, &hv) in tile_buf[..t_len].iter().enumerate() {
-                        self.w2.add_row_slice_unscaled(
-                            k0 + t,
+                    if self.w2.scale != 0.0 {
+                        let h_slice: [&[f32]; 1] = [&tile_buf[..t_len]];
+                        let mut out_slice: [&mut [f32]; 1] = [out_row];
+                        self.w2.add_block_range_unscaled(
+                            k0,
+                            k1,
                             0,
                             self.dim,
-                            hv.to_bits(),
-                            out_row,
+                            &h_slice,
+                            &mut out_slice,
                         );
                     }
 
@@ -226,6 +213,183 @@ impl FusedFfnKernel {
             }
         }
 
+        Ok(())
+    }
+
+    /// Executes L1-tiled `RMSNorm -> BitMat158 T-MAC SIMD (w1) -> SiLU -> BitMat158 T-MAC SIMD (w2)`
+    /// with **zero heap allocations**, using `tile_scratch` (`len >= batch * dim + tile_size`)
+    /// and fixed-size stack L1 tile/LUT buffers.
+    pub fn forward_tmac_simd(
+        &self,
+        x: &[f32],
+        batch: usize,
+        tile_scratch: &mut [f32],
+        out: &mut [f32],
+    ) -> Result<(), MatrixError> {
+        self.validate_forward_inputs(x, batch, tile_scratch, out)?;
+
+        out.fill(0.0);
+        if batch == 0 || self.dim == 0 || self.hidden == 0 {
+            return Ok(());
+        }
+
+        if self.w1.scale == 0.0 || self.w2.scale == 0.0 {
+            return Ok(());
+        }
+
+        let norm_len = batch * self.dim;
+        let (norm_buf, _rest) = tile_scratch.split_at_mut(norm_len);
+
+        let row_pairs_x = self.dim.div_ceil(2);
+        let eff_tile = self.tile_size.min(64);
+        let num_dim_blocks = self.dim.div_ceil(64);
+
+        let mut x_luts = [[0i8; 16]; STACK_X_PAIRS];
+        let mut tile_i32 = [0i32; 64];
+        let mut tile_f32 = [0.0_f32; 64];
+        let mut tile_luts = [[0i8; 16]; 33];
+        let mut out_blk_i32 = [0i32; 64];
+
+        for b in 0..batch {
+            let x_row = &x[b * self.dim..(b + 1) * self.dim];
+            let x_norm = &mut norm_buf[b * self.dim..(b + 1) * self.dim];
+            rms_norm_row(x_row, x_norm);
+
+            let absmax = x_norm.iter().fold(0.0_f32, |m, &v| m.max(v.abs()));
+            if absmax == 0.0 {
+                continue;
+            }
+            let x_scale = absmax / 63.0;
+            let inv_x_scale = 1.0 / x_scale;
+
+            if row_pairs_x <= STACK_X_PAIRS {
+                quantize_chunk_with_inv_scale(
+                    x_norm,
+                    0,
+                    self.dim,
+                    inv_x_scale,
+                    &mut x_luts[..row_pairs_x],
+                );
+            }
+
+            let out_row = &mut out[b * self.dim..(b + 1) * self.dim];
+            let w1_dequant = x_scale * self.w1.scale;
+
+            let mut k0 = 0usize;
+            while k0 < self.hidden {
+                let k1 = (k0 + eff_tile).min(self.hidden);
+                let t_len = k1 - k0;
+
+                if row_pairs_x <= STACK_X_PAIRS {
+                    self.w1.tmac_col_range_full_rows(
+                        &x_luts[..row_pairs_x],
+                        k0,
+                        k1,
+                        &mut tile_i32[..t_len],
+                    );
+                } else {
+                    tile_i32[..t_len].fill(0);
+                    let mut g0 = 0usize;
+                    while g0 < row_pairs_x {
+                        let g1 = (g0 + STACK_X_PAIRS).min(row_pairs_x);
+                        let g_len = g1 - g0;
+                        let r0 = g0 * 2;
+                        let r1 = (g1 * 2).min(self.dim);
+                        quantize_chunk_with_inv_scale(
+                            x_norm,
+                            r0,
+                            r1,
+                            inv_x_scale,
+                            &mut x_luts[..g_len],
+                        );
+
+                        let blk_start = k0 >> 6;
+                        let blk_end = k1.div_ceil(64);
+                        for blk in blk_start..blk_end {
+                            let blk_col_start = blk * 64;
+                            let blk_cols = (self.hidden - blk_col_start).min(64);
+                            let mut blk_tmp = [0i32; 64];
+                            self.w1.tmac_pair_range_block(
+                                g0,
+                                &x_luts[..g_len],
+                                blk,
+                                &mut blk_tmp[..blk_cols],
+                            );
+                            let c_lo = k0.max(blk_col_start) - blk_col_start;
+                            let c_hi = k1.min(blk_col_start + blk_cols) - blk_col_start;
+                            let out_off = (blk_col_start + c_lo) - k0;
+                            for (idx, c) in (c_lo..c_hi).enumerate() {
+                                tile_i32[out_off + idx] += blk_tmp[c];
+                            }
+                        }
+
+                        g0 = g1;
+                    }
+                }
+
+                for t in 0..t_len {
+                    tile_f32[t] = silu((tile_i32[t] as f32) * w1_dequant);
+                }
+
+                let g_start = k0 >> 1;
+                let g_end = k1.div_ceil(2);
+                let g_len = g_end - g_start;
+                let tile_scale =
+                    quantize_row_to_kpair_luts(&tile_f32[..t_len], k0, k1, &mut tile_luts[..g_len]);
+
+                if tile_scale != 0.0 {
+                    let w2_dequant = tile_scale * self.w2.scale;
+                    for blk in 0..num_dim_blocks {
+                        let col_start = blk * 64;
+                        let blk_cols = (self.dim - col_start).min(64);
+                        self.w2.tmac_pair_range_block(
+                            g_start,
+                            &tile_luts[..g_len],
+                            blk,
+                            &mut out_blk_i32[..blk_cols],
+                        );
+                        let dst = &mut out_row[col_start..col_start + blk_cols];
+                        for (d, &acc) in dst.iter_mut().zip(out_blk_i32[..blk_cols].iter()) {
+                            *d += (acc as f32) * w2_dequant;
+                        }
+                    }
+                }
+
+                k0 = k1;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn validate_forward_inputs(
+        &self,
+        x: &[f32],
+        batch: usize,
+        tile_scratch: &[f32],
+        out: &[f32],
+    ) -> Result<(), MatrixError> {
+        self.validate_shapes()?;
+        validate_matmul_dims(batch, self.dim, self.dim, x.len(), out.len())?;
+
+        let norm_len = checked_numel(batch, self.dim)?;
+        let required_scratch =
+            norm_len
+                .checked_add(self.tile_size)
+                .ok_or_else(|| MatrixError::DimensionMismatch {
+                    expected: "non-overflowing tile_scratch size".to_string(),
+                    found: format!("{norm_len} + {}", self.tile_size),
+                })?;
+
+        if tile_scratch.len() < required_scratch {
+            return Err(MatrixError::DimensionMismatch {
+                expected: format!(
+                    "tile_scratch.len() >= {required_scratch} ({batch}*{} + {})",
+                    self.dim, self.tile_size
+                ),
+                found: tile_scratch.len().to_string(),
+            });
+        }
         Ok(())
     }
 
