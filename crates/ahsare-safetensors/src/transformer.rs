@@ -216,34 +216,208 @@ impl TransformerConfig {
     }
 }
 
-/// Pre-allocated per-layer Key/Value cache supporting zero-allocation autoregressive decoding.
-#[derive(Debug, Clone)]
-pub struct KvCache {
-    k: Vec<Vec<f32>>,
-    v: Vec<Vec<f32>>,
-    num_layers: usize,
-    dim: usize,
-    max_seq_len: usize,
-    seq_len: usize,
+/// Storage precision of the attention Key/Value cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KvPrecision {
+    /// 4 bytes per element (exact).
+    #[default]
+    F32,
+    /// 1 byte per element plus one `f32` scale per position and head (symmetric absmax
+    /// quantization of each head's key/value vector): about 4x smaller than `F32` for
+    /// realistic head sizes.
+    Int8,
 }
 
-impl KvCache {
-    /// Allocates K and V buffers of size `[max_seq_len * dim]` for every layer in `cfg`.
-    pub fn new(cfg: &TransformerConfig) -> Self {
-        let cap = cfg.max_seq_len.saturating_mul(cfg.dim);
-        let k = (0..cfg.num_layers).map(|_| vec![0.0_f32; cap]).collect();
-        let v = (0..cfg.num_layers).map(|_| vec![0.0_f32; cap]).collect();
-        Self {
-            k,
-            v,
-            num_layers: cfg.num_layers,
-            dim: cfg.dim,
-            max_seq_len: cfg.max_seq_len,
-            seq_len: 0,
+impl KvPrecision {
+    /// Parses `f32` / `int8` (as accepted by `ahsare infer --kv`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "f32" | "fp32" => Some(Self::F32),
+            "int8" | "i8" => Some(Self::Int8),
+            _ => None,
         }
     }
 
-    /// Resets the logical sequence length to `0` without releasing or reallocating memory.
+    /// Short name (`f32` / `int8`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::Int8 => "int8",
+        }
+    }
+}
+
+/// Grows `v` to `len` elements (filled with `fill`), reserving at most a quarter extra (and at
+/// least `min_step` elements) so capacity stays close to what is used.
+fn grow_to<T: Copy>(v: &mut Vec<T>, len: usize, min_step: usize, fill: T) {
+    if v.len() >= len {
+        return;
+    }
+    if v.capacity() < len {
+        let target = len.max(v.len() + (v.len() / 4).max(min_step));
+        v.reserve_exact(target - v.len());
+    }
+    v.resize(len, fill);
+}
+
+/// Keys or values of one layer, `positions * dim` elements.
+#[derive(Debug, Clone)]
+enum KvStore {
+    F32(Vec<f32>),
+    /// `q[pos * dim + h * head_dim + i]`, scale `scales[pos * num_heads + h]`.
+    Int8 {
+        q: Vec<i8>,
+        scales: Vec<f32>,
+    },
+}
+
+impl KvStore {
+    fn new(precision: KvPrecision) -> Self {
+        match precision {
+            KvPrecision::F32 => Self::F32(Vec::new()),
+            KvPrecision::Int8 => Self::Int8 {
+                q: Vec::new(),
+                scales: Vec::new(),
+            },
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::F32(v) => v.capacity() * 4,
+            Self::Int8 { q, scales } => q.capacity() + scales.capacity() * 4,
+        }
+    }
+
+    /// Writes `vals` (`dim` elements) at position `pos`, growing (zero-filled) as needed.
+    fn put(&mut self, pos: usize, vals: &[f32], num_heads: usize, head_dim: usize) {
+        let dim = vals.len();
+        match self {
+            Self::F32(v) => {
+                grow_to(v, (pos + 1) * dim, 16 * dim, 0.0);
+                v[pos * dim..(pos + 1) * dim].copy_from_slice(vals);
+            }
+            Self::Int8 { q, scales } => {
+                grow_to(q, (pos + 1) * dim, 16 * dim, 0);
+                grow_to(scales, (pos + 1) * num_heads, 16 * num_heads, 0.0);
+                for h in 0..num_heads {
+                    let src = &vals[h * head_dim..(h + 1) * head_dim];
+                    let absmax = src.iter().fold(0.0_f32, |m, &x| m.max(x.abs()));
+                    let scale = if absmax > 0.0 && absmax.is_finite() {
+                        absmax / 127.0
+                    } else {
+                        0.0
+                    };
+                    let inv = if scale > 0.0 { 1.0 / scale } else { 0.0 };
+                    let dst = &mut q[pos * dim + h * head_dim..pos * dim + (h + 1) * head_dim];
+                    for (d, &x) in dst.iter_mut().zip(src) {
+                        *d = (x * inv).round().clamp(-127.0, 127.0) as i8;
+                    }
+                    scales[pos * num_heads + h] = scale;
+                }
+            }
+        }
+    }
+
+    /// `q_head · stored[t, head h]`.
+    fn dot(&self, t: usize, h: usize, q_head: &[f32], dim: usize, num_heads: usize) -> f32 {
+        let hd = q_head.len();
+        let start = t * dim + h * hd;
+        match self {
+            Self::F32(v) => q_head
+                .iter()
+                .zip(&v[start..start + hd])
+                .map(|(&a, &b)| a * b)
+                .sum(),
+            Self::Int8 { q, scales } => {
+                let acc: f32 = q_head
+                    .iter()
+                    .zip(&q[start..start + hd])
+                    .map(|(&a, &b)| a * f32::from(b))
+                    .sum();
+                acc * scales[t * num_heads + h]
+            }
+        }
+    }
+
+    /// `out += prob * stored[t, head h]`.
+    fn axpy(&self, t: usize, h: usize, prob: f32, out: &mut [f32], dim: usize, num_heads: usize) {
+        let hd = out.len();
+        let start = t * dim + h * hd;
+        match self {
+            Self::F32(v) => {
+                for (o, &x) in out.iter_mut().zip(&v[start..start + hd]) {
+                    *o += prob * x;
+                }
+            }
+            Self::Int8 { q, scales } => {
+                let w = prob * scales[t * num_heads + h];
+                for (o, &x) in out.iter_mut().zip(&q[start..start + hd]) {
+                    *o += w * f32::from(x);
+                }
+            }
+        }
+    }
+}
+
+/// Per-layer Key/Value cache. Memory grows with the positions actually written (never
+/// beyond `max_seq_len`), in the chosen [`KvPrecision`].
+#[derive(Debug, Clone)]
+pub struct KvCache {
+    k: Vec<KvStore>,
+    v: Vec<KvStore>,
+    num_layers: usize,
+    dim: usize,
+    num_heads: usize,
+    max_seq_len: usize,
+    seq_len: usize,
+    precision: KvPrecision,
+}
+
+impl KvCache {
+    /// Empty `F32` cache for `cfg` (allocates as positions are written).
+    pub fn new(cfg: &TransformerConfig) -> Self {
+        Self::with_precision(cfg, KvPrecision::F32)
+    }
+
+    /// Empty cache for `cfg` storing keys and values in `precision`.
+    pub fn with_precision(cfg: &TransformerConfig, precision: KvPrecision) -> Self {
+        Self {
+            k: (0..cfg.num_layers)
+                .map(|_| KvStore::new(precision))
+                .collect(),
+            v: (0..cfg.num_layers)
+                .map(|_| KvStore::new(precision))
+                .collect(),
+            num_layers: cfg.num_layers,
+            dim: cfg.dim,
+            num_heads: cfg.num_heads,
+            max_seq_len: cfg.max_seq_len,
+            seq_len: 0,
+            precision,
+        }
+    }
+
+    /// Bytes one cached position takes across all layers (keys and values).
+    pub fn bytes_per_position(cfg: &TransformerConfig, precision: KvPrecision) -> usize {
+        let per_layer = match precision {
+            KvPrecision::F32 => cfg.dim * 4,
+            KvPrecision::Int8 => cfg.dim + cfg.num_heads * 4,
+        };
+        2 * cfg.num_layers * per_layer
+    }
+
+    /// Bytes currently allocated for keys and values.
+    pub fn allocated_bytes(&self) -> usize {
+        self.k.iter().chain(&self.v).map(KvStore::bytes).sum()
+    }
+
+    /// Storage precision of this cache.
+    pub fn precision(&self) -> KvPrecision {
+        self.precision
+    }
+
+    /// Resets the logical sequence length to `0` (allocated memory is kept for reuse).
     pub fn reset(&mut self) {
         self.seq_len = 0;
     }
@@ -267,6 +441,51 @@ pub struct GenerationResult {
     pub decode_elapsed_us: u64,
     /// Decode throughput in tokens per second.
     pub tokens_per_sec: f64,
+    /// Precision of the Key/Value cache used.
+    pub kv_precision: KvPrecision,
+    /// Bytes the Key/Value cache held at the end of generation.
+    pub kv_cache_bytes: usize,
+}
+
+/// Decodes one 16-bit float (`F16` or `BF16`, little endian) to `f32`.
+#[inline]
+fn half_to_f32(dtype: TensorDType, b: [u8; 2]) -> f32 {
+    let bits = u16::from_le_bytes(b);
+    if dtype == TensorDType::BF16 {
+        crate::bf16_bits_to_f32(bits)
+    } else {
+        crate::f16_bits_to_f32(bits)
+    }
+}
+
+/// Token embedding table, kept in its stored precision: `F16`/`BF16` tables are decoded one
+/// row per token instead of being expanded to `f32` (half the memory of an `f32` copy).
+#[derive(Debug, Clone)]
+enum Embedding {
+    F32(Vec<f32>),
+    Half { dtype: TensorDType, raw: Vec<u8> },
+}
+
+impl Embedding {
+    fn row_into(&self, token: usize, dim: usize, out: &mut [f32]) {
+        match self {
+            Self::F32(v) => out.copy_from_slice(&v[token * dim..(token + 1) * dim]),
+            Self::Half { dtype, raw } => {
+                let row = &raw[token * dim * 2..(token + 1) * dim * 2];
+                let (chunks, _) = row.as_chunks::<2>();
+                for (o, c) in out.iter_mut().zip(chunks) {
+                    *o = half_to_f32(*dtype, *c);
+                }
+            }
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::F32(v) => v.len() * 4,
+            Self::Half { raw, .. } => raw.len(),
+        }
+    }
 }
 
 /// Linear projection weight backed by FP32 dense, per-tensor 1.58-bit, or group-scaled 1.58-bit weights.
@@ -289,6 +508,18 @@ pub enum LinearWeight {
         /// Packed 2-bit ternary weights.
         packed: Vec<u8>,
     },
+    /// Preserved `F16`/`BF16` row-major `[rows, cols]` matrix, decoded while multiplying
+    /// (half the memory of an `f32` copy).
+    Half {
+        /// Matrix rows (`in_dim`).
+        rows: usize,
+        /// Matrix columns (`out_dim`).
+        cols: usize,
+        /// `F16` or `BF16`.
+        dtype: TensorDType,
+        /// Little-endian 16-bit elements.
+        raw: Vec<u8>,
+    },
 }
 
 impl LinearWeight {
@@ -304,23 +535,60 @@ impl LinearWeight {
                 scales,
                 packed,
             } => group_scaled_matmul(packed, *rows, *cols, scales, *group_size, x, 1, out),
+            Self::Half {
+                rows,
+                cols,
+                dtype,
+                raw,
+            } => {
+                if x.len() != *rows || out.len() != *cols {
+                    return Err(SafeTensorError::InvalidModelConfig(format!(
+                        "linear [{rows}, {cols}] got input {} and output {}",
+                        x.len(),
+                        out.len()
+                    )));
+                }
+                out.fill(0.0);
+                for (r, &xr) in x.iter().enumerate() {
+                    if xr == 0.0 {
+                        continue;
+                    }
+                    let row = &raw[r * cols * 2..(r + 1) * cols * 2];
+                    let (chunks, _) = row.as_chunks::<2>();
+                    for (o, c) in out.iter_mut().zip(chunks) {
+                        *o += xr * half_to_f32(*dtype, *c);
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
-    fn from_ahsq_layer(layer: &AhsqQuantizedLayer) -> Self {
+    /// Bytes this weight occupies.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Dense(m) => m.data.len() * 4,
+            Self::T158(b) => b.packed.len() + 4,
+            Self::T158Group { scales, packed, .. } => packed.len() + scales.len() * 4,
+            Self::Half { raw, .. } => raw.len(),
+        }
+    }
+
+    /// Takes ownership of the layer's packed weights (no copy).
+    fn from_ahsq_layer(layer: AhsqQuantizedLayer) -> Self {
         match layer.group_size {
             None => Self::T158(BitMat158 {
                 rows: layer.rows,
                 cols: layer.cols,
                 scale: layer.scales.first().copied().unwrap_or(0.0),
-                packed: layer.packed.clone(),
+                packed: layer.packed,
             }),
             Some(group_size) => Self::T158Group {
                 rows: layer.rows,
                 cols: layer.cols,
                 group_size,
-                scales: layer.scales.clone(),
-                packed: layer.packed.clone(),
+                scales: layer.scales,
+                packed: layer.packed,
             },
         }
     }
@@ -343,7 +611,7 @@ struct TransformerLayerWeights {
 #[derive(Debug, Clone)]
 pub struct TransformerRunner {
     config: TransformerConfig,
-    embed_tokens: Vec<f32>,
+    embed_tokens: Embedding,
     layers: Vec<TransformerLayerWeights>,
     final_norm: Vec<f32>,
     lm_head: LinearWeight,
@@ -357,11 +625,11 @@ impl TransformerRunner {
     ) -> Result<Self, SafeTensorError> {
         cfg.validate()?;
 
-        let embed_tokens = load_st_1d_or_2d(
+        let embed_tokens = Embedding::F32(load_st_1d_or_2d(
             file,
             "model.embed_tokens.weight",
             &[cfg.vocab_size, cfg.dim],
-        )?;
+        )?);
         let final_norm = load_st_1d_or_2d(file, "model.norm.weight", &[cfg.dim])?;
         let lm_head = load_st_linear(file, "lm_head.weight", cfg.dim, cfg.vocab_size)?;
 
@@ -433,9 +701,19 @@ impl TransformerRunner {
     }
 
     /// Loads weights from a quantized [`AhsqModel`], checking both quantized layers and preserved tensors.
+    /// The model is copied once; use [`from_ahsq_owned`](Self::from_ahsq_owned) to move it.
     pub fn from_ahsq(model: &AhsqModel, cfg: TransformerConfig) -> Result<Self, SafeTensorError> {
-        cfg.validate()?;
+        Self::from_ahsq_owned(model.clone(), cfg)
+    }
 
+    /// Like [`from_ahsq`](Self::from_ahsq), taking the model by value: packed ternary weights
+    /// and half-precision tensors move into the runner without being copied or widened.
+    pub fn from_ahsq_owned(
+        model: AhsqModel,
+        cfg: TransformerConfig,
+    ) -> Result<Self, SafeTensorError> {
+        cfg.validate()?;
+        let model = &mut AhsqTensors::new(model);
         let embed_tokens =
             load_ahsq_embed(model, "model.embed_tokens.weight", cfg.vocab_size, cfg.dim)?;
         let final_norm = load_ahsq_norm(model, "model.norm.weight", cfg.dim)?;
@@ -513,6 +791,37 @@ impl TransformerRunner {
         &self.config
     }
 
+    /// Bytes held by the runner's weights (embeddings, norms, projections, LM head).
+    pub fn weight_bytes(&self) -> usize {
+        let layers: usize = self
+            .layers
+            .iter()
+            .map(|l| {
+                (l.input_layernorm.len() + l.post_attention_layernorm.len()) * 4
+                    + [
+                        &l.q_proj,
+                        &l.k_proj,
+                        &l.v_proj,
+                        &l.o_proj,
+                        &l.gate_proj,
+                        &l.up_proj,
+                        &l.down_proj,
+                    ]
+                    .iter()
+                    .map(|w| w.bytes())
+                    .sum::<usize>()
+            })
+            .sum();
+        self.embed_tokens.bytes() + layers + self.final_norm.len() * 4 + self.lm_head.bytes()
+    }
+
+    /// Embedding row of `token` as `f32` (decoded from the stored precision).
+    pub fn embedding_row(&self, token: usize) -> Vec<f32> {
+        let mut out = vec![0.0; self.config.dim];
+        self.embed_tokens.row_into(token, self.config.dim, &mut out);
+        out
+    }
+
     /// Executes a single Llama Transformer forward step for `token_id` at sequence position `pos`,
     /// updating `cache` in-place and returning output vocabulary logits `[vocab_size]`.
     pub fn forward_token(
@@ -540,6 +849,7 @@ impl TransformerRunner {
         }
         if cache.num_layers != self.config.num_layers
             || cache.dim != dim
+            || cache.num_heads != num_heads
             || cache.max_seq_len != self.config.max_seq_len
         {
             return Err(SafeTensorError::InvalidModelConfig(
@@ -547,8 +857,8 @@ impl TransformerRunner {
             ));
         }
 
-        let emb_start = token_id * dim;
-        let mut x = self.embed_tokens[emb_start..emb_start + dim].to_vec();
+        let mut x = vec![0.0_f32; dim];
+        self.embed_tokens.row_into(token_id, dim, &mut x);
 
         let mut x_norm = vec![0.0_f32; dim];
         let mut q = vec![0.0_f32; dim];
@@ -563,7 +873,6 @@ impl TransformerRunner {
         let mut scores = vec![0.0_f32; pos + 1];
 
         let inv_sqrt_head_dim = 1.0_f32 / (head_dim as f32).sqrt();
-        let slot_start = pos * dim;
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             rms_norm_with_weight(&x, &layer.input_layernorm, self.config.rms_eps, &mut x_norm);
@@ -575,8 +884,9 @@ impl TransformerRunner {
             apply_rope(&mut q, num_heads, head_dim, pos, self.config.rope_theta);
             apply_rope(&mut k, num_heads, head_dim, pos, self.config.rope_theta);
 
-            cache.k[layer_idx][slot_start..slot_start + dim].copy_from_slice(&k);
-            cache.v[layer_idx][slot_start..slot_start + dim].copy_from_slice(&v);
+            cache.k[layer_idx].put(pos, &k, num_heads, head_dim);
+            cache.v[layer_idx].put(pos, &v, num_heads, head_dim);
+            let (k_store, v_store) = (&cache.k[layer_idx], &cache.v[layer_idx]);
 
             attn_heads.fill(0.0);
             for h in 0..num_heads {
@@ -584,25 +894,14 @@ impl TransformerRunner {
                 let q_head = &q[h_off..h_off + head_dim];
 
                 for (t, score) in scores.iter_mut().enumerate() {
-                    let k_start = t * dim + h_off;
-                    let k_head = &cache.k[layer_idx][k_start..k_start + head_dim];
-                    let dot: f32 = q_head
-                        .iter()
-                        .zip(k_head.iter())
-                        .map(|(&qa, &ka)| qa * ka)
-                        .sum();
-                    *score = dot * inv_sqrt_head_dim;
+                    *score = k_store.dot(t, h, q_head, dim, num_heads) * inv_sqrt_head_dim;
                 }
 
                 softmax_in_place(&mut scores);
 
                 let out_head = &mut attn_heads[h_off..h_off + head_dim];
                 for (t, &prob) in scores.iter().enumerate() {
-                    let v_start = t * dim + h_off;
-                    let v_head = &cache.v[layer_idx][v_start..v_start + head_dim];
-                    for (o, &vh) in out_head.iter_mut().zip(v_head.iter()) {
-                        *o += prob * vh;
-                    }
+                    v_store.axpy(t, h, prob, out_head, dim, num_heads);
                 }
             }
 
@@ -642,6 +941,16 @@ impl TransformerRunner {
         prompt: &[usize],
         max_new_tokens: usize,
     ) -> Result<GenerationResult, SafeTensorError> {
+        self.generate_greedy_with(prompt, max_new_tokens, KvPrecision::F32)
+    }
+
+    /// [`generate_greedy`](Self::generate_greedy) with the Key/Value cache in `kv_precision`.
+    pub fn generate_greedy_with(
+        &self,
+        prompt: &[usize],
+        max_new_tokens: usize,
+        kv_precision: KvPrecision,
+    ) -> Result<GenerationResult, SafeTensorError> {
         if prompt.is_empty() {
             return Err(SafeTensorError::InvalidModelConfig(
                 "prompt must contain at least 1 token".into(),
@@ -655,7 +964,7 @@ impl TransformerRunner {
             )));
         }
 
-        let mut cache = KvCache::new(&self.config);
+        let mut cache = KvCache::with_precision(&self.config, kv_precision);
         let prefill_start = Instant::now();
         let mut last_logits = Vec::new();
         for (pos, &tok) in prompt.iter().enumerate() {
@@ -671,6 +980,8 @@ impl TransformerRunner {
                 ttft_us,
                 decode_elapsed_us: 0,
                 tokens_per_sec: 0.0,
+                kv_precision,
+                kv_cache_bytes: cache.allocated_bytes(),
             });
         }
 
@@ -698,6 +1009,8 @@ impl TransformerRunner {
             ttft_us,
             decode_elapsed_us,
             tokens_per_sec,
+            kv_precision,
+            kv_cache_bytes: cache.allocated_bytes(),
         })
     }
 }
@@ -1031,13 +1344,30 @@ fn load_st_linear(
     Ok(LinearWeight::Dense(DenseMatF32::new(rows, cols, data)?))
 }
 
+/// Tensors of an [`AhsqModel`] by name, taken (moved) by the loaders below.
+struct AhsqTensors {
+    quantized: std::collections::HashMap<String, AhsqQuantizedLayer>,
+    preserved: std::collections::HashMap<String, crate::ahsq::AhsqPreservedTensor>,
+}
+
+impl AhsqTensors {
+    fn new(model: AhsqModel) -> Self {
+        let (quantized, preserved) = model.into_tensors();
+        Self {
+            quantized: quantized.into_iter().map(|q| (q.name.clone(), q)).collect(),
+            preserved: preserved.into_iter().map(|p| (p.name.clone(), p)).collect(),
+        }
+    }
+}
+
 fn load_ahsq_norm(
-    model: &AhsqModel,
+    model: &mut AhsqTensors,
     name: &str,
     expected_len: usize,
 ) -> Result<Vec<f32>, SafeTensorError> {
     let p = model
-        .get_preserved_tensor(name)
+        .preserved
+        .remove(name)
         .ok_or_else(|| SafeTensorError::TensorNotFound(name.to_string()))?;
     if p.shape != [expected_len] {
         return Err(SafeTensorError::InvalidModelConfig(format!(
@@ -1048,40 +1378,50 @@ fn load_ahsq_norm(
     p.try_to_f32()
 }
 
+fn is_half(dtype: TensorDType) -> bool {
+    matches!(dtype, TensorDType::F16 | TensorDType::BF16)
+}
+
 fn load_ahsq_embed(
-    model: &AhsqModel,
+    model: &mut AhsqTensors,
     name: &str,
     vocab_size: usize,
     dim: usize,
-) -> Result<Vec<f32>, SafeTensorError> {
-    if let Some(p) = model.get_preserved_tensor(name) {
+) -> Result<Embedding, SafeTensorError> {
+    if let Some(p) = model.preserved.remove(name) {
         if p.shape != [vocab_size, dim] {
             return Err(SafeTensorError::InvalidModelConfig(format!(
                 "embedding '{name}' shape mismatch: expected [{vocab_size}, {dim}], got {:?}",
                 p.shape
             )));
         }
-        return p.try_to_f32();
+        if is_half(p.dtype) && p.raw_bytes.len() == vocab_size * dim * 2 {
+            return Ok(Embedding::Half {
+                dtype: p.dtype,
+                raw: p.raw_bytes,
+            });
+        }
+        return p.try_to_f32().map(Embedding::F32);
     }
-    if let Some(q) = model.get_quantized_layer(name) {
+    if let Some(q) = model.quantized.remove(name) {
         if q.rows != vocab_size || q.cols != dim {
             return Err(SafeTensorError::InvalidModelConfig(format!(
                 "embedding '{name}' shape mismatch: expected [{vocab_size}, {dim}], got [{}, {}]",
                 q.rows, q.cols
             )));
         }
-        return Ok(dequantize_ahsq_layer(q));
+        return Ok(Embedding::F32(dequantize_ahsq_layer(&q)));
     }
     Err(SafeTensorError::TensorNotFound(name.to_string()))
 }
 
 fn load_ahsq_linear(
-    model: &AhsqModel,
+    model: &mut AhsqTensors,
     name: &str,
     rows: usize,
     cols: usize,
 ) -> Result<LinearWeight, SafeTensorError> {
-    if let Some(q) = model.get_quantized_layer(name) {
+    if let Some(q) = model.quantized.remove(name) {
         if q.rows != rows || q.cols != cols {
             return Err(SafeTensorError::InvalidModelConfig(format!(
                 "layer '{name}' shape mismatch: expected [{rows}, {cols}], got [{}, {}]",
@@ -1090,12 +1430,20 @@ fn load_ahsq_linear(
         }
         return Ok(LinearWeight::from_ahsq_layer(q));
     }
-    if let Some(p) = model.get_preserved_tensor(name) {
+    if let Some(p) = model.preserved.remove(name) {
         if p.shape != [rows, cols] {
             return Err(SafeTensorError::InvalidModelConfig(format!(
                 "preserved layer '{name}' shape mismatch: expected [{rows}, {cols}], got {:?}",
                 p.shape
             )));
+        }
+        if is_half(p.dtype) && p.raw_bytes.len() == rows * cols * 2 {
+            return Ok(LinearWeight::Half {
+                rows,
+                cols,
+                dtype: p.dtype,
+                raw: p.raw_bytes,
+            });
         }
         return Ok(LinearWeight::Dense(DenseMatF32::new(
             rows,
@@ -1270,7 +1618,7 @@ mod tests {
         // Hidden states [seq_len][dim]
         let mut xs: Vec<Vec<f32>> = tokens
             .iter()
-            .map(|&tok| runner.embed_tokens[tok * dim..(tok + 1) * dim].to_vec())
+            .map(|&tok| runner.embedding_row(tok))
             .collect();
 
         for layer in &runner.layers {
@@ -1554,6 +1902,146 @@ mod tests {
         out.extend_from_slice(&manifest);
         out.extend_from_slice(&bytes[manifest_end..]);
         out
+    }
+
+    fn cosine(a: &[f32], b: &[f32]) -> f64 {
+        let dot: f64 = a
+            .iter()
+            .zip(b)
+            .map(|(&x, &y)| f64::from(x) * f64::from(y))
+            .sum();
+        let na: f64 = a.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+        let nb: f64 = b.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+        dot / (na * nb)
+    }
+
+    #[test]
+    fn int8_kv_cache_is_four_times_smaller_and_tracks_f32_logits() {
+        let mut cfg = TransformerConfig::demo_micro();
+        cfg.max_seq_len = 256;
+        let runner = TransformerRunner::from_ahsq_owned(
+            AhsqModel::load(&quantized_demo(&cfg)).unwrap(),
+            cfg.clone(),
+        )
+        .unwrap();
+        let mut f32_cache = KvCache::with_precision(&cfg, KvPrecision::F32);
+        let mut i8_cache = KvCache::with_precision(&cfg, KvPrecision::Int8);
+        let tokens: Vec<usize> = (0..64).map(|i| (i * 37 + 11) % cfg.vocab_size).collect();
+        let (mut agree, mut worst) = (0, 1.0_f64);
+        for (pos, &tok) in tokens.iter().enumerate() {
+            let a = runner.forward_token(tok, pos, &mut f32_cache).unwrap();
+            let b = runner.forward_token(tok, pos, &mut i8_cache).unwrap();
+            worst = worst.min(cosine(&a, &b));
+            agree += usize::from(argmax_f32(&a) == argmax_f32(&b));
+        }
+        eprintln!(
+            "int8 KV vs f32 KV: worst logit cosine {worst:.5}, top-1 agreement {agree}/{}",
+            tokens.len()
+        );
+        assert!(worst > 0.995, "worst logit cosine {worst}");
+        assert!(
+            agree * 100 >= tokens.len() * 90,
+            "top-1 agreement {agree}/64"
+        );
+
+        // Memory follows the positions written, not max_seq_len, and int8 is ~4x smaller.
+        let f32_per = KvCache::bytes_per_position(&cfg, KvPrecision::F32);
+        let i8_per = KvCache::bytes_per_position(&cfg, KvPrecision::Int8);
+        assert_eq!(f32_per, 2 * cfg.num_layers * cfg.dim * 4);
+        assert!(f32_per as f64 / i8_per as f64 > 3.0);
+        let used = f32_cache.allocated_bytes();
+        assert!(
+            used >= 64 * f32_per && used <= 64 * f32_per * 5 / 4,
+            "{used}"
+        );
+        assert!(used < cfg.max_seq_len * f32_per / 3);
+        assert!(i8_cache.allocated_bytes() * 3 < used);
+
+        let gen = runner
+            .generate_greedy_with(&tokens[..8], 8, KvPrecision::Int8)
+            .unwrap();
+        assert_eq!(gen.kv_precision, KvPrecision::Int8);
+        assert!(gen.kv_cache_bytes > 0 && gen.kv_cache_bytes < 16 * f32_per);
+    }
+
+    #[test]
+    fn half_precision_embedding_and_lm_head_stay_half_size() {
+        let cfg = TransformerConfig::demo_micro();
+        let st = write_demo_transformer_safetensors(&cfg);
+        let parsed = SafeTensorFile::parse(&st).unwrap();
+        // Re-encode every float tensor as BF16.
+        let converted: Vec<(String, Vec<usize>, Vec<u8>)> = parsed
+            .tensors()
+            .iter()
+            .map(|t| {
+                let vals = parsed.tensor_as_f32(&t.name).unwrap();
+                let raw = vals
+                    .iter()
+                    .flat_map(|&x| crate::f32_to_bf16_bits(x).to_le_bytes())
+                    .collect();
+                (t.name.clone(), t.shape.clone(), raw)
+            })
+            .collect();
+        let entries: Vec<(&str, TensorDType, &[usize], &[u8])> = converted
+            .iter()
+            .map(|(n, sh, raw)| (n.as_str(), TensorDType::BF16, sh.as_slice(), raw.as_slice()))
+            .collect();
+        let bf16_st = encode_safetensors_with_metadata(&entries, parsed.metadata());
+        let bf16_ahsq = quantize_safetensors_to_ahsq(&bf16_st, QuantizeOptions::llm_default())
+            .unwrap()
+            .0;
+        let half =
+            TransformerRunner::from_ahsq_owned(AhsqModel::load(&bf16_ahsq).unwrap(), cfg.clone())
+                .unwrap();
+        let full = TransformerRunner::from_ahsq_owned(
+            AhsqModel::load(&quantized_demo(&cfg)).unwrap(),
+            cfg.clone(),
+        )
+        .unwrap();
+        // Embedding and LM head: 2 bytes per element instead of 4.
+        let saved = full.weight_bytes() - half.weight_bytes();
+        assert_eq!(saved, 2 * cfg.vocab_size * cfg.dim * 2);
+        // The BF16 model's rows decode to the BF16-rounded F32 values.
+        let row = half.embedding_row(3);
+        let reference = full.embedding_row(3);
+        for (&h, &f) in row.iter().zip(&reference) {
+            assert_eq!(h, crate::bf16_bits_to_f32(crate::f32_to_bf16_bits(f)));
+        }
+        let mut c1 = KvCache::new(&cfg);
+        let mut c2 = KvCache::new(&cfg);
+        let a = half.forward_token(5, 0, &mut c1).unwrap();
+        let b = full.forward_token(5, 0, &mut c2).unwrap();
+        assert!(cosine(&a, &b) > 0.99, "{}", cosine(&a, &b));
+    }
+
+    #[test]
+    fn half_linear_matches_dense_on_the_same_values() {
+        let (rows, cols) = (5, 7);
+        let vals: Vec<f32> = (0..rows * cols).map(|i| (i as f32 * 0.37).sin()).collect();
+        let raw: Vec<u8> = vals
+            .iter()
+            .flat_map(|&x| crate::f32_to_f16_bits(x).to_le_bytes())
+            .collect();
+        let rounded: Vec<f32> = vals
+            .iter()
+            .map(|&x| crate::f16_bits_to_f32(crate::f32_to_f16_bits(x)))
+            .collect();
+        let half = LinearWeight::Half {
+            rows,
+            cols,
+            dtype: TensorDType::F16,
+            raw,
+        };
+        let dense = LinearWeight::Dense(DenseMatF32::new(rows, cols, rounded).unwrap());
+        let x = [0.5, -1.0, 0.0, 2.0, 0.25];
+        let (mut a, mut b) = (vec![0.0; cols], vec![0.0; cols]);
+        half.linear_forward(&x, &mut a).unwrap();
+        dense.linear_forward(&x, &mut b).unwrap();
+        for (p, q) in a.iter().zip(&b) {
+            assert!((p - q).abs() < 1e-5, "{a:?} {b:?}");
+        }
+        assert_eq!(half.bytes(), rows * cols * 2);
+        assert!(half.linear_forward(&x[..4], &mut a).is_err());
     }
 
     fn quantized_demo(cfg: &TransformerConfig) -> Vec<u8> {

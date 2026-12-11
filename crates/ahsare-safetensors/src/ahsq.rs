@@ -636,6 +636,12 @@ impl AhsqModel {
     }
 
     /// Returns all quantized 2D layers in the archive.
+    /// Splits the model into its quantized layers and preserved tensors without copying
+    /// their payloads (used to build an inference runner that owns the weights).
+    pub fn into_tensors(self) -> (Vec<AhsqQuantizedLayer>, Vec<AhsqPreservedTensor>) {
+        (self.quantized, self.preserved)
+    }
+
     pub fn quantized_layers(&self) -> &[AhsqQuantizedLayer] {
         &self.quantized
     }

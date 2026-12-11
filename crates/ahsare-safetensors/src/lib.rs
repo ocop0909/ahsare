@@ -20,7 +20,7 @@ pub use float_conv::{bf16_bits_to_f32, f16_bits_to_f32, f32_to_bf16_bits, f32_to
 pub use sharded::{quantize_sharded_safetensors_dir, write_demo_sharded_safetensors_dir};
 pub use transformer::{
     evaluate_fp32_vs_ahsq, write_demo_transformer_safetensors, GenerationResult,
-    InferenceEvalReport, KvCache, LinearWeight, TransformerConfig, TransformerRunner,
+    InferenceEvalReport, KvCache, KvPrecision, LinearWeight, TransformerConfig, TransformerRunner,
 };
 
 /// Maximum permitted `.safetensors` JSON header size (64 MiB).

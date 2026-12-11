@@ -5,8 +5,8 @@ use ahsare_lang::{
 };
 use ahsare_safetensors::{
     evaluate_fp32_vs_ahsq, quantize_safetensors_to_ahsq, quantize_sharded_safetensors_dir,
-    write_demo_transformer_safetensors, AhsqModel, QuantizeOptions, TransformerConfig,
-    TransformerRunner,
+    write_demo_transformer_safetensors, AhsqModel, KvCache, KvPrecision, QuantizeOptions,
+    TransformerConfig, TransformerRunner,
 };
 use thiserror::Error;
 
@@ -68,7 +68,7 @@ pub fn print_help() {
     println!("                                           No adapter prints SKIPPED and exits 0; --require-gpu (or");
     println!("                                           AHSARE_REQUIRE_GPU=1) makes a skip exit non-zero");
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
-    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config]");
+    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config] [--kv f32|int8]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
     println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive]");
     println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
@@ -687,15 +687,38 @@ pub fn cmd_sysinfo() -> Result<()> {
     Ok(())
 }
 
+/// Peak resident set size of this process in bytes (Linux `VmHWM`), if the OS reports it.
+fn peak_rss_bytes() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// Human-readable byte count (B, KiB, MiB, GiB).
+fn mib(bytes: u64) -> String {
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.1} KiB", b / 1024.0)
+    } else if b < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} MiB", b / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GiB", b / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
 /// Runs end-to-end Transformer inference on `--demo` (with FP32 vs `.ahsq` parity evaluation)
-/// or on a pre-quantized `<model.ahsq>` checkpoint.
-/// `allow_inferred_config` accepts archives without an embedded model config (attention
-/// heads are then guessed from the hidden width, which can be wrong).
-pub fn cmd_infer_with(
+/// or on a pre-quantized `<model.ahsq>` checkpoint. `allow_inferred_config` accepts archives
+/// without an embedded model config (attention heads are then guessed from the hidden width,
+/// which can be wrong); `kv` selects the Key/Value cache precision.
+pub fn cmd_infer_opts(
     path_or_demo: &str,
     tokens: usize,
     group_size: Option<usize>,
     allow_inferred_config: bool,
+    kv: KvPrecision,
 ) -> Result<()> {
     if tokens == 0 {
         return Err(CliError::InvalidArgs("tokens must be >= 1".into()));
@@ -768,17 +791,21 @@ pub fn cmd_infer_with(
         return Err(CliError::FileNotFound(path_or_demo.to_string()));
     }
     let bytes = std::fs::read(path)?;
+    let file_bytes = bytes.len() as u64;
     let model = AhsqModel::load(&bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    // The parsed model owns its tensors; the file image is not needed any more.
+    drop(bytes);
     let cfg = if allow_inferred_config {
         TransformerConfig::infer_from_ahsq_with(&model, true)
     } else {
         TransformerConfig::infer_from_ahsq(&model)
     }
     .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    let runner = TransformerRunner::from_ahsq(&model, cfg.clone())
+    // Weights move into the runner (no second copy).
+    let runner = TransformerRunner::from_ahsq_owned(model, cfg.clone())
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let gen = runner
-        .generate_greedy(&prompt, tokens)
+        .generate_greedy_with(&prompt, tokens, kv)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     println!(
@@ -805,6 +832,24 @@ pub fn cmd_infer_with(
         gen.ttft_us, gen.tokens_per_sec, gen.decode_elapsed_us
     );
     println!("  Generated IDs: {:?}", gen.generated_tokens);
+    let f32_kv = KvCache::bytes_per_position(&cfg, KvPrecision::F32) * cfg.max_seq_len;
+    println!(
+        "  Memory:        file={} | weights={} | KV cache ({})={} for {} positions (f32 at max_seq_len={}: {})",
+        mib(file_bytes),
+        mib(runner.weight_bytes() as u64),
+        gen.kv_precision.name(),
+        mib(gen.kv_cache_bytes as u64),
+        gen.prompt_len + gen.generated_tokens.len().saturating_sub(1),
+        cfg.max_seq_len,
+        mib(f32_kv as u64)
+    );
+    match peak_rss_bytes() {
+        Some(peak) => println!(
+            "  Peak RSS:      {} (whole process, measured by the OS)",
+            mib(peak)
+        ),
+        None => println!("  Peak RSS:      not reported on this OS"),
+    }
     println!(
         "========================================================================================"
     );
@@ -1248,8 +1293,8 @@ mod tests {
 
     #[test]
     fn test_cmd_infer_demo_and_ahsq_roundtrip() {
-        cmd_infer_with("--demo", 8, None, false).unwrap();
-        cmd_infer_with("--demo", 8, Some(32), false).unwrap();
+        cmd_infer_opts("--demo", 8, None, false, KvPrecision::F32).unwrap();
+        cmd_infer_opts("--demo", 8, Some(32), false, KvPrecision::F32).unwrap();
 
         let tmp = std::env::temp_dir().join(format!("ahsare_infer_cli_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1275,7 +1320,22 @@ mod tests {
             .is_some());
         assert!(loaded.get_preserved_tensor("lm_head.weight").is_some());
 
-        cmd_infer_with(ahsq_path.to_str().unwrap(), 6, None, false).unwrap();
+        cmd_infer_opts(
+            ahsq_path.to_str().unwrap(),
+            6,
+            None,
+            false,
+            KvPrecision::F32,
+        )
+        .unwrap();
+        cmd_infer_opts(
+            ahsq_path.to_str().unwrap(),
+            6,
+            None,
+            false,
+            KvPrecision::Int8,
+        )
+        .unwrap();
 
         // Without the `ahsare.*` model metadata the archive has no embedded config: inference
         // refuses to guess the head count unless asked to.
@@ -1302,9 +1362,23 @@ mod tests {
             true,
         )
         .unwrap();
-        let err = cmd_infer_with(plain_ahsq.to_str().unwrap(), 4, None, false).unwrap_err();
+        let err = cmd_infer_opts(
+            plain_ahsq.to_str().unwrap(),
+            4,
+            None,
+            false,
+            KvPrecision::F32,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("config"), "{err}");
-        cmd_infer_with(plain_ahsq.to_str().unwrap(), 4, None, true).unwrap();
+        cmd_infer_opts(
+            plain_ahsq.to_str().unwrap(),
+            4,
+            None,
+            true,
+            KvPrecision::F32,
+        )
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

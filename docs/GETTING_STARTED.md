@@ -56,6 +56,7 @@ cargo run --release -p ahsare-cli -- repl
 #    (demonstrates the pipeline, not model quality)
 cargo run --release -p ahsare-cli -- sysinfo
 cargo run --release -p ahsare-cli -- infer --demo
+#    For a real .ahsq transformer: infer model.ahsq --kv int8 prints file/weight/KV bytes and peak RSS
 
 # 4. Quantize SafeTensors -> persistent .ahsq and inspect it.
 #    Accepts a file, a directory, a model.safetensors.index.json or --demo.

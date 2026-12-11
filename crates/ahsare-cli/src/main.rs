@@ -191,6 +191,7 @@ fn main() {
             let mut tokens: usize = 12;
             let mut group_size: Option<usize> = None;
             let mut allow_inferred_config = false;
+            let mut kv = ahsare_safetensors::KvPrecision::F32;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -234,6 +235,19 @@ fn main() {
                         allow_inferred_config = true;
                         i += 1;
                     }
+                    "--kv" => match args
+                        .get(i + 1)
+                        .and_then(|v| ahsare_safetensors::KvPrecision::parse(v))
+                    {
+                        Some(p) => {
+                            kv = p;
+                            i += 2;
+                        }
+                        None => {
+                            eprintln!("Error: --kv expects f32 or int8");
+                            std::process::exit(1);
+                        }
+                    },
                     "--demo" | "demo" => {
                         if target_arg.is_none() {
                             target_arg = Some("--demo".to_string());
@@ -259,7 +273,7 @@ fn main() {
                 }
             }
             let target = target_arg.unwrap_or_else(|| "--demo".to_string());
-            commands::cmd_infer_with(&target, tokens, group_size, allow_inferred_config)
+            commands::cmd_infer_opts(&target, tokens, group_size, allow_inferred_config, kv)
         }
         "quantize" => {
             let mut target_arg: Option<String> = None;
