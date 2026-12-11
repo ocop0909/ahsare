@@ -400,8 +400,9 @@ impl GroupIntMat {
         self.matvec_body(x, out, true);
     }
 
-    /// Without `simd`, only the portable kernels run.
+    /// Without `simd`, only the portable kernels run (always the case off x86-64).
     #[inline(always)]
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
     fn matvec_body(&self, x: &[f32], out: &mut [f32], simd: bool) {
         out.fill(0.0);
         #[cfg(target_arch = "x86_64")]
@@ -424,6 +425,7 @@ impl GroupIntMat {
 
     /// `true` when every group spans exactly `group` columns and the AVX2 kernels' 8-wide
     /// steps tile it (8-bit: `group % 8 == 0`; 4-bit: each half `group / 2`, so `group % 16`).
+    #[cfg(target_arch = "x86_64")]
     fn whole_groups(&self) -> bool {
         let step = if self.bits == 8 { 8 } else { 16 };
         self.cols.is_multiple_of(self.group) && self.group.is_multiple_of(step)
