@@ -10,3 +10,6 @@ ahsare-ast.workspace = true
 ahsare-matrix.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+blake3.workspace = true
+toml = "1.1"

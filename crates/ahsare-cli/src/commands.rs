@@ -76,6 +76,12 @@ pub fn print_help() {
     println!("  ahsare bench [--batch N] [--dim N] [--hidden N] [--rank N] [--iters N]");
     println!("                                           Run CPU T-MAC SIMD vs Dense/Sparse/LowRank suite");
     println!("  ahsare mcp                               Start stdio MCP JSON-RPC 2.0 server");
+    println!("  ahsare pkg init [dir] [--name N]         Create an ahsare.toml package manifest");
+    println!("  ahsare pkg add <name> --path <dir> [--version V] [--in dir]");
+    println!(
+        "                                           Add a local dependency (imported as \"@name\")"
+    );
+    println!("  ahsare pkg tree [dir] | pkg lock [dir]   Show dependencies / write ahsare.lock (content hashes)");
     println!("  ahsare version                           Print version information");
 }
 

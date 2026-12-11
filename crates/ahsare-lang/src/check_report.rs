@@ -199,6 +199,16 @@ fn relocate_lines(value: &mut Json, bundle: &SourceBundle) {
     }
 }
 
+/// Shows internal names of namespaced declarations as written (`geo.alan`) in every string.
+fn demangle_strings(v: &mut Json, bundle: &SourceBundle) {
+    match v {
+        Json::String(s) => *s = bundle.demangle(s),
+        Json::Object(map) => map.values_mut().for_each(|v| demangle_strings(v, bundle)),
+        Json::Array(items) => items.iter_mut().for_each(|v| demangle_strings(v, bundle)),
+        _ => {}
+    }
+}
+
 fn check_bundle(bundle: &SourceBundle) -> Json {
     let source = bundle.source.as_str();
     let filename = bundle.entry();
@@ -220,6 +230,8 @@ fn check_bundle(bundle: &SourceBundle) -> Json {
     let mut decls = decls;
     relocate_lines(&mut diagnostics, bundle);
     relocate_lines(&mut decls, bundle);
+    demangle_strings(&mut diagnostics, bundle);
+    demangle_strings(&mut decls, bundle);
     let mut native = native;
     if let Some(reason) = native.get("reason").and_then(Json::as_str) {
         native["reason"] = json!(bundle.relocate_message(reason));

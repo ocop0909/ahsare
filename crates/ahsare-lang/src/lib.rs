@@ -14,6 +14,7 @@ mod interpreter;
 mod lexer;
 mod lower;
 mod modules;
+pub mod packages;
 mod parser;
 mod stdlib;
 mod tracer;

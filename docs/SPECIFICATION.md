@@ -225,7 +225,15 @@ There is no exception type hierarchy and no `finally`. A runtime error inside a 
 
 ## 10. Modules
 
-`import "path"` / `al "path"` at column 0 loads another file. The path is relative to the importing file; `.ahs` is added when it has no extension. An imported module may contain only `fn` and `model` declarations (plus its own imports); each file is loaded once however often it is imported, so cycles are harmless. All names share one namespace: a function or model declared in two files is an error that names both places. Errors in a module are reported with that module's file and line, by `run`, `build`, `check` and `check --json` alike.
+`import "path"` / `al "path"` at column 0 loads another file. The path is relative to the importing file; `.ahs` is added when it has no extension. An imported module may contain only `fn` and `model` declarations (plus its own imports); each file is loaded once however often it is imported, so cycles are harmless. Errors in a module are reported with that module's file and line, by `run`, `build`, `check` and `check --json` alike.
+
+There are three forms:
+
+- **Plain:** `import "lib/geo"`. The module's names join the program's one shared namespace. A function or model declared in two such files is an error that names both places.
+- **Namespaced:** `import "lib/geo" as geo` / `al "lib/geo" olarak geo`. The names stay in the module's own namespace and are written `geo.alan(...)`, `geo.Nokta(...)` and `p: geo.Nokta`. Two namespaced modules may declare the same names. The alias is reserved in the importing file: using `geo` other than as `geo.name` is an error.
+- **Selective:** `import "lib/geo" (alan, Nokta)`. Only the listed names become usable, unqualified, in the importing file.
+
+A module must be imported the same way (plain or namespaced) everywhere. Diagnostics show namespaced names as written (`geo.alan`). Names starting with `__ns` are reserved.
 
 ```text
 # lib/geo.ahs
@@ -233,11 +241,31 @@ fn alan(w, h):
     return w * h
 
 # main.ahs
-import "lib/geo"
-print(alan(3, 4))      # 12
+import "lib/geo" as geo
+print(geo.alan(3, 4))        # 12
 ```
 
-There are no namespaces, `as` aliases, selective imports or packages yet; imports work only for programs loaded from a file (not in the REPL).
+### Packages
+
+A package is a directory with an `ahsare.toml`:
+
+```toml
+[package]
+name = "geo"
+version = "0.1.0"
+lib = "lib.ahs"          # what `import "@geo"` loads (default lib.ahs)
+
+[dependencies]
+sayi = { path = "../sayi", version = "0.2" }
+```
+
+- **Importing from a package:** `import "@sayi"` loads the dependency's `lib` file, and `import "@sayi/vektor"` its `vektor.ahs`. All three import forms work with package paths.
+- **Resolving dependencies:** the dependency must be listed in the manifest nearest to the importing file, so each package resolves its own dependencies.
+- **Local paths only:** only `path` dependencies exist; nothing is downloaded and there is no registry.
+- **Version requirements:** a `version`, when given, must be compatible with the dependency's version. That means the same major version (the same minor for `0.x`) and not older.
+- **The lock file:** `ahsare pkg lock` writes `ahsare.lock`, next to the program's manifest, with a BLAKE3 hash of every dependency's `.ahs` files and manifest; line endings do not count. While it exists, `run`, `build` and `check` refuse any package that changed since the lock was written, or that the lock does not list.
+
+Imports work only for programs loaded from a file, not in the REPL.
 
 ## 11. Views and routes
 
@@ -249,7 +277,8 @@ There are no namespaces, `as` aliases, selective imports or packages yet; import
 - `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
 - `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version`, `ok`, `diagnostics[]` with `kind`, `line`, `message`, `help`, `declarations`, `native_build.supported`/`reason`) for editors and AI agents.
 - `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell.
+- `ahsare pkg init [dir]`, `pkg add <name> --path <dir> [--version V]`, `pkg tree`, `pkg lock` — package manifest, local dependencies, dependency tree, lock file (§10).
 
 ## 13. Not implemented
 
-Namespaced or selective imports, a package manager, generics, closures/lambdas, user-defined methods, `finally`, integer exponent operators, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).
+A package registry (only local path dependencies exist), generics, closures/lambdas, user-defined methods, `finally`, integer exponent operators, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).

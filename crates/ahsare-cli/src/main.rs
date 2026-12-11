@@ -1,5 +1,6 @@
 mod bench;
 mod commands;
+mod pkg;
 mod publish;
 mod repl;
 
@@ -392,6 +393,7 @@ fn main() {
             commands::cmd_bench(&config)
         }
         "mcp" => commands::cmd_mcp(),
+        "pkg" => pkg::cmd_pkg(&args[2..]).map(|out| print!("{out}")),
         unknown => {
             eprintln!("Error: Unknown command '{unknown}'");
             commands::print_help();
