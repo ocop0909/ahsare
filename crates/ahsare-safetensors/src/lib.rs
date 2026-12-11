@@ -14,13 +14,14 @@ use thiserror::Error;
 
 pub use ahsq::{
     quantize_safetensors_to_ahsq, AhsqModel, AhsqModelConfig, AhsqPreservedTensor,
-    AhsqQuantizedLayer, FileImage, QuantizeOptions, SharedBytes, AHSQ_MAGIC,
+    AhsqQuantizedLayer, FileImage, QuantizeOptions, SharedBytes, AHSQ_MAGIC, INT8_SCALE_SUFFIX,
 };
 pub use float_conv::{bf16_bits_to_f32, f16_bits_to_f32, f32_to_bf16_bits, f32_to_f16_bits};
 pub use sharded::{quantize_sharded_safetensors_dir, write_demo_sharded_safetensors_dir};
 pub use transformer::{
     evaluate_fp32_vs_ahsq, write_demo_transformer_safetensors, GenerationResult,
-    InferenceEvalReport, KvCache, KvPrecision, LinearWeight, TransformerConfig, TransformerRunner,
+    InferenceEvalReport, Int8Mat, KvCache, KvPrecision, LinearWeight, TransformerConfig,
+    TransformerRunner,
 };
 
 /// Maximum permitted `.safetensors` JSON header size (64 MiB).

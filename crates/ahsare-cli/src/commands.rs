@@ -68,9 +68,9 @@ pub fn print_help() {
     println!("                                           No adapter prints SKIPPED and exits 0; --require-gpu (or");
     println!("                                           AHSARE_REQUIRE_GPU=1) makes a skip exit non-zero");
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
-    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config] [--kv f32|int8] [--no-mmap]");
+    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config] [--kv f32|int8] [--no-mmap] [--int8-embeddings]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
-    println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive]");
+    println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive] [--int8-embeddings]");
     println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
     println!("  ahsare inspect <model.ahsq>              Inspect a checksum-verified .ahsq quantized model");
     println!("  ahsare bench [--batch N] [--dim N] [--hidden N] [--rank N] [--iters N]");
@@ -712,6 +712,8 @@ pub struct InferOptions {
     pub kv: KvPrecision,
     /// Memory-map the model file (default) instead of reading it into memory.
     pub mmap: bool,
+    /// `--demo` only: store the embedding table and LM head as int8 in the evaluated `.ahsq`.
+    pub int8_embeddings: bool,
 }
 
 impl Default for InferOptions {
@@ -722,6 +724,7 @@ impl Default for InferOptions {
             allow_inferred_config: false,
             kv: KvPrecision::F32,
             mmap: true,
+            int8_embeddings: false,
         }
     }
 }
@@ -751,6 +754,7 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
         allow_inferred_config,
         kv,
         mmap,
+        int8_embeddings,
     } = *opts;
     if tokens == 0 {
         return Err(CliError::InvalidArgs("tokens must be >= 1".into()));
@@ -765,10 +769,13 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
         let cfg = TransformerConfig::demo_micro();
         let st_bytes = write_demo_transformer_safetensors(&cfg);
         let eval_tokens: [usize; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-        let opts = QuantizeOptions {
+        let mut opts = QuantizeOptions {
             group_size,
-            preserve_patterns: QuantizeOptions::llm_default().preserve_patterns,
+            ..QuantizeOptions::llm_default()
         };
+        if int8_embeddings {
+            opts = opts.with_int8_embeddings();
+        }
         let rep = evaluate_fp32_vs_ahsq(&st_bytes, &cfg, &prompt, &eval_tokens, tokens, opts)
             .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
@@ -905,11 +912,30 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
 /// Loads a Hugging Face `.safetensors` file, sharded directory (`model.safetensors.index.json`),
 /// or `--demo`, quantizes weights to 1.58-bit `BitMat158`, optionally writes a checksum-verified
 /// `.ahsq` archive, and verifies reload.
+#[cfg(test)]
 pub fn cmd_quantize(
     path_or_demo: &str,
     out_path: Option<&str>,
     group_size: Option<usize>,
     preserve_sensitive: bool,
+) -> Result<()> {
+    cmd_quantize_opts(
+        path_or_demo,
+        out_path,
+        group_size,
+        preserve_sensitive,
+        false,
+    )
+}
+
+/// [`cmd_quantize`] that can also store the embedding table and LM head as int8 with one
+/// scale per token (`--int8-embeddings`).
+pub fn cmd_quantize_opts(
+    path_or_demo: &str,
+    out_path: Option<&str>,
+    group_size: Option<usize>,
+    preserve_sensitive: bool,
+    int8_embeddings: bool,
 ) -> Result<()> {
     let mut opts = if preserve_sensitive {
         QuantizeOptions::llm_default()
@@ -917,6 +943,9 @@ pub fn cmd_quantize(
         QuantizeOptions::default()
     };
     opts.group_size = group_size;
+    if int8_embeddings {
+        opts = opts.with_int8_embeddings();
+    }
 
     // Refuse before any work if the output would overwrite the input (or any of its shards).
     if let Some(out) = out_path {
@@ -1394,6 +1423,37 @@ mod tests {
             &InferOptions {
                 tokens: 6,
                 kv: KvPrecision::Int8,
+                ..InferOptions::default()
+            },
+        )
+        .unwrap();
+        // int8 embedding table and LM head: quantize, then infer from the file.
+        let int8_path = tmp.join("demo_int8.ahsq");
+        cmd_quantize_opts(
+            st_path.to_str().unwrap(),
+            Some(int8_path.to_str().unwrap()),
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(
+            std::fs::metadata(&int8_path).unwrap().len() * 2
+                < std::fs::metadata(&ahsq_path).unwrap().len()
+        );
+        cmd_infer_opts(
+            int8_path.to_str().unwrap(),
+            &InferOptions {
+                tokens: 6,
+                ..InferOptions::default()
+            },
+        )
+        .unwrap();
+        cmd_infer_opts(
+            "--demo",
+            &InferOptions {
+                tokens: 4,
+                int8_embeddings: true,
                 ..InferOptions::default()
             },
         )

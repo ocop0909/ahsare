@@ -539,8 +539,105 @@ fn axpy_raw(dtype: TensorDType, a: f32, raw: &[u8], out: &mut [f32]) {
     }
 }
 
+/// Row-major `[rows, cols]` int8 matrix (usually a view into the model file) with one `f32`
+/// scale per row or per column: `w[r][c] = q[r][c] * scale`.
+#[derive(Debug, Clone)]
+pub struct Int8Mat {
+    rows: usize,
+    cols: usize,
+    q: SharedBytes,
+    per_row: bool,
+    scales: Vec<f32>,
+}
+
+impl Int8Mat {
+    /// Builds the matrix from its int8 bytes and its scale tensor of shape `[rows, 1]` or
+    /// `[1, cols]` (as written by `QuantizeOptions::with_int8_embeddings`).
+    fn new(
+        name: &str,
+        rows: usize,
+        cols: usize,
+        q: SharedBytes,
+        scale_shape: &[usize],
+        scales: Vec<f32>,
+    ) -> Result<Self, SafeTensorError> {
+        let bad = |msg: String| {
+            Err(SafeTensorError::InvalidModelConfig(format!(
+                "'{name}': {msg}"
+            )))
+        };
+        if rows.checked_mul(cols) != Some(q.len()) {
+            return bad(format!(
+                "int8 data has {} bytes for [{rows}, {cols}]",
+                q.len()
+            ));
+        }
+        let per_row = match scale_shape {
+            [r, 1] if *r == rows && scales.len() == rows => true,
+            [1, c] if *c == cols && scales.len() == cols => false,
+            other => {
+                return bad(format!(
+                    "int8 scale shape {other:?} fits neither [{rows}, 1] nor [1, {cols}]"
+                ))
+            }
+        };
+        if let Some(s) = scales.iter().find(|s| !s.is_finite() || **s < 0.0) {
+            return bad(format!("invalid int8 scale {s}"));
+        }
+        Ok(Self {
+            rows,
+            cols,
+            q,
+            per_row,
+            scales,
+        })
+    }
+
+    fn row_into(&self, r: usize, out: &mut [f32]) {
+        let row = &self.q[r * self.cols..(r + 1) * self.cols];
+        if self.per_row {
+            let s = self.scales[r];
+            for (o, &b) in out.iter_mut().zip(row) {
+                *o = f32::from(b as i8) * s;
+            }
+        } else {
+            for ((o, &b), &s) in out.iter_mut().zip(row).zip(&self.scales) {
+                *o = f32::from(b as i8) * s;
+            }
+        }
+    }
+
+    /// `out[cols] = x[rows] * W`.
+    fn matvec(&self, x: &[f32], out: &mut [f32]) {
+        out.fill(0.0);
+        for (r, &xr) in x.iter().enumerate() {
+            if xr == 0.0 {
+                continue;
+            }
+            let a = if self.per_row {
+                xr * self.scales[r]
+            } else {
+                xr
+            };
+            let row = &self.q[r * self.cols..(r + 1) * self.cols];
+            for (o, &b) in out.iter_mut().zip(row) {
+                *o += a * f32::from(b as i8);
+            }
+        }
+        if !self.per_row {
+            for (o, &s) in out.iter_mut().zip(&self.scales) {
+                *o *= s;
+            }
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.q.len() + self.scales.len() * 4
+    }
+}
+
 /// Token embedding table. Tables loaded from `.ahsq` stay in their stored bytes (`F32`,
-/// `F16` or `BF16`, usually a view into the model file) and are decoded one row per token.
+/// `F16`, `BF16` or int8, usually a view into the model file) and are decoded one row per token.
 #[derive(Debug, Clone)]
 enum Embedding {
     F32(Vec<f32>),
@@ -548,6 +645,7 @@ enum Embedding {
         dtype: TensorDType,
         raw: SharedBytes,
     },
+    Int8(Int8Mat),
 }
 
 impl Embedding {
@@ -558,6 +656,7 @@ impl Embedding {
                 let w = dtype.byte_size();
                 decode_raw_into(*dtype, &raw[token * dim * w..(token + 1) * dim * w], out);
             }
+            Self::Int8(m) => m.row_into(token, out),
         }
     }
 
@@ -565,6 +664,7 @@ impl Embedding {
         match self {
             Self::F32(v) => v.len() * 4,
             Self::Raw { raw, .. } => raw.len(),
+            Self::Int8(m) => m.bytes(),
         }
     }
 }
@@ -602,6 +702,9 @@ pub enum LinearWeight {
         /// Little-endian elements.
         raw: SharedBytes,
     },
+    /// Int8 matrix with one scale per row or column (e.g. an LM head stored with
+    /// `QuantizeOptions::with_int8_embeddings`), decoded while multiplying.
+    Int8(Int8Mat),
 }
 
 impl LinearWeight {
@@ -640,6 +743,19 @@ impl LinearWeight {
                 }
                 Ok(())
             }
+            Self::Int8(m) => {
+                if x.len() != m.rows || out.len() != m.cols {
+                    return Err(SafeTensorError::InvalidModelConfig(format!(
+                        "linear [{}, {}] got input {} and output {}",
+                        m.rows,
+                        m.cols,
+                        x.len(),
+                        out.len()
+                    )));
+                }
+                m.matvec(x, out);
+                Ok(())
+            }
         }
     }
 
@@ -650,6 +766,7 @@ impl LinearWeight {
             Self::T158(b) => b.packed.len() + 4,
             Self::T158Group { scales, packed, .. } => packed.len() + scales.len() * 4,
             Self::Raw { raw, .. } => raw.len(),
+            Self::Int8(m) => m.bytes(),
         }
     }
 
@@ -1462,6 +1579,34 @@ fn load_ahsq_norm(
     p.try_to_f32()
 }
 
+/// If `p` is an int8 tensor, takes its scale tensor from `model` and builds the matrix.
+fn take_int8(
+    model: &mut AhsqTensors,
+    p: &crate::ahsq::AhsqPreservedTensor,
+    rows: usize,
+    cols: usize,
+) -> Result<Option<Int8Mat>, SafeTensorError> {
+    if p.dtype != TensorDType::I8 {
+        return Ok(None);
+    }
+    let scale_name = format!("{}{}", p.name, crate::ahsq::INT8_SCALE_SUFFIX);
+    let s = model.preserved.remove(&scale_name).ok_or_else(|| {
+        SafeTensorError::InvalidModelConfig(format!(
+            "int8 tensor '{}' has no scale tensor '{scale_name}'",
+            p.name
+        ))
+    })?;
+    Int8Mat::new(
+        &p.name,
+        rows,
+        cols,
+        p.raw_bytes.clone(),
+        &s.shape,
+        s.try_to_f32()?,
+    )
+    .map(Some)
+}
+
 fn load_ahsq_embed(
     model: &mut AhsqTensors,
     name: &str,
@@ -1474,6 +1619,9 @@ fn load_ahsq_embed(
                 "embedding '{name}' shape mismatch: expected [{vocab_size}, {dim}], got {:?}",
                 p.shape
             )));
+        }
+        if let Some(m) = take_int8(model, &p, vocab_size, dim)? {
+            return Ok(Embedding::Int8(m));
         }
         if is_raw_float(p.dtype) && p.raw_bytes.len() == vocab_size * dim * p.dtype.byte_size() {
             return Ok(Embedding::Raw {
@@ -1516,6 +1664,9 @@ fn load_ahsq_linear(
                 "preserved layer '{name}' shape mismatch: expected [{rows}, {cols}], got {:?}",
                 p.shape
             )));
+        }
+        if let Some(m) = take_int8(model, &p, rows, cols)? {
+            return Ok(LinearWeight::Int8(m));
         }
         if is_raw_float(p.dtype) && p.raw_bytes.len() == rows * cols * p.dtype.byte_size() {
             return Ok(LinearWeight::Raw {
@@ -1785,6 +1936,149 @@ mod tests {
         let mut logits = vec![0.0_f32; cfg.vocab_size];
         runner.lm_head.linear_forward(&x_norm, &mut logits).unwrap();
         logits
+    }
+
+    #[test]
+    fn int8_embedding_and_lm_head_track_the_16_bit_model_at_a_fraction_of_the_size() {
+        let cfg = TransformerConfig::demo_micro();
+        let st = write_demo_transformer_safetensors(&cfg);
+        let base_opts = QuantizeOptions::llm_default();
+        let base = AhsqModel::load(
+            &quantize_safetensors_to_ahsq(&st, base_opts.clone())
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        let int8_file = crate::ahsq::FileImage::from_vec(
+            quantize_safetensors_to_ahsq(&st, base_opts.with_int8_embeddings())
+                .unwrap()
+                .0,
+        );
+        let int8 = AhsqModel::load_shared(&int8_file).unwrap();
+
+        // Stored as int8 with one scale per token: per row for the table, per column for the head.
+        let e = int8
+            .get_preserved_tensor("model.embed_tokens.weight")
+            .unwrap();
+        assert_eq!(
+            (e.dtype, e.shape.clone()),
+            (TensorDType::I8, vec![cfg.vocab_size, cfg.dim])
+        );
+        let es = int8
+            .get_preserved_tensor("model.embed_tokens.weight.ahsare_int8_scale")
+            .unwrap();
+        assert_eq!(es.shape, vec![cfg.vocab_size, 1]);
+        let hs = int8
+            .get_preserved_tensor("lm_head.weight.ahsare_int8_scale")
+            .unwrap();
+        assert_eq!(hs.shape, vec![1, cfg.vocab_size]);
+
+        // Every stored value is within half a step of the original.
+        let orig = SafeTensorFile::parse(&st).unwrap();
+        let orig_e = crate::decode_raw_to_f32(
+            "e",
+            orig.tensor_raw_bytes("model.embed_tokens.weight").unwrap(),
+            TensorDType::F32,
+        )
+        .unwrap();
+        let scales = es.try_to_f32().unwrap();
+        for (i, (&o, &q)) in orig_e.iter().zip(e.raw_bytes.iter()).enumerate() {
+            let s = scales[i / cfg.dim];
+            assert!(
+                (o - f32::from(q as i8) * s).abs() <= s * 0.5 + 1e-7,
+                "element {i}"
+            );
+        }
+
+        let r16 = TransformerRunner::from_ahsq(&base, cfg.clone()).unwrap();
+        let r8 = TransformerRunner::from_ahsq_owned(int8, cfg.clone()).unwrap();
+        assert!(matches!(&r8.embed_tokens, Embedding::Int8(m) if m.q.is_view_of(&int8_file)));
+        assert!(matches!(&r8.lm_head, LinearWeight::Int8(m) if m.q.is_view_of(&int8_file)));
+        let table_and_head = |r: &TransformerRunner| r.embed_tokens.bytes() + r.lm_head.bytes();
+        let ratio = table_and_head(&r16) as f64 / table_and_head(&r8) as f64;
+        assert!(
+            ratio > 3.5,
+            "embedding + LM head only {ratio:.2}x smaller than f32"
+        );
+
+        let (mut c16, mut c8) = (KvCache::new(&cfg), KvCache::new(&cfg));
+        let (mut worst, mut same_top1, mut n) = (1.0_f64, 0, 0);
+        for (pos, tok) in (0..32).map(|i| (i * 37 + 11) % cfg.vocab_size).enumerate() {
+            let a = r16.forward_token(tok, pos, &mut c16).unwrap();
+            let b = r8.forward_token(tok, pos, &mut c8).unwrap();
+            let dot: f64 = a
+                .iter()
+                .zip(&b)
+                .map(|(x, y)| f64::from(*x) * f64::from(*y))
+                .sum();
+            let na: f64 = a.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+            let nb: f64 = b.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+            worst = worst.min(dot / (na * nb));
+            let argmax = |v: &[f32]| {
+                v.iter()
+                    .enumerate()
+                    .max_by(|x, y| x.1.total_cmp(y.1))
+                    .unwrap()
+                    .0
+            };
+            same_top1 += usize::from(argmax(&a) == argmax(&b));
+            n += 1;
+        }
+        eprintln!("int8 embedding/LM head: worst logit cosine {worst:.5}, same top-1 {same_top1}/{n}, {ratio:.2}x smaller");
+        // Measured on this random-weight demo (nearly flat logits): cosine 0.998, 27/32.
+        assert!(worst > 0.995, "worst cosine {worst}");
+        assert!(same_top1 * 10 >= n * 8, "top-1 agreement {same_top1}/{n}");
+    }
+
+    #[test]
+    fn int8_tensors_without_valid_scales_are_rejected() {
+        let cfg = TransformerConfig::demo_micro();
+        let st = write_demo_transformer_safetensors(&cfg);
+        let bytes = quantize_safetensors_to_ahsq(
+            &st,
+            QuantizeOptions::llm_default().with_int8_embeddings(),
+        )
+        .unwrap()
+        .0;
+        let model = AhsqModel::load(&bytes).unwrap();
+        let (quantized, preserved) = model.clone().into_tensors();
+        let rebuild = |edit: &dyn Fn(&mut Vec<crate::ahsq::AhsqPreservedTensor>)| {
+            let mut p = preserved.clone();
+            edit(&mut p);
+            let mut tensors = AhsqTensors {
+                quantized: quantized
+                    .iter()
+                    .map(|q| (q.name.clone(), q.clone()))
+                    .collect(),
+                preserved: p.into_iter().map(|t| (t.name.clone(), t)).collect(),
+            };
+            let head = tensors.preserved.remove("lm_head.weight").unwrap();
+            take_int8(&mut tensors, &head, cfg.dim, cfg.vocab_size)
+        };
+        assert!(rebuild(&|_| {}).unwrap().is_some());
+        let err = rebuild(&|p| p.retain(|t| !t.name.ends_with(crate::ahsq::INT8_SCALE_SUFFIX)))
+            .unwrap_err();
+        assert!(err.to_string().contains("no scale tensor"), "{err}");
+        let err = rebuild(&|p| {
+            for t in p.iter_mut() {
+                if t.name == "lm_head.weight.ahsare_int8_scale" {
+                    t.shape = vec![cfg.vocab_size, 1];
+                }
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("scale shape"), "{err}");
+        let err = rebuild(&|p| {
+            for t in p.iter_mut() {
+                if t.name == "lm_head.weight.ahsare_int8_scale" {
+                    let mut raw = t.raw_bytes.to_vec();
+                    raw[..4].copy_from_slice(&(-1.0_f32).to_le_bytes());
+                    t.raw_bytes = raw.into();
+                }
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("invalid int8 scale"), "{err}");
     }
 
     #[test]
@@ -2210,6 +2504,7 @@ mod tests {
             LinearWeight::T158(b) => b.packed.is_view_of(&file),
             LinearWeight::T158Group { packed, .. } => packed.is_view_of(&file),
             LinearWeight::Raw { raw, .. } => raw.is_view_of(&file),
+            LinearWeight::Int8(m) => m.q.is_view_of(&file),
             LinearWeight::Dense(_) => false,
         };
         for l in &runner.layers {

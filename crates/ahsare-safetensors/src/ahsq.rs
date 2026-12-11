@@ -211,6 +211,21 @@ pub struct QuantizeOptions {
     pub group_size: Option<usize>,
     /// Case-insensitive tensor name substrings to preserve verbatim instead of quantizing.
     pub preserve_patterns: Vec<String>,
+    /// Case-insensitive name substrings of 2-D float tensors to store as int8 with one `f32`
+    /// scale per token instead (see [`INT8_SCALE_SUFFIX`]); takes priority over the other
+    /// patterns. Empty by default; [`QuantizeOptions::with_int8_embeddings`] sets it.
+    pub int8_patterns: Vec<String>,
+}
+
+/// Name suffix of the `f32` scale tensor stored next to an int8 tensor `name`: shape
+/// `[rows, 1]` (one scale per row) or `[1, cols]` (one per column).
+pub const INT8_SCALE_SUFFIX: &str = ".ahsare_int8_scale";
+
+fn name_matches(patterns: &[String], tensor_name: &str) -> bool {
+    let lower = tensor_name.to_ascii_lowercase();
+    patterns
+        .iter()
+        .any(|p| !p.is_empty() && lower.contains(&p.to_ascii_lowercase()))
 }
 
 impl QuantizeOptions {
@@ -219,6 +234,7 @@ impl QuantizeOptions {
         Self {
             group_size,
             preserve_patterns: Vec::new(),
+            int8_patterns: Vec::new(),
         }
     }
 
@@ -232,18 +248,25 @@ impl QuantizeOptions {
                 "norm".into(),
                 "layernorm".into(),
             ],
+            int8_patterns: Vec::new(),
         }
+    }
+
+    /// These options with the token embedding table and LM head stored as int8 with one
+    /// scale per token (a quarter of `f32`, half of `F16`/`BF16`).
+    pub fn with_int8_embeddings(mut self) -> Self {
+        self.int8_patterns = vec!["embed_tokens".into(), "lm_head".into()];
+        self
+    }
+
+    /// Returns `true` if `tensor_name` matches any pattern in `int8_patterns` (case-insensitive).
+    pub fn should_int8(&self, tensor_name: &str) -> bool {
+        name_matches(&self.int8_patterns, tensor_name)
     }
 
     /// Returns `true` if `tensor_name` matches any pattern in `preserve_patterns` (case-insensitive).
     pub fn should_preserve(&self, tensor_name: &str) -> bool {
-        if self.preserve_patterns.is_empty() {
-            return false;
-        }
-        let lower = tensor_name.to_ascii_lowercase();
-        self.preserve_patterns
-            .iter()
-            .any(|p| !p.is_empty() && lower.contains(&p.to_ascii_lowercase()))
+        name_matches(&self.preserve_patterns, tensor_name)
     }
 }
 
@@ -936,6 +959,10 @@ pub fn quantize_safetensors_to_ahsq(
         let source_bytes = info.data_offsets.1 - info.data_offsets.0;
         acc.total_source_bytes += source_bytes;
 
+        if let Some(pair) = int8_tensor(&file, info, &opts)? {
+            acc.preserved_tensors.extend(pair);
+            continue;
+        }
         if !is_quantizable(info, &opts) {
             acc.preserved_tensors.push(preserve_tensor(&file, info)?);
             continue;
@@ -1019,6 +1046,76 @@ pub(crate) fn check_layer_budget(
             ),
         }),
     }
+}
+
+/// Stores a 2-D float tensor `opts` asks for as int8 plus its `f32` scales (symmetric absmax
+/// per token: per row for an embedding table `[vocab, dim]`, per column for a projection such
+/// as the LM head `[dim, vocab]`). `None` when the tensor is not selected.
+pub(crate) fn int8_tensor(
+    file: &SafeTensorFile<'_>,
+    info: &TensorInfo,
+    opts: &QuantizeOptions,
+) -> Result<Option<[AhsqPreservedTensor; 2]>, SafeTensorError> {
+    if !(opts.should_int8(&info.name) && info.shape.len() == 2 && info.dtype.is_float()) {
+        return Ok(None);
+    }
+    let (rows, cols) = (info.shape[0], info.shape[1]);
+    let values =
+        crate::decode_raw_to_f32(&info.name, file.tensor_raw_bytes(&info.name)?, info.dtype)?;
+    let per_row = info.name.to_ascii_lowercase().contains("embed");
+    let scale_of = |absmax: f32| if absmax > 0.0 { absmax / 127.0 } else { 0.0 };
+    let scales: Vec<f32> = if per_row {
+        (0..rows)
+            .map(|r| {
+                scale_of(
+                    values[r * cols..(r + 1) * cols]
+                        .iter()
+                        .fold(0.0_f32, |m, &x| m.max(x.abs())),
+                )
+            })
+            .collect()
+    } else {
+        let mut absmax = vec![0.0_f32; cols];
+        for row in values.chunks_exact(cols.max(1)) {
+            for (m, &x) in absmax.iter_mut().zip(row) {
+                *m = m.max(x.abs());
+            }
+        }
+        absmax.into_iter().map(scale_of).collect()
+    };
+    let mut q = Vec::with_capacity(values.len());
+    for (i, &x) in values.iter().enumerate() {
+        let scale = if per_row {
+            scales[i / cols]
+        } else {
+            scales[i % cols]
+        };
+        let v = if scale > 0.0 {
+            (x / scale).round().clamp(-127.0, 127.0) as i8
+        } else {
+            0
+        };
+        q.push(v as u8);
+    }
+    let scale_bytes: Vec<u8> = scales.iter().flat_map(|s| s.to_le_bytes()).collect();
+    Ok(Some([
+        AhsqPreservedTensor {
+            name: info.name.clone(),
+            dtype: TensorDType::I8,
+            shape: info.shape.clone(),
+            raw_bytes: q.into(),
+        },
+        AhsqPreservedTensor {
+            name: format!("{}{INT8_SCALE_SUFFIX}", info.name),
+            dtype: TensorDType::F32,
+            shape: if per_row {
+                vec![rows, 1]
+            } else {
+                vec![1, cols]
+            },
+            raw_bytes: scale_bytes.into(),
+        },
+    ]))
 }
 
 /// Copies `info`'s raw bytes verbatim, keeping its true dtype and shape.

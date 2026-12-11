@@ -191,6 +191,10 @@ pub fn quantize_sharded_safetensors_dir(
                 let source_bytes = info.data_offsets.1 - info.data_offsets.0;
                 acc.total_source_bytes += source_bytes;
 
+                if let Some(pair) = crate::ahsq::int8_tensor(&file, info, &opts)? {
+                    acc.preserved_tensors.extend(pair);
+                    continue;
+                }
                 if !is_quantizable(info, &opts) {
                     acc.preserved_tensors.push(preserve_tensor(&file, info)?);
                     continue;

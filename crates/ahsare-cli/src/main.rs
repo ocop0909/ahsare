@@ -192,6 +192,7 @@ fn main() {
             let mut group_size: Option<usize> = None;
             let mut allow_inferred_config = false;
             let mut mmap = true;
+            let mut int8_embeddings = false;
             let mut kv = ahsare_safetensors::KvPrecision::F32;
             let mut i = 2;
             while i < args.len() {
@@ -240,6 +241,10 @@ fn main() {
                         mmap = false;
                         i += 1;
                     }
+                    "--int8-embeddings" => {
+                        int8_embeddings = true;
+                        i += 1;
+                    }
                     "--kv" => match args
                         .get(i + 1)
                         .and_then(|v| ahsare_safetensors::KvPrecision::parse(v))
@@ -286,6 +291,7 @@ fn main() {
                     allow_inferred_config,
                     kv,
                     mmap,
+                    int8_embeddings,
                 },
             )
         }
@@ -294,6 +300,7 @@ fn main() {
             let mut out_path: Option<String> = None;
             let mut group_size: Option<usize> = None;
             let mut preserve_sensitive = false;
+            let mut int8_embeddings = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -328,6 +335,10 @@ fn main() {
                         preserve_sensitive = true;
                         i += 1;
                     }
+                    "--int8-embeddings" => {
+                        int8_embeddings = true;
+                        i += 1;
+                    }
                     "--demo" | "demo" => {
                         if target_arg.is_none() {
                             target_arg = Some("--demo".to_string());
@@ -353,7 +364,13 @@ fn main() {
                 }
             }
             let target = target_arg.unwrap_or_else(|| "--demo".to_string());
-            commands::cmd_quantize(&target, out_path.as_deref(), group_size, preserve_sensitive)
+            commands::cmd_quantize_opts(
+                &target,
+                out_path.as_deref(),
+                group_size,
+                preserve_sensitive,
+                int8_embeddings,
+            )
         }
         "inspect" => {
             let file = require_arg(&args, 2, "inspect", "<model.ahsq>");
