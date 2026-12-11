@@ -1,0 +1,1 @@
+Strings cannot be iterated character by character, so individual letters cannot be inspected.

@@ -162,6 +162,14 @@ impl<'a> Parser<'a> {
                     }
                     globals.push(self.parse_global_var(true, line)?);
                 }
+                // Once the script has started executing statements, a top-level `let` / `var`
+                // is an ordinary statement: it must run in source order, after the statements
+                // above it, instead of being hoisted to program start as a global.
+                TokenKind::Kw(Keyword::Var) | TokenKind::Kw(Keyword::Let)
+                    if !top_stmts.is_empty() =>
+                {
+                    top_stmts.extend(self.parse_stmt_line()?);
+                }
                 TokenKind::Kw(Keyword::Var) | TokenKind::Kw(Keyword::Let) => {
                     self.advance();
                     if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "mut") {

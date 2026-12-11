@@ -1,0 +1,4 @@
+apple: 3
+pear: 5
+plum: 2
+total: 10

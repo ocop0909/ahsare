@@ -1,0 +1,12 @@
+let start = 27
+var n = start
+var steps = 0
+var peak = n
+while n != 1:
+    if n % 2 == 0:
+        n = n / 2
+    else:
+        n = 3 * n + 1
+    steps += 1
+    peak = max(peak, n)
+println("{start}: {steps} steps, peak {peak}")

@@ -1,0 +1,8 @@
+let words = ["alpha", "beta", "gamma"]
+var joined = ""
+for word in words:
+    if joined != "":
+        joined += ", "
+    joined += word
+println(joined)
+println(joined.upper())

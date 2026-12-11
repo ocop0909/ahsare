@@ -1,0 +1,6 @@
+let text = "a b\nc d e\nf"
+let lines = text.split("\n")
+var words = 0
+for line in lines:
+    words += line.split(" ").len()
+println("lines={lines.len()} words={words} chars={text.len()}")

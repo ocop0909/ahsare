@@ -1,0 +1,4 @@
+# Pinned tools for scripts/token_bench.py (formatter versions decide the committed sources).
+tiktoken==0.14.0
+black==26.12.0
+clang-format==23.1.5

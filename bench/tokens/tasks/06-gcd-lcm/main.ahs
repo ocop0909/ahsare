@@ -1,0 +1,10 @@
+fn gcd(a: Int, b: Int) -> Int:
+    if b == 0:
+        return a
+    return gcd(b, a % b)
+
+for pair in [[12, 18], [21, 6], [17, 5]]:
+    let a = pair[0]
+    let b = pair[1]
+    let g = gcd(a, b)
+    println("gcd({a}, {b}) = {g}, lcm = {a * b / g}")

@@ -1,0 +1,3 @@
+Deposited 50, balance 150
+Withdrew 30, balance 120
+Insufficient funds for 500, balance 120

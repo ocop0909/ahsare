@@ -1,0 +1,1 @@
+Lists cannot grow (no append or list concatenation) and there are no anonymous functions, so a new list cannot be built from a loop or a filter/map.

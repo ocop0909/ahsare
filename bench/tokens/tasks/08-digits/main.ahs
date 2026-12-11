@@ -1,0 +1,8 @@
+var n = 12345
+var total = 0
+var reversed = 0
+while n > 0:
+    total += n % 10
+    reversed = reversed * 10 + n % 10
+    n = n / 10
+println("sum={total} reversed={reversed}")

@@ -1,0 +1,7 @@
+var a = 0
+var b = 1
+for _ in 0..12:
+    println(a)
+    let next = a + b
+    a = b
+    b = next

@@ -1831,3 +1831,50 @@ fn aot_c99_escapes_trigraphs_and_control_characters_in_string_literals() {
     assert!(!c.contains("??"), "unescaped trigraph start in:\n{c}");
     assert!(c.contains("a\\?\\?/b \\?\\?= \\001a"), "{c}");
 }
+
+#[test]
+fn top_level_bindings_after_statements_run_in_source_order() {
+    // `avg` used to be hoisted and evaluated before the loop, silently printing `6 0`.
+    let src = "var total = 0\nfor x in [1, 2, 3]:\n    total += x\nlet avg = total / 3\nprintln(\"{total} {avg}\")\n";
+    let interp = AhsareInterpreter::from_source(src).unwrap();
+    assert_eq!(interp.logs(), &["6 2"]);
+
+    // A binding between two prints sees the state at its own position.
+    let src = "var n = 1\nprintln(n)\nn += 1\nlet snapshot = n\nn += 10\nprintln(\"{snapshot} {n}\")\n";
+    let interp = AhsareInterpreter::from_source(src).unwrap();
+    assert_eq!(interp.logs(), &["1", "2 12"]);
+
+    // Bindings declared before the first statement are still globals visible to functions.
+    let src = "let scale = 3\nfn scaled(v: Int) -> Int:\n    return v * scale\nprintln(scaled(2))\n";
+    let interp = AhsareInterpreter::from_source(src).unwrap();
+    assert_eq!(interp.logs(), &["6"]);
+}
+
+#[test]
+fn global_initializers_can_call_functions_and_see_earlier_globals() {
+    let src = "let base = 4\nlet doubled = twice(base)\nfn twice(v: Int) -> Int:\n    return v * 2\nfn plus_base(v: Int) -> Int:\n    return v + base\nlet shifted = plus_base(doubled)\nprintln(\"{doubled} {shifted}\")\n";
+    let interp = AhsareInterpreter::from_source(src).unwrap();
+    assert_eq!(interp.get_var("doubled"), Some(&Value::Int(8)));
+    assert_eq!(interp.get_var("shifted"), Some(&Value::Int(12)));
+    assert_eq!(interp.logs(), &["8 12"]);
+}
+
+#[test]
+fn hot_reload_initializes_new_globals_with_new_functions_and_rolls_back_on_error() {
+    let mut interp = AhsareInterpreter::from_source("var count = 2\n").unwrap();
+    interp.set_var_i64("count", 7);
+
+    let v2 = "var count = 2\nlet label = describe(count)\nfn describe(v: Int) -> String:\n    return \"count={v}\"\n";
+    interp.hot_reload_source(v2).unwrap();
+    assert_eq!(interp.get_var("count"), Some(&Value::Int(7)));
+    assert_eq!(interp.get_var("label"), Some(&Value::Str("count=7".into())));
+
+    // A failing initializer must leave the previous program and live values untouched.
+    let bad = "var count = 2\nlet label = describe(count)\nlet boom = explode(1)\nfn describe(v: Int) -> String:\n    return \"count={v}\"\nfn explode(v: Int) -> Int:\n    return v / 0\n";
+    assert!(interp.hot_reload_source(bad).is_err());
+    assert_eq!(interp.get_var("count"), Some(&Value::Int(7)));
+    assert_eq!(interp.get_var("label"), Some(&Value::Str("count=7".into())));
+    assert_eq!(interp.get_var("boom"), None);
+    assert!(interp.has_fn("describe"));
+    assert!(!interp.has_fn("explode"));
+}

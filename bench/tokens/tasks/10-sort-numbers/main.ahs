@@ -1,0 +1,9 @@
+var xs = [5, 2, 9, 1, 5, 6]
+let n = xs.len()
+for i in 0..n:
+    for j in 0..n - i - 1:
+        if xs[j] > xs[j + 1]:
+            let tmp = xs[j]
+            xs[j] = xs[j + 1]
+            xs[j + 1] = tmp
+println(xs)

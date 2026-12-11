@@ -1,0 +1,2 @@
+Speed: 12.5 Meter/Second
+Cost: 37.5 USD

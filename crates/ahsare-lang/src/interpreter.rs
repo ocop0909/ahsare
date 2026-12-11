@@ -90,34 +90,33 @@ impl AhsareInterpreter {
             eval_depth: 0,
         };
 
-        let mut init_vars = BTreeMap::new();
+        // Functions and models are installed before any global initializer runs, so an
+        // initializer may call a function declared anywhere in the file, and that function sees
+        // every global initialized before it (in source order).
+        let globals = program.globals.clone();
+        let views = program.views.clone();
+        let models = program.models.clone();
+        let top_stmts = program.top_stmts.clone();
+        interp.program = program;
+
         let host_ctx = ExecCtx::host();
-        for g in &program.globals {
+        for g in &globals {
             let mut empty_scopes = Vec::new();
-            let val = interp.eval_expr_inner(
-                &g.init,
-                &mut empty_scopes,
-                Some(&init_vars),
-                Some(&program.models),
-                0,
-                host_ctx,
-            )?;
-            init_vars.insert(g.name.clone(), val);
+            let val = interp.eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)?;
+            interp.vars.insert(g.name.clone(), val);
         }
-        for v in &program.views {
+        let mut init_vars = std::mem::take(&mut interp.vars);
+        for v in &views {
             let mut view_scopes = vec![HashMap::new()];
             interp.init_view_state_vars(
                 &v.body,
                 &mut view_scopes,
                 &mut init_vars,
                 false,
-                &program.models,
+                &models,
                 host_ctx,
             )?;
         }
-
-        let top_stmts = program.top_stmts.clone();
-        interp.program = program;
         interp.vars = init_vars;
 
         if !top_stmts.is_empty() {
@@ -135,40 +134,67 @@ impl AhsareInterpreter {
         let new_program = parse(&tokens)?;
         check_program(&new_program)?;
 
-        let mut next_vars = BTreeMap::new();
-        let host_ctx = ExecCtx::host();
-        for g in &new_program.globals {
-            if let Some(live_val) = self.vars.get(&g.name) {
-                next_vars.insert(g.name.clone(), live_val.clone());
-            } else {
-                let mut empty_scopes = Vec::new();
-                let val = self.eval_expr_inner(
-                    &g.init,
-                    &mut empty_scopes,
-                    Some(&next_vars),
-                    Some(&new_program.models),
-                    0,
-                    host_ctx,
-                )?;
-                next_vars.insert(g.name.clone(), val);
+        // New globals are initialized against the NEW program (so they may call functions the
+        // reload adds); on any failure the previous program and live values are restored intact.
+        let globals = new_program.globals.clone();
+        let views = new_program.views.clone();
+        let models = new_program.models.clone();
+        let old_program = std::mem::replace(&mut self.program, new_program);
+        let old_vars = std::mem::take(&mut self.vars);
+
+        match self.init_reloaded_state(&globals, &views, &models, &old_vars) {
+            Ok(()) => {
+                self.ui_actions.clear();
+                Ok(())
+            }
+            Err(e) => {
+                self.program = old_program;
+                self.vars = old_vars;
+                Err(e)
             }
         }
-        for v in &new_program.views {
+    }
+
+    /// Builds `self.vars` for a hot-reloaded program: live values are kept for globals that
+    /// already existed, new globals are initialized in source order.
+    fn init_reloaded_state(
+        &mut self,
+        globals: &[GlobalVarDecl],
+        views: &[ViewDecl],
+        models: &[ModelDecl],
+        old_vars: &BTreeMap<String, Value>,
+    ) -> Result<(), LangError> {
+        let host_ctx = ExecCtx::host();
+        for g in globals {
+            let val = match old_vars.get(&g.name) {
+                Some(live_val) => live_val.clone(),
+                None => {
+                    let mut empty_scopes = Vec::new();
+                    self.eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)?
+                }
+            };
+            self.vars.insert(g.name.clone(), val);
+        }
+        // View state initialization reads live values from `self.vars`, so the previous values
+        // stay visible there while the new state is collected into `next_vars`.
+        let mut next_vars = std::mem::replace(&mut self.vars, old_vars.clone());
+        let mut result = Ok(());
+        for v in views {
             let mut view_scopes = vec![HashMap::new()];
-            self.init_view_state_vars(
+            result = self.init_view_state_vars(
                 &v.body,
                 &mut view_scopes,
                 &mut next_vars,
                 true,
-                &new_program.models,
+                models,
                 host_ctx,
-            )?;
+            );
+            if result.is_err() {
+                break;
+            }
         }
-
-        self.program = new_program;
         self.vars = next_vars;
-        self.ui_actions.clear();
-        Ok(())
+        result
     }
 
     /// Invokes a top-level Ahsare function by name with the supplied arguments.

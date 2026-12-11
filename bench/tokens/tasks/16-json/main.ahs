@@ -1,0 +1,7 @@
+let data = json_decode("\{\"users\":[\{\"name\":\"Ali\",\"age\":30},\{\"name\":\"Ayse\",\"age\":25}]}")
+let users = data["users"]
+var total = 0
+for user in users:
+    println(user["name"])
+    total += user["age"]
+println(json_encode({"average_age": total / users.len(), "count": users.len()}))

@@ -1,0 +1,16 @@
+model Item:
+    name: String
+    price: Int
+    qty: Int
+
+let cart = [
+    Item(name: "apple", price: 50, qty: 3),
+    Item(name: "bread", price: 225, qty: 1),
+    Item(name: "milk", price: 120, qty: 2),
+]
+var total = 0
+for item in cart:
+    let line = item.price * item.qty
+    total += line
+    println("{item.name} x{item.qty} = {line}")
+println("Total: {total}")

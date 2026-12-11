@@ -1,0 +1,4 @@
+apple x3 = 150
+bread x1 = 225
+milk x2 = 240
+Total: 615
