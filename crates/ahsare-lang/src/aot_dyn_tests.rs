@@ -262,6 +262,11 @@ yaz(kareler, "ğüşıöç".upper())
     // Integer-only programs (typed backend): one-expression functions, case lists, recursion,
     // checked math.
     "fn sq(n) = n * n\nfn pick(n) =\n    n if n > 2\n    0 - n\nprint(sq(9), pick(5), pick(1), -sq(3) % 4)\n",
+    // v3: functions without `fn`, dot calls, `else` fallbacks, truthy conditions,
+    // elementwise list arithmetic.
+    "factorial(n) = 1 if n <= 1 else n * factorial(n - 1)\nhanoi(n, a, b):\n    if n:\n        hanoi(n - 1, a, b)\n        \"{n}: {a}->{b}\"\nmodel Item(price, qty):\n    total() = price * qty\nfor a, b in [[10,2],[5,0]]: \"{a} / {b} = {a / b else \"error\"}\"\n5.factorial\n12.gcd(18)\nhanoi(2, \"A\", \"C\")\ncart = [Item(50,3), Item(225,1)]\n(cart.price * cart.qty).sum\ncart[0].total\n[10, 20] - [1, 2]\n[7.5, 9] / [2, 3]\nn = 3\nwhile n:\n    n -= 1\n\"{n} {\"y\" if [1] else \"n\"} {\"y\" if \"\" else \"n\"} {not 0} {any([0, \"\", 3])}\"\n2..20 where all(it % d for d in 2..it if d * d <= it)\n[1, 2] * [3] else \"length\"\n",
+    "if [1, 2] * [3]: 1\n",
+    "model M(a)\nwhile M(1): 1\n",
     // Branches of different types (once compiled by the typed backend into a crash).
     "print(\"F\" if 1 == 0 else 7)\nfor i in 1 to 4: \"Fizz\" if i % 3 == 0 else i\n",
     // v2 data: paren-less calls, map and column access, csv, matmul, digits, type, map pairs.

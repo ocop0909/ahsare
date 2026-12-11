@@ -1,4 +1,4 @@
-n, steps, peak = 27, 0, 27
+n, steps, peak = 27,0,27
 while n != 1:
     n = n / 2 if n.even else 3 * n + 1
     steps += 1

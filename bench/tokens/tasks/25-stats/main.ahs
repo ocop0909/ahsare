@@ -1,2 +1,2 @@
-xs = [4, 8, 15, 16, 23, 42]
+xs = [4,8,15,16,23,42]
 "min={xs.min} max={xs.max} avg={xs.sum / xs.len}"

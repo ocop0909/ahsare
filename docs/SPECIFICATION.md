@@ -80,6 +80,13 @@ Integer `/` truncates toward zero and `%` keeps the sign of the dividend. Divisi
   - **Repetition:** `repeat n:` (`tekrarla n:`) runs its body `n` times.
   - **One-line bodies:** a block with a single statement may follow the `:` on the same line.
 - `return expr` / `döndür expr`. A function body whose last statement is a call returns that call's value.
+- **Conditions:** `if`, `while`, `a if c else b`, `where`, `not`, `and`, `or`, `all` and `any` accept any of these:
+  - a Bool;
+  - a number (true unless zero);
+  - a String, List or Map (true unless empty).
+
+  Other values used as a condition are an error.
+- **Fallback:** `a else b` is `a`, or `b` when evaluating `a` stops with a runtime error.
 - `print(a, b, ...)` / `yaz(...)` prints its arguments separated by spaces.
 - **A line that is a value shows it.** These print their value:
   - a literal, template, arithmetic or conditional expression;
@@ -152,7 +159,7 @@ yaz(topla([1, 2, 3, 4]))
 
 Functions are declared at top level with `fn name(params) -> ReturnType:`. Parameters may carry types; recursion is allowed (the interpreter limits nesting depth and reports a runtime error instead of overflowing the stack). If the program defines `main` or `ana`, `ahsare run` calls it after the top-level statements.
 
-`fn name(params) = expr` returns `expr`. A case list follows a trailing `=`: each line is `value if condition`, the first true line wins, and the last line, without `if`, is the default.
+`fn` may be left out: `square(n) = n * n` and `hanoi(n, a, b):` declare functions too (a call is never followed by `=`, `:` or `->`). `fn name(params) = expr` returns `expr`. A case list follows a trailing `=`: each line is `value if condition`, the first true line wins, and the last line, without `if`, is the default.
 
 ```ahsare
 fn factorial(n) = 1 if n <= 1 else n * factorial(n - 1)
@@ -222,6 +229,10 @@ Core: `abs`, `min`, `max`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `
 
 **Paren-less calls:** `x.name` without parentheses calls a one-argument built-in (`xs.len`, `xs.sum`, `n.digits`, `n.even`) or a zero-argument method (`text.upper`, `text.lines`, `text.split`, `m.keys`). A model field of the same name takes precedence everywhere in the program.
 
+**Dot calls:** `x.f` and `x.f(a, b)` call `f(x)` and `f(x, a, b)` for any function of the program and for built-in functions (`12.gcd(18)`). The methods of lists, strings and maps keep their meaning, and a model field of the same name wins.
+
+**Elementwise lists:** `-`, `*`, `/` and `%` between two lists of the same length work element by element. `+` concatenates and `list * n` repeats.
+
 **Keys and columns:** on a map, `m.key` reads a key. On a list, `rows.field` reads that field of every element.
 
 **Data built-ins:**
@@ -232,6 +243,24 @@ File access (needs `uses FS`, section 8): `file_read`, `file_write`. In-memory t
 List methods: `push`/`append`, `pop`, `sort`, `reverse`, `len`, `contains`. Map methods: `keys`, `contains`, `len`. String methods: `upper`, `lower`, `trim`, `split`, `contains`, `len`.
 
 `upper`/`lower` use full Unicode case mapping (`"ışık".upper()` is `IŞIK`, `"ΟΣ".lower()` is `ος`). `int("12")` and `float("2.5")` parse the whole string and fail on anything else. `json_decode` accepts RFC 8259 JSON only.
+
+```ahsare
+factorial(n) = 1 if n <= 1 else n * factorial(n - 1)
+
+model Item(price, qty)
+cart = [Item(50,3), Item(120,2)]
+"{5.factorial} {12.gcd(18)} {(cart.price * cart.qty).sum}"
+for a, b in [[10,2],[5,0]]: "{a} / {b} = {a / b else "undefined"}"
+n = 3
+while n:
+    n -= 1
+"{n} {"full" if [1] else "empty"} {[10, 20] - [1, 2]}"
+# output:
+# 120 6 390
+# 10 / 2 = 5
+# 5 / 0 = undefined
+# 0 full [9, 18]
+```
 
 ```ahsare
 rows = csv("name,qty\napple,3\npear,5")
@@ -388,7 +417,7 @@ Imports work only for programs loaded from a file, not in the REPL.
 - `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr.
 - `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
 - `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version`, `ok`, `diagnostics[]` with `kind`, `line`, `message`, `help`, `declarations`, `native_build.supported`/`reason`) for editors and AI agents.
-- `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell.
+- `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell. `fmt` indents by four spaces and writes a comma directly before a number literal (`[5,2,9]`), leaving strings and comments unchanged.
 - `ahsare pkg init [dir]`, `pkg add <name> --path <dir> [--version V]`, `pkg tree`, `pkg lock` — package manifest, local dependencies, dependency tree, lock file (§10).
 
 ## 13. Not implemented

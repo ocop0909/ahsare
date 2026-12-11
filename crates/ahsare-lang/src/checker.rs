@@ -1465,6 +1465,13 @@ fn check_binop_types(
         };
     }
 
+    // Elementwise list arithmetic: `[1, 2] * [3, 4]`.
+    if let (StaticType::List(l), StaticType::List(r)) = (left, right) {
+        if matches!(op, "-" | "*" | "/" | "%") {
+            return Ok(StaticType::List(Box::new(check_binop_types(op, l, r)?)));
+        }
+    }
+
     // Sequence repetition: `"-" * 10`, `[0] * n`.
     if op == "*" {
         match (left, right) {

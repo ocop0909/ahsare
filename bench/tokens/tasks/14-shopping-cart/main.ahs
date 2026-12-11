@@ -1,5 +1,5 @@
 model Item(name, price, qty)
 
-cart = [Item("apple", 50, 3), Item("bread", 225, 1), Item("milk", 120, 2)]
+cart = [Item("apple",50,3), Item("bread",225,1), Item("milk",120,2)]
 for cart: "{it.name} x{it.qty} = {it.price * it.qty}"
-"Total: {sum(i.price * i.qty for i in cart)}"
+"Total: {(cart.price * cart.qty).sum}"

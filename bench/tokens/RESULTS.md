@@ -18,7 +18,7 @@
 
 | Language | `o200k_base` tokens | vs Python | `cl100k_base` tokens | vs Python | Characters | Non-blank lines |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ahsare | 1056 | 0.75x | 1053 | 0.75x | 2671 | 73 |
+| Ahsare | 984 | 0.70x | 985 | 0.70x | 2566 | 72 |
 | Python | 1413 | 1.00x | 1412 | 1.00x | 4050 | 130 |
 | JavaScript | 1839 | 1.30x | 1838 | 1.30x | 5341 | 201 |
 | Rust | 2070 | 1.46x | 2065 | 1.46x | 6482 | 260 |
@@ -30,10 +30,10 @@ A ratio below 1.00 means Ahsare needs fewer tokens. The geometric mean weights e
 
 | Against | Tasks | Ahsare tokens | Their tokens | Total ratio | Geometric-mean ratio | Ahsare shorter in |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Python | 28 | 1111 | 1497 | 0.74x | 0.75x | 26 of 28 |
-| JavaScript | 28 | 1111 | 1934 | 0.57x | 0.56x | 28 of 28 |
-| Rust | 27 | 1056 | 2070 | 0.51x | 0.48x | 27 of 27 |
-| C | 27 | 1056 | 3376 | 0.31x | 0.29x | 27 of 27 |
+| Python | 28 | 1039 | 1497 | 0.69x | 0.70x | 28 of 28 |
+| JavaScript | 28 | 1039 | 1934 | 0.54x | 0.53x | 28 of 28 |
+| Rust | 27 | 984 | 2070 | 0.48x | 0.45x | 27 of 27 |
+| C | 27 | 984 | 3376 | 0.29x | 0.27x | 27 of 27 |
 
 ## Tokens per task (`o200k_base`)
 
@@ -43,30 +43,30 @@ A ratio below 1.00 means Ahsare needs fewer tokens. The geometric mean weights e
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | 01-hello | **5** | 6 | 7 | 12 | 23 |
 | 02-fizzbuzz | **46** | 63 | 87 | 78 | 105 |
-| 03-fibonacci | **28** | 32 | 48 | 55 | 73 |
-| 04-factorial | **38** | 44 | 50 | 66 | 89 |
-| 05-primes | **44** | 72 | 103 | 102 | 174 |
-| 06-gcd-lcm | **52** | 63 | 94 | 109 | 144 |
-| 07-collatz | **68** | 77 | 82 | 99 | 113 |
+| 03-fibonacci | **27** | 32 | 48 | 55 | 73 |
+| 04-factorial | **36** | 44 | 50 | 66 | 89 |
+| 05-primes | **41** | 72 | 103 | 102 | 174 |
+| 06-gcd-lcm | **45** | 63 | 94 | 109 | 144 |
+| 07-collatz | **66** | 77 | 82 | 99 | 113 |
 | 08-digits | **21** | 30 | 52 | 73 | 87 |
 | 09-word-frequency | **28** | 42 | 73 | 90 | 249 |
-| 10-sort-numbers | **20** | **20** | 43 | 39 | 141 |
-| 11-binary-search | **41** | 91 | 143 | 75 | 153 |
-| 12-matrix-multiply | **33** | 57 | 94 | 102 | 155 |
-| 13-temperature | **34** | 38 | 42 | 61 | 79 |
-| 14-shopping-cart | **77** | 109 | 110 | 160 | 147 |
-| 15-bank-account | **96** | 133 | 138 | 164 | 180 |
+| 10-sort-numbers | **15** | 20 | 43 | 39 | 141 |
+| 11-binary-search | **34** | 91 | 143 | 75 | 153 |
+| 12-matrix-multiply | **29** | 57 | 94 | 102 | 155 |
+| 13-temperature | **31** | 38 | 42 | 61 | 79 |
+| 14-shopping-cart | **67** | 109 | 110 | 160 | 147 |
+| 15-bank-account | **92** | 133 | 138 | 164 | 180 |
 | 16-json | **55** | 84 | 95 | - | - |
 | 17-palindromes | **28** | 34 | 49 | 60 | 152 |
 | 18-vowels | **20** | 28 | 42 | 57 | 96 |
 | 19-even-squares | **16** | 24 | 50 | 49 | 114 |
 | 20-csv-sum | **40** | 68 | 78 | 91 | 145 |
 | 21-units | **27** | 40 | 42 | 55 | 68 |
-| 22-hanoi | 75 | **74** | 82 | 95 | 108 |
-| 23-grades | **70** | 83 | 89 | 94 | 144 |
+| 22-hanoi | **71** | 74 | 82 | 95 | 108 |
+| 23-grades | **65** | 83 | 89 | 94 | 144 |
 | 24-triangle | **11** | 17 | 25 | 25 | 64 |
-| 25-stats | **39** | 43 | 66 | 84 | 152 |
-| 26-safe-divide | **50** | 66 | 72 | 82 | 130 |
+| 25-stats | **34** | 43 | 66 | 84 | 152 |
+| 26-safe-divide | **40** | 66 | 72 | 82 | 130 |
 | 27-join-upper | **19** | 23 | 28 | 34 | 136 |
 | 28-text-stats | **30** | 36 | 50 | 59 | 155 |
 

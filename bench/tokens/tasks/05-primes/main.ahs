@@ -1,2 +1,2 @@
-primes = 2..100 where all(it % d != 0 for d in 2..it if d * d <= it)
+primes = 2..100 where all(it % d for d in 2..it if d * d <= it)
 "{primes.len} primes: {primes.join(" ")}"

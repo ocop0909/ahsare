@@ -227,6 +227,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Kw(Keyword::Fn) => {
                     functions.push(self.parse_fn_decl()?);
                 }
+                TokenKind::Ident(_) if self.looks_like_fn_head() => {
+                    functions.push(self.parse_fn_decl()?);
+                }
                 TokenKind::Kw(Keyword::View) => {
                     views.push(self.parse_view_decl()?);
                 }
@@ -332,7 +335,7 @@ impl<'a> Parser<'a> {
 
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
-            if matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn)) {
+            if matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn)) || self.looks_like_fn_head() {
                 let decl = self.parse_fn_decl()?;
                 self.methods.push(MethodDecl {
                     model: name.clone(),
@@ -517,9 +520,43 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `true` at `name(...)` followed by `=`, `:`, `->` or `uses`: a function declared
+    /// without `fn` (`square(n) = n * n`). A call is never followed by those tokens.
+    fn looks_like_fn_head(&self) -> bool {
+        if !matches!(self.peek_kind(), TokenKind::Ident(_))
+            || !matches!(self.peek_n(1), TokenKind::LParen)
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut i = 1;
+        loop {
+            match self.peek_n(i) {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof => {
+                    return false
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        matches!(
+            self.peek_n(i + 1),
+            TokenKind::Eq | TokenKind::Colon | TokenKind::Arrow | TokenKind::Kw(Keyword::Uses)
+        )
+    }
+
     fn parse_fn_decl(&mut self) -> Result<FnDecl, LangError> {
         let line = self.line();
-        self.advance(); // fn / işlev
+        if matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn)) {
+            self.advance(); // fn / işlev
+        }
         let name = self.expect_ident("function")?;
         self.expect_kind(&TokenKind::LParen, "(")?;
 
@@ -1440,9 +1477,24 @@ impl<'a> Parser<'a> {
         res
     }
 
-    /// `a if cond else b` (right-associative, lowest precedence, as in Python).
+    /// `a if cond else b` (right-associative, lowest precedence, as in Python), and
+    /// `a else b`: `a`, or `b` when evaluating `a` stops with a runtime error.
     fn parse_cond_expr(&mut self, allow_cond: bool) -> Result<Expr, LangError> {
         let then_expr = self.parse_range()?;
+        if allow_cond
+            && matches!(self.peek_kind(), TokenKind::Kw(Keyword::Else))
+            && !matches!(self.peek_n(1), TokenKind::Colon)
+        {
+            let line = self.line();
+            self.advance();
+            self.bump_depth()?;
+            let fallback = self.parse_cond_expr(true)?;
+            return Ok(Expr::Call {
+                name: crate::desugar::ELSE_MARK.to_string(),
+                args: vec![then_expr, fallback],
+                line,
+            });
+        }
         if !allow_cond || !matches!(self.peek_kind(), TokenKind::Kw(Keyword::If)) {
             return Ok(then_expr);
         }

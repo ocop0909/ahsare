@@ -9,7 +9,145 @@
   <a href="https://github.com/ocop0909/ahsare/releases/latest"><img src="https://img.shields.io/github/v/release/ocop0909/ahsare?color=38bdf8" alt="Latest Release"></a>
 </p>
 
-**Ahsare (`0.4.0-alpha.1`)** is an open-source, experimental programming language core and AI-kernel toolkit written in Rust (`Apache-2.0`). It is alpha software: interfaces and file formats may change, and several parts are deliberately small. What it contains today:
+<h3 align="center">A programming language for the age of AI-written code</h3>
+
+<p align="center"><b>31% fewer LLM tokens than Python</b> on 28 measured programs · static checks Python does not have · one program runs on an interpreter, a JIT and as a native binary with the same output</p>
+
+AI agents now write and read a large share of new code, and every token they spend is paid for in money and latency. Mainstream languages were designed for human typists, and none of them measured its syntax against a tokenizer. **Ahsare is designed and measured against the real tokenizers** (`o200k_base`, `cl100k_base`), and it is meant to stay as readable as Python.
+
+The same bank account, both printing the same four lines:
+
+**Python: 133 tokens**
+```python
+class Account:
+    def __init__(self, owner, balance):
+        self.owner = owner
+        self.balance = balance
+
+    def deposit(self, amount):
+        self.balance += amount
+        print(f"Deposited {amount}, balance {self.balance}")
+
+    def withdraw(self, amount):
+        if amount > self.balance:
+            print(f"Insufficient funds for {amount}, balance {self.balance}")
+        else:
+            self.balance -= amount
+            print(f"Withdrew {amount}, balance {self.balance}")
+
+
+acc = Account("Ayse", 100)
+acc.deposit(50)
+acc.withdraw(30)
+acc.withdraw(500)
+```
+
+**Ahsare: 92 tokens**
+```ahsare
+model Account(owner, balance):
+    deposit(amount):
+        balance += amount
+        "Deposited {amount}, balance {balance}"
+
+    withdraw(amount):
+        if amount > balance: "Insufficient funds for {amount}, balance {balance}"
+        else:
+            balance -= amount
+            "Withdrew {amount}, balance {balance}"
+
+acc = Account("Ayse",100)
+acc.deposit(50)
+acc.withdraw(30)
+acc.withdraw(500)
+```
+
+## Measured, not claimed
+
+28 small programs solved idiomatically in each language. Every solution is executed and must print the expected output exactly, every one is formatted by its language's standard formatter, and CI checks on every push that the table is current ([bench/tokens/RESULTS.md](bench/tokens/RESULTS.md)).
+
+| Ahsare against | Total tokens (`o200k_base`) | Ratio | Ahsare shorter in |
+| :--- | ---: | ---: | ---: |
+| Python | 1039 vs 1497 | **0.69x** | 28 of 28 tasks |
+| JavaScript | 1039 vs 1934 | **0.54x** | 28 of 28 tasks |
+| Rust | 984 vs 2070 | **0.48x** | 27 of 27 tasks |
+| C | 984 vs 3376 | **0.29x** | 27 of 27 tasks |
+
+## Why Ahsare
+
+- **Tokens are the new compute bill.** The syntax drops what costs tokens without carrying meaning:
+  - a value on its own line prints itself;
+  - a loop needs no variable name (`for xs: it * 2`);
+  - a function is written like math (`square(n) = n * n`);
+  - `if`/`elif` chains become case lists;
+  - data is read with a dot (`rows.price.sum`).
+
+  The canonical formatter writes `[5,2,9]` rather than `[5, 2, 9]`, because a space before a digit is a separate token in both tokenizers.
+- **AI-written code needs guarantees a reviewer can trust.** These are checked before a program runs:
+  - units of measure (`100.0 Meter / 8.0 Second`; adding meters to seconds is an error);
+  - secrets that cannot be printed or leaked;
+  - capabilities (`uses FS`).
+
+  `ahsare check --json` gives agents machine-readable diagnostics without running the code, and `ahsare mcp` is an MCP server for coding agents.
+- **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime all print the same output, and a program that fails in one fails in all of them; the JIT also matches the interpreter's error messages. The 28 benchmark programs and the examples are compared in CI, natively under AddressSanitizer and UndefinedBehaviorSanitizer.
+- **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
+
+## The language in one screen
+
+```ahsare
+# Functions read like math; a case list replaces if/elif chains.
+square(n) = n * n
+
+grade(score) =
+    "A" if score >= 90
+    "B" if score >= 80
+    "F"
+
+# A line that is a value prints it. `it` is the element of a nameless loop.
+for [95,85,40]: "{it}: {it.grade}"
+1 to 10 where it.even
+
+# Data: csv, columns with a dot, elementwise arithmetic, matrices with @.
+rows = csv("item,price,qty\napple,50,3\nmilk,120,2")
+"total: {(rows.price * rows.qty).sum}"
+[[1,2],[3,4]] @ [[5,6],[7,8]]
+
+# `else` catches a failing value; numbers and lists are conditions.
+for a, b in [[10,2],[5,0]]: "{a} / {b} = {a / b else "undefined"}"
+"empty" if [] else "items"
+
+# Records with methods that update them.
+model Account(owner, balance):
+    deposit(amount):
+        balance += amount
+        "{owner}: {balance}"
+
+acc = Account("Ayse",100)
+acc.deposit(50)
+
+# Units and secrets are checked before the program runs.
+"speed: {100.0 Meter / 8.0 Second}"
+```
+
+Output (identical with `ahsare run`, `ahsare build` and, for integer programs, `ahsare run --jit`):
+```text
+95: A
+85: B
+40: F
+[2, 4, 6, 8, 10]
+total: 390
+[[19, 22], [43, 50]]
+10 / 2 = 5
+5 / 0 = undefined
+items
+Ayse: 150
+speed: 12.5 Meter/Second
+```
+
+The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose examples are run by the test suite, and the design and measurements in [docs/DESIGN_V2.md](docs/DESIGN_V2.md). Every Python-style program (`fn`, `print`, `let`, `if`/`elif`, comprehensions) still works, and Turkish keywords are first-class (`işlev`, `eğer`, `için`, `yaz`).
+
+## What is in the box
+
+**Ahsare (`0.4.0-alpha.1`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
 1. **Indented bilingual (EN/TR) syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL** (`ahsare repl`), a canonical **formatter** (`ahsare fmt`), source-mapped diagnostics and a call-tree/latency **tracer** (`ahsare trace`). Programs run on a **tree-walking interpreter**.
 2. **Compile-time checks beyond standard types:** physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow checks and explicit function capabilities (`uses FileSystem`). These are static-checker features of the interpreter; there is no cryptographic memory pinning or wiping.
 3. **Native C99 AOT (`ahsare build`):** programs are compiled through `clang -std=c99 -O3 -g` (with `#line` directives) into native executables. Integer-only programs use plain C `int64_t`/`bool` with checked arithmetic; every other program (lists, strings, maps, models, JSON, units of measure, the standard library) uses an embedded reference-counted C runtime that reproduces the interpreter's values and output. All 28 benchmark tasks compile natively and print exactly the interpreter's output; differential tests run the native binaries under AddressSanitizer/UBSan.
@@ -19,48 +157,34 @@
    - **SafeTensors, `.ahsq` and `ahsare quantize` (`ahsare-safetensors`):** post-training absmean ternarisation into a persistent `.ahsq` file, plus `ahsare infer --demo`, a tiny randomly initialised Transformer that demonstrates the pipeline.
    - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 4 tools.
 
-> **Türkçe Özet:** **Ahsare (`0.4.0-alpha.1`)**, 8 Rust kasasından oluşan, deneysel (alfa) bir dil çekirdeği ve 1.58-bit yapay zekâ araç takımıdır. Programlar ağaç gezen bir yorumlayıcıda çalışır; `ahsare build` ile programlar `clang` üzerinden yerel ikili dosyaya derlenir: yalnız tamsayı kullananlar doğrudan C tamsayılarıyla, listeler, metinler, sözlükler, modeller, JSON ve birimler kullananlar ise gömülü bir C çalışma kütüphanesiyle. 28 kıyaslama görevinin hepsi yerel derleniyor ve yorumlayıcıyla birebir aynı çıktıyı veriyor. Birim, `secret` ve `uses` denetimleri yalnızca derleme zamanı denetimleridir (kriptografik bellek silme/sabitleme yoktur). AI-DSL'de `verify_shapes` yalnızca sembolik ŞEKİLLERİ doğrular, sayısal doğruluk iddia etmez. C99/WGSL/CUDA üreteçleri yalnızca paketli üçlü (`t158`) ağırlık ve 1-2 projeksiyonu destekler; CUDA kaynağı bu depoda nvcc ile derlenmemiş ve GPU'da çalıştırılmamıştır. Nicemleme (`ahsare quantize`) varsayılan olarak kalibrasyonsuz, eğitim sonrası absmean üçlüleştirmedir; gerçek modellerde doğruluk kaybı büyüktür (aşağıda; `--bits 4|8` gerçek modellerde kaliteyi korur) ve demo sayıları rastgele ağırlıklardandır. `ahsare infer --demo` rastgele başlatılmış küçük bir modeldir, model kalitesini göstermez. Hız/oran/benzerlik sayıları yalnızca ölçüldükleri makine ve şekil için geçerlidir, genelleştirilemez. Gerçek tokenizer'larla yapılan token ölçümünde ([bench/tokens/RESULTS.md](bench/tokens/RESULTS.md)) Ahsare 28 görevin hepsini çözüyor ve aynı programlar için Python'dan yaklaşık %26, JavaScript'ten %43, Rust'tan %49, C'den %69 **daha az** token harcıyor (`o200k_base`, toplam; 28 görevin 26'sında Python'dan kısa). Bunu sağlayan v2 sözdizimi ([docs/DESIGN_V2.md](docs/DESIGN_V2.md)): tek başına duran değer satırı değerini yazar (`"Merhaba"`, `xs.sorted`), `fn kare(n) = n * n` ve koşul listeli fonksiyonlar, isimsiz döngüler (`for 1 to 15: ...` içinde `it`), `tekrarla n:`, `1 to 10 where it.even` süzgeci, parantezsiz çağrılar (`xs.len`, `metin.upper`), sözlük anahtarı ve liste sütunu okuma (`rows.qty.sum`), `csv`, `a @ b` matris çarpımı, tek tırnaklı ham metin, ilk atamada otomatik tanımlama ve `model Hesap(sahip, bakiye):` altında kaydı güncelleyen metotlar. Standart kütüphane ve sözdizimi: `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, tek argümanlı `min`/`max`; `a if c else b`, liste kavrama ve `sum(x for x in xs)`, `a, b = b, a + b`, `for k, v in m.items()`, `x in xs`, dilimleme, negatif indeks, `Item("kalem", 3)` gibi konumsal model kurma. Bu işlemler `secret` değerleri hem derleme hem çalışma zamanında reddeder. Hata yönetimi: `dene:` / `yakala hata:` / `fırlat` (`try` / `except` / `raise`), yorumlayıcıda ve yerel derlemede aynı. Modüller: `al "kitaplik/geo"` (`import`) yalnızca `işlev` ve `yapı` bildirimleri içeren dosyaları yükler; `al "kitaplik/geo" olarak geo` ile adlar kendi ad alanında kalır (`geo.alan(...)`), `al "kitaplik/geo" (alan)` yalnızca seçilen adları getirir; hatalar ilgili dosya ve satırla bildirilir. Paketler: `ahsare.toml` yerel yol bağımlılıklarını tanımlar, `al "@geo"` paketten yükler, `ahsare pkg lock` içerik özetlerini `ahsare.lock`'a yazar ve değişen bağımlılık reddedilir. Hugging Face Llama/Mistral klasörleri `ahsare quantize <klasör>` ile içe aktarılır, `ahsare infer --tokenizer tokenizer.json --prompt "metin"` metin alıp metin üretir. Gerçek TinyLlama-1.1B ile ölçüldü: 16 bitte içe aktarma bağımsız referansla birebir aynıdır (en büyük logit farkı 1e-4, perplexity 3.43, "The capital of France is" → " Paris."); eğitim sonrası 1.58-bit nicemleme ise gerçek modeli kullanılamaz kılar (perplexity 50 binin üstünde), yani 1.58-bit ancak buna göre eğitilmiş (BitNet tarzı) ağırlıklarla anlamlıdır.
+## Türkçe özet
 
-Hazır modeller için `ahsare quantize --bits 8` veya `--bits 4` var. Ağırlıklar 32 sütunluk gruplar halinde, grup başına bir F16 ölçekle 8 veya 4 bitlik tamsayı olarak saklanır; çekirdek AVX2 ile çalışır. TinyLlama-1.1B ölçümleri:
+- **Amaç:** Yapay zekânın yazdığı ve okuduğu kodun token maliyetini düşüren, Python kadar okunur bir dil. 28 ölçüm görevinde Python'dan **%31 daha az** token harcıyor ve 28 görevin hepsinde Python'dan kısa. JavaScript'ten %46, Rust'tan %52, C'den %71 daha az harcıyor (`o200k_base`, gerçek tokenizer).
+- **Sözdizimi:**
+  - Tek başına duran değer satırı kendini yazar.
+  - `kare(n) = n * n` gibi matematik tanımları ve koşul listeleri var.
+  - İsimsiz döngüler (`for xs: it * 2`), `tekrarla n:` ve `1 ila 10 olan it.even` süzgeci var.
+  - `a.gcd(b)` biçiminde her fonksiyon noktayla çağrılabilir.
+  - `a / b else "tanımsız"` hata yedeği.
+  - Sayılar ve listeler koşul olabilir.
+  - Listelerde eleman bazında aritmetik, `csv` ve `a @ b` matris çarpımı var.
+  - Kaydı güncelleyen metotlu `model`ler var.
+  - Türkçe anahtar sözcükler tam desteklenir.
+- **Güvence:**
+  - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
+  - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir.
+  - `ahsare mcp` kodlama ajanları için bir MCP sunucusudur.
+- **Tek program, dört motor:**
+  - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir.
+  - 28 görev ve örnekler CI'da AddressSanitizer altında karşılaştırılır.
+- **YZ belleği:** `ahsare quantize --bits 4|8` gerçek Hugging Face modellerini grup başına ölçekli tamsayıya çevirir. TinyLlama-1.1B 2.2 GB'tan 808 MB'a iner, perplexity 3.43'ten 3.52'ye çıkar. Model belleğe eşlenir; int8 KV önbelleği ve gruplu sorgu dikkati vardır.
+- **Dürüst sınırlar:**
+  - Alfa sürümüdür; paket kaydı ve veritabanı yoktur.
+  - JIT yalnız tamsayı/mantıksal programları derler.
+  - CUDA kaynağı hiç GPU'da çalıştırılmadı.
+  - 1.58-bit nicemleme yalnız buna göre eğitilmiş (BitNet tarzı) modellerde anlamlıdır.
 
-| Sürüm | Dosya | Tepe bellek | Perplexity | Hız |
-|---|---|---|---|---|
-| 16-bit | 2.2 GB | 2.07 GiB | 3.43 | 7.8 token/sn |
-| 8-bit | 1.31 GB | 1.24 GiB | 3.43 | 12.6 token/sn |
-| 4-bit | 808 MB | 792 MiB | 3.52 | 10.2 token/sn |
-| 4-bit + int8 gömme | 677 MB | 668 MiB | 3.51 | — |
-
-8-bit 16-bit'ten ayırt edilemiyor; 4-bit belleği üçte bire indiriyor ve perplexity'yi yalnızca %2.6 artırıyor. `ahsare check --json` programı çalıştırmadan YZ araçları için makinece okunur rapor verir. `ahsare run --jit` tamsayı/mantıksal programları Cranelift ile bellekte makine koduna çevirir (C derleyicisi gerekmez; `fib(27)` yorumlayıcıda 0.6 sn, JIT ile derleme dahil ~2 ms); kapsam dışı programlar tek satır uyarıyla yorumlayıcıda çalışır, sonuçlar ve hata mesajları yorumlayıcıyla aynıdır. Çıkarım belleği: `--int8-embeddings` ile gömme tablosu ve LM head token başına ölçekli int8 saklanır (sentetik 32 bin kelimelik modelde dosya 128 MiB'tan 34 MiB'a, tepe bellek 132 MiB'tan 39 MiB'a indi; demo modelde en kötü logit benzerliği 0.998). Gruplu sorgu dikkati (GQA) desteklenir, KV önbelleğinde yalnızca anahtar/değer başları tutulur ve önbellek `num_heads / num_kv_heads` kat küçülür (Llama-3-8B düzeninde 8192 konum için f32'de 8 GiB yerine 2 GiB; hesap, ölçüm değil). Model dosyası varsayılan olarak belleğe eşlenir (mmap; `--no-mmap` belleğe okur). Ağırlıklar işletim sisteminin paylaşılan sayfa önbelleğinde durur, aynı modeli çalıştıran işlemler tek kopyayı paylaşır; 128 MiB'lık modelde işlemin özel belleği 128.6 MiB'tan 0.6 MiB'a indi. Model doğrudan dosya görüntüsünden çalışır, ağırlıkların ikinci kopyası yoktur (128 MiB'lık sentetik modelde tepe bellek 260 MiB'tan 133 MiB'a indi), F16/BF16 gömme tablosu ve LM head 16 bit kalır, KV önbelleği yalnızca üretilen konum kadar büyür ve `--kv int8` ile yaklaşık 4 kat küçülür (demo modelde en kötü logit benzerliği 0.998, ilk token 64 adımın 60'ında aynı; rastgele ağırlıklı demo, gerçek model kalitesi iddiası değildir). Dilin bugünkü tanımı [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir ve oradaki her örnek testlerde çalıştırılır. Test durumu için `cargo test --workspace` ve CI rozetine bakın. Hızlı başlangıç: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
-
----
-
-## The v2 syntax: fewer tokens than Python
-
-A line that is a value shows it; loops can be nameless; one-line functions, case lists, `where`, paren-less calls, column access, `csv` and `@` replace the boilerplate. The full rules are in [docs/DESIGN_V2.md](docs/DESIGN_V2.md) and [docs/SPECIFICATION.md](docs/SPECIFICATION.md).
-
-```ahsare
-for 1 to 15: "FizzBuzz" if it % 15 == 0 else "Fizz" if it % 3 == 0 else "Buzz" if it % 5 == 0 else it
-
-fn grade(score) =
-    "A" if score >= 90
-    "B" if score >= 80
-    "F"
-
-rows = csv("name,qty\napple,3\npear,5")
-for rows: "{it.name}: {it.qty} ({grade(it.qty * 20)})"
-"total: {rows.qty.sum}"
-2..30 where it.odd
-
-model Account(owner, balance):
-    fn deposit(amount):
-        balance += amount
-        "{owner}: {balance}"
-
-acc = Account("Ayse", 100)
-acc.deposit(50)
-```
-
-On the 28 benchmark tasks, counted with real tokenizers ([bench/tokens/RESULTS.md](bench/tokens/RESULTS.md)), Ahsare needs **0.74x** Python's tokens (`o200k_base`, total; geometric mean 0.75x, shorter in 26 of 28 tasks). Against JavaScript it needs 0.57x, against Rust 0.51x and against C 0.31x. Every task prints the same output on the interpreter and natively.
+  Ayrıntılar aşağıda ve [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) içinde.
 
 ## General-Purpose Language Examples
 
@@ -252,7 +376,7 @@ This is not a quality claim for real models.
 * **Storage:** ternary weights `{-1, 0, +1}` carry `log2(3) ≈ 1.585` bits of information, but `BitMat158` stores them at **2 bits per weight** (4 per byte). "1.58-bit" is the information content, not the on-disk size. The `16x` figure is the weight-storage reduction **versus FP32 weights only** (about `8x` vs FP16); it is not a whole-model or peak-process memory reduction (scales, preserved tensors and conversion RSS are extra).
 * **Timings, speedups and cosine/error numbers** printed by `bench`, `gpu-bench`, `quantize` and `infer --demo` are valid only for the machine, build profile and shape they were measured on, and the accuracy columns use random weights. They are **not** general properties of Ahsare and this README deliberately quotes none; run the commands on your own hardware.
 * **Token counts:** `bench` and `kernel-check` print two comparisons. The DSL is shorter than a low-level Triton/bit-packing reference but **longer** than a concise high-level PyTorch FFN; both are reported, and the counts are a heuristic, not a real tokenizer.
-* **Token benchmark (real tokenizers):** [bench/tokens/RESULTS.md](bench/tokens/RESULTS.md) compares the same 28 small programs in Ahsare, Python, JavaScript, Rust and C with tiktoken's `o200k_base` and `cl100k_base`; every solution is executed and must print the expected output, and CI checks that the file is current. Ahsare solves all 28 tasks with about 5% **fewer** tokens than Python, 27% fewer than JavaScript, 35% fewer than Rust and 60% fewer than C (`o200k_base` totals); the margin over Python is small and task-dependent (Ahsare is shorter in 14 of 28 tasks), and the report lists every task a language cannot express.
+* **Token benchmark (real tokenizers):** [bench/tokens/RESULTS.md](bench/tokens/RESULTS.md) compares the same 28 small programs in Ahsare, Python, JavaScript, Rust and C with tiktoken's `o200k_base` and `cl100k_base`. Every solution is executed and must print the expected output, and CI checks that the file is current. Ahsare solves all 28 tasks and needs 0.69x Python's tokens, 0.54x JavaScript's, 0.48x Rust's and 0.29x C's (`o200k_base` totals). It is shorter than Python in all 28 tasks, by a margin that depends on the task, and the report lists every task a language cannot express.
 
 ---
 

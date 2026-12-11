@@ -1,13 +1,22 @@
 //! Passes that run on a parsed [`Program`] once the whole file is known: model methods,
-//! first-assignment declarations, paren-less calls (`xs.len`) and value lines that show.
+//! first-assignment declarations, `a else b` fallbacks, dot calls (`xs.len`, `n.factorial`,
+//! `a.gcd(b)`) and value lines that show.
 
 use crate::ast::*;
 use crate::stdlib;
 use crate::LangError;
-use std::collections::{HashMap, HashSet};
+use ahsare_ast::CapabilityMask;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Name the parser wraps around a value line; [`resolve_shows`] removes it.
 pub(crate) const SHOW_MARK: &str = "__show";
+
+/// Name the parser gives `a else b` (`Call{ELSE_MARK, [a, b]}`); [`lift_fallbacks`] turns it
+/// into a call of a generated function.
+pub(crate) const ELSE_MARK: &str = "__else";
+
+/// Prefix of the functions generated for `a else b`.
+const FALLBACK_FN_PREFIX: &str = "__else_";
 
 /// A method declared inside a `model` block, before it becomes a function.
 pub(crate) struct MethodDecl {
@@ -24,6 +33,7 @@ pub(crate) struct MethodDecl {
 pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(), LangError> {
     let value_dispatchers = resolve_methods(program, methods)?;
     declare_on_first_assign(program);
+    lift_fallbacks(program);
     resolve_properties(program);
     resolve_shows(program, &value_dispatchers);
     Ok(())
@@ -48,7 +58,10 @@ fn resolve_shows(program: &mut Program, value_dispatchers: &HashSet<String>) {
     let value_fns: HashSet<String> = program
         .functions
         .iter()
-        .filter(|f| matches!(f.body.as_slice(), [Stmt::Return { value: Some(_), .. }]))
+        .filter(|f| {
+            matches!(f.body.as_slice(), [Stmt::Return { value: Some(_), .. }])
+                || f.name.starts_with(FALLBACK_FN_PREFIX)
+        })
         .map(|f| f.name.clone())
         .chain(value_dispatchers.iter().cloned())
         .collect();
@@ -144,16 +157,84 @@ const PROPERTY_METHODS: &[&str] = &[
     "upper", "lower", "trim", "split", "lines", "chars", "keys", "values", "items",
 ];
 
-/// Rewrites `x.len`, `text.upper` and the other paren-less calls of [`PROPERTY_FUNCTIONS`] and
-/// [`PROPERTY_METHODS`] into ordinary calls, unless a model of the program has a field of that
-/// name (then `x.name` stays a field access everywhere in the program).
+/// Methods of the built-in types (lists, strings, maps). `x.name(...)` with one of these
+/// names always calls the method, even when a function of that name exists.
+const BUILTIN_METHODS: &[&str] = &[
+    "append",
+    "binary_search",
+    "chars",
+    "contains",
+    "count",
+    "ends_with",
+    "endswith",
+    "find",
+    "get",
+    "index",
+    "items",
+    "join",
+    "keys",
+    "len",
+    "lines",
+    "lower",
+    "pop",
+    "push",
+    "repeat",
+    "replace",
+    "reverse",
+    "slice",
+    "sort",
+    "split",
+    "starts_with",
+    "startswith",
+    "trim",
+    "upper",
+    "values",
+];
+
+/// Rewrites dot calls into ordinary calls:
+/// - `x.len`, `text.upper` and the other paren-less calls of [`PROPERTY_FUNCTIONS`] and
+///   [`PROPERTY_METHODS`];
+/// - `x.f` and `x.f(a, b)` for a function `f` of the program, and `x.f(a)` for a built-in
+///   function `f` that is not a method, as `f(x)` / `f(x, a, b)`.
+///
+/// A model field of the same name wins: then `x.name` stays a field access everywhere in the
+/// program.
 fn resolve_properties(program: &mut Program) {
     let fields: HashSet<String> = program
         .models
         .iter()
         .flat_map(|m| m.fields.iter().map(|f| f.name.clone()))
         .collect();
+    let user_fns: HashSet<String> = program
+        .functions
+        .iter()
+        .map(|f| f.name.clone())
+        .filter(|n| !n.starts_with("__"))
+        .collect();
     let mut rewrite = |e: &mut Expr| {
+        if let Expr::MethodCall {
+            target,
+            method,
+            args,
+            line,
+        } = e
+        {
+            let name = method.as_str();
+            let callable = user_fns.contains(name)
+                || (stdlib::is_stdlib_function(name) && !name.starts_with("__"));
+            if callable && !BUILTIN_METHODS.contains(&name) && !fields.contains(name) {
+                let line = *line;
+                let name = std::mem::take(method);
+                let mut all = vec![std::mem::replace(target.as_mut(), Expr::UnitLit(line))];
+                all.append(args);
+                *e = Expr::Call {
+                    name,
+                    args: all,
+                    line,
+                };
+            }
+            return;
+        }
         let Expr::FieldAccess {
             target,
             field,
@@ -166,7 +247,7 @@ fn resolve_properties(program: &mut Program) {
             return;
         }
         let line = *line;
-        if PROPERTY_FUNCTIONS.contains(&field.as_str()) {
+        if PROPERTY_FUNCTIONS.contains(&field.as_str()) || user_fns.contains(field.as_str()) {
             let name = std::mem::take(field);
             let arg = std::mem::replace(target.as_mut(), Expr::UnitLit(line));
             *e = Expr::Call {
@@ -378,6 +459,168 @@ fn walk_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         }
     }
     f(e);
+}
+
+/// Turns every `a else b` into a call of a generated function
+///
+/// ```text
+/// fn __else_N(v1, v2, ...):
+///     try:
+///         return a
+///     except:
+///         return b
+/// ```
+///
+/// whose parameters are the variables `a` and `b` read, so every backend that runs `try`
+/// runs it. Children are lifted before parents, so a fallback inside a fallback works.
+fn lift_fallbacks(program: &mut Program) {
+    let mut lifted: Vec<FnDecl> = Vec::new();
+    let mut counter = program
+        .functions
+        .iter()
+        .filter(|f| f.name.starts_with(FALLBACK_FN_PREFIX))
+        .count();
+    // A lifted function gets the capabilities of the function it came from; the script, routes
+    // and views are not limited.
+    let mut functions = std::mem::take(&mut program.functions);
+    for f in &mut functions {
+        let caps = f.capabilities;
+        walk_stmts(&mut f.body, &mut |e| {
+            lift_one(e, caps, &mut lifted, &mut counter)
+        });
+    }
+    walk_program_exprs(program, &mut |e| {
+        lift_one(e, CapabilityMask(!0), &mut lifted, &mut counter)
+    });
+    functions.extend(lifted);
+    program.functions = functions;
+}
+
+fn lift_one(e: &mut Expr, caps: CapabilityMask, lifted: &mut Vec<FnDecl>, counter: &mut usize) {
+    let Expr::Call { name, args, line } = e else {
+        return;
+    };
+    if name != ELSE_MARK || args.len() != 2 {
+        return;
+    }
+    let line = *line;
+    let fallback = args.pop().unwrap_or(Expr::UnitLit(line));
+    let value = args.pop().unwrap_or(Expr::UnitLit(line));
+    let mut free = BTreeSet::new();
+    let bound = HashSet::new();
+    collect_free_vars(&value, &bound, &mut free);
+    collect_free_vars(&fallback, &bound, &mut free);
+    *counter += 1;
+    let fn_name = format!("{FALLBACK_FN_PREFIX}{counter}");
+    lifted.push(FnDecl {
+        name: fn_name.clone(),
+        params: free
+            .iter()
+            .map(|n| ParamDecl {
+                name: n.clone(),
+                ty: None,
+            })
+            .collect(),
+        return_type: None,
+        capabilities: caps,
+        body: vec![Stmt::Try {
+            body: vec![Stmt::Return {
+                value: Some(value),
+                line,
+            }],
+            err_name: None,
+            handler: vec![Stmt::Return {
+                value: Some(fallback),
+                line,
+            }],
+            line,
+        }],
+        line,
+    });
+    *e = Expr::Call {
+        name: fn_name,
+        args: free.into_iter().map(|n| Expr::Var(n, line)).collect(),
+        line,
+    };
+}
+
+/// Adds to `out` the variables `e` reads that `bound` (the names of enclosing
+/// comprehensions) does not bind.
+fn collect_free_vars(e: &Expr, bound: &HashSet<String>, out: &mut BTreeSet<String>) {
+    let mut go = |x: &Expr| collect_free_vars(x, bound, out);
+    match e {
+        Expr::Var(name, _) => {
+            if !bound.contains(name) {
+                out.insert(name.clone());
+            }
+        }
+        Expr::IntLit(..)
+        | Expr::FloatLit(..)
+        | Expr::BoolLit(..)
+        | Expr::StrLit(..)
+        | Expr::UnitLit(..)
+        | Expr::QtyLit { .. } => {}
+        Expr::StrInterp(parts, _) => {
+            for p in parts {
+                if let InterpPart::Expr(x) = p {
+                    go(x);
+                }
+            }
+        }
+        Expr::Unary { expr, .. } | Expr::Secret { expr, .. } => go(expr),
+        Expr::Binary { left, right, .. } => {
+            go(left);
+            go(right);
+        }
+        Expr::Call { args, .. } | Expr::Print { args, .. } | Expr::ListLit(args, _) => {
+            args.iter().for_each(go)
+        }
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            go(cond);
+            go(then_expr);
+            go(else_expr);
+        }
+        Expr::ListComp {
+            item,
+            vars,
+            iter,
+            cond,
+            ..
+        } => {
+            go(iter);
+            let mut inner = bound.clone();
+            inner.extend(vars.iter().cloned());
+            collect_free_vars(item, &inner, out);
+            if let Some(c) = cond {
+                collect_free_vars(c, &inner, out);
+            }
+        }
+        Expr::MapLit(entries, _) => {
+            for (k, v) in entries {
+                go(k);
+                go(v);
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            go(start);
+            go(end);
+        }
+        Expr::Index { target, index, .. } => {
+            go(target);
+            go(index);
+        }
+        Expr::FieldAccess { target, .. } => go(target),
+        Expr::MethodCall { target, args, .. } => {
+            go(target);
+            args.iter().for_each(go);
+        }
+        Expr::ModelInit { fields, .. } => fields.iter().for_each(|(_, v)| go(v)),
+    }
 }
 
 /// Turns `name = value` into a declaration when no enclosing scope declares `name`, so a

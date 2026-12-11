@@ -379,3 +379,192 @@ fn formatter_indents_case_lists() {
     );
     assert_eq!(crate::formatter::format_source(&formatted), formatted);
 }
+
+#[test]
+fn functions_without_fn_read_like_math() {
+    let src = r#"
+square(n) = n * n
+
+grade(score) =
+    "A" if score >= 90
+    "F"
+
+hanoi(n, src, dst):
+    if n:
+        hanoi(n - 1, src, dst)
+        "{n}: {src}->{dst}"
+
+model Box(w, h):
+    area() = w * h
+    grow(by):
+        w += by
+
+square(9)
+[95, 10].len
+for [95, 10]: it.grade
+hanoi(2, "A", "C")
+b = Box(2, 3)
+b.grow(1)
+b.area
+"#;
+    assert_eq!(out(src), ["81", "2", "A", "F", "1: A->C", "2: A->C", "9"]);
+}
+
+#[test]
+fn any_function_is_callable_with_a_dot() {
+    let src = r#"
+factorial(n) = 1 if n <= 1 else n * factorial(n - 1)
+between(x, lo, hi) = lo <= x and x <= hi
+
+5.factorial
+5.factorial()
+12.gcd(18)
+12.lcm(18)
+7.between(1, 9)
+[3, 1, 2].join("-")
+"#;
+    assert_eq!(out(src), ["120", "120", "6", "36", "true", "3-1-2"]);
+    // A model field, and a built-in method, keep their meaning.
+    assert_eq!(
+        out("model P(factorial)\nfactorial(n) = n\nP(4).factorial\n"),
+        ["4"]
+    );
+    assert_eq!(out("join(a, b) = \"mine\"\n[1, 2].join(\"+\")\n"), ["1+2"]);
+}
+
+#[test]
+fn else_falls_back_when_the_value_fails() {
+    let src = r#"
+safe(a, b) = a / b else 0
+
+for a, b in [[10,2],[5,0]]: "{a} / {b} = {a / b else "error: division by zero"}"
+safe(9, 3)
+safe(9, 0)
+xs = [3, 4]
+xs[9] else "no ninth"
+xs[1] else "unused"
+int("x") else int("7") else 0
+[x * x for x in xs][5] else [x * x for x in xs]
+json_decode('{bad') else {"ok": false}
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "10 / 2 = 5",
+            "5 / 0 = error: division by zero",
+            "3",
+            "0",
+            "no ninth",
+            "4",
+            "7",
+            "[9, 16]",
+            "{\"ok\": false}"
+        ]
+    );
+    // `else:` still closes an `if`, and `a if c else b` keeps its meaning.
+    assert_eq!(
+        out("if 1 > 2: \"a\"\nelse: \"b\"\n\"x\" if false else \"y\"\n"),
+        ["b", "y"]
+    );
+    // The fallback keeps the capabilities of the function it appears in.
+    assert_eq!(
+        out("fn h(path) uses FS = file_read(path) else \"none\"\nprint(h(\"/no/such/file\"))\n"),
+        ["none"]
+    );
+    assert!(err("fn h(path) = file_read(path) else \"none\"\nprint(h(\"x\"))\n").contains("FS"));
+}
+
+#[test]
+fn numbers_text_and_collections_are_conditions() {
+    let src = r#"
+n = 3
+while n:
+    n -= 1
+n
+"yes" if [1] else "no"
+"yes" if [] else "no"
+"yes" if "" else "no"
+"yes" if {"a": 1} else "no"
+"yes" if 0.5 else "no"
+not 0
+not "x"
+2..20 where all(it % d for d in 2..it if d * d <= it)
+any([0, "", 3])
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "0",
+            "yes",
+            "no",
+            "no",
+            "yes",
+            "yes",
+            "true",
+            "false",
+            "[2, 3, 5, 7, 11, 13, 17, 19]",
+            "true"
+        ]
+    );
+    assert!(err("model M(a)\nif M(1): \"m\"\n")
+        .contains("Expected a condition (Bool, number, String, List or Map), found Model"));
+    assert!(err("all([M(1)])\nmodel M(a)\n").contains("usable as conditions"));
+    assert!(err("if secret(1): \"s\"\n").contains("secret"));
+}
+
+#[test]
+fn list_arithmetic_is_elementwise() {
+    let src = r#"
+model Item(price, qty)
+cart = [Item(50,3), Item(225,1)]
+(cart.price * cart.qty).sum
+[10, 20] - [1, 2]
+[7, 9] / [2, 3]
+[7, 9] % [2, 4]
+[[1, 2]] * [[3, 4]]
+[1.5, 2] * [2, 2]
+[1, 2] + [3]
+[1, 2] * 2
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "375",
+            "[9, 18]",
+            "[3, 3]",
+            "[1, 1]",
+            "[[3, 8]]",
+            "[3, 4]",
+            "[1, 2, 3]",
+            "[1, 2, 1, 2]"
+        ]
+    );
+    assert!(err("[1, 2] * [3]\n").contains("`*` on two lists needs equal lengths, found 2 and 1"));
+    assert!(err("[1] / [0]\n").contains("Division by zero"));
+}
+
+#[test]
+fn formatter_drops_the_space_before_numbers() {
+    let f = crate::formatter::format_source;
+    assert_eq!(
+        f("xs = [5, 2, -9, 1.5]\nf(a, 10, b)\n"),
+        "xs = [5,2,-9,1.5]\nf(a,10, b)\n"
+    );
+    // Strings, raw strings and comments are left alone; interpolations are code.
+    assert_eq!(
+        f("\"a, 1\" + '{\"x\", 2}'  # [1, 2]\n\"{max(1, 2)}, 3\"\n"),
+        "\"a, 1\" + '{\"x\", 2}'  # [1, 2]\n\"{max(1,2)}, 3\"\n"
+    );
+    // Heads of functions without `fn` open a case list.
+    let src = "grade(s) =\n  \"A\" if s >= 90\n  \"F\"\nx = y ==\n";
+    assert_eq!(
+        f(src),
+        "grade(s) =\n    \"A\" if s >= 90\n    \"F\"\nx = y ==\n"
+    );
+    let once = f("model A(x):\n  area() = x * 2\n  grow(by):\n    x += by\n");
+    assert_eq!(
+        once,
+        "model A(x):\n    area() = x * 2\n    grow(by):\n        x += by\n"
+    );
+    assert_eq!(f(&once), once);
+}

@@ -1,4 +1,4 @@
-a, b = 0, 1
+a, b = 0,1
 repeat 12:
     a
     a, b = b, a + b

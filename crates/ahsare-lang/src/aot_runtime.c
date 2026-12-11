@@ -111,11 +111,20 @@ static AV **ahs_roots = NULL;
 static size_t ahs_roots_len = 0, ahs_roots_cap = 0;
 static AHS_NORETURN void ahs_unwind(char *msg, size_t n, int heap);
 
+/* Ends the process after an error no handler caught. `_Exit` skips exit handlers: the values
+   live at the failing point are left to the operating system instead of being reported as leaks
+   (a program that succeeds still releases everything it allocated). */
+static AHS_NORETURN void ahs_exit_failed(void) {
+    fflush(stdout);
+    fflush(stderr);
+    _Exit(1);
+}
+
 /* Errors no handler may catch (out of memory, broken runtime invariants). */
 AHS_FN AHS_NORETURN void ahs_fatal(const char *msg) {
     fflush(stdout);
     fprintf(stderr, "error: %s\n", msg);
-    exit(1);
+    ahs_exit_failed();
 }
 
 /* Fails with the message `msg[0..n)` (heap-allocated; ownership is taken). */
@@ -126,7 +135,7 @@ AHS_FN AHS_NORETURN void ahs_fail_msg(char *msg, size_t n) {
     fwrite(msg, 1, n, stderr);
     fputc('\n', stderr);
     free(msg);
-    exit(1);
+    ahs_exit_failed();
 }
 
 AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
@@ -154,7 +163,7 @@ AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
-    exit(1);
+    ahs_exit_failed();
 }
 
 AHS_FN void *ahs_alloc(size_t n) {
@@ -879,9 +888,32 @@ AHS_FN AV ahs_cmp(int op, AV a, AV b) {
 
 static int ahs_loose_eq(AV a, AV b) { return ahs_cmp(AHS_EQ, a, b).u.b; }
 
+/* The truth of a condition: a Bool, a number other than zero, or a non-empty String, List or
+   Map is true. */
+static int ahs_has_truth(AV v) {
+    return v.tag == AT_BOOL || v.tag == AT_INT || v.tag == AT_FLOAT || v.tag == AT_STR ||
+           v.tag == AT_LIST || v.tag == AT_MAP;
+}
+
 AHS_FN bool ahs_truth(AV v) {
-    if (v.tag != AT_BOOL) ahs_fail("Expected boolean value, found %s", ahs_type_name(v));
-    return v.u.b;
+    switch (v.tag) {
+    case AT_BOOL:
+        return v.u.b;
+    case AT_INT:
+        return v.u.i != 0;
+    case AT_FLOAT:
+        return v.u.f != 0.0;
+    case AT_STR:
+        return v.u.s->len != 0;
+    case AT_LIST:
+        return v.u.l->len != 0;
+    case AT_MAP:
+        return v.u.m->len != 0;
+    default:
+        ahs_fail("Expected a condition (Bool, number, String, List or Map), found %s",
+                 ahs_type_name(v));
+    }
+    return false;
 }
 
 /* Sort classes and the total order used by sorted / sort / min / max / binary_search. */
@@ -1302,6 +1334,19 @@ AHS_FN AV ahs_arith(char op, AV a, AV b) {
         for (k = 0; k < b.u.l->len; k++) ahs_list_push_move(out, ahs_retain(b.u.l->items[k]));
         return out;
     }
+    if ((op == '-' || op == '*' || op == '/' || op == '%') && a.tag == AT_LIST &&
+        b.tag == AT_LIST) {
+        /* Elementwise: `[1, 2] * [3, 4]` is `[3, 8]`. */
+        size_t k, n = a.u.l->len;
+        AV out;
+        if (b.u.l->len != n) {
+            ahs_fail("`%c` on two lists needs equal lengths, found %zu and %zu", op, n,
+                     b.u.l->len);
+        }
+        out = ahs_list_new(n);
+        for (k = 0; k < n; k++) ahs_list_push_move(out, ahs_arith(op, a.u.l->items[k], b.u.l->items[k]));
+        return out;
+    }
     if (op == '+' && a.tag == AT_STR && b.tag == AT_STR) {
         SB s = {NULL, 0, 0};
         sb_put(&s, a.u.s->data, a.u.s->len);
@@ -1361,8 +1406,8 @@ AHS_FN AV ahs_neg(AV v) {
 }
 
 AHS_FN AV ahs_not(AV v) {
-    if (v.tag != AT_BOOL) ahs_fail("Cannot apply logical `not` to %s", ahs_type_name(v));
-    return ahs_bool(!v.u.b);
+    if (!ahs_has_truth(v)) ahs_fail("Cannot apply logical `not` to %s", ahs_type_name(v));
+    return ahs_bool(!ahs_truth(v));
 }
 
 /* ---------------------------------------------------------------- iteration */
@@ -1884,12 +1929,15 @@ AHS_FN AV ahs_f_any_all(AV a, int is_all) {
     int result = is_all;
     for (k = 0; k < items.u.l->len; k++) {
         AV it = items.u.l->items[k];
-        if (it.tag != AT_BOOL) {
-            ahs_fail("`%s` expects Bool elements, found %s", is_all ? "all" : "any",
-                     ahs_type_name(it));
+        int truth;
+        if (!ahs_has_truth(it)) {
+            ahs_fail("`%s` expects elements usable as conditions (Bool, number, String, List or "
+                     "Map), found %s",
+                     is_all ? "all" : "any", ahs_type_name(it));
         }
-        if ((int)it.u.b != result) {
-            result = it.u.b;
+        truth = ahs_truth(it);
+        if (truth != result) {
+            result = truth;
             break;
         }
     }

@@ -89,7 +89,8 @@ impl Value {
                 "Cannot expose secret value as integer UI binding".into(),
             )),
             other => Err(LangError::RuntimeError(format!(
-                "Expected integer value, found {other:?}"
+                "Expected integer value, found {}",
+                crate::stdlib::type_name(other)
             ))),
         }
     }
@@ -104,20 +105,28 @@ impl Value {
                 "Cannot expose secret value as numeric UI binding".into(),
             )),
             other => Err(LangError::RuntimeError(format!(
-                "Expected numeric value, found {other:?}"
+                "Expected numeric value, found {}",
+                crate::stdlib::type_name(other)
             ))),
         }
     }
 
-    /// Extracts a `bool` for control-flow conditions.
+    /// The truth of a control-flow condition: a Bool, a number other than zero, or a
+    /// non-empty String, List or Map is true.
     pub fn as_bool(&self) -> Result<bool, LangError> {
         match self {
             Value::Bool(b) => Ok(*b),
+            Value::Int(n) => Ok(*n != 0),
+            Value::Float(f) => Ok(*f != 0.0),
+            Value::Str(s) => Ok(!s.is_empty()),
+            Value::List(items) => Ok(!items.is_empty()),
+            Value::Map(map) => Ok(!map.is_empty()),
             Value::Secret(_) => Err(LangError::SecretLeak(
                 "Cannot branch on secret value".into(),
             )),
             other => Err(LangError::RuntimeError(format!(
-                "Expected boolean value, found {other:?}"
+                "Expected a condition (Bool, number, String, List or Map), found {}",
+                crate::stdlib::type_name(other)
             ))),
         }
     }
@@ -251,7 +260,8 @@ pub fn eval_neg(val: Value) -> Result<Value, LangError> {
             label,
         }),
         other => Err(LangError::RuntimeError(format!(
-            "Cannot negate value {other:?}"
+            "Cannot negate value {}",
+            crate::stdlib::type_name(&other)
         ))),
     }
 }
@@ -260,10 +270,13 @@ pub fn eval_neg(val: Value) -> Result<Value, LangError> {
 pub fn eval_not(val: Value) -> Result<Value, LangError> {
     match val {
         Value::Secret(inner) => Ok(Value::Secret(Box::new(eval_not(*inner)?))),
-        Value::Bool(b) => Ok(Value::Bool(!b)),
-        other => Err(LangError::RuntimeError(format!(
-            "Cannot apply logical `not` to {other:?}"
-        ))),
+        other => match other.as_bool() {
+            Ok(b) => Ok(Value::Bool(!b)),
+            Err(_) => Err(LangError::RuntimeError(format!(
+                "Cannot apply logical `not` to {}",
+                crate::stdlib::type_name(&other)
+            ))),
+        },
     }
 }
 
@@ -509,7 +522,9 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
         }
 
         (op_s, l, r) => Err(LangError::RuntimeError(format!(
-            "Unsupported operands for `{op_s}`: {l:?} and {r:?}"
+            "Cannot apply `{op_s}` to {} and {}",
+            crate::stdlib::type_name(&l),
+            crate::stdlib::type_name(&r)
         ))),
     }
 }
@@ -623,7 +638,9 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
                     )))
                 } else {
                     Err(LangError::RuntimeError(format!(
-                        "Cannot compare {l:?} and {r:?} with `{op}`"
+                        "Cannot compare {} and {} with `{op}`",
+                        crate::stdlib::type_name(&l),
+                        crate::stdlib::type_name(&r)
                     )))
                 }
             }

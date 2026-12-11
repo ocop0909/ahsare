@@ -1689,7 +1689,8 @@ impl AhsareInterpreter {
                     }
                     other => {
                         return Err(LangError::RuntimeError(format!(
-                            "Cannot index into {other:?}"
+                            "Cannot index into {}",
+                            crate::stdlib::type_name(other)
                         )))
                     }
                 },
@@ -1709,7 +1710,8 @@ impl AhsareInterpreter {
                     }
                     other => {
                         return Err(LangError::RuntimeError(format!(
-                            "Cannot access field `{field_name}` on {other:?}"
+                            "Cannot access field `{field_name}` on {}",
+                            crate::stdlib::type_name(other)
                         )))
                     }
                 },
@@ -1852,7 +1854,8 @@ fn extract_range_bound(val: &Value) -> Result<i64, LangError> {
             "Cannot use secret value as range bound".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
-            "Range bounds must be integers, found {other:?}"
+            "Range bounds must be integers, found {}",
+            crate::stdlib::type_name(other)
         ))),
     }
 }
@@ -1864,7 +1867,8 @@ fn extract_list_index(val: &Value) -> Result<i64, LangError> {
             "Cannot use secret value as list index".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
-            "List index must be an integer, found {other:?}"
+            "List index must be an integer, found {}",
+            crate::stdlib::type_name(other)
         ))),
     }
 }
@@ -1876,7 +1880,8 @@ fn extract_map_key(val: Value) -> Result<String, LangError> {
             "Cannot use secret value as map key".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
-            "Map key must be a string, found {other:?}"
+            "Map key must be a string, found {}",
+            crate::stdlib::type_name(&other)
         ))),
     }
 }
@@ -1888,7 +1893,8 @@ fn extract_map_key_ref(val: &Value) -> Result<String, LangError> {
             "Cannot use secret value as map key".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
-            "Map key must be a string, found {other:?}"
+            "Map key must be a string, found {}",
+            crate::stdlib::type_name(other)
         ))),
     }
 }
@@ -1900,7 +1906,8 @@ fn extract_str_arg<'a>(val: &'a Value, fn_name: &str) -> Result<&'a str, LangErr
             "Cannot pass secret value to `{fn_name}`"
         ))),
         other => Err(LangError::RuntimeError(format!(
-            "Expected string argument in `{fn_name}`, found {other:?}"
+            "Expected string argument in `{fn_name}`, found {}",
+            crate::stdlib::type_name(other)
         ))),
     }
 }
@@ -1940,7 +1947,8 @@ fn eval_index(target: Value, index: Value) -> Result<Value, LangError> {
             "Cannot index into a secret value".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
-            "Cannot index into {other:?}"
+            "Cannot index into {}",
+            crate::stdlib::type_name(&other)
         ))),
     }
 }
@@ -2030,7 +2038,8 @@ fn eval_method_call(target: Value, method: &str, args: Vec<Value>) -> Result<Val
             ))),
         },
         other => Err(LangError::RuntimeError(format!(
-            "Type {other:?} has no method `.{method}()`"
+            "Type {} has no method `.{method}()`",
+            crate::stdlib::type_name(&other)
         ))),
     }
 }
@@ -2049,7 +2058,8 @@ fn eval_abs(val: Value) -> Result<Value, LangError> {
             label,
         }),
         other => Err(LangError::RuntimeError(format!(
-            "`abs` expects numeric or quantity value, found {other:?}"
+            "`abs` expects numeric or quantity value, found {}",
+            crate::stdlib::type_name(&other)
         ))),
     }
 }
@@ -2178,7 +2188,8 @@ fn extract_pos_dim(val: &Value, name: &str) -> Result<usize, LangError> {
             "Cannot pass secret value to `tensor_t158_bench`".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
-            "`tensor_t158_bench` expected integer `{name}`, found {other:?}"
+            "`tensor_t158_bench` expected integer `{name}`, found {}",
+            crate::stdlib::type_name(other)
         ))),
     }
 }
@@ -2282,7 +2293,8 @@ fn field_of(value: Value, field: &str) -> Result<Value, LangError> {
             "Cannot access field on a secret value".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
-            "Cannot access field `{field}` on {other:?}"
+            "Cannot access field `{field}` on {}",
+            crate::stdlib::type_name(&other)
         ))),
     }
 }

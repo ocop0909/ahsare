@@ -533,7 +533,7 @@ for word, n in counts("b a b".split()).items():
         "lcm(9223372036854775807, 2)",
         "gcd(-9223372036854775807 - 1, 0)",
         "gcd(1.5, 2)",
-        "any([1])",
+        "any([json_decode(\"null\")])",
         "[1, \"a\"].binary_search(1)",
         "[1, 2].binary_search(\"a\")",
     ] {

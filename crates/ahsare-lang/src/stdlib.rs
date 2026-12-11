@@ -92,7 +92,7 @@ fn check_len(len: usize, what: &str) -> Result<(), LangError> {
     Ok(())
 }
 
-fn type_name(v: &Value) -> &'static str {
+pub(crate) fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Int(_) => "Int",
         Value::Float(_) => "Float",
@@ -550,12 +550,16 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
             for item in iteration_items(args[0].clone())? {
                 let truth = match item {
                     Value::Bool(b) => b,
-                    other => {
-                        return Err(err(format!(
-                            "`{name}` expects Bool elements, found {}",
-                            type_name(&other)
-                        )))
+                    Value::Secret(_) => {
+                        return Err(err(format!("`{name}` expects Bool elements, found secret")))
                     }
+                    other => other.as_bool().map_err(|_| {
+                        err(format!(
+                            "`{name}` expects elements usable as conditions (Bool, number, \
+                             String, List or Map), found {}",
+                            type_name(&other)
+                        ))
+                    })?,
                 };
                 if truth != result {
                     result = truth;
@@ -942,6 +946,21 @@ pub(crate) fn sequence_arith(
             let mut out = l.clone();
             out.extend(r.iter().cloned());
             Ok(Value::List(out))
+        })()),
+        // Elementwise: `[1, 2] * [3, 4]` is `[3, 8]` (`+` on lists stays concatenation).
+        ("-" | "*" | "/" | "%", Value::List(l), Value::List(r)) => Some((|| {
+            if l.len() != r.len() {
+                return Err(err(format!(
+                    "`{op}` on two lists needs equal lengths, found {} and {}",
+                    l.len(),
+                    r.len()
+                )));
+            }
+            l.iter()
+                .zip(r)
+                .map(|(a, b)| crate::value::eval_arith(op, a.clone(), b.clone()))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List)
         })()),
         _ => None,
     }

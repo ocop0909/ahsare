@@ -40,10 +40,7 @@
 - **Calibration-based quantization** with **accuracy evaluation on real models** against reference runs.
 - **More release targets:** prebuilt binaries beyond linux-x86_64 and macos-arm64 (for example linux-arm64 and a Windows installer path).
 - **Backend breadth:** `f32`, `sp24` and low-rank weights, and more than 2 projections, in the C99/WGSL/CUDA generators.
-- **Token target:** v2 syntax ([docs/DESIGN_V2.md](docs/DESIGN_V2.md)) is done and measures 0.74x Python's tokens on the 28 tasks. The goal of 0.60-0.70x needs terser control flow:
-  - a `try ... else` expression;
-  - elementwise list arithmetic;
-  - compact recursion.
+- **Token target:** reached. The syntax in [docs/DESIGN_V2.md](docs/DESIGN_V2.md) measures 0.69x Python's tokens on the 28 tasks, and Ahsare is shorter in all of them. Next, measure on larger programs written by LLMs, not only on small tasks.
 
 ## 4. Next Milestones (`0.4.0-alpha` → `1.0`, tentative)
 - **`0.4.0-alpha`:**

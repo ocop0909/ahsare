@@ -1,2 +1,2 @@
-xs = [1, 3, 5, 7, 9, 11, 13]
-for [7, 4]: "{it} -> {xs.binary_search(it)}"
+xs = [1,3,5,7,9,11,13]
+for [7,4]: "{it} -> {xs.binary_search(it)}"
