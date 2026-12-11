@@ -1,5 +1,6 @@
 mod bench;
 mod commands;
+mod publish;
 mod repl;
 
 fn main() {
@@ -153,8 +154,15 @@ fn main() {
         }
         "gpu-bench" => {
             let (mut batch, mut dim, mut hidden) = (8usize, 256usize, 512usize);
+            let require_gpu = args[2..].iter().any(|a| a == "--require-gpu")
+                || std::env::var("AHSARE_REQUIRE_GPU").is_ok_and(|v| v == "1");
+            let rest: Vec<String> = args[2..]
+                .iter()
+                .filter(|a| a.as_str() != "--require-gpu")
+                .cloned()
+                .collect();
             parse_usize_flags(
-                &args[2..],
+                &rest,
                 "gpu-bench",
                 &mut [
                     ("--batch", &mut batch),
@@ -162,7 +170,7 @@ fn main() {
                     ("--hidden", &mut hidden),
                 ],
             );
-            commands::cmd_gpu_bench(batch, dim, hidden)
+            commands::cmd_gpu_bench(batch, dim, hidden, require_gpu)
         }
         "sysinfo" => commands::cmd_sysinfo(),
         "infer" => {

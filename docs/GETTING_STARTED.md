@@ -1,6 +1,6 @@
-# Getting Started with Ahsare (`0.3.0-alpha`) in 60 Seconds
+# Getting Started with Ahsare (`0.4.0-alpha.1`) in 60 Seconds
 
-> **Türkçe Özet:** Ahsare (`0.3.0-alpha`) alfa bir sürümdür. Hazır ikililer yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows `.exe` elle indirilir); diğer platformlarda kaynaktan derleyin. Kurulum betiği SHA-256'yı doğrular; betiği önce indirip okumak, doğrudan `curl | bash` yapmaktan daha güvenlidir. Aşağıdaki komutlar tek bir makinede, tek bir şekil için ölçüm yapar; sayılar genelleştirilemez.
+> **Türkçe Özet:** Ahsare (`0.4.0-alpha.1`) alfa bir sürümdür. Hazır ikililer yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows `.exe` elle indirilir); diğer platformlarda kaynaktan derleyin. Kurulum betiği SHA-256'yı doğrular; betiği önce indirip okumak, doğrudan `curl | bash` yapmaktan daha güvenlidir. Aşağıdaki komutlar tek bir makinede, tek bir şekil için ölçüm yapar; sayılar genelleştirilemez.
 
 ---
 

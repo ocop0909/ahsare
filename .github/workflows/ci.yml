@@ -22,6 +22,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Installer script syntax
         run: bash -n scripts/install.sh
+      - name: Installer tests (fake local release)
+        run: python3 scripts/test_install.py
 
   dependency-audit:
     runs-on: ubuntu-latest
@@ -73,6 +75,30 @@ jobs:
           cargo run -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target cuda -o /tmp/ffn.cu
           cargo run -p ahsare-cli -- bench --batch 2 --dim 64 --hidden 96 --rank 8 --iters 5
           rm -f /tmp/demo.ahsq ahsare_ci_fib ahsare_ci_fib.exe
+
+  native-equivalence:
+    # Required evidence for the native compiler: these steps fail (never skip) without clang.
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-D warnings"
+      AHSARE_REQUIRE_CLANG: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Differential tests under ASan/UBSan
+        run: cargo test -p ahsare-lang aot_dyn -- --nocapture
+      - name: run vs build (-O3) for every task and example
+        run: |
+          cargo build --release -p ahsare-cli
+          python3 scripts/native_equivalence.py --report native-equivalence.md
+          cat native-equivalence.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-equivalence-report
+          path: native-equivalence.md
 
   benchmark-verify:
     runs-on: ubuntu-latest

@@ -1936,6 +1936,75 @@ mod tests {
     }
 
     #[test]
+    fn zero_element_and_zero_axis_tensors_are_classified_and_budgeted_without_allocation() {
+        let real = encode_f32_le(&DenseMatF32::deterministic_init(4, 8, 3).data);
+        let bytes = encode_safetensors(&[
+            ("empty", TensorDType::F32, &[0, 8], &[]),
+            ("empty_cols", TensorDType::F32, &[8, 0], &[]),
+            ("ints", TensorDType::I32, &[0, 0], &[]),
+            ("w", TensorDType::F32, &[4, 8], &real),
+        ]);
+        let file = SafeTensorFile::parse(&bytes).unwrap();
+        let opts = QuantizeOptions::default();
+        assert!(ahsq::is_quantizable(&file.tensors()[0], &opts));
+        assert!(ahsq::is_quantizable(&file.tensors()[1], &opts));
+        assert!(!ahsq::is_quantizable(&file.tensors()[2], &opts));
+        assert!(ahsq::is_quantizable(&file.tensors()[3], &opts));
+        // Zero axes cost almost nothing and pass even a small budget; a budget of 0 still rejects
+        // the real tensor before it is decoded.
+        assert!(ahsq::check_layer_budget("e", 0, 8, None, 1024).is_ok());
+        assert!(ahsq::check_layer_budget("e", 8, 0, Some(3), 1024).is_ok());
+        assert!(ahsq::check_layer_budget("w", 4, 8, None, 0).is_err());
+        let (_, report) = quantize_safetensors_to_ahsq(&bytes, opts).unwrap();
+        assert_eq!(report.layers.len(), 3);
+        assert_eq!(report.preserved_tensors, 1);
+    }
+
+    #[test]
+    fn asymmetric_shapes_quantize_and_are_budgeted_per_axis() {
+        for (rows, cols) in [(1usize, 4096usize), (4096, 1), (3, 1000)] {
+            let raw = encode_f32_le(&DenseMatF32::deterministic_init(rows, cols, 5).data);
+            let bytes = encode_safetensors(&[("w", TensorDType::F32, &[rows, cols], &raw)]);
+            let (ahsq, report) =
+                quantize_safetensors_to_ahsq(&bytes, QuantizeOptions::default()).unwrap();
+            assert_eq!(report.layers.len(), 1, "{rows}x{cols}");
+            assert!(AhsqModel::load(&ahsq).is_ok());
+        }
+        // The validation input scales with `rows` and the outputs with `cols`, so a tall and a
+        // wide tensor with the same element count have different working sets.
+        let tall = ahsq::layer_working_bytes(1 << 20, 1, None).unwrap();
+        let wide = ahsq::layer_working_bytes(1, 1 << 20, None).unwrap();
+        assert_ne!(tall, wide);
+    }
+
+    #[test]
+    fn over_budget_layer_is_rejected_before_any_allocation() {
+        // Pure arithmetic: shapes whose buffers could never exist are rejected instantly.
+        let huge = ahsq::check_layer_budget("w", 1 << 40, 1 << 40, None, usize::MAX);
+        assert!(matches!(
+            huge,
+            Err(SafeTensorError::InvalidTensorSpec { .. })
+        ));
+        assert!(ahsq::layer_working_bytes(usize::MAX, 2, None).is_none());
+        assert!(ahsq::check_layer_budget("w", 1 << 20, 1 << 20, Some(1), 1 << 30).is_err());
+        assert!(ahsq::check_layer_budget("w", 64, 64, Some(8), 1 << 30).is_ok());
+
+        // End to end with a real tensor and a one-byte budget: refused before decoding.
+        let raw = encode_f32_le(&DenseMatF32::deterministic_init(8, 8, 1).data);
+        let bytes = encode_safetensors(&[("w", TensorDType::F32, &[8, 8], &raw)]);
+        let file = SafeTensorFile::parse(&bytes).unwrap();
+        let err = ahsq::quantize_and_validate_layer_with_budget(
+            &file,
+            &file.tensors()[0],
+            0,
+            &QuantizeOptions::default(),
+            1,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("budget"), "{err}");
+    }
+
+    #[test]
     fn subnormal_group_scales_do_not_collapse_weights_to_plus_minus_one() {
         // absmean of this group is subnormal, so 1/absmean overflows to infinity.
         let tiny = f32::from_bits(1); // smallest positive subnormal

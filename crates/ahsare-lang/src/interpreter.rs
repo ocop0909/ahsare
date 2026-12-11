@@ -1953,11 +1953,11 @@ fn eval_method_call(target: Value, method: &str, args: Vec<Value>) -> Result<Val
             }
             "upper" => {
                 check_arity(0)?;
-                Ok(Value::Str(s.to_uppercase()))
+                Ok(Value::Str(crate::case_map::upper(&s)))
             }
             "lower" => {
                 check_arity(0)?;
-                Ok(Value::Str(s.to_lowercase()))
+                Ok(Value::Str(crate::case_map::lower(&s)))
             }
             "trim" => {
                 check_arity(0)?;

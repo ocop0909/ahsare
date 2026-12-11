@@ -28,6 +28,67 @@ const BENCH_TILE_SIZE: usize = 64;
 /// Largest accepted `dim * hidden` (elements of one weight matrix) for an interactive run.
 const MAX_WEIGHT_ELEMENTS: usize = 1 << 26;
 
+/// Ceiling for the total bytes of all simultaneously live buffers of one benchmark run.
+pub(crate) const MAX_WORKING_BYTES: usize = 4 << 30;
+
+/// Which engines a workload plan accounts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FfnPlanKind {
+    /// The full CPU suite (`rank` is the low-rank factorization rank).
+    Suite { rank: usize },
+    /// The GPU benchmark: dense + ternary host weights, host input and GPU-side buffers.
+    Gpu,
+}
+
+/// Total bytes of every buffer that is alive at the same time for a `batch x dim -> hidden -> dim`
+/// FFN workload, computed with checked arithmetic. Returns an error naming the quantity that
+/// overflowed or exceeded `budget`, before anything is allocated.
+pub(crate) fn plan_ffn_memory(
+    batch: usize,
+    dim: usize,
+    hidden: usize,
+    kind: FfnPlanKind,
+    budget: usize,
+) -> Result<usize> {
+    const F32: usize = std::mem::size_of::<f32>();
+    let overflow = || CliError::InvalidArgs("bench: workload size overflows usize".into());
+    let mul = |a: usize, b: usize| a.checked_mul(b).ok_or_else(overflow);
+    let add = |a: usize, b: usize| a.checked_add(b).ok_or_else(overflow);
+
+    let weight_elems = mul(dim, hidden)?;
+    let act_in = mul(mul(batch, dim)?, F32)?; // one batch x dim f32 buffer
+    let act_hidden = mul(mul(batch, hidden)?, F32)?; // one batch x hidden f32 buffer
+                                                     // Dense W1 + W2 (f32), ternary W1 + W2 (<= 1 byte/element upper bound).
+    let mut total = add(mul(mul(weight_elems, 2)?, F32)?, mul(weight_elems, 2)?)?;
+    match kind {
+        FfnPlanKind::Suite { rank } => {
+            // Sparse 2:4 W1 + W2 (values + indices <= 8 B/element), fused kernel's ternary clone,
+            // low-rank factors of both matrices.
+            total = add(total, mul(weight_elems, 16)?)?;
+            total = add(total, mul(weight_elems, 2)?)?;
+            total = add(total, mul(mul(rank, add(dim, hidden)?)?, 2 * F32)?)?;
+            // x, x_norm, hidden buffer, six output buffers, low-rank scratch, fused scratch.
+            total = add(total, mul(act_in, 8)?)?;
+            total = add(total, act_hidden)?;
+            total = add(total, mul(mul(batch, rank)?, F32)?)?;
+            total = add(total, mul(add(mul(batch, dim)?, 256)?, F32)?)?;
+        }
+        FfnPlanKind::Gpu => {
+            // Host input, GPU input/output/readback buffers, hidden activations on the device.
+            total = add(total, mul(act_in, 4)?)?;
+            total = add(total, mul(act_hidden, 2)?)?;
+            // Device copies of the packed ternary weights.
+            total = add(total, mul(weight_elems, 2)?)?;
+        }
+    }
+    if total > budget {
+        return Err(CliError::InvalidArgs(format!(
+            "bench: batch={batch}, dim={dim}, hidden={hidden} needs about {total} bytes of working memory, over the {budget} byte budget"
+        )));
+    }
+    Ok(total)
+}
+
 /// Workload shape and repetition count for [`run_benchmark`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BenchConfig {
@@ -73,11 +134,21 @@ impl BenchConfig {
             return fail("bench: --batch is limited to 4096 and --iters to 1000000".into());
         }
         match self.dim.checked_mul(self.hidden) {
-            Some(n) if n <= MAX_WEIGHT_ELEMENTS => Ok(()),
-            _ => fail(format!(
-                "bench: dim * hidden must not exceed {MAX_WEIGHT_ELEMENTS} weight elements"
-            )),
+            Some(n) if n <= MAX_WEIGHT_ELEMENTS => {}
+            _ => {
+                return fail(format!(
+                    "bench: dim * hidden must not exceed {MAX_WEIGHT_ELEMENTS} weight elements"
+                ))
+            }
         }
+        plan_ffn_memory(
+            self.batch,
+            self.dim,
+            self.hidden,
+            FfnPlanKind::Suite { rank: self.rank },
+            MAX_WORKING_BYTES,
+        )
+        .map(|_| ())
     }
 }
 
@@ -907,5 +978,56 @@ mod tests {
             );
         }
         assert!(BenchConfig { rank: 256, ..base }.validate().is_ok());
+    }
+
+    #[test]
+    fn memory_planner_is_checked_and_covers_batch_times_dims() {
+        let ok = plan_ffn_memory(
+            8,
+            256,
+            512,
+            FfnPlanKind::Suite { rank: 32 },
+            MAX_WORKING_BYTES,
+        )
+        .unwrap();
+        assert!(ok > 0 && ok < MAX_WORKING_BYTES);
+        // Growing the batch grows the plan (batch x dim and batch x hidden are counted).
+        let bigger = plan_ffn_memory(
+            4096,
+            256,
+            512,
+            FfnPlanKind::Suite { rank: 32 },
+            MAX_WORKING_BYTES,
+        )
+        .unwrap();
+        assert!(bigger > ok);
+        // Weights within the element cap but batch x dim far over budget.
+        assert!(plan_ffn_memory(4096, 1 << 26, 1, FfnPlanKind::Gpu, MAX_WORKING_BYTES).is_err());
+        assert!(plan_ffn_memory(4096, 1, 1 << 26, FfnPlanKind::Gpu, MAX_WORKING_BYTES).is_err());
+        // Overflow is an error, never a wrap or a panic.
+        assert!(plan_ffn_memory(usize::MAX, usize::MAX, 2, FfnPlanKind::Gpu, usize::MAX).is_err());
+        assert!(plan_ffn_memory(
+            2,
+            usize::MAX / 2,
+            2,
+            FfnPlanKind::Suite { rank: 1 },
+            usize::MAX
+        )
+        .is_err());
+        // A tight explicit budget rejects an otherwise fine shape.
+        assert!(plan_ffn_memory(8, 256, 512, FfnPlanKind::Gpu, 1024).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_batch_times_dim_over_budget_before_running() {
+        let cfg = BenchConfig {
+            batch: 4096,
+            dim: 1 << 26,
+            hidden: 1,
+            rank: 1,
+            iters: 1,
+        };
+        assert!(cfg.validate().is_err());
+        assert!(run_benchmark(&cfg).is_err());
     }
 }

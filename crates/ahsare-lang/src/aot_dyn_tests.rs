@@ -33,6 +33,19 @@ fn interpreter_output(src: &str) -> Option<Vec<String>> {
     Some(interp.logs().to_vec())
 }
 
+/// Whether the native tests can run here. With `AHSARE_REQUIRE_CLANG=1` (set by the required
+/// Linux CI job) a missing toolchain is a failure, never a silent skip.
+fn native_toolchain_ready() -> bool {
+    let ready = cfg!(unix) && clang_available();
+    if !ready && std::env::var_os("AHSARE_REQUIRE_CLANG").is_some() {
+        panic!("AHSARE_REQUIRE_CLANG is set but clang is not available on this Unix host");
+    }
+    if !ready {
+        eprintln!("SKIPPED: native tests need clang on a Unix host");
+    }
+    ready
+}
+
 fn clang_available() -> bool {
     Command::new("clang")
         .arg("--version")
@@ -249,6 +262,35 @@ yaz(kareler, "ğüşıöç".upper())
     // Integer-only programs (typed backend): implicit returns, recursion, checked math.
     "fn sq(n):\n    n * n\nfn pick(n):\n    if n > 2:\n        n\n    else:\n        0 - n\nprint(sq(9), pick(5), pick(1), -sq(3) % 4)\n",
     "fn fact(n):\n    return 1 if n < 2 else n * fact(n - 1)\nprint(fact(20))\nprint(fact(21))\n",
+    // Full Unicode case mapping from the shared tables, including final sigma.
+    "print(\"ą\".upper(), \"ﬃ\".upper(), \"ΟΣ\".lower(), \"Ա\".lower(), \"ışık\".upper(), \"ΟΔΟΣ ΣΑ.\".lower())\nprint(\"İSTANBUL\".lower(), \"straße\".upper(), \"ǅ\".lower(), \"ΑΣ\u{301}\".lower())\n",
+    // JSON numbers follow RFC 8259 in both paths.
+    "print(json_decode(\"[0, -0, 1.5e2, 1E-2, -12.5, 9223372036854775807, 9223372036854775808]\"))\n",
+    "print(json_decode(\"1e400\"))\n",
+    "print(json_decode(\"01\"))\n",
+    "print(json_decode(\"1e\"))\n",
+    "print(json_decode(\"1+2\"))\n",
+    "print(json_decode(\"1.\"))\n",
+    "print(json_decode(\"-\"))\n",
+    "print(json_decode(\".5\"))\n",
+    "print(json_decode(\"[1,]\"))\n",
+    // Text to number conversion: Rust's grammar, Unicode trimming, whole length checked.
+    "print(float(\" 2.5 \"), float(\"1.\"), float(\".5\"), float(\"+.5e1\"), float(\"-0\"), float(\"1e-400\"), float(\"\u{a0}7\u{2003}\"), int(\" -12 \"), int(\"+3\"))\n",
+    "print(float(\"1e400\"))\n",
+    "print(float(\"inf\"))\n",
+    "print(float(\"nan\"))\n",
+    "print(float(\"0x10\"))\n",
+    "print(float(\"1_0\"))\n",
+    "print(float(\"1e\"))\n",
+    "print(float(\"\"))\n",
+    "print(float(json_decode(\"\\\"1\\\\u0000\\\"\")))\n",
+    "print(float(json_decode(\"\\\"1.5\\\\u00002\\\"\")))\n",
+    "print(int(json_decode(\"\\\"1\\\\u0000\\\"\")))\n",
+    "print(int(\"9223372036854775808\"))\n",
+    // Long strings and integer limits through both C backends.
+    "let s = \"x\" * 600\nlet t = s + s + s\nprint(len(t), t[599:601], len(\"{t}{t}\"))\n",
+    "fn big(n):\n    return n * 3037000499\nprint(big(3037000499))\nprint(big(3037000500))\n",
+    "fn neg(n):\n    return 0 - n - 1\nprint(neg(9223372036854775807))\nprint(neg(neg(9223372036854775807)))\n",
     // Units of measure keep their dimensions and labels.
     r#"let d = 100.0 Meter
 let t = 8.0 Second
@@ -264,19 +306,22 @@ print(sum([1.0 USD, 2.5 USD]) if false else 12.5 USD * 3, "{v}", json_encode([d,
 
 #[test]
 fn native_programs_match_the_interpreter() {
-    if !cfg!(unix) || !clang_available() {
-        eprintln!("skipping: clang is not available");
+    if !native_toolchain_ready() {
         return;
     }
     for src in PROGRAMS {
         assert_same(src);
     }
+    eprintln!(
+        "native differential: {} programs compiled and run (ASan/UBSan: {})",
+        PROGRAMS.len(),
+        cfg!(target_os = "linux")
+    );
 }
 
 #[test]
 fn native_benchmark_tasks_match_expected_output() {
-    if !cfg!(unix) || !clang_available() {
-        eprintln!("skipping: clang is not available");
+    if !native_toolchain_ready() {
         return;
     }
     let tasks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/tokens/tasks");
@@ -311,6 +356,7 @@ fn native_benchmark_tasks_match_expected_output() {
         checked += 1;
     }
     assert!(checked >= 28, "only {checked} tasks compiled");
+    eprintln!("native benchmark tasks: {checked} compiled (-O1) and matched expected.txt");
 }
 
 #[test]
@@ -327,10 +373,29 @@ fn integer_programs_keep_the_typed_backend() {
 
 #[test]
 fn unsupported_features_are_reported() {
-    for src in [
-        "let s = secret(\"pw\")\nlet t = \"x\"\nprint(t)\n",
-        "fn main():\n    return [table_count(\"t\")]\n",
+    for (src, line, what) in [
+        (
+            "let s = secret(\"pw\")\nlet t = \"x\"\nprint(t)\n",
+            1,
+            "`secret` values",
+        ),
+        (
+            "fn main():\n    print(\"a\")\n    return [table_count(\"t\")]\n",
+            3,
+            "`table_count`",
+        ),
+        (
+            "model M:\n    x: Int = 1\nlet a = [M()]\nview Main:\n    Text(\"hi\")\n",
+            4,
+            "`view` or `route`",
+        ),
     ] {
-        assert!(emit_general_c99(src, "t.ahs").is_err(), "{src}");
+        match emit_general_c99(src, "t.ahs") {
+            Err(crate::LangError::RuntimeError(msg)) => {
+                assert!(msg.starts_with(&format!("line {line}:")), "{msg}");
+                assert!(msg.contains(what) && msg.contains("ahsare run"), "{msg}");
+            }
+            other => panic!("expected an unsupported-feature error, got {other:?}\n{src}"),
+        }
     }
 }

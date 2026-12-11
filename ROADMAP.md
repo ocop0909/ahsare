@@ -1,6 +1,6 @@
-# Ahsare Roadmap (`0.3.0-alpha` → `1.0`)
+# Ahsare Roadmap (`0.4.0-alpha.1` → `1.0`)
 
-> **Türkçe Özet:** `0.3.0-alpha` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT, stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/SPECIFICATION.md](docs/SPECIFICATION.md) uzun vadeli bir vizyondur). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
+> **Türkçe Özet:** `0.4.0-alpha.1` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT, stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/SPECIFICATION.md](docs/SPECIFICATION.md) uzun vadeli bir vizyondur). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---
 

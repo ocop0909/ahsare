@@ -4,6 +4,8 @@
 #   AHSARE_VERSION      release tag to install (default: latest). Pin it for reproducible
 #                       installs, e.g. AHSARE_VERSION=core-v0.3.0-alpha.
 #   AHSARE_INSTALL_DIR  destination directory (default: ~/.local/bin).
+#   AHSARE_RELEASE_BASE_URL  download directory holding the binary and its .sha256 file
+#                       (default: the GitHub release for AHSARE_VERSION); for mirrors and tests.
 #
 # The binary is downloaded over HTTPS into a private staging directory, checked against the
 # release's SHA-256 file, smoke-tested, and only then moved into place with an atomic rename.
@@ -70,6 +72,8 @@ else
     BASE_URL="${REPO_URL}/releases/download/${AHSARE_VERSION}"
 fi
 
+BASE_URL="${AHSARE_RELEASE_BASE_URL:-$BASE_URL}"
+
 CLI_BINARY="ahsare-${PLATFORM}-${ARCH_STR}"
 CHECKSUM_FILE="${CLI_BINARY}.sha256"
 
@@ -83,8 +87,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# HTTPS only; a local directory (file://) is accepted when AHSARE_RELEASE_BASE_URL names one.
+PROTOCOLS="=https"
+case "${AHSARE_RELEASE_BASE_URL:-}" in
+    file://*) PROTOCOLS="=file" ;;
+esac
 fetch() {
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1" \
+    curl --proto "$PROTOCOLS" --tlsv1.2 -fsSL --retry 3 -o "$2" "$1" \
         || fail "download failed: $1"
 }
 
@@ -110,6 +119,17 @@ chmod +x "${STAGING_DIR}/${CLI_BINARY}"
 NEW_VERSION="$("${STAGING_DIR}/${CLI_BINARY}" version 2>/dev/null | head -n 1)" \
     || fail "the downloaded binary does not run on this system; nothing was installed"
 [ -n "$NEW_VERSION" ] || fail "the downloaded binary printed no version; nothing was installed"
+
+# A pinned tag must install exactly that version: `core-v0.3.0-alpha` and `v0.3.0-alpha`
+# expect `ahsare 0.3.0-alpha`, followed by the end of the line or ` (commit ...)`.
+if [ "$AHSARE_VERSION" != "latest" ]; then
+    EXPECTED_VERSION="${AHSARE_VERSION#core-}"
+    EXPECTED_VERSION="${EXPECTED_VERSION#v}"
+    case "$NEW_VERSION" in
+        "ahsare ${EXPECTED_VERSION}" | "ahsare ${EXPECTED_VERSION} "*) ;;
+        *) fail "tag ${AHSARE_VERSION} expects version ${EXPECTED_VERSION}, but the binary reports '${NEW_VERSION}'; nothing was installed" ;;
+    esac
+fi
 
 mkdir -p "$INSTALL_DIR"
 TARGET="${INSTALL_DIR}/ahsare"

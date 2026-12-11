@@ -50,8 +50,12 @@ jobs:
             exit 1
           fi
       - name: Build and verify release binary
+        shell: bash
+        env:
+          # On Linux the native-compilation tests must run (clang is installed above).
+          AHSARE_REQUIRE_CLANG: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
-          cargo test --workspace --release --target ${{ matrix.target }}
+          cargo test --workspace --release --target ${{ matrix.target }} 2>&1 | tee test-output.txt
           cargo build --release -p ahsare-cli --target ${{ matrix.target }}
       - name: Package Ahsare CLI binary
         shell: bash
@@ -77,7 +81,31 @@ jobs:
         shell: bash
         run: |
           crate_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          "dist/${{ matrix.cli_artifact }}" version | grep -F "$crate_version"
+          line="$("dist/${{ matrix.cli_artifact }}" version | head -n 1)"
+          case "$line" in
+            "ahsare ${crate_version}" | "ahsare ${crate_version} "*) echo "$line" ;;
+            *) echo "binary reports '${line}', expected version ${crate_version}" >&2; exit 1 ;;
+          esac
+      - name: Release evidence report (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 scripts/native_equivalence.py --ahsare "dist/${{ matrix.cli_artifact }}" --report native.md
+          {
+            echo "# Ahsare ${GITHUB_REF_NAME} release report"
+            echo
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- binary: \`$("dist/${{ matrix.cli_artifact }}" version | head -n 1)\`"
+            echo "- rustc: \`$(rustc --version)\`"
+            echo "- clang: \`$(clang --version | head -n 1)\`"
+            echo "- Rust tests passed: $(grep -o '[0-9]* passed' test-output.txt | awk '{s+=$1} END {print s}')"
+            echo "- Rust tests failed: $(grep -o '[0-9]* failed' test-output.txt | awk '{s+=$1} END {print s}')"
+            echo "- Rust tests ignored: $(grep -o '[0-9]* ignored' test-output.txt | awk '{s+=$1} END {print s}')"
+            echo "- native-compilation tests required (AHSARE_REQUIRE_CLANG=1): a missing clang fails the run"
+            echo
+            tail -n +2 native.md
+          } > dist/release-report-linux-x86_64.md
+          cat dist/release-report-linux-x86_64.md >> "$GITHUB_STEP_SUMMARY"
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:

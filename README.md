@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Ahsare 0.3.0-alpha — experimental language core and 1.58-bit AI toolkit" width="100%">
+  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.1 — experimental language core and 1.58-bit AI toolkit" width="100%">
 </p>
 
 <p align="center">
@@ -9,7 +9,7 @@
   <a href="https://github.com/ocop0909/ahsare/releases/latest"><img src="https://img.shields.io/github/v/release/ocop0909/ahsare?color=38bdf8" alt="Latest Release"></a>
 </p>
 
-**Ahsare (`0.3.0-alpha`)** is an open-source, experimental programming language core and AI-kernel toolkit written in Rust (`Apache-2.0`). It is alpha software: interfaces and file formats may change, and several parts are deliberately small. What it contains today:
+**Ahsare (`0.4.0-alpha.1`)** is an open-source, experimental programming language core and AI-kernel toolkit written in Rust (`Apache-2.0`). It is alpha software: interfaces and file formats may change, and several parts are deliberately small. What it contains today:
 1. **Indented bilingual (EN/TR) syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL** (`ahsare repl`), a canonical **formatter** (`ahsare fmt`), source-mapped diagnostics and a call-tree/latency **tracer** (`ahsare trace`). Programs run on a **tree-walking interpreter**.
 2. **Compile-time checks beyond standard types:** physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow checks and explicit function capabilities (`uses FileSystem`). These are static-checker features of the interpreter; there is no cryptographic memory pinning or wiping.
 3. **Native C99 AOT (`ahsare build`):** programs are compiled through `clang -std=c99 -O3 -g` (with `#line` directives) into native executables. Integer-only programs use plain C `int64_t`/`bool` with checked arithmetic; every other program (lists, strings, maps, models, JSON, units of measure, the standard library) uses an embedded reference-counted C runtime that reproduces the interpreter's values and output. All 28 benchmark tasks compile natively and print exactly the interpreter's output; differential tests run the native binaries under AddressSanitizer/UBSan.
@@ -19,7 +19,7 @@
    - **SafeTensors, `.ahsq` and `ahsare quantize` (`ahsare-safetensors`):** post-training absmean ternarisation into a persistent `.ahsq` file, plus `ahsare infer --demo`, a tiny randomly initialised Transformer that demonstrates the pipeline.
    - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 4 tools.
 
-> **Türkçe Özet:** **Ahsare (`0.3.0-alpha`)**, 8 Rust kasasından oluşan, deneysel (alfa) bir dil çekirdeği ve 1.58-bit yapay zekâ araç takımıdır. Programlar ağaç gezen bir yorumlayıcıda çalışır; `ahsare build` ile programlar `clang` üzerinden yerel ikili dosyaya derlenir: yalnız tamsayı kullananlar doğrudan C tamsayılarıyla, listeler, metinler, sözlükler, modeller, JSON ve birimler kullananlar ise gömülü bir C çalışma kütüphanesiyle. 28 kıyaslama görevinin hepsi yerel derleniyor ve yorumlayıcıyla birebir aynı çıktıyı veriyor. Birim, `secret` ve `uses` denetimleri yalnızca derleme zamanı denetimleridir (kriptografik bellek silme/sabitleme yoktur). AI-DSL'de `verify_shapes` yalnızca sembolik ŞEKİLLERİ doğrular, sayısal doğruluk iddia etmez. C99/WGSL/CUDA üreteçleri yalnızca paketli üçlü (`t158`) ağırlık ve 1-2 projeksiyonu destekler; CUDA kaynağı bu depoda nvcc ile derlenmemiş ve GPU'da çalıştırılmamıştır. Nicemleme (`ahsare quantize`) kalibrasyonsuz, eğitim sonrası absmean üçlüleştirmedir; gerçek modellerde doğruluk kaybı büyüktür ve demo sayıları rastgele ağırlıklardandır. `ahsare infer --demo` rastgele başlatılmış küçük bir modeldir, model kalitesini göstermez. Hız/oran/benzerlik sayıları yalnızca ölçüldükleri makine ve şekil için geçerlidir, genelleştirilemez. Gerçek tokenizer'larla yapılan token ölçümünde ([bench/tokens/RESULTS.md](bench/tokens/RESULTS.md)) Ahsare 28 görevin hepsini çözüyor ve aynı programlar için Python'dan yaklaşık %5, JavaScript'ten %27, Rust'tan %35, C'den %60 **daha az** token harcıyor (`o200k_base`, toplam). Standart kütüphane ve sözdizimi: `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, tek argümanlı `min`/`max`; `a if c else b`, liste kavrama ve `sum(x for x in xs)`, `a, b = b, a + b`, `for k, v in m.items()`, `x in xs`, dilimleme, negatif indeks, `Item("kalem", 3)` gibi konumsal model kurma. Bu işlemler `secret` değerleri hem derleme hem çalışma zamanında reddeder. Test durumu için `cargo test --workspace` ve CI rozetine bakın. Hızlı başlangıç: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
+> **Türkçe Özet:** **Ahsare (`0.4.0-alpha.1`)**, 8 Rust kasasından oluşan, deneysel (alfa) bir dil çekirdeği ve 1.58-bit yapay zekâ araç takımıdır. Programlar ağaç gezen bir yorumlayıcıda çalışır; `ahsare build` ile programlar `clang` üzerinden yerel ikili dosyaya derlenir: yalnız tamsayı kullananlar doğrudan C tamsayılarıyla, listeler, metinler, sözlükler, modeller, JSON ve birimler kullananlar ise gömülü bir C çalışma kütüphanesiyle. 28 kıyaslama görevinin hepsi yerel derleniyor ve yorumlayıcıyla birebir aynı çıktıyı veriyor. Birim, `secret` ve `uses` denetimleri yalnızca derleme zamanı denetimleridir (kriptografik bellek silme/sabitleme yoktur). AI-DSL'de `verify_shapes` yalnızca sembolik ŞEKİLLERİ doğrular, sayısal doğruluk iddia etmez. C99/WGSL/CUDA üreteçleri yalnızca paketli üçlü (`t158`) ağırlık ve 1-2 projeksiyonu destekler; CUDA kaynağı bu depoda nvcc ile derlenmemiş ve GPU'da çalıştırılmamıştır. Nicemleme (`ahsare quantize`) kalibrasyonsuz, eğitim sonrası absmean üçlüleştirmedir; gerçek modellerde doğruluk kaybı büyüktür ve demo sayıları rastgele ağırlıklardandır. `ahsare infer --demo` rastgele başlatılmış küçük bir modeldir, model kalitesini göstermez. Hız/oran/benzerlik sayıları yalnızca ölçüldükleri makine ve şekil için geçerlidir, genelleştirilemez. Gerçek tokenizer'larla yapılan token ölçümünde ([bench/tokens/RESULTS.md](bench/tokens/RESULTS.md)) Ahsare 28 görevin hepsini çözüyor ve aynı programlar için Python'dan yaklaşık %5, JavaScript'ten %27, Rust'tan %35, C'den %60 **daha az** token harcıyor (`o200k_base`, toplam). Standart kütüphane ve sözdizimi: `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, tek argümanlı `min`/`max`; `a if c else b`, liste kavrama ve `sum(x for x in xs)`, `a, b = b, a + b`, `for k, v in m.items()`, `x in xs`, dilimleme, negatif indeks, `Item("kalem", 3)` gibi konumsal model kurma. Bu işlemler `secret` değerleri hem derleme hem çalışma zamanında reddeder. Test durumu için `cargo test --workspace` ve CI rozetine bakın. Hızlı başlangıç: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ---
 
@@ -66,6 +66,23 @@ cargo run --release -p ahsare-cli -- bench --iters 100
 cargo run --release -p ahsare-cli -- quantize --demo -o demo.ahsq
 cargo run --release -p ahsare-cli -- inspect demo.ahsq
 ```
+
+### `run` vs `build`: what each path supports
+
+| Feature | `ahsare run` (interpreter) | `ahsare build` (native) |
+|---|---|---|
+| Int / Float / Bool / String arithmetic, checked Int overflow and division | yes | yes |
+| Lists, maps, models, comprehensions, slicing, multiple assignment | yes | yes |
+| Standard library (`len`, `sorted`, `counts`, `zip`, string methods, ...) | yes | yes |
+| `json_encode` / `json_decode` (RFC 8259 numbers) | yes | yes |
+| Units of measure (`12.5 USD`, `Meter/Second`) | yes | yes |
+| Unicode `upper()` / `lower()` | yes | yes (same pinned tables) |
+| `secret` / `gizli` values | yes | no: rejected with the source line |
+| `view` / `route` declarations | yes | no: rejected with the source line |
+| `table_*`, `file_*`, `tensor_t158_bench` built-ins | yes | no: rejected with the source line |
+| Call depth / loop iterations | 64 / 100000 | 20000 / unlimited |
+
+A rejected program prints the line and the feature, e.g. `line 4: native compilation does not yet support 'secret' values`, and suggests `ahsare run`. CI checks the table: `scripts/native_equivalence.py` runs every benchmark task and example through both paths (real `-O3` build) and fails on any difference, and the differential tests in `crates/ahsare-lang/src/aot_dyn_tests.rs` run under AddressSanitizer/UBSan on Linux. `ahsare run` also prints the entry function's non-Unit return value (`Return value: ...`); a native binary does not.
 
 ### How to read numbers
 

@@ -59,10 +59,12 @@ pub fn print_help() {
     println!(
         "                                           Emit WebGPU WGSL or CUDA .cu compute kernel"
     );
-    println!("  ahsare gpu-bench [--batch N] [--dim N] [--hidden N]");
+    println!("  ahsare gpu-bench [--batch N] [--dim N] [--hidden N] [--require-gpu]");
     println!(
-        "                                           Run WebGPU (wgpu) 1.58-bit compute benchmark"
+        "                                           Run WebGPU (wgpu) 1.58-bit compute benchmark and verify GPU numerics"
     );
+    println!("                                           No adapter prints SKIPPED and exits 0; --require-gpu (or");
+    println!("                                           AHSARE_REQUIRE_GPU=1) makes a skip exit non-zero");
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
     println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
@@ -75,9 +77,18 @@ pub fn print_help() {
     println!("  ahsare version                           Print version information");
 }
 
+/// `ahsare <version> (commit <hash>)`; the hash comes from `build.rs` (`unknown` outside git).
+pub(crate) fn version_line() -> String {
+    format!(
+        "ahsare {} (commit {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("AHSARE_GIT_COMMIT")
+    )
+}
+
 /// Prints the CLI version banner.
 pub fn print_version() {
-    println!("ahsare {}", env!("CARGO_PKG_VERSION"));
+    println!("{}", version_line());
 }
 
 fn read_source_file(file_path: &str) -> Result<String> {
@@ -342,7 +353,11 @@ pub fn cmd_gpu_emit(file_path: &str, target: &str, out_path: Option<&str>) -> Re
 
 /// Runs a real WebGPU (`wgpu`) 1.58-bit FFN compute benchmark on the local GPU adapter for
 /// the given workload shape.
-pub fn cmd_gpu_bench(batch: usize, dim: usize, hidden: usize) -> Result<()> {
+///
+/// Three outcomes are distinguished: numerics within tolerance (success), numerics outside
+/// tolerance (error, non-zero exit), and no adapter (printed as `SKIPPED`; success unless
+/// `require_gpu` is set, in which case it is an error).
+pub fn cmd_gpu_bench(batch: usize, dim: usize, hidden: usize, require_gpu: bool) -> Result<()> {
     if batch == 0 || dim == 0 || hidden == 0 {
         return Err(CliError::InvalidArgs(
             "gpu-bench: --batch, --dim and --hidden must all be >= 1".into(),
@@ -358,6 +373,14 @@ pub fn cmd_gpu_bench(batch: usize, dim: usize, hidden: usize) -> Result<()> {
             "gpu-bench: --batch is limited to 4096 and dim * hidden to {MAX_WEIGHT_ELEMENTS} weight elements"
         )));
     }
+    crate::bench::plan_ffn_memory(
+        batch,
+        dim,
+        hidden,
+        crate::bench::FfnPlanKind::Gpu,
+        crate::bench::MAX_WORKING_BYTES,
+    )
+    .map_err(|e| CliError::InvalidArgs(format!("gpu-bench: {e}")))?;
     let w1_dense = ahsare_matrix::DenseMatF32::deterministic_init(dim, hidden, 42);
     let w2_dense = ahsare_matrix::DenseMatF32::deterministic_init(hidden, dim, 43);
     let x_mat = ahsare_matrix::DenseMatF32::deterministic_init(batch, dim, 7);
@@ -418,14 +441,73 @@ pub fn cmd_gpu_bench(batch: usize, dim: usize, hidden: usize) -> Result<()> {
                 rep.nan_count, rep.inf_count, rep.checksum
             );
             println!("========================================================================================");
-            Ok(())
+            finish_gpu_verification(
+                classify_gpu_numerics(rep.rel_l2_err, rep.nan_count, rep.inf_count),
+                require_gpu,
+            )
         }
         Err(ahsare_gpu::GpuError::NoAdapter) => {
-            println!("No GPU hardware adapter available in this environment (headless/CI mode).");
-            Ok(())
+            finish_gpu_verification(GpuVerification::Skipped, require_gpu)
         }
         Err(e) => Err(CliError::InvalidArgs(format!("GPU benchmark error: {e}"))),
     }
+}
+
+/// Maximum relative L2 error between GPU and CPU outputs accepted by `gpu-bench`.
+const GPU_REL_L2_TOLERANCE: f64 = 1e-3;
+
+/// Outcome of the GPU-vs-CPU numeric verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GpuVerification {
+    /// Outputs agree within tolerance and are finite.
+    Passed,
+    /// Outputs disagree or contain NaN/Inf; the string says why.
+    OutOfTolerance(String),
+    /// No GPU adapter was available, so nothing was verified.
+    Skipped,
+}
+
+/// Prints the verification verdict and maps it to the command result: pass succeeds,
+/// out-of-tolerance fails, and a skip succeeds unless `require_gpu` is set.
+pub(crate) fn finish_gpu_verification(verdict: GpuVerification, require_gpu: bool) -> Result<()> {
+    match verdict {
+        GpuVerification::Passed => {
+            println!("  GPU numeric verification: PASSED");
+            Ok(())
+        }
+        GpuVerification::OutOfTolerance(why) => {
+            println!("  GPU numeric verification: FAILED ({why})");
+            Err(CliError::InvalidArgs(format!(
+                "gpu-bench: GPU output is outside tolerance ({why})"
+            )))
+        }
+        GpuVerification::Skipped => {
+            println!(
+                "GPU numeric verification: SKIPPED (no GPU hardware adapter available in this environment)"
+            );
+            if require_gpu {
+                Err(CliError::InvalidArgs(
+                    "gpu-bench: no GPU adapter available and --require-gpu (or AHSARE_REQUIRE_GPU=1) was set"
+                        .into(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Classifies a completed GPU run from its error against the CPU reference and its NaN/Inf counts.
+pub(crate) fn classify_gpu_numerics(rel_l2_err: f64, nan: usize, inf: usize) -> GpuVerification {
+    if nan > 0 || inf > 0 {
+        return GpuVerification::OutOfTolerance(format!("NaN={nan}, Inf={inf}"));
+    }
+    if !rel_l2_err.is_finite() || rel_l2_err > GPU_REL_L2_TOLERANCE {
+        return GpuVerification::OutOfTolerance(format!(
+            "RelL2={rel_l2_err:.6} exceeds {GPU_REL_L2_TOLERANCE}"
+        ));
+    }
+    GpuVerification::Passed
 }
 
 /// Best-effort CPU model string (`model name` from `/proc/cpuinfo` on Linux).
@@ -686,6 +768,20 @@ pub fn cmd_quantize(
     };
     opts.group_size = group_size;
 
+    // Refuse before any work if the output would overwrite the input (or any of its shards).
+    if let Some(out) = out_path {
+        if path_or_demo != "--demo" && path_or_demo != "demo" {
+            let p = Path::new(path_or_demo);
+            if p.exists() {
+                crate::publish::reject_output_aliasing_input(
+                    p,
+                    Path::new(out),
+                    is_sharded_input(p),
+                )?;
+            }
+        }
+    }
+
     let (ahsq_bytes, report) = if path_or_demo == "--demo" || path_or_demo == "demo" {
         let bytes = ahsare_safetensors::write_demo_safetensors(256, 512);
         quantize_safetensors_to_ahsq(&bytes, opts)
@@ -695,11 +791,7 @@ pub fn cmd_quantize(
         if !p.exists() {
             return Err(CliError::FileNotFound(path_or_demo.to_string()));
         }
-        let is_sharded = p.is_dir()
-            || p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with("index.json"));
-        if is_sharded {
+        if is_sharded_input(p) {
             quantize_sharded_safetensors_dir(p, opts)
                 .map_err(|e| CliError::InvalidArgs(e.to_string()))?
         } else {
@@ -712,32 +804,7 @@ pub fn cmd_quantize(
     let verified_model =
         AhsqModel::load(&ahsq_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
-    if let Some(out) = out_path {
-        if let Some(parent) = Path::new(out).parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        // Write to a sibling temporary file, verify what actually reached the disk, and only
-        // then rename it over the destination: a failed or interrupted run never leaves a
-        // truncated or unverified model at the requested path.
-        let out_file = Path::new(out);
-        let tmp_name = format!(
-            ".{}.tmp-{}",
-            out_file
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("model.ahsq"),
-            std::process::id()
-        );
-        let tmp_path = out_file.with_file_name(tmp_name);
-        let written = write_and_verify_ahsq(&tmp_path, &ahsq_bytes, &verified_model)
-            .and_then(|()| std::fs::rename(&tmp_path, out_file).map_err(CliError::from));
-        if let Err(err) = written {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-    }
+    // Consistency check first: nothing is published unless the encoded model matches the report.
     if verified_model.quantized_layers().len() != report.layers.len()
         || verified_model.preserved_tensors().len() != report.preserved_tensors
     {
@@ -745,6 +812,19 @@ pub fn cmd_quantize(
             "AHSQ verification failed: the encoded model does not match the quantization report"
                 .into(),
         ));
+    }
+
+    // Publish last: a unique exclusive temp file beside the output is written, fsynced and
+    // verified, then renamed over the destination, so a failed or interrupted run leaves the
+    // input and any previous output untouched.
+    if let Some(out) = out_path {
+        let out_file = Path::new(out);
+        if let Some(parent) = out_file.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        publish_verified_ahsq(path_or_demo, out_file, &ahsq_bytes)?;
     }
 
     println!(
@@ -814,8 +894,9 @@ pub fn cmd_quantize(
     );
     if let Some(out) = out_path {
         println!(
-            "  Written & Verified .ahsq: '{out}' ({} bytes, layers={}, preserved={})",
+            "  Written & Verified .ahsq: '{out}' ({} bytes, payload_fnv64=0x{:016x}, layers={}, preserved={})",
             ahsq_bytes.len(),
+            verified_model.payload_fnv64(),
             verified_model.quantized_layers().len(),
             verified_model.preserved_tensors().len()
         );
@@ -826,31 +907,26 @@ pub fn cmd_quantize(
     Ok(())
 }
 
-/// Writes `bytes` to `path`, flushes them to stable storage, reads the file back, and checks
-/// that it is byte-identical and decodes to the same model that was verified in memory.
-fn write_and_verify_ahsq(path: &Path, bytes: &[u8], expected: &AhsqModel) -> Result<()> {
-    use std::io::Write as _;
+/// Whether a quantize input names a sharded checkpoint (a directory or a `*index.json`).
+fn is_sharded_input(p: &Path) -> bool {
+    p.is_dir()
+        || p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with("index.json"))
+}
 
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-
-    let reloaded_bytes = std::fs::read(path)?;
-    if reloaded_bytes != bytes {
-        return Err(CliError::InvalidArgs(
-            "AHSQ verification failed: bytes read back from disk differ from what was written"
-                .into(),
-        ));
-    }
-    let reloaded =
-        AhsqModel::load(&reloaded_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    if &reloaded != expected {
-        return Err(CliError::InvalidArgs(
-            "AHSQ verification failed after writing to disk".into(),
-        ));
-    }
-    Ok(())
+/// Publishes the encoded archive, re-checking right before the rename that the destination
+/// still does not alias the input.
+fn publish_verified_ahsq(input: &str, out: &Path, ahsq_bytes: &[u8]) -> Result<()> {
+    crate::publish::publish_verified(out, ahsq_bytes, || {
+        if input != "--demo" && input != "demo" {
+            let p = Path::new(input);
+            if p.exists() {
+                crate::publish::reject_output_aliasing_input(p, out, is_sharded_input(p))?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Loads a `.ahsq` quantized model archive, verifies its checksum, and prints its inspection summary.
@@ -961,13 +1037,13 @@ mod tests {
         .unwrap();
         cmd_inspect(ahsq_grouped.to_str().unwrap()).unwrap();
 
-        assert!(cmd_gpu_bench(4, 64, 128).is_ok());
+        assert!(cmd_gpu_bench(4, 64, 128, false).is_ok());
         assert!(matches!(
-            cmd_gpu_bench(0, 64, 128),
+            cmd_gpu_bench(0, 64, 128, false),
             Err(CliError::InvalidArgs(_))
         ));
         assert!(matches!(
-            cmd_gpu_bench(1, usize::MAX, 2),
+            cmd_gpu_bench(1, usize::MAX, 2, false),
             Err(CliError::InvalidArgs(_))
         ));
 
@@ -1156,5 +1232,106 @@ mod tests {
         assert_eq!(model_dir, model_idx);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn version_line_reports_version_and_commit() {
+        let line = version_line();
+        assert!(line.starts_with(&format!("ahsare {} (commit ", env!("CARGO_PKG_VERSION"))));
+        assert!(line.ends_with(')'));
+        let hash = line
+            .rsplit_once("(commit ")
+            .unwrap()
+            .1
+            .trim_end_matches(')');
+        assert!(!hash.is_empty());
+        assert!(
+            hash == "unknown"
+                || hash
+                    .trim_end_matches("-dirty")
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit()),
+            "unexpected commit string {hash}"
+        );
+    }
+
+    #[test]
+    fn gpu_numerics_classification_distinguishes_pass_and_out_of_tolerance() {
+        assert_eq!(classify_gpu_numerics(1e-6, 0, 0), GpuVerification::Passed);
+        assert!(matches!(
+            classify_gpu_numerics(0.5, 0, 0),
+            GpuVerification::OutOfTolerance(_)
+        ));
+        assert!(matches!(
+            classify_gpu_numerics(0.0, 1, 0),
+            GpuVerification::OutOfTolerance(_)
+        ));
+        assert!(matches!(
+            classify_gpu_numerics(f64::NAN, 0, 0),
+            GpuVerification::OutOfTolerance(_)
+        ));
+    }
+
+    #[test]
+    fn gpu_verdicts_map_to_exit_status() {
+        assert!(finish_gpu_verification(GpuVerification::Passed, true).is_ok());
+        assert!(
+            finish_gpu_verification(GpuVerification::OutOfTolerance("x".into()), false).is_err()
+        );
+        assert!(finish_gpu_verification(GpuVerification::Skipped, false).is_ok());
+        assert!(finish_gpu_verification(GpuVerification::Skipped, true).is_err());
+    }
+
+    #[test]
+    fn gpu_bench_skip_is_success_unless_gpu_is_required() {
+        let without = cmd_gpu_bench(2, 32, 48, false);
+        let required = cmd_gpu_bench(2, 32, 48, true);
+        match ahsare_gpu::probe_gpu_adapter_info() {
+            None => {
+                assert!(without.is_ok(), "a skip must succeed by default");
+                assert!(required.is_err(), "a skip must fail with --require-gpu");
+            }
+            Some(_) => {
+                assert_eq!(without.is_ok(), required.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_bench_rejects_over_budget_shapes_before_allocating() {
+        // batch x dim alone is huge here (dim * hidden is within the weight cap).
+        assert!(matches!(
+            cmd_gpu_bench(4096, 1 << 26, 1, false),
+            Err(CliError::InvalidArgs(_))
+        ));
+    }
+
+    #[test]
+    fn quantize_refuses_to_overwrite_its_input_and_keeps_it_intact() {
+        let dir = std::env::temp_dir().join(format!("ahsare_quant_alias_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("model.safetensors");
+        let bytes = ahsare_safetensors::write_demo_safetensors(16, 32);
+        std::fs::write(&input, &bytes).unwrap();
+        let input_s = input.to_str().unwrap();
+        let err = cmd_quantize(input_s, Some(input_s), None, false).unwrap_err();
+        assert!(err.to_string().contains("same file"), "{err}");
+        assert_eq!(std::fs::read(&input).unwrap(), bytes);
+        // A hard link to the input is the same file too.
+        let link = dir.join("alias.ahsq");
+        std::fs::hard_link(&input, &link).unwrap();
+        assert!(cmd_quantize(input_s, Some(link.to_str().unwrap()), None, false).is_err());
+        assert_eq!(std::fs::read(&input).unwrap(), bytes);
+        // A distinct output works and leaves no temp files behind.
+        let out = dir.join("out.ahsq");
+        cmd_quantize(input_s, Some(out.to_str().unwrap()), None, false).unwrap();
+        assert!(out.is_file());
+        assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".tmp-")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

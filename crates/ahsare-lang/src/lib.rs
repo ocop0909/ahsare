@@ -5,6 +5,7 @@
 mod aot;
 mod aot_dyn;
 mod ast;
+mod case_map;
 mod checker;
 mod error;
 mod formatter;
@@ -28,6 +29,9 @@ pub use value::Value;
 
 #[cfg(test)]
 mod aot_dyn_tests;
+
+#[cfg(test)]
+mod case_map_tests;
 
 #[cfg(test)]
 mod fuzz_tests;

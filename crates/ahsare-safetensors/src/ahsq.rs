@@ -413,6 +413,11 @@ impl AhsqModel {
         })
     }
 
+    /// FNV-1a 64-bit checksum of the archive payload, as recorded in its manifest.
+    pub fn payload_fnv64(&self) -> u64 {
+        self.payload_fnv64
+    }
+
     /// Returns all quantized 2D layers in the archive.
     pub fn quantized_layers(&self) -> &[AhsqQuantizedLayer] {
         &self.quantized
@@ -579,8 +584,74 @@ pub fn quantize_safetensors_to_ahsq(
 /// Returns `true` if `info` is a 2D floating-point tensor that `opts` does not ask to preserve.
 ///
 /// Integer and `BOOL` tensors are never quantizable, whatever their shape.
+///
+/// The decision depends only on the header (rank, dtype, name), never on tensor data, so it is
+/// made before any buffer is allocated. Zero-element tensors (a zero axis) stay quantizable:
+/// they round-trip as empty layers and their working set is computed (and budgeted) like any other.
 pub(crate) fn is_quantizable(info: &TensorInfo, opts: &QuantizeOptions) -> bool {
     info.shape.len() == 2 && info.dtype.is_float() && !opts.should_preserve(&info.name)
+}
+
+/// Default ceiling, in bytes, for the simultaneously live working buffers of one layer's
+/// validation + quantization step.
+pub(crate) const DEFAULT_LAYER_MEMORY_BUDGET_BYTES: usize = 8 << 30;
+
+/// Total bytes of every buffer alive at the same time while one `rows x cols` layer is
+/// validated and quantized, computed with checked arithmetic (`None` on overflow).
+///
+/// Counted: the f32 copy of the weights, the validation input (`VAL_BATCH x rows`), both
+/// validation outputs (`VAL_BATCH x cols`), the ternary `i8` staging buffer (group-wise only),
+/// the packed ternary weights (upper bound of one byte per element) and the scales.
+pub(crate) fn layer_working_bytes(
+    rows: usize,
+    cols: usize,
+    group_size: Option<usize>,
+) -> Option<usize> {
+    const F32: usize = std::mem::size_of::<f32>();
+    let elems = rows.checked_mul(cols)?;
+    let weights = elems.checked_mul(F32)?;
+    let x = VAL_BATCH.checked_mul(rows)?.checked_mul(F32)?;
+    let y = VAL_BATCH
+        .checked_mul(cols)?
+        .checked_mul(F32)?
+        .checked_mul(2)?;
+    let packed = elems;
+    let (staging, scales) = match group_size {
+        None => (0, F32),
+        Some(g) => (elems, elems.div_ceil(g.max(1)).checked_mul(F32)?),
+    };
+    weights
+        .checked_add(x)?
+        .checked_add(y)?
+        .checked_add(packed)?
+        .checked_add(staging)?
+        .checked_add(scales)
+}
+
+/// Rejects a layer whose working set would exceed `budget` bytes (or overflow `usize`).
+/// Pure arithmetic: nothing is allocated before this check passes.
+pub(crate) fn check_layer_budget(
+    name: &str,
+    rows: usize,
+    cols: usize,
+    group_size: Option<usize>,
+    budget: usize,
+) -> Result<usize, SafeTensorError> {
+    match layer_working_bytes(rows, cols, group_size) {
+        Some(bytes) if bytes <= budget => Ok(bytes),
+        Some(bytes) => Err(SafeTensorError::InvalidTensorSpec {
+            name: name.to_string(),
+            detail: format!(
+                "quantizing shape [{rows}, {cols}] needs {bytes} bytes of working memory, over the {budget} byte budget"
+            ),
+        }),
+        None => Err(SafeTensorError::InvalidTensorSpec {
+            name: name.to_string(),
+            detail: format!(
+                "working memory for shape [{rows}, {cols}] overflows the address space"
+            ),
+        }),
+    }
 }
 
 /// Copies `info`'s raw bytes verbatim, keeping its true dtype and shape.
@@ -712,6 +783,23 @@ pub(crate) fn quantize_and_validate_layer(
     idx: usize,
     opts: &QuantizeOptions,
 ) -> Result<(AhsqQuantizedLayer, QuantizedLayerStats, usize), SafeTensorError> {
+    quantize_and_validate_layer_with_budget(
+        file,
+        info,
+        idx,
+        opts,
+        DEFAULT_LAYER_MEMORY_BUDGET_BYTES,
+    )
+}
+
+/// Same as [`quantize_and_validate_layer`] with an explicit working-memory budget in bytes.
+pub(crate) fn quantize_and_validate_layer_with_budget(
+    file: &SafeTensorFile<'_>,
+    info: &TensorInfo,
+    idx: usize,
+    opts: &QuantizeOptions,
+    budget: usize,
+) -> Result<(AhsqQuantizedLayer, QuantizedLayerStats, usize), SafeTensorError> {
     if opts.group_size == Some(0) {
         return Err(SafeTensorError::InvalidQuantizeOption(
             "group_size must be >= 1".into(),
@@ -728,6 +816,7 @@ pub(crate) fn quantize_and_validate_layer(
     }
     let rows = info.shape[0];
     let cols = info.shape[1];
+    check_layer_budget(&info.name, rows, cols, opts.group_size, budget)?;
     let f32_weights = file.tensor_as_f32(&info.name)?;
     if let Some(index) = f32_weights.iter().position(|w| !w.is_finite()) {
         return Err(SafeTensorError::NonFiniteWeight {

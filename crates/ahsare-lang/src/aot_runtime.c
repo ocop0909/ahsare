@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* AHSARE_CASE_TABLES: the emitter inserts the Unicode case tables (case_map.rs) here. */
+
 #if defined(__GNUC__) || defined(__clang__)
 #define AHS_FN static __attribute__((unused))
 #define AHS_NORETURN __attribute__((noreturn))
@@ -1419,6 +1421,26 @@ AHS_FN AV ahs_f_int(AV v) {
     }
 }
 
+/* Rust's `f64::from_str` grammar for finite numbers: [+-] (digits [. digits] | . digits)
+   [(e|E) [+-] digits]. The whole length-delimited text must match (embedded NUL rejected). */
+static int ahs_float_syntax(const char *p, size_t n) {
+    size_t k = 0, whole = 0, frac = 0, exp = 0;
+    if (k < n && (p[k] == '+' || p[k] == '-')) k++;
+    while (k < n && p[k] >= '0' && p[k] <= '9') k++, whole++;
+    if (k < n && p[k] == '.') {
+        k++;
+        while (k < n && p[k] >= '0' && p[k] <= '9') k++, frac++;
+    }
+    if (whole + frac == 0) return 0;
+    if (k < n && (p[k] == 'e' || p[k] == 'E')) {
+        k++;
+        if (k < n && (p[k] == '+' || p[k] == '-')) k++;
+        while (k < n && p[k] >= '0' && p[k] <= '9') k++, exp++;
+        if (!exp) return 0;
+    }
+    return k == n;
+}
+
 AHS_FN AV ahs_f_float(AV v) {
     switch (v.tag) {
     case AT_INT:
@@ -1427,14 +1449,14 @@ AHS_FN AV ahs_f_float(AV v) {
         return v;
     case AT_STR: {
         size_t s, e;
-        char *buf, *end;
+        char *buf, *end = NULL;
         double f;
         ahs_trim_bounds(v.u.s->data, v.u.s->len, &s, &e);
         buf = (char *)ahs_alloc(e - s + 1);
         memcpy(buf, v.u.s->data + s, e - s);
         buf[e - s] = '\0';
-        f = strtod(buf, &end);
-        if (e == s || *end != '\0' || strpbrk(buf, "xXpP") || !isfinite(f)) {
+        f = ahs_float_syntax(buf, e - s) ? strtod(buf, &end) : 0.0;
+        if (!ahs_float_syntax(buf, e - s) || end != buf + (e - s) || !isfinite(f)) {
             free(buf);
             ahs_fail("Cannot convert \"%s\" to Float", v.u.s->data);
         }
@@ -1777,6 +1799,65 @@ static AV jp_string(JP *j) {
     }
     return sb_finish(&b);
 }
+static int jp_digit(JP *j) { return j->k < j->n && j->p[j->k] >= '0' && j->p[j->k] <= '9'; }
+
+/* RFC 8259 number: -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?. Integers that fit
+   in Int stay Int (like serde_json); everything else is a finite Float or an error. */
+static AV jp_number(JP *j) {
+    size_t s = j->k, len;
+    int is_float = 0;
+    char *buf, *end;
+    AV out;
+    if (j->k < j->n && j->p[j->k] == '-') j->k++;
+    if (!jp_digit(j)) jp_fail(j);
+    if (j->p[j->k] == '0') {
+        j->k++;
+        if (jp_digit(j)) jp_fail(j); /* leading zero */
+    } else {
+        while (jp_digit(j)) j->k++;
+    }
+    if (j->k < j->n && j->p[j->k] == '.') {
+        is_float = 1;
+        j->k++;
+        if (!jp_digit(j)) jp_fail(j);
+        while (jp_digit(j)) j->k++;
+    }
+    if (j->k < j->n && (j->p[j->k] == 'e' || j->p[j->k] == 'E')) {
+        is_float = 1;
+        j->k++;
+        if (j->k < j->n && (j->p[j->k] == '+' || j->p[j->k] == '-')) j->k++;
+        if (!jp_digit(j)) jp_fail(j);
+        while (jp_digit(j)) j->k++;
+    }
+    len = j->k - s;
+    buf = (char *)ahs_alloc(len + 1);
+    memcpy(buf, j->p + s, len);
+    buf[len] = '\0';
+    if (!is_float) {
+        long long v;
+        errno = 0;
+        v = strtoll(buf, &end, 10);
+        if (end == buf + len && errno != ERANGE) {
+            int neg_zero = v == 0 && buf[0] == '-';
+            free(buf);
+            /* serde_json reads `-0` as the float -0.0. */
+            return neg_zero ? ahs_float(-0.0) : ahs_int((int64_t)v);
+        }
+    }
+    errno = 0;
+    {
+        double f = strtod(buf, &end);
+        int bad = end != buf + len || !isfinite(f);
+        free(buf);
+        if (bad) {
+            j->k = s;
+            ahs_fail("JSON number out of range at byte %zu", s);
+        }
+        out = ahs_float(f);
+    }
+    return out;
+}
+
 static AV jp_value(JP *j) {
     jp_ws(j);
     if (j->k >= j->n) jp_fail(j);
@@ -1850,28 +1931,7 @@ static AV jp_value(JP *j) {
         if (jp_lit(j, "true")) return ahs_bool(true);
         if (jp_lit(j, "false")) return ahs_bool(false);
         if (jp_lit(j, "null")) return ahs_unit();
-        {
-            size_t s = j->k;
-            int is_float = 0;
-            char buf[64];
-            if (j->k < j->n && j->p[j->k] == '-') j->k++;
-            if (j->k >= j->n || j->p[j->k] < '0' || j->p[j->k] > '9') jp_fail(j);
-            while (j->k < j->n && strchr("0123456789.eE+-", j->p[j->k])) {
-                if (strchr(".eE", j->p[j->k])) is_float = 1;
-                j->k++;
-            }
-            if (j->k - s >= sizeof buf) jp_fail(j);
-            memcpy(buf, j->p + s, j->k - s);
-            buf[j->k - s] = '\0';
-            if (!is_float) {
-                char *end;
-                long long v;
-                errno = 0;
-                v = strtoll(buf, &end, 10);
-                if (*end == '\0' && errno != ERANGE) return ahs_int((int64_t)v);
-            }
-            return ahs_float(strtod(buf, NULL));
-        }
+        return jp_number(j);
     }
 }
 
@@ -1891,50 +1951,72 @@ AHS_FN AV ahs_f_json_decode(AV v) {
 
 /* ---------------------------------------------------------------- case mapping */
 
-static uint32_t ahs_upper_cp(uint32_t c) {
-    if (c >= 'a' && c <= 'z') return c - 32;
-    if (c < 0x80) return c;
-    if (c == 0xB5) return 0x39C;
-    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7)) return c - 32;
-    if (c == 0xFF) return 0x178;
-    if (c == 0x131) return 'I';
-    if (c == 0x17F) return 'S';
-    if ((c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) || (c >= 0x14A && c <= 0x177))
-        return (c & 1) ? c - 1 : c;
-    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return (c & 1) ? c : c - 1;
-    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) return c - 32;
-    if (c == 0x3C2) return 0x3A3;
-    if (c >= 0x430 && c <= 0x44F) return c - 32;
-    if (c >= 0x450 && c <= 0x45F) return c - 80;
-    return c;
+static const uint32_t *ahs_case_lookup(const uint32_t (*tab)[4], size_t n, uint32_t c) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (tab[mid][0] == c) return tab[mid] + 1;
+        if (tab[mid][0] < c)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return NULL;
 }
 
-static uint32_t ahs_lower_cp(uint32_t c) {
-    if (c >= 'A' && c <= 'Z') return c + 32;
-    if (c < 0x80) return c;
-    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7)) return c + 32;
-    if (c == 0x178) return 0xFF;
-    if ((c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) || (c >= 0x14A && c <= 0x177))
-        return (c & 1) ? c : c + 1;
-    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return (c & 1) ? c + 1 : c;
-    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 32;
-    if (c >= 0x410 && c <= 0x42F) return c + 32;
-    if (c >= 0x400 && c <= 0x40F) return c + 80;
-    return c;
+static int ahs_in_ranges(const uint32_t (*tab)[2], size_t n, uint32_t c) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (tab[mid][1] < c)
+            lo = mid + 1;
+        else if (tab[mid][0] > c)
+            hi = mid;
+        else
+            return 1;
+    }
+    return 0;
 }
 
+/* Previous / next character start in UTF-8 text. */
+static size_t ahs_utf8_prev(const char *p, size_t k) {
+    do k--;
+    while (k > 0 && ((unsigned char)p[k] & 0xC0) == 0x80);
+    return k;
+}
+
+/* Final-sigma context: the first non-ignorable character in the given direction is cased. */
+static int ahs_ignorable_then_cased(const AStr *s, size_t k, int forward) {
+    int cl;
+    uint32_t cp;
+    while (forward ? k < s->len : k > 0) {
+        if (!forward) k = ahs_utf8_prev(s->data, k);
+        cp = utf8_decode(s->data + k, &cl);
+        if (!ahs_in_ranges(ahs_ignorable_tab, ahs_ignorable_tab_n, cp))
+            return ahs_in_ranges(ahs_cased_tab, ahs_cased_tab_n, cp);
+        if (forward) k += (size_t)cl;
+    }
+    return 0;
+}
+
+/* Full Unicode case mapping from the tables shared with the interpreter (case_map.rs). */
 static AV ahs_case_map(AStr *s, int upper) {
     SB b = {NULL, 0, 0};
     size_t k = 0;
     while (k < s->len) {
-        int cl;
+        int cl, i;
         uint32_t cp = utf8_decode(s->data + k, &cl);
-        if (upper && cp == 0xDF) {
-            sb_puts(&b, "SS");
-        } else if (!upper && cp == 0x130) {
-            sb_puts(&b, "i\xCC\x87");
+        if (!upper && cp == 0x3A3) {
+            int final = ahs_ignorable_then_cased(s, k, 0) &&
+                        !ahs_ignorable_then_cased(s, k + (size_t)cl, 1);
+            sb_put_cp(&b, final ? 0x3C2 : 0x3C3);
         } else {
-            sb_put_cp(&b, upper ? ahs_upper_cp(cp) : ahs_lower_cp(cp));
+            const uint32_t *m = upper ? ahs_case_lookup(ahs_upper_tab, ahs_upper_tab_n, cp)
+                                      : ahs_case_lookup(ahs_lower_tab, ahs_lower_tab_n, cp);
+            if (!m)
+                sb_put_cp(&b, cp);
+            else
+                for (i = 0; i < 3 && m[i]; i++) sb_put_cp(&b, m[i]);
         }
         k += (size_t)cl;
     }
