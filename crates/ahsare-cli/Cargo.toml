@@ -18,3 +18,4 @@ ahsare-gpu.workspace = true
 ahsare-safetensors.workspace = true
 ahsare-mcp.workspace = true
 thiserror.workspace = true
+same-file = "1"

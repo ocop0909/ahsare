@@ -10,25 +10,11 @@ use crate::commands::{CliError, Result};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Returns `true` when `a` and `b` are the same file on disk (same device and inode on Unix,
-/// same canonical path elsewhere). Paths that do not exist are never the same file.
+/// Returns `true` when `a` and `b` are the same file on disk, including hard links (device and
+/// inode on Unix, volume serial and file index on Windows). Paths that do not exist are never
+/// the same file.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
-    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ma.dev() == mb.dev() && ma.ino() == mb.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (ma, mb);
-        match (a.canonicalize(), b.canonicalize()) {
-            (Ok(ca), Ok(cb)) => ca == cb,
-            _ => false,
-        }
-    }
+    same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 /// Collects every regular file at or below `root` (without following directory symlinks).
