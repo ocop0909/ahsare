@@ -247,6 +247,76 @@ impl QuantizeOptions {
     }
 }
 
+/// Bytes that are either owned or a range of a shared buffer (such as a whole `.ahsq` file
+/// image), so tensors loaded from one file share it instead of each holding a copy.
+#[derive(Clone)]
+pub struct SharedBytes {
+    buf: std::sync::Arc<Vec<u8>>,
+    start: usize,
+    end: usize,
+}
+
+impl SharedBytes {
+    /// Bytes `start..end` of `buf` (panics if the range is out of bounds).
+    pub fn range(buf: &std::sync::Arc<Vec<u8>>, start: usize, end: usize) -> Self {
+        assert!(
+            start <= end && end <= buf.len(),
+            "SharedBytes range out of bounds"
+        );
+        Self {
+            buf: std::sync::Arc::clone(buf),
+            start,
+            end,
+        }
+    }
+
+    /// `true` when these bytes are a view into `buf` (no copy of their own).
+    pub fn is_view_of(&self, buf: &std::sync::Arc<Vec<u8>>) -> bool {
+        std::sync::Arc::ptr_eq(&self.buf, buf)
+    }
+
+    /// The bytes as an owned vector (copied when they are a view into a larger buffer).
+    pub fn into_vec(self) -> Vec<u8> {
+        if self.start == 0 && self.end == self.buf.len() {
+            std::sync::Arc::try_unwrap(self.buf).unwrap_or_else(|arc| arc.as_ref().clone())
+        } else {
+            self.buf[self.start..self.end].to_vec()
+        }
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(v: Vec<u8>) -> Self {
+        let end = v.len();
+        Self {
+            buf: std::sync::Arc::new(v),
+            start: 0,
+            end,
+        }
+    }
+}
+
+impl std::ops::Deref for SharedBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf[self.start..self.end]
+    }
+}
+
+impl PartialEq for SharedBytes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for SharedBytes {}
+
+impl std::fmt::Debug for SharedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
 /// A 2D weight matrix quantized into 1.58-bit ternary `{-1, 0, +1}` format inside an [`AhsqModel`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct AhsqQuantizedLayer {
@@ -261,7 +331,7 @@ pub struct AhsqQuantizedLayer {
     /// Dequantization scales (`len == 1` when `group_size == None`, else `(rows * cols).div_ceil(g)`).
     pub scales: Vec<f32>,
     /// Packed 2-bit weights in `BitMat158` 64-col-blocked K-pair nibble layout.
-    pub packed: Vec<u8>,
+    pub packed: SharedBytes,
 }
 
 /// A tensor (non-2D or preserved mixed-precision layer) stored verbatim in `.ahsq`.
@@ -274,7 +344,7 @@ pub struct AhsqPreservedTensor {
     /// Original tensor shape.
     pub shape: Vec<usize>,
     /// Verbatim raw little-endian payload bytes.
-    pub raw_bytes: Vec<u8>,
+    pub raw_bytes: SharedBytes,
 }
 
 impl AhsqPreservedTensor {
@@ -323,8 +393,21 @@ impl AhsqModel {
         encode_ahsq(&self.quantized, &self.preserved, self.model_config.as_ref())
     }
 
-    /// Parses, checksum-verifies, and validates an `.ahsq` binary buffer.
+    /// Parses, checksum-verifies, and validates an `.ahsq` binary buffer (the tensors are
+    /// copied out of `bytes` into one buffer they share).
     pub fn load(bytes: &[u8]) -> Result<Self, SafeTensorError> {
+        Self::load_owned(bytes.to_vec())
+    }
+
+    /// Like [`load`](Self::load), taking the file image by value: every tensor is a view into
+    /// it, so the loaded model costs no memory beyond the file itself.
+    pub fn load_owned(file: Vec<u8>) -> Result<Self, SafeTensorError> {
+        Self::load_shared(&std::sync::Arc::new(file))
+    }
+
+    /// Like [`load_owned`](Self::load_owned) for a file image the caller keeps a handle to.
+    pub fn load_shared(file: &std::sync::Arc<Vec<u8>>) -> Result<Self, SafeTensorError> {
+        let bytes: &[u8] = file;
         if bytes.len() < 8 {
             return Err(SafeTensorError::InvalidAhsqFormat(
                 "truncated AHSQ magic header".into(),
@@ -523,7 +606,11 @@ impl AhsqModel {
             for chunk in scale_chunks {
                 scales.push(f32::from_le_bytes(*chunk));
             }
-            let packed = payload[packed_offset..packed_end].to_vec();
+            let packed = SharedBytes::range(
+                file,
+                payload_len_end + packed_offset,
+                payload_len_end + packed_end,
+            );
 
             quantized.push(AhsqQuantizedLayer {
                 name,
@@ -606,7 +693,11 @@ impl AhsqModel {
                 name,
                 dtype,
                 shape,
-                raw_bytes: payload[data_offset..data_end].to_vec(),
+                raw_bytes: SharedBytes::range(
+                    file,
+                    payload_len_end + data_offset,
+                    payload_len_end + data_end,
+                ),
             });
         }
 
@@ -889,7 +980,7 @@ pub(crate) fn preserve_tensor(
         name: info.name.clone(),
         dtype: info.dtype,
         shape: info.shape.clone(),
-        raw_bytes: file.tensor_raw_bytes(&info.name)?.to_vec(),
+        raw_bytes: file.tensor_raw_bytes(&info.name)?.to_vec().into(),
     })
 }
 
@@ -1126,7 +1217,7 @@ pub(crate) fn quantize_and_validate_layer_with_budget(
         cols,
         group_size: opts.group_size,
         scales,
-        packed,
+        packed: packed.into(),
     };
 
     Ok((layer, stats, eval_bytes))
@@ -1693,7 +1784,7 @@ mod tests {
                 quantize_safetensors_to_ahsq(&st, QuantizeOptions::default()).unwrap();
             let model = AhsqModel::load(&ahsq_bytes).unwrap();
             let p = model.get_preserved_tensor("t").unwrap();
-            assert_eq!((p.dtype, p.raw_bytes.as_slice()), (dtype, raw.as_slice()));
+            assert_eq!((p.dtype, &p.raw_bytes[..]), (dtype, raw.as_slice()));
             // Re-encoding the loaded model reproduces the identical archive.
             let again =
                 encode_ahsq(model.quantized_layers(), model.preserved_tensors(), None).unwrap();
@@ -1885,7 +1976,7 @@ mod tests {
             cols: 8,
             group_size: Some(5),
             scales: vec![1.0; 7],
-            packed: vec![0u8; 8],
+            packed: vec![0u8; 8].into(),
         };
         let make = |layer: AhsqQuantizedLayer| AhsqModel {
             quantized: vec![layer],
@@ -1899,7 +1990,7 @@ mod tests {
         let mut short_scales = good.clone();
         short_scales.scales.truncate(3);
         let mut short_packed = good.clone();
-        short_packed.packed.truncate(2);
+        short_packed.packed = short_packed.packed[..2].to_vec().into();
         let mut zero_group = good.clone();
         zero_group.group_size = Some(0);
         let mut overflow_dims = good.clone();
@@ -1928,7 +2019,7 @@ mod tests {
             name: "ids".into(),
             dtype: TensorDType::U32,
             shape: vec![2],
-            raw_bytes: vec![0, 0, 0x80, 0x3F, 1, 0, 0, 0],
+            raw_bytes: vec![0, 0, 0x80, 0x3F, 1, 0, 0, 0].into(),
         };
         // Raw bytes that would decode to 1.0 as F32 must not be exposed as floats.
         assert!(ints.to_f32().is_empty());
@@ -1945,7 +2036,7 @@ mod tests {
         };
         assert_eq!(as_f32.to_f32(), vec![1.0, f32::from_bits(1)]);
         let misaligned = AhsqPreservedTensor {
-            raw_bytes: vec![0; 7],
+            raw_bytes: vec![0; 7].into(),
             ..as_f32
         };
         assert!(misaligned.try_to_f32().is_err());

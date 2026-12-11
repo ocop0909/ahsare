@@ -568,11 +568,11 @@ mod tests {
         let model = AhsqModel::load(&ahsq).unwrap();
         let p = model.get_preserved_tensor("position_ids").unwrap();
         assert_eq!(
-            (p.dtype, p.shape.clone(), p.raw_bytes.clone()),
+            (p.dtype, p.shape.clone(), p.raw_bytes.to_vec()),
             (TensorDType::I64, vec![1, 16], ids)
         );
         let t = model.get_preserved_tensor("int_table").unwrap();
-        assert_eq!((t.dtype, t.raw_bytes.clone()), (TensorDType::U32, table));
+        assert_eq!((t.dtype, t.raw_bytes.to_vec()), (TensorDType::U32, table));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

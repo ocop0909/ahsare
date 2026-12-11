@@ -8,7 +8,7 @@ use ahsare_matrix::{silu, BitMat158, DenseMatF32};
 
 use crate::ahsq::{
     error_metrics, group_scaled_matmul, quantize_safetensors_to_ahsq, AhsqModel, AhsqModelConfig,
-    AhsqQuantizedLayer, QuantizeOptions, AHSQ_MODEL_CONFIG_VERSION,
+    AhsqQuantizedLayer, QuantizeOptions, SharedBytes, AHSQ_MODEL_CONFIG_VERSION,
 };
 use crate::{
     encode_f32_le, encode_safetensors_with_metadata, SafeTensorError, SafeTensorFile, TensorDType,
@@ -447,35 +447,81 @@ pub struct GenerationResult {
     pub kv_cache_bytes: usize,
 }
 
-/// Decodes one 16-bit float (`F16` or `BF16`, little endian) to `f32`.
-#[inline]
-fn half_to_f32(dtype: TensorDType, b: [u8; 2]) -> f32 {
-    let bits = u16::from_le_bytes(b);
-    if dtype == TensorDType::BF16 {
-        crate::bf16_bits_to_f32(bits)
-    } else {
-        crate::f16_bits_to_f32(bits)
+/// `true` for the float types kept undecoded in memory (`F32`, `F16`, `BF16`).
+fn is_raw_float(dtype: TensorDType) -> bool {
+    matches!(
+        dtype,
+        TensorDType::F32 | TensorDType::F16 | TensorDType::BF16
+    )
+}
+
+/// Decodes little-endian `F32`/`F16`/`BF16` elements of `raw` into `out` (same count).
+fn decode_raw_into(dtype: TensorDType, raw: &[u8], out: &mut [f32]) {
+    match dtype {
+        TensorDType::F32 => {
+            let (chunks, _) = raw.as_chunks::<4>();
+            for (o, c) in out.iter_mut().zip(chunks) {
+                *o = f32::from_le_bytes(*c);
+            }
+        }
+        _ => {
+            let bf16 = dtype == TensorDType::BF16;
+            let (chunks, _) = raw.as_chunks::<2>();
+            for (o, c) in out.iter_mut().zip(chunks) {
+                let bits = u16::from_le_bytes(*c);
+                *o = if bf16 {
+                    crate::bf16_bits_to_f32(bits)
+                } else {
+                    crate::f16_bits_to_f32(bits)
+                };
+            }
+        }
     }
 }
 
-/// Token embedding table, kept in its stored precision: `F16`/`BF16` tables are decoded one
-/// row per token instead of being expanded to `f32` (half the memory of an `f32` copy).
+/// `out += a * raw` for little-endian `F32`/`F16`/`BF16` elements.
+fn axpy_raw(dtype: TensorDType, a: f32, raw: &[u8], out: &mut [f32]) {
+    match dtype {
+        TensorDType::F32 => {
+            let (chunks, _) = raw.as_chunks::<4>();
+            for (o, c) in out.iter_mut().zip(chunks) {
+                *o += a * f32::from_le_bytes(*c);
+            }
+        }
+        _ => {
+            let bf16 = dtype == TensorDType::BF16;
+            let (chunks, _) = raw.as_chunks::<2>();
+            for (o, c) in out.iter_mut().zip(chunks) {
+                let bits = u16::from_le_bytes(*c);
+                let w = if bf16 {
+                    crate::bf16_bits_to_f32(bits)
+                } else {
+                    crate::f16_bits_to_f32(bits)
+                };
+                *o += a * w;
+            }
+        }
+    }
+}
+
+/// Token embedding table. Tables loaded from `.ahsq` stay in their stored bytes (`F32`,
+/// `F16` or `BF16`, usually a view into the model file) and are decoded one row per token.
 #[derive(Debug, Clone)]
 enum Embedding {
     F32(Vec<f32>),
-    Half { dtype: TensorDType, raw: Vec<u8> },
+    Raw {
+        dtype: TensorDType,
+        raw: SharedBytes,
+    },
 }
 
 impl Embedding {
     fn row_into(&self, token: usize, dim: usize, out: &mut [f32]) {
         match self {
             Self::F32(v) => out.copy_from_slice(&v[token * dim..(token + 1) * dim]),
-            Self::Half { dtype, raw } => {
-                let row = &raw[token * dim * 2..(token + 1) * dim * 2];
-                let (chunks, _) = row.as_chunks::<2>();
-                for (o, c) in out.iter_mut().zip(chunks) {
-                    *o = half_to_f32(*dtype, *c);
-                }
+            Self::Raw { dtype, raw } => {
+                let w = dtype.byte_size();
+                decode_raw_into(*dtype, &raw[token * dim * w..(token + 1) * dim * w], out);
             }
         }
     }
@@ -483,7 +529,7 @@ impl Embedding {
     fn bytes(&self) -> usize {
         match self {
             Self::F32(v) => v.len() * 4,
-            Self::Half { raw, .. } => raw.len(),
+            Self::Raw { raw, .. } => raw.len(),
         }
     }
 }
@@ -493,8 +539,9 @@ impl Embedding {
 pub enum LinearWeight {
     /// Full-precision row-major `f32` matrix.
     Dense(DenseMatF32),
-    /// Per-tensor 1.58-bit ternary `BitMat158` executed via `matmul_tmac_simd`.
-    T158(BitMat158),
+    /// Per-tensor 1.58-bit ternary `BitMat158` executed via `matmul_tmac_simd` (its packed
+    /// bytes usually a view into the model file).
+    T158(BitMat158<SharedBytes>),
     /// Group-wise 1.58-bit ternary weights executed via `group_scaled_matmul`.
     T158Group {
         /// Matrix rows (`in_dim`).
@@ -506,19 +553,19 @@ pub enum LinearWeight {
         /// Per-group absmean scales.
         scales: Vec<f32>,
         /// Packed 2-bit ternary weights.
-        packed: Vec<u8>,
+        packed: SharedBytes,
     },
-    /// Preserved `F16`/`BF16` row-major `[rows, cols]` matrix, decoded while multiplying
-    /// (half the memory of an `f32` copy).
-    Half {
+    /// Preserved `F32`/`F16`/`BF16` row-major `[rows, cols]` matrix kept in its stored bytes
+    /// (usually a view into the model file) and decoded while multiplying.
+    Raw {
         /// Matrix rows (`in_dim`).
         rows: usize,
         /// Matrix columns (`out_dim`).
         cols: usize,
-        /// `F16` or `BF16`.
+        /// `F32`, `F16` or `BF16`.
         dtype: TensorDType,
-        /// Little-endian 16-bit elements.
-        raw: Vec<u8>,
+        /// Little-endian elements.
+        raw: SharedBytes,
     },
 }
 
@@ -535,7 +582,7 @@ impl LinearWeight {
                 scales,
                 packed,
             } => group_scaled_matmul(packed, *rows, *cols, scales, *group_size, x, 1, out),
-            Self::Half {
+            Self::Raw {
                 rows,
                 cols,
                 dtype,
@@ -548,16 +595,13 @@ impl LinearWeight {
                         out.len()
                     )));
                 }
+                let w = dtype.byte_size();
                 out.fill(0.0);
                 for (r, &xr) in x.iter().enumerate() {
                     if xr == 0.0 {
                         continue;
                     }
-                    let row = &raw[r * cols * 2..(r + 1) * cols * 2];
-                    let (chunks, _) = row.as_chunks::<2>();
-                    for (o, c) in out.iter_mut().zip(chunks) {
-                        *o += xr * half_to_f32(*dtype, *c);
-                    }
+                    axpy_raw(*dtype, xr, &raw[r * cols * w..(r + 1) * cols * w], out);
                 }
                 Ok(())
             }
@@ -570,7 +614,7 @@ impl LinearWeight {
             Self::Dense(m) => m.data.len() * 4,
             Self::T158(b) => b.packed.len() + 4,
             Self::T158Group { scales, packed, .. } => packed.len() + scales.len() * 4,
-            Self::Half { raw, .. } => raw.len(),
+            Self::Raw { raw, .. } => raw.len(),
         }
     }
 
@@ -1378,10 +1422,6 @@ fn load_ahsq_norm(
     p.try_to_f32()
 }
 
-fn is_half(dtype: TensorDType) -> bool {
-    matches!(dtype, TensorDType::F16 | TensorDType::BF16)
-}
-
 fn load_ahsq_embed(
     model: &mut AhsqTensors,
     name: &str,
@@ -1395,8 +1435,8 @@ fn load_ahsq_embed(
                 p.shape
             )));
         }
-        if is_half(p.dtype) && p.raw_bytes.len() == vocab_size * dim * 2 {
-            return Ok(Embedding::Half {
+        if is_raw_float(p.dtype) && p.raw_bytes.len() == vocab_size * dim * p.dtype.byte_size() {
+            return Ok(Embedding::Raw {
                 dtype: p.dtype,
                 raw: p.raw_bytes,
             });
@@ -1437,8 +1477,8 @@ fn load_ahsq_linear(
                 p.shape
             )));
         }
-        if is_half(p.dtype) && p.raw_bytes.len() == rows * cols * 2 {
-            return Ok(LinearWeight::Half {
+        if is_raw_float(p.dtype) && p.raw_bytes.len() == rows * cols * p.dtype.byte_size() {
+            return Ok(LinearWeight::Raw {
                 rows,
                 cols,
                 dtype: p.dtype,
@@ -2026,11 +2066,11 @@ mod tests {
             .iter()
             .map(|&x| crate::f16_bits_to_f32(crate::f32_to_f16_bits(x)))
             .collect();
-        let half = LinearWeight::Half {
+        let half = LinearWeight::Raw {
             rows,
             cols,
             dtype: TensorDType::F16,
-            raw,
+            raw: raw.into(),
         };
         let dense = LinearWeight::Dense(DenseMatF32::new(rows, cols, rounded).unwrap());
         let x = [0.5, -1.0, 0.0, 2.0, 0.25];
@@ -2042,6 +2082,58 @@ mod tests {
         }
         assert_eq!(half.bytes(), rows * cols * 2);
         assert!(half.linear_forward(&x[..4], &mut a).is_err());
+    }
+
+    #[test]
+    fn runner_multiplies_straight_from_the_file_image() {
+        let cfg = TransformerConfig::demo_micro();
+        let file = std::sync::Arc::new(quantized_demo(&cfg));
+        let runner =
+            TransformerRunner::from_ahsq_owned(AhsqModel::load_shared(&file).unwrap(), cfg.clone())
+                .unwrap();
+        let view = |w: &LinearWeight| match w {
+            LinearWeight::T158(b) => b.packed.is_view_of(&file),
+            LinearWeight::T158Group { packed, .. } => packed.is_view_of(&file),
+            LinearWeight::Raw { raw, .. } => raw.is_view_of(&file),
+            LinearWeight::Dense(_) => false,
+        };
+        for l in &runner.layers {
+            for w in [
+                &l.q_proj,
+                &l.k_proj,
+                &l.v_proj,
+                &l.o_proj,
+                &l.gate_proj,
+                &l.up_proj,
+                &l.down_proj,
+            ] {
+                assert!(view(w), "projection copied instead of viewed");
+            }
+        }
+        assert!(view(&runner.lm_head));
+        assert!(
+            matches!(&runner.embed_tokens, Embedding::Raw { raw, .. } if raw.is_view_of(&file))
+        );
+        // Only the small norm vectors are decoded copies.
+        let copied = runner.final_norm.len() * 4
+            + runner
+                .layers
+                .iter()
+                .map(|l| (l.input_layernorm.len() + l.post_attention_layernorm.len()) * 4)
+                .sum::<usize>();
+        assert!(
+            copied * 100 < runner.weight_bytes(),
+            "{copied} of {}",
+            runner.weight_bytes()
+        );
+        // Same results as a runner built from a private copy.
+        let copy =
+            TransformerRunner::from_ahsq(&AhsqModel::load(&file).unwrap(), cfg.clone()).unwrap();
+        let (mut c1, mut c2) = (KvCache::new(&cfg), KvCache::new(&cfg));
+        assert_eq!(
+            runner.forward_token(7, 0, &mut c1).unwrap(),
+            copy.forward_token(7, 0, &mut c2).unwrap()
+        );
     }
 
     fn quantized_demo(cfg: &TransformerConfig) -> Vec<u8> {

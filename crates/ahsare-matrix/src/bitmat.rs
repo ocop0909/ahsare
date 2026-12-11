@@ -40,8 +40,12 @@ pub fn active_simd_backend() -> &'static str {
 /// - Inside block `blk` at pair `g`, byte `i` (`0..blk_bytes`) holds:
 ///   - Low nibble (`bits 0..3`): column `blk * 64 + i` (`bits 0..1` = row `2*g`, `bits 2..3` = row `2*g + 1`).
 ///   - High nibble (`bits 4..7`): column `blk * 64 + blk_bytes + i` (or `0` if `>= cols`).
+///
+/// The packed bytes may be any byte container (`P: Deref<Target = [u8]>`): an owned `Vec<u8>`
+/// (the default), or a view into a larger buffer such as a whole model file, so a loaded
+/// model can multiply directly from its file image without copying the weights.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BitMat158 {
+pub struct BitMat158<P = Vec<u8>> {
     /// Number of rows (`M`).
     pub rows: usize,
     /// Number of columns (`N`).
@@ -49,7 +53,7 @@ pub struct BitMat158 {
     /// Dequantization scale factor (`absmean` gamma).
     pub scale: f32,
     /// Packed 2-bit weights in 64-column-blocked K-pair nibble order.
-    pub packed: Vec<u8>,
+    pub packed: P,
 }
 
 impl BitMat158 {
@@ -148,7 +152,9 @@ impl BitMat158 {
             packed,
         })
     }
+}
 
+impl<P: std::ops::Deref<Target = [u8]>> BitMat158<P> {
     /// Verifies that the public fields are mutually consistent
     /// (`rows * cols` does not overflow and `packed.len()` matches the blocked layout).
     ///

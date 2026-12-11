@@ -792,16 +792,15 @@ pub fn cmd_infer_opts(
     }
     let bytes = std::fs::read(path)?;
     let file_bytes = bytes.len() as u64;
-    let model = AhsqModel::load(&bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    // The parsed model owns its tensors; the file image is not needed any more.
-    drop(bytes);
+    // Tensors are views into the file image: the loaded model adds no copy of the weights.
+    let model = AhsqModel::load_owned(bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let cfg = if allow_inferred_config {
         TransformerConfig::infer_from_ahsq_with(&model, true)
     } else {
         TransformerConfig::infer_from_ahsq(&model)
     }
     .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    // Weights move into the runner (no second copy).
+    // Weights move into the runner; quantized and 16/32-bit tensors stay views into the file.
     let runner = TransformerRunner::from_ahsq_owned(model, cfg.clone())
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let gen = runner
@@ -834,7 +833,7 @@ pub fn cmd_infer_opts(
     println!("  Generated IDs: {:?}", gen.generated_tokens);
     let f32_kv = KvCache::bytes_per_position(&cfg, KvPrecision::F32) * cfg.max_seq_len;
     println!(
-        "  Memory:        file={} | weights={} | KV cache ({})={} for {} positions (f32 at max_seq_len={}: {})",
+        "  Memory:        file={} | weights={} (read in place from the file image) | KV cache ({})={} for {} positions (f32 at max_seq_len={}: {})",
         mib(file_bytes),
         mib(runner.weight_bytes() as u64),
         gen.kv_precision.name(),

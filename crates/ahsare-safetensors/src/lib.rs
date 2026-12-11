@@ -1157,7 +1157,7 @@ mod tests {
         );
         assert_eq!(preserved.dtype, TensorDType::F32);
         assert_eq!(preserved.shape, vec![128]);
-        assert_eq!(preserved.raw_bytes, expected_norm_bytes);
+        assert_eq!(preserved.raw_bytes.to_vec(), expected_norm_bytes);
 
         let summary = model.inspect_summary();
         assert!(summary.contains("model.layers.0.mlp.gate_proj.weight"));
@@ -1508,7 +1508,7 @@ mod tests {
             ] {
                 let p = model.get_preserved_tensor(name).unwrap();
                 assert_eq!(p.dtype, dtype);
-                assert_eq!(p.raw_bytes, parsed.tensor_raw_bytes(name).unwrap());
+                assert_eq!(&p.raw_bytes[..], parsed.tensor_raw_bytes(name).unwrap());
                 assert_eq!(
                     p.shape,
                     parsed
@@ -1547,7 +1547,7 @@ mod tests {
         assert_eq!(report.min_cosine_sim, None);
         assert_eq!(report.quantized_coverage_pct, 0.0);
         let model = AhsqModel::load(&ahsq).unwrap();
-        assert_eq!(model.preserved_tensors()[0].raw_bytes, ids);
+        assert_eq!(model.preserved_tensors()[0].raw_bytes.to_vec(), ids);
     }
 
     #[test]
@@ -1914,7 +1914,7 @@ mod tests {
         let ok = encode_safetensors(&[("norm", TensorDType::F32, &[2], &nan_norm)]);
         let (ahsq, _) = quantize_safetensors_to_ahsq(&ok, QuantizeOptions::default()).unwrap();
         let model = AhsqModel::load(&ahsq).unwrap();
-        assert_eq!(model.preserved_tensors()[0].raw_bytes, nan_norm);
+        assert_eq!(model.preserved_tensors()[0].raw_bytes.to_vec(), nan_norm);
     }
 
     #[test]
