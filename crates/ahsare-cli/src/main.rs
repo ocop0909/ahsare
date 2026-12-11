@@ -191,6 +191,7 @@ fn main() {
             let mut tokens: usize = 12;
             let mut group_size: Option<usize> = None;
             let mut allow_inferred_config = false;
+            let mut mmap = true;
             let mut kv = ahsare_safetensors::KvPrecision::F32;
             let mut i = 2;
             while i < args.len() {
@@ -235,6 +236,10 @@ fn main() {
                         allow_inferred_config = true;
                         i += 1;
                     }
+                    "--no-mmap" => {
+                        mmap = false;
+                        i += 1;
+                    }
                     "--kv" => match args
                         .get(i + 1)
                         .and_then(|v| ahsare_safetensors::KvPrecision::parse(v))
@@ -273,7 +278,16 @@ fn main() {
                 }
             }
             let target = target_arg.unwrap_or_else(|| "--demo".to_string());
-            commands::cmd_infer_opts(&target, tokens, group_size, allow_inferred_config, kv)
+            commands::cmd_infer_opts(
+                &target,
+                &commands::InferOptions {
+                    tokens,
+                    group_size,
+                    allow_inferred_config,
+                    kv,
+                    mmap,
+                },
+            )
         }
         "quantize" => {
             let mut target_arg: Option<String> = None;

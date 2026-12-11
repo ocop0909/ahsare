@@ -247,41 +247,83 @@ impl QuantizeOptions {
     }
 }
 
-/// Bytes that are either owned or a range of a shared buffer (such as a whole `.ahsq` file
-/// image), so tensors loaded from one file share it instead of each holding a copy.
+/// Where the bytes of a loaded `.ahsq` file live: read into memory, or mapped from the file.
+enum Backing {
+    Owned(Vec<u8>),
+    Mapped(memmap2::Mmap),
+}
+
+/// A whole model file image shared by every tensor loaded from it. It is either read into
+/// memory ([`FileImage::from_vec`]) or memory-mapped ([`FileImage::map`]): a mapped image is
+/// paged in from the file on demand, counts as reclaimable page cache rather than private
+/// memory, and is shared by every process that maps the same file.
+#[derive(Clone)]
+pub struct FileImage(std::sync::Arc<Backing>);
+
+impl FileImage {
+    /// An image held in memory.
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        Self(std::sync::Arc::new(Backing::Owned(bytes)))
+    }
+
+    /// Maps the file at `path` read-only. Empty files are read instead (they cannot be
+    /// mapped on every platform). The file must not be truncated or rewritten while the
+    /// image is alive: `.ahsq` files are written atomically (temp file + rename), which
+    /// leaves an existing mapping untouched.
+    pub fn map(path: &std::path::Path) -> std::io::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.len() == 0 {
+            return Ok(Self::from_vec(Vec::new()));
+        }
+        // SAFETY: the mapping is read-only and only ever read as `&[u8]`; the documented
+        // contract above (no in-place modification while mapped) rules out the data changing
+        // underneath the borrow.
+        let map = unsafe { memmap2::Mmap::map(&file)? };
+        Ok(Self(std::sync::Arc::new(Backing::Mapped(map))))
+    }
+
+    /// `true` when the image is memory-mapped from a file.
+    pub fn is_mapped(&self) -> bool {
+        matches!(*self.0, Backing::Mapped(_))
+    }
+}
+
+impl std::ops::Deref for FileImage {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match &*self.0 {
+            Backing::Owned(v) => v,
+            Backing::Mapped(m) => m,
+        }
+    }
+}
+
+/// Bytes that are either owned or a range of a shared [`FileImage`], so tensors loaded from
+/// one file share it instead of each holding a copy.
 #[derive(Clone)]
 pub struct SharedBytes {
-    buf: std::sync::Arc<Vec<u8>>,
+    image: FileImage,
     start: usize,
     end: usize,
 }
 
 impl SharedBytes {
-    /// Bytes `start..end` of `buf` (panics if the range is out of bounds).
-    pub fn range(buf: &std::sync::Arc<Vec<u8>>, start: usize, end: usize) -> Self {
+    /// Bytes `start..end` of `image` (panics if the range is out of bounds).
+    pub fn range(image: &FileImage, start: usize, end: usize) -> Self {
         assert!(
-            start <= end && end <= buf.len(),
+            start <= end && end <= image.len(),
             "SharedBytes range out of bounds"
         );
         Self {
-            buf: std::sync::Arc::clone(buf),
+            image: image.clone(),
             start,
             end,
         }
     }
 
-    /// `true` when these bytes are a view into `buf` (no copy of their own).
-    pub fn is_view_of(&self, buf: &std::sync::Arc<Vec<u8>>) -> bool {
-        std::sync::Arc::ptr_eq(&self.buf, buf)
-    }
-
-    /// The bytes as an owned vector (copied when they are a view into a larger buffer).
-    pub fn into_vec(self) -> Vec<u8> {
-        if self.start == 0 && self.end == self.buf.len() {
-            std::sync::Arc::try_unwrap(self.buf).unwrap_or_else(|arc| arc.as_ref().clone())
-        } else {
-            self.buf[self.start..self.end].to_vec()
-        }
+    /// `true` when these bytes are a view into `image` (no copy of their own).
+    pub fn is_view_of(&self, image: &FileImage) -> bool {
+        std::sync::Arc::ptr_eq(&self.image.0, &image.0)
     }
 }
 
@@ -289,7 +331,7 @@ impl From<Vec<u8>> for SharedBytes {
     fn from(v: Vec<u8>) -> Self {
         let end = v.len();
         Self {
-            buf: std::sync::Arc::new(v),
+            image: FileImage::from_vec(v),
             start: 0,
             end,
         }
@@ -299,7 +341,7 @@ impl From<Vec<u8>> for SharedBytes {
 impl std::ops::Deref for SharedBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.buf[self.start..self.end]
+        &self.image[self.start..self.end]
     }
 }
 
@@ -402,11 +444,19 @@ impl AhsqModel {
     /// Like [`load`](Self::load), taking the file image by value: every tensor is a view into
     /// it, so the loaded model costs no memory beyond the file itself.
     pub fn load_owned(file: Vec<u8>) -> Result<Self, SafeTensorError> {
-        Self::load_shared(&std::sync::Arc::new(file))
+        Self::load_shared(&FileImage::from_vec(file))
+    }
+
+    /// Memory-maps the `.ahsq` file at `path` and loads it with every tensor a view into
+    /// the mapping (see [`FileImage::map`]). The checksum is still verified.
+    pub fn load_mmap(path: &std::path::Path) -> Result<Self, SafeTensorError> {
+        let image = FileImage::map(path)
+            .map_err(|e| SafeTensorError::Io(format!("{}: {e}", path.display())))?;
+        Self::load_shared(&image)
     }
 
     /// Like [`load_owned`](Self::load_owned) for a file image the caller keeps a handle to.
-    pub fn load_shared(file: &std::sync::Arc<Vec<u8>>) -> Result<Self, SafeTensorError> {
+    pub fn load_shared(file: &FileImage) -> Result<Self, SafeTensorError> {
         let bytes: &[u8] = file;
         if bytes.len() < 8 {
             return Err(SafeTensorError::InvalidAhsqFormat(

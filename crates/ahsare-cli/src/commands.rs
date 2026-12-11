@@ -68,7 +68,7 @@ pub fn print_help() {
     println!("                                           No adapter prints SKIPPED and exits 0; --require-gpu (or");
     println!("                                           AHSARE_REQUIRE_GPU=1) makes a skip exit non-zero");
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
-    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config] [--kv f32|int8]");
+    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config] [--kv f32|int8] [--no-mmap]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
     println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive]");
     println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
@@ -688,11 +688,42 @@ pub fn cmd_sysinfo() -> Result<()> {
 }
 
 /// Peak resident set size of this process in bytes (Linux `VmHWM`), if the OS reports it.
-fn peak_rss_bytes() -> Option<u64> {
+fn proc_status_bytes(key: &str) -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let line = status.lines().find(|l| l.split(':').next() == Some(key))?;
     let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kb * 1024)
+}
+
+fn peak_rss_bytes() -> Option<u64> {
+    proc_status_bytes("VmHWM")
+}
+
+/// Options for [`cmd_infer_opts`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InferOptions {
+    /// Tokens to generate (>= 1).
+    pub tokens: usize,
+    /// Group size for the `--demo` quantization.
+    pub group_size: Option<usize>,
+    /// Accept a model without an embedded `ahsare.*` config, guessing the head count.
+    pub allow_inferred_config: bool,
+    /// KV cache precision.
+    pub kv: KvPrecision,
+    /// Memory-map the model file (default) instead of reading it into memory.
+    pub mmap: bool,
+}
+
+impl Default for InferOptions {
+    fn default() -> Self {
+        Self {
+            tokens: 12,
+            group_size: None,
+            allow_inferred_config: false,
+            kv: KvPrecision::F32,
+            mmap: true,
+        }
+    }
 }
 
 /// Human-readable byte count (B, KiB, MiB, GiB).
@@ -713,13 +744,14 @@ fn mib(bytes: u64) -> String {
 /// or on a pre-quantized `<model.ahsq>` checkpoint. `allow_inferred_config` accepts archives
 /// without an embedded model config (attention heads are then guessed from the hidden width,
 /// which can be wrong); `kv` selects the Key/Value cache precision.
-pub fn cmd_infer_opts(
-    path_or_demo: &str,
-    tokens: usize,
-    group_size: Option<usize>,
-    allow_inferred_config: bool,
-    kv: KvPrecision,
-) -> Result<()> {
+pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
+    let InferOptions {
+        tokens,
+        group_size,
+        allow_inferred_config,
+        kv,
+        mmap,
+    } = *opts;
     if tokens == 0 {
         return Err(CliError::InvalidArgs("tokens must be >= 1".into()));
     }
@@ -790,10 +822,15 @@ pub fn cmd_infer_opts(
     if !path.exists() {
         return Err(CliError::FileNotFound(path_or_demo.to_string()));
     }
-    let bytes = std::fs::read(path)?;
-    let file_bytes = bytes.len() as u64;
+    let file_bytes = std::fs::metadata(path)?.len();
     // Tensors are views into the file image: the loaded model adds no copy of the weights.
-    let model = AhsqModel::load_owned(bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    // Mapped, the image is shared page cache paged in from the file rather than private memory.
+    let model = if mmap {
+        AhsqModel::load_mmap(path)
+    } else {
+        AhsqModel::load_owned(std::fs::read(path)?)
+    }
+    .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let cfg = if allow_inferred_config {
         TransformerConfig::infer_from_ahsq_with(&model, true)
     } else {
@@ -833,8 +870,9 @@ pub fn cmd_infer_opts(
     println!("  Generated IDs: {:?}", gen.generated_tokens);
     let f32_kv = KvCache::bytes_per_position(&cfg, KvPrecision::F32) * cfg.max_seq_len;
     println!(
-        "  Memory:        file={} | weights={} (read in place from the file image) | KV cache ({})={} for {} positions (f32 at max_seq_len={}: {})",
+        "  Memory:        file={} ({}) | weights={} (read in place from the file image) | KV cache ({})={} for {} positions (f32 at max_seq_len={}: {})",
         mib(file_bytes),
+        if mmap { "memory-mapped" } else { "read into memory" },
         mib(runner.weight_bytes() as u64),
         gen.kv_precision.name(),
         mib(gen.kv_cache_bytes as u64),
@@ -848,6 +886,15 @@ pub fn cmd_infer_opts(
             mib(peak)
         ),
         None => println!("  Peak RSS:      not reported on this OS"),
+    }
+    if let (Some(anon), Some(file)) = (proc_status_bytes("RssAnon"), proc_status_bytes("RssFile")) {
+        // Pages of a file on tmpfs are counted as shared memory, not as file pages.
+        let mapped = file + proc_status_bytes("RssShmem").unwrap_or(0);
+        println!(
+            "  Resident now:  private={} | mapped file pages={} (shared by every process mapping the same file; for a file on disk the OS can drop and re-read them)",
+            mib(anon),
+            mib(mapped)
+        );
     }
     println!(
         "========================================================================================"
@@ -1292,8 +1339,23 @@ mod tests {
 
     #[test]
     fn test_cmd_infer_demo_and_ahsq_roundtrip() {
-        cmd_infer_opts("--demo", 8, None, false, KvPrecision::F32).unwrap();
-        cmd_infer_opts("--demo", 8, Some(32), false, KvPrecision::F32).unwrap();
+        cmd_infer_opts(
+            "--demo",
+            &InferOptions {
+                tokens: 8,
+                ..InferOptions::default()
+            },
+        )
+        .unwrap();
+        cmd_infer_opts(
+            "--demo",
+            &InferOptions {
+                tokens: 8,
+                group_size: Some(32),
+                ..InferOptions::default()
+            },
+        )
+        .unwrap();
 
         let tmp = std::env::temp_dir().join(format!("ahsare_infer_cli_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1321,18 +1383,29 @@ mod tests {
 
         cmd_infer_opts(
             ahsq_path.to_str().unwrap(),
-            6,
-            None,
-            false,
-            KvPrecision::F32,
+            &InferOptions {
+                tokens: 6,
+                ..InferOptions::default()
+            },
         )
         .unwrap();
         cmd_infer_opts(
             ahsq_path.to_str().unwrap(),
-            6,
-            None,
-            false,
-            KvPrecision::Int8,
+            &InferOptions {
+                tokens: 6,
+                kv: KvPrecision::Int8,
+                ..InferOptions::default()
+            },
+        )
+        .unwrap();
+        // Reading the file into memory instead of mapping it gives the same model.
+        cmd_infer_opts(
+            ahsq_path.to_str().unwrap(),
+            &InferOptions {
+                tokens: 6,
+                mmap: false,
+                ..InferOptions::default()
+            },
         )
         .unwrap();
 
@@ -1363,19 +1436,20 @@ mod tests {
         .unwrap();
         let err = cmd_infer_opts(
             plain_ahsq.to_str().unwrap(),
-            4,
-            None,
-            false,
-            KvPrecision::F32,
+            &InferOptions {
+                tokens: 4,
+                ..InferOptions::default()
+            },
         )
         .unwrap_err();
         assert!(err.to_string().contains("config"), "{err}");
         cmd_infer_opts(
             plain_ahsq.to_str().unwrap(),
-            4,
-            None,
-            true,
-            KvPrecision::F32,
+            &InferOptions {
+                tokens: 4,
+                allow_inferred_config: true,
+                ..InferOptions::default()
+            },
         )
         .unwrap();
 

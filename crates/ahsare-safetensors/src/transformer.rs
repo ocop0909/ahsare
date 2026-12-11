@@ -2087,7 +2087,7 @@ mod tests {
     #[test]
     fn runner_multiplies_straight_from_the_file_image() {
         let cfg = TransformerConfig::demo_micro();
-        let file = std::sync::Arc::new(quantized_demo(&cfg));
+        let file = crate::ahsq::FileImage::from_vec(quantized_demo(&cfg));
         let runner =
             TransformerRunner::from_ahsq_owned(AhsqModel::load_shared(&file).unwrap(), cfg.clone())
                 .unwrap();
@@ -2134,6 +2134,59 @@ mod tests {
             runner.forward_token(7, 0, &mut c1).unwrap(),
             copy.forward_token(7, 0, &mut c2).unwrap()
         );
+    }
+
+    #[test]
+    fn memory_mapped_model_matches_the_read_one_and_rejects_bad_files() {
+        let cfg = TransformerConfig::demo_micro();
+        let bytes = quantized_demo(&cfg);
+        let dir = std::env::temp_dir().join(format!("ahsare_mmap_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.ahsq");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let image = crate::ahsq::FileImage::map(&path).unwrap();
+        assert!(image.is_mapped());
+        assert_eq!(&image[..], &bytes[..]);
+        let mapped = AhsqModel::load_shared(&image).unwrap();
+        assert_eq!(mapped, AhsqModel::load(&bytes).unwrap());
+        let runner = TransformerRunner::from_ahsq_owned(mapped, cfg.clone()).unwrap();
+        match &runner.layers[0].q_proj {
+            LinearWeight::T158(b) => assert!(b.packed.is_view_of(&image)),
+            LinearWeight::T158Group { packed, .. } => assert!(packed.is_view_of(&image)),
+            other => panic!("unexpected projection {other:?}"),
+        }
+        let read = TransformerRunner::from_ahsq_owned(
+            AhsqModel::load_owned(bytes.clone()).unwrap(),
+            cfg.clone(),
+        )
+        .unwrap();
+        let prompt = [1usize, 2, 3, 4];
+        assert_eq!(
+            runner.generate_greedy(&prompt, 6).unwrap().generated_tokens,
+            read.generate_greedy(&prompt, 6).unwrap().generated_tokens
+        );
+        assert_eq!(
+            AhsqModel::load_mmap(&path).unwrap(),
+            AhsqModel::load(&bytes).unwrap()
+        );
+
+        // A corrupted byte is caught by the checksum, through the mapping too.
+        let mut bad = bytes.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        let bad_path = dir.join("bad.ahsq");
+        std::fs::write(&bad_path, &bad).unwrap();
+        assert!(AhsqModel::load_mmap(&bad_path).is_err());
+        // Empty and missing files are errors, not panics.
+        let empty = dir.join("empty.ahsq");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!crate::ahsq::FileImage::map(&empty).unwrap().is_mapped());
+        assert!(AhsqModel::load_mmap(&empty).is_err());
+        let missing = AhsqModel::load_mmap(&dir.join("missing.ahsq")).unwrap_err();
+        assert!(matches!(missing, SafeTensorError::Io(_)), "{missing:?}");
+        drop(runner);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn quantized_demo(cfg: &TransformerConfig) -> Vec<u8> {
