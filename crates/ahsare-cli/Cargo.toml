@@ -10,6 +10,11 @@ description.workspace = true
 name = "ahsare"
 path = "src/main.rs"
 
+[features]
+default = ["jit"]
+# `ahsare run --jit`: Cranelift JIT for integer/bool programs.
+jit = ["ahsare-lang/jit"]
+
 [dependencies]
 ahsare-lang.workspace = true
 ahsare-matrix.workspace = true

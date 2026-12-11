@@ -346,6 +346,21 @@ fn emit_typed_c99(program: &Program, filename: &str) -> Result<Option<String>, L
     Ok(Some(out))
 }
 
+/// `true` when the statically typed backend (no dynamic runtime) compiles `source`. The JIT
+/// tests use it to find every program the JIT is required to cover.
+#[cfg(all(test, feature = "jit"))]
+pub(crate) fn typed_backend_accepts(source: &str) -> bool {
+    let Ok(tokens) = lex(source) else {
+        return false;
+    };
+    let Ok(program) = parse(&tokens) else {
+        return false;
+    };
+    check_program(&program).is_ok()
+        && validate_aot_subset(&program).is_ok()
+        && matches!(emit_typed_c99(&program, "program.ahs"), Ok(Some(_)))
+}
+
 /// Emits C99 from `source` and compiles it to a native executable at `out_path` via `clang`.
 pub fn compile_general_native(
     source: &str,
