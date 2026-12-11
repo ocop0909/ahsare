@@ -679,6 +679,40 @@ impl AhsareInterpreter {
                 scopes.pop();
                 Ok(res)
             }
+            Stmt::Try {
+                body,
+                err_name,
+                handler,
+                ..
+            } => {
+                let saved_scopes = scopes.len();
+                scopes.push(HashMap::new());
+                let res = self.exec_stmts(body, scopes, depth, ctx);
+                scopes.truncate(saved_scopes);
+                match res {
+                    Ok(flow) => Ok(flow),
+                    Err(err) => {
+                        let message = match catchable_message(&err) {
+                            Some(m) => m,
+                            None => return Err(err),
+                        };
+                        // Output printed by the failed block before the error stays, as in
+                        // Python; the block's local scopes are discarded.
+                        let mut frame = HashMap::new();
+                        if let Some(name) = err_name {
+                            frame.insert(name.clone(), Value::Str(message));
+                        }
+                        scopes.push(frame);
+                        let res = self.exec_stmts(handler, scopes, depth, ctx);
+                        scopes.truncate(saved_scopes);
+                        res
+                    }
+                }
+            }
+            Stmt::Raise { value, .. } => {
+                let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+                Err(LangError::RuntimeError(format!("{val}")))
+            }
             Stmt::While { cond, body, .. } => self.exec_while_stmt(cond, body, scopes, depth, ctx),
             Stmt::For {
                 var, iter, body, ..
@@ -2224,5 +2258,18 @@ fn is_place_expr(expr: &Expr) -> bool {
         Expr::Var(..) => true,
         Expr::Index { target, .. } | Expr::FieldAccess { target, .. } => is_place_expr(target),
         _ => false,
+    }
+}
+
+/// Message a `try` / `dene` handler receives for `err`, or `None` when the error must not be
+/// caught: security violations (secret leaks, missing capabilities) always stop the program.
+fn catchable_message(err: &LangError) -> Option<String> {
+    match err {
+        LangError::RuntimeError(msg) => Some(msg.clone()),
+        LangError::DimensionMismatch { .. } | LangError::UnknownSymbol(_) => Some(err.to_string()),
+        LangError::SecretLeak(_)
+        | LangError::CapabilityViolation { .. }
+        | LangError::LexError { .. }
+        | LangError::ParseError { .. } => None,
     }
 }

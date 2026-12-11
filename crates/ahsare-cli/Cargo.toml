@@ -18,4 +18,5 @@ ahsare-gpu.workspace = true
 ahsare-safetensors.workspace = true
 ahsare-mcp.workspace = true
 thiserror.workspace = true
+serde_json.workspace = true
 same-file = "1"

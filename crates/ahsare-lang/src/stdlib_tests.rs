@@ -558,3 +558,60 @@ for word, n in counts("b a b".split()).items():
         assert!(is_leak(&err), "{leak}: {err:?}");
     }
 }
+
+#[test]
+fn try_except_and_raise() {
+    // Runtime errors are caught; the handler gets the message; execution continues.
+    let out = run(
+        "fn safe_div(a, b):\n    try:\n        return a / b\n    except e:\n        print(\"hata: \" + e)\n        return 0\nprint(safe_div(6, 3))\nprint(safe_div(1, 0))\nprint(\"devam\")\n",
+    );
+    assert_eq!(out[0], "2");
+    assert!(
+        out[1].starts_with("hata: ") && out[1].contains("zero"),
+        "{out:?}"
+    );
+    assert_eq!(out[2], "0");
+    assert_eq!(out[3], "devam");
+
+    // Turkish keywords, `raise` with any value, handler without a name, nested blocks.
+    let out = run(
+        "fn kontrol(x):\n    eğer x < 0:\n        fırlat \"negatif: \" + str(x)\n    döndür x\ndene:\n    yaz(kontrol(5))\n    yaz(kontrol(-2))\n    yaz(\"buraya gelmez\")\nyakala hata:\n    yaz(hata)\ntry:\n    try:\n        raise 42\n    except inner:\n        raise \"yeniden \" + inner\nexcept:\n    print(\"dış yakaladı\")\n",
+    );
+    assert_eq!(out, vec!["5", "negatif: -2", "dış yakaladı"]);
+
+    // Failing index / key access and output printed before the error is kept.
+    let out = run(
+        "let xs = [1, 2]\ntry:\n    print(\"önce\")\n    print(xs[5])\nexcept e:\n    print(\"yakalandı\")\nprint(len(xs))\n",
+    );
+    assert_eq!(out, vec!["önce", "yakalandı", "2"]);
+
+    // Uncaught raise stops the program with the message.
+    let err = run_err("raise \"bitti\"\n");
+    assert!(err.to_string().contains("bitti"), "{err}");
+
+    // `try`, `raise` and friends stay usable as ordinary names.
+    let out = run("let raise = 3\nlet try = raise + 1\nprint(try)\n");
+    assert_eq!(out, vec!["4"]);
+}
+
+#[test]
+fn try_cannot_hide_security_violations_and_raise_keeps_secrets() {
+    let err = run_err("fn main():\n    let s = secret(5)\n    raise s\n");
+    assert!(is_leak(&err), "{err}");
+    let err = run_err("try:\n    print(1)\n");
+    assert!(err.to_string().contains("except"), "{err}");
+    // The handler variable is scoped to the handler.
+    let err = run_err("try:\n    raise 1\nexcept e:\n    print(e)\nprint(e)\n");
+    assert!(err.to_string().contains('e'), "{err}");
+}
+
+#[test]
+fn native_build_reports_try_with_its_line() {
+    let err = emit_general_c99(
+        "print(1)\ntry:\n    raise 1\nexcept:\n    print(2)\n",
+        "t.ahs",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("line 2") && err.contains("try"), "{err}");
+}

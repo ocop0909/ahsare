@@ -1,6 +1,6 @@
 # Ahsare Roadmap (`0.4.0-alpha.1` → `1.0`)
 
-> **Türkçe Özet:** `0.4.0-alpha.1` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT, stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/SPECIFICATION.md](docs/SPECIFICATION.md) uzun vadeli bir vizyondur). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
+> **Türkçe Özet:** `0.4.0-alpha.1` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT, stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---
 
@@ -23,7 +23,7 @@
 - **Backend coverage:** C99/WGSL/CUDA implement only `t158` weights with 1-2 projections.
 - **Naive quantization:** no calibration or fine-tuning; accuracy loss on real models is large and has not been evaluated on real checkpoints.
 - **Token-ID inference only:** no `tokenizer.json` / GGUF import yet.
-- **Not implemented, vision only:** JIT, studio/IDE, P2P/mesh, quantum, TEE, autodiff, database, CRDT (see [docs/SPECIFICATION.md](docs/SPECIFICATION.md)).
+- **Not implemented, vision only:** JIT, studio/IDE, P2P/mesh, quantum, TEE, autodiff, database, CRDT (see [docs/VISION.md](docs/VISION.md)).
 
 ---
 

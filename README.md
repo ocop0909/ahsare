@@ -80,9 +80,14 @@ cargo run --release -p ahsare-cli -- inspect demo.ahsq
 | `secret` / `gizli` values | yes | no: rejected with the source line |
 | `view` / `route` declarations | yes | no: rejected with the source line |
 | `table_*`, `file_*`, `tensor_t158_bench` built-ins | yes | no: rejected with the source line |
+| `try` / `except` / `raise` (`dene` / `yakala` / `fırlat`) | yes | no: rejected with the source line |
 | Call depth / loop iterations | 64 / 100000 | 20000 / unlimited |
 
 A rejected program prints the line and the feature, e.g. `line 4: native compilation does not yet support 'secret' values`, and suggests `ahsare run`. CI checks the table: `scripts/native_equivalence.py` runs every benchmark task and example through both paths (real `-O3` build) and fails on any difference, and the differential tests in `crates/ahsare-lang/src/aot_dyn_tests.rs` run under AddressSanitizer/UBSan on Linux. `ahsare run` also prints the entry function's non-Unit return value (`Return value: ...`); a native binary does not.
+
+### `ahsare check --json` (for editors and AI agents)
+
+`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus `line`, `message`, `help`), the declared functions/models/globals with their types, and whether `ahsare build` can compile it natively (and why not). It exits non-zero when there are diagnostics. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
 
 ### How to read numbers
 
@@ -122,7 +127,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Limitations / What Is Not Claimed
 
-- **Not a finished language.** No package registry, database drivers or web UI framework. There is no JIT, no studio/IDE, no P2P/mesh, no quantum or TEE support, no autodiff, no database and no CRDT. [docs/SPECIFICATION.md](docs/SPECIFICATION.md) is a long-term vision, not a feature list.
+- **Not a finished language.** No package registry, database drivers or web UI framework. There is no JIT, no studio/IDE, no P2P/mesh, no quantum or TEE support, no autodiff, no database and no CRDT. [docs/VISION.md](docs/VISION.md) is a long-term vision, not a feature list; [docs/SPECIFICATION.md](docs/SPECIFICATION.md) describes the language as implemented today (its examples are run by the test suite).
 - **`verify_shapes` is a shape check, not a proof of correct numerics.**
 - **AOT coverage:** `ahsare build` does not compile `secret` values, `view`/`route` declarations or the `table_*`/`file_*`/tensor built-ins (these run on the interpreter). Native binaries allow a call depth of 20000 and have no loop-iteration cap, while the interpreter stops at depth 64 and 100000 loop iterations; a runtime error in a native binary prints `error: ...` after the output produced so far.
 - **`secret` and `uses` are compile-time checks** of this interpreter. No cryptographic memory pinning or wiping exists.

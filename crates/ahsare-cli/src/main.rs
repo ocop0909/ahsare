@@ -26,8 +26,21 @@ fn main() {
             commands::cmd_run(file)
         }
         "check" => {
-            let file = require_arg(&args, 2, "check", "<file.ahs>");
-            commands::cmd_check(file)
+            let json = args.iter().skip(2).any(|a| a == "--json");
+            let file = args
+                .iter()
+                .skip(2)
+                .find(|a| a.as_str() != "--json")
+                .map(String::as_str);
+            let file = match file {
+                Some(f) => f,
+                None => require_arg(&args, args.len(), "check", "<file.ahs> [--json]"),
+            };
+            if json {
+                commands::cmd_check_json(file)
+            } else {
+                commands::cmd_check(file)
+            }
         }
         "build" => {
             let mut file_path = None;
@@ -177,6 +190,7 @@ fn main() {
             let mut target_arg: Option<String> = None;
             let mut tokens: usize = 12;
             let mut group_size: Option<usize> = None;
+            let mut allow_inferred_config = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -216,6 +230,10 @@ fn main() {
                             std::process::exit(1);
                         }
                     }
+                    "--allow-inferred-config" => {
+                        allow_inferred_config = true;
+                        i += 1;
+                    }
                     "--demo" | "demo" => {
                         if target_arg.is_none() {
                             target_arg = Some("--demo".to_string());
@@ -241,7 +259,7 @@ fn main() {
                 }
             }
             let target = target_arg.unwrap_or_else(|| "--demo".to_string());
-            commands::cmd_infer(&target, tokens, group_size)
+            commands::cmd_infer_with(&target, tokens, group_size, allow_inferred_config)
         }
         "quantize" => {
             let mut target_arg: Option<String> = None;

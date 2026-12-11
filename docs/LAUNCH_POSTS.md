@@ -19,7 +19,7 @@ Hi HN! **Ahsare** is an experimental, alpha-quality language core and 1.58-bit A
 - **MCP server:** stdio JSON-RPC, 4 tools, size limits and a directory sandbox.
 
 **Transparent Scope (What does NOT exist):**
-- No package registry, database drivers, web UI framework, JIT, IDE, P2P, quantum or TEE support (the long-term design in `docs/SPECIFICATION.md` is a vision, not a feature list).
+- No package registry, database drivers, web UI framework, JIT, IDE, P2P, quantum or TEE support (the long-term design in `docs/VISION.md` is a vision, not a feature list; `docs/SPECIFICATION.md` describes the language as implemented).
 - No `tokenizer.json` BPE or GGUF importer (`ahsare infer` works on token IDs).
 - No coverage-guided fuzzing or miri; the NEON path is not exercised by local x86 development.
 

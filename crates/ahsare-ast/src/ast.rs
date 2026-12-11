@@ -1,7 +1,8 @@
 //! Core Ahsare AST types and alpha-equivalent De Bruijn semantic hashing.
 
+use crate::limits::{check_string, count_nodes};
 use crate::{CapabilityMask, DimVec, NodeHash};
-use serde::de::{self, Deserializer};
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -44,6 +45,7 @@ where
     T: Deserialize<'de>,
 {
     let _guard = DepthGuard::enter()?;
+    count_nodes(1)?;
     Box::<T>::deserialize(deserializer)
 }
 
@@ -52,7 +54,53 @@ where
     D: Deserializer<'de>,
 {
     let _guard = DepthGuard::enter()?;
-    Vec::<Expr>::deserialize(deserializer)
+    de_counted_vec(deserializer)
+}
+
+/// Deserializes a sequence while charging every element against the node budget.
+///
+/// The declared length is charged before any element is decoded, so a payload that claims
+/// millions of siblings is rejected without allocating them.
+fn de_counted_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct CountedVec<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for CountedVec<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a sequence")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let hint = seq.size_hint();
+            if let Some(n) = hint {
+                count_nodes(n)?;
+            }
+            let mut out = Vec::with_capacity(hint.unwrap_or(0).min(1024));
+            while let Some(item) = seq.next_element::<T>()? {
+                if hint.is_none() {
+                    count_nodes(1)?;
+                }
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_seq(CountedVec(std::marker::PhantomData))
+}
+
+fn de_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    check_string(value.len())?;
+    Ok(value)
 }
 
 /// Ownership discipline for a function parameter.
@@ -91,7 +139,7 @@ pub enum TypeExpr {
     /// Fallible computation returning an `Ok` type or a named error tag.
     Result(
         #[serde(deserialize_with = "de_boxed")] Box<TypeExpr>,
-        String,
+        #[serde(deserialize_with = "de_string")] String,
     ),
 }
 
@@ -122,6 +170,7 @@ pub enum BinOp {
 #[derive(Clone, Eq, PartialEq, Hash, Debug, Serialize, Deserialize)]
 pub struct Param {
     /// Human-readable parameter name (ignored by semantic hashing).
+    #[serde(deserialize_with = "de_string")]
     pub name: String,
     /// Parameter ownership discipline.
     pub ownership: Ownership,
@@ -141,6 +190,7 @@ pub enum Expr {
     /// Reference to a lexical variable via its De Bruijn index (`name` is metadata only).
     LocalVar {
         /// Human-readable variable name (ignored by semantic hashing).
+        #[serde(deserialize_with = "de_string")]
         name: String,
         /// Zero-based De Bruijn lexical binding index.
         debruijn_idx: u32,
@@ -148,6 +198,7 @@ pub enum Expr {
     /// Lexical binding introducing a local variable (`name` is metadata only).
     Let {
         /// Human-readable binding name (ignored by semantic hashing).
+        #[serde(deserialize_with = "de_string")]
         name: String,
         /// Optional explicit type annotation.
         ty: Option<TypeExpr>,
@@ -202,11 +253,13 @@ pub enum Expr {
     /// Reads a replicated mesh state key.
     SyncRead {
         /// Replicated key identifier.
+        #[serde(deserialize_with = "de_string")]
         key: String,
     },
     /// Writes a value to a replicated mesh state key.
     SyncWrite {
         /// Replicated key identifier.
+        #[serde(deserialize_with = "de_string")]
         key: String,
         /// Value expression to persist.
         #[serde(deserialize_with = "de_boxed")]
@@ -229,8 +282,10 @@ impl Expr {
 #[derive(Clone, Eq, PartialEq, Hash, Debug, Serialize, Deserialize)]
 pub struct FnDef {
     /// Human-readable function name (ignored by [`FnDef::semantic_hash`]).
+    #[serde(deserialize_with = "de_string")]
     pub name: String,
     /// Parameter list.
+    #[serde(deserialize_with = "de_counted_vec")]
     pub params: Vec<Param>,
     /// Return type.
     pub return_type: TypeExpr,
@@ -268,8 +323,10 @@ impl FnDef {
 #[derive(Clone, Eq, PartialEq, Hash, Debug, Serialize, Deserialize)]
 pub struct AstModule {
     /// Module name.
+    #[serde(deserialize_with = "de_string")]
     pub name: String,
     /// Functions defined in the module.
+    #[serde(deserialize_with = "de_counted_vec")]
     pub functions: Vec<FnDef>,
 }
 

@@ -6,6 +6,7 @@ mod aot;
 mod aot_dyn;
 mod ast;
 mod case_map;
+mod check_report;
 mod checker;
 mod error;
 mod formatter;
@@ -20,6 +21,7 @@ mod value;
 
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
 pub use aot::{compile_general_native, emit_general_c99, AotBuildReport};
+pub use check_report::{check_report, CHECK_REPORT_VERSION};
 pub use error::LangError;
 pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;

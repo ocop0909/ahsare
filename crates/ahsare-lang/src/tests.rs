@@ -1917,3 +1917,50 @@ fn hot_reload_initializes_new_globals_with_new_functions_and_rolls_back_on_error
     assert!(interp.has_fn("describe"));
     assert!(!interp.has_fn("explode"));
 }
+
+/// Every `ahsare` block in docs/SPECIFICATION.md runs and prints what the document says; every
+/// `ahsare-reject` block fails the static check with the error kind in its first comment.
+#[test]
+fn specification_examples_run_as_documented() {
+    let spec = include_str!("../../../docs/SPECIFICATION.md").replace("\r\n", "\n");
+    let mut runs = 0;
+    let mut rejects = 0;
+    let mut rest = spec.as_str();
+    while let Some(start) = rest.find("```ahsare") {
+        let after = &rest[start + 3..];
+        let header_end = after.find('\n').expect("code fence header");
+        let lang = &after[..header_end];
+        let body_and_more = &after[header_end + 1..];
+        let end = body_and_more.find("```").expect("closing fence");
+        let body = &body_and_more[..end];
+        rest = &body_and_more[end + 3..];
+        match lang {
+            "ahsare" => {
+                let (code, expected) = body
+                    .split_once("# output:\n")
+                    .unwrap_or_else(|| panic!("example without `# output:`:\n{body}"));
+                let expected: Vec<String> = expected
+                    .lines()
+                    .map(|l| l.strip_prefix("# ").unwrap_or(l).to_string())
+                    .collect();
+                let interp = AhsareInterpreter::from_source(code)
+                    .unwrap_or_else(|e| panic!("specification example failed: {e}\n{code}"));
+                assert_eq!(interp.logs(), expected.as_slice(), "\n{code}");
+                runs += 1;
+            }
+            "ahsare-reject" => {
+                let kind = body
+                    .lines()
+                    .next()
+                    .and_then(|l| l.strip_prefix("# "))
+                    .expect("reject block starts with `# kind`");
+                let report = crate::check_report(body, "spec.ahs");
+                assert_eq!(report["ok"], false, "\n{body}");
+                assert_eq!(report["diagnostics"][0]["kind"], kind, "\n{body}\n{report}");
+                rejects += 1;
+            }
+            other => panic!("unknown code block language `{other}`"),
+        }
+    }
+    assert!(runs >= 8 && rejects >= 3, "runs={runs} rejects={rejects}");
+}

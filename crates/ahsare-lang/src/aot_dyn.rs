@@ -312,6 +312,12 @@ impl<'p> Emitter<'p> {
                     }
                 }
                 Stmt::Expr { expr, .. } => self.validate_expr(expr)?,
+                Stmt::Try { line, .. } => {
+                    return Err(unsupported_at(*line, "`try` / `dene` error handling"))
+                }
+                Stmt::Raise { line, .. } => {
+                    return Err(unsupported_at(*line, "`raise` / `fırlat`"))
+                }
             }
         }
         Ok(())
@@ -798,6 +804,11 @@ impl<'p> Emitter<'p> {
                 self.emit_return_value(&v);
                 self.close();
             }
+            // `validate_stmts` rejects these with a line-numbered message before emission.
+            Stmt::Try { line, .. } => {
+                return Err(unsupported_at(*line, "`try` / `dene` error handling"))
+            }
+            Stmt::Raise { line, .. } => return Err(unsupported_at(*line, "`raise` / `fırlat`")),
             Stmt::Expr { expr, .. } => {
                 self.open();
                 let v = self.emit_expr(expr)?;
@@ -1319,16 +1330,5 @@ fn is_place(expr: &Expr) -> bool {
 }
 
 fn stmt_line(stmt: &Stmt) -> usize {
-    match stmt {
-        Stmt::Let { line, .. }
-        | Stmt::Assign { line, .. }
-        | Stmt::CompoundAssign { line, .. }
-        | Stmt::IndexAssign { line, .. }
-        | Stmt::FieldAssign { line, .. }
-        | Stmt::If { line, .. }
-        | Stmt::While { line, .. }
-        | Stmt::For { line, .. }
-        | Stmt::Return { line, .. }
-        | Stmt::Expr { line, .. } => *line,
-    }
+    stmt.line()
 }

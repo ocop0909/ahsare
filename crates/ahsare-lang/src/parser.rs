@@ -584,6 +584,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt_line(&mut self) -> Result<Vec<Stmt>, LangError> {
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "try" || s == "dene")
+            && matches!(self.peek_n(1), TokenKind::Colon)
+        {
+            return Ok(vec![self.parse_try_stmt()?]);
+        }
         if matches!(
             self.peek_kind(),
             TokenKind::Kw(Keyword::If)
@@ -676,6 +681,25 @@ impl<'a> Parser<'a> {
 
     fn parse_single_stmt(&mut self) -> Result<Vec<Stmt>, LangError> {
         let line = self.line();
+        // `raise expr` / `fırlat expr`; the word stays usable as a variable (`raise = 1`).
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "raise" || s == "fırlat")
+            && !matches!(
+                self.peek_n(1),
+                TokenKind::Eq
+                    | TokenKind::PlusEq
+                    | TokenKind::MinusEq
+                    | TokenKind::Dot
+                    | TokenKind::LBracket
+                    | TokenKind::Comma
+                    | TokenKind::Colon
+                    | TokenKind::Newline
+                    | TokenKind::Eof
+            )
+        {
+            self.advance();
+            let value = self.parse_expr()?;
+            return Ok(vec![Stmt::Raise { value, line }]);
+        }
         match self.peek_kind() {
             TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
                 self.advance();
@@ -835,6 +859,37 @@ impl<'a> Parser<'a> {
                 msg: "Invalid assignment target".into(),
             }),
         }
+    }
+
+    /// `try:` body, then `except [name]:` handler (`dene:` / `yakala [ad]:`).
+    fn parse_try_stmt(&mut self) -> Result<Stmt, LangError> {
+        let line = self.line();
+        self.advance(); // try / dene
+        self.expect_kind(&TokenKind::Colon, ":")?;
+        let body = self.parse_stmt_block()?;
+        self.skip_newlines();
+        if !matches!(self.peek_kind(), TokenKind::Ident(s) if s == "except" || s == "yakala") {
+            return Err(LangError::ParseError {
+                line: self.line(),
+                msg: "`try` / `dene` block needs an `except` / `yakala` handler".into(),
+            });
+        }
+        self.advance();
+        let err_name = match self.peek_kind().clone() {
+            TokenKind::Ident(name) => {
+                self.advance();
+                Some(name)
+            }
+            _ => None,
+        };
+        self.expect_kind(&TokenKind::Colon, ":")?;
+        let handler = self.parse_stmt_block()?;
+        Ok(Stmt::Try {
+            body,
+            err_name,
+            handler,
+            line,
+        })
     }
 
     fn parse_if_stmt(&mut self) -> Result<Stmt, LangError> {

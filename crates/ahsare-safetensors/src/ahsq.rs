@@ -1,7 +1,7 @@
 //! Persistent `.ahsq` quantized model format for Ahsare 1.58-bit ternary weights
 //! and verbatim preserved non-2D tensors.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 use ahsare_matrix::{BitMat158, DenseMatF32, MatrixError};
@@ -16,6 +16,193 @@ use crate::{
 pub const AHSQ_MAGIC: &[u8; 8] = b"AHSQ\x01\x00\x00\x00";
 
 const VAL_BATCH: usize = 4;
+
+/// Manifest version written by this crate (adds the optional `model_config` section).
+pub const AHSQ_MANIFEST_VERSION: u64 = 2;
+
+/// Version of the embedded [`AhsqModelConfig`] layout.
+pub const AHSQ_MODEL_CONFIG_VERSION: u32 = 1;
+
+const CFG_KEYS: [&str; 8] = [
+    "ahsare.config_version",
+    "ahsare.num_heads",
+    "ahsare.num_kv_heads",
+    "ahsare.head_dim",
+    "ahsare.rope_theta",
+    "ahsare.rms_eps",
+    "ahsare.max_seq_len",
+    "ahsare.dim",
+];
+
+/// Explicit attention/positional configuration embedded in an `.ahsq` model (manifest v2).
+///
+/// The same hidden width fits many attention layouts, so the head layout is recorded rather
+/// than guessed from tensor shapes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AhsqModelConfig {
+    /// Layout version of this config block ([`AHSQ_MODEL_CONFIG_VERSION`]).
+    pub config_version: u32,
+    /// Number of query attention heads.
+    pub num_heads: usize,
+    /// Number of key/value heads (equal to `num_heads` for plain multi-head attention).
+    pub num_kv_heads: usize,
+    /// Per-head dimension (`dim / num_heads`).
+    pub head_dim: usize,
+    /// RoPE rotary base frequency.
+    pub rope_theta: f32,
+    /// RMSNorm epsilon.
+    pub rms_eps: f32,
+    /// Maximum sequence length the KV-cache is sized for.
+    pub max_seq_len: usize,
+}
+
+impl AhsqModelConfig {
+    /// Checks the structural invariants of the config (independent of any tensor shapes).
+    pub fn validate(&self) -> Result<(), SafeTensorError> {
+        let bad = |m: String| Err(SafeTensorError::InvalidModelConfig(m));
+        if self.config_version != AHSQ_MODEL_CONFIG_VERSION {
+            return bad(format!(
+                "unsupported model config version {}",
+                self.config_version
+            ));
+        }
+        if self.num_heads == 0 || self.num_kv_heads == 0 || self.head_dim == 0 {
+            return bad("num_heads, num_kv_heads and head_dim must be positive".into());
+        }
+        if self.num_kv_heads > self.num_heads || !self.num_heads.is_multiple_of(self.num_kv_heads) {
+            return bad(format!(
+                "num_heads ({}) must be a multiple of num_kv_heads ({})",
+                self.num_heads, self.num_kv_heads
+            ));
+        }
+        if self.max_seq_len == 0 {
+            return bad("max_seq_len must be positive".into());
+        }
+        if !self.rope_theta.is_finite() || self.rope_theta <= 0.0 {
+            return bad(format!("invalid rope_theta: {}", self.rope_theta));
+        }
+        if !self.rms_eps.is_finite() || self.rms_eps <= 0.0 {
+            return bad(format!("invalid rms_eps: {}", self.rms_eps));
+        }
+        Ok(())
+    }
+
+    /// Serializes the config as the manifest `model_config` JSON object.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "config_version": self.config_version,
+            "num_heads": self.num_heads,
+            "num_kv_heads": self.num_kv_heads,
+            "head_dim": self.head_dim,
+            "rope_theta": self.rope_theta,
+            "rms_eps": self.rms_eps,
+            "max_seq_len": self.max_seq_len,
+        })
+    }
+
+    /// Parses and validates a manifest `model_config` JSON object.
+    pub fn from_json(value: &Value) -> Result<Self, SafeTensorError> {
+        let obj = value.as_object().ok_or_else(|| {
+            SafeTensorError::InvalidModelConfig("model_config must be a JSON object".into())
+        })?;
+        let uint = |k: &str| -> Result<usize, SafeTensorError> {
+            obj.get(k)
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| {
+                    SafeTensorError::InvalidModelConfig(format!(
+                        "model_config.{k} missing or not an unsigned integer"
+                    ))
+                })
+        };
+        let float = |k: &str| -> Result<f32, SafeTensorError> {
+            obj.get(k)
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .ok_or_else(|| {
+                    SafeTensorError::InvalidModelConfig(format!(
+                        "model_config.{k} missing or not a number"
+                    ))
+                })
+        };
+        let cfg = Self {
+            config_version: u32::try_from(uint("config_version")?).map_err(|_| {
+                SafeTensorError::InvalidModelConfig("config_version out of range".into())
+            })?,
+            num_heads: uint("num_heads")?,
+            num_kv_heads: uint("num_kv_heads")?,
+            head_dim: uint("head_dim")?,
+            rope_theta: float("rope_theta")?,
+            rms_eps: float("rms_eps")?,
+            max_seq_len: uint("max_seq_len")?,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Encodes the config as `ahsare.*` safetensors `__metadata__` string entries.
+    ///
+    /// `dim` (the hidden width) is carried so a loader can cross-check it against tensor shapes.
+    pub fn to_metadata(&self, dim: usize) -> BTreeMap<String, String> {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "ahsare.config_version".into(),
+            self.config_version.to_string(),
+        );
+        m.insert("ahsare.num_heads".into(), self.num_heads.to_string());
+        m.insert("ahsare.num_kv_heads".into(), self.num_kv_heads.to_string());
+        m.insert("ahsare.head_dim".into(), self.head_dim.to_string());
+        m.insert("ahsare.rope_theta".into(), self.rope_theta.to_string());
+        m.insert("ahsare.rms_eps".into(), self.rms_eps.to_string());
+        m.insert("ahsare.max_seq_len".into(), self.max_seq_len.to_string());
+        m.insert("ahsare.dim".into(), dim.to_string());
+        m
+    }
+
+    /// Reads a config from `ahsare.*` safetensors metadata. `Ok(None)` when no `ahsare.*`
+    /// key is present; an error when the block is present but incomplete or invalid.
+    pub fn from_metadata(meta: &BTreeMap<String, String>) -> Result<Option<Self>, SafeTensorError> {
+        if !CFG_KEYS.iter().any(|k| meta.contains_key(*k)) {
+            return Ok(None);
+        }
+        let get = |k: &str| -> Result<&String, SafeTensorError> {
+            meta.get(k).ok_or_else(|| {
+                SafeTensorError::InvalidModelConfig(format!("metadata key '{k}' is missing"))
+            })
+        };
+        let parse_err = |k: &str| {
+            SafeTensorError::InvalidModelConfig(format!("metadata key '{k}' is not a valid number"))
+        };
+        let uint = |k: &str| -> Result<usize, SafeTensorError> {
+            get(k)?.parse::<usize>().map_err(|_| parse_err(k))
+        };
+        let float = |k: &str| -> Result<f32, SafeTensorError> {
+            get(k)?.parse::<f32>().map_err(|_| parse_err(k))
+        };
+        let cfg = Self {
+            config_version: u32::try_from(uint("ahsare.config_version")?).map_err(|_| {
+                SafeTensorError::InvalidModelConfig("config_version out of range".into())
+            })?,
+            num_heads: uint("ahsare.num_heads")?,
+            num_kv_heads: uint("ahsare.num_kv_heads")?,
+            head_dim: uint("ahsare.head_dim")?,
+            rope_theta: float("ahsare.rope_theta")?,
+            rms_eps: float("ahsare.rms_eps")?,
+            max_seq_len: uint("ahsare.max_seq_len")?,
+        };
+        cfg.validate()?;
+        if let Some(dim) = meta.get("ahsare.dim") {
+            let dim: usize = dim.parse().map_err(|_| parse_err("ahsare.dim"))?;
+            if cfg.num_heads.checked_mul(cfg.head_dim) != Some(dim) {
+                return Err(SafeTensorError::InvalidModelConfig(format!(
+                    "num_heads ({}) * head_dim ({}) does not equal dim ({dim})",
+                    cfg.num_heads, cfg.head_dim
+                )));
+            }
+        }
+        Ok(Some(cfg))
+    }
+}
 
 /// Options controlling 1.58-bit quantization into `.ahsq`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -114,9 +301,28 @@ pub struct AhsqModel {
     quantized: Vec<AhsqQuantizedLayer>,
     preserved: Vec<AhsqPreservedTensor>,
     payload_fnv64: u64,
+    model_config: Option<AhsqModelConfig>,
 }
 
 impl AhsqModel {
+    /// Explicit model config embedded in the archive (`None` for legacy v1 archives or
+    /// archives quantized without one).
+    pub fn model_config(&self) -> Option<&AhsqModelConfig> {
+        self.model_config.as_ref()
+    }
+
+    /// Returns this model with `config` embedded (validated).
+    pub fn with_model_config(mut self, config: AhsqModelConfig) -> Result<Self, SafeTensorError> {
+        config.validate()?;
+        self.model_config = Some(config);
+        Ok(self)
+    }
+
+    /// Re-encodes this model as an `.ahsq` archive (current manifest version).
+    pub fn to_bytes(&self) -> Result<Vec<u8>, SafeTensorError> {
+        encode_ahsq(&self.quantized, &self.preserved, self.model_config.as_ref())
+    }
+
     /// Parses, checksum-verifies, and validates an `.ahsq` binary buffer.
     pub fn load(bytes: &[u8]) -> Result<Self, SafeTensorError> {
         if bytes.len() < 8 {
@@ -174,11 +380,21 @@ impl AhsqModel {
                 "missing or invalid manifest 'format'".into(),
             ));
         }
-        if obj.get("version").and_then(Value::as_u64) != Some(1) {
+        let manifest_version = obj.get("version").and_then(Value::as_u64);
+        if !matches!(manifest_version, Some(1) | Some(AHSQ_MANIFEST_VERSION)) {
             return Err(SafeTensorError::InvalidAhsqFormat(
                 "unsupported AHSQ manifest version".into(),
             ));
         }
+        let model_config = match obj.get("model_config") {
+            None => None,
+            Some(_) if manifest_version == Some(1) => {
+                return Err(SafeTensorError::InvalidAhsqFormat(
+                    "model_config is not allowed in a version 1 manifest".into(),
+                ));
+            }
+            Some(v) => Some(AhsqModelConfig::from_json(v)?),
+        };
 
         let payload_len_u64 = u64::from_le_bytes(
             bytes[manifest_end..payload_len_end]
@@ -410,6 +626,7 @@ impl AhsqModel {
             quantized,
             preserved,
             payload_fnv64: expected_fnv64,
+            model_config,
         })
     }
 
@@ -563,7 +780,10 @@ pub fn quantize_safetensors_to_ahsq(
     }
 
     let file = SafeTensorFile::parse(bytes)?;
-    let mut acc = QuantizeReportAccumulator::default();
+    let mut acc = QuantizeReportAccumulator {
+        model_config: AhsqModelConfig::from_metadata(file.metadata())?,
+        ..Default::default()
+    };
 
     for (idx, info) in file.tensors().iter().enumerate() {
         let source_bytes = info.data_offsets.1 - info.data_offsets.0;
@@ -669,6 +889,7 @@ pub(crate) fn preserve_tensor(
 
 #[derive(Default)]
 pub(crate) struct QuantizeReportAccumulator {
+    pub(crate) model_config: Option<AhsqModelConfig>,
     pub(crate) quantized_layers: Vec<AhsqQuantizedLayer>,
     pub(crate) preserved_tensors: Vec<AhsqPreservedTensor>,
     pub(crate) layer_stats: Vec<QuantizedLayerStats>,
@@ -714,7 +935,11 @@ impl QuantizeReportAccumulator {
         self,
         input_working_bytes: usize,
     ) -> Result<(Vec<u8>, QuantizedModelReport), SafeTensorError> {
-        let ahsq_bytes = encode_ahsq(&self.quantized_layers, &self.preserved_tensors)?;
+        let ahsq_bytes = encode_ahsq(
+            &self.quantized_layers,
+            &self.preserved_tensors,
+            self.model_config.as_ref(),
+        )?;
 
         // Verify encoded archive reloads cleanly with matching layer/tensor counts and checksum.
         let reloaded = AhsqModel::load(&ahsq_bytes)?;
@@ -1058,6 +1283,7 @@ const fn decode_2bit(code: u8) -> i8 {
 pub(crate) fn encode_ahsq(
     quantized: &[AhsqQuantizedLayer],
     preserved: &[AhsqPreservedTensor],
+    model_config: Option<&AhsqModelConfig>,
 ) -> Result<Vec<u8>, SafeTensorError> {
     let mut payload = Vec::new();
     let mut q_entries = Vec::with_capacity(quantized.len());
@@ -1101,13 +1327,17 @@ pub(crate) fn encode_ahsq(
     }
 
     let payload_fnv64 = fnv1a_64(&payload);
-    let manifest_json = json!({
+    let mut manifest_json = json!({
         "format": "ahsq",
-        "version": 1,
+        "version": AHSQ_MANIFEST_VERSION,
         "payload_fnv64": payload_fnv64,
         "quantized_layers": q_entries,
         "preserved_tensors": p_entries,
     });
+    if let Some(cfg) = model_config {
+        cfg.validate()?;
+        manifest_json["model_config"] = cfg.to_json();
+    }
     let manifest = serde_json::to_vec(&manifest_json)
         .map_err(|e| SafeTensorError::InvalidJson(e.to_string()))?;
 
@@ -1459,7 +1689,8 @@ mod tests {
             let p = model.get_preserved_tensor("t").unwrap();
             assert_eq!((p.dtype, p.raw_bytes.as_slice()), (dtype, raw.as_slice()));
             // Re-encoding the loaded model reproduces the identical archive.
-            let again = encode_ahsq(model.quantized_layers(), model.preserved_tensors()).unwrap();
+            let again =
+                encode_ahsq(model.quantized_layers(), model.preserved_tensors(), None).unwrap();
             assert_eq!(again, ahsq_bytes, "{}", dtype.as_str());
         }
     }
@@ -1654,6 +1885,7 @@ mod tests {
             quantized: vec![layer],
             preserved: Vec::new(),
             payload_fnv64: 0,
+            model_config: None,
         };
         let x = vec![1.0_f32; 4];
         assert!(make(good.clone()).forward_linear("l", &x, 1).is_ok());

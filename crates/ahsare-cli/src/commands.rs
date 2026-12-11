@@ -40,7 +40,7 @@ pub fn print_help() {
     println!("Usage:");
     println!("  ahsare run <file.ahs>                    Execute an Ahsare program");
     println!(
-        "  ahsare check <file.ahs>                  Verify types, units, secrets, and capabilities"
+        "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run)"
     );
     println!(
         "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)"
@@ -66,7 +66,7 @@ pub fn print_help() {
     println!("                                           No adapter prints SKIPPED and exits 0; --require-gpu (or");
     println!("                                           AHSARE_REQUIRE_GPU=1) makes a skip exit non-zero");
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
-    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G]");
+    println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
     println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive]");
     println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
@@ -126,6 +126,23 @@ pub fn cmd_check(file_path: &str) -> Result<()> {
     println!("  Semantic Hash: 0x{sem_hex}");
     println!("  Functions: {}", module.functions.len());
     Ok(())
+}
+
+/// `ahsare check --json`: static check report on stdout (the program is not executed). Exits
+/// with an error when the report has diagnostics, after printing it.
+pub fn cmd_check_json(file_path: &str) -> Result<()> {
+    let source = read_source_file(file_path)?;
+    let report = ahsare_lang::check_report(&source, file_path);
+    let text = serde_json::to_string_pretty(&report)
+        .map_err(|e| CliError::InvalidArgs(format!("cannot encode the check report: {e}")))?;
+    println!("{text}");
+    if report["ok"] == serde_json::Value::Bool(true) {
+        Ok(())
+    } else {
+        Err(CliError::Diagnostic(format!(
+            "check failed for '{file_path}' (see the JSON diagnostics)"
+        )))
+    }
 }
 
 /// Executes a general-purpose Ahsare program using the interpreter.
@@ -641,7 +658,14 @@ pub fn cmd_sysinfo() -> Result<()> {
 
 /// Runs end-to-end Transformer inference on `--demo` (with FP32 vs `.ahsq` parity evaluation)
 /// or on a pre-quantized `<model.ahsq>` checkpoint.
-pub fn cmd_infer(path_or_demo: &str, tokens: usize, group_size: Option<usize>) -> Result<()> {
+/// `allow_inferred_config` accepts archives without an embedded model config (attention
+/// heads are then guessed from the hidden width, which can be wrong).
+pub fn cmd_infer_with(
+    path_or_demo: &str,
+    tokens: usize,
+    group_size: Option<usize>,
+    allow_inferred_config: bool,
+) -> Result<()> {
     if tokens == 0 {
         return Err(CliError::InvalidArgs("tokens must be >= 1".into()));
     }
@@ -714,8 +738,12 @@ pub fn cmd_infer(path_or_demo: &str, tokens: usize, group_size: Option<usize>) -
     }
     let bytes = std::fs::read(path)?;
     let model = AhsqModel::load(&bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    let cfg = TransformerConfig::infer_from_ahsq(&model)
-        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let cfg = if allow_inferred_config {
+        TransformerConfig::infer_from_ahsq_with(&model, true)
+    } else {
+        TransformerConfig::infer_from_ahsq(&model)
+    }
+    .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let runner = TransformerRunner::from_ahsq(&model, cfg.clone())
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let gen = runner
@@ -1167,8 +1195,8 @@ mod tests {
 
     #[test]
     fn test_cmd_infer_demo_and_ahsq_roundtrip() {
-        cmd_infer("--demo", 8, None).unwrap();
-        cmd_infer("--demo", 8, Some(32)).unwrap();
+        cmd_infer_with("--demo", 8, None, false).unwrap();
+        cmd_infer_with("--demo", 8, Some(32), false).unwrap();
 
         let tmp = std::env::temp_dir().join(format!("ahsare_infer_cli_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1194,7 +1222,36 @@ mod tests {
             .is_some());
         assert!(loaded.get_preserved_tensor("lm_head.weight").is_some());
 
-        cmd_infer(ahsq_path.to_str().unwrap(), 6, None).unwrap();
+        cmd_infer_with(ahsq_path.to_str().unwrap(), 6, None, false).unwrap();
+
+        // Without the `ahsare.*` model metadata the archive has no embedded config: inference
+        // refuses to guess the head count unless asked to.
+        let parsed = ahsare_safetensors::SafeTensorFile::parse(&st_bytes).unwrap();
+        let plain: Vec<(&str, ahsare_safetensors::TensorDType, &[usize], &[u8])> = parsed
+            .tensors()
+            .iter()
+            .map(|t| {
+                (
+                    t.name.as_str(),
+                    t.dtype,
+                    t.shape.as_slice(),
+                    parsed.tensor_raw_bytes(&t.name).unwrap(),
+                )
+            })
+            .collect();
+        let plain_st = tmp.join("plain.safetensors");
+        let plain_ahsq = tmp.join("plain.ahsq");
+        std::fs::write(&plain_st, ahsare_safetensors::encode_safetensors(&plain)).unwrap();
+        cmd_quantize(
+            plain_st.to_str().unwrap(),
+            Some(plain_ahsq.to_str().unwrap()),
+            None,
+            true,
+        )
+        .unwrap();
+        let err = cmd_infer_with(plain_ahsq.to_str().unwrap(), 4, None, false).unwrap_err();
+        assert!(err.to_string().contains("config"), "{err}");
+        cmd_infer_with(plain_ahsq.to_str().unwrap(), 4, None, true).unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

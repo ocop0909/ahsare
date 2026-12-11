@@ -181,10 +181,28 @@ fn validate_type_ann(
     }
 }
 
+thread_local! {
+    /// Line of the declaration or statement the checker examined last; an error raised by
+    /// [`check_program`] belongs to it (used by `ahsare check --json`).
+    static LAST_LINE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_line(line: usize) {
+    LAST_LINE.with(|l| l.set(line));
+}
+
+/// Source line of the declaration or statement the most recent [`check_program`] call on this
+/// thread examined last (0 if none).
+pub(crate) fn last_checked_line() -> usize {
+    LAST_LINE.with(|l| l.get())
+}
+
 /// Validates symbols, capabilities, dimensional algebra, and secret non-leakage.
 pub fn check_program(program: &Program) -> Result<(), LangError> {
+    note_line(0);
     let mut model_names: HashSet<String> = HashSet::new();
     for m in &program.models {
+        note_line(m.line);
         if !model_names.insert(m.name.clone()) {
             return Err(LangError::RuntimeError(format!(
                 "Duplicate model declaration `{}`",
@@ -198,6 +216,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
 
     let mut user_fn_names: HashSet<&str> = HashSet::new();
     for f in &program.functions {
+        note_line(f.line);
         if !user_fn_names.insert(f.name.as_str()) {
             return Err(LangError::RuntimeError(format!(
                 "Duplicate function declaration `{}`",
@@ -257,6 +276,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
 
     // Check model field declarations and default expressions
     for m in &program.models {
+        note_line(m.line);
         let mut fields = HashMap::new();
         // Field defaults run at every instantiation site, in whatever context instantiates the
         // model, so they must be pure: otherwise a pure function could reach `file_read` or a
@@ -317,6 +337,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
     };
 
     for g in &program.globals {
+        note_line(g.line);
         if let Some(ann) = &g.ty {
             validate_type_ann(ann, &model_names, g.line)?;
         }
@@ -334,6 +355,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
 
     // Pre-register direct state declarations inside `sayfa` / `page` / `view` / `ekran`
     for v in &program.views {
+        note_line(v.line);
         let mut view_init_checker = Checker {
             fn_sigs: &fn_sigs,
             models: &models,
@@ -348,6 +370,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
 
     // Check functions
     for f in &program.functions {
+        note_line(f.line);
         let mut checker = Checker {
             fn_sigs: &fn_sigs,
             models: &models,
@@ -369,6 +392,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
 
     // Check views (host-level UI capability context)
     for v in &program.views {
+        note_line(v.line);
         let mut checker = Checker {
             fn_sigs: &fn_sigs,
             models: &models,
@@ -383,6 +407,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
 
     // Check routes (host-level endpoint context)
     for r in &program.routes {
+        note_line(r.line);
         let mut checker = Checker {
             fn_sigs: &fn_sigs,
             models: &models,
@@ -476,6 +501,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) -> Result<Option<StaticType>, LangError> {
+        note_line(stmt.line());
         match stmt {
             Stmt::Let {
                 name, ty, value, ..
@@ -552,6 +578,34 @@ impl<'a> Checker<'a> {
                     self.scopes.push(HashMap::new());
                     let _ = self.check_stmts(else_body)?;
                     self.scopes.pop();
+                }
+                Ok(None)
+            }
+            Stmt::Try {
+                body,
+                err_name,
+                handler,
+                ..
+            } => {
+                self.scopes.push(HashMap::new());
+                let _ = self.check_stmts(body)?;
+                self.scopes.pop();
+                let mut frame = HashMap::new();
+                if let Some(name) = err_name {
+                    frame.insert(name.clone(), StaticType::Str);
+                }
+                self.scopes.push(frame);
+                let _ = self.check_stmts(handler)?;
+                self.scopes.pop();
+                Ok(None)
+            }
+            Stmt::Raise { value, .. } => {
+                let ty = self.check_expr(value)?;
+                if ty.contains_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot `raise` / `fırlat` a secret value (the message is observable)"
+                            .into(),
+                    ));
                 }
                 Ok(None)
             }

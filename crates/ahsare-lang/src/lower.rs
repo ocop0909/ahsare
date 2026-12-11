@@ -246,6 +246,31 @@ fn lower_stmts(
                 env.truncate(saved);
                 lowered.push(AstExpr::Block(vec![it, b]));
             }
+            surf::Stmt::Try {
+                body,
+                err_name,
+                handler,
+                ..
+            } => {
+                let b = lower_stmts(body, env, globals, fn_hashes);
+                let saved = env.len();
+                if let Some(name) = err_name {
+                    env.push(name.clone());
+                }
+                let h = lower_stmts(handler, env, globals, fn_hashes);
+                env.truncate(saved);
+                lowered.push(AstExpr::Call {
+                    target_hash: NodeHash::from_blake3(b"__try"),
+                    args: vec![b, AstExpr::BoolLit(err_name.is_some()), h],
+                });
+            }
+            surf::Stmt::Raise { value, .. } => {
+                let v = lower_expr(value, env, globals, fn_hashes);
+                lowered.push(AstExpr::Call {
+                    target_hash: NodeHash::from_blake3(b"__raise"),
+                    args: vec![v],
+                });
+            }
             surf::Stmt::IndexAssign {
                 target,
                 index,
@@ -660,6 +685,20 @@ fn erase_stmt_lines(stmt: &mut surf::Stmt) {
             *line = 0;
             erase_expr_lines(cond);
             erase_stmts_lines(body);
+        }
+        surf::Stmt::Try {
+            body,
+            handler,
+            line,
+            ..
+        } => {
+            *line = 0;
+            erase_stmts_lines(body);
+            erase_stmts_lines(handler);
+        }
+        surf::Stmt::Raise { value, line } => {
+            *line = 0;
+            erase_expr_lines(value);
         }
         surf::Stmt::For {
             iter, body, line, ..

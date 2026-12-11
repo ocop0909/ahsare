@@ -7,10 +7,12 @@ use std::time::Instant;
 use ahsare_matrix::{silu, BitMat158, DenseMatF32};
 
 use crate::ahsq::{
-    error_metrics, group_scaled_matmul, quantize_safetensors_to_ahsq, AhsqModel,
-    AhsqQuantizedLayer, QuantizeOptions,
+    error_metrics, group_scaled_matmul, quantize_safetensors_to_ahsq, AhsqModel, AhsqModelConfig,
+    AhsqQuantizedLayer, QuantizeOptions, AHSQ_MODEL_CONFIG_VERSION,
 };
-use crate::{encode_f32_le, encode_safetensors, SafeTensorError, SafeTensorFile, TensorDType};
+use crate::{
+    encode_f32_le, encode_safetensors_with_metadata, SafeTensorError, SafeTensorFile, TensorDType,
+};
 
 /// Architectural hyperparameters for a Llama-style Transformer model.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,8 +90,58 @@ impl TransformerConfig {
         Ok(())
     }
 
-    /// Infers a [`TransformerConfig`] directly from tensor shapes inside a loaded [`AhsqModel`].
+    /// Environment variable that opts into the legacy head-count guess for `.ahsq` archives
+    /// that carry no embedded model config (set to `1`).
+    pub const ALLOW_INFERRED_ENV: &'static str = "AHSARE_ALLOW_INFERRED_CONFIG";
+
+    /// Builds the explicit [`AhsqModelConfig`] describing this configuration.
+    pub fn to_ahsq_model_config(&self) -> AhsqModelConfig {
+        AhsqModelConfig {
+            config_version: AHSQ_MODEL_CONFIG_VERSION,
+            num_heads: self.num_heads,
+            num_kv_heads: self.num_heads,
+            head_dim: self.dim / self.num_heads.max(1),
+            rope_theta: self.rope_theta,
+            rms_eps: self.rms_eps,
+            max_seq_len: self.max_seq_len,
+        }
+    }
+
+    /// Returns the `ahsare.*` safetensors `__metadata__` entries that embed this config on quantization.
+    pub fn safetensors_metadata(&self) -> std::collections::BTreeMap<String, String> {
+        self.to_ahsq_model_config().to_metadata(self.dim)
+    }
+
+    /// Derives a [`TransformerConfig`] from an [`AhsqModel`].
+    ///
+    /// The head layout, RoPE theta, norm epsilon and sequence length come from the model's
+    /// embedded config. Archives without one (legacy v1 files, or files quantized from
+    /// safetensors lacking `ahsare.*` metadata) are **refused** unless the environment variable
+    /// [`Self::ALLOW_INFERRED_ENV`] is `1`; use [`Self::infer_from_ahsq_with`] for an explicit
+    /// opt-in from code.
     pub fn infer_from_ahsq(model: &AhsqModel) -> Result<Self, SafeTensorError> {
+        let allow = std::env::var(Self::ALLOW_INFERRED_ENV)
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        Self::infer_from_ahsq_with(model, allow)
+    }
+
+    /// Like [`Self::infer_from_ahsq`] with an explicit `allow_inferred` opt-in. When the archive
+    /// has no embedded config and `allow_inferred` is true, the head count is guessed from the
+    /// hidden width and a warning is written to stderr.
+    pub fn infer_from_ahsq_with(
+        model: &AhsqModel,
+        allow_inferred: bool,
+    ) -> Result<Self, SafeTensorError> {
+        let embedded = model.model_config();
+        if embedded.is_none() && !allow_inferred {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "this .ahsq archive has no embedded model config (head count, rope theta, \
+                 norm epsilon); re-quantize it with config metadata or set {}=1 to accept a \
+                 guessed configuration",
+                Self::ALLOW_INFERRED_ENV
+            )));
+        }
         let (vocab_size, dim) = ahsq_tensor_shape_2d(model, "model.embed_tokens.weight")?;
         let (gate_rows, hidden_dim) =
             ahsq_tensor_shape_2d(model, "model.layers.0.mlp.gate_proj.weight")?;
@@ -114,23 +166,50 @@ impl TransformerConfig {
             ));
         }
 
-        let num_heads = if dim % 16 == 0 && dim / 16 <= 8 {
-            dim / 16
-        } else if dim % 64 == 0 {
-            dim / 64
+        let cfg = if let Some(mc) = embedded {
+            if mc.num_heads.checked_mul(mc.head_dim) != Some(dim) {
+                return Err(SafeTensorError::InvalidModelConfig(format!(
+                    "embedded config num_heads ({}) * head_dim ({}) does not match hidden dim ({dim})",
+                    mc.num_heads, mc.head_dim
+                )));
+            }
+            if mc.num_kv_heads != mc.num_heads {
+                return Err(SafeTensorError::InvalidModelConfig(format!(
+                    "grouped-query attention (num_kv_heads {} != num_heads {}) is not supported by this runner",
+                    mc.num_kv_heads, mc.num_heads
+                )));
+            }
+            Self {
+                vocab_size,
+                dim,
+                hidden_dim,
+                num_layers,
+                num_heads: mc.num_heads,
+                max_seq_len: mc.max_seq_len,
+                rope_theta: mc.rope_theta,
+                rms_eps: mc.rms_eps,
+            }
         } else {
-            1
-        };
-
-        let cfg = Self {
-            vocab_size,
-            dim,
-            hidden_dim,
-            num_layers,
-            num_heads,
-            max_seq_len: 128,
-            rope_theta: 10_000.0,
-            rms_eps: 1e-5,
+            let num_heads = if dim % 16 == 0 && dim / 16 <= 8 {
+                dim / 16
+            } else if dim % 64 == 0 {
+                dim / 64
+            } else {
+                1
+            };
+            eprintln!(
+                "warning: .ahsq archive has no embedded model config; num_heads={num_heads} was GUESSED from hidden dim {dim} (rope_theta=10000, rms_eps=1e-5, max_seq_len=128 are defaults)"
+            );
+            Self {
+                vocab_size,
+                dim,
+                hidden_dim,
+                num_layers,
+                num_heads,
+                max_seq_len: 128,
+                rope_theta: 10_000.0,
+                rms_eps: 1e-5,
+            }
         };
         cfg.validate()?;
         Ok(cfg)
@@ -731,7 +810,7 @@ pub fn write_demo_transformer_safetensors(cfg: &TransformerConfig) -> Vec<u8> {
             )
         })
         .collect();
-    encode_safetensors(&refs)
+    encode_safetensors_with_metadata(&refs, &cfg.safetensors_metadata())
 }
 
 /// Comprehensive FP32 vs `.ahsq` quantized inference quality, throughput, and size report.
@@ -1457,5 +1536,88 @@ mod tests {
         let full_runner = TransformerRunner::from_ahsq(&full_model, full_cfg).unwrap();
         let full_gen = full_runner.generate_greedy(&prompt, gen_tokens).unwrap();
         assert_eq!(full_gen.generated_tokens.len(), gen_tokens);
+    }
+
+    /// Rewrites a current-format archive as a legacy v1 manifest (no `model_config`).
+    fn downgrade_to_v1(bytes: &[u8], keep_config: bool) -> Vec<u8> {
+        let manifest_len = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
+        let manifest_end = 16 + manifest_len;
+        let mut root: serde_json::Value = serde_json::from_slice(&bytes[16..manifest_end]).unwrap();
+        root["version"] = serde_json::json!(1);
+        if !keep_config {
+            root.as_object_mut().unwrap().remove("model_config");
+        }
+        let manifest = serde_json::to_vec(&root).unwrap();
+        let mut out = Vec::new();
+        out.extend_from_slice(&bytes[..8]);
+        out.extend_from_slice(&(manifest.len() as u64).to_le_bytes());
+        out.extend_from_slice(&manifest);
+        out.extend_from_slice(&bytes[manifest_end..]);
+        out
+    }
+
+    fn quantized_demo(cfg: &TransformerConfig) -> Vec<u8> {
+        let st = write_demo_transformer_safetensors(cfg);
+        quantize_safetensors_to_ahsq(&st, QuantizeOptions::llm_default())
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn same_width_with_different_heads_round_trips_its_own_head_count() {
+        for heads in [2usize, 4, 1] {
+            let mut cfg = TransformerConfig::demo_micro();
+            cfg.num_heads = heads;
+            cfg.rope_theta = 500_000.0;
+            cfg.rms_eps = 1e-6;
+            cfg.max_seq_len = 96;
+            assert_eq!(cfg.dim, 64);
+            let bytes = quantized_demo(&cfg);
+            let model = AhsqModel::load(&bytes).unwrap();
+            let mc = model.model_config().expect("config embedded");
+            assert_eq!(mc.num_heads, heads);
+            assert_eq!(mc.head_dim, 64 / heads);
+            assert_eq!(
+                TransformerConfig::infer_from_ahsq_with(&model, false).unwrap(),
+                cfg
+            );
+            // Re-encoding keeps the config.
+            let again = AhsqModel::load(&model.to_bytes().unwrap()).unwrap();
+            assert_eq!(again.model_config(), model.model_config());
+        }
+    }
+
+    #[test]
+    fn legacy_v1_archive_loads_but_inference_config_is_refused_unless_opted_in() {
+        let cfg = TransformerConfig::demo_micro();
+        let legacy = downgrade_to_v1(&quantized_demo(&cfg), false);
+        let model = AhsqModel::load(&legacy).unwrap();
+        assert!(model.model_config().is_none());
+        let err = TransformerConfig::infer_from_ahsq_with(&model, false).unwrap_err();
+        assert!(
+            err.to_string().contains("no embedded model config"),
+            "{err}"
+        );
+        let guessed = TransformerConfig::infer_from_ahsq_with(&model, true).unwrap();
+        assert_eq!(guessed.num_heads, 4);
+        assert!(TransformerRunner::from_ahsq(&model, guessed).is_ok());
+    }
+
+    #[test]
+    fn model_config_inside_v1_manifest_or_inconsistent_with_dim_is_rejected() {
+        let cfg = TransformerConfig::demo_micro();
+        let bytes = quantized_demo(&cfg);
+        assert!(AhsqModel::load(&downgrade_to_v1(&bytes, true)).is_err());
+
+        let model = AhsqModel::load(&bytes).unwrap();
+        let mut mc = cfg.to_ahsq_model_config();
+        mc.head_dim = 8; // 4 * 8 != 64
+        let bad = model.with_model_config(mc).unwrap();
+        assert!(TransformerConfig::infer_from_ahsq_with(&bad, false).is_err());
+        let mut gqa = cfg.to_ahsq_model_config();
+        gqa.num_kv_heads = 2;
+        let gqa_model = bad.with_model_config(gqa).unwrap();
+        let err = TransformerConfig::infer_from_ahsq_with(&gqa_model, false).unwrap_err();
+        assert!(err.to_string().contains("grouped-query"), "{err}");
     }
 }

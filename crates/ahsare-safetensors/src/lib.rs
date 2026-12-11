@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use thiserror::Error;
 
 pub use ahsq::{
-    quantize_safetensors_to_ahsq, AhsqModel, AhsqPreservedTensor, AhsqQuantizedLayer,
-    QuantizeOptions, AHSQ_MAGIC,
+    quantize_safetensors_to_ahsq, AhsqModel, AhsqModelConfig, AhsqPreservedTensor,
+    AhsqQuantizedLayer, QuantizeOptions, AHSQ_MAGIC,
 };
 pub use float_conv::{bf16_bits_to_f32, f16_bits_to_f32, f32_to_bf16_bits, f32_to_f16_bits};
 pub use sharded::{quantize_sharded_safetensors_dir, write_demo_sharded_safetensors_dir};
@@ -258,6 +258,7 @@ pub struct TensorInfo {
 pub struct SafeTensorFile<'a> {
     tensors: Vec<TensorInfo>,
     payload: &'a [u8],
+    metadata: BTreeMap<String, String>,
 }
 
 impl<'a> SafeTensorFile<'a> {
@@ -305,10 +306,18 @@ impl<'a> SafeTensorFile<'a> {
         }
 
         let mut tensors = Vec::with_capacity(entries.len());
+        let mut metadata = BTreeMap::new();
 
         for (name, val) in entries {
             if name == "__metadata__" {
                 validate_metadata(val)?;
+                if let Some(map) = val.as_object() {
+                    for (k, v) in map {
+                        if let Some(text) = v.as_str() {
+                            metadata.insert(k.clone(), text.to_string());
+                        }
+                    }
+                }
                 continue;
             }
 
@@ -352,7 +361,16 @@ impl<'a> SafeTensorFile<'a> {
             )));
         }
 
-        Ok(Self { tensors, payload })
+        Ok(Self {
+            tensors,
+            payload,
+            metadata,
+        })
+    }
+
+    /// Returns the string-to-string `__metadata__` entries of the archive (empty if absent).
+    pub fn metadata(&self) -> &BTreeMap<String, String> {
+        &self.metadata
     }
 
     /// Returns metadata descriptors for all tensors, ordered by their payload offset.
@@ -579,7 +597,22 @@ fn parse_tensor_entry(
 /// Panics if any tensor's raw byte length does not equal `product(shape) * dtype.byte_size()`,
 /// if two tensors share a name, or if a tensor is named `__metadata__`.
 pub fn encode_safetensors(tensors: &[(&str, TensorDType, &[usize], &[u8])]) -> Vec<u8> {
+    encode_safetensors_with_metadata(tensors, &BTreeMap::new())
+}
+
+/// Like [`encode_safetensors`] but also writes a string-to-string `__metadata__` header entry
+/// (omitted when `metadata` is empty).
+///
+/// # Panics
+/// Same conditions as [`encode_safetensors`].
+pub fn encode_safetensors_with_metadata(
+    tensors: &[(&str, TensorDType, &[usize], &[u8])],
+    metadata: &BTreeMap<String, String>,
+) -> Vec<u8> {
     let mut header_map = BTreeMap::new();
+    if !metadata.is_empty() {
+        header_map.insert("__metadata__", json!(metadata));
+    }
     let mut offset = 0usize;
     let mut payload_len = 0usize;
 

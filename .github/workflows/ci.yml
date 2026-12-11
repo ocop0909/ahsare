@@ -24,6 +24,8 @@ jobs:
         run: bash -n scripts/install.sh
       - name: Installer tests (fake local release)
         run: python3 scripts/test_install.py
+      - name: PyTorch comparison script tests (no torch needed)
+        run: python3 scripts/test_bench_pytorch.py
 
   dependency-audit:
     runs-on: ubuntu-latest

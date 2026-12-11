@@ -530,3 +530,146 @@ fn decode_ahsr_rejects_pathologically_deep_nesting_instead_of_overflowing_the_st
         Err(AstError::Serialization(_))
     ));
 }
+
+fn wrap_payload(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(AHSR_MAGIC);
+    out.extend_from_slice(blake3::hash(payload).as_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Module "" with one function whose body is `Block([QubitNew; claimed])` backed by `actual` elements.
+fn wide_block_bytes(claimed: u64, actual: usize) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&0u64.to_le_bytes()); // module name
+    payload.extend_from_slice(&1u64.to_le_bytes()); // one function
+    payload.extend_from_slice(&0u64.to_le_bytes()); // fn name
+    payload.extend_from_slice(&0u64.to_le_bytes()); // no params
+    payload.extend_from_slice(&3u32.to_le_bytes()); // return type Unit
+    payload.extend_from_slice(&0u64.to_le_bytes()); // capabilities
+    payload.extend_from_slice(&16u32.to_le_bytes()); // Expr::Block
+    payload.extend_from_slice(&claimed.to_le_bytes());
+    for _ in 0..actual {
+        payload.extend_from_slice(&11u32.to_le_bytes()); // Expr::QubitNew
+    }
+    wrap_payload(&payload)
+}
+
+#[test]
+fn decode_budget_rejects_wide_shallow_node_bombs() {
+    let limits = DecodeLimits {
+        max_nodes: 1_000,
+        ..DecodeLimits::DEFAULT
+    };
+    assert!(AstModule::decode_with_limits(&wide_block_bytes(900, 900), &limits).is_ok());
+    assert_eq!(
+        AstModule::decode_with_limits(&wide_block_bytes(5_000, 5_000), &limits),
+        Err(AstError::LimitExceeded {
+            limit: "max_nodes",
+            max: 1_000
+        })
+    );
+    // A payload that merely claims an astronomically long sequence is refused up front.
+    assert_eq!(
+        AstModule::decode_with_limits(&wide_block_bytes(1 << 40, 0), &limits),
+        Err(AstError::LimitExceeded {
+            limit: "max_nodes",
+            max: 1_000
+        })
+    );
+    // The default budget rejects it too, and a raised budget accepts the same bytes.
+    let wide = wide_block_bytes(1_500_000, 1_500_000);
+    assert!(matches!(
+        AstModule::decode_ahsr(&wide),
+        Err(AstError::LimitExceeded {
+            limit: "max_nodes",
+            ..
+        })
+    ));
+    let raised = DecodeLimits {
+        max_nodes: 2_000_000,
+        ..DecodeLimits::DEFAULT
+    };
+    assert!(AstModule::decode_with_limits(&wide, &raised).is_ok());
+    // The counter is per decode: a later small decode is unaffected.
+    assert!(AstModule::decode_with_limits(&wide_block_bytes(10, 10), &limits).is_ok());
+}
+
+#[test]
+fn decode_budget_rejects_oversized_input_before_hashing() {
+    let bytes = wide_block_bytes(100, 100);
+    let limits = DecodeLimits {
+        max_input_bytes: bytes.len() - 1,
+        ..DecodeLimits::DEFAULT
+    };
+    assert_eq!(
+        AstModule::decode_with_limits(&bytes, &limits),
+        Err(AstError::LimitExceeded {
+            limit: "max_input_bytes",
+            max: bytes.len() - 1
+        })
+    );
+    let exact = DecodeLimits {
+        max_input_bytes: bytes.len(),
+        ..DecodeLimits::DEFAULT
+    };
+    assert!(AstModule::decode_with_limits(&bytes, &exact).is_ok());
+    // Even a corrupted checksum is reported as a size violation first.
+    let mut corrupt = bytes.clone();
+    corrupt[10] ^= 0xFF;
+    assert!(matches!(
+        AstModule::decode_with_limits(&corrupt, &limits),
+        Err(AstError::LimitExceeded { .. })
+    ));
+}
+
+#[test]
+fn decode_budget_rejects_oversized_strings() {
+    let module = AstModule {
+        name: "x".repeat(100),
+        functions: vec![],
+    };
+    let bytes = module.encode_ahsr().unwrap();
+    let tight = DecodeLimits {
+        max_string_bytes: 99,
+        ..DecodeLimits::DEFAULT
+    };
+    assert_eq!(
+        AstModule::decode_with_limits(&bytes, &tight),
+        Err(AstError::LimitExceeded {
+            limit: "max_string_bytes",
+            max: 99
+        })
+    );
+    let exact = DecodeLimits {
+        max_string_bytes: 100,
+        ..DecodeLimits::DEFAULT
+    };
+    assert_eq!(AstModule::decode_with_limits(&bytes, &exact), Ok(module));
+    // Default budget: a 1 MiB name is refused, a normal one passes.
+    let huge = AstModule {
+        name: "y".repeat(1 << 20),
+        functions: vec![],
+    };
+    assert!(matches!(
+        AstModule::decode_ahsr(&huge.encode_ahsr().unwrap()),
+        Err(AstError::LimitExceeded {
+            limit: "max_string_bytes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn default_limits_are_applied_by_decode_ahsr_and_keep_normal_modules_working() {
+    let defaults = DecodeLimits::default();
+    assert_eq!(defaults, DecodeLimits::DEFAULT);
+    assert!(defaults.max_nodes >= 100_000 && defaults.max_input_bytes >= 1 << 20);
+    let module = AstModule {
+        name: "m".into(),
+        functions: vec![],
+    };
+    let bytes = module.encode_ahsr().unwrap();
+    assert_eq!(AstModule::decode_ahsr(&bytes), Ok(module));
+}

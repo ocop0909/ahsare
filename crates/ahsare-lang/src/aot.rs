@@ -491,6 +491,11 @@ fn validate_stmts_subset(stmts: &[Stmt], user_fns: &HashSet<&str>) -> Result<(),
                 }
             }
             Stmt::Expr { expr, .. } => validate_expr_subset(expr, user_fns)?,
+            Stmt::Try { .. } | Stmt::Raise { .. } => {
+                return Err(LangError::RuntimeError(
+                    "AOT C99 does not yet support `try` / `raise` in the typed backend".into(),
+                ))
+            }
         }
     }
     Ok(())
@@ -748,7 +753,10 @@ fn infer_and_propagate_stmts(
             Stmt::Expr { expr, .. } => {
                 let _ = infer_and_propagate_expr(expr, env, fn_sigs);
             }
-            Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {}
+            Stmt::IndexAssign { .. }
+            | Stmt::FieldAssign { .. }
+            | Stmt::Try { .. }
+            | Stmt::Raise { .. } => {}
         }
     }
 }
@@ -1153,7 +1161,10 @@ fn emit_stmts(
                     }
                 }
             }
-            Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {
+            Stmt::IndexAssign { .. }
+            | Stmt::FieldAssign { .. }
+            | Stmt::Try { .. }
+            | Stmt::Raise { .. } => {
                 return Err(LangError::RuntimeError(
                     "AOT C99 does not yet support List, Map, or Model mutation".into(),
                 ));
@@ -1615,18 +1626,7 @@ fn emit_helpers(helpers: &HelperUsage, out: &mut String) {
 }
 
 fn stmt_line(stmt: &Stmt) -> usize {
-    match stmt {
-        Stmt::Let { line, .. }
-        | Stmt::Assign { line, .. }
-        | Stmt::CompoundAssign { line, .. }
-        | Stmt::IndexAssign { line, .. }
-        | Stmt::FieldAssign { line, .. }
-        | Stmt::If { line, .. }
-        | Stmt::While { line, .. }
-        | Stmt::For { line, .. }
-        | Stmt::Return { line, .. }
-        | Stmt::Expr { line, .. } => *line,
-    }
+    stmt.line()
 }
 
 fn ends_with_return(stmts: &[Stmt]) -> bool {
@@ -1664,7 +1664,13 @@ fn collect_used_vars_stmts(stmts: &[Stmt], used: &mut HashSet<String>) {
                     collect_used_vars_expr(v, used);
                 }
             }
-            Stmt::Expr { expr, .. } => collect_used_vars_expr(expr, used),
+            Stmt::Expr { expr, .. } | Stmt::Raise { value: expr, .. } => {
+                collect_used_vars_expr(expr, used)
+            }
+            Stmt::Try { body, handler, .. } => {
+                collect_used_vars_stmts(body, used);
+                collect_used_vars_stmts(handler, used);
+            }
             Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {}
         }
     }

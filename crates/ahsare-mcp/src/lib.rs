@@ -345,7 +345,7 @@ fn handle_tools_list(id: Value) -> String {
             },
             {
                 "name": "ahsare_benchmark_matrix",
-                "description": "Benchmarks DenseMatF32 vs BitMat158::matmul_tmac_simd vs LowRankMat (20 timed iterations, bounded by McpLimits) and reports RAM reduction, latency in microseconds, active SIMD backend, and error metrics.",
+                "description": "Benchmarks DenseMatF32 vs BitMat158::matmul_tmac_simd vs LowRankMat built from synthetic factors, not derived from the dense weights (20 timed iterations, bounded by a whole-request time budget) and reports RAM reduction, latency in microseconds, active SIMD backend, and error metrics.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -651,19 +651,37 @@ fn tool_benchmark_matrix(args: &Value) -> Value {
     }
 }
 
-/// Runs `step` for [`MCP_BENCH_WARMUP`] untimed and up to [`MCP_BENCH_ITERS`] timed iterations,
-/// stopping early once `budget` is spent (at least one timed iteration always completes).
-/// Returns `(completed_iterations, total_elapsed)`.
+/// Runs `step` for [`MCP_BENCH_WARMUP`] untimed and up to [`MCP_BENCH_ITERS`] timed iterations
+/// against the absolute request `deadline`.
+///
+/// The deadline is checked before warm-up, between warm-up and measurement, and after every
+/// iteration. Once the measured loop starts at least one timed iteration completes; if the
+/// deadline is already spent before that point the phase fails with a budget error naming
+/// `label`, instead of silently overrunning the request. Returns `(completed_iterations,
+/// measured_elapsed)` where the elapsed time covers the measured loop only.
 fn run_budgeted(
+    label: &str,
+    deadline: Instant,
     budget: Duration,
     mut step: impl FnMut() -> Result<(), String>,
 ) -> Result<(usize, Duration), String> {
-    let deadline = Instant::now() + budget;
+    let exhausted = |phase: &str| {
+        format!(
+            "Time budget of {} ms exhausted before {phase} of {label}",
+            budget.as_millis()
+        )
+    };
+    if Instant::now() >= deadline {
+        return Err(exhausted("warm-up"));
+    }
     for _ in 0..MCP_BENCH_WARMUP {
         step()?;
         if Instant::now() >= deadline {
             break;
         }
+    }
+    if Instant::now() >= deadline {
+        return Err(exhausted("measurement"));
     }
     let mut completed = 0usize;
     let start = Instant::now();
@@ -675,6 +693,24 @@ fn run_budgeted(
         }
     }
     Ok((completed, start.elapsed()))
+}
+
+/// Fails with a budget error naming `phase` when the request `deadline` has already passed.
+fn check_deadline(deadline: Instant, budget: Duration, phase: &str) -> Result<(), String> {
+    if Instant::now() >= deadline {
+        return Err(format!(
+            "Time budget of {} ms exhausted during {phase}",
+            budget.as_millis()
+        ));
+    }
+    Ok(())
+}
+
+/// Time left until `deadline`, split evenly across `engines_left` remaining engines.
+fn engine_deadline(deadline: Instant, engines_left: u32) -> Instant {
+    let now = Instant::now();
+    let remaining = deadline.saturating_duration_since(now);
+    now + remaining / engines_left.max(1)
 }
 
 fn avg_us(completed: usize, total: Duration) -> f64 {
@@ -697,21 +733,30 @@ fn run_benchmark_matrix_with_budget(
     rank: usize,
     budget: Duration,
 ) -> Result<String, String> {
+    // The deadline covers the whole request: setup, warm-up and measured iterations.
+    let request_start = Instant::now();
+    let deadline = request_start + budget;
     let dense_w1 = DenseMatF32::deterministic_init(dim, hidden, 42);
     let dense_w2 = DenseMatF32::deterministic_init(hidden, dim, 43);
     let x = DenseMatF32::deterministic_init(batch, dim, 7).data;
 
+    check_deadline(deadline, budget, "setup (dense weights)")?;
     let t158_w1 = BitMat158::from_f32_absmean(&dense_w1.data, dim, hidden)
         .map_err(|e| format!("BitMat158 w1 init failed: {e}"))?;
     let t158_w2 = BitMat158::from_f32_absmean(&dense_w2.data, hidden, dim)
         .map_err(|e| format!("BitMat158 w2 init failed: {e}"))?;
+    check_deadline(deadline, budget, "setup (ternary weights)")?;
     // Synthetic factors: this tool reports the low-rank engine's memory and latency only,
     // never an accuracy figure, because these factors do not approximate the dense weights.
+    let lowrank_prep_start = Instant::now();
     let lr_w1 = LowRankMat::deterministic_init(dim, hidden, rank, 42)
         .map_err(|e| format!("LowRankMat w1 init failed: {e}"))?;
     let lr_w2 = LowRankMat::deterministic_init(hidden, dim, rank, 43)
         .map_err(|e| format!("LowRankMat w2 init failed: {e}"))?;
 
+    let lowrank_prep_ms = lowrank_prep_start.elapsed().as_secs_f64() * 1e3;
+    check_deadline(deadline, budget, "setup (low-rank factors)")?;
+    let setup_elapsed = request_start.elapsed();
     let dense_bytes = dense_w1.memory_bytes() + dense_w2.memory_bytes();
     let t158_bytes = t158_w1.memory_bytes() + t158_w2.memory_bytes();
     let lowrank_bytes = lr_w1.memory_bytes() + lr_w2.memory_bytes();
@@ -719,37 +764,41 @@ fn run_benchmark_matrix_with_budget(
     let ram_reduction_t158 = dense_bytes as f64 / t158_bytes.max(1) as f64;
     let ram_reduction_lowrank = dense_bytes as f64 / lowrank_bytes.max(1) as f64;
 
-    // Each of the three timed engines gets an equal share of the wall-clock budget.
-    let share = budget / 3;
-
+    // Each timed engine gets an equal share of what is left of the request budget.
     // 1. DenseMatF32 benchmark
     let mut out_dense_h = vec![0.0_f32; batch * hidden];
     let mut out_dense = vec![0.0_f32; batch * dim];
-    let (dense_completed, dense_total) = run_budgeted(share, || {
-        dense_w1
-            .matmul(black_box(&x), batch, &mut out_dense_h)
-            .map_err(|e| format!("DenseMatF32 w1 matmul failed: {e}"))?;
-        dense_w2
-            .matmul(&out_dense_h, batch, &mut out_dense)
-            .map_err(|e| format!("DenseMatF32 w2 matmul failed: {e}"))?;
-        black_box(&out_dense);
-        Ok(())
-    })?;
+    let (dense_completed, dense_total) =
+        run_budgeted("DenseMatF32", engine_deadline(deadline, 3), budget, || {
+            dense_w1
+                .matmul(black_box(&x), batch, &mut out_dense_h)
+                .map_err(|e| format!("DenseMatF32 w1 matmul failed: {e}"))?;
+            dense_w2
+                .matmul(&out_dense_h, batch, &mut out_dense)
+                .map_err(|e| format!("DenseMatF32 w2 matmul failed: {e}"))?;
+            black_box(&out_dense);
+            Ok(())
+        })?;
     ensure_all_finite("DenseMatF32", &out_dense)?;
 
     // 2. BitMat158::matmul_tmac_simd benchmark
     let mut out_tmac_h = vec![0.0_f32; batch * hidden];
     let mut out_tmac = vec![0.0_f32; batch * dim];
-    let (tmac_completed, tmac_total) = run_budgeted(share, || {
-        t158_w1
-            .matmul_tmac_simd(black_box(&x), batch, &mut out_tmac_h)
-            .map_err(|e| format!("BitMat158 T-MAC w1 matmul failed: {e}"))?;
-        t158_w2
-            .matmul_tmac_simd(&out_tmac_h, batch, &mut out_tmac)
-            .map_err(|e| format!("BitMat158 T-MAC w2 matmul failed: {e}"))?;
-        black_box(&out_tmac);
-        Ok(())
-    })?;
+    let (tmac_completed, tmac_total) = run_budgeted(
+        "BitMat158 T-MAC SIMD",
+        engine_deadline(deadline, 2),
+        budget,
+        || {
+            t158_w1
+                .matmul_tmac_simd(black_box(&x), batch, &mut out_tmac_h)
+                .map_err(|e| format!("BitMat158 T-MAC w1 matmul failed: {e}"))?;
+            t158_w2
+                .matmul_tmac_simd(&out_tmac_h, batch, &mut out_tmac)
+                .map_err(|e| format!("BitMat158 T-MAC w2 matmul failed: {e}"))?;
+            black_box(&out_tmac);
+            Ok(())
+        },
+    )?;
     ensure_all_finite("BitMat158 T-MAC SIMD", &out_tmac)?;
 
     // 3. Exact add-only BitMat158 reference (run once, untimed)
@@ -767,16 +816,17 @@ fn run_benchmark_matrix_with_budget(
     let mut out_lr_h = vec![0.0_f32; batch * hidden];
     let mut out_lr = vec![0.0_f32; batch * dim];
     let mut lr_scratch = vec![0.0_f32; batch * rank];
-    let (lr_completed, lr_total) = run_budgeted(share, || {
-        lr_w1
-            .matmul_factorized(black_box(&x), batch, &mut lr_scratch, &mut out_lr_h)
-            .map_err(|e| format!("LowRankMat w1 matmul failed: {e}"))?;
-        lr_w2
-            .matmul_factorized(&out_lr_h, batch, &mut lr_scratch, &mut out_lr)
-            .map_err(|e| format!("LowRankMat w2 matmul failed: {e}"))?;
-        black_box(&out_lr);
-        Ok(())
-    })?;
+    let (lr_completed, lr_total) =
+        run_budgeted("LowRankMat", engine_deadline(deadline, 1), budget, || {
+            lr_w1
+                .matmul_factorized(black_box(&x), batch, &mut lr_scratch, &mut out_lr_h)
+                .map_err(|e| format!("LowRankMat w1 matmul failed: {e}"))?;
+            lr_w2
+                .matmul_factorized(&out_lr_h, batch, &mut lr_scratch, &mut out_lr)
+                .map_err(|e| format!("LowRankMat w2 matmul failed: {e}"))?;
+            black_box(&out_lr);
+            Ok(())
+        })?;
     ensure_all_finite("LowRankMat", &out_lr)?;
 
     let completed_iters = dense_completed.min(tmac_completed).min(lr_completed);
@@ -792,6 +842,8 @@ fn run_benchmark_matrix_with_budget(
         return Err("Numerical instability detected in benchmark error metrics".into());
     }
 
+    let measured_total = dense_total + tmac_total + lr_total;
+    let total_elapsed = request_start.elapsed();
     let simd_backend = active_simd_backend();
     let mut text = String::new();
     let _ = writeln!(
@@ -799,6 +851,14 @@ fn run_benchmark_matrix_with_budget(
         "Ahsare Matrix Benchmark (batch={batch}, dim={dim}, hidden={hidden}, rank={rank}, completed_iters={completed_iters})"
     );
     let _ = writeln!(text, "SIMD Backend: {simd_backend}");
+    let _ = writeln!(
+        text,
+        "Timing: total_elapsed_ms={:.3} (whole request: setup + warm-up + measured) | setup_ms={:.3} | measured_ms={:.3} (timed iterations only, all engines) | budget_ms={}",
+        total_elapsed.as_secs_f64() * 1e3,
+        setup_elapsed.as_secs_f64() * 1e3,
+        measured_total.as_secs_f64() * 1e3,
+        budget.as_millis()
+    );
     if completed_iters < MCP_BENCH_ITERS {
         let _ = writeln!(
             text,
@@ -808,12 +868,16 @@ fn run_benchmark_matrix_with_budget(
     }
     let _ = writeln!(
         text,
-        "Memory: Dense={} bytes | BitMat158={} bytes ({:.2}x RAM reduction) | LowRank={} bytes ({:.2}x RAM reduction)",
+        "LowRank factors: source=synthetic deterministic factors (NOT derived from the dense weights; no accuracy claim) | rank={rank} | prep={lowrank_prep_ms:.2} ms (not in timed iterations)"
+    );
+    let _ = writeln!(
+        text,
+        "Memory: Dense={} bytes | BitMat158={} bytes ({:.2}x RAM reduction) | LowRank (synthetic, r={rank})={} bytes ({:.2}x RAM reduction)",
         dense_bytes, t158_bytes, ram_reduction_t158, lowrank_bytes, ram_reduction_lowrank
     );
     let _ = writeln!(
         text,
-        "Latency (avg per iteration): DenseMatF32={:.2} us | BitMat158 T-MAC SIMD={:.2} us | LowRankMat={:.2} us (synthetic factors: latency and memory only)",
+        "Latency (avg per iteration): DenseMatF32={:.2} us | BitMat158 T-MAC SIMD={:.2} us | LowRank (synthetic, r={rank})={:.2} us (latency and memory only)",
         avg_us(dense_completed, dense_total),
         avg_us(tmac_completed, tmac_total),
         avg_us(lr_completed, lr_total)
@@ -854,11 +918,79 @@ fn resolve_allowed_root() -> Result<PathBuf, String> {
 }
 
 fn load_sandboxed_safetensors(raw_path: &str) -> Result<(String, Vec<u8>), String> {
+    let canon_root = resolve_allowed_root()?;
+    load_sandboxed_safetensors_in(&canon_root, raw_path)
+}
+
+/// Opens `canon_path` and verifies that the handle we got really is the file inside `canon_root`.
+///
+/// Path checks done before `open` can be raced (a path component swapped for a symlink between
+/// the check and the open). So the check that matters runs on the opened handle: the handle's
+/// identity (device + inode on Unix) must equal the identity of the canonical path, the
+/// path must still resolve to the same location inside the root, and on Linux the kernel's own
+/// record of what the descriptor points at (`/proc/self/fd`) must lie inside the root.
+fn open_verified_inside_root(
+    canon_root: &Path,
+    candidate: &Path,
+    canon_path: &Path,
+) -> Result<std::fs::File, String> {
+    const DENIED: &str = "Access denied: requested path escapes allowed MCP root";
+    let file = std::fs::File::open(canon_path)
+        .map_err(|_| "Failed to open safetensors file within allowed MCP root".to_string())?;
+
+    // Re-resolve after the open: the path must still lead to the same place inside the root.
+    let again = std::fs::canonicalize(candidate).map_err(|_| {
+        "Access denied or safetensors file not found within allowed MCP root".to_string()
+    })?;
+    if again != canon_path || !again.starts_with(canon_root) {
+        return Err(DENIED.to_string());
+    }
+    // A canonical path never contains symlinks; if the final entry is one now, it was swapped.
+    let path_meta = std::fs::symlink_metadata(&again)
+        .map_err(|_| "Safetensors file metadata could not be read".to_string())?;
+    if path_meta.file_type().is_symlink() {
+        return Err(DENIED.to_string());
+    }
+    let handle_meta = file
+        .metadata()
+        .map_err(|_| "Safetensors file metadata could not be read".to_string())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if handle_meta.dev() != path_meta.dev() || handle_meta.ino() != path_meta.ino() {
+            return Err(DENIED.to_string());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Without inode identity, fall back to comparing size and modification time.
+        if handle_meta.len() != path_meta.len()
+            || handle_meta.modified().ok() != path_meta.modified().ok()
+        {
+            return Err(DENIED.to_string());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            .map_err(|_| "Safetensors file metadata could not be read".to_string())?;
+        if !real.starts_with(canon_root) {
+            return Err(DENIED.to_string());
+        }
+    }
+    Ok(file)
+}
+
+fn load_sandboxed_safetensors_in(
+    canon_root: &Path,
+    raw_path: &str,
+) -> Result<(String, Vec<u8>), String> {
     if raw_path.trim().is_empty() || raw_path.contains('\0') {
         return Err("Invalid safetensors path".to_string());
     }
 
-    let canon_root = resolve_allowed_root()?;
     let requested = Path::new(raw_path);
     let candidate = if requested.is_relative() {
         canon_root.join(requested)
@@ -870,7 +1002,7 @@ fn load_sandboxed_safetensors(raw_path: &str) -> Result<(String, Vec<u8>), Strin
         "Access denied or safetensors file not found within allowed MCP root".to_string()
     })?;
 
-    if !canon_path.starts_with(&canon_root) {
+    if !canon_path.starts_with(canon_root) {
         return Err("Access denied: requested path escapes allowed MCP root".to_string());
     }
 
@@ -886,8 +1018,7 @@ fn load_sandboxed_safetensors(raw_path: &str) -> Result<(String, Vec<u8>), Strin
     // that is size-checked is the file that is read. The read itself is capped as well: a
     // file that grows after the check can never make the server buffer more than the limit.
     let max_bytes = McpLimits::max_file_bytes();
-    let file = std::fs::File::open(&canon_path)
-        .map_err(|_| "Failed to open safetensors file within allowed MCP root".to_string())?;
+    let file = open_verified_inside_root(canon_root, &candidate, &canon_path)?;
     let meta = file
         .metadata()
         .map_err(|_| "Safetensors file metadata could not be read".to_string())?;
@@ -1197,6 +1328,11 @@ mod tests {
         assert!(text.contains(active_simd_backend()));
         assert!(text.contains("completed_iters=20"));
         assert!(text.contains("RAM reduction"));
+        assert!(text.contains("source=synthetic deterministic factors"));
+        assert!(text.contains("LowRank (synthetic, r=16)"));
+        assert!(text.contains("rank=16 | prep="));
+        assert!(text.contains("total_elapsed_ms=") && text.contains("measured_ms="));
+        assert!(!text.contains("truncated"));
         assert!(text.contains("tmac_vs_ternary_cos_sim="));
         assert!(text.contains("ternary_vs_fp32_cos_sim="));
         assert!(text.contains("mae="));
@@ -1326,6 +1462,56 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_loader_accepts_inside_files_and_rejects_symlinks_that_escape_the_root() {
+        let base = std::env::temp_dir().join(format!("ahsare_mcp_sandbox_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let canon_root = std::fs::canonicalize(&root).unwrap();
+        let bytes = write_demo_safetensors(16, 32);
+        std::fs::write(root.join("ok.safetensors"), &bytes).unwrap();
+        std::fs::write(outside.join("secret.safetensors"), &bytes).unwrap();
+
+        let (label, loaded) = load_sandboxed_safetensors_in(&canon_root, "ok.safetensors").unwrap();
+        assert_eq!(label, "ok.safetensors");
+        assert_eq!(loaded, bytes);
+
+        // Paths that name outside files directly are rejected.
+        let abs_outside = outside.join("secret.safetensors");
+        assert!(load_sandboxed_safetensors_in(&canon_root, abs_outside.to_str().unwrap()).is_err());
+        assert!(
+            load_sandboxed_safetensors_in(&canon_root, "../outside/secret.safetensors").is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // File symlink and directory symlink pointing outside the root.
+            symlink(&abs_outside, root.join("link.safetensors")).unwrap();
+            symlink(&outside, root.join("dirlink")).unwrap();
+            for p in ["link.safetensors", "dirlink/secret.safetensors"] {
+                let err = load_sandboxed_safetensors_in(&canon_root, p).unwrap_err();
+                assert!(err.contains("escapes"), "{p}: {err}");
+            }
+            // A symlink that stays inside the root is fine.
+            symlink(root.join("ok.safetensors"), root.join("inner.safetensors")).unwrap();
+            assert!(load_sandboxed_safetensors_in(&canon_root, "inner.safetensors").is_ok());
+
+            // Swap race: the canonical path is checked, then replaced by a symlink to an
+            // outside file before the open. The verification on the opened handle rejects it.
+            let target = root.join("race.safetensors");
+            std::fs::write(&target, &bytes).unwrap();
+            let canon_target = std::fs::canonicalize(&target).unwrap();
+            std::fs::remove_file(&target).unwrap();
+            symlink(&abs_outside, &target).unwrap();
+            assert!(open_verified_inside_root(&canon_root, &target, &canon_target).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn mcp_serve_bounds_request_lines_and_survives_bad_input() {
         // read_bounded_line: exact-limit lines pass, longer ones are dropped but drained.
         let mut input = io::Cursor::new(b"abcd\nabcde\r\nxy\n\nlast".to_vec());
@@ -1420,14 +1606,36 @@ mod tests {
 
     #[test]
     fn mcp_benchmark_honours_time_budget() {
-        // A zero budget still completes exactly one timed iteration per engine and says so.
-        let text = run_benchmark_matrix_with_budget(2, 32, 48, 4, Duration::ZERO).unwrap();
-        assert!(text.contains("completed_iters=1"), "{text}");
-        assert!(text.contains("Time budget of 0 ms reached"), "{text}");
-        assert!(text.contains("dense=1, tmac=1, lowrank=1 of 20"), "{text}");
+        // A zero budget is spent before any work completes: the whole request fails fast
+        // with a budget error instead of running setup, warm-up and a first step anyway.
+        let err = run_benchmark_matrix_with_budget(2, 32, 48, 4, Duration::ZERO).unwrap_err();
+        assert!(err.contains("Time budget of 0 ms exhausted"), "{err}");
+        assert!(err.contains("setup"), "{err}");
+
+        // A tiny budget on a workload whose setup alone takes longer must also fail.
+        let err = run_benchmark_matrix_with_budget(1, 512, 512, 8, Duration::from_micros(50))
+            .unwrap_err();
+        assert!(err.contains("exhausted"), "{err}");
+
+        // A generous budget completes and reports total and measured time separately.
+        let text = run_benchmark_matrix_with_budget(2, 32, 48, 4, Duration::from_secs(60)).unwrap();
+        assert!(text.contains("completed_iters=20"), "{text}");
+        let field = |name: &str| -> f64 {
+            let rest = text.split(name).nth(1).expect(name);
+            rest.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let total = field("total_elapsed_ms=");
+        let measured = field("measured_ms=");
+        assert!(total >= measured, "total {total} < measured {measured}");
+        assert!(text.contains("setup_ms="), "{text}");
 
         let mut calls = 0usize;
-        let (completed, _) = run_budgeted(Duration::from_secs(3600), || {
+        let budget = Duration::from_secs(3600);
+        let (completed, _) = run_budgeted("t", Instant::now() + budget, budget, || {
             calls += 1;
             Ok(())
         })
@@ -1435,9 +1643,53 @@ mod tests {
         assert_eq!(completed, MCP_BENCH_ITERS);
         assert_eq!(calls, MCP_BENCH_ITERS + MCP_BENCH_WARMUP);
 
-        let failing: Result<(usize, Duration), String> =
-            run_budgeted(Duration::from_secs(1), || Err("boom".to_string()));
+        let failing: Result<(usize, Duration), String> = run_budgeted(
+            "t",
+            Instant::now() + Duration::from_secs(1),
+            Duration::from_secs(1),
+            || Err("boom".to_string()),
+        );
         assert_eq!(failing.unwrap_err(), "boom");
+    }
+
+    #[test]
+    fn run_budgeted_checks_the_deadline_between_phases() {
+        let step_ms = Duration::from_millis(4);
+        let budget = Duration::from_millis(10);
+
+        // Deadline expires while measuring: at least one but fewer than all iterations run.
+        let mut calls = 0usize;
+        let res = run_budgeted("t", Instant::now() + budget, budget, || {
+            calls += 1;
+            if calls > MCP_BENCH_WARMUP {
+                std::thread::sleep(step_ms);
+            }
+            Ok(())
+        });
+        let (completed, measured) = res.unwrap();
+        assert!((1..MCP_BENCH_ITERS).contains(&completed), "{completed}");
+        assert!(measured >= step_ms);
+
+        // Warm-up alone overruns the deadline: no measurement is started.
+        let mut calls = 0usize;
+        let err = run_budgeted("t", Instant::now() + budget, budget, || {
+            calls += 1;
+            std::thread::sleep(Duration::from_millis(15));
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.contains("exhausted before measurement"), "{err}");
+        assert_eq!(calls, 1, "warm-up must stop at the deadline");
+
+        // Deadline already past: nothing runs at all.
+        let mut ran = false;
+        let err = run_budgeted("t", Instant::now(), Duration::ZERO, || {
+            ran = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.contains("exhausted before warm-up"), "{err}");
+        assert!(!ran);
     }
 
     #[test]

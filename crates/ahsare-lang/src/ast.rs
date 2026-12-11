@@ -240,6 +240,16 @@ pub enum Stmt {
     Return { value: Option<Expr>, line: usize },
     /// Expression statement (e.g. function call or `print(...)`).
     Expr { expr: Expr, line: usize },
+    /// `try:` / `dene:` block with an `except name:` / `yakala name:` handler. Runtime errors
+    /// raised in `body` (including `raise`) run `handler` with `err_name` bound to the message.
+    Try {
+        body: Vec<Stmt>,
+        err_name: Option<String>,
+        handler: Vec<Stmt>,
+        line: usize,
+    },
+    /// `raise expr` / `fırlat expr`: stops with a runtime error whose message is `expr` as text.
+    Raise { value: Expr, line: usize },
 }
 
 /// Compound assignment operators.
@@ -272,6 +282,26 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+}
+
+impl Stmt {
+    /// 1-based source line of the statement.
+    pub fn line(&self) -> usize {
+        match self {
+            Stmt::Let { line, .. }
+            | Stmt::Assign { line, .. }
+            | Stmt::CompoundAssign { line, .. }
+            | Stmt::IndexAssign { line, .. }
+            | Stmt::FieldAssign { line, .. }
+            | Stmt::If { line, .. }
+            | Stmt::While { line, .. }
+            | Stmt::For { line, .. }
+            | Stmt::Return { line, .. }
+            | Stmt::Expr { line, .. }
+            | Stmt::Try { line, .. }
+            | Stmt::Raise { line, .. } => *line,
+        }
+    }
 }
 
 impl BinOp {

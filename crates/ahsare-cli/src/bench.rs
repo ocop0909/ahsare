@@ -10,6 +10,9 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+/// Provenance label of the low-rank factors in this suite's report.
+const LOWRANK_SOURCE: &str = "truncated randomized SVD of the dense weights";
+
 use ahsare_ai_dsl::{
     compare_tokens, compile_and_capture_bare_metal_outputs, compile_and_run_bare_metal_iters,
     compute_error_metrics, deterministic_test_inputs, eval_ir_reference, lower_to_ir,
@@ -203,6 +206,11 @@ pub struct BenchmarkSuiteReport {
     pub tmac_vs_ternary: NumericalErrorMetrics,
     /// Fused L1-tiled kernel error metrics against the exact add-only ternary reference.
     pub fused_vs_ternary: NumericalErrorMetrics,
+    /// Where the low-rank factors come from (never confusable with the MCP tool's synthetic factors).
+    pub lowrank_source: String,
+    /// Wall-clock cost, in milliseconds, of building both truncated factorizations
+    /// (excluded from the timed iterations).
+    pub lowrank_prep_ms: f64,
     /// Relative Frobenius error of the rank-`rank` truncation of `W1` (`||W - UV|| / ||W||`).
     pub lowrank_rel_error_w1: f64,
     /// Relative Frobenius error of the rank-`rank` truncation of `W2`.
@@ -292,6 +300,14 @@ impl BenchmarkSuiteReport {
             self.fused_vs_ternary.mae,
             self.fused_vs_ternary.rmse,
             self.fused_vs_ternary.max_abs_err,
+        );
+        let _ = writeln!(
+            out,
+            "  LowRank factors:                     source={} | rank={} of {} | prep={:.2} ms (not in timed iterations)",
+            self.lowrank_source,
+            self.rank,
+            self.dim.min(self.hidden),
+            self.lowrank_prep_ms,
         );
         let _ = writeln!(
             out,
@@ -405,10 +421,12 @@ pub fn run_benchmark(config: &BenchConfig) -> Result<BenchmarkSuiteReport> {
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     // Best rank-`rank` approximations of the same dense weights (not unrelated matrices).
+    let lowrank_prep_start = Instant::now();
     let w1_lr = LowRankMat::from_dense_truncated(&w1_dense.data, dim, hidden, rank, 42)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let w2_lr = LowRankMat::from_dense_truncated(&w2_dense.data, hidden, dim, rank, 43)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let lowrank_prep_ms = lowrank_prep_start.elapsed().as_secs_f64() * 1e3;
     let lowrank_rel_error_w1 = w1_lr
         .reconstruction_rel_error(&w1_dense.data)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
@@ -440,7 +458,7 @@ pub fn run_benchmark(config: &BenchConfig) -> Result<BenchmarkSuiteReport> {
     let mut out_fused = vec![0.0_f32; batch * dim];
     let mut lr_scratch = vec![0.0_f32; batch * rank];
     let mut fused_scratch = vec![0.0_f32; batch * dim + BENCH_TILE_SIZE];
-    let lowrank_name = format!("LowRankMat (rank={rank})");
+    let lowrank_name = format!("LowRank (SVD of dense, r={rank})");
 
     // 1. DenseMatF32 baseline
     let dense_time = time_ffn(iters, || {
@@ -631,6 +649,8 @@ pub fn run_benchmark(config: &BenchConfig) -> Result<BenchmarkSuiteReport> {
         rows,
         tmac_vs_ternary,
         fused_vs_ternary,
+        lowrank_source: LOWRANK_SOURCE.to_string(),
+        lowrank_prep_ms,
         lowrank_rel_error_w1,
         lowrank_rel_error_w2,
         c99_vs_reference,
@@ -835,11 +855,14 @@ mod tests {
         assert!(table.contains("BitMat158 T-MAC SIMD"));
         assert!(table.contains("BitMat158 add-only f32"));
         assert!(table.contains("SparseZeroSkipMat (2:4)"));
-        assert!(table.contains("LowRankMat (rank=32)"));
+        assert!(table.contains("LowRank (SVD of dense, r=32)"));
         assert!(table.contains("FusedFfnKernel (L1-tiled)"));
         assert!(table.contains("Host: "));
         assert!(table.contains("Scope: one synthetic, single-threaded workload"));
         assert!(table.contains("LowRank truncation (same weights)"));
+        assert!(table.contains("source=truncated randomized SVD of the dense weights"));
+        assert!(table.contains("prep="));
+        assert!(!table.contains("synthetic factors"));
         assert_eq!(
             table.contains("WARNING: unoptimized (debug) build"),
             cfg!(debug_assertions)
@@ -887,8 +910,10 @@ mod tests {
         let lowrank = report
             .rows
             .iter()
-            .find(|r| r.name == "LowRankMat (rank=5)")
+            .find(|r| r.name == "LowRank (SVD of dense, r=5)")
             .unwrap();
+        assert_eq!(report.lowrank_source, LOWRANK_SOURCE);
+        assert!(report.lowrank_prep_ms.is_finite() && report.lowrank_prep_ms >= 0.0);
         assert!(report.lowrank_rel_error_w1 > 0.05 && report.lowrank_rel_error_w1 < 1.0);
         assert!(report.lowrank_rel_error_w2 > 0.05 && report.lowrank_rel_error_w2 < 1.0);
         let lr_metrics = lowrank.vs_fp32.as_ref().unwrap();

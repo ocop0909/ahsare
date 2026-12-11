@@ -4,8 +4,8 @@ Standalone PyTorch & Tiktoken Benchmark Script for the Ahsare AI-DSL.
 
 Mirrors batch=8, dim=256, hidden=512, iters=100 (2 warmup iters) FP32 dense FFN
 (RMSNorm -> Linear(dim, hidden) -> SiLU -> Linear(hidden, dim)) on CPU using torch,
-and computes real tiktoken (cl100k_base) BPE token counts for PyTorch/Triton
-reference vs 3-line Ahsare ffn kernel.
+and computes real tiktoken (cl100k_base) BPE token counts for an identical
+one-projection kernel (RMSNorm -> ternary projection -> SiLU) written in Triton and in Ahsare.
 
 Exits cleanly with code 0 and prints clear optional install instructions
 if torch or tiktoken are not installed.
@@ -14,6 +14,44 @@ if torch or tiktoken are not installed.
 import argparse
 import time
 import sys
+
+# Both sides of the token comparison implement the SAME computation: RMSNorm of the input,
+# ONE ternary (1.58-bit) projection with 2-bit packed weights, and SiLU. The earlier version
+# compared a one-projection Triton kernel with a two-projection Ahsare FFN, which inflated
+# the savings; neither side contains a second projection (w2) here.
+COMPARISON_DESCRIPTION = (
+    "RMSNorm -> one ternary projection [D,H] -> SiLU "
+    "(identical one-projection kernel on both sides; no second projection)"
+)
+
+TRITON_ONE_PROJECTION_REF = """@triton.jit
+def tiled_rmsnorm_ternary_kernel(x_ptr, w1_ptr, out_ptr, stride_xb, stride_w1k, B, D: tl.constexpr, H: tl.constexpr, TILE: tl.constexpr, eps: tl.constexpr):
+    row = tl.program_id(0)
+    col_block = tl.program_id(1)
+    offs_d = tl.arange(0, TILE)
+    var = tl.zeros([TILE], dtype=tl.float32)
+    for k in range(0, D, TILE):
+        mask = (k + offs_d) < D
+        x_val = tl.load(x_ptr + row * stride_xb + k + offs_d, mask=mask, other=0.0).to(tl.float32)
+        var += x_val * x_val
+    inv_rms = tl.rsqrt(tl.sum(var, axis=0) / D + eps)
+    acc = tl.zeros([TILE], dtype=tl.float32)
+    offs_h = col_block * TILE + tl.arange(0, TILE)
+    for k in range(0, D):
+        x_norm = tl.load(x_ptr + row * stride_xb + k).to(tl.float32) * inv_rms
+        packed = tl.load(w1_ptr + k * stride_w1k + (offs_h // 4), mask=offs_h < H, other=0)
+        shift = (offs_h % 4) * 2
+        code = (packed >> shift) & 0x03
+        w_val = tl.where(code == 1, 1.0, tl.where(code == 2, -1.0, 0.0))
+        acc += x_norm * w_val
+    silu_out = acc * tl.sigmoid(acc)
+    tl.store(out_ptr + row * H + offs_h, silu_out.to(tl.float16), mask=offs_h < H)
+"""
+
+AHSARE_ONE_PROJECTION = """@bare @noalloc @tile(64)
+fn proj[B,D,H](x:f16[B,D], w1:t158[D,H]) -> f16[B,H]:
+    rms(x) |> (w1 ⊕ silu)"""
+
 
 def main():
     parser = argparse.ArgumentParser(description="Ahsare PyTorch & Tiktoken Benchmark")
@@ -25,6 +63,8 @@ def main():
 
     print("=== Ahsare PyTorch & Tiktoken Benchmark ===")
     print(f"Configuration: batch={args.batch}, dim={args.dim}, hidden={args.hidden}, iters={args.iters}")
+    print(f"Token comparison scope: {COMPARISON_DESCRIPTION}")
+    print("Latency benchmark scope: PyTorch FP32 dense two-projection FFN (not part of the token comparison)")
 
     # Check torch availability
     torch_available = False
@@ -89,40 +129,14 @@ def main():
         print("\n--- Running Tiktoken BPE Token Savings Analysis ---")
         try:
             enc = tiktoken.get_encoding("cl100k_base")
-            pytorch_ref_code = """@triton.jit
-def tiled_rmsnorm_ternary_kernel(x_ptr, w1_ptr, out_ptr, stride_xb, stride_w1k, B, D: tl.constexpr, H: tl.constexpr, TILE: tl.constexpr, eps: tl.constexpr):
-    row = tl.program_id(0)
-    col_block = tl.program_id(1)
-    offs_d = tl.arange(0, TILE)
-    var = tl.zeros([TILE], dtype=tl.float32)
-    for k in range(0, D, TILE):
-        mask = (k + offs_d) < D
-        x_val = tl.load(x_ptr + row * stride_xb + k + offs_d, mask=mask, other=0.0).to(tl.float32)
-        var += x_val * x_val
-    inv_rms = tl.rsqrt(tl.sum(var, axis=0) / D + eps)
-    acc = tl.zeros([TILE], dtype=tl.float32)
-    offs_h = col_block * TILE + tl.arange(0, TILE)
-    for k in range(0, D):
-        x_norm = tl.load(x_ptr + row * stride_xb + k).to(tl.float32) * inv_rms
-        packed = tl.load(w1_ptr + k * stride_w1k + (offs_h // 4), mask=offs_h < H, other=0)
-        shift = (offs_h % 4) * 2
-        code = (packed >> shift) & 0x03
-        w_val = tl.where(code == 1, 1.0, tl.where(code == 2, -1.0, 0.0))
-        acc += x_norm * w_val
-    silu_out = acc * tl.sigmoid(acc)
-    tl.store(out_ptr + row * H + offs_h, silu_out.to(tl.float16), mask=offs_h < H)
-"""
-            ahsare_code = """@bare @noalloc @tile(64)
-fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
-    rms(x) |> (w1 ⊕ silu) |> w2"""
-
-            py_tokens = len(enc.encode(pytorch_ref_code))
-            ahsare_tokens = len(enc.encode(ahsare_code))
+            py_tokens = len(enc.encode(TRITON_ONE_PROJECTION_REF))
+            ahsare_tokens = len(enc.encode(AHSARE_ONE_PROJECTION))
             savings_pct = (1.0 - ahsare_tokens / py_tokens) * 100.0 if py_tokens > 0 else 0.0
 
-            print(f"PyTorch/Triton reference code tokens (cl100k_base): {py_tokens}")
-            print(f"Ahsare 3-line FFN code tokens (cl100k_base):       {ahsare_tokens}")
-            print(f"Token Savings:                                     {savings_pct:.1f}%")
+            print(f"Compared computation: {COMPARISON_DESCRIPTION}")
+            print(f"Triton one-projection kernel tokens (cl100k_base): {py_tokens}")
+            print(f"Ahsare one-projection kernel tokens (cl100k_base): {ahsare_tokens}")
+            print(f"Token Savings (this one-projection pair only):     {savings_pct:.1f}%")
         except Exception as e:
             print(f"[ERROR] Tiktoken encoding failed: {e}")
     else:
