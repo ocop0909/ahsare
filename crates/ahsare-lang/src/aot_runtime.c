@@ -1,0 +1,2281 @@
+/* Ahsare native runtime for dynamically typed programs (lists, strings, maps, models).
+ *
+ * Embedded verbatim into every C99 translation unit the dynamic AOT backend emits, so a
+ * compiled program is one self-contained file with no library to link besides libc/libm.
+ * It mirrors the interpreter's semantics: value (copy) semantics for collections, checked
+ * Int arithmetic, Rust-compatible number and string rendering, sorted map keys.
+ *
+ * Memory: every heap value is reference counted. Collections are shared until written and
+ * copied on the first write through a shared reference (copy-on-write), which gives the
+ * interpreter's value semantics without copying on every assignment. Calling conventions:
+ * runtime functions borrow their AV arguments and return owned (+1) results.
+ */
+#include <errno.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define AHS_FN static __attribute__((unused))
+#define AHS_NORETURN __attribute__((noreturn))
+#else
+#define AHS_FN static
+#define AHS_NORETURN
+#endif
+
+typedef enum { AT_UNIT, AT_INT, AT_FLOAT, AT_BOOL, AT_STR, AT_LIST, AT_MAP, AT_MODEL, AT_QTY } AhsTag;
+
+struct AStr;
+struct AList;
+struct AMap;
+struct AModel;
+struct AQty;
+
+typedef struct AV {
+    AhsTag tag;
+    union {
+        int64_t i;
+        double f;
+        bool b;
+        size_t *rc;
+        struct AStr *s;
+        struct AList *l;
+        struct AMap *m;
+        struct AModel *d;
+        struct AQty *q;
+    } u;
+} AV;
+
+typedef struct AStr {
+    size_t rc;
+    size_t len;
+    char data[];
+} AStr;
+
+typedef struct AList {
+    size_t rc;
+    size_t len, cap;
+    AV *items;
+} AList;
+
+typedef struct AMap {
+    size_t rc;
+    size_t len, cap;
+    AV *keys; /* AT_STR values, sorted bytewise */
+    AV *vals;
+} AMap;
+
+typedef struct AModel {
+    size_t rc;
+    const char *name;
+    size_t n;
+    const char **names; /* sorted by name */
+    AV *vals;
+} AModel;
+
+/* A quantity with units: magnitude, exponents of the 7 base dimensions, display label. */
+typedef struct AQty {
+    size_t rc;
+    double raw;
+    int dim[7];
+    char *label;
+} AQty;
+
+#define AHS_IMMORTAL (((size_t)1) << (sizeof(size_t) * 8 - 2))
+#define AHS_MAX_BUILT ((size_t)10000000)
+
+static int ahs_call_depth = 0;
+#define AHS_MAX_CALL_DEPTH 20000
+
+/* ---------------------------------------------------------------- errors & memory */
+
+AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
+    va_list ap;
+    fflush(stdout);
+    fputs("error: ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    exit(1);
+}
+
+AHS_FN void *ahs_alloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) ahs_fail("out of memory");
+    return p;
+}
+
+AHS_FN void *ahs_realloc(void *p, size_t n) {
+    void *q = realloc(p, n ? n : 1);
+    if (!q) ahs_fail("out of memory");
+    return q;
+}
+
+AHS_FN void ahs_enter_call(const char *name) {
+    if (++ahs_call_depth > AHS_MAX_CALL_DEPTH)
+        ahs_fail("Maximum call depth (%d) exceeded calling `%s`", AHS_MAX_CALL_DEPTH, name);
+}
+
+/* ---------------------------------------------------------------- constructors */
+
+AHS_FN AV ahs_unit(void) {
+    AV v;
+    v.tag = AT_UNIT;
+    v.u.i = 0;
+    return v;
+}
+AHS_FN AV ahs_int(int64_t i) {
+    AV v;
+    v.tag = AT_INT;
+    v.u.i = i;
+    return v;
+}
+AHS_FN AV ahs_float(double f) {
+    AV v;
+    v.tag = AT_FLOAT;
+    v.u.f = f;
+    return v;
+}
+AHS_FN AV ahs_bool(bool b) {
+    AV v;
+    v.tag = AT_BOOL;
+    v.u.i = 0;
+    v.u.b = b;
+    return v;
+}
+
+static int ahs_is_heap(AV v) { return v.tag >= AT_STR; }
+
+AHS_FN AV ahs_retain(AV v) {
+    if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) (*v.u.rc)++;
+    return v;
+}
+
+static void ahs_free_obj(AV v);
+
+AHS_FN void ahs_release(AV v) {
+    if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) {
+        if (--(*v.u.rc) == 0) ahs_free_obj(v);
+    }
+}
+
+static void ahs_free_obj(AV v) {
+    size_t k;
+    switch (v.tag) {
+    case AT_STR:
+        free(v.u.s);
+        break;
+    case AT_LIST:
+        for (k = 0; k < v.u.l->len; k++) ahs_release(v.u.l->items[k]);
+        free(v.u.l->items);
+        free(v.u.l);
+        break;
+    case AT_MAP:
+        for (k = 0; k < v.u.m->len; k++) {
+            ahs_release(v.u.m->keys[k]);
+            ahs_release(v.u.m->vals[k]);
+        }
+        free(v.u.m->keys);
+        free(v.u.m->vals);
+        free(v.u.m);
+        break;
+    case AT_MODEL:
+        for (k = 0; k < v.u.d->n; k++) ahs_release(v.u.d->vals[k]);
+        free(v.u.d->vals);
+        free(v.u.d);
+        break;
+    case AT_QTY:
+        free(v.u.q->label);
+        free(v.u.q);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Stores `v` (borrowed) into `*slot`, releasing what was there. */
+AHS_FN void ahs_store(AV *slot, AV v) {
+    AV old = *slot;
+    *slot = ahs_retain(v);
+    ahs_release(old);
+}
+
+AHS_FN AV ahs_str_new(const char *p, size_t n) {
+    AV v;
+    AStr *s;
+    if (n > (size_t)AHS_MAX_BUILT * 4) ahs_fail("String too long (%zu bytes)", n);
+    s = (AStr *)ahs_alloc(sizeof(AStr) + n + 1);
+    s->rc = 1;
+    s->len = n;
+    if (n) memcpy(s->data, p, n);
+    s->data[n] = '\0';
+    v.tag = AT_STR;
+    v.u.s = s;
+    return v;
+}
+
+/* Literals live for the whole run; the pool keeps them reachable for leak checkers even when
+   the compiler keeps the program's own handle in a register. */
+static AStr **ahs_lit_pool = NULL;
+static size_t ahs_lit_len = 0, ahs_lit_cap = 0;
+
+AHS_FN AV ahs_str_lit(const char *p, size_t n) {
+    AV v = ahs_str_new(p, n);
+    v.u.s->rc = AHS_IMMORTAL;
+    if (ahs_lit_len == ahs_lit_cap) {
+        size_t cap = ahs_lit_cap ? ahs_lit_cap * 2 : 16;
+        AStr **pool = (AStr **)realloc(ahs_lit_pool, cap * sizeof(AStr *));
+        if (!pool) ahs_fail("out of memory");
+        ahs_lit_pool = pool;
+        ahs_lit_cap = cap;
+    }
+    ahs_lit_pool[ahs_lit_len++] = v.u.s;
+    return v;
+}
+
+static const char *const ahs_dim_names[7] = {"Meter", "Kilogram", "Second", "Ampere",
+                                             "Kelvin", "USD",      "Byte"};
+
+AHS_FN AV ahs_qty(double raw, const int dim[7], const char *label) {
+    AV v;
+    AQty *q = (AQty *)ahs_alloc(sizeof(AQty));
+    size_t n = strlen(label);
+    q->rc = 1;
+    q->raw = raw;
+    memcpy(q->dim, dim, sizeof q->dim);
+    q->label = (char *)ahs_alloc(n + 1);
+    memcpy(q->label, label, n + 1);
+    v.tag = AT_QTY;
+    v.u.q = q;
+    return v;
+}
+
+/* `12.5 USD`: the literal's magnitude, dimension exponents and canonical unit name. */
+AHS_FN AV ahs_qty_lit(double raw, int d0, int d1, int d2, int d3, int d4, int d5, int d6,
+                      const char *label) {
+    int dim[7];
+    dim[0] = d0;
+    dim[1] = d1;
+    dim[2] = d2;
+    dim[3] = d3;
+    dim[4] = d4;
+    dim[5] = d5;
+    dim[6] = d6;
+    return ahs_qty(raw, dim, label);
+}
+
+static int ahs_dim_scalar(const int dim[7]) {
+    int k;
+    for (k = 0; k < 7; k++)
+        if (dim[k]) return 0;
+    return 1;
+}
+
+static int ahs_dim_eq(const int a[7], const int b[7]) { return memcmp(a, b, sizeof(int) * 7) == 0; }
+
+/* `Meter/Second`, `Kilogram*Meter^2/Second^2`, `1/Second` (the interpreter's `format_dim`). */
+static void ahs_format_dim(const int dim[7], char *out, size_t cap) {
+    size_t len = 0;
+    int k, side, any;
+    char part[32];
+    out[0] = '\0';
+    if (ahs_dim_scalar(dim)) {
+        snprintf(out, cap, "Scalar");
+        return;
+    }
+    for (side = 0; side < 2; side++) {
+        any = 0;
+        if (side == 1) {
+            int has_den = 0;
+            for (k = 0; k < 7; k++)
+                if (dim[k] < 0) has_den = 1;
+            if (!has_den) break;
+            len += (size_t)snprintf(out + len, cap - len, "/");
+        }
+        for (k = 0; k < 7; k++) {
+            int e = side == 0 ? dim[k] : -dim[k];
+            if (e <= 0) continue;
+            if (e == 1)
+                snprintf(part, sizeof part, "%s", ahs_dim_names[k]);
+            else
+                snprintf(part, sizeof part, "%s^%d", ahs_dim_names[k], e);
+            len += (size_t)snprintf(out + len, cap - len, "%s%s", any ? "*" : "", part);
+            any = 1;
+        }
+        if (side == 0 && !any) len += (size_t)snprintf(out + len, cap - len, "1");
+    }
+}
+
+/* Debug form of the dimension vector, used to order quantities of different dimensions the
+   way the interpreter does (`format!("{dim:?}")`). */
+static void ahs_dim_debug(const int dim[7], char *out, size_t cap) {
+    snprintf(out, cap, "DimVec([%d, %d, %d, %d, %d, %d, %d])", dim[0], dim[1], dim[2], dim[3],
+             dim[4], dim[5], dim[6]);
+}
+
+static AHS_NORETURN void ahs_dim_mismatch(const int l[7], const int r[7], const char *op) {
+    char a[160], b[160];
+    ahs_format_dim(l, a, sizeof a);
+    ahs_format_dim(r, b, sizeof b);
+    ahs_fail("Dimension mismatch: cannot apply `%s` to `%s` and `%s`", op, a, b);
+}
+
+AHS_FN AV ahs_list_new(size_t cap) {
+    AV v;
+    AList *l = (AList *)ahs_alloc(sizeof(AList));
+    l->rc = 1;
+    l->len = 0;
+    l->cap = cap ? cap : 4;
+    l->items = (AV *)ahs_alloc(sizeof(AV) * l->cap);
+    v.tag = AT_LIST;
+    v.u.l = l;
+    return v;
+}
+
+/* Appends `x` (moved: the list takes over the caller's reference). */
+AHS_FN void ahs_list_push_move(AV list, AV x) {
+    AList *l = list.u.l;
+    if (l->len + 1 > AHS_MAX_BUILT) ahs_fail("List would exceed %zu elements", AHS_MAX_BUILT);
+    if (l->len == l->cap) {
+        l->cap *= 2;
+        l->items = (AV *)ahs_realloc(l->items, sizeof(AV) * l->cap);
+    }
+    l->items[l->len++] = x;
+}
+
+AHS_FN AV ahs_map_new(void) {
+    AV v;
+    AMap *m = (AMap *)ahs_alloc(sizeof(AMap));
+    m->rc = 1;
+    m->len = 0;
+    m->cap = 4;
+    m->keys = (AV *)ahs_alloc(sizeof(AV) * m->cap);
+    m->vals = (AV *)ahs_alloc(sizeof(AV) * m->cap);
+    v.tag = AT_MAP;
+    v.u.m = m;
+    return v;
+}
+
+/* ---------------------------------------------------------------- strings & builders */
+
+typedef struct {
+    char *p;
+    size_t len, cap;
+} SB;
+
+static void sb_put(SB *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        size_t nc = b->cap ? b->cap : 32;
+        while (nc < b->len + n + 1) nc *= 2;
+        b->p = (char *)ahs_realloc(b->p, nc);
+        b->cap = nc;
+    }
+    if (n) memcpy(b->p + b->len, s, n);
+    b->len += n;
+    b->p[b->len] = '\0';
+}
+static void sb_puts(SB *b, const char *s) { sb_put(b, s, strlen(s)); }
+static void sb_putc(SB *b, char c) { sb_put(b, &c, 1); }
+static AV sb_finish(SB *b) {
+    AV v = ahs_str_new(b->p ? b->p : "", b->len);
+    free(b->p);
+    b->p = NULL;
+    b->len = b->cap = 0;
+    return v;
+}
+
+static int utf8_len(unsigned char c) {
+    if (c < 0x80) return 1;
+    if ((c >> 5) == 0x6) return 2;
+    if ((c >> 4) == 0xE) return 3;
+    if ((c >> 3) == 0x1E) return 4;
+    return 1;
+}
+
+static uint32_t utf8_decode(const char *p, int *n) {
+    const unsigned char *s = (const unsigned char *)p;
+    *n = utf8_len(s[0]);
+    switch (*n) {
+    case 2:
+        return ((uint32_t)(s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+    case 3:
+        return ((uint32_t)(s[0] & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+    case 4:
+        return ((uint32_t)(s[0] & 0x07) << 18) | ((uint32_t)(s[1] & 0x3F) << 12) |
+               ((uint32_t)(s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+    default:
+        return s[0];
+    }
+}
+
+static void sb_put_cp(SB *b, uint32_t cp) {
+    char buf[4];
+    if (cp < 0x80) {
+        buf[0] = (char)cp;
+        sb_put(b, buf, 1);
+    } else if (cp < 0x800) {
+        buf[0] = (char)(0xC0 | (cp >> 6));
+        buf[1] = (char)(0x80 | (cp & 0x3F));
+        sb_put(b, buf, 2);
+    } else if (cp < 0x10000) {
+        buf[0] = (char)(0xE0 | (cp >> 12));
+        buf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[2] = (char)(0x80 | (cp & 0x3F));
+        sb_put(b, buf, 3);
+    } else {
+        buf[0] = (char)(0xF0 | (cp >> 18));
+        buf[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        buf[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[3] = (char)(0x80 | (cp & 0x3F));
+        sb_put(b, buf, 4);
+    }
+}
+
+static size_t utf8_count(const char *p, size_t n) {
+    size_t k, c = 0;
+    for (k = 0; k < n; k++)
+        if (((unsigned char)p[k] & 0xC0) != 0x80) c++;
+    return c;
+}
+
+/* Byte offset of character index `ci` (clamped to the end). */
+static size_t utf8_offset(const char *p, size_t n, size_t ci) {
+    size_t k = 0, c = 0;
+    while (k < n && c < ci) {
+        k += (size_t)utf8_len((unsigned char)p[k]);
+        c++;
+    }
+    return k > n ? n : k;
+}
+
+/* Rust `char::is_whitespace`. */
+static int ahs_is_ws(uint32_t c) {
+    return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 ||
+           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
+           c == 0x205F || c == 0x3000;
+}
+
+/* ---------------------------------------------------------------- rendering */
+
+static const char *ahs_type_name(AV v) {
+    switch (v.tag) {
+    case AT_UNIT:
+        return "Unit";
+    case AT_INT:
+        return "Int";
+    case AT_FLOAT:
+        return "Float";
+    case AT_BOOL:
+        return "Bool";
+    case AT_STR:
+        return "String";
+    case AT_LIST:
+        return "List";
+    case AT_MAP:
+        return "Map";
+    case AT_QTY:
+        return "Quantity";
+    default:
+        return "Model";
+    }
+}
+
+/* Rust `Display` for f64: shortest round-trip digits, never exponent notation. */
+static void sb_put_float(SB *b, double x) {
+    char buf[64], digits[32];
+    int prec, exp10, nd = 0, k;
+    char *e;
+    if (isnan(x)) {
+        sb_puts(b, "NaN");
+        return;
+    }
+    if (isinf(x)) {
+        sb_puts(b, x < 0 ? "-inf" : "inf");
+        return;
+    }
+    if (x == 0.0) {
+        sb_puts(b, signbit(x) ? "-0" : "0");
+        return;
+    }
+    for (prec = 0; prec < 17; prec++) {
+        snprintf(buf, sizeof buf, "%.*e", prec, x);
+        if (strtod(buf, NULL) == x) break;
+    }
+    /* buf = [-]d.ddddde[+-]XX */
+    e = strchr(buf, 'e');
+    exp10 = atoi(e + 1);
+    for (k = 0; buf + k < e; k++) {
+        if (buf[k] >= '0' && buf[k] <= '9') digits[nd++] = buf[k];
+    }
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    if (x < 0) sb_putc(b, '-');
+    if (exp10 >= 0) {
+        for (k = 0; k <= exp10; k++) sb_putc(b, k < nd ? digits[k] : '0');
+        if (nd > exp10 + 1) {
+            sb_putc(b, '.');
+            sb_put(b, digits + exp10 + 1, (size_t)(nd - exp10 - 1));
+        }
+    } else {
+        sb_puts(b, "0.");
+        for (k = 0; k < -exp10 - 1; k++) sb_putc(b, '0');
+        sb_put(b, digits, (size_t)nd);
+    }
+}
+
+/* Rust `{:?}` for strings. */
+static void sb_put_debug_str(SB *b, const char *p, size_t n) {
+    size_t k = 0;
+    char tmp[16];
+    sb_putc(b, '"');
+    while (k < n) {
+        int cl;
+        uint32_t cp = utf8_decode(p + k, &cl);
+        switch (cp) {
+        case '"':
+            sb_puts(b, "\\\"");
+            break;
+        case '\\':
+            sb_puts(b, "\\\\");
+            break;
+        case '\n':
+            sb_puts(b, "\\n");
+            break;
+        case '\r':
+            sb_puts(b, "\\r");
+            break;
+        case '\t':
+            sb_puts(b, "\\t");
+            break;
+        case 0:
+            sb_puts(b, "\\0");
+            break;
+        default:
+            if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp < 0xA0)) {
+                snprintf(tmp, sizeof tmp, "\\u{%x}", (unsigned)cp);
+                sb_puts(b, tmp);
+            } else {
+                sb_put(b, p + k, (size_t)cl);
+            }
+        }
+        k += (size_t)cl;
+    }
+    sb_putc(b, '"');
+}
+
+static void sb_put_value(SB *b, AV v, int nested) {
+    size_t k;
+    char tmp[32];
+    switch (v.tag) {
+    case AT_UNIT:
+        sb_puts(b, "()");
+        break;
+    case AT_INT:
+        snprintf(tmp, sizeof tmp, "%lld", (long long)v.u.i);
+        sb_puts(b, tmp);
+        break;
+    case AT_FLOAT:
+        sb_put_float(b, v.u.f);
+        break;
+    case AT_BOOL:
+        sb_puts(b, v.u.b ? "true" : "false");
+        break;
+    case AT_STR:
+        if (nested)
+            sb_put_debug_str(b, v.u.s->data, v.u.s->len);
+        else
+            sb_put(b, v.u.s->data, v.u.s->len);
+        break;
+    case AT_LIST:
+        sb_putc(b, '[');
+        for (k = 0; k < v.u.l->len; k++) {
+            if (k) sb_puts(b, ", ");
+            sb_put_value(b, v.u.l->items[k], 1);
+        }
+        sb_putc(b, ']');
+        break;
+    case AT_MAP:
+        sb_putc(b, '{');
+        for (k = 0; k < v.u.m->len; k++) {
+            if (k) sb_puts(b, ", ");
+            sb_put_debug_str(b, v.u.m->keys[k].u.s->data, v.u.m->keys[k].u.s->len);
+            sb_puts(b, ": ");
+            sb_put_value(b, v.u.m->vals[k], 1);
+        }
+        sb_putc(b, '}');
+        break;
+    case AT_MODEL:
+        sb_puts(b, v.u.d->name);
+        sb_puts(b, " {");
+        for (k = 0; k < v.u.d->n; k++) {
+            sb_puts(b, k ? ", " : " ");
+            sb_puts(b, v.u.d->names[k]);
+            sb_puts(b, ": ");
+            sb_put_value(b, v.u.d->vals[k], 1);
+        }
+        if (v.u.d->n) sb_putc(b, ' ');
+        sb_putc(b, '}');
+        break;
+    case AT_QTY:
+        sb_put_float(b, v.u.q->raw == 0.0 ? 0.0 : v.u.q->raw);
+        sb_putc(b, ' ');
+        sb_puts(b, v.u.q->label);
+        break;
+    }
+}
+
+AHS_FN AV ahs_to_str(AV v) {
+    SB b = {NULL, 0, 0};
+    if (v.tag == AT_STR) return ahs_retain(v);
+    sb_put_value(&b, v, 0);
+    return sb_finish(&b);
+}
+
+/* print(a, b, ...): values separated by one space, then a newline. */
+static SB ahs_line = {NULL, 0, 0};
+static int ahs_any_output = 0;
+AHS_FN void ahs_print_part(AV v, int first) {
+    if (!first) sb_putc(&ahs_line, ' ');
+    sb_put_value(&ahs_line, v, 0);
+}
+AHS_FN void ahs_print_end(void) {
+    sb_putc(&ahs_line, '\n');
+    fwrite(ahs_line.p, 1, ahs_line.len, stdout);
+    ahs_line.len = 0;
+    ahs_any_output = 1;
+}
+
+/* String interpolation "a{x}b". */
+AHS_FN void ahs_sb_value(SB *b, AV v) { sb_put_value(b, v, 0); }
+AHS_FN void ahs_sb_lit(SB *b, const char *s, size_t n) { sb_put(b, s, n); }
+AHS_FN AV ahs_sb_finish(SB *b) { return sb_finish(b); }
+
+/* ---------------------------------------------------------------- equality & ordering */
+
+static int ahs_str_cmp(AStr *a, AStr *b) {
+    size_t n = a->len < b->len ? a->len : b->len;
+    int c = memcmp(a->data, b->data, n);
+    if (c) return c < 0 ? -1 : 1;
+    return a->len < b->len ? -1 : (a->len > b->len ? 1 : 0);
+}
+
+/* Structural equality (`derive(PartialEq)`): Int and Float differ inside collections. */
+static int ahs_struct_eq(AV a, AV b) {
+    size_t k;
+    if (a.tag != b.tag) return 0;
+    switch (a.tag) {
+    case AT_UNIT:
+        return 1;
+    case AT_INT:
+        return a.u.i == b.u.i;
+    case AT_FLOAT:
+        return a.u.f == b.u.f;
+    case AT_BOOL:
+        return a.u.b == b.u.b;
+    case AT_STR:
+        return ahs_str_cmp(a.u.s, b.u.s) == 0;
+    case AT_LIST:
+        if (a.u.l->len != b.u.l->len) return 0;
+        for (k = 0; k < a.u.l->len; k++)
+            if (!ahs_struct_eq(a.u.l->items[k], b.u.l->items[k])) return 0;
+        return 1;
+    case AT_MAP:
+        if (a.u.m->len != b.u.m->len) return 0;
+        for (k = 0; k < a.u.m->len; k++) {
+            if (!ahs_struct_eq(a.u.m->keys[k], b.u.m->keys[k])) return 0;
+            if (!ahs_struct_eq(a.u.m->vals[k], b.u.m->vals[k])) return 0;
+        }
+        return 1;
+    case AT_MODEL:
+        if (strcmp(a.u.d->name, b.u.d->name) || a.u.d->n != b.u.d->n) return 0;
+        for (k = 0; k < a.u.d->n; k++) {
+            if (strcmp(a.u.d->names[k], b.u.d->names[k])) return 0;
+            if (!ahs_struct_eq(a.u.d->vals[k], b.u.d->vals[k])) return 0;
+        }
+        return 1;
+    case AT_QTY:
+        return a.u.q->raw == b.u.q->raw && ahs_dim_eq(a.u.q->dim, b.u.q->dim) &&
+               strcmp(a.u.q->label, b.u.q->label) == 0;
+    }
+    return 0;
+}
+
+enum { AHS_EQ, AHS_NE, AHS_LT, AHS_LE, AHS_GT, AHS_GE };
+static const char *ahs_cmp_names[] = {"==", "!=", "<", "<=", ">", ">="};
+
+static int ahs_apply_ord(int op, int ord) {
+    switch (op) {
+    case AHS_EQ:
+        return ord == 0;
+    case AHS_NE:
+        return ord != 0;
+    case AHS_LT:
+        return ord < 0;
+    case AHS_LE:
+        return ord <= 0;
+    case AHS_GT:
+        return ord > 0;
+    default:
+        return ord >= 0;
+    }
+}
+
+static int ahs_apply_f64(int op, double l, double r) {
+    switch (op) {
+    case AHS_EQ:
+        return l == r;
+    case AHS_NE:
+        return l != r;
+    case AHS_LT:
+        return l < r;
+    case AHS_LE:
+        return l <= r;
+    case AHS_GT:
+        return l > r;
+    default:
+        return l >= r;
+    }
+}
+
+/* `==`, `!=`, `<`, ... with the interpreter's rules (numbers compare across Int/Float). */
+AHS_FN AV ahs_cmp(int op, AV a, AV b) {
+    if (a.tag == AT_INT && b.tag == AT_INT)
+        return ahs_bool(ahs_apply_ord(op, a.u.i < b.u.i ? -1 : (a.u.i > b.u.i)));
+    if ((a.tag == AT_INT || a.tag == AT_FLOAT) && (b.tag == AT_INT || b.tag == AT_FLOAT)) {
+        double l = a.tag == AT_INT ? (double)a.u.i : a.u.f;
+        double r = b.tag == AT_INT ? (double)b.u.i : b.u.f;
+        return ahs_bool(ahs_apply_f64(op, l, r));
+    }
+    if (a.tag == AT_STR && b.tag == AT_STR)
+        return ahs_bool(ahs_apply_ord(op, ahs_str_cmp(a.u.s, b.u.s)));
+    if (a.tag == AT_QTY && b.tag == AT_QTY) {
+        if (!ahs_dim_eq(a.u.q->dim, b.u.q->dim))
+            ahs_dim_mismatch(a.u.q->dim, b.u.q->dim, ahs_cmp_names[op]);
+        return ahs_bool(ahs_apply_f64(op, a.u.q->raw, b.u.q->raw));
+    }
+    if (a.tag == AT_QTY && (b.tag == AT_INT || b.tag == AT_FLOAT) &&
+        !ahs_dim_scalar(a.u.q->dim)) {
+        static const int none[7] = {0, 0, 0, 0, 0, 0, 0};
+        ahs_dim_mismatch(a.u.q->dim, none, ahs_cmp_names[op]);
+    }
+    if (b.tag == AT_QTY && (a.tag == AT_INT || a.tag == AT_FLOAT) &&
+        !ahs_dim_scalar(b.u.q->dim)) {
+        static const int none[7] = {0, 0, 0, 0, 0, 0, 0};
+        ahs_dim_mismatch(none, b.u.q->dim, ahs_cmp_names[op]);
+    }
+    if (op == AHS_EQ) return ahs_bool(ahs_struct_eq(a, b));
+    if (op == AHS_NE) return ahs_bool(!ahs_struct_eq(a, b));
+    ahs_fail("Cannot compare %s and %s with `%s`", ahs_type_name(a), ahs_type_name(b),
+             ahs_cmp_names[op]);
+}
+
+static int ahs_loose_eq(AV a, AV b) { return ahs_cmp(AHS_EQ, a, b).u.b; }
+
+AHS_FN bool ahs_truth(AV v) {
+    if (v.tag != AT_BOOL) ahs_fail("Expected boolean value, found %s", ahs_type_name(v));
+    return v.u.b;
+}
+
+/* Sort classes and the total order used by sorted / sort / min / max / binary_search. */
+static int ahs_rank(AV v) {
+    switch (v.tag) {
+    case AT_INT:
+    case AT_FLOAT:
+        return 0;
+    case AT_QTY:
+        return 1;
+    case AT_STR:
+        return 2;
+    case AT_BOOL:
+        return 3;
+    case AT_LIST:
+        return 4;
+    default:
+        return -1;
+    }
+}
+
+static int cmp_int_float(int64_t i, double f) {
+    const double two63 = 9223372036854775808.0;
+    double fl;
+    int64_t fi;
+    if (f >= two63) return -1;
+    if (f < -two63) return 1;
+    fl = floor(f);
+    fi = (int64_t)fl;
+    if (i < fi) return -1;
+    if (i > fi) return 1;
+    return f > fl ? -1 : 0;
+}
+
+static int ahs_total_order(AV a, AV b) {
+    size_t k, n;
+    if (a.tag == AT_INT && b.tag == AT_INT) return a.u.i < b.u.i ? -1 : (a.u.i > b.u.i);
+    if (a.tag == AT_INT && b.tag == AT_FLOAT) return cmp_int_float(a.u.i, b.u.f);
+    if (a.tag == AT_FLOAT && b.tag == AT_INT) return -cmp_int_float(b.u.i, a.u.f);
+    if (a.tag == AT_FLOAT && b.tag == AT_FLOAT) return a.u.f < b.u.f ? -1 : (a.u.f > b.u.f);
+    if (a.tag == AT_STR && b.tag == AT_STR) return ahs_str_cmp(a.u.s, b.u.s);
+    if (a.tag == AT_BOOL && b.tag == AT_BOOL) return (int)a.u.b - (int)b.u.b;
+    if (a.tag == AT_QTY && b.tag == AT_QTY) {
+        char da[96], db[96];
+        int c;
+        if (ahs_dim_eq(a.u.q->dim, b.u.q->dim))
+            return a.u.q->raw < b.u.q->raw ? -1 : (a.u.q->raw > b.u.q->raw);
+        ahs_dim_debug(a.u.q->dim, da, sizeof da);
+        ahs_dim_debug(b.u.q->dim, db, sizeof db);
+        c = strcmp(da, db);
+        return c < 0 ? -1 : (c > 0);
+    }
+    if (a.tag == AT_LIST && b.tag == AT_LIST) {
+        n = a.u.l->len < b.u.l->len ? a.u.l->len : b.u.l->len;
+        for (k = 0; k < n; k++) {
+            int c = ahs_total_order(a.u.l->items[k], b.u.l->items[k]);
+            if (c) return c;
+        }
+        return a.u.l->len < b.u.l->len ? -1 : (a.u.l->len > b.u.l->len);
+    }
+    return ahs_rank(a) < ahs_rank(b) ? -1 : (ahs_rank(a) > ahs_rank(b));
+}
+
+static int ahs_unorderable(AV v) {
+    size_t k;
+    if (v.tag == AT_FLOAT) return isnan(v.u.f);
+    if (v.tag == AT_QTY) return isnan(v.u.q->raw);
+    if (v.tag == AT_LIST) {
+        for (k = 0; k < v.u.l->len; k++)
+            if (ahs_unorderable(v.u.l->items[k])) return 1;
+        return 0;
+    }
+    return ahs_rank(v) < 0;
+}
+
+static void ahs_check_orderable(const AV *items, size_t n, const char *what) {
+    size_t k;
+    if (!n) return;
+    for (k = 0; k < n; k++) {
+        if (ahs_rank(items[k]) != ahs_rank(items[0]) || ahs_rank(items[0]) < 0 ||
+            ahs_unorderable(items[k]) ||
+            (items[0].tag == AT_QTY && !ahs_dim_eq(items[0].u.q->dim, items[k].u.q->dim)))
+            ahs_fail("`%s` cannot order %s and %s values", what, ahs_type_name(items[0]),
+                     ahs_type_name(items[k]));
+    }
+}
+
+/* Stable merge sort with the total order. */
+static void ahs_merge_sort(AV *a, AV *tmp, size_t n) {
+    size_t mid, i, j, k;
+    if (n < 2) return;
+    mid = n / 2;
+    ahs_merge_sort(a, tmp, mid);
+    ahs_merge_sort(a + mid, tmp, n - mid);
+    i = 0;
+    j = mid;
+    k = 0;
+    while (i < mid && j < n) tmp[k++] = ahs_total_order(a[j], a[i]) < 0 ? a[j++] : a[i++];
+    while (i < mid) tmp[k++] = a[i++];
+    while (j < n) tmp[k++] = a[j++];
+    memcpy(a, tmp, sizeof(AV) * n);
+}
+
+/* ---------------------------------------------------------------- copy-on-write */
+
+static AV ahs_list_copy(AList *src) {
+    AV out = ahs_list_new(src->len);
+    size_t k;
+    for (k = 0; k < src->len; k++) out.u.l->items[k] = ahs_retain(src->items[k]);
+    out.u.l->len = src->len;
+    return out;
+}
+
+static AV ahs_map_copy(AMap *src) {
+    AV out = ahs_map_new();
+    size_t k;
+    AMap *m = out.u.m;
+    m->cap = src->len ? src->len : 4;
+    m->keys = (AV *)ahs_realloc(m->keys, sizeof(AV) * m->cap);
+    m->vals = (AV *)ahs_realloc(m->vals, sizeof(AV) * m->cap);
+    for (k = 0; k < src->len; k++) {
+        m->keys[k] = ahs_retain(src->keys[k]);
+        m->vals[k] = ahs_retain(src->vals[k]);
+    }
+    m->len = src->len;
+    return out;
+}
+
+static AV ahs_model_copy(AModel *src) {
+    AV out;
+    size_t k;
+    AModel *d = (AModel *)ahs_alloc(sizeof(AModel));
+    d->rc = 1;
+    d->name = src->name;
+    d->n = src->n;
+    d->names = src->names;
+    d->vals = (AV *)ahs_alloc(sizeof(AV) * (src->n ? src->n : 1));
+    for (k = 0; k < src->n; k++) d->vals[k] = ahs_retain(src->vals[k]);
+    out.tag = AT_MODEL;
+    out.u.d = d;
+    return out;
+}
+
+/* Makes `*slot` the only reference to its collection, copying it if it is shared. */
+AHS_FN void ahs_own(AV *slot) {
+    AV copy;
+    if (!ahs_is_heap(*slot) || *slot->u.rc == 1) return;
+    switch (slot->tag) {
+    case AT_LIST:
+        copy = ahs_list_copy(slot->u.l);
+        break;
+    case AT_MAP:
+        copy = ahs_map_copy(slot->u.m);
+        break;
+    case AT_MODEL:
+        copy = ahs_model_copy(slot->u.d);
+        break;
+    default:
+        return; /* strings are immutable */
+    }
+    ahs_release(*slot);
+    *slot = copy;
+}
+
+/* ---------------------------------------------------------------- maps */
+
+static int ahs_map_find(AMap *m, const AStr *key, size_t *pos) {
+    size_t lo = 0, hi = m->len;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        int c = ahs_str_cmp(m->keys[mid].u.s, (AStr *)key);
+        if (c == 0) {
+            *pos = mid;
+            return 1;
+        }
+        if (c < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    *pos = lo;
+    return 0;
+}
+
+/* Inserts or replaces `key` -> `val` (both borrowed) in an owned map. */
+AHS_FN void ahs_map_set(AV map, AV key, AV val) {
+    AMap *m = map.u.m;
+    size_t pos;
+    if (ahs_map_find(m, key.u.s, &pos)) {
+        ahs_store(&m->vals[pos], val);
+        return;
+    }
+    if (m->len == m->cap) {
+        m->cap *= 2;
+        m->keys = (AV *)ahs_realloc(m->keys, sizeof(AV) * m->cap);
+        m->vals = (AV *)ahs_realloc(m->vals, sizeof(AV) * m->cap);
+    }
+    memmove(m->keys + pos + 1, m->keys + pos, sizeof(AV) * (m->len - pos));
+    memmove(m->vals + pos + 1, m->vals + pos, sizeof(AV) * (m->len - pos));
+    m->keys[pos] = ahs_retain(key);
+    m->vals[pos] = ahs_retain(val);
+    m->len++;
+}
+
+static AV ahs_key(AV k) {
+    if (k.tag != AT_STR) ahs_fail("Map key must be a String, found %s", ahs_type_name(k));
+    return k;
+}
+
+/* `{k: v}` literal entry and `m[k] = v` on a fresh map (key type checked). */
+AHS_FN void ahs_map_insert(AV map, AV key, AV val) { ahs_map_set(map, ahs_key(key), val); }
+
+/* ---------------------------------------------------------------- models */
+
+/* Builds a model from field names/values given in declaration order (values borrowed). */
+AHS_FN AV ahs_model_new(const char *name, size_t n, const char **sorted_names,
+                        const char **given_names, const AV *given_vals) {
+    AV out;
+    size_t k, j;
+    AModel *d = (AModel *)ahs_alloc(sizeof(AModel));
+    d->rc = 1;
+    d->name = name;
+    d->n = n;
+    d->names = sorted_names;
+    d->vals = (AV *)ahs_alloc(sizeof(AV) * (n ? n : 1));
+    for (k = 0; k < n; k++) {
+        d->vals[k] = ahs_unit();
+        for (j = 0; j < n; j++)
+            if (!strcmp(sorted_names[k], given_names[j])) d->vals[k] = ahs_retain(given_vals[j]);
+    }
+    out.tag = AT_MODEL;
+    out.u.d = d;
+    return out;
+}
+
+static size_t ahs_field_pos(AV m, const char *field) {
+    size_t k;
+    if (m.tag != AT_MODEL) ahs_fail("Cannot access field `%s` on %s", field, ahs_type_name(m));
+    for (k = 0; k < m.u.d->n; k++)
+        if (!strcmp(m.u.d->names[k], field)) return k;
+    ahs_fail("Model `%s` has no field `%s`", m.u.d->name, field);
+}
+
+AHS_FN AV ahs_field(AV m, const char *field) {
+    return ahs_retain(m.u.d->vals[ahs_field_pos(m, field)]);
+}
+
+AHS_FN AV *ahs_place_field(AV *slot, const char *field) {
+    size_t pos = ahs_field_pos(*slot, field);
+    ahs_own(slot);
+    return &slot->u.d->vals[pos];
+}
+
+/* ---------------------------------------------------------------- indexing */
+
+static size_t ahs_resolve_index(AV i, size_t len, const char *what) {
+    int64_t real;
+    if (i.tag != AT_INT) ahs_fail("List index must be an integer, found %s", ahs_type_name(i));
+    real = i.u.i < 0 ? (int64_t)len + i.u.i : i.u.i;
+    if (real < 0 || real >= (int64_t)len)
+        ahs_fail("%s index %lld out of bounds (len=%zu)", what, (long long)i.u.i, len);
+    return (size_t)real;
+}
+
+AHS_FN AV ahs_index(AV t, AV i) {
+    size_t pos;
+    switch (t.tag) {
+    case AT_LIST:
+        return ahs_retain(t.u.l->items[ahs_resolve_index(i, t.u.l->len, "List")]);
+    case AT_STR: {
+        size_t len = utf8_count(t.u.s->data, t.u.s->len), off;
+        pos = ahs_resolve_index(i, len, "String");
+        off = utf8_offset(t.u.s->data, t.u.s->len, pos);
+        return ahs_str_new(t.u.s->data + off, (size_t)utf8_len((unsigned char)t.u.s->data[off]));
+    }
+    case AT_MAP:
+        if (!ahs_map_find(t.u.m, ahs_key(i).u.s, &pos))
+            ahs_fail("Key `%s` not found in map", i.u.s->data);
+        return ahs_retain(t.u.m->vals[pos]);
+    default:
+        ahs_fail("Cannot index into %s", ahs_type_name(t));
+    }
+}
+
+/* Pointer to the element `i` of the collection in `*slot`, owning the collection first.
+ * With `insert`, a missing map key is added (holding Unit) for the caller to fill. */
+AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
+    size_t pos;
+    if (slot->tag == AT_LIST) {
+        pos = ahs_resolve_index(i, slot->u.l->len, "List");
+        ahs_own(slot);
+        return &slot->u.l->items[pos];
+    }
+    if (slot->tag == AT_MAP) {
+        ahs_key(i);
+        ahs_own(slot);
+        if (!ahs_map_find(slot->u.m, i.u.s, &pos)) {
+            if (!insert) ahs_fail("Key `%s` not found in map", i.u.s->data);
+            ahs_map_set(*slot, i, ahs_unit());
+            ahs_map_find(slot->u.m, i.u.s, &pos);
+        }
+        return &slot->u.m->vals[pos];
+    }
+    ahs_fail("Cannot index-assign into %s", ahs_type_name(*slot));
+}
+
+/* ---------------------------------------------------------------- arithmetic */
+
+static AV ahs_repeat_str(AStr *s, AV n) {
+    SB b = {NULL, 0, 0};
+    int64_t k, count;
+    if (n.tag != AT_INT) ahs_fail("`*` needs an Int count, found %s", ahs_type_name(n));
+    count = n.u.i < 0 ? 0 : n.u.i;
+    if ((size_t)count > 0 && utf8_count(s->data, s->len) * (size_t)count > AHS_MAX_BUILT)
+        ahs_fail("`repeat` would build too many elements (limit %zu)", AHS_MAX_BUILT);
+    for (k = 0; k < count; k++) sb_put(&b, s->data, s->len);
+    return sb_finish(&b);
+}
+
+static AV ahs_repeat_list(AList *l, AV n) {
+    int64_t k, count;
+    size_t j;
+    AV out;
+    if (n.tag != AT_INT) ahs_fail("`*` needs an Int count, found %s", ahs_type_name(n));
+    count = n.u.i < 0 ? 0 : n.u.i;
+    if ((size_t)count > 0 && l->len * (size_t)count > AHS_MAX_BUILT)
+        ahs_fail("`*` would build too many elements (limit %zu)", AHS_MAX_BUILT);
+    out = ahs_list_new(l->len * (size_t)count);
+    for (k = 0; k < count; k++)
+        for (j = 0; j < l->len; j++) ahs_list_push_move(out, ahs_retain(l->items[j]));
+    return out;
+}
+
+static double ahs_num(AV v) { return v.tag == AT_INT ? (double)v.u.i : v.u.f; }
+static int ahs_is_num(AV v) { return v.tag == AT_INT || v.tag == AT_FLOAT; }
+
+/* Arithmetic with at least one quantity operand (the interpreter's `eval_arith` rules). */
+static AV ahs_qty_arith(char op, AV a, AV b) {
+    static const int none[7] = {0, 0, 0, 0, 0, 0, 0};
+    char opname[2];
+    int dim[7], k;
+    char label[160];
+    opname[0] = op;
+    opname[1] = '\0';
+    if (op == '+' || op == '-') {
+        if (a.tag == AT_QTY && b.tag == AT_QTY) {
+            if (!ahs_dim_eq(a.u.q->dim, b.u.q->dim)) ahs_dim_mismatch(a.u.q->dim, b.u.q->dim, opname);
+            return ahs_qty(op == '+' ? a.u.q->raw + b.u.q->raw : a.u.q->raw - b.u.q->raw,
+                           a.u.q->dim, a.u.q->label);
+        }
+        if (a.tag == AT_QTY && ahs_is_num(b)) {
+            double r = ahs_num(b);
+            if (!ahs_dim_scalar(a.u.q->dim)) ahs_dim_mismatch(a.u.q->dim, none, opname);
+            return ahs_float(op == '+' ? a.u.q->raw + r : a.u.q->raw - r);
+        }
+        if (b.tag == AT_QTY && ahs_is_num(a) && !ahs_dim_scalar(b.u.q->dim))
+            ahs_dim_mismatch(none, b.u.q->dim, opname);
+    } else if (op == '*' || op == '/') {
+        if (a.tag == AT_QTY && b.tag == AT_QTY) {
+            double raw;
+            if (op == '/' && b.u.q->raw == 0.0) ahs_fail("Division by zero");
+            for (k = 0; k < 7; k++) {
+                dim[k] = op == '*' ? a.u.q->dim[k] + b.u.q->dim[k] : a.u.q->dim[k] - b.u.q->dim[k];
+                if (dim[k] < -128 || dim[k] > 127)
+                    ahs_fail("Dimension exponent overflow (unit exponents must fit in -128..=127)");
+            }
+            raw = op == '*' ? a.u.q->raw * b.u.q->raw : a.u.q->raw / b.u.q->raw;
+            if (ahs_dim_scalar(dim)) return ahs_float(raw);
+            ahs_format_dim(dim, label, sizeof label);
+            return ahs_qty(raw, dim, label);
+        }
+        if (a.tag == AT_QTY && ahs_is_num(b)) {
+            if (op == '*') return ahs_qty(a.u.q->raw * ahs_num(b), a.u.q->dim, a.u.q->label);
+            if ((b.tag == AT_INT && b.u.i == 0) || (b.tag == AT_FLOAT && b.u.f == 0.0))
+                ahs_fail("Division by zero");
+            return ahs_qty(a.u.q->raw / ahs_num(b), a.u.q->dim, a.u.q->label);
+        }
+        if (b.tag == AT_QTY && ahs_is_num(a)) {
+            if (op == '*') return ahs_qty(ahs_num(a) * b.u.q->raw, b.u.q->dim, b.u.q->label);
+            if (b.u.q->raw == 0.0) ahs_fail("Division by zero");
+            for (k = 0; k < 7; k++) {
+                dim[k] = -b.u.q->dim[k];
+                if (dim[k] > 127)
+                    ahs_fail("Dimension exponent overflow (unit exponents must fit in -128..=127)");
+            }
+            ahs_format_dim(dim, label, sizeof label);
+            return ahs_qty(ahs_num(a) / b.u.q->raw, dim, label);
+        }
+    }
+    ahs_fail("Unsupported operands for `%c`: %s and %s", op, ahs_type_name(a), ahs_type_name(b));
+}
+
+AHS_FN AV ahs_arith(char op, AV a, AV b) {
+    int64_t r;
+    if (op == '*' && a.tag == AT_STR && b.tag == AT_INT) return ahs_repeat_str(a.u.s, b);
+    if (op == '*' && a.tag == AT_INT && b.tag == AT_STR) return ahs_repeat_str(b.u.s, a);
+    if (op == '*' && a.tag == AT_LIST && b.tag == AT_INT) return ahs_repeat_list(a.u.l, b);
+    if (op == '*' && a.tag == AT_INT && b.tag == AT_LIST) return ahs_repeat_list(b.u.l, a);
+    if (op == '+' && a.tag == AT_LIST && b.tag == AT_LIST) {
+        AV out = ahs_list_copy(a.u.l);
+        size_t k;
+        if (a.u.l->len + b.u.l->len > AHS_MAX_BUILT) ahs_fail("`+` would build too many elements");
+        for (k = 0; k < b.u.l->len; k++) ahs_list_push_move(out, ahs_retain(b.u.l->items[k]));
+        return out;
+    }
+    if (op == '+' && a.tag == AT_STR && b.tag == AT_STR) {
+        SB s = {NULL, 0, 0};
+        sb_put(&s, a.u.s->data, a.u.s->len);
+        sb_put(&s, b.u.s->data, b.u.s->len);
+        return sb_finish(&s);
+    }
+    if (a.tag == AT_QTY || b.tag == AT_QTY) return ahs_qty_arith(op, a, b);
+    if (a.tag == AT_INT && b.tag == AT_INT) {
+        switch (op) {
+        case '+':
+            if (__builtin_add_overflow(a.u.i, b.u.i, &r)) ahs_fail("Integer overflow");
+            return ahs_int(r);
+        case '-':
+            if (__builtin_sub_overflow(a.u.i, b.u.i, &r)) ahs_fail("Integer overflow");
+            return ahs_int(r);
+        case '*':
+            if (__builtin_mul_overflow(a.u.i, b.u.i, &r)) ahs_fail("Integer overflow");
+            return ahs_int(r);
+        case '/':
+            if (b.u.i == 0) ahs_fail("Division by zero");
+            if (a.u.i == INT64_MIN && b.u.i == -1) ahs_fail("Integer overflow");
+            return ahs_int(a.u.i / b.u.i);
+        default:
+            if (b.u.i == 0) ahs_fail("Modulo by zero");
+            if (a.u.i == INT64_MIN && b.u.i == -1) ahs_fail("Integer overflow");
+            return ahs_int(a.u.i % b.u.i);
+        }
+    }
+    if (ahs_is_num(a) && ahs_is_num(b)) {
+        double l = ahs_num(a), rr = ahs_num(b);
+        switch (op) {
+        case '+':
+            return ahs_float(l + rr);
+        case '-':
+            return ahs_float(l - rr);
+        case '*':
+            return ahs_float(l * rr);
+        case '/':
+            if (rr == 0.0) ahs_fail("Division by zero");
+            return ahs_float(l / rr);
+        default:
+            if (rr == 0.0) ahs_fail("Modulo by zero");
+            return ahs_float(fmod(l, rr));
+        }
+    }
+    ahs_fail("Cannot apply `%c` to %s and %s", op, ahs_type_name(a), ahs_type_name(b));
+}
+
+AHS_FN AV ahs_neg(AV v) {
+    if (v.tag == AT_INT) {
+        if (v.u.i == INT64_MIN) ahs_fail("Integer overflow on negation");
+        return ahs_int(-v.u.i);
+    }
+    if (v.tag == AT_FLOAT) return ahs_float(-v.u.f);
+    if (v.tag == AT_QTY) return ahs_qty(-v.u.q->raw, v.u.q->dim, v.u.q->label);
+    ahs_fail("Cannot negate value %s", ahs_type_name(v));
+}
+
+AHS_FN AV ahs_not(AV v) {
+    if (v.tag != AT_BOOL) ahs_fail("Cannot apply logical `not` to %s", ahs_type_name(v));
+    return ahs_bool(!v.u.b);
+}
+
+/* ---------------------------------------------------------------- iteration */
+
+/* The values a `for` loop visits (owned list): list elements, characters, map keys. */
+AHS_FN AV ahs_iter(AV v) {
+    size_t k;
+    AV out;
+    switch (v.tag) {
+    case AT_LIST:
+        return ahs_retain(v);
+    case AT_STR:
+        out = ahs_list_new(v.u.s->len);
+        for (k = 0; k < v.u.s->len;) {
+            size_t n = (size_t)utf8_len((unsigned char)v.u.s->data[k]);
+            ahs_list_push_move(out, ahs_str_new(v.u.s->data + k, n));
+            k += n;
+        }
+        return out;
+    case AT_MAP:
+        out = ahs_list_new(v.u.m->len);
+        for (k = 0; k < v.u.m->len; k++) ahs_list_push_move(out, ahs_retain(v.u.m->keys[k]));
+        return out;
+    default:
+        ahs_fail("Cannot iterate over a %s value", ahs_type_name(v));
+    }
+}
+
+AHS_FN int64_t ahs_range_bound(AV v) {
+    if (v.tag != AT_INT) ahs_fail("Range bound must be an Int, found %s", ahs_type_name(v));
+    return v.u.i;
+}
+
+AHS_FN AV ahs_range(AV a, AV b) {
+    int64_t s = ahs_range_bound(a), e = ahs_range_bound(b), k;
+    AV out;
+    if (e > s && (uint64_t)(e - s) > AHS_MAX_BUILT) ahs_fail("Range size exceeds limit");
+    out = ahs_list_new(e > s ? (size_t)(e - s) : 0);
+    for (k = s; k < e; k++) ahs_list_push_move(out, ahs_int(k));
+    return out;
+}
+
+/* ---------------------------------------------------------------- functions */
+
+static AV ahs_render_join(AList *l, const char *sep, size_t seplen) {
+    SB b = {NULL, 0, 0};
+    size_t k;
+    for (k = 0; k < l->len; k++) {
+        if (k) sb_put(&b, sep, seplen);
+        sb_put_value(&b, l->items[k], 0);
+        if (b.len > AHS_MAX_BUILT * 4) ahs_fail("`join` result too long");
+    }
+    return sb_finish(&b);
+}
+
+static AList *ahs_need_list(AV v, const char *what) {
+    if (v.tag != AT_LIST) ahs_fail("`%s` expects a List, found %s", what, ahs_type_name(v));
+    return v.u.l;
+}
+
+static AStr *ahs_need_str(AV v, const char *what) {
+    if (v.tag != AT_STR) ahs_fail("`%s` expects a String argument, found %s", what, ahs_type_name(v));
+    return v.u.s;
+}
+
+AHS_FN AV ahs_f_len(AV v) {
+    switch (v.tag) {
+    case AT_LIST:
+        return ahs_int((int64_t)v.u.l->len);
+    case AT_STR:
+        return ahs_int((int64_t)utf8_count(v.u.s->data, v.u.s->len));
+    case AT_MAP:
+        return ahs_int((int64_t)v.u.m->len);
+    default:
+        ahs_fail("`len` of a %s value", ahs_type_name(v));
+    }
+}
+
+AHS_FN AV ahs_f_sum(AV v) {
+    AList *l = ahs_need_list(v, "sum");
+    AV total = ahs_int(0), next;
+    size_t k;
+    for (k = 0; k < l->len; k++) {
+        next = ahs_arith('+', total, l->items[k]);
+        ahs_release(total);
+        total = next;
+    }
+    return total;
+}
+
+AHS_FN AV ahs_f_sorted(AV v) {
+    AV items = ahs_iter(v), out;
+    AV *tmp;
+    ahs_check_orderable(items.u.l->items, items.u.l->len, "sorted");
+    out = ahs_list_copy(items.u.l);
+    ahs_release(items);
+    tmp = (AV *)ahs_alloc(sizeof(AV) * (out.u.l->len ? out.u.l->len : 1));
+    ahs_merge_sort(out.u.l->items, tmp, out.u.l->len);
+    free(tmp);
+    return out;
+}
+
+AHS_FN AV ahs_f_reversed(AV v) {
+    size_t k;
+    AV out;
+    if (v.tag == AT_LIST) {
+        out = ahs_list_new(v.u.l->len);
+        for (k = v.u.l->len; k > 0; k--) ahs_list_push_move(out, ahs_retain(v.u.l->items[k - 1]));
+        return out;
+    }
+    if (v.tag == AT_STR) {
+        SB b = {NULL, 0, 0};
+        size_t end = v.u.s->len;
+        while (end > 0) {
+            size_t start = end - 1;
+            while (start > 0 && ((unsigned char)v.u.s->data[start] & 0xC0) == 0x80) start--;
+            sb_put(&b, v.u.s->data + start, end - start);
+            end = start;
+        }
+        return sb_finish(&b);
+    }
+    ahs_fail("`reversed` expects a List or String, found %s", ahs_type_name(v));
+}
+
+static void ahs_trim_bounds(const char *p, size_t n, size_t *s, size_t *e) {
+    int cl;
+    *s = 0;
+    *e = n;
+    while (*s < n && ahs_is_ws(utf8_decode(p + *s, &cl))) *s += (size_t)cl;
+    while (*e > *s) {
+        size_t st = *e - 1;
+        while (st > *s && ((unsigned char)p[st] & 0xC0) == 0x80) st--;
+        if (!ahs_is_ws(utf8_decode(p + st, &cl))) break;
+        *e = st;
+    }
+}
+
+AHS_FN AV ahs_f_int(AV v) {
+    switch (v.tag) {
+    case AT_INT:
+        return v;
+    case AT_BOOL:
+        return ahs_int(v.u.b ? 1 : 0);
+    case AT_FLOAT: {
+        double t = trunc(v.u.f);
+        if (!isfinite(t) || t < -9223372036854775808.0 || t >= 9223372036854775808.0)
+            ahs_fail("Cannot convert float to Int");
+        return ahs_int((int64_t)t);
+    }
+    case AT_STR: {
+        size_t s, e, k;
+        uint64_t acc = 0;
+        int neg = 0;
+        ahs_trim_bounds(v.u.s->data, v.u.s->len, &s, &e);
+        k = s;
+        if (k < e && (v.u.s->data[k] == '+' || v.u.s->data[k] == '-')) neg = v.u.s->data[k++] == '-';
+        if (k >= e) ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+        for (; k < e; k++) {
+            char c = v.u.s->data[k];
+            if (c < '0' || c > '9') ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+            if (acc > (UINT64_MAX - 9) / 10) ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+            acc = acc * 10 + (uint64_t)(c - '0');
+        }
+        if (neg) {
+            if (acc > (uint64_t)INT64_MAX + 1) ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+            return ahs_int(acc == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)acc);
+        }
+        if (acc > (uint64_t)INT64_MAX) ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+        return ahs_int((int64_t)acc);
+    }
+    default:
+        ahs_fail("Cannot convert a %s value to Int", ahs_type_name(v));
+    }
+}
+
+AHS_FN AV ahs_f_float(AV v) {
+    switch (v.tag) {
+    case AT_INT:
+        return ahs_float((double)v.u.i);
+    case AT_FLOAT:
+        return v;
+    case AT_STR: {
+        size_t s, e;
+        char *buf, *end;
+        double f;
+        ahs_trim_bounds(v.u.s->data, v.u.s->len, &s, &e);
+        buf = (char *)ahs_alloc(e - s + 1);
+        memcpy(buf, v.u.s->data + s, e - s);
+        buf[e - s] = '\0';
+        f = strtod(buf, &end);
+        if (e == s || *end != '\0' || strpbrk(buf, "xXpP") || !isfinite(f)) {
+            free(buf);
+            ahs_fail("Cannot convert \"%s\" to Float", v.u.s->data);
+        }
+        free(buf);
+        return ahs_float(f);
+    }
+    default:
+        ahs_fail("Cannot convert a %s value to Float", ahs_type_name(v));
+    }
+}
+
+AHS_FN AV ahs_f_str(AV v) { return ahs_to_str(v); }
+
+static uint64_t ahs_gcd_u64(uint64_t a, uint64_t b) {
+    while (b) {
+        uint64_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+static uint64_t ahs_uabs(int64_t v) { return v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v; }
+
+AHS_FN AV ahs_f_gcd_lcm(AV a, AV b, int is_lcm) {
+    uint64_t g, r;
+    const char *name = is_lcm ? "lcm" : "gcd";
+    if (a.tag != AT_INT || b.tag != AT_INT) ahs_fail("`%s` expects two Int arguments", name);
+    g = ahs_gcd_u64(ahs_uabs(a.u.i), ahs_uabs(b.u.i));
+    if (!is_lcm) {
+        r = g;
+    } else if (g == 0) {
+        r = 0;
+    } else if (__builtin_mul_overflow(ahs_uabs(a.u.i) / g, ahs_uabs(b.u.i), &r)) {
+        ahs_fail("`lcm` overflowed Int");
+    }
+    if (r > (uint64_t)INT64_MAX) ahs_fail("`%s` overflowed Int", name);
+    return ahs_int((int64_t)r);
+}
+
+AHS_FN AV ahs_f_counts(AV v) {
+    AV items = ahs_iter(v), out = ahs_map_new();
+    size_t k, pos;
+    for (k = 0; k < items.u.l->len; k++) {
+        AV key = ahs_to_str(items.u.l->items[k]);
+        if (ahs_map_find(out.u.m, key.u.s, &pos))
+            out.u.m->vals[pos].u.i++;
+        else
+            ahs_map_set(out, key, ahs_int(1));
+        ahs_release(key);
+    }
+    ahs_release(items);
+    return out;
+}
+
+AHS_FN AV ahs_f_zip(AV a, AV b) {
+    AV l = ahs_iter(a), r = ahs_iter(b), out;
+    size_t k, n = l.u.l->len < r.u.l->len ? l.u.l->len : r.u.l->len;
+    out = ahs_list_new(n);
+    for (k = 0; k < n; k++) {
+        AV pair = ahs_list_new(2);
+        ahs_list_push_move(pair, ahs_retain(l.u.l->items[k]));
+        ahs_list_push_move(pair, ahs_retain(r.u.l->items[k]));
+        ahs_list_push_move(out, pair);
+    }
+    ahs_release(l);
+    ahs_release(r);
+    return out;
+}
+
+AHS_FN AV ahs_f_enumerate(AV a) {
+    AV items = ahs_iter(a), out = ahs_list_new(items.u.l->len);
+    size_t k;
+    for (k = 0; k < items.u.l->len; k++) {
+        AV pair = ahs_list_new(2);
+        ahs_list_push_move(pair, ahs_int((int64_t)k));
+        ahs_list_push_move(pair, ahs_retain(items.u.l->items[k]));
+        ahs_list_push_move(out, pair);
+    }
+    ahs_release(items);
+    return out;
+}
+
+AHS_FN AV ahs_f_any_all(AV a, int is_all) {
+    AV items = ahs_iter(a);
+    size_t k;
+    int result = is_all;
+    for (k = 0; k < items.u.l->len; k++) {
+        AV it = items.u.l->items[k];
+        if (it.tag != AT_BOOL) {
+            ahs_fail("`%s` expects Bool elements, found %s", is_all ? "all" : "any",
+                     ahs_type_name(it));
+        }
+        if ((int)it.u.b != result) {
+            result = it.u.b;
+            break;
+        }
+    }
+    ahs_release(items);
+    return ahs_bool(result);
+}
+
+AHS_FN AV ahs_f_abs(AV v) {
+    if (v.tag == AT_INT) {
+        if (v.u.i == INT64_MIN) ahs_fail("Integer overflow in `abs`");
+        return ahs_int(v.u.i < 0 ? -v.u.i : v.u.i);
+    }
+    if (v.tag == AT_FLOAT) return ahs_float(fabs(v.u.f));
+    if (v.tag == AT_QTY) return ahs_qty(fabs(v.u.q->raw), v.u.q->dim, v.u.q->label);
+    ahs_fail("`abs` expects numeric or quantity value, found %s", ahs_type_name(v));
+}
+
+AHS_FN AV ahs_f_min_max2(AV a, AV b, int is_min) {
+    int a_lt_b = ahs_truth(ahs_cmp(AHS_LT, a, b));
+    return ahs_retain((is_min && a_lt_b) || (!is_min && !a_lt_b) ? a : b);
+}
+
+AHS_FN AV ahs_f_min_max1(AV v, int is_min) {
+    const char *what = is_min ? "min" : "max";
+    AList *l;
+    size_t k, best = 0;
+    if (v.tag != AT_LIST) ahs_fail("`%s` with one argument expects a List, found %s", what, ahs_type_name(v));
+    l = v.u.l;
+    ahs_check_orderable(l->items, l->len, what);
+    if (!l->len) ahs_fail("`%s` of an empty list", what);
+    for (k = 1; k < l->len; k++) {
+        int c = ahs_total_order(l->items[k], l->items[best]);
+        if ((is_min && c < 0) || (!is_min && c > 0)) best = k;
+    }
+    return ahs_retain(l->items[best]);
+}
+
+AHS_FN AV ahs_f_unpack(AV v, int64_t want) {
+    if (v.tag != AT_LIST) ahs_fail("Cannot unpack a %s value into %lld names", ahs_type_name(v), (long long)want);
+    if ((int64_t)v.u.l->len != want)
+        ahs_fail("Cannot unpack a list of %zu element(s) into %lld names", v.u.l->len, (long long)want);
+    return ahs_retain(v);
+}
+
+/* ---------------------------------------------------------------- JSON */
+
+static void ahs_json_str(SB *b, const char *p, size_t n) {
+    size_t k;
+    char tmp[8];
+    sb_putc(b, '"');
+    for (k = 0; k < n; k++) {
+        unsigned char c = (unsigned char)p[k];
+        switch (c) {
+        case '"':
+            sb_puts(b, "\\\"");
+            break;
+        case '\\':
+            sb_puts(b, "\\\\");
+            break;
+        case '\n':
+            sb_puts(b, "\\n");
+            break;
+        case '\r':
+            sb_puts(b, "\\r");
+            break;
+        case '\t':
+            sb_puts(b, "\\t");
+            break;
+        case '\b':
+            sb_puts(b, "\\b");
+            break;
+        case '\f':
+            sb_puts(b, "\\f");
+            break;
+        default:
+            if (c < 0x20) {
+                snprintf(tmp, sizeof tmp, "\\u%04x", c);
+                sb_puts(b, tmp);
+            } else {
+                sb_putc(b, (char)c);
+            }
+        }
+    }
+    sb_putc(b, '"');
+}
+
+static void ahs_json_put(SB *b, AV v) {
+    size_t k;
+    char tmp[32];
+    switch (v.tag) {
+    case AT_UNIT:
+        sb_puts(b, "null");
+        break;
+    case AT_INT:
+        snprintf(tmp, sizeof tmp, "%lld", (long long)v.u.i);
+        sb_puts(b, tmp);
+        break;
+    case AT_FLOAT:
+        if (!isfinite(v.u.f)) ahs_fail("Cannot encode non-finite float to JSON");
+        sb_put_float(b, v.u.f);
+        if (v.u.f == trunc(v.u.f) && fabs(v.u.f) < 1e16) sb_puts(b, ".0");
+        break;
+    case AT_BOOL:
+        sb_puts(b, v.u.b ? "true" : "false");
+        break;
+    case AT_STR:
+        ahs_json_str(b, v.u.s->data, v.u.s->len);
+        break;
+    case AT_LIST:
+        sb_putc(b, '[');
+        for (k = 0; k < v.u.l->len; k++) {
+            if (k) sb_putc(b, ',');
+            ahs_json_put(b, v.u.l->items[k]);
+        }
+        sb_putc(b, ']');
+        break;
+    case AT_MAP:
+        sb_putc(b, '{');
+        for (k = 0; k < v.u.m->len; k++) {
+            if (k) sb_putc(b, ',');
+            ahs_json_str(b, v.u.m->keys[k].u.s->data, v.u.m->keys[k].u.s->len);
+            sb_putc(b, ':');
+            ahs_json_put(b, v.u.m->vals[k]);
+        }
+        sb_putc(b, '}');
+        break;
+    case AT_MODEL:
+        sb_putc(b, '{');
+        for (k = 0; k < v.u.d->n; k++) {
+            if (k) sb_putc(b, ',');
+            ahs_json_str(b, v.u.d->names[k], strlen(v.u.d->names[k]));
+            sb_putc(b, ':');
+            ahs_json_put(b, v.u.d->vals[k]);
+        }
+        sb_putc(b, '}');
+        break;
+    case AT_QTY:
+        if (!isfinite(v.u.q->raw)) ahs_fail("Cannot encode non-finite quantity to JSON");
+        sb_puts(b, "{\"unit\":");
+        ahs_json_str(b, v.u.q->label, strlen(v.u.q->label));
+        sb_puts(b, ",\"value\":");
+        ahs_json_put(b, ahs_float(v.u.q->raw));
+        sb_putc(b, '}');
+        break;
+    }
+}
+
+AHS_FN AV ahs_f_json_encode(AV v) {
+    SB b = {NULL, 0, 0};
+    ahs_json_put(&b, v);
+    return sb_finish(&b);
+}
+
+typedef struct {
+    const char *p;
+    size_t n, k;
+    int depth;
+} JP;
+
+static AHS_NORETURN void jp_fail(JP *j) { ahs_fail("JSON decoding failed at byte %zu", j->k); }
+static void jp_ws(JP *j) {
+    while (j->k < j->n && (j->p[j->k] == ' ' || j->p[j->k] == '\t' || j->p[j->k] == '\n' ||
+                           j->p[j->k] == '\r'))
+        j->k++;
+}
+static int jp_lit(JP *j, const char *w) {
+    size_t n = strlen(w);
+    if (j->k + n <= j->n && !memcmp(j->p + j->k, w, n)) {
+        j->k += n;
+        return 1;
+    }
+    return 0;
+}
+static unsigned jp_hex4(JP *j) {
+    unsigned v = 0;
+    int i;
+    if (j->k + 4 > j->n) jp_fail(j);
+    for (i = 0; i < 4; i++) {
+        char c = j->p[j->k++];
+        v <<= 4;
+        if (c >= '0' && c <= '9')
+            v |= (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            v |= (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            v |= (unsigned)(c - 'A' + 10);
+        else
+            jp_fail(j);
+    }
+    return v;
+}
+static AV jp_string(JP *j) {
+    SB b = {NULL, 0, 0};
+    j->k++; /* opening quote */
+    while (1) {
+        char c;
+        if (j->k >= j->n) jp_fail(j);
+        c = j->p[j->k++];
+        if (c == '"') break;
+        if ((unsigned char)c < 0x20) jp_fail(j);
+        if (c != '\\') {
+            sb_putc(&b, c);
+            continue;
+        }
+        if (j->k >= j->n) jp_fail(j);
+        c = j->p[j->k++];
+        switch (c) {
+        case '"':
+        case '\\':
+        case '/':
+            sb_putc(&b, c);
+            break;
+        case 'n':
+            sb_putc(&b, '\n');
+            break;
+        case 't':
+            sb_putc(&b, '\t');
+            break;
+        case 'r':
+            sb_putc(&b, '\r');
+            break;
+        case 'b':
+            sb_putc(&b, '\b');
+            break;
+        case 'f':
+            sb_putc(&b, '\f');
+            break;
+        case 'u': {
+            uint32_t cp = jp_hex4(j);
+            if (cp >= 0xD800 && cp < 0xDC00) {
+                uint32_t lo;
+                if (!jp_lit(j, "\\u")) jp_fail(j);
+                lo = jp_hex4(j);
+                if (lo < 0xDC00 || lo > 0xDFFF) jp_fail(j);
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                jp_fail(j);
+            }
+            sb_put_cp(&b, cp);
+            break;
+        }
+        default:
+            jp_fail(j);
+        }
+    }
+    return sb_finish(&b);
+}
+static AV jp_value(JP *j) {
+    jp_ws(j);
+    if (j->k >= j->n) jp_fail(j);
+    if (++j->depth > 128) ahs_fail("JSON nesting too deep");
+    switch (j->p[j->k]) {
+    case '{': {
+        AV m = ahs_map_new();
+        j->k++;
+        jp_ws(j);
+        if (j->k < j->n && j->p[j->k] == '}') {
+            j->k++;
+            j->depth--;
+            return m;
+        }
+        while (1) {
+            AV key, val;
+            jp_ws(j);
+            if (j->k >= j->n || j->p[j->k] != '"') jp_fail(j);
+            key = jp_string(j);
+            jp_ws(j);
+            if (j->k >= j->n || j->p[j->k] != ':') jp_fail(j);
+            j->k++;
+            val = jp_value(j);
+            ahs_map_set(m, key, val);
+            ahs_release(key);
+            ahs_release(val);
+            jp_ws(j);
+            if (j->k < j->n && j->p[j->k] == ',') {
+                j->k++;
+                continue;
+            }
+            if (j->k < j->n && j->p[j->k] == '}') {
+                j->k++;
+                break;
+            }
+            jp_fail(j);
+        }
+        j->depth--;
+        return m;
+    }
+    case '[': {
+        AV l = ahs_list_new(4);
+        j->k++;
+        jp_ws(j);
+        if (j->k < j->n && j->p[j->k] == ']') {
+            j->k++;
+            j->depth--;
+            return l;
+        }
+        while (1) {
+            ahs_list_push_move(l, jp_value(j));
+            jp_ws(j);
+            if (j->k < j->n && j->p[j->k] == ',') {
+                j->k++;
+                continue;
+            }
+            if (j->k < j->n && j->p[j->k] == ']') {
+                j->k++;
+                break;
+            }
+            jp_fail(j);
+        }
+        j->depth--;
+        return l;
+    }
+    case '"':
+        j->depth--;
+        return jp_string(j);
+    default:
+        j->depth--;
+        if (jp_lit(j, "true")) return ahs_bool(true);
+        if (jp_lit(j, "false")) return ahs_bool(false);
+        if (jp_lit(j, "null")) return ahs_unit();
+        {
+            size_t s = j->k;
+            int is_float = 0;
+            char buf[64];
+            if (j->k < j->n && j->p[j->k] == '-') j->k++;
+            if (j->k >= j->n || j->p[j->k] < '0' || j->p[j->k] > '9') jp_fail(j);
+            while (j->k < j->n && strchr("0123456789.eE+-", j->p[j->k])) {
+                if (strchr(".eE", j->p[j->k])) is_float = 1;
+                j->k++;
+            }
+            if (j->k - s >= sizeof buf) jp_fail(j);
+            memcpy(buf, j->p + s, j->k - s);
+            buf[j->k - s] = '\0';
+            if (!is_float) {
+                char *end;
+                long long v;
+                errno = 0;
+                v = strtoll(buf, &end, 10);
+                if (*end == '\0' && errno != ERANGE) return ahs_int((int64_t)v);
+            }
+            return ahs_float(strtod(buf, NULL));
+        }
+    }
+}
+
+AHS_FN AV ahs_f_json_decode(AV v) {
+    JP j;
+    AV out;
+    AStr *s = ahs_need_str(v, "json_decode");
+    j.p = s->data;
+    j.n = s->len;
+    j.k = 0;
+    j.depth = 0;
+    out = jp_value(&j);
+    jp_ws(&j);
+    if (j.k != j.n) jp_fail(&j);
+    return out;
+}
+
+/* ---------------------------------------------------------------- case mapping */
+
+static uint32_t ahs_upper_cp(uint32_t c) {
+    if (c >= 'a' && c <= 'z') return c - 32;
+    if (c < 0x80) return c;
+    if (c == 0xB5) return 0x39C;
+    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7)) return c - 32;
+    if (c == 0xFF) return 0x178;
+    if (c == 0x131) return 'I';
+    if (c == 0x17F) return 'S';
+    if ((c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) || (c >= 0x14A && c <= 0x177))
+        return (c & 1) ? c - 1 : c;
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return (c & 1) ? c : c - 1;
+    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) return c - 32;
+    if (c == 0x3C2) return 0x3A3;
+    if (c >= 0x430 && c <= 0x44F) return c - 32;
+    if (c >= 0x450 && c <= 0x45F) return c - 80;
+    return c;
+}
+
+static uint32_t ahs_lower_cp(uint32_t c) {
+    if (c >= 'A' && c <= 'Z') return c + 32;
+    if (c < 0x80) return c;
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7)) return c + 32;
+    if (c == 0x178) return 0xFF;
+    if ((c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) || (c >= 0x14A && c <= 0x177))
+        return (c & 1) ? c : c + 1;
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return (c & 1) ? c + 1 : c;
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 32;
+    if (c >= 0x410 && c <= 0x42F) return c + 32;
+    if (c >= 0x400 && c <= 0x40F) return c + 80;
+    return c;
+}
+
+static AV ahs_case_map(AStr *s, int upper) {
+    SB b = {NULL, 0, 0};
+    size_t k = 0;
+    while (k < s->len) {
+        int cl;
+        uint32_t cp = utf8_decode(s->data + k, &cl);
+        if (upper && cp == 0xDF) {
+            sb_puts(&b, "SS");
+        } else if (!upper && cp == 0x130) {
+            sb_puts(&b, "i\xCC\x87");
+        } else {
+            sb_put_cp(&b, upper ? ahs_upper_cp(cp) : ahs_lower_cp(cp));
+        }
+        k += (size_t)cl;
+    }
+    return sb_finish(&b);
+}
+
+/* ---------------------------------------------------------------- methods */
+
+AHS_FN AHS_NORETURN void ahs_no_method(AV t, const char *m) {
+    ahs_fail("%s has no method `.%s()`", ahs_type_name(t), m);
+}
+
+static AV ahs_slice_bound(AV v, size_t len, size_t dflt, size_t *out) {
+    if (v.tag == AT_UNIT) {
+        *out = dflt;
+    } else if (v.tag == AT_INT) {
+        int64_t real = v.u.i < 0 ? (int64_t)len + v.u.i : v.u.i;
+        if (real < 0) real = 0;
+        if (real > (int64_t)len) real = (int64_t)len;
+        *out = (size_t)real;
+    } else {
+        ahs_fail("Slice bounds must be integers, found %s", ahs_type_name(v));
+    }
+    return v;
+}
+
+AHS_FN AV ahs_m_len(AV t) {
+    if (t.tag == AT_LIST || t.tag == AT_STR || t.tag == AT_MAP) return ahs_f_len(t);
+    ahs_no_method(t, "len");
+}
+
+AHS_FN AV ahs_m_keys(AV t) {
+    if (t.tag != AT_MAP) ahs_no_method(t, "keys");
+    return ahs_iter(t);
+}
+
+AHS_FN AV ahs_m_values(AV t) {
+    AV out;
+    size_t k;
+    if (t.tag != AT_MAP) ahs_no_method(t, "values");
+    out = ahs_list_new(t.u.m->len);
+    for (k = 0; k < t.u.m->len; k++) ahs_list_push_move(out, ahs_retain(t.u.m->vals[k]));
+    return out;
+}
+
+AHS_FN AV ahs_m_items(AV t) {
+    AV out;
+    size_t k;
+    if (t.tag != AT_MAP) ahs_no_method(t, "items");
+    out = ahs_list_new(t.u.m->len);
+    for (k = 0; k < t.u.m->len; k++) {
+        AV pair = ahs_list_new(2);
+        ahs_list_push_move(pair, ahs_retain(t.u.m->keys[k]));
+        ahs_list_push_move(pair, ahs_retain(t.u.m->vals[k]));
+        ahs_list_push_move(out, pair);
+    }
+    return out;
+}
+
+AHS_FN AV ahs_m_get(AV t, AV key, AV dflt) {
+    size_t pos;
+    if (t.tag != AT_MAP) ahs_no_method(t, "get");
+    if (ahs_map_find(t.u.m, ahs_key(key).u.s, &pos)) return ahs_retain(t.u.m->vals[pos]);
+    return ahs_retain(dflt);
+}
+
+static const char *ahs_memmem(const char *h, size_t hn, const char *n, size_t nn) {
+    size_t k;
+    if (nn == 0) return h;
+    if (nn > hn) return NULL;
+    for (k = 0; k + nn <= hn; k++)
+        if (h[k] == n[0] && !memcmp(h + k, n, nn)) return h + k;
+    return NULL;
+}
+
+AHS_FN AV ahs_m_contains(AV t, AV x) {
+    size_t k, pos;
+    switch (t.tag) {
+    case AT_LIST:
+        for (k = 0; k < t.u.l->len; k++)
+            if (ahs_loose_eq(t.u.l->items[k], x)) return ahs_bool(true);
+        return ahs_bool(false);
+    case AT_MAP:
+        return ahs_bool(ahs_map_find(t.u.m, ahs_key(x).u.s, &pos));
+    case AT_STR: {
+        AStr *n = ahs_need_str(x, "Str.contains");
+        return ahs_bool(ahs_memmem(t.u.s->data, t.u.s->len, n->data, n->len) != NULL);
+    }
+    default:
+        ahs_no_method(t, "contains");
+    }
+}
+
+AHS_FN AV ahs_m_index(AV t, AV x) {
+    size_t k;
+    if (t.tag != AT_LIST) ahs_no_method(t, "index");
+    for (k = 0; k < t.u.l->len; k++)
+        if (ahs_loose_eq(t.u.l->items[k], x)) return ahs_int((int64_t)k);
+    return ahs_int(-1);
+}
+
+AHS_FN AV ahs_m_binary_search(AV t, AV x) {
+    AList *l;
+    size_t lo, hi, k;
+    if (t.tag != AT_LIST) ahs_no_method(t, "binary_search");
+    l = t.u.l;
+    ahs_check_orderable(l->items, l->len, ".binary_search()");
+    if (l->len) {
+        AV probe[2];
+        probe[0] = l->items[0];
+        probe[1] = x;
+        ahs_check_orderable(probe, 2, ".binary_search()");
+    } else {
+        ahs_check_orderable(&x, 1, ".binary_search()");
+    }
+    lo = 0;
+    hi = l->len;
+    while (lo < hi) {
+        int c;
+        k = lo + (hi - lo) / 2;
+        c = ahs_total_order(l->items[k], x);
+        if (c == 0) return ahs_int((int64_t)k);
+        if (c < 0)
+            lo = k + 1;
+        else
+            hi = k;
+    }
+    return ahs_int(-1);
+}
+
+AHS_FN AV ahs_m_slice(AV t, AV a, AV b) {
+    size_t s, e, k, len;
+    if (t.tag == AT_LIST) {
+        AV out;
+        len = t.u.l->len;
+        ahs_slice_bound(a, len, 0, &s);
+        ahs_slice_bound(b, len, len, &e);
+        if (e < s) e = s;
+        out = ahs_list_new(e - s);
+        for (k = s; k < e; k++) ahs_list_push_move(out, ahs_retain(t.u.l->items[k]));
+        return out;
+    }
+    if (t.tag == AT_STR) {
+        size_t bs, be;
+        len = utf8_count(t.u.s->data, t.u.s->len);
+        ahs_slice_bound(a, len, 0, &s);
+        ahs_slice_bound(b, len, len, &e);
+        if (e < s) e = s;
+        bs = utf8_offset(t.u.s->data, t.u.s->len, s);
+        be = utf8_offset(t.u.s->data, t.u.s->len, e);
+        return ahs_str_new(t.u.s->data + bs, be - bs);
+    }
+    ahs_no_method(t, "slice");
+}
+
+AHS_FN AV ahs_m_join(AV t, AV x) {
+    if (t.tag == AT_LIST) {
+        AStr *sep = ahs_need_str(x, ".join()");
+        return ahs_render_join(t.u.l, sep->data, sep->len);
+    }
+    if (t.tag == AT_STR) {
+        if (x.tag != AT_LIST) ahs_fail("`.join()` expects a List, found %s", ahs_type_name(x));
+        return ahs_render_join(x.u.l, t.u.s->data, t.u.s->len);
+    }
+    ahs_no_method(t, "join");
+}
+
+AHS_FN AV ahs_m_chars(AV t) {
+    if (t.tag != AT_STR) ahs_no_method(t, "chars");
+    return ahs_iter(t);
+}
+
+AHS_FN AV ahs_m_upper(AV t) {
+    if (t.tag != AT_STR) ahs_no_method(t, "upper");
+    return ahs_case_map(t.u.s, 1);
+}
+
+AHS_FN AV ahs_m_lower(AV t) {
+    if (t.tag != AT_STR) ahs_no_method(t, "lower");
+    return ahs_case_map(t.u.s, 0);
+}
+
+AHS_FN AV ahs_m_trim(AV t) {
+    size_t s, e;
+    if (t.tag != AT_STR) ahs_no_method(t, "trim");
+    ahs_trim_bounds(t.u.s->data, t.u.s->len, &s, &e);
+    return ahs_str_new(t.u.s->data + s, e - s);
+}
+
+static AV ahs_split_ws(AStr *s) {
+    AV out = ahs_list_new(4);
+    size_t k = 0;
+    while (k < s->len) {
+        int cl;
+        size_t start;
+        while (k < s->len && ahs_is_ws(utf8_decode(s->data + k, &cl))) k += (size_t)cl;
+        if (k >= s->len) break;
+        start = k;
+        while (k < s->len && !ahs_is_ws(utf8_decode(s->data + k, &cl))) k += (size_t)cl;
+        ahs_list_push_move(out, ahs_str_new(s->data + start, k - start));
+    }
+    return out;
+}
+
+AHS_FN AV ahs_m_split0(AV t) {
+    if (t.tag != AT_STR) ahs_no_method(t, "split");
+    return ahs_split_ws(t.u.s);
+}
+
+AHS_FN AV ahs_m_split(AV t, AV sepv) {
+    AStr *s, *sep;
+    AV out;
+    size_t k = 0;
+    if (t.tag != AT_STR) ahs_no_method(t, "split");
+    s = t.u.s;
+    sep = ahs_need_str(sepv, "Str.split");
+    if (sep->len == 0) return ahs_split_ws(s);
+    out = ahs_list_new(4);
+    while (1) {
+        const char *hit = ahs_memmem(s->data + k, s->len - k, sep->data, sep->len);
+        if (!hit) {
+            ahs_list_push_move(out, ahs_str_new(s->data + k, s->len - k));
+            break;
+        }
+        ahs_list_push_move(out, ahs_str_new(s->data + k, (size_t)(hit - (s->data + k))));
+        k = (size_t)(hit - s->data) + sep->len;
+    }
+    return out;
+}
+
+AHS_FN AV ahs_m_lines(AV t) {
+    AStr *s;
+    AV out;
+    size_t k = 0;
+    if (t.tag != AT_STR) ahs_no_method(t, "lines");
+    s = t.u.s;
+    out = ahs_list_new(4);
+    while (k < s->len) {
+        const char *nl = memchr(s->data + k, '\n', s->len - k);
+        size_t end = nl ? (size_t)(nl - s->data) : s->len, stop = end;
+        if (stop > k && s->data[stop - 1] == '\r') stop--;
+        ahs_list_push_move(out, ahs_str_new(s->data + k, stop - k));
+        k = nl ? end + 1 : s->len;
+    }
+    return out;
+}
+
+AHS_FN AV ahs_m_replace(AV t, AV fromv, AV tov) {
+    AStr *s, *from, *to;
+    SB b = {NULL, 0, 0};
+    size_t k = 0;
+    if (t.tag != AT_STR) ahs_no_method(t, "replace");
+    s = t.u.s;
+    from = ahs_need_str(fromv, ".replace()");
+    to = ahs_need_str(tov, ".replace()");
+    if (from->len == 0) ahs_fail("`.replace()` needs a non-empty pattern");
+    while (1) {
+        const char *hit = ahs_memmem(s->data + k, s->len - k, from->data, from->len);
+        if (!hit) {
+            sb_put(&b, s->data + k, s->len - k);
+            break;
+        }
+        sb_put(&b, s->data + k, (size_t)(hit - (s->data + k)));
+        sb_put(&b, to->data, to->len);
+        k = (size_t)(hit - s->data) + from->len;
+    }
+    if (utf8_count(b.p ? b.p : "", b.len) > AHS_MAX_BUILT) ahs_fail("`.replace()` result too long");
+    return sb_finish(&b);
+}
+
+AHS_FN AV ahs_m_starts_with(AV t, AV x) {
+    AStr *p;
+    if (t.tag != AT_STR) ahs_no_method(t, "starts_with");
+    p = ahs_need_str(x, ".starts_with()");
+    return ahs_bool(p->len <= t.u.s->len && !memcmp(t.u.s->data, p->data, p->len));
+}
+
+AHS_FN AV ahs_m_ends_with(AV t, AV x) {
+    AStr *p;
+    if (t.tag != AT_STR) ahs_no_method(t, "ends_with");
+    p = ahs_need_str(x, ".ends_with()");
+    return ahs_bool(p->len <= t.u.s->len &&
+                    !memcmp(t.u.s->data + t.u.s->len - p->len, p->data, p->len));
+}
+
+AHS_FN AV ahs_m_find(AV t, AV x) {
+    AStr *n;
+    const char *hit;
+    if (t.tag != AT_STR) ahs_no_method(t, "find");
+    n = ahs_need_str(x, ".find()");
+    hit = ahs_memmem(t.u.s->data, t.u.s->len, n->data, n->len);
+    if (!hit) return ahs_int(-1);
+    return ahs_int((int64_t)utf8_count(t.u.s->data, (size_t)(hit - t.u.s->data)));
+}
+
+AHS_FN AV ahs_m_repeat(AV t, AV n) {
+    if (t.tag != AT_STR) ahs_no_method(t, "repeat");
+    return ahs_repeat_str(t.u.s, n);
+}
+
+/* Mutating list methods on the place `*slot`. */
+static AList *ahs_mut_list(AV *slot, const char *m) {
+    if (slot->tag != AT_LIST) {
+        const char *hint = "";
+        if (slot->tag == AT_STR && !strcmp(m, "reverse")) hint = " (use `reversed(text)` for strings)";
+        if (slot->tag == AT_STR && !strcmp(m, "sort")) hint = " (use `sorted(text)` for strings)";
+        ahs_fail("Method `.%s()` needs a List, found %s%s", m, ahs_type_name(*slot), hint);
+    }
+    ahs_own(slot);
+    return slot->u.l;
+}
+
+AHS_FN AV ahs_mm_push(AV *slot, AV x) {
+    ahs_mut_list(slot, "push");
+    ahs_list_push_move(*slot, ahs_retain(x));
+    return ahs_unit();
+}
+
+AHS_FN AV ahs_mm_pop(AV *slot) {
+    AList *l = ahs_mut_list(slot, "pop");
+    if (!l->len) ahs_fail("`.pop()` from an empty list");
+    return l->items[--l->len];
+}
+
+AHS_FN AV ahs_mm_sort(AV *slot) {
+    AList *l = ahs_mut_list(slot, "sort");
+    AV *tmp;
+    ahs_check_orderable(l->items, l->len, "sort");
+    tmp = (AV *)ahs_alloc(sizeof(AV) * (l->len ? l->len : 1));
+    ahs_merge_sort(l->items, tmp, l->len);
+    free(tmp);
+    return ahs_unit();
+}
+
+AHS_FN AV ahs_mm_reverse(AV *slot) {
+    AList *l = ahs_mut_list(slot, "reverse");
+    size_t i = 0, j = l->len;
+    while (j > i + 1) {
+        AV t = l->items[i];
+        l->items[i++] = l->items[--j];
+        l->items[j] = t;
+    }
+    return ahs_unit();
+}

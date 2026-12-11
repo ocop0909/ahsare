@@ -83,6 +83,17 @@ struct HelperUsage {
     fmod: bool,
     strcmp: bool,
     str_buf: bool,
+    /// Set when the typed backend would not reproduce the interpreter exactly: it keeps
+    /// strings in fixed-size scratch buffers and prints floats with `%g`. Such programs go to
+    /// the dynamic runtime backend instead.
+    inexact: bool,
+    /// Checked `int64_t` arithmetic helpers (overflow and division by zero stop the
+    /// program with an error, as in the interpreter).
+    checked_int: bool,
+}
+
+fn is_inexact_type(ty: CType) -> bool {
+    matches!(ty, CType::Str | CType::F64)
 }
 
 /// Verifies `source` through the Ahsare lexer, parser, and static checker, then emits
@@ -92,9 +103,34 @@ pub fn emit_general_c99(source: &str, filename: &str) -> Result<String, LangErro
     let program = parse(&tokens)?;
     check_program(&program)?;
 
-    validate_aot_subset(&program)?;
+    // Integer/boolean programs use the statically typed backend (plain C `int64_t` and
+    // `bool`, no runtime); every other program uses the dynamic runtime backend, which
+    // reproduces the interpreter's values and output exactly.
+    if validate_aot_subset(&program).is_ok() {
+        if let Ok(Some(code)) = emit_typed_c99(&program, filename) {
+            return Ok(code);
+        }
+    }
+    crate::aot_dyn::emit_dynamic_c99(&program, filename)
+}
 
-    let fn_sigs = infer_program_types(&program)?;
+/// The statically typed backend; `Ok(None)` when its output would not match the interpreter.
+fn emit_typed_c99(program: &Program, filename: &str) -> Result<Option<String>, LangError> {
+    // A function returning the value of its last expression is left to the dynamic backend.
+    if program
+        .functions
+        .iter()
+        .any(|f| implicit_value_return(&f.body))
+    {
+        return Ok(None);
+    }
+    let fn_sigs = infer_program_types(program)?;
+    if fn_sigs
+        .values()
+        .any(|s| is_inexact_type(s.ret) || s.params.iter().copied().any(is_inexact_type))
+    {
+        return Ok(None);
+    }
     let mut helpers = HelperUsage::default();
 
     let escaped_file = escape_c_string(filename);
@@ -113,6 +149,9 @@ pub fn emit_general_c99(source: &str, filename: &str) -> Result<String, LangErro
         ty = ty.join(init_ty);
         if ty == CType::Unknown || ty == CType::Void {
             ty = CType::I64;
+        }
+        if is_inexact_type(ty) {
+            return Ok(None);
         }
         global_types.insert(g.name.clone(), ty);
 
@@ -163,8 +202,32 @@ pub fn emit_general_c99(source: &str, filename: &str) -> Result<String, LangErro
         }
         sig_line.push(')');
 
-        let _ = writeln!(fn_defs, "#line {} \"{escaped_file}\"", f.line.max(1));
+        // `name` checks the call depth (like the interpreter) and calls `name__impl`.
+        helpers.checked_int = true;
+        let impl_name = format!("{c_fn_name}__impl");
+        let impl_sig = sig_line.replacen(&format!(" {c_fn_name}("), &format!(" {impl_name}("), 1);
+        let arg_names = f
+            .params
+            .iter()
+            .map(|p| sanitize_var_ident(&p.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let call = format!("{impl_name}({arg_names})");
+        let _ = writeln!(fn_defs, "{impl_sig};");
         let _ = writeln!(fn_defs, "{sig_line} {{");
+        let _ = writeln!(fn_defs, "    _ahs_enter(\"{}\");", escape_c_string(&f.name));
+        if sig.ret == CType::Void {
+            let _ = writeln!(fn_defs, "    {call};\n    _ahs_depth--;\n}}");
+        } else {
+            let _ = writeln!(
+                fn_defs,
+                "    {} r = {call};\n    _ahs_depth--;\n    return r;\n}}",
+                sig.ret.c_name()
+            );
+        }
+
+        let _ = writeln!(fn_defs, "#line {} \"{escaped_file}\"", f.line.max(1));
+        let _ = writeln!(fn_defs, "{impl_sig} {{");
 
         for p in &f.params {
             if !used_params.contains(&p.name) {
@@ -227,6 +290,9 @@ pub fn emit_general_c99(source: &str, filename: &str) -> Result<String, LangErro
     out.push_str("#include <stdio.h>\n");
     out.push_str("#include <stdint.h>\n");
     out.push_str("#include <stdbool.h>\n");
+    if helpers.checked_int {
+        out.push_str("#include <stdlib.h>\n");
+    }
     if helpers.fmod {
         out.push_str("#include <math.h>\n");
     }
@@ -274,7 +340,10 @@ pub fn emit_general_c99(source: &str, filename: &str) -> Result<String, LangErro
     out.push_str("    return 0;\n");
     out.push_str("}\n");
 
-    Ok(out)
+    if helpers.inexact {
+        return Ok(None);
+    }
+    Ok(Some(out))
 }
 
 /// Emits C99 from `source` and compiles it to a native executable at `out_path` via `clang`.
@@ -906,6 +975,9 @@ fn emit_stmts(
                     if let Some(top) = scope_stack.last_mut() {
                         top.insert(name.clone());
                     }
+                    if is_inexact_type(vty) {
+                        helpers.inexact = true;
+                    }
                     let _ = writeln!(out, "{pad}{} {cname} = {val_c};", vty.c_name());
                     let _ = writeln!(out, "{pad}(void){cname};");
                 }
@@ -928,11 +1000,21 @@ fn emit_stmts(
                     .unwrap_or_else(|| infer_expr_type(value, env, fn_sigs));
                 let val_c = emit_expr(value, vty, env, fn_sigs, helpers)?;
                 let cname = sanitize_var_ident(name);
-                let op_str = match op {
-                    CompoundOp::AddAssign => "+=",
-                    CompoundOp::SubAssign => "-=",
+                let bin = match op {
+                    CompoundOp::AddAssign => BinOp::Add,
+                    CompoundOp::SubAssign => BinOp::Sub,
                 };
-                let _ = writeln!(out, "{pad}{cname} {op_str} {val_c};");
+                if vty == CType::F64 {
+                    helpers.inexact = true;
+                    let _ = writeln!(out, "{pad}{cname} {}= {val_c};", bin.as_str());
+                } else {
+                    helpers.checked_int = true;
+                    let _ = writeln!(
+                        out,
+                        "{pad}{cname} = {}({cname}, {val_c});",
+                        checked_int_fn(bin)
+                    );
+                }
             }
             Stmt::If {
                 cond,
@@ -1128,6 +1210,7 @@ fn emit_print_value(
             let _ = writeln!(out, "{pad}printf(\"%lld\", (long long)({c_expr}));");
         }
         CType::F64 => {
+            helpers.inexact = true;
             let _ = writeln!(out, "{pad}printf(\"%g\", (double)({c_expr}));");
         }
         CType::Bool => {
@@ -1165,7 +1248,11 @@ fn emit_expr(
             }
         }
         Expr::FloatLit(f, _) => Ok(format_c_double(*f)),
-        Expr::QtyLit { raw, .. } => Ok(format_c_double(*raw)),
+        Expr::QtyLit { raw, .. } => {
+            // Quantities print with their unit label; only the dynamic backend keeps it.
+            helpers.inexact = true;
+            Ok(format_c_double(*raw))
+        }
         Expr::Cond {
             cond,
             then_expr,
@@ -1210,6 +1297,7 @@ fn emit_expr(
                                 c_args.push(format!("(long long)({ce})"));
                             }
                             CType::F64 => {
+                                helpers.inexact = true;
                                 fmt.push_str("%g");
                                 c_args.push(format!("(double)({ce})"));
                             }
@@ -1250,7 +1338,12 @@ fn emit_expr(
             let inner = emit_expr(expr, ty, env, fn_sigs, helpers)?;
             match op {
                 UnaryOp::Neg => {
-                    let res = format!("(-({inner}))");
+                    let res = if ty == CType::F64 {
+                        format!("(-({inner}))")
+                    } else {
+                        helpers.checked_int = true;
+                        format!("_ahs_neg({inner})")
+                    };
                     if expected == CType::F64 && ty == CType::I64 {
                         Ok(format!("((double){res})"))
                     } else {
@@ -1266,9 +1359,14 @@ fn emit_expr(
             let lt = infer_expr_type(left, env, fn_sigs);
             let rt = infer_expr_type(right, env, fn_sigs);
             let op_ty = lt.join(rt);
+            if lt == CType::Str || rt == CType::Str {
+                // String arithmetic beyond `+` (e.g. `"*" * n`) belongs to the dynamic backend.
+                helpers.inexact = true;
+            }
             match op {
                 BinOp::Add if op_ty == CType::Str => {
                     helpers.str_buf = true;
+                    helpers.inexact = true;
                     let l = emit_expr(left, CType::Str, env, fn_sigs, helpers)?;
                     let r = emit_expr(right, CType::Str, env, fn_sigs, helpers)?;
                     Ok(format!("_ahs_fmt(\"%s%s\", {l}, {r})"))
@@ -1287,7 +1385,14 @@ fn emit_expr(
                     };
                     let l = emit_expr(left, target_ty, env, fn_sigs, helpers)?;
                     let r = emit_expr(right, target_ty, env, fn_sigs, helpers)?;
-                    Ok(format!("({l} {} {r})", op.as_str()))
+                    if target_ty == CType::F64 {
+                        // Float division by zero is an error in the interpreter.
+                        helpers.inexact = true;
+                        Ok(format!("({l} {} {r})", op.as_str()))
+                    } else {
+                        helpers.checked_int = true;
+                        Ok(format!("{}({l}, {r})", checked_int_fn(*op)))
+                    }
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     if op_ty == CType::Str {
@@ -1322,6 +1427,7 @@ fn emit_expr(
                     Ok(format!("_ahs_abs_f64({arg_c})"))
                 } else {
                     helpers.abs_i64 = true;
+                    helpers.checked_int = true;
                     Ok(format!("_ahs_abs_i64({arg_c})"))
                 }
             }
@@ -1380,9 +1486,83 @@ fn emit_expr(
     }
 }
 
+/// `true` when the body can end on an expression statement (other than `print`) whose value
+/// the interpreter returns from the function.
+fn implicit_value_return(body: &[Stmt]) -> bool {
+    match body.last() {
+        Some(Stmt::Expr { expr, .. }) => !matches!(expr, Expr::Print { .. }),
+        Some(Stmt::If {
+            then_body,
+            else_body,
+            ..
+        }) => implicit_value_return(then_body) || implicit_value_return(else_body),
+        _ => false,
+    }
+}
+
+fn checked_int_fn(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "_ahs_add",
+        BinOp::Sub => "_ahs_sub",
+        BinOp::Mul => "_ahs_mul",
+        BinOp::Div => "_ahs_div",
+        _ => "_ahs_rem",
+    }
+}
+
+const CHECKED_INT_HELPERS: &str = "\
+static __attribute__((unused)) void _ahs_fail(const char* msg) {
+    fflush(stdout);
+    fprintf(stderr, \"error: %s\\n\", msg);
+    exit(1);
+}
+static __attribute__((unused)) int _ahs_depth = 0;
+static __attribute__((unused)) void _ahs_enter(const char* name) {
+    if (++_ahs_depth > 20000) {
+        fflush(stdout);
+        fprintf(stderr, \"error: Maximum call depth (20000) exceeded calling `%s`\\n\", name);
+        exit(1);
+    }
+}
+static inline __attribute__((unused)) int64_t _ahs_add(int64_t a, int64_t b) {
+    int64_t r;
+    if (__builtin_add_overflow(a, b, &r)) _ahs_fail(\"Integer overflow\");
+    return r;
+}
+static inline __attribute__((unused)) int64_t _ahs_sub(int64_t a, int64_t b) {
+    int64_t r;
+    if (__builtin_sub_overflow(a, b, &r)) _ahs_fail(\"Integer overflow\");
+    return r;
+}
+static inline __attribute__((unused)) int64_t _ahs_mul(int64_t a, int64_t b) {
+    int64_t r;
+    if (__builtin_mul_overflow(a, b, &r)) _ahs_fail(\"Integer overflow\");
+    return r;
+}
+static inline __attribute__((unused)) int64_t _ahs_div(int64_t a, int64_t b) {
+    if (b == 0) _ahs_fail(\"Division by zero\");
+    if (a == INT64_MIN && b == -1) _ahs_fail(\"Integer overflow\");
+    return a / b;
+}
+static inline __attribute__((unused)) int64_t _ahs_rem(int64_t a, int64_t b) {
+    if (b == 0) _ahs_fail(\"Modulo by zero\");
+    if (a == INT64_MIN && b == -1) _ahs_fail(\"Integer overflow\");
+    return a % b;
+}
+static inline __attribute__((unused)) int64_t _ahs_neg(int64_t a) {
+    if (a == INT64_MIN) _ahs_fail(\"Integer overflow on negation\");
+    return -a;
+}
+";
+
 fn emit_helpers(helpers: &HelperUsage, out: &mut String) {
+    if helpers.checked_int {
+        out.push_str(CHECKED_INT_HELPERS);
+    }
     if helpers.abs_i64 {
-        out.push_str("static inline int64_t _ahs_abs_i64(int64_t x) { return x < 0 ? -x : x; }\n");
+        out.push_str(
+            "static inline int64_t _ahs_abs_i64(int64_t x) { return x < 0 ? _ahs_neg(x) : x; }\n",
+        );
     }
     if helpers.abs_f64 {
         out.push_str("static inline double _ahs_abs_f64(double x) { return x < 0.0 ? -x : x; }\n");

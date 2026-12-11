@@ -3,6 +3,7 @@
 //! binary AST lowerer for the Ahsare programming language.
 
 mod aot;
+mod aot_dyn;
 mod ast;
 mod checker;
 mod error;
@@ -24,6 +25,9 @@ pub use interpreter::AhsareInterpreter;
 pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
 pub use value::Value;
+
+#[cfg(test)]
+mod aot_dyn_tests;
 
 #[cfg(test)]
 mod fuzz_tests;

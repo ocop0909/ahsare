@@ -1,0 +1,336 @@
+//! Differential tests for the dynamic native backend: every program is run by the
+//! interpreter and compiled to a native binary with clang, and the two outputs must match
+//! line for line. On Linux the binaries are built with AddressSanitizer and
+//! UndefinedBehaviorSanitizer, so reference-counting mistakes fail the test as well.
+
+use crate::{emit_general_c99, AhsareInterpreter, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Output of `ahsare run` (entry-function rules included), or `None` on a runtime error.
+fn interpreter_output(src: &str) -> Option<Vec<String>> {
+    let mut interp = AhsareInterpreter::from_source(src).ok()?;
+    let module = interp.lower_to_binary_ast("diff");
+    let entry = if module.functions.iter().any(|f| f.name == "ana") {
+        Some("ana".to_string())
+    } else if module.functions.iter().any(|f| f.name == "main") {
+        Some("main".to_string())
+    } else if interp.logs().is_empty() {
+        module
+            .functions
+            .first()
+            .filter(|f| f.params.is_empty())
+            .map(|f| f.name.clone())
+    } else {
+        None
+    };
+    if let Some(name) = entry {
+        let _: Value = interp.eval_fn(&name, &[]).ok()?;
+    }
+    Some(interp.logs().to_vec())
+}
+
+fn clang_available() -> bool {
+    Command::new("clang")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn scratch_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ahsare_dyn_tests_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Compiles `src` natively; returns (succeeded, stdout lines, stderr).
+fn native_output(src: &str) -> (bool, Vec<String>, String) {
+    let c =
+        emit_general_c99(src, "diff.ahs").unwrap_or_else(|e| panic!("emit failed: {e:?}\n{src}"));
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = scratch_dir();
+    let c_path = dir.join(format!("p{n}.c"));
+    let bin = dir.join(format!("p{n}"));
+    std::fs::write(&c_path, &c).unwrap();
+    let mut cmd = Command::new("clang");
+    cmd.args(["-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror"]);
+    if cfg!(target_os = "linux") {
+        cmd.args([
+            "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=undefined",
+            "-fno-omit-frame-pointer",
+        ]);
+    }
+    let out = cmd
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .arg("-lm")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "clang failed:\n{}\n{src}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    run_binary(&bin)
+}
+
+fn run_binary(bin: &Path) -> (bool, Vec<String>, String) {
+    let out = Command::new(bin)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let lines = stdout.lines().map(str::to_string).collect();
+    (out.status.success(), lines, stderr)
+}
+
+/// Asserts the native binary behaves like the interpreter: same lines on success, and a
+/// clean `error:` exit (no sanitizer report) when the interpreter fails.
+fn assert_same(src: &str) {
+    let (ok, lines, stderr) = native_output(src);
+    assert!(
+        !stderr.contains("Sanitizer") && !stderr.contains("runtime error"),
+        "sanitizer report:\n{stderr}\n{src}"
+    );
+    match interpreter_output(src) {
+        Some(expected) => {
+            assert!(ok, "native run failed: {stderr}\n{src}");
+            assert_eq!(lines, expected, "\n{src}");
+        }
+        None => {
+            assert!(
+                !ok,
+                "native run succeeded but the interpreter failed:\n{src}"
+            );
+            assert!(stderr.starts_with("error: "), "{stderr}");
+        }
+    }
+}
+
+const PROGRAMS: &[&str] = &[
+    // Value semantics: copies never alias, nested mutation goes through places.
+    r#"var a = [[1, 2], [3]]
+var b = a
+b[0].push(9)
+a[1][0] = 7
+print(a, b)
+var m = {"x": [1], "y": []}
+var n = m
+n["x"].append(5)
+m["z"] = [0]
+print(m, n, len(m))
+var s = a[0]
+s.pop()
+print(s, a[0])
+"#,
+    // Models, defaults, positional and named construction, field updates.
+    r#"model Point:
+    x: Int
+    y: Int = 0
+    tag: String = "p"
+
+fn shift(p: Point, dx: Int) -> Point:
+    p.x += dx
+    return p
+
+let a = Point(1, 2)
+let b = shift(a, 10)
+var c = Point(x: 5)
+c.tag = "moved"
+c.y -= 3
+print(a, b, c)
+print([p.x for p in [a, b, c] if p.x > 1])
+var grid = [Point(0), Point(1)]
+grid[1].x = 42
+print(grid[1].x, grid[0] == Point(0), grid[0] != grid[1])
+"#,
+    // Strings: methods, slicing, indexing, case mapping, interpolation.
+    r#"let s = "  Merhaba Dünya, İstanbul  "
+let t = s.trim()
+print(t.upper(), t.lower())
+print(t.split(", "), t.split(), t.chars()[0:3], t[-1], t[0])
+print(t.replace("a", "4"), t.find("Dünya"), t.find("yok"), t.contains("ist"))
+print(t.starts_with("Mer"), t.endswith("bul"), "ab" * 3, "-".join(["x", "y"]))
+print("{t[0:7]}|{len(t)}|{1.5}|{true}|{[1, "a"]}|{{"k": 2.0}}")
+print("line1\nline2\n".lines(), "a\tb".split())
+"#,
+    // Numbers: checked arithmetic, division and remainder signs, float rendering.
+    r#"print(7 / 2, -7 / 2, 7 % -3, -7 % 3, 7.5 % 2, -0.0, 1000000000000.0 * 1000000000.0, 0.1 + 0.2, 2.0 if false else 3.0)
+print(1 / 3.0, 100.0, 0.00000015, int(3.9), int(-3.9), float(2), str(12) + "!", int("42"), float("2.5"))
+print(abs(-4), abs(-2.5), min(3, 1.5), max(2, 2.0), gcd(12, 18), lcm(4, 6), 2 < 2.5, 3 == 3.0)
+print(sum([1, 2.5]), sum([]), sorted([3, 1.5, 2]), reversed([1, 2, 3]), 9223372036854775807)
+"#,
+    // Control flow, recursion, early returns from nested loops, while.
+    r#"fn find(grid, target):
+    for row in grid:
+        for v in row:
+            if v == target:
+                return "found {v}"
+    return "missing"
+
+fn fib(n):
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+fn collatz(n):
+    var steps = 0
+    while n != 1:
+        n = n / 2 if n % 2 == 0 else 3 * n + 1
+        steps += 1
+    steps
+
+print(find([[1, 2], [3, 4]], 3), find([[1]], 9), fib(20), collatz(27))
+var i = 0
+var acc = []
+while i < 5:
+    if i % 2 == 0 and i != 4 or i == 1:
+        acc.push(i)
+    i += 1
+print(acc, not true, true and false, false or true)
+"#,
+    // Stdlib collection functions and comprehension unpacking.
+    r#"let words = "the cat and the hat and the bat".split()
+let c = counts(words)
+print(c, c.keys(), c.values(), c.items()[0])
+for w, n in c.items():
+    if n > 1:
+        print(w, n)
+print(zip([1, 2, 3], ["a", "b"]), enumerate(["x", "y"]), any([]), all([]))
+print([a * b for a, b in zip([1, 2], [3, 4])], [i for i, w in enumerate(words) if w == "the"])
+let pairs = {"b": 2, "a": 1}
+print(pairs.get("a", 0), pairs.get("z", -1), "a" in pairs, 3 not in [1, 2])
+print([1, 2] + [3], [0] * 3, [5, 1, 4].index(4), [1, 3, 5, 7].binary_search(5), [1, 3].binary_search(2))
+let a, b = 1, 2
+var x, y = [10, 20]
+x, y = y, x
+print(a, b, x, y)
+"#,
+    // Sorting in place, slices with open bounds, negative indexes, map iteration.
+    r#"var xs = [5, 3, 9, 1]
+xs.sort()
+let ys = xs
+xs.reverse()
+print(xs, ys, xs[1:], xs[:2], xs[-2:], xs[-1], xs.pop(), xs)
+var total = 0
+for k in {"b": 2, "a": 1}:
+    total += len(k)
+for ch in "abc":
+    total += 1
+print(total, [k for k in {"z": 1, "y": 2}], sorted(["b", "a", "C"]))
+"#,
+    // JSON round trips and nested structures.
+    r#"let data = json_decode("\{\"n\": [1, 2.5, true, null], \"s\": \"a\\\"b\", \"o\": \{}}")
+print(data, data["n"][1], json_encode(data))
+print(json_encode([1, "x", {"k": [false]}]), json_encode("é\n"))
+"#,
+    // Turkish identifiers and keywords compile to valid C names.
+    r#"işlev kare(sayı):
+    döndür sayı * sayı
+
+değişken toplam = 0
+için i içinde 1..4:
+    toplam += kare(i)
+yaz("toplam: {toplam}")
+tanım kareler = [kare(ö) for ö in 1..4]
+yaz(kareler, "ğüşıöç".upper())
+"#,
+    // Runtime errors exit cleanly with a message.
+    "let xs = [1, 2]\nprint(xs[0])\nprint(xs[5])\n",
+    "print(1)\nprint(10 / (2 - 2))\n",
+    "let m = {\"a\": 1}\nprint(m[\"b\"])\n",
+    "print(9223372036854775807 + 1)\n",
+    "fn f(n):\n    return f(n + 1)\nprint(f(0))\n",
+    // Integer-only programs (typed backend): implicit returns, recursion, checked math.
+    "fn sq(n):\n    n * n\nfn pick(n):\n    if n > 2:\n        n\n    else:\n        0 - n\nprint(sq(9), pick(5), pick(1), -sq(3) % 4)\n",
+    "fn fact(n):\n    return 1 if n < 2 else n * fact(n - 1)\nprint(fact(20))\nprint(fact(21))\n",
+    // Units of measure keep their dimensions and labels.
+    r#"let d = 100.0 Meter
+let t = 8.0 Second
+let v = d / t
+print(v, v * t, d + 5.0 Meter, -d, abs(-d), 3 * d, d / 4, 2 / t, d * d)
+print(d > 50.0 Meter, d == 100.0 Meter, [d, 2.0 Meter], sorted([d, 1.0 Meter]), max(d, 3.0 Meter))
+print(sum([1.0 USD, 2.5 USD]) if false else 12.5 USD * 3, "{v}", json_encode([d, 0.0 USD]), d / d)
+"#,
+    "let xs = [1.0 Meter, 2.0 Second]\nprint(xs[0])\nprint(xs[0] + xs[1])\n",
+    "let xs = [1.0 Meter, 2]\nprint(xs[0] < xs[1])\n",
+    "print(sorted([1.0 Meter, 2.0 Second]))\n",
+];
+
+#[test]
+fn native_programs_match_the_interpreter() {
+    if !cfg!(unix) || !clang_available() {
+        eprintln!("skipping: clang is not available");
+        return;
+    }
+    for src in PROGRAMS {
+        assert_same(src);
+    }
+}
+
+#[test]
+fn native_benchmark_tasks_match_expected_output() {
+    if !cfg!(unix) || !clang_available() {
+        eprintln!("skipping: clang is not available");
+        return;
+    }
+    let tasks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/tokens/tasks");
+    let mut checked = 0;
+    let mut entries: Vec<_> = std::fs::read_dir(&tasks).unwrap().flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let src = std::fs::read_to_string(entry.path().join("main.ahs")).unwrap();
+        let expected = std::fs::read_to_string(entry.path().join("expected.txt")).unwrap();
+        let c = emit_general_c99(&src, "task.ahs").unwrap();
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = scratch_dir();
+        let (c_path, bin) = (dir.join(format!("b{n}.c")), dir.join(format!("b{n}")));
+        std::fs::write(&c_path, &c).unwrap();
+        let out = Command::new("clang")
+            .args(["-std=c99", "-O1", "-w"])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin)
+            .arg("-lm")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let (ok, lines, stderr) = run_binary(&bin);
+        assert!(ok, "{:?}: {stderr}", entry.path());
+        let want: Vec<&str> = expected.lines().collect();
+        assert_eq!(lines, want, "{:?}", entry.path());
+        checked += 1;
+    }
+    assert!(checked >= 28, "only {checked} tasks compiled");
+}
+
+#[test]
+fn integer_programs_keep_the_typed_backend() {
+    let c = emit_general_c99(
+        "fn sq(n):\n    return n * n\nfn main():\n    print(sq(7))\n    return 0\n",
+        "t.ahs",
+    )
+    .unwrap();
+    assert!(!c.contains("dynamic runtime"), "{c}");
+    let c = emit_general_c99("print(1.5 * 2)\n", "t.ahs").unwrap();
+    assert!(c.contains("dynamic runtime"));
+}
+
+#[test]
+fn unsupported_features_are_reported() {
+    for src in [
+        "let s = secret(\"pw\")\nlet t = \"x\"\nprint(t)\n",
+        "fn main():\n    return [table_count(\"t\")]\n",
+    ] {
+        assert!(emit_general_c99(src, "t.ahs").is_err(), "{src}");
+    }
+}

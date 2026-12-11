@@ -345,13 +345,14 @@ fn library_bounds_what_it_builds() {
 }
 
 #[test]
-fn aot_reports_library_features_as_unsupported() {
+fn aot_compiles_library_features_with_the_runtime() {
     for src in [
         "fn main():\n    return len([1])\n",
-        "fn main():\n    return min(3)\n",
+        "fn main():\n    return min([3])\n",
         "fn main():\n    let xs = [x for x in 0..3]\n    return 0\n",
     ] {
-        assert!(emit_general_c99(src, "t.ahs").is_err(), "{src}");
+        let c = emit_general_c99(src, "t.ahs").unwrap();
+        assert!(c.contains("dynamic runtime"), "{src}");
     }
     // A program's own function named like a library function still compiles.
     let c = emit_general_c99(

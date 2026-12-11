@@ -1456,7 +1456,7 @@ println("Total USD:", total)
     assert!(run_out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&run_out.stdout).trim(),
-        "Total USD: 47.5"
+        "Total USD: 47.5 USD"
     );
 
     // Static DimensionMismatch must be rejected BEFORE emitting C99
@@ -1466,11 +1466,11 @@ println("Total USD:", total)
         Err(LangError::DimensionMismatch { .. })
     ));
 
-    // Unsupported dynamic construct returns clear RuntimeError
-    let unsupported = "fn f():\n    let m = {\"a\": 1}\n    return m[\"a\"]\n";
+    // Unsupported constructs return a clear RuntimeError
+    let unsupported = "fn f():\n    let m = {\"a\": secret(1)}\n    return m\n";
     let err = emit_general_c99(unsupported, "map.ahs").unwrap_err();
     assert!(
-        matches!(err, LangError::RuntimeError(ref msg) if msg.contains("AOT C99 does not yet support"))
+        matches!(err, LangError::RuntimeError(ref msg) if msg.contains("does not yet support"))
     );
 }
 
