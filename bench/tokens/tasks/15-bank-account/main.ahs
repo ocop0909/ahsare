@@ -15,7 +15,7 @@ fn withdraw(acc: Account, amount: Int) -> Account:
         print("Withdrew {amount}, balance {acc.balance}")
     return acc
 
-var acc = Account(owner: "Ayse", balance: 100)
+var acc = Account("Ayse", 100)
 acc = deposit(acc, 50)
 acc = withdraw(acc, 30)
 acc = withdraw(acc, 500)

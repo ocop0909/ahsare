@@ -1,6 +1,3 @@
 let text = "the quick brown fox jumps over the lazy dog the fox"
-var counts = {}
-for word in text.split():
-    counts[word] = counts.get(word, 0) + 1
-for word, count in counts.items():
+for word, count in counts(text.split()).items():
     print("{word}: {count}")

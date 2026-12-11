@@ -491,6 +491,16 @@ fn validate_expr_subset(expr: &Expr, user_fns: &HashSet<&str>) -> Result<(), Lan
         Expr::ListLit(_, _) => Err(LangError::RuntimeError(
             "AOT C99 does not yet support dynamic List literals".into(),
         )),
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            validate_expr_subset(cond, user_fns)?;
+            validate_expr_subset(then_expr, user_fns)?;
+            validate_expr_subset(else_expr, user_fns)
+        }
         Expr::ListComp { .. } => Err(LangError::RuntimeError(
             "AOT C99 does not yet support list comprehensions".into(),
         )),
@@ -695,6 +705,17 @@ fn infer_and_propagate_expr(
         Expr::UnitLit(_) => CType::Void,
         Expr::Var(name, _) => env.get(name).copied().unwrap_or(CType::Unknown),
         Expr::Secret { expr, .. } => infer_and_propagate_expr(expr, env, fn_sigs),
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            let _ = infer_and_propagate_expr(cond, env, fn_sigs);
+            let t = infer_and_propagate_expr(then_expr, env, fn_sigs);
+            let e = infer_and_propagate_expr(else_expr, env, fn_sigs);
+            t.join(e)
+        }
         Expr::Unary { op, expr, .. } => {
             let inner = infer_and_propagate_expr(expr, env, fn_sigs);
             match op {
@@ -786,6 +807,13 @@ fn infer_expr_type(
         Expr::UnitLit(_) | Expr::Print { .. } => CType::Void,
         Expr::Var(name, _) => env.get(name).copied().unwrap_or(CType::I64),
         Expr::Secret { expr, .. } => infer_expr_type(expr, env, fn_sigs),
+        Expr::Cond {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            infer_expr_type(then_expr, env, fn_sigs).join(infer_expr_type(else_expr, env, fn_sigs))
+        }
         Expr::Unary { op, expr, .. } => match op {
             UnaryOp::Neg => infer_expr_type(expr, env, fn_sigs),
             UnaryOp::Not => CType::Bool,
@@ -1138,6 +1166,24 @@ fn emit_expr(
         }
         Expr::FloatLit(f, _) => Ok(format_c_double(*f)),
         Expr::QtyLit { raw, .. } => Ok(format_c_double(*raw)),
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            let joined = infer_expr_type(then_expr, env, fn_sigs)
+                .join(infer_expr_type(else_expr, env, fn_sigs));
+            let branch_ty = if expected == CType::F64 {
+                CType::F64
+            } else {
+                joined
+            };
+            let c = emit_expr(cond, CType::Bool, env, fn_sigs, helpers)?;
+            let t = emit_expr(then_expr, branch_ty, env, fn_sigs, helpers)?;
+            let e = emit_expr(else_expr, branch_ty, env, fn_sigs, helpers)?;
+            Ok(format!("({c} ? {t} : {e})"))
+        }
         Expr::BoolLit(b, _) => Ok(if *b { "true" } else { "false" }.to_string()),
         Expr::StrLit(s, _) => Ok(format!("\"{}\"", escape_c_string(s))),
         Expr::StrInterp(parts, _) => {
@@ -1462,6 +1508,16 @@ fn collect_used_vars_expr(expr: &Expr, used: &mut HashSet<String>) {
         Expr::Binary { left, right, .. } => {
             collect_used_vars_expr(left, used);
             collect_used_vars_expr(right, used);
+        }
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_used_vars_expr(cond, used);
+            collect_used_vars_expr(then_expr, used);
+            collect_used_vars_expr(else_expr, used);
         }
         Expr::Call { args, .. } | Expr::Print { args, .. } => {
             for a in args {

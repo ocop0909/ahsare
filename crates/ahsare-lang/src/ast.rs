@@ -353,6 +353,13 @@ pub enum Expr {
     Print { args: Vec<Expr>, line: usize },
     /// List literal `[e1, e2, ...]`.
     ListLit(Vec<Expr>, usize),
+    /// Conditional expression `then_expr if cond else else_expr`; only the chosen branch runs.
+    Cond {
+        cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+        line: usize,
+    },
     /// List comprehension `[item for name in iter if cond]`; several names unpack each element
     /// (`[a * b for a, b in pairs]`).
     ListComp {

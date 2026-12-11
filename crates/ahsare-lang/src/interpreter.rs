@@ -963,6 +963,29 @@ impl AhsareInterpreter {
             Expr::ListLit(items, _) => {
                 self.eval_list_lit(items, scopes, globals_override, models_override, depth, ctx)
             }
+            Expr::Cond {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                let chosen = if self
+                    .eval_expr_inner(cond, scopes, globals_override, models_override, depth, ctx)?
+                    .as_bool()?
+                {
+                    then_expr
+                } else {
+                    else_expr
+                };
+                self.eval_expr_inner(
+                    chosen,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )
+            }
             Expr::ListComp {
                 item,
                 vars,
@@ -1430,13 +1453,19 @@ impl AhsareInterpreter {
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
         let models = models_override.unwrap_or(&self.program.models);
-        if args.is_empty()
-            && !self.program.functions.iter().any(|f| f.name == name)
-            && models.iter().any(|m| m.name == name)
-        {
+        let model_order = if self.program.functions.iter().any(|f| f.name == name) {
+            None
+        } else {
+            models
+                .iter()
+                .find(|m| m.name == name)
+                .map(|m| m.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>())
+        };
+        if let Some(order) = model_order {
+            let named = crate::checker::positional_fields(name, &order, args)?;
             return self.eval_model_init(
                 name,
-                &[],
+                &named,
                 scopes,
                 globals_override,
                 models_override,

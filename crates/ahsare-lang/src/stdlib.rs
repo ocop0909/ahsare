@@ -7,6 +7,7 @@
 //! These functions run in the interpreter only; the C99 AOT backend reports them as unsupported.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use crate::value::{eval_arith, eval_cmp, Value};
 use crate::LangError;
@@ -14,7 +15,21 @@ use crate::LangError;
 /// Standard-library function names. Unlike the core built-ins, a program may define its own
 /// function with one of these names; the program's definition then takes precedence.
 pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
-    "len", "sum", "sorted", "reversed", "int", "float", "str", UNPACK_FN,
+    "len",
+    "sum",
+    "sorted",
+    "reversed",
+    "int",
+    "float",
+    "str",
+    "gcd",
+    "lcm",
+    "counts",
+    "zip",
+    "enumerate",
+    "any",
+    "all",
+    UNPACK_FN,
 ];
 
 /// Internal helper the parser emits for `for a, b in pairs:`; it checks the element shape.
@@ -398,6 +413,82 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
             expect_arity(name, args, 1)?;
             Value::Str(args[0].to_string())
         }
+        "gcd" | "lcm" => {
+            expect_arity(name, args, 2)?;
+            let (a, b) = match (&args[0], &args[1]) {
+                (Value::Int(a), Value::Int(b)) => (*a, *b),
+                _ => return Err(err(format!("`{name}` expects two Int arguments"))),
+            };
+            let g = gcd_u64(a.unsigned_abs(), b.unsigned_abs());
+            let result = if name == "gcd" {
+                g
+            } else {
+                // `gcd` is 0 only when both inputs are 0, and then `lcm` is 0 too.
+                match a.unsigned_abs().checked_div(g) {
+                    None => 0,
+                    Some(reduced) => reduced
+                        .checked_mul(b.unsigned_abs())
+                        .ok_or_else(|| err("`lcm` overflowed Int"))?,
+                }
+            };
+            Value::Int(i64::try_from(result).map_err(|_| err(format!("`{name}` overflowed Int")))?)
+        }
+        "counts" => {
+            expect_arity(name, args, 1)?;
+            let mut out: BTreeMap<String, Value> = BTreeMap::new();
+            for item in iteration_items(args[0].clone())? {
+                let key = match item {
+                    Value::Str(s) => s,
+                    other => other.to_string(),
+                };
+                let slot = out.entry(key).or_insert(Value::Int(0));
+                if let Value::Int(n) = slot {
+                    *n += 1;
+                }
+            }
+            Value::Map(out)
+        }
+        "zip" => {
+            expect_arity(name, args, 2)?;
+            let left = iteration_items(args[0].clone())?;
+            let right = iteration_items(args[1].clone())?;
+            Value::List(
+                left.into_iter()
+                    .zip(right)
+                    .map(|(l, r)| Value::List(vec![l, r]))
+                    .collect(),
+            )
+        }
+        "enumerate" => {
+            expect_arity(name, args, 1)?;
+            Value::List(
+                iteration_items(args[0].clone())?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, v)| Value::List(vec![Value::Int(i as i64), v]))
+                    .collect(),
+            )
+        }
+        "any" | "all" => {
+            expect_arity(name, args, 1)?;
+            let mut result = name == "all";
+            for item in iteration_items(args[0].clone())? {
+                let truth = match item {
+                    Value::Bool(b) => b,
+                    other => {
+                        return Err(err(format!(
+                            "`{name}` expects Bool elements, found {}",
+                            type_name(&other)
+                        )))
+                    }
+                };
+                if truth != result {
+                    result = truth;
+                    break;
+                }
+            }
+            Value::Bool(result)
+        }
         UNPACK_FN => {
             expect_arity(name, args, 2)?;
             let want = match &args[1] {
@@ -457,11 +548,24 @@ pub(crate) fn call_method(
             let (s, e) = slice_bounds(&args[0], &args[1], items.len())?;
             Value::List(items[s..e].to_vec())
         }
+        (Value::List(items), "binary_search") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            let mut probe = items.clone();
+            probe.push(args[0].clone());
+            check_orderable(&probe, &what)?;
+            let found = items.binary_search_by(|item| total_order(item, &args[0]));
+            Value::Int(found.map_or(-1, |p| p as i64))
+        }
         (Value::List(items), "index") => {
             arity(1)?;
             reject_secrets(&what, &all)?;
             let pos = items.iter().position(|item| loosely_equal(item, &args[0]));
             Value::Int(pos.map_or(-1, |p| p as i64))
+        }
+        (Value::Str(s), "lines") => {
+            arity(0)?;
+            Value::List(s.lines().map(|l| Value::Str(l.to_string())).collect())
         }
         (Value::Str(s), "chars") => {
             arity(0)?;
@@ -667,4 +771,11 @@ pub(crate) fn mutate_list(
         }
         _ => Err(err(format!("List has no method `{what}`"))),
     }
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }

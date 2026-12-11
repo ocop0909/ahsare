@@ -1,8 +1,2 @@
-fn gcd(a, b):
-    if b == 0:
-        return a
-    return gcd(b, a % b)
-
 for a, b in [[12, 18], [21, 6], [17, 5]]:
-    let g = gcd(a, b)
-    print("gcd({a}, {b}) = {g}, lcm = {a * b / g}")
+    print("gcd({a}, {b}) = {gcd(a, b)}, lcm = {lcm(a, b)}")

@@ -437,3 +437,123 @@ fn multiple_bindings_keep_secret_taint() {
         .unwrap();
     assert_eq!(out, Value::List(vec![Value::Int(2), secret(Value::Int(1))]));
 }
+
+#[test]
+fn conditional_expressions_are_lazy_and_right_associative() {
+    let logs = run(r#"fn sign(x):
+    return "neg" if x < 0 else "zero" if x == 0 else "pos"
+fn fact(n):
+    return 1 if n <= 1 else n * fact(n - 1)
+print(sign(-2), sign(0), sign(5), fact(10), 1 if true else 1 / 0)
+print([x if x > 1 else 0 for x in [1, 2, 3] if x != 2], (2 if false else 3) * 2)
+"#);
+    assert_eq!(logs, ["neg zero pos 3628800 1", "[0, 3] 6"]);
+    assert!(matches!(
+        run_err("print(1 if true)\n"),
+        LangError::ParseError { .. }
+    ));
+    assert!(is_leak(&run_err(
+        "fn f():\n    return 1 if secret(true) else 2\n"
+    )));
+    let mut interp =
+        AhsareInterpreter::from_source("fn pick(c):\n    return 1 if c else 2\n").unwrap();
+    let err = interp
+        .eval_fn("pick", &[secret(Value::Bool(true))])
+        .unwrap_err();
+    assert!(is_leak(&err), "{err:?}");
+    // The branch value itself may be secret; it stays sealed.
+    let out = interp.eval_fn("pick", &[Value::Bool(false)]).unwrap();
+    assert_eq!(out, Value::Int(2));
+}
+
+#[test]
+fn conditional_expressions_compile_to_c() {
+    let c = emit_general_c99(
+        "fn collatz(n):\n    var steps = 0\n    while n != 1:\n        n = n / 2 if n % 2 == 0 else 3 * n + 1\n        steps += 1\n    return steps\nfn main():\n    print(collatz(27))\n    return 0\n",
+        "t.ahs",
+    )
+    .unwrap();
+    assert!(c.contains(" ? "), "{c}");
+}
+
+#[test]
+fn generator_arguments_and_positional_models() {
+    let logs = run(r#"model Item:
+    name: String
+    price: Int
+    qty: Int = 1
+let cart = [Item("pen", 5), Item("cup", 3, 4), Item(name: "box", price: 2)]
+print(sum(i.price * i.qty for i in cart), max(len(i.name) for i in cart), cart[1].qty)
+print(any(i.qty > 1 for i in cart), all(i.price > 1 for i in cart), sorted(i.name for i in cart))
+"#);
+    assert_eq!(logs, ["19 3 4", r#"true true ["box", "cup", "pen"]"#]);
+    assert!(matches!(
+        run_err("model P:\n    x: Int\nlet p = P(1, 2)\n"),
+        LangError::RuntimeError(_)
+    ));
+    assert!(matches!(
+        run_err("model P:\n    x: Int\n    y: Int\nlet p = P(1)\n"),
+        LangError::RuntimeError(_)
+    ));
+    // A generator argument must be the only argument.
+    assert!(matches!(
+        run_err("print(max(x for x in [1], 2))\n"),
+        LangError::ParseError { .. }
+    ));
+}
+
+#[test]
+fn math_counting_and_pairing_functions() {
+    let logs = run(
+        r#"print(gcd(12, 18), lcm(21, 6), gcd(0, 0), lcm(0, 5), gcd(-4, 6), lcm(-4, 6))
+print(counts("a b a".split()), counts([1, 1, 2]), counts("aab"))
+print(zip([1, 2, 3], "ab"), enumerate(["x", "y"]), any([]), all([]))
+print("a\nb\n".lines(), [1, 3, 5, 7].binary_search(5), [1, 3].binary_search(2), [].binary_search(1))
+for i, c in enumerate("hi"):
+    print(i, c)
+for word, n in counts("b a b".split()).items():
+    print(word, n)
+"#,
+    );
+    assert_eq!(
+        logs,
+        [
+            "6 42 0 0 2 12",
+            r#"{"a": 2, "b": 1} {"1": 2, "2": 1} {"a": 2, "b": 1}"#,
+            r#"[[1, "a"], [2, "b"]] [[0, "x"], [1, "y"]] false true"#,
+            r#"["a", "b"] 2 -1 -1"#,
+            "0 h",
+            "1 i",
+            "a 1",
+            "b 2",
+        ]
+    );
+    for bad in [
+        "lcm(9223372036854775807, 2)",
+        "gcd(-9223372036854775807 - 1, 0)",
+        "gcd(1.5, 2)",
+        "any([1])",
+        "[1, \"a\"].binary_search(1)",
+        "[1, 2].binary_search(\"a\")",
+    ] {
+        assert!(
+            matches!(
+                run_err(&format!("print({bad})\n")),
+                LangError::RuntimeError(_)
+            ),
+            "{bad}"
+        );
+    }
+    for leak in [
+        "let g = gcd(secret(4), 2)",
+        "let c = counts([secret(1)])",
+        "let z = zip([secret(1)], [2])",
+        "let e = enumerate([secret(1)])",
+        "let a = any([secret(true)])",
+        "let b = [1, 2].binary_search(secret(1))",
+        "let l = secret(\"a\\nb\").lines()",
+    ] {
+        let err = run_err(&format!("{leak}\n"));
+        assert!(is_leak(&err), "{leak}: {err:?}");
+    }
+}

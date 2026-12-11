@@ -1,5 +1,5 @@
 fn is_prime(n):
-    return n >= 2 and len([d for d in 2..n if d * d <= n and n % d == 0]) == 0
+    return n >= 2 and all(n % d != 0 for d in 2..n if d * d <= n)
 
 let primes = [n for n in 2..100 if is_prime(n)]
 print("{len(primes)} primes:", primes.join(" "))

@@ -1142,9 +1142,63 @@ impl<'a> Parser<'a> {
         // Parenthesised / bracketed / argument sub-expressions walk the whole precedence ladder
         // (about ten parser frames per level), so each one is charged double.
         self.bump_depth_by(EXPR_DEPTH_COST)?;
-        let res = self.parse_range();
+        let res = self.parse_cond_expr(true);
         self.depth = base_depth;
         res
+    }
+
+    /// An expression that may not be a bare conditional expression: the iterable and filter of
+    /// a comprehension, where `if` starts the filter (`[x for x in xs if x > 0]`).
+    fn parse_expr_no_cond(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
+        self.bump_depth_by(EXPR_DEPTH_COST)?;
+        let res = self.parse_cond_expr(false);
+        self.depth = base_depth;
+        res
+    }
+
+    /// `a if cond else b` (right-associative, lowest precedence, as in Python).
+    fn parse_cond_expr(&mut self, allow_cond: bool) -> Result<Expr, LangError> {
+        let then_expr = self.parse_range()?;
+        if !allow_cond || !matches!(self.peek_kind(), TokenKind::Kw(Keyword::If)) {
+            return Ok(then_expr);
+        }
+        let line = self.line();
+        self.advance();
+        self.bump_depth()?;
+        let cond = self.parse_range()?;
+        if !self.match_kw(Keyword::Else) {
+            return Err(LangError::ParseError {
+                line,
+                msg: "Expected `else` / `değilse` in conditional expression `a if c else b`".into(),
+            });
+        }
+        let else_expr = self.parse_cond_expr(true)?;
+        Ok(Expr::Cond {
+            cond: Box::new(cond),
+            then_expr: Box::new(then_expr),
+            else_expr: Box::new(else_expr),
+            line,
+        })
+    }
+
+    /// Parses `for names in iter [if cond]` after `item` (the caller saw `for`).
+    fn parse_comp_tail(&mut self, item: Expr, line: usize) -> Result<Expr, LangError> {
+        self.advance();
+        let vars = self.parse_loop_names()?;
+        let iter = self.parse_expr_no_cond()?;
+        let cond = if self.match_kw(Keyword::If) {
+            Some(Box::new(self.parse_expr_no_cond()?))
+        } else {
+            None
+        };
+        Ok(Expr::ListComp {
+            item: Box::new(item),
+            vars,
+            iter: Box::new(iter),
+            cond,
+            line,
+        })
     }
 
     fn parse_range(&mut self) -> Result<Expr, LangError> {
@@ -1446,7 +1500,14 @@ impl<'a> Parser<'a> {
     fn parse_arg_list(&mut self) -> Result<Vec<Expr>, LangError> {
         let mut args = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-            args.push(self.parse_expr()?);
+            let line = self.line();
+            let arg = self.parse_expr()?;
+            // `sum(x * x for x in xs)`: a sole comprehension argument needs no brackets.
+            if args.is_empty() && matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
+                args.push(self.parse_comp_tail(arg, line)?);
+                break;
+            }
+            args.push(arg);
             if matches!(self.peek_kind(), TokenKind::Comma) {
                 self.advance();
             } else {
@@ -1544,22 +1605,9 @@ impl<'a> Parser<'a> {
                 if !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
                     let first = self.parse_expr()?;
                     if matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
-                        self.advance();
-                        let vars = self.parse_loop_names()?;
-                        let iter = self.parse_expr()?;
-                        let cond = if self.match_kw(Keyword::If) {
-                            Some(Box::new(self.parse_expr()?))
-                        } else {
-                            None
-                        };
+                        let comp = self.parse_comp_tail(first, line)?;
                         self.expect_kind(&TokenKind::RBracket, "]")?;
-                        return Ok(Expr::ListComp {
-                            item: Box::new(first),
-                            vars,
-                            iter: Box::new(iter),
-                            cond,
-                            line,
-                        });
+                        return Ok(comp);
                     }
                     items.push(first);
                     // Without a comma the literal must end here (`[1 2]` stays an error).

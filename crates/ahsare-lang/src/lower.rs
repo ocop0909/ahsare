@@ -479,6 +479,16 @@ fn lower_expr(
                 .map(|item| lower_expr(item, env, globals, fn_hashes))
                 .collect(),
         ),
+        surf::Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => AstExpr::If {
+            cond: Box::new(lower_expr(cond, env, globals, fn_hashes)),
+            then_branch: Box::new(lower_expr(then_expr, env, globals, fn_hashes)),
+            else_branch: Box::new(lower_expr(else_expr, env, globals, fn_hashes)),
+        },
         surf::Expr::ListComp {
             item,
             vars,
@@ -772,6 +782,17 @@ fn erase_expr_lines(expr: &mut surf::Expr) {
             for item in items {
                 erase_expr_lines(item);
             }
+        }
+        surf::Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            line,
+        } => {
+            *line = 0;
+            erase_expr_lines(cond);
+            erase_expr_lines(then_expr);
+            erase_expr_lines(else_expr);
         }
         surf::Expr::ListComp {
             item,

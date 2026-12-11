@@ -1,5 +1,2 @@
 for a, b in [[10, 2], [5, 0], [9, 3]]:
-    if b == 0:
-        print("{a} / {b} = error: division by zero")
-    else:
-        print("{a} / {b} = {a / b}")
+    print("{a} / {b} =", a / b if b != 0 else "error: division by zero")

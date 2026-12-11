@@ -101,6 +101,8 @@ struct ModelFieldSig {
 
 struct ModelSig {
     fields: HashMap<String, ModelFieldSig>,
+    /// Field names in declaration order, for positional instantiation `Item("pen", 3)`.
+    order: Vec<String>,
 }
 
 fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
@@ -149,6 +151,13 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("int", 1, StaticType::Int, CapabilityMask::PURE);
     reg("float", 1, StaticType::Float, CapabilityMask::PURE);
     reg("str", 1, StaticType::Str, CapabilityMask::PURE);
+    reg("gcd", 2, StaticType::Int, CapabilityMask::PURE);
+    reg("lcm", 2, StaticType::Int, CapabilityMask::PURE);
+    reg("counts", 1, StaticType::Map, CapabilityMask::PURE);
+    reg("zip", 2, StaticType::Unknown, CapabilityMask::PURE);
+    reg("enumerate", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg("any", 1, StaticType::Bool, CapabilityMask::PURE);
+    reg("all", 1, StaticType::Bool, CapabilityMask::PURE);
     reg(
         stdlib::UNPACK_FN,
         2,
@@ -293,7 +302,8 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
                 },
             );
         }
-        models.insert(m.name.clone(), ModelSig { fields });
+        let order = m.fields.iter().map(|f| f.name.clone()).collect();
+        models.insert(m.name.clone(), ModelSig { fields, order });
     }
 
     let mut init_checker = Checker {
@@ -883,6 +893,21 @@ impl<'a> Checker<'a> {
                     elem_ty.unwrap_or(StaticType::Unknown),
                 )))
             }
+            Expr::Cond {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                if self.check_expr(cond)?.is_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot choose a branch of `a if c else b` on a secret value".into(),
+                    ));
+                }
+                let t = self.check_expr(then_expr)?;
+                let e = self.check_expr(else_expr)?;
+                Ok(t.join(&e))
+            }
             Expr::ListComp {
                 item,
                 vars,
@@ -1003,11 +1028,11 @@ impl<'a> Checker<'a> {
             }
             Expr::ModelInit { name, fields, .. } => self.check_model_init(name, fields),
             Expr::Call { name, args, .. } => {
-                if args.is_empty()
-                    && !self.fn_sigs.contains_key(name)
-                    && self.models.contains_key(name)
-                {
-                    return self.check_model_init(name, &[]);
+                if !self.fn_sigs.contains_key(name) {
+                    if let Some(model) = self.models.get(name) {
+                        let named = positional_fields(name, &model.order, args)?;
+                        return self.check_model_init(name, &named);
+                    }
                 }
                 let sig = self
                     .fn_sigs
@@ -1456,8 +1481,12 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
     }
     let first = arg_tys.first().cloned().unwrap_or(StaticType::Unknown);
     Ok(match name {
-        "len" => StaticType::Int,
-        "int" => StaticType::Int,
+        "len" | "int" | "gcd" | "lcm" => StaticType::Int,
+        "any" | "all" => StaticType::Bool,
+        "counts" => StaticType::Map,
+        "zip" | "enumerate" => {
+            StaticType::List(Box::new(StaticType::List(Box::new(StaticType::Unknown))))
+        }
         "float" => StaticType::Float,
         "str" => StaticType::Str,
         "min" | "max" | "sum" => match first {
@@ -1490,7 +1519,8 @@ fn stdlib_method_type(
     let (arity, ty) = match (target, method) {
         (T::List(_), "join") => (1, T::Str),
         (T::List(_), "contains") => (1, T::Bool),
-        (T::List(_), "index") => (1, T::Int),
+        (T::List(_), "index" | "binary_search") => (1, T::Int),
+        (T::Str, "lines") => (0, list_of(T::Str)),
         (T::List(t), "slice") => (2, T::List(t.clone())),
         (T::List(_), "append") => (1, T::Unit),
         (T::List(t), "pop") => (0, (**t).clone()),
@@ -1508,7 +1538,8 @@ fn stdlib_method_type(
         (T::Map, "get") => (2, T::Unknown),
         (T::Unknown, m) => match m {
             "join" | "replace" | "repeat" => (if m == "replace" { 2 } else { 1 }, T::Str),
-            "index" | "find" => (1, T::Int),
+            "index" | "find" | "binary_search" => (1, T::Int),
+            "lines" => (0, list_of(T::Str)),
             "slice" => (2, T::Unknown),
             "append" => (1, T::Unit),
             "pop" => (0, T::Unknown),
@@ -1541,4 +1572,21 @@ fn stdlib_method_type(
         ))));
     }
     Some(Ok(ty))
+}
+
+/// Maps positional model arguments `Item("pen", 3)` onto the declared field order; fields
+/// left out keep their defaults.
+pub(crate) fn positional_fields(
+    model: &str,
+    order: &[String],
+    args: &[Expr],
+) -> Result<Vec<(String, Expr)>, LangError> {
+    if args.len() > order.len() {
+        return Err(LangError::RuntimeError(format!(
+            "Model `{model}` has {} field(s), got {} positional value(s)",
+            order.len(),
+            args.len()
+        )));
+    }
+    Ok(order.iter().cloned().zip(args.iter().cloned()).collect())
 }
