@@ -360,6 +360,14 @@ fn native_benchmark_tasks_match_expected_output() {
 }
 
 #[test]
+fn dynamic_output_embeds_the_case_tables_on_every_platform() {
+    let c = emit_general_c99("print(\"a\".upper())\n", "t.ahs").unwrap();
+    assert!(c.contains("static const uint32_t ahs_upper_tab[][4]"));
+    assert!(c.contains("static const uint32_t ahs_ignorable_tab[][2]"));
+    assert!(!c.contains("AHSARE_CASE_TABLES"));
+}
+
+#[test]
 fn integer_programs_keep_the_typed_backend() {
     let c = emit_general_c99(
         "fn sq(n):\n    return n * n\nfn main():\n    print(sq(7))\n    return 0\n",

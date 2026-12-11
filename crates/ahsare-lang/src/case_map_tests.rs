@@ -10,7 +10,10 @@ fn case_data_is_generated_from_std() {
     if std::env::var_os("AHSARE_REGEN_CASE_DATA").is_some() {
         std::fs::write(DATA_PATH, generate::source()).unwrap();
     }
-    let on_disk = std::fs::read_to_string(DATA_PATH).unwrap();
+    // A Windows checkout may convert the file to CRLF line endings.
+    let on_disk = std::fs::read_to_string(DATA_PATH)
+        .unwrap()
+        .replace("\r\n", "\n");
     if char::UNICODE_VERSION == UNICODE_VERSION {
         assert!(
             on_disk == generate::source(),
