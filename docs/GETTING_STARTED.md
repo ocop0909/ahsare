@@ -45,10 +45,12 @@ cd ahsare
 # 1. Run the workspace tests the way CI does (status: see the CI badge)
 RUSTFLAGS="-D warnings" cargo test --workspace --all-targets
 
-# 2. General-purpose language: run, compile native (-O3 -g), trace, format, REPL
+# 2. General-purpose language: run, JIT, compile native (-O3 -g), trace, format, REPL
+#    Packages: ahsare pkg init / add <name> --path <dir> / lock; import "@name"
 cargo run --release -p ahsare-cli -- run examples/word_freq.ahs
 cargo run --release -p ahsare-cli -- run examples/finance_units.ahs
 cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_native && ./fib_native
+cargo run --release -p ahsare-cli -- run --jit examples/fib_native.ahs   # Cranelift JIT, no clang
 cargo run --release -p ahsare-cli -- trace examples/fib_native.ahs
 cargo run --release -p ahsare-cli -- repl
 

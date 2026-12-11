@@ -11,6 +11,8 @@ mod checker;
 mod error;
 mod formatter;
 mod interpreter;
+#[cfg(feature = "jit")]
+mod jit;
 mod lexer;
 mod lower;
 mod modules;
@@ -27,6 +29,8 @@ pub use check_report::{check_report, check_report_file, CHECK_REPORT_VERSION};
 pub use error::LangError;
 pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;
+#[cfg(feature = "jit")]
+pub use jit::{jit_run, JitOutcome, JitRun};
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
 pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
@@ -40,6 +44,9 @@ mod case_map_tests;
 
 #[cfg(test)]
 mod fuzz_tests;
+
+#[cfg(all(test, feature = "jit"))]
+mod jit_tests;
 
 #[cfg(test)]
 mod stdlib_tests;

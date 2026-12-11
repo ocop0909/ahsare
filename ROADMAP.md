@@ -1,6 +1,6 @@
 # Ahsare Roadmap (`0.4.0-alpha.1` → `1.0`)
 
-> **Türkçe Özet:** `0.4.0-alpha.1` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT, stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
+> **Türkçe Özet:** `0.4.0-alpha.1` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT yalnız tamsayı/mantıksal programları kapsar; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---
 
@@ -17,7 +17,7 @@
 ---
 
 ## 2. Current Limitations (Transparent Scope)
-- **No package registry, DB drivers or web framework.**
+- **No package registry, DB drivers or web framework:** packages are local path dependencies (`ahsare.toml`, `ahsare.lock`).
 - **Partial AOT coverage:** `ahsare build` handles numeric/loop/control-flow/print functions; `Map`/`List`/JSON scripts run on the interpreter.
 - **CUDA is unvalidated:** the emitter produces source that is only syntax-checked with clang's CUDA front end; it has never been compiled with `nvcc` or run on a GPU here.
 - **Backend coverage:** C99/WGSL/CUDA implement only `t158` weights with 1-2 projections.
@@ -27,7 +27,8 @@
   - Ternary post-training quantization raises perplexity above 50,000, so usable 1.58-bit needs quantization-aware-trained weights.
   - Generation does not stop at EOS.
   - There are no chat templates, no RoPE scaling and no GGUF import.
-- **Not implemented, vision only:** JIT, studio/IDE, P2P/mesh, quantum, TEE, autodiff, database, CRDT (see [docs/VISION.md](docs/VISION.md)).
+- **JIT covers integers and booleans only:** `ahsare run --jit` (Cranelift) runs integer/bool programs and falls back to the interpreter for everything else; it is tested on Linux x86_64 only.
+- **Not implemented, vision only:** studio/IDE, P2P/mesh, quantum, TEE, autodiff, database, CRDT (see [docs/VISION.md](docs/VISION.md)).
 
 ---
 
@@ -45,5 +46,5 @@
   - Measure peak RSS at 7B.
   - EOS stopping, chat templates, RoPE scaling and `GGUF` import.
   - Already done: Llama/Mistral import and `tokenizer.json` (BPE) are verified on TinyLlama-1.1B.
-- **`0.5.0-alpha`:** continuous fuzz targets in CI. Grouped-query attention (GQA) is already done: the `.ahsq` runner caches only the key/value heads.
+- **`0.5.0-alpha`:** JIT coverage for floats, strings and lists. Continuous fuzz targets in CI. Grouped-query attention (GQA) is already done: the `.ahsq` runner caches only the key/value heads.
 - **`0.6.0-beta`:** standard library (`File`, `Path`, `Net`) and DWARF / LSP tooling.

@@ -25,8 +25,28 @@ fn main() {
             Ok(())
         }
         "run" => {
-            let file = require_arg(&args, 2, "run", "<file.ahs>");
-            commands::cmd_run(file)
+            let mut jit = false;
+            let mut file = None;
+            for arg in &args[2..] {
+                match arg.as_str() {
+                    "--jit" => jit = true,
+                    other if file.is_none() => file = Some(other),
+                    other => {
+                        eprintln!("Error: Unexpected argument '{other}' for 'run'");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            let Some(file) = file else {
+                eprintln!("Error: Missing <file.ahs> argument for 'run'");
+                commands::print_help();
+                std::process::exit(1);
+            };
+            if jit {
+                commands::cmd_run_jit(file)
+            } else {
+                commands::cmd_run(file)
+            }
         }
         "check" => {
             let json = args.iter().skip(2).any(|a| a == "--json");

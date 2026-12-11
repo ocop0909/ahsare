@@ -40,7 +40,10 @@ pub fn print_help() {
         env!("CARGO_PKG_VERSION")
     );
     println!("Usage:");
-    println!("  ahsare run <file.ahs>                    Execute an Ahsare program");
+    println!("  ahsare run [--jit] <file.ahs>            Execute an Ahsare program");
+    println!(
+        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
+    );
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run)"
     );
@@ -226,6 +229,54 @@ pub fn cmd_run(file_path: &str) -> Result<()> {
         println!("Return value: {}", format_observable_value(&ret_val));
     }
     Ok(())
+}
+
+/// `ahsare run --jit`: compiles the program with the Cranelift JIT and runs it in-process.
+///
+/// A program outside the JIT subset (see [`ahsare_lang::jit_run`]) falls back to the
+/// interpreter after one explanatory line on stderr. Output, errors and the `Return value`
+/// trailer are the interpreter's.
+pub fn cmd_run_jit(file_path: &str) -> Result<()> {
+    #[cfg(feature = "jit")]
+    {
+        use ahsare_lang::{jit_run, JitOutcome};
+        use std::io::Write;
+
+        let bundle = load_program(file_path)?;
+        match jit_run(bundle.source.as_str(), file_path) {
+            Err(e) => Err(CliError::Diagnostic(bundle.format_diagnostic(&e))),
+            Ok(JitOutcome::Unsupported(reason)) => {
+                eprintln!("ahsare: --jit: {reason}; running on the interpreter");
+                cmd_run(file_path)
+            }
+            Ok(JitOutcome::Executed(run)) => {
+                if std::env::var_os("AHSARE_JIT_TIMING").is_some_and(|v| v != "0") {
+                    eprintln!(
+                        "ahsare: jit: compiled in {:?}, ran in {:?}",
+                        run.compile_time, run.run_time
+                    );
+                }
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(run.output.as_bytes())?;
+                stdout.flush()?;
+                if let Some(e) = run.error {
+                    return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
+                }
+                if let Some(value) = run.return_value {
+                    println!("Return value: {value}");
+                }
+                Ok(())
+            }
+        }
+    }
+    #[cfg(not(feature = "jit"))]
+    {
+        eprintln!(
+            "ahsare: --jit: this build has no JIT (built without the `jit` feature); \
+             running on the interpreter"
+        );
+        cmd_run(file_path)
+    }
 }
 
 /// Compiles a general-purpose Ahsare source file to a standalone native binary (`-O3 -g`).

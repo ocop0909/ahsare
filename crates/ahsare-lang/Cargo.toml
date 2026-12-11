@@ -13,3 +13,22 @@ thiserror.workspace = true
 serde.workspace = true
 blake3.workspace = true
 toml = "1.1"
+cranelift-codegen = { workspace = true, optional = true }
+cranelift-frontend = { workspace = true, optional = true }
+cranelift-jit = { workspace = true, optional = true }
+cranelift-module = { workspace = true, optional = true }
+cranelift-native = { workspace = true, optional = true }
+
+[features]
+# In-process Cranelift JIT for integer/bool programs (`ahsare run --jit`).
+jit = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:cranelift-jit",
+    "dep:cranelift-module",
+    "dep:cranelift-native",
+]
+
+[dev-dependencies]
+# Lets `cargo test -p ahsare-lang` exercise the JIT without passing `--features jit`.
+ahsare-lang = { path = ".", features = ["jit"] }
