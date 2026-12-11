@@ -22,7 +22,7 @@
 - **CUDA is unvalidated:** the emitter produces source that is only syntax-checked with clang's CUDA front end; it has never been compiled with `nvcc` or run on a GPU here.
 - **Backend coverage:** C99/WGSL/CUDA implement only `t158` weights with 1-2 projections.
 - **Naive quantization:** no calibration or fine-tuning; accuracy loss on real models is large and has not been evaluated on real checkpoints.
-- **Token-ID inference only:** no `tokenizer.json` / GGUF import yet.
+- **Hugging Face import checked only on synthetic checkpoints:** Llama/Mistral import and BPE `tokenizer.json` text in/out are tested on synthetic fixtures and an independent `f64` reference, not yet on a real checkpoint. Generation does not stop at EOS. There are no chat templates, no RoPE scaling and no GGUF import.
 - **Not implemented, vision only:** JIT, studio/IDE, P2P/mesh, quantum, TEE, autodiff, database, CRDT (see [docs/VISION.md](docs/VISION.md)).
 
 ---
@@ -36,6 +36,6 @@
 - **Backend breadth:** `f32`, `sp24` and low-rank weights, and more than 2 projections, in the C99/WGSL/CUDA generators.
 
 ## 4. Next Milestones (`0.4.0-alpha` → `1.0`, tentative)
-- **`0.4.0-alpha`:** Hugging Face `tokenizer.json` (BPE) and `GGUF` import; external PyTorch parity checks on real checkpoints.
+- **`0.4.0-alpha`:** run a real Llama/Mistral checkpoint end to end, compare it with PyTorch and measure peak RSS at 7B. Add EOS stopping, chat templates, RoPE scaling and `GGUF` import. Hugging Face `tokenizer.json` (BPE) and Llama/Mistral import are already done at the synthetic-fixture level.
 - **`0.5.0-alpha`:** continuous fuzz targets in CI. Grouped-query attention (GQA) is already done: the `.ahsq` runner caches only the key/value heads.
 - **`0.6.0-beta`:** standard library (`File`, `Path`, `Net`) and DWARF / LSP tooling.
