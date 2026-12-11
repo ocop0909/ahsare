@@ -146,6 +146,16 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out.iter().collect()
 }
 
+/// Module path as shown in diagnostics: `/`-separated on every platform.
+fn display_path(path: &Path) -> String {
+    let shown = path.display().to_string();
+    if std::path::MAIN_SEPARATOR == '\\' {
+        shown.replace('\\', "/")
+    } else {
+        shown
+    }
+}
+
 fn with_extension(path: &str) -> PathBuf {
     let p = PathBuf::from(path);
     if p.extension().is_none() {
@@ -215,7 +225,7 @@ pub fn bundle_from(
                     format!("cannot import \"{target}\" ({}): {e}", mod_path.display()),
                 )
             })?;
-            queue.push((mod_path.display().to_string(), mod_path, mod_text, false));
+            queue.push((display_path(&mod_path), mod_path, mod_text, false));
         }
         files.push((display, path, text, blanked, is_entry));
     }
