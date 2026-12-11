@@ -1446,6 +1446,8 @@ pub(crate) fn group_scaled_matmul(
 
     let row_pairs = rows.div_ceil(2);
     let num_blocks = cols.div_ceil(64);
+    // Scales of the columns of one 64-column block, for the two rows of a row pair.
+    let (mut sc0, mut sc1) = ([0f32; 64], [0f32; 64]);
 
     for b in 0..batch {
         let x_row = &x[b * rows..(b + 1) * rows];
@@ -1462,50 +1464,59 @@ pub(crate) fn group_scaled_matmul(
                 let r1 = r0 + 1;
                 let x0 = x_row[r0];
                 let x1 = if r1 < rows { x_row[r1] } else { 0.0 };
-                let r0_base = r0 * cols + blk_col_start;
-                let r1_base = r1 * cols + blk_col_start;
+                if x0 == 0.0 && x1 == 0.0 {
+                    continue;
+                }
                 let pair_slice = &packed[blk_off + gp * blk_bytes..blk_off + (gp + 1) * blk_bytes];
-
-                for (i, &byte) in pair_slice.iter().enumerate() {
-                    let c0 = blk_col_start + i;
-                    let lo = byte & 0x0F;
-                    if lo != 0 {
-                        let q00 = decode_2bit(lo & 0b11);
-                        if q00 != 0 && x0 != 0.0 {
-                            let s = scales[(r0_base + i) / group_size];
-                            let w = if q00 > 0 { s } else { -s };
-                            out_row[c0] += x0 * w;
-                        }
-                        if r1 < rows && x1 != 0.0 {
-                            let q10 = decode_2bit((lo >> 2) & 0b11);
-                            if q10 != 0 {
-                                let s = scales[(r1_base + i) / group_size];
-                                let w = if q10 > 0 { s } else { -s };
-                                out_row[c0] += x1 * w;
-                            }
+                let (lo_cols, hi_cols) =
+                    out_row[blk_col_start..blk_col_start + blk_cols].split_at_mut(blk_bytes);
+                // One scale per row across the whole block (groups of 64+ aligned with it):
+                // a 16-entry table of `x0*s0*q0 + x1*s1*q1` per nibble, as in T-MAC.
+                let base0 = r0 * cols + blk_col_start;
+                let base1 = r1 * cols + blk_col_start;
+                let uniform = |base: usize| base / group_size == (base + blk_cols - 1) / group_size;
+                if uniform(base0) && (r1 >= rows || uniform(base1)) {
+                    let a0 = x0 * scales[base0 / group_size];
+                    let a1 = if r1 < rows {
+                        x1 * scales[base1 / group_size]
+                    } else {
+                        0.0
+                    };
+                    let mut t = [0f32; 16];
+                    for (n, v) in t.iter_mut().enumerate() {
+                        let q = &PAIR_DECODE[n];
+                        *v = a0 * q[0] + a1 * q[1];
+                    }
+                    for (i, &byte) in pair_slice.iter().enumerate() {
+                        lo_cols[i] += t[(byte & 0x0F) as usize];
+                        if let Some(o) = hi_cols.get_mut(i) {
+                            *o += t[(byte >> 4) as usize];
                         }
                     }
-
-                    let c1 = blk_col_start + blk_bytes + i;
-                    if c1 < cols {
-                        let hi = byte >> 4;
-                        if hi != 0 {
-                            let col_off = blk_bytes + i;
-                            let q01 = decode_2bit(hi & 0b11);
-                            if q01 != 0 && x0 != 0.0 {
-                                let s = scales[(r0_base + col_off) / group_size];
-                                let w = if q01 > 0 { s } else { -s };
-                                out_row[c1] += x0 * w;
-                            }
-                            if r1 < rows && x1 != 0.0 {
-                                let q11 = decode_2bit((hi >> 2) & 0b11);
-                                if q11 != 0 {
-                                    let s = scales[(r1_base + col_off) / group_size];
-                                    let w = if q11 > 0 { s } else { -s };
-                                    out_row[c1] += x1 * w;
-                                }
-                            }
-                        }
+                    continue;
+                }
+                fill_group_scales(
+                    scales,
+                    r0 * cols + blk_col_start,
+                    group_size,
+                    &mut sc0[..blk_cols],
+                );
+                if r1 < rows {
+                    fill_group_scales(
+                        scales,
+                        r1 * cols + blk_col_start,
+                        group_size,
+                        &mut sc1[..blk_cols],
+                    );
+                } else {
+                    sc1.fill(0.0);
+                }
+                for (i, &byte) in pair_slice.iter().enumerate() {
+                    let q = &PAIR_DECODE[byte as usize];
+                    lo_cols[i] += x0 * sc0[i] * q[0] + x1 * sc1[i] * q[1];
+                    if let Some(o) = hi_cols.get_mut(i) {
+                        let j = blk_bytes + i;
+                        *o += x0 * sc0[j] * q[2] + x1 * sc1[j] * q[3];
                     }
                 }
             }
@@ -1514,6 +1525,38 @@ pub(crate) fn group_scaled_matmul(
 
     Ok(())
 }
+
+/// `out[i] = scales[(base + i) / group_size]`, stepping through the groups without dividing.
+#[inline]
+fn fill_group_scales(scales: &[f32], base: usize, group_size: usize, out: &mut [f32]) {
+    let (mut idx, mut rem) = (base / group_size, base % group_size);
+    for o in out.iter_mut() {
+        *o = scales[idx];
+        rem += 1;
+        if rem == group_size {
+            rem = 0;
+            idx += 1;
+        }
+    }
+}
+
+/// Ternary values of one packed byte: `[row0 col_lo, row1 col_lo, row0 col_hi, row1 col_hi]`.
+static PAIR_DECODE: [[f32; 4]; 256] = {
+    let mut t = [[0f32; 4]; 256];
+    let mut b = 0;
+    while b < 256 {
+        let byte = b as u8;
+        let (lo, hi) = (byte & 0x0F, byte >> 4);
+        t[b] = [
+            decode_2bit(lo & 0b11) as f32,
+            decode_2bit((lo >> 2) & 0b11) as f32,
+            decode_2bit(hi & 0b11) as f32,
+            decode_2bit((hi >> 2) & 0b11) as f32,
+        ];
+        b += 1;
+    }
+    t
+};
 
 #[inline]
 const fn decode_2bit(code: u8) -> i8 {
@@ -1771,10 +1814,16 @@ mod tests {
 
     #[test]
     fn group_scaled_matmul_matches_naive_reference_unaligned_dims() {
-        let rows = 37usize;
-        let cols = 67usize;
+        // 13: scales change inside a 64-column block; 64/128 on 128 columns: one scale per
+        // block (table path); 64 on 67 columns: both paths in one matrix.
+        for (rows, cols, group_size) in [(37, 67, 13), (37, 128, 64), (36, 128, 128), (37, 67, 64)]
+        {
+            check_group_scaled_matmul(rows, cols, group_size);
+        }
+    }
+
+    fn check_group_scaled_matmul(rows: usize, cols: usize, group_size: usize) {
         let batch = 3usize;
-        let group_size = 13usize;
 
         let weights = DenseMatF32::deterministic_init(rows, cols, 1337).data;
         let mut raw = Vec::with_capacity(weights.len() * 4);
