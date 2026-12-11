@@ -1,2 +1,1 @@
-for a, b in [[10, 2], [5, 0], [9, 3]]:
-    print("{a} / {b} =", a / b if b != 0 else "error: division by zero")
+for a, b in [[10, 2], [5, 0], [9, 3]]: "{a} / {b} = {a / b if b != 0 else "error: division by zero"}"

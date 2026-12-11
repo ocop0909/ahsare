@@ -1,3 +1,1 @@
-let text = "the quick brown fox jumps over the lazy dog the fox"
-for word, count in counts(text.split()).items():
-    print("{word}: {count}")
+for word, count in "the quick brown fox jumps over the lazy dog the fox".split.counts: "{word}: {count}"

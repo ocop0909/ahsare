@@ -1,21 +1,16 @@
-model Account:
-    owner: String
-    balance: Int
+model Account(owner, balance):
+    fn deposit(amount):
+        balance += amount
+        "Deposited {amount}, balance {balance}"
 
-fn deposit(acc: Account, amount: Int) -> Account:
-    acc.balance += amount
-    print("Deposited {amount}, balance {acc.balance}")
-    return acc
+    fn withdraw(amount):
+        if amount > balance:
+            "Insufficient funds for {amount}, balance {balance}"
+        else:
+            balance -= amount
+            "Withdrew {amount}, balance {balance}"
 
-fn withdraw(acc: Account, amount: Int) -> Account:
-    if amount > acc.balance:
-        print("Insufficient funds for {amount}, balance {acc.balance}")
-    else:
-        acc.balance -= amount
-        print("Withdrew {amount}, balance {acc.balance}")
-    return acc
-
-var acc = Account("Ayse", 100)
-acc = deposit(acc, 50)
-acc = withdraw(acc, 30)
-acc = withdraw(acc, 500)
+acc = Account("Ayse", 100)
+acc.deposit(50)
+acc.withdraw(30)
+acc.withdraw(500)

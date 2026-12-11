@@ -1,7 +1,6 @@
-let start = 27
-var n, steps, peak = start, 0, start
+n, steps, peak = 27, 0, 27
 while n != 1:
-    n = n / 2 if n % 2 == 0 else 3 * n + 1
+    n = n / 2 if n.even else 3 * n + 1
     steps += 1
     peak = max(peak, n)
-print("{start}: {steps} steps, peak {peak}")
+"27: {steps} steps, peak {peak}"

@@ -1,2 +1,1 @@
-for word in ["level", "hello", "racecar"]:
-    print(word + ":", "yes" if word == reversed(word) else "no")
+for ["level", "hello", "racecar"]: "{it}: {"yes" if it == it.reversed else "no"}"

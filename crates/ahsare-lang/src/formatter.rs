@@ -197,8 +197,14 @@ fn strip_trailing_comment(line: &str) -> &str {
     &line[..scan_line(line, 0).1]
 }
 
+/// `true` when the line opens an indented block: it ends with `:`, or it is
+/// `fn name(...) =` followed by a case list.
 fn code_ends_with_colon(line: &str) -> bool {
-    strip_trailing_comment(line).trim_end().ends_with(':')
+    let code = strip_trailing_comment(line).trim_end();
+    code.ends_with(':')
+        || (code.ends_with('=')
+            && (code.starts_with("fn ") || code.starts_with("işlev "))
+            && !code.ends_with("=="))
 }
 
 fn update_paren_depth(line: &str, depth: usize) -> usize {

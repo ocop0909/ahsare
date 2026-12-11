@@ -1,2 +1,2 @@
-let text = "a b\nc d e\nf"
-print("lines={len(text.lines())} words={len(text.split())} chars={len(text)}")
+text = "a b\nc d e\nf"
+"lines={text.lines.len} words={text.split.len} chars={text.len}"

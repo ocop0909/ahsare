@@ -158,9 +158,36 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("enumerate", 1, StaticType::Unknown, CapabilityMask::PURE);
     reg("any", 1, StaticType::Bool, CapabilityMask::PURE);
     reg("all", 1, StaticType::Bool, CapabilityMask::PURE);
+    reg("even", 1, StaticType::Bool, CapabilityMask::PURE);
+    reg("type", 1, StaticType::Str, CapabilityMask::PURE);
+    reg("odd", 1, StaticType::Bool, CapabilityMask::PURE);
+    reg(
+        "digits",
+        1,
+        StaticType::List(Box::new(StaticType::Int)),
+        CapabilityMask::PURE,
+    );
+    reg(
+        "csv",
+        1,
+        StaticType::List(Box::new(StaticType::Map)),
+        CapabilityMask::PURE,
+    );
+    reg(
+        "matmul",
+        2,
+        StaticType::List(Box::new(StaticType::List(Box::new(StaticType::Unknown)))),
+        CapabilityMask::PURE,
+    );
     reg(
         stdlib::UNPACK_FN,
         2,
+        StaticType::Unknown,
+        CapabilityMask::PURE,
+    );
+    reg(
+        stdlib::PAIRS_FN,
+        1,
         StaticType::Unknown,
         CapabilityMask::PURE,
     );
@@ -1041,13 +1068,7 @@ impl<'a> Checker<'a> {
                         "Cannot access field on a secret value".into(),
                     ));
                 }
-                match tt {
-                    StaticType::Model(model_name) => self.lookup_model_field(&model_name, field),
-                    StaticType::Unknown => Ok(StaticType::Unknown),
-                    other => Err(LangError::RuntimeError(format!(
-                        "Cannot access field `{field}` on {other:?}"
-                    ))),
-                }
+                self.field_type(tt, field)
             }
             Expr::MethodCall {
                 target,
@@ -1180,6 +1201,21 @@ impl<'a> Checker<'a> {
                     _ => Ok(ret_ty),
                 }
             }
+        }
+    }
+
+    /// Type of `target.field`: a model field, a map key (unknown type), or on a list the field
+    /// of every element (`rows.qty`).
+    fn field_type(&self, target: StaticType, field: &str) -> Result<StaticType, LangError> {
+        match target {
+            StaticType::Model(model_name) => self.lookup_model_field(&model_name, field),
+            StaticType::Unknown | StaticType::Map => Ok(StaticType::Unknown),
+            StaticType::List(inner) => {
+                Ok(StaticType::List(Box::new(self.field_type(*inner, field)?)))
+            }
+            other => Err(LangError::RuntimeError(format!(
+                "Cannot access field `{field}` on {other:?}"
+            ))),
         }
     }
 
@@ -1536,13 +1572,22 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
     let first = arg_tys.first().cloned().unwrap_or(StaticType::Unknown);
     Ok(match name {
         "len" | "int" | "gcd" | "lcm" => StaticType::Int,
-        "any" | "all" => StaticType::Bool,
+        "any" | "all" | "even" | "odd" => StaticType::Bool,
+        "digits" => StaticType::List(Box::new(StaticType::Int)),
+        "csv" => StaticType::List(Box::new(StaticType::Map)),
+        "matmul" => StaticType::List(Box::new(StaticType::List(Box::new(StaticType::Unknown)))),
+        stdlib::PAIRS_FN => match first {
+            StaticType::Map => {
+                StaticType::List(Box::new(StaticType::List(Box::new(StaticType::Unknown))))
+            }
+            other => other,
+        },
         "counts" => StaticType::Map,
         "zip" | "enumerate" => {
             StaticType::List(Box::new(StaticType::List(Box::new(StaticType::Unknown))))
         }
         "float" => StaticType::Float,
-        "str" => StaticType::Str,
+        "str" | "type" => StaticType::Str,
         "min" | "max" | "sum" => match first {
             StaticType::List(inner) => *inner,
             _ => StaticType::Unknown,

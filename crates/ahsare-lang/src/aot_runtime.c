@@ -1125,7 +1125,22 @@ static size_t ahs_field_pos(AV m, const char *field) {
     ahs_fail("Model `%s` has no field `%s`", m.u.d->name, field);
 }
 
+/* `m.field`: a model field, a map key, or on a list the field of every element. */
 AHS_FN AV ahs_field(AV m, const char *field) {
+    if (m.tag == AT_MAP) {
+        size_t pos;
+        AV key = ahs_str_new(field, strlen(field));
+        int found = ahs_map_find(m.u.m, key.u.s, &pos);
+        ahs_release(key);
+        if (!found) ahs_fail("Key `%s` not found in map", field);
+        return ahs_retain(m.u.m->vals[pos]);
+    }
+    if (m.tag == AT_LIST) {
+        size_t k;
+        AV out = ahs_list_new(m.u.l->len);
+        for (k = 0; k < m.u.l->len; k++) ahs_list_push_move(out, ahs_field(m.u.l->items[k], field));
+        return out;
+    }
     return ahs_retain(m.u.d->vals[ahs_field_pos(m, field)]);
 }
 
@@ -1611,6 +1626,227 @@ AHS_FN AV ahs_f_counts(AV v) {
         ahs_release(key);
     }
     ahs_release(items);
+    return out;
+}
+
+/* `for a, b in xs:` iterates a map as its [key, value] items. */
+AHS_FN AV ahs_f___pairs(AV v) {
+    size_t k;
+    AV out;
+    if (v.tag != AT_MAP) return ahs_retain(v);
+    out = ahs_list_new(v.u.m->len);
+    for (k = 0; k < v.u.m->len; k++) {
+        AV pair = ahs_list_new(2);
+        ahs_list_push_move(pair, ahs_retain(v.u.m->keys[k]));
+        ahs_list_push_move(pair, ahs_retain(v.u.m->vals[k]));
+        ahs_list_push_move(out, pair);
+    }
+    return out;
+}
+
+/* `type(x)`: the model name of a record, otherwise the type name. */
+AHS_FN AV ahs_f_type(AV v) {
+    const char *name = v.tag == AT_MODEL ? v.u.d->name : ahs_type_name(v);
+    return ahs_str_new(name, strlen(name));
+}
+
+AHS_FN AV ahs_f_even(AV v) {
+    if (v.tag != AT_INT) ahs_fail("`even` expects an Int, found %s", ahs_type_name(v));
+    return ahs_bool(v.u.i % 2 == 0);
+}
+
+AHS_FN AV ahs_f_odd(AV v) {
+    if (v.tag != AT_INT) ahs_fail("`odd` expects an Int, found %s", ahs_type_name(v));
+    return ahs_bool(v.u.i % 2 != 0);
+}
+
+AHS_FN AV ahs_f_digits(AV v) {
+    char buf[24];
+    size_t k, n;
+    uint64_t u;
+    AV out;
+    if (v.tag != AT_INT) ahs_fail("`digits` expects an Int, found %s", ahs_type_name(v));
+    u = v.u.i < 0 ? (uint64_t)0 - (uint64_t)v.u.i : (uint64_t)v.u.i;
+    n = (size_t)snprintf(buf, sizeof buf, "%llu", (unsigned long long)u);
+    out = ahs_list_new(n);
+    for (k = 0; k < n; k++) ahs_list_push_move(out, ahs_int(buf[k] - '0'));
+    return out;
+}
+
+/* One CSV cell: `-?digits` that fits an Int becomes an Int, `-?digits.digits` a Float, any
+ * other text (and every quoted cell) a String. */
+static AV ahs_csv_cell(const char *p, size_t n, int quoted) {
+    size_t k = 0, dot = 0, digits_before = 0, digits_after = 0;
+    int seen_dot = 0, ok = 1;
+    if (quoted || n == 0) return ahs_str_new(p, n);
+    if (p[0] == '-') k = 1;
+    for (; k < n && ok; k++) {
+        if (p[k] >= '0' && p[k] <= '9') {
+            if (seen_dot)
+                digits_after++;
+            else
+                digits_before++;
+        } else if (p[k] == '.' && !seen_dot) {
+            seen_dot = 1;
+            dot = k;
+        } else {
+            ok = 0;
+        }
+    }
+    (void)dot;
+    if (ok && digits_before > 0 && (!seen_dot || digits_after > 0)) {
+        char *tmp = (char *)ahs_alloc(n + 1);
+        AV out;
+        memcpy(tmp, p, n);
+        tmp[n] = 0;
+        if (!seen_dot) {
+            char *end;
+            long long x;
+            errno = 0;
+            x = strtoll(tmp, &end, 10);
+            if (errno == 0 && *end == 0) {
+                free(tmp);
+                return ahs_int((int64_t)x);
+            }
+            free(tmp);
+            return ahs_str_new(p, n);
+        }
+        out = ahs_float(strtod(tmp, NULL));
+        free(tmp);
+        return out;
+    }
+    return ahs_str_new(p, n);
+}
+
+/* Splits one CSV line into a list of [cell, quoted] pairs (cells as Strings). */
+static AV ahs_csv_split(const char *p, size_t n, size_t row) {
+    AV cells = ahs_list_new(4);
+    size_t k = 0;
+    char *buf = (char *)ahs_alloc(n + 1);
+    while (1) {
+        size_t len = 0;
+        int quoted = k < n && p[k] == '"';
+        AV pair;
+        if (quoted) {
+            k++;
+            while (1) {
+                if (k >= n) {
+                    free(buf);
+                    ahs_fail("`csv`: unterminated quote on line %zu", row);
+                }
+                if (p[k] == '"' && k + 1 < n && p[k + 1] == '"') {
+                    buf[len++] = '"';
+                    k += 2;
+                } else if (p[k] == '"') {
+                    k++;
+                    break;
+                } else {
+                    buf[len++] = p[k++];
+                }
+            }
+            if (k < n && p[k] != ',') {
+                free(buf);
+                ahs_fail("`csv`: text after a closing quote on line %zu", row);
+            }
+        } else {
+            while (k < n && p[k] != ',') buf[len++] = p[k++];
+        }
+        pair = ahs_list_new(2);
+        ahs_list_push_move(pair, ahs_str_new(buf, len));
+        ahs_list_push_move(pair, ahs_bool(quoted != 0));
+        ahs_list_push_move(cells, pair);
+        if (k >= n) break;
+        k++; /* the comma */
+    }
+    free(buf);
+    return cells;
+}
+
+AHS_FN AV ahs_f_csv(AV v) {
+    AStr *s = ahs_need_str(v, "csv");
+    AV header = ahs_unit(), rows = ahs_list_new(4);
+    size_t k = 0, line_no = 0, c, j;
+    while (k < s->len) {
+        const char *nl = memchr(s->data + k, '\n', s->len - k);
+        size_t end = nl ? (size_t)(nl - s->data) : s->len, stop = end;
+        if (stop > k && s->data[stop - 1] == '\r') stop--;
+        line_no++;
+        if (stop > k) {
+            AV cells = ahs_csv_split(s->data + k, stop - k, line_no);
+            AList *cl = cells.u.l;
+            if (header.tag == AT_UNIT) {
+                for (c = 0; c < cl->len; c++)
+                    for (j = 0; j < c; j++)
+                        if (!ahs_str_cmp(cl->items[c].u.l->items[0].u.s, cl->items[j].u.l->items[0].u.s))
+                            ahs_fail("`csv`: column `%s` appears twice", cl->items[c].u.l->items[0].u.s->data);
+                header = cells;
+            } else {
+                AV row;
+                if (cl->len != header.u.l->len)
+                    ahs_fail("`csv`: line %zu has %zu cells, the header has %zu", line_no, cl->len,
+                             header.u.l->len);
+                row = ahs_map_new();
+                for (c = 0; c < cl->len; c++) {
+                    AStr *cell = cl->items[c].u.l->items[0].u.s;
+                    AV val = ahs_csv_cell(cell->data, cell->len, cl->items[c].u.l->items[1].u.b);
+                    ahs_map_set(row, header.u.l->items[c].u.l->items[0], val);
+                    ahs_release(val);
+                }
+                ahs_list_push_move(rows, row);
+                ahs_release(cells);
+            }
+        }
+        k = nl ? end + 1 : s->len;
+    }
+    ahs_release(header);
+    return rows;
+}
+
+AHS_FN AV ahs_f_matmul(AV a, AV b) {
+    AList *left, *right;
+    size_t i, j, k, inner, cols;
+    AV out;
+    if (a.tag != AT_LIST) ahs_fail("`matmul`: the left matrix must be a List of rows, found %s", ahs_type_name(a));
+    if (b.tag != AT_LIST) ahs_fail("`matmul`: the right matrix must be a List of rows, found %s", ahs_type_name(b));
+    left = a.u.l;
+    right = b.u.l;
+    for (i = 0; i < left->len; i++)
+        if (left->items[i].tag != AT_LIST)
+            ahs_fail("`matmul`: a row of the left matrix is a %s, not a List", ahs_type_name(left->items[i]));
+    for (i = 0; i < right->len; i++)
+        if (right->items[i].tag != AT_LIST)
+            ahs_fail("`matmul`: a row of the right matrix is a %s, not a List", ahs_type_name(right->items[i]));
+    inner = right->len;
+    cols = inner ? right->items[0].u.l->len : 0;
+    for (i = 0; i < inner; i++)
+        if (right->items[i].u.l->len != cols) ahs_fail("`matmul`: the rows of the right matrix differ in length");
+    if (cols && left->len > AHS_MAX_BUILT / cols)
+        ahs_fail("`matmul` would build %zu elements (limit %zu)", left->len * cols, AHS_MAX_BUILT);
+    out = ahs_list_new(left->len);
+    for (i = 0; i < left->len; i++) {
+        AList *row = left->items[i].u.l;
+        AV cells;
+        if (row->len != inner)
+            ahs_fail("`matmul`: a left row has %zu values but the right matrix has %zu rows", row->len, inner);
+        cells = ahs_list_new(cols);
+        for (j = 0; j < cols; j++) {
+            AV acc = ahs_int(0);
+            for (k = 0; k < inner; k++) {
+                AV product = ahs_arith('*', row->items[k], right->items[k].u.l->items[j]);
+                if (k == 0) {
+                    ahs_release(acc);
+                    acc = product;
+                } else {
+                    AV next = ahs_arith('+', acc, product);
+                    ahs_release(acc);
+                    ahs_release(product);
+                    acc = next;
+                }
+            }
+            ahs_list_push_move(cells, acc);
+        }
+        ahs_list_push_move(out, cells);
+    }
     return out;
 }
 

@@ -1,4 +1,2 @@
-let speed = 100.0 Meter / 8.0 Second
-let cost = 12.5 USD * 3
-print("Speed: {speed}")
-print("Cost: {cost}")
+"Speed: {100.0 Meter / 8.0 Second}"
+"Cost: {12.5 USD * 3}"

@@ -1,1 +1,1 @@
-print([n * n for n in 1..11 if n % 2 == 0])
+[n * n for n in 1 to 10 if n.even]

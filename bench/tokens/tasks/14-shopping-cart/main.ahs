@@ -1,12 +1,5 @@
-model Item:
-    name: String
-    price: Int
-    qty: Int
+model Item(name, price, qty)
 
-let cart = [Item("apple", 50, 3), Item("bread", 225, 1), Item("milk", 120, 2)]
-var total = 0
-for item in cart:
-    let line = item.price * item.qty
-    total += line
-    print("{item.name} x{item.qty} = {line}")
-print("Total: {total}")
+cart = [Item("apple", 50, 3), Item("bread", 225, 1), Item("milk", 120, 2)]
+for cart: "{it.name} x{it.qty} = {it.price * it.qty}"
+"Total: {sum(i.price * i.qty for i in cart)}"

@@ -254,6 +254,8 @@ fn is_builtin_name(name: &str) -> bool {
         "abs"
             | "min"
             | "max"
+            | "even"
+            | "odd"
             | "json_encode"
             | "json_decode"
             | "tensor_t158_bench"
@@ -633,6 +635,10 @@ impl<'p> Infer<'p> {
                     self.tvs.require(a, Ty::Int)?;
                 }
                 return Ok(self.tvs.known(Ty::Int));
+            }
+            "even" | "odd" if args.len() == 1 => {
+                self.tvs.require(arg_tvs[0], Ty::Int)?;
+                return Ok(self.tvs.known(Ty::Bool));
             }
             _ => {}
         }
@@ -1606,6 +1612,21 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
                     self.b.ins().select(a_lt_b, c.v, a.v)
                 };
                 return Ok(int(r));
+            }
+            ("even" | "odd", [a]) if a.ty == Ty::Int => {
+                // `srem` keeps the sign of `a`, so an odd negative number leaves -1, not 0.
+                let rem = self.b.ins().srem_imm(a.v, 2);
+                let cc = if name == "even" {
+                    IntCC::Equal
+                } else {
+                    IntCC::NotEqual
+                };
+                let c = self.b.ins().icmp_imm(cc, rem, 0);
+                return Ok(Val {
+                    v: self.b.ins().uextend(types::I64, c),
+                    ty: Ty::Bool,
+                    k: None,
+                });
             }
             _ => {}
         }

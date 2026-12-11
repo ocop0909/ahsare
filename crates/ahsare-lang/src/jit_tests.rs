@@ -450,8 +450,17 @@ fn compound_assignment_evaluates_rhs_first() {
 }
 
 #[test]
-fn implicit_value_return_and_return_value_trailer() {
-    let src = "fn side():\n    print(\"side\")\n    7\n\nfn pick(n):\n    if n > 0:\n        n * 2\n    else:\n        0 - n\n\nfn main():\n    print(side())\n    print(pick(4), pick(-4))\n    pick(21)\n";
+fn even_and_odd_run_on_the_jit() {
+    let run = assert_same(
+        "fn main():\n    for n in -3..4:\n        print(n, even(n), n.odd)\n    n = 27\n    steps = 0\n    while n != 1:\n        n = n / 2 if n.even else 3 * n + 1\n        steps += 1\n    print(steps)\n",
+    );
+    assert!(run.output.ends_with("111\n"), "{}", run.output);
+    assert!(run.output.starts_with("-3 false true\n"), "{}", run.output);
+}
+
+#[test]
+fn value_lines_case_lists_and_return_value_trailer() {
+    let src = "fn side():\n    print(\"side\")\n    6 + 1\n    return 7\n\nfn pick(n) =\n    n * 2 if n > 0\n    0 - n\n\nfn main():\n    print(side())\n    print(pick(4), pick(-4))\n    for 1 to 3: it * 10\n    pick(5)\n    return pick(21)\n";
     let run = assert_same(src);
     assert_eq!(run.return_value.as_deref(), Some("42"));
 }

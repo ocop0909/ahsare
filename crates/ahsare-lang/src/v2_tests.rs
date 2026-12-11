@@ -1,0 +1,381 @@
+//! Tests for the v2 syntax (docs/DESIGN_V2.md): value lines, one-expression functions and
+//! case lists, nameless loops, `where`, paren-less calls, column access, data built-ins and
+//! records with methods.
+
+use super::*;
+
+/// Output lines of a program run from source.
+fn out(src: &str) -> Vec<String> {
+    match AhsareInterpreter::from_source_keeping_output(src) {
+        Ok(interp) => interp.logs().to_vec(),
+        Err((e, logs)) => panic!("program failed: {e}\nafter output {logs:?}\n{src}"),
+    }
+}
+
+/// The error a program stops with.
+fn err(src: &str) -> String {
+    match AhsareInterpreter::from_source(src) {
+        Ok(interp) => panic!("expected an error, got output {:?}\n{src}", interp.logs()),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn value_lines_show_and_calls_of_procedures_run() {
+    let src = r#"
+fn shout(x):
+    "{x}!"
+
+fn double(x) = x * 2
+
+xs = [3, 1, 2]
+"Hello"
+1 + 2
+xs
+xs.sorted
+xs.len
+"yes" if xs.len > 2 else "no"
+shout("hi")
+double(21)
+xs.join("-")
+xs.push(9)
+xs.pop()
+xs
+print("printed once")
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "Hello",
+            "3",
+            "[3, 1, 2]",
+            "[1, 2, 3]",
+            "3",
+            "yes",
+            "hi!",
+            "42",
+            "3-1-2",
+            "[3, 1, 2]",
+            "printed once"
+        ]
+    );
+}
+
+#[test]
+fn one_expression_functions_and_case_lists() {
+    let src = r#"
+fn square(n) = n * n
+
+fn grade(score) =
+    "A" if score >= 90
+    "B" if score >= 80
+    "F"
+
+işlev not_(p) =
+    "geçti" if p >= 50
+    "kaldı"
+
+for [95, 85, 10]: "{it}: {grade(it)}"
+square(12)
+not_(70)
+"#;
+    assert_eq!(out(src), ["95: A", "85: B", "10: F", "144", "geçti"]);
+    assert!(
+        err("fn g(x) =\n    1 if x > 0\n    2 if x < 0\ng(1)\n").contains("default line"),
+        "a case list needs a default"
+    );
+    assert!(err("fn g(x) =\n    1\n    2 if x < 0\n    3\ng(1)\n").contains("last line"));
+}
+
+#[test]
+fn nameless_loops_repeat_and_inclusive_ranges() {
+    let src = r#"
+for 1 to 3: it * 10
+repeat 2: "tick"
+için 1 ila 2: it
+tekrarla 1: "tamam"
+for x in 3..5: x
+total = 0
+for [1, 2, 3]:
+    total += it
+total
+"#;
+    assert_eq!(
+        out(src),
+        ["10", "20", "30", "tick", "tick", "1", "2", "tamam", "3", "4", "6"]
+    );
+}
+
+#[test]
+fn where_filters_with_it() {
+    let src = r#"
+1 to 10 where it.even
+(1..20 where it % 3 == 0).len
+2..30 where all(it % d != 0 for d in 2..it if d * d <= it)
+["a", "bb", "ccc"] olan it.len > 1
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "[2, 4, 6, 8, 10]",
+            "6",
+            "[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]",
+            "[\"bb\", \"ccc\"]"
+        ]
+    );
+}
+
+#[test]
+fn first_assignment_declares_in_its_block() {
+    assert_eq!(out("x = 1\nx += 2\nx\n"), ["3"]);
+    assert_eq!(
+        out("fn f():\n    y = 5\n    return y\nf()\n"),
+        Vec::<String>::new()
+    );
+    assert_eq!(out("fn f():\n    y = 5\n    return y\nprint(f())\n"), ["5"]);
+    assert!(err("if true:\n    z = 1\nz\n").contains("z"));
+}
+
+#[test]
+fn paren_less_calls_resolve_to_functions_and_methods() {
+    let src = r#"
+xs = [4, 8, 15]
+"{xs.sum} {xs.min} {xs.max} {xs.reversed}"
+"Ab Cd".upper
+"Ab Cd".lower
+"a b\nc".lines
+"a b".split
+12345.digits
+-7.abs
+"{7.odd} {7.even} {42.str.len}"
+{"b": 1, "a": 2}.keys
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "27 4 15 [15, 8, 4]",
+            "AB CD",
+            "ab cd",
+            "[\"a b\", \"c\"]",
+            "[\"a\", \"b\"]",
+            "[1, 2, 3, 4, 5]",
+            "-7",
+            "true false 2",
+            "[\"a\", \"b\"]"
+        ]
+    );
+    // A model field with a property's name stays a field.
+    assert_eq!(
+        out("model Box(len, sum)\nb = Box(3, 4)\nb.len\nb.sum\n"),
+        ["3", "4"]
+    );
+}
+
+#[test]
+fn map_keys_and_list_columns_read_with_a_dot() {
+    let src = r#"
+users = json_decode('{"users": [{"name": "Ali", "age": 30}, {"name": "Ayse", "age": 25}]}').users
+users.name
+users.age.sum / users.len
+users[1].name
+for k, v in {"b": 2, "a": 1}: "{k}={v}"
+for word, n in "x y x".split.counts: "{word}:{n}"
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "[\"Ali\", \"Ayse\"]",
+            "27",
+            "Ayse",
+            "a=1",
+            "b=2",
+            "x:2",
+            "y:1"
+        ]
+    );
+    assert!(err("m = {\"a\": 1}\nm.b\n").contains("Key `b` not found in map"));
+}
+
+#[test]
+fn csv_parses_header_rows_numbers_and_quotes() {
+    let src = "rows = csv(\"name,qty,price,note\\r\\napple,3,1.5,\\\"red, ripe\\\"\\n\\npear,-2,0.25,\\\"say \\\"\\\"hi\\\"\\\"\\\"\\n\")\nrows.name\nrows.qty.sum\nrows.price\nrows.note\ntype(rows[0].qty)\ncsv(\"\")\n";
+    assert_eq!(
+        out(src),
+        [
+            "[\"apple\", \"pear\"]",
+            "1",
+            "[1.5, 0.25]",
+            "[\"red, ripe\", \"say \\\"hi\\\"\"]",
+            "Int",
+            "[]"
+        ]
+    );
+    assert!(err("csv(\"a,b\\n1\\n\")\n").contains("line 2 has 1 cells, the header has 2"));
+    assert!(err("csv(\"a,a\\n1,2\\n\")\n").contains("column `a` appears twice"));
+    assert!(err("csv(\"a\\n\\\"x\\n\")\n").contains("unterminated quote"));
+    assert!(err("csv(5)\n").contains("expects a String argument"));
+}
+
+#[test]
+fn matrix_product_with_at() {
+    let src = r#"
+a = [[1, 2], [3, 4]]
+b = [[5, 6], [7, 8]]
+a @ b
+a @ b @ [[1], [0]]
+[[1.5, 0]] @ [[2], [4]]
+matmul([[1, 2, 3]], [[1], [1], [1]])
+"#;
+    assert_eq!(
+        out(src),
+        ["[[19, 22], [43, 50]]", "[[19], [43]]", "[[3]]", "[[6]]"]
+    );
+    assert!(err("[[1, 2]] @ [[1, 2]]\n").contains("a left row has 2 values"));
+    assert!(err("[[1]] @ [[1, 2], [3]]\n").contains("differ in length"));
+    assert!(err("[1] @ [[1]]\n").contains("is a Int, not a List"));
+}
+
+#[test]
+fn single_quoted_strings_and_quotes_inside_templates() {
+    let src = r#"
+'no {interpolation} and "quotes" kept'
+xs = ["a", "b"]
+"{xs.join(" + ")} = {"yes" if xs.len == 2 else "no"}"
+"{'{raw}'}"
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "no {interpolation} and \"quotes\" kept",
+            "a + b = yes",
+            "{raw}"
+        ]
+    );
+}
+
+#[test]
+fn records_on_one_line_with_methods_that_update_them() {
+    let src = r#"
+model Item(name, price, qty)
+
+model Account(owner, balance):
+    fn deposit(amount):
+        balance += amount
+        "Deposited {amount}, balance {balance}"
+
+    fn withdraw(amount):
+        if amount > balance:
+            "Insufficient funds for {amount}"
+            return
+        balance -= amount
+        log("Withdrew {amount}")
+
+    fn log(msg):
+        print("{owner}: {msg}")
+
+    fn rich() = balance > 120
+
+model Bank(main):
+    fn bonus():
+        main.deposit(5)
+
+cart = [Item("apple", 50, 3), Item("milk", 120, 2)]
+for cart: "{it.name} = {it.price * it.qty}"
+acc = Account("Ayse", 100)
+acc.deposit(50)
+acc.withdraw(30)
+acc.withdraw(500)
+acc.rich
+acc.rich()
+acc.balance
+bank = Bank(Account("Ali", 0))
+bank.bonus()
+bank.main.balance
+accounts = [Account("A", 1), Account("B", 2)]
+accounts[1].deposit(3)
+accounts.balance
+"#;
+    assert_eq!(
+        out(src),
+        [
+            "apple = 150",
+            "milk = 240",
+            "Deposited 50, balance 150",
+            "Ayse: Withdrew 30",
+            "Insufficient funds for 500",
+            "false",
+            "false",
+            "120",
+            "Deposited 5, balance 5",
+            "5",
+            "Deposited 3, balance 5",
+            "[1, 5]"
+        ]
+    );
+}
+
+#[test]
+fn methods_dispatch_on_the_record_type() {
+    let src = r#"
+model Box(w, h):
+    fn area() = w * h
+    fn grow(by):
+        w += by
+
+model Square(side):
+    fn area() = side * side
+    fn grow(by):
+        side += by
+
+shapes = [Box(2, 3), Square(4)]
+for shapes: it.area
+s = Square(1)
+s.grow(2)
+s.area()
+type(s)
+"#;
+    assert_eq!(out(src), ["6", "16", "9", "Square"]);
+}
+
+#[test]
+fn method_mistakes_are_reported() {
+    let base = "model A(x):\n";
+    assert!(
+        err(&format!("{base}    fn f():\n        return 1\n")).contains("cannot return a value")
+    );
+    assert!(err(&format!(
+        "{base}    fn bump():\n        x += 1\na = A(1)\ny = a.bump() + 1\n"
+    ))
+    .contains("call it on its own line"));
+    assert!(
+        err(&format!("{base}    fn f(n) = x + n\na = A(1)\na.f()\n")).contains("takes 1 argument")
+    );
+    assert!(err(&format!("{base}    fn x() = 1\n")).contains("both a field and a method"));
+    assert!(err(&format!(
+        "{base}    fn f() = 1\nmodel B(y):\n    fn f():\n        y += 1\n"
+    ))
+    .contains("same kind"));
+    assert!(err(&format!(
+        "{base}    fn bump():\n        x += 1\nA(1).bump()\n"
+    ))
+    .contains("call it on a variable"));
+}
+
+#[test]
+fn routes_and_views_keep_their_trailing_value() {
+    // A route's last value is its response, not a printed line.
+    let src = "route GET \"/x\":\n    \"body\"\n";
+    let interp = AhsareInterpreter::from_source(src).expect("route parses");
+    assert!(interp.logs().is_empty());
+}
+
+#[test]
+fn formatter_indents_case_lists() {
+    let src = "fn grade(s) =\n  \"A\" if s >= 90\n  \"F\"\nfor [95]:\n  grade(it)\n";
+    let formatted = crate::formatter::format_source(src);
+    assert_eq!(
+        formatted,
+        "fn grade(s) =\n    \"A\" if s >= 90\n    \"F\"\nfor [95]:\n    grade(it)\n"
+    );
+    assert_eq!(crate::formatter::format_source(&formatted), formatted);
+}

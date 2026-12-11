@@ -29,8 +29,19 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     "enumerate",
     "any",
     "all",
+    "even",
+    "odd",
+    "digits",
+    "csv",
+    "matmul",
+    "type",
     UNPACK_FN,
+    PAIRS_FN,
 ];
+
+/// Internal helper the parser wraps around the iterable of `for a, b in xs:`: a map becomes
+/// its `[key, value]` items, anything else is returned unchanged.
+pub(crate) const PAIRS_FN: &str = "__pairs";
 
 /// Internal helper the parser emits for `for a, b in pairs:`; it checks the element shape.
 pub(crate) const UNPACK_FN: &str = "__unpack";
@@ -433,6 +444,70 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
             };
             Value::Int(i64::try_from(result).map_err(|_| err(format!("`{name}` overflowed Int")))?)
         }
+        "even" | "odd" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Int(n) => Value::Bool((n % 2 == 0) == (name == "even")),
+                other => {
+                    return Err(err(format!(
+                        "`{name}` expects an Int, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "digits" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Int(n) => Value::List(
+                    n.unsigned_abs()
+                        .to_string()
+                        .bytes()
+                        .map(|b| Value::Int(i64::from(b - b'0')))
+                        .collect(),
+                ),
+                other => {
+                    return Err(err(format!(
+                        "`digits` expects an Int, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "csv" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Str(text) => parse_csv(text)?,
+                other => {
+                    return Err(err(format!(
+                        "`csv` expects a String argument, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "matmul" => {
+            expect_arity(name, args, 2)?;
+            matmul(&args[0], &args[1])?
+        }
+        "type" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Model { name, .. } => Value::Str(name.clone()),
+                other => Value::Str(type_name(other).to_string()),
+            }
+        }
+        PAIRS_FN => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Map(map) => Value::List(
+                    map.iter()
+                        .map(|(k, v)| Value::List(vec![Value::Str(k.clone()), v.clone()]))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
         "counts" => {
             expect_arity(name, args, 1)?;
             let mut out: BTreeMap<String, Value> = BTreeMap::new();
@@ -521,6 +596,165 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
 
 /// Calls a non-mutating standard-library method; `Ok(None)` if the target type has no such
 /// library method (the caller then reports its own error).
+/// A CSV cell as a value: `-?digits` that fits an Int becomes an Int, `-?digits.digits` a
+/// Float, anything else (and every quoted cell) stays a String.
+fn csv_cell(cell: &str, quoted: bool) -> Value {
+    if quoted {
+        return Value::Str(cell.to_string());
+    }
+    let body = cell.strip_prefix('-').unwrap_or(cell);
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if all_digits(body) {
+        if let Ok(n) = cell.parse::<i64>() {
+            return Value::Int(n);
+        }
+    } else if let Some((whole, frac)) = body.split_once('.') {
+        if all_digits(whole) && all_digits(frac) {
+            if let Ok(f) = cell.parse::<f64>() {
+                return Value::Float(f);
+            }
+        }
+    }
+    Value::Str(cell.to_string())
+}
+
+/// Splits one CSV line into `(cell, quoted)` pairs; `"a,b"` and `""` inside quotes are honoured.
+fn csv_split(line: &str, row: usize) -> Result<Vec<(String, bool)>, LangError> {
+    let mut cells = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        let mut cell = String::new();
+        let quoted = chars.peek() == Some(&'"');
+        if quoted {
+            chars.next();
+            loop {
+                match chars.next() {
+                    Some('"') if chars.peek() == Some(&'"') => {
+                        chars.next();
+                        cell.push('"');
+                    }
+                    Some('"') => break,
+                    Some(c) => cell.push(c),
+                    None => return Err(err(format!("`csv`: unterminated quote on line {row}"))),
+                }
+            }
+            if !matches!(chars.peek(), None | Some(',')) {
+                return Err(err(format!(
+                    "`csv`: text after a closing quote on line {row}"
+                )));
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c == ',' {
+                    break;
+                }
+                cell.push(c);
+                chars.next();
+            }
+        }
+        cells.push((cell, quoted));
+        if chars.next().is_none() {
+            return Ok(cells);
+        }
+    }
+}
+
+/// `csv(text)`: the rows after the header line, each a map from header name to cell value.
+/// Blank lines are skipped and a trailing `\r` is dropped.
+fn parse_csv(text: &str) -> Result<Value, LangError> {
+    let mut lines = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty());
+    let Some((_, header_line)) = lines.next() else {
+        return Ok(Value::List(Vec::new()));
+    };
+    let header: Vec<String> = csv_split(header_line, 1)?
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    for (i, name) in header.iter().enumerate() {
+        if header[..i].contains(name) {
+            return Err(err(format!("`csv`: column `{name}` appears twice")));
+        }
+    }
+    let mut rows = Vec::new();
+    for (idx, line) in lines {
+        let cells = csv_split(line, idx + 1)?;
+        if cells.len() != header.len() {
+            return Err(err(format!(
+                "`csv`: line {} has {} cells, the header has {}",
+                idx + 1,
+                cells.len(),
+                header.len()
+            )));
+        }
+        let row: BTreeMap<String, Value> = header
+            .iter()
+            .cloned()
+            .zip(cells.iter().map(|(c, q)| csv_cell(c, *q)))
+            .collect();
+        rows.push(Value::Map(row));
+        check_len(rows.len(), "csv")?;
+    }
+    Ok(Value::List(rows))
+}
+
+/// `a @ b` / `matmul(a, b)`: product of two matrices given as lists of equal-length rows.
+fn matmul(a: &Value, b: &Value) -> Result<Value, LangError> {
+    fn rows<'v>(m: &'v Value, which: &str) -> Result<Vec<&'v [Value]>, LangError> {
+        let Value::List(rows) = m else {
+            return Err(err(format!(
+                "`matmul`: the {which} matrix must be a List of rows, found {}",
+                type_name(m)
+            )));
+        };
+        rows.iter()
+            .map(|r| match r {
+                Value::List(cells) => Ok(cells.as_slice()),
+                other => Err(err(format!(
+                    "`matmul`: a row of the {which} matrix is a {}, not a List",
+                    type_name(other)
+                ))),
+            })
+            .collect()
+    }
+    let (left, right) = (rows(a, "left")?, rows(b, "right")?);
+    let inner = right.len();
+    let cols = right.first().map_or(0, |r| r.len());
+    if right.iter().any(|r| r.len() != cols) {
+        return Err(err(
+            "`matmul`: the rows of the right matrix differ in length",
+        ));
+    }
+    check_len(left.len().saturating_mul(cols), "matmul")?;
+    let mut out = Vec::with_capacity(left.len());
+    for row in &left {
+        if row.len() != inner {
+            return Err(err(format!(
+                "`matmul`: a left row has {} values but the right matrix has {inner} rows",
+                row.len()
+            )));
+        }
+        let mut cells = Vec::with_capacity(cols);
+        for j in 0..cols {
+            let mut acc = Value::Int(0);
+            for (k, (x, right_row)) in row.iter().zip(&right).enumerate() {
+                let product = eval_arith("*", x.clone(), right_row[j].clone())?;
+                acc = if k == 0 {
+                    product
+                } else {
+                    eval_arith("+", acc, product)?
+                };
+            }
+            cells.push(acc);
+        }
+        out.push(Value::List(cells));
+    }
+    Ok(Value::List(out))
+}
+
 pub(crate) fn call_method(
     target: &Value,
     method: &str,

@@ -1,2 +1,2 @@
-let xs = [4, 8, 15, 16, 23, 42]
-print("min={min(xs)} max={max(xs)} avg={sum(xs) / len(xs)}")
+xs = [4, 8, 15, 16, 23, 42]
+"min={xs.min} max={xs.max} avg={xs.sum / xs.len}"

@@ -8,6 +8,7 @@ mod ast;
 mod case_map;
 mod check_report;
 mod checker;
+mod desugar;
 mod error;
 mod formatter;
 mod interpreter;
@@ -53,3 +54,6 @@ mod stdlib_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod v2_tests;

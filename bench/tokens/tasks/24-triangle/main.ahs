@@ -1,2 +1,1 @@
-for i in 1..5:
-    print("*" * i)
+for 1 to 4: "*" * it

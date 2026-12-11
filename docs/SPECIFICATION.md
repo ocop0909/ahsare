@@ -71,11 +71,50 @@ Integer `/` truncates toward zero and `%` keeps the sign of the dividend. Divisi
 
 ## 3. Statements
 
-- `let name = expr` declares a binding in the current block; `var` declares a mutable one (both may be reassigned with `=`; `var` documents intent). Several names can be bound at once: `let a, b = 1, 2`.
+- `name = expr` declares `name` in the current block when no enclosing scope has it, and reassigns it otherwise. `let name = expr` / `var name = expr` declare explicitly (`var` documents intent). Several names can be bound at once: `a, b = 1, 2`.
 - `name = expr`, `name += expr`, `name -= expr`, `xs[i] = v`, `m["k"] = v`, `p.field = v`.
-- `if cond:` / `elif cond:` / `else:`; `while cond:`; `for x in iterable:` over lists, strings (characters), maps (keys) and ranges `a..b` (end exclusive). `for k, v in pairs:` unpacks two-element lists.
-- `return expr` / `döndür expr`. A function body whose last statement is an expression returns that value.
+- `if cond:` / `elif cond:` / `else:`; `while cond:`; `for x in iterable:` over lists, strings (characters), maps (keys) and ranges.
+  - **Ranges:** `a..b` excludes the end; `a to b` (`a ila b`) includes it.
+  - **Unpacking:** `for k, v in pairs:` unpacks two-element lists and walks a map as its `[key, value]` items.
+  - **Nameless loops:** `for xs:` with no `name in` binds each element to `it`.
+  - **Repetition:** `repeat n:` (`tekrarla n:`) runs its body `n` times.
+  - **One-line bodies:** a block with a single statement may follow the `:` on the same line.
+- `return expr` / `döndür expr`. A function body whose last statement is a call returns that call's value.
 - `print(a, b, ...)` / `yaz(...)` prints its arguments separated by spaces.
+- **A line that is a value shows it.** These print their value:
+  - a literal, template, arithmetic or conditional expression;
+  - a field;
+  - a call of a built-in function or non-mutating method (`xs.sorted`, `json_encode(m)`);
+  - a call of a value function (`fn f(x) = ...`).
+
+  These run without printing:
+  - a call of a block function;
+  - `print`;
+  - an effect such as `file_write`;
+  - a list mutation such as `xs.push(1)`.
+
+  `route` and `view` bodies are not affected; their last value is the response.
+
+```ahsare
+xs = [3, 1, 2]
+"sorted: {xs.sorted}"
+xs.len
+for 1 to 3: it * 10
+repeat 2: "tick"
+1 to 10 where it.even
+for k, v in {"b": 2, "a": 1}: "{k}={v}"
+# output:
+# sorted: [1, 2, 3]
+# 3
+# 10
+# 20
+# 30
+# tick
+# tick
+# [2, 4, 6, 8, 10]
+# a=1
+# b=2
+```
 
 ```ahsare
 fn classify(n):
@@ -113,6 +152,25 @@ yaz(topla([1, 2, 3, 4]))
 
 Functions are declared at top level with `fn name(params) -> ReturnType:`. Parameters may carry types; recursion is allowed (the interpreter limits nesting depth and reports a runtime error instead of overflowing the stack). If the program defines `main` or `ana`, `ahsare run` calls it after the top-level statements.
 
+`fn name(params) = expr` returns `expr`. A case list follows a trailing `=`: each line is `value if condition`, the first true line wins, and the last line, without `if`, is the default.
+
+```ahsare
+fn factorial(n) = 1 if n <= 1 else n * factorial(n - 1)
+
+fn grade(score) =
+    "A" if score >= 90
+    "B" if score >= 80
+    "F"
+
+for [95, 85, 40]: "{it}: {grade(it)}"
+factorial(10)
+# output:
+# 95: A
+# 85: B
+# 40: F
+# 3628800
+```
+
 Models are records with typed fields and optional defaults:
 
 ```ahsare
@@ -130,13 +188,66 @@ print("Toplam: {total}")
 # Toplam: 375
 ```
 
+`model Name(a, b, c)` declares a record on one line. Either form may be followed by a block of methods:
+- **Fields:** a method sees the fields as plain names.
+- **Block methods** (`fn name(params):`) update the record. `acc.deposit(50)` on its own line stores the updated record back into `acc`, which may also be a field or an element. A block method cannot return a value or be used inside an expression.
+- **Value methods** (`fn name(params) = expr`) compute a value. Without arguments they can be called without parentheses: `acc.rich`.
+- **Same name in several models:** the method is chosen by the record's model, `type(x)`. It must take the same parameters, and be of the same kind, in every model that declares it.
+
+```ahsare
+model Account(owner, balance):
+    fn deposit(amount):
+        balance += amount
+        "{owner}: {balance}"
+
+    fn rich() = balance > 120
+
+model Square(side):
+    fn rich() = side > 10
+
+acc = Account("Ayse", 100)
+acc.deposit(50)
+acc.rich
+for [acc, Square(3)]: "{type(it)} {it.rich}"
+# output:
+# Ayse: 150
+# true
+# Account true
+# Square false
+```
+
 ## 5. Built-in functions and methods
 
-Core: `abs`, `min`, `max`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`.
+Core: `abs`, `min`, `max`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`, `even`, `odd`, `digits`, `type`, `csv`, `matmul` (also written `a @ b`).
+
+**Paren-less calls:** `x.name` without parentheses calls a one-argument built-in (`xs.len`, `xs.sum`, `n.digits`, `n.even`) or a zero-argument method (`text.upper`, `text.lines`, `text.split`, `m.keys`). A model field of the same name takes precedence everywhere in the program.
+
+**Keys and columns:** on a map, `m.key` reads a key. On a list, `rows.field` reads that field of every element.
+
+**Data built-ins:**
+- `csv(text)` returns the rows after the header line, each as a map keyed by the header. Unquoted integer and decimal cells become numbers.
+- Strings in single quotes take neither escapes nor interpolation, which suits pasted JSON.
+- `xs where cond` (`olan`) keeps the elements for which `cond` holds, with the element bound to `it`.
 File access (needs `uses FS`, section 8): `file_read`, `file_write`. In-memory tables: `table_insert`, `table_all`, `table_count` (process-local, no capability needed; there is no database).
 List methods: `push`/`append`, `pop`, `sort`, `reverse`, `len`, `contains`. Map methods: `keys`, `contains`, `len`. String methods: `upper`, `lower`, `trim`, `split`, `contains`, `len`.
 
 `upper`/`lower` use full Unicode case mapping (`"ışık".upper()` is `IŞIK`, `"ΟΣ".lower()` is `ος`). `int("12")` and `float("2.5")` parse the whole string and fail on anything else. `json_decode` accepts RFC 8259 JSON only.
+
+```ahsare
+rows = csv("name,qty\napple,3\npear,5")
+for rows: "{it.name}: {it.qty}"
+"total: {rows.qty.sum}"
+json_decode('{"users": [{"age": 30}, {"age": 25}]}').users.age
+[[1, 2], [3, 4]] @ [[5, 6], [7, 8]]
+"{12345.digits.sum} {"Ahsare".upper} {7.odd}"
+# output:
+# apple: 3
+# pear: 5
+# total: 8
+# [30, 25]
+# [[19, 22], [43, 50]]
+# 15 AHSARE true
+```
 
 ```ahsare
 let words = "elma armut elma kiraz elma".split(" ")

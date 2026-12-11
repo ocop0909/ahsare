@@ -126,6 +126,13 @@ impl ReplSession {
         if !candidate.is_empty() {
             candidate.push_str("\n\n");
         }
+        // A one-line expression becomes a value function, so its value is reported as `=> v`
+        // (in a block, a value line would print itself instead). Statements such as `y += 8`
+        // are not expressions and run in a block.
+        let mut as_value = candidate.clone();
+        as_value.push_str("fn __repl_eval__() = ");
+        as_value.push_str(snippet.trim());
+        as_value.push('\n');
         candidate.push_str("fn __repl_eval__():\n");
         for line in snippet.lines() {
             candidate.push_str("    ");
@@ -133,8 +140,11 @@ impl ReplSession {
             candidate.push('\n');
         }
 
-        if let Err(err) = self.interp.hot_reload_source(&candidate) {
-            return ReplOutcome::Error(err.format_diagnostic("<repl>", &candidate));
+        let one_line = snippet.trim().lines().count() == 1;
+        if !(one_line && self.interp.hot_reload_source(&as_value).is_ok()) {
+            if let Err(err) = self.interp.hot_reload_source(&candidate) {
+                return ReplOutcome::Error(err.format_diagnostic("<repl>", &candidate));
+            }
         }
 
         let res = self.interp.eval_fn("__repl_eval__", &[]);

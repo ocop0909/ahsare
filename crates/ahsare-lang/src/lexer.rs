@@ -84,6 +84,8 @@ pub enum TokenKind {
     Dot,
     DotDot,
     Arrow,
+    /// `@`: matrix multiplication.
+    At,
 }
 
 /// A single token with its 1-based source line.
@@ -327,6 +329,38 @@ fn lex_with_base_line(
                         line: line_no,
                     });
                     pos += 1;
+                }
+                '@' => {
+                    tokens.push(Token {
+                        kind: TokenKind::At,
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
+                '\'' => {
+                    // Single-quoted raw string: no escapes, no interpolation, one line.
+                    let start = pos + 1;
+                    let mut end = start;
+                    while end < chars.len() && chars[end] != '\'' && chars[end] != '\n' {
+                        end += 1;
+                    }
+                    if end >= chars.len() || chars[end] != '\'' {
+                        return Err(LangError::LexError {
+                            line: line_no,
+                            msg: "Unterminated single-quoted string".into(),
+                        });
+                    }
+                    let text: String = chars[start..end].iter().collect();
+                    let parts = if text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![StrPart::Lit(text)]
+                    };
+                    tokens.push(Token {
+                        kind: TokenKind::Str(parts),
+                        line: line_no,
+                    });
+                    pos = end + 1;
                 }
                 '=' => {
                     if pos + 1 < chars.len() && chars[pos + 1] == '=' {
@@ -620,9 +654,14 @@ fn lex_string(
                 let expr_start = pos;
                 let mut brace_depth = 1usize;
                 let mut in_nested_str = false;
+                let mut in_raw_str = false;
                 while pos < chars.len() && brace_depth > 0 {
                     let ic = chars[pos];
-                    if in_nested_str {
+                    if in_raw_str {
+                        if ic == '\'' {
+                            in_raw_str = false;
+                        }
+                    } else if in_nested_str {
                         if ic == '\\' && pos + 1 < chars.len() {
                             pos += 2;
                             continue;
@@ -633,6 +672,7 @@ fn lex_string(
                     } else {
                         match ic {
                             '"' => in_nested_str = true,
+                            '\'' => in_raw_str = true,
                             '{' => brace_depth += 1,
                             '}' => {
                                 brace_depth -= 1;

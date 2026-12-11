@@ -1105,17 +1105,7 @@ impl AhsareInterpreter {
                     depth,
                     ctx,
                 )?;
-                match tgt {
-                    Value::Model { name, fields } => fields.get(field).cloned().ok_or_else(|| {
-                        LangError::RuntimeError(format!("Model `{name}` has no field `{field}`"))
-                    }),
-                    Value::Secret(_) => Err(LangError::SecretLeak(
-                        "Cannot access field on a secret value".into(),
-                    )),
-                    other => Err(LangError::RuntimeError(format!(
-                        "Cannot access field `{field}` on {other:?}"
-                    ))),
-                }
+                field_of(tgt, field)
             }
             Expr::MethodCall {
                 target,
@@ -2274,6 +2264,29 @@ struct ListCompParts<'e> {
 }
 
 /// `true` for expressions `resolve_place` can turn into a mutable location.
+/// `value.field`: a model field, a map key, or on a list the field of every element.
+fn field_of(value: Value, field: &str) -> Result<Value, LangError> {
+    match value {
+        Value::Model { name, mut fields } => fields.remove(field).ok_or_else(|| {
+            LangError::RuntimeError(format!("Model `{name}` has no field `{field}`"))
+        }),
+        Value::Map(mut map) => map
+            .remove(field)
+            .ok_or_else(|| LangError::RuntimeError(format!("Key `{field}` not found in map"))),
+        Value::List(items) => items
+            .into_iter()
+            .map(|item| field_of(item, field))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::List),
+        Value::Secret(_) => Err(LangError::SecretLeak(
+            "Cannot access field on a secret value".into(),
+        )),
+        other => Err(LangError::RuntimeError(format!(
+            "Cannot access field `{field}` on {other:?}"
+        ))),
+    }
+}
+
 fn is_place_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Var(..) => true,

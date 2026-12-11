@@ -259,8 +259,20 @@ yaz(kareler, "ğüşıöç".upper())
     "let m = {\"a\": 1}\nprint(m[\"b\"])\n",
     "print(9223372036854775807 + 1)\n",
     "fn f(n):\n    return f(n + 1)\nprint(f(0))\n",
-    // Integer-only programs (typed backend): implicit returns, recursion, checked math.
-    "fn sq(n):\n    n * n\nfn pick(n):\n    if n > 2:\n        n\n    else:\n        0 - n\nprint(sq(9), pick(5), pick(1), -sq(3) % 4)\n",
+    // Integer-only programs (typed backend): one-expression functions, case lists, recursion,
+    // checked math.
+    "fn sq(n) = n * n\nfn pick(n) =\n    n if n > 2\n    0 - n\nprint(sq(9), pick(5), pick(1), -sq(3) % 4)\n",
+    // Branches of different types (once compiled by the typed backend into a crash).
+    "print(\"F\" if 1 == 0 else 7)\nfor i in 1 to 4: \"Fizz\" if i % 3 == 0 else i\n",
+    // v2 data: paren-less calls, map and column access, csv, matmul, digits, type, map pairs.
+    "rows = csv(\"name,qty,price\\napple,3,1.5\\n\\\"pear, ripe\\\",5,-2\\n\")\nfor rows: \"{it.name}: {it.qty}\"\nrows.qty.sum\nrows.price\n[[1, 2], [3, 4]] @ [[5, 6], [7, 8]]\n12345.digits.sum\n(1..10 where it.even).len\nfor k, v in \"b a b\".split.counts: \"{k}={v}\"\njson_decode('{\"u\": [{\"n\": 1}, {\"n\": 2}]}').u.n\n\"Hi\".upper\ntype(rows)\n",
+    "csv(\"a,b\\n1\\n\")\n",
+    "[[1, 2]] @ [[1, 2]]\n",
+    // v2 records: one-line models, block methods that update the record, value methods,
+    // dispatch on the model when two models declare the same method.
+    "model Account(owner, balance):\n    fn deposit(amount):\n        balance += amount\n        \"{owner}: {balance}\"\n    fn rich() = balance > 120\nmodel Box(w, h):\n    fn area() = w * h\nmodel Sq(s):\n    fn area() = s * s\nacc = Account(\"Ayse\", 100)\nacc.deposit(50)\nacc.rich\nfor [Box(2, 3), Sq(4)]: it.area()\ntype(acc)\n",
+    // v2 value lines, nameless loops, inclusive ranges, `repeat` and `where`.
+    "\"Hello\"\n2 * 21\nfor 1 to 3: it * it\nrepeat 2: \"tick\"\nfn tri(n):\n    \"tri {n}\"\n    return n * (n + 1) / 2\nprint(tri(4))\n1..10 where it % 3 == 0\n",
     "fn fact(n):\n    return 1 if n < 2 else n * fact(n - 1)\nprint(fact(20))\nprint(fact(21))\n",
     // Full Unicode case mapping from the shared tables, including final sigma.
     "print(\"ą\".upper(), \"ﬃ\".upper(), \"ΟΣ\".lower(), \"Ա\".lower(), \"ışık\".upper(), \"ΟΔΟΣ ΣΑ.\".lower())\nprint(\"İSTANBUL\".lower(), \"straße\".upper(), \"ǅ\".lower(), \"ΑΣ\u{301}\".lower())\n",

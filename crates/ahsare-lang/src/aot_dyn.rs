@@ -39,7 +39,14 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("max", &[1, 2]),
     ("json_encode", &[1]),
     ("json_decode", &[1]),
+    ("even", &[1]),
+    ("odd", &[1]),
+    ("digits", &[1]),
+    ("csv", &[1]),
+    ("matmul", &[2]),
+    ("type", &[1]),
     (stdlib::UNPACK_FN, &[2]),
+    (stdlib::PAIRS_FN, &[1]),
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {

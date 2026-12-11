@@ -1,4 +1,4 @@
-var a, b = 0, 1
-for _ in 0..12:
-    print(a)
+a, b = 0, 1
+repeat 12:
+    a
     a, b = b, a + b

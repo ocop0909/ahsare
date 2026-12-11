@@ -1,5 +1,3 @@
-let users = json_decode("\{\"users\":[\{\"name\":\"Ali\",\"age\":30},\{\"name\":\"Ayse\",\"age\":25}]}")["users"]
-for user in users:
-    print(user["name"])
-let average = sum([user["age"] for user in users]) / len(users)
-print(json_encode({"average_age": average, "count": len(users)}))
+users = json_decode('{"users":[{"name":"Ali","age":30},{"name":"Ayse","age":25}]}').users
+for users: it.name
+json_encode({"average_age": users.age.sum / users.len, "count": users.len})

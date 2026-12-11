@@ -90,7 +90,9 @@ fn benchmark_tasks_and_examples_behave_identically() {
             n => panic!("{n} fallback lines for {}", path.display()),
         }
     }
-    assert!(jitted >= 5, "only {jitted} programs ran on the JIT");
+    // The v2 tasks lean on strings and lists, which the JIT leaves to the interpreter; the
+    // integer ones (hello, fibonacci, collatz, fib_native) must still run on it.
+    assert!(jitted >= 4, "only {jitted} programs ran on the JIT");
     assert!(fell_back > 10, "only {fell_back} programs fell back");
 }
 

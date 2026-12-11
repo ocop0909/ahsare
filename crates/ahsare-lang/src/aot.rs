@@ -1285,8 +1285,21 @@ fn emit_expr(
             else_expr,
             ..
         } => {
-            let joined = infer_expr_type(then_expr, env, fn_sigs)
-                .join(infer_expr_type(else_expr, env, fn_sigs));
+            let then_ty = infer_expr_type(then_expr, env, fn_sigs);
+            let else_ty = infer_expr_type(else_expr, env, fn_sigs);
+            let numeric = |t: CType| matches!(t, CType::I64 | CType::F64);
+            let compatible = then_ty == else_ty
+                || then_ty == CType::Unknown
+                || else_ty == CType::Unknown
+                || (numeric(then_ty) && numeric(else_ty));
+            if !compatible {
+                // `"Fizz" if c else 7`: one C type cannot hold both branches; the dynamic
+                // backend compiles it instead.
+                return Err(LangError::RuntimeError(
+                    "conditional branches of different types".into(),
+                ));
+            }
+            let joined = then_ty.join(else_ty);
             let branch_ty = if expected == CType::F64 {
                 CType::F64
             } else {

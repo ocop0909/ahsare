@@ -1,2 +1,2 @@
-let digits = str(12345)
-print("sum={sum(int(d) for d in digits)} reversed={int(reversed(digits))}")
+n = 12345
+"sum={n.digits.sum} reversed={n.str.reversed}"
