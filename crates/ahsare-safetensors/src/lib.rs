@@ -3,6 +3,7 @@
 pub mod ahsq;
 pub mod float_conv;
 pub mod hf;
+pub mod intq;
 mod json_keys;
 pub mod sharded;
 pub mod tokenizer;
@@ -23,6 +24,7 @@ pub use hf::{
     hf_dir_to_safetensors, is_hf_checkpoint_dir, quantize_hf_dir, write_demo_hf_checkpoint_dir,
     HfLlamaConfig,
 };
+pub use intq::{GroupIntMat, WeightBits};
 pub use sharded::{quantize_sharded_safetensors_dir, write_demo_sharded_safetensors_dir};
 pub use tokenizer::{Tokenizer, TokenizerError};
 pub use transformer::{

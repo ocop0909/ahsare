@@ -25,6 +25,7 @@
 - **1.58-bit post-training quantization fails on real models:**
   - On TinyLlama-1.1B, 16-bit import matches an independent reference exactly (perplexity 3.43).
   - Ternary post-training quantization raises perplexity above 50,000, so usable 1.58-bit needs quantization-aware-trained weights.
+  - Done: `quantize --bits 8|4` (group-wise integers, AVX2 kernels). On TinyLlama, 8-bit keeps perplexity at 3.43; 4-bit gives 3.52 with a third of the memory (668 MiB peak with int8 embeddings, vs 2.07 GiB).
   - Generation does not stop at EOS.
   - There are no chat templates, no RoPE scaling and no GGUF import.
 - **JIT covers integers and booleans only:** `ahsare run --jit` (Cranelift) runs integer/bool programs and falls back to the interpreter for everything else; it is tested on Linux x86_64 only.
@@ -42,7 +43,8 @@
 
 ## 4. Next Milestones (`0.4.0-alpha` → `1.0`, tentative)
 - **`0.4.0-alpha`:**
-  - Memory savings that survive real models: 4/8-bit group weight quantization, and loading BitNet-trained ternary checkpoints.
+  - Load BitNet-trained ternary checkpoints, where 1.58-bit keeps quality. 4/8-bit group weights are already done; see the README.
+  - Multi-threaded inference.
   - Measure peak RSS at 7B.
   - EOS stopping, chat templates, RoPE scaling and `GGUF` import.
   - Already done: Llama/Mistral import and `tokenizer.json` (BPE) are verified on TinyLlama-1.1B.

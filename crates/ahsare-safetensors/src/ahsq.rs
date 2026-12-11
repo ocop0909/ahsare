@@ -215,6 +215,9 @@ pub struct QuantizeOptions {
     /// scale per token instead (see [`INT8_SCALE_SUFFIX`]); takes priority over the other
     /// patterns. Empty by default; [`QuantizeOptions::with_int8_embeddings`] sets it.
     pub int8_patterns: Vec<String>,
+    /// Width of quantized weights: ternary (default) or 4/8-bit integers in groups of
+    /// `group_size` columns ([`crate::intq::DEFAULT_INT_GROUP_SIZE`] when unset).
+    pub weight_bits: crate::intq::WeightBits,
 }
 
 /// Name suffix of the `f32` scale tensor stored next to an int8 tensor `name`: shape
@@ -235,6 +238,7 @@ impl QuantizeOptions {
             group_size,
             preserve_patterns: Vec::new(),
             int8_patterns: Vec::new(),
+            weight_bits: crate::intq::WeightBits::Ternary,
         }
     }
 
@@ -249,7 +253,14 @@ impl QuantizeOptions {
                 "layernorm".into(),
             ],
             int8_patterns: Vec::new(),
+            weight_bits: crate::intq::WeightBits::Ternary,
         }
+    }
+
+    /// These options with quantized weights stored at `bits` (ternary, 8-bit or 4-bit).
+    pub fn with_weight_bits(mut self, bits: crate::intq::WeightBits) -> Self {
+        self.weight_bits = bits;
+        self
     }
 
     /// These options with the token embedding table and LM head stored as int8 with one
@@ -968,8 +979,7 @@ pub fn quantize_safetensors_to_ahsq(
             continue;
         }
 
-        let (q_layer, stats, eval_bytes) = quantize_and_validate_layer(&file, info, idx, &opts)?;
-        acc.record_quantized(source_bytes, q_layer, stats, eval_bytes);
+        acc.quantize_layer(&file, info, idx, &opts)?;
     }
 
     acc.finalize(bytes.len())
@@ -1150,11 +1160,32 @@ pub(crate) struct QuantizeReportAccumulator {
 }
 
 impl QuantizeReportAccumulator {
-    pub(crate) fn record_quantized(
+    /// Quantizes the 2-D float tensor `info` at the width `opts` asks for, with validation,
+    /// and records it.
+    pub(crate) fn quantize_layer(
+        &mut self,
+        file: &SafeTensorFile<'_>,
+        info: &TensorInfo,
+        idx: usize,
+        opts: &QuantizeOptions,
+    ) -> Result<(), SafeTensorError> {
+        let source_bytes = info.data_offsets.1 - info.data_offsets.0;
+        if opts.weight_bits.int_bits().is_some() {
+            let (pair, stats, eval_bytes) = quantize_and_validate_int_layer(file, info, idx, opts)?;
+            self.record_stats(source_bytes, &stats, eval_bytes);
+            self.layer_stats.push(stats);
+            self.preserved_tensors.extend(pair);
+            return Ok(());
+        }
+        let (layer, stats, eval_bytes) = quantize_and_validate_layer(file, info, idx, opts)?;
+        self.record_quantized(source_bytes, layer, stats, eval_bytes);
+        Ok(())
+    }
+
+    fn record_stats(
         &mut self,
         source_bytes: usize,
-        q_layer: AhsqQuantizedLayer,
-        stats: QuantizedLayerStats,
+        stats: &QuantizedLayerStats,
         eval_bytes: usize,
     ) {
         self.quantized_weight_bytes += source_bytes;
@@ -1162,7 +1193,6 @@ impl QuantizeReportAccumulator {
         self.total_t158_bytes += stats.t158_bytes;
         self.max_single_layer_f32_bytes = self.max_single_layer_f32_bytes.max(stats.fp32_bytes);
         self.max_single_layer_eval_bytes = self.max_single_layer_eval_bytes.max(eval_bytes);
-
         self.min_cosine_sim = Some(match self.min_cosine_sim {
             Some(prev) => prev.min(stats.cosine_sim_tmac_vs_dense),
             None => stats.cosine_sim_tmac_vs_dense,
@@ -1170,7 +1200,16 @@ impl QuantizeReportAccumulator {
         self.sum_mae += stats.mae;
         self.sum_rmse += stats.rmse;
         self.max_abs_err = self.max_abs_err.max(stats.max_abs_err);
+    }
 
+    pub(crate) fn record_quantized(
+        &mut self,
+        source_bytes: usize,
+        q_layer: AhsqQuantizedLayer,
+        stats: QuantizedLayerStats,
+        eval_bytes: usize,
+    ) {
+        self.record_stats(source_bytes, &stats, eval_bytes);
         self.layer_stats.push(stats);
         self.quantized_layers.push(q_layer);
     }
@@ -1368,6 +1407,84 @@ pub(crate) fn quantize_and_validate_layer_with_budget(
     };
 
     Ok((layer, stats, eval_bytes))
+}
+
+/// 4/8-bit counterpart of [`quantize_and_validate_layer`]: quantizes `info` in groups (see
+/// [`crate::intq`]) and checks the stored layer against the dense weights on a fixed probe,
+/// through the same kernel inference uses.
+pub(crate) fn quantize_and_validate_int_layer(
+    file: &SafeTensorFile<'_>,
+    info: &TensorInfo,
+    idx: usize,
+    opts: &QuantizeOptions,
+) -> Result<([AhsqPreservedTensor; 2], QuantizedLayerStats, usize), SafeTensorError> {
+    let bits = opts.weight_bits.int_bits().ok_or_else(|| {
+        SafeTensorError::InvalidQuantizeOption("integer quantization needs 4 or 8 bits".into())
+    })?;
+    if info.shape.len() != 2 {
+        return Err(SafeTensorError::InvalidTensorSpec {
+            name: info.name.clone(),
+            detail: format!(
+                "only 2D tensors can be quantized, got shape {:?}",
+                info.shape
+            ),
+        });
+    }
+    let (rows, cols) = (info.shape[0], info.shape[1]);
+    let group = opts
+        .group_size
+        .unwrap_or(crate::intq::DEFAULT_INT_GROUP_SIZE);
+    check_layer_budget(
+        &info.name,
+        rows,
+        cols,
+        Some(group),
+        DEFAULT_LAYER_MEMORY_BUDGET_BYTES,
+    )?;
+    let weights = file.tensor_as_f32(&info.name)?;
+    let pair = crate::intq::quantize_group_int(&info.name, &weights, rows, cols, bits, group)?;
+    let mat = crate::intq::GroupIntMat::new(&pair[0], &pair[1], rows, cols)?;
+    let dense = DenseMatF32::new(rows, cols, weights)?;
+    let x =
+        DenseMatF32::deterministic_init(VAL_BATCH, rows, 0x5A17_0001u64.wrapping_add(idx as u64))
+            .data;
+    let mut y_dense = vec![0.0_f32; VAL_BATCH * cols];
+    let mut y_quant = vec![0.0_f32; VAL_BATCH * cols];
+    dense.matmul(&x, VAL_BATCH, &mut y_dense)?;
+    if y_dense.iter().any(|v| !v.is_finite()) {
+        return Err(SafeTensorError::Matrix(MatrixError::NonFinite(format!(
+            "dense validation output of '{}' overflows f32",
+            info.name
+        ))));
+    }
+    for (xb, yb) in x
+        .chunks_exact(rows.max(1))
+        .zip(y_quant.chunks_exact_mut(cols.max(1)))
+    {
+        mat.matvec(xb, yb)?;
+    }
+    let (cosine_sim_tmac_vs_dense, mae, rmse, max_abs_err) = error_metrics(&y_dense, &y_quant);
+    let fp32_bytes = dense.memory_bytes();
+    let stored = mat.bytes();
+    let stats = QuantizedLayerStats {
+        name: info.name.clone(),
+        shape: info.shape.clone(),
+        source_dtype: info.dtype,
+        source_bytes: info.data_offsets.1 - info.data_offsets.0,
+        fp32_bytes,
+        t158_bytes: stored,
+        ram_reduction_vs_fp32: if stored == 0 {
+            0.0
+        } else {
+            fp32_bytes as f64 / stored as f64
+        },
+        cosine_sim_tmac_vs_dense,
+        mae,
+        rmse,
+        max_abs_err,
+    };
+    let eval_bytes = (x.len() + y_dense.len() + y_quant.len()) * std::mem::size_of::<f32>();
+    Ok((pair, stats, eval_bytes))
 }
 
 /// Group-wise absmean ternary quantization; `group_size` must be at least 1.

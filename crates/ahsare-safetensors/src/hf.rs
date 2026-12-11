@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::ahsq::{
-    int8_tensor, is_quantizable, quantize_and_validate_layer, AhsqPreservedTensor, FileImage,
-    QuantizeOptions, QuantizeReportAccumulator,
+    int8_tensor, is_quantizable, AhsqPreservedTensor, FileImage, QuantizeOptions,
+    QuantizeReportAccumulator,
 };
 use crate::sharded::{parse_weight_map_by_shard, resolve_safe_shard_path};
 use crate::transformer::{TransformerConfig, TransformerRunner};
@@ -605,11 +605,8 @@ pub fn quantize_hf_dir(
             return Ok(());
         }
         debug_assert!(is_quantizable(&info, &opts));
-        let source_bytes = info.data_offsets.1 - info.data_offsets.0;
-        let (layer, stats, eval_bytes) =
-            quantize_and_validate_layer(&file, &info, layer_idx, &opts)?;
+        acc.quantize_layer(&file, &info, layer_idx, &opts)?;
         layer_idx += 1;
-        acc.record_quantized(source_bytes, layer, stats, eval_bytes);
         Ok(())
     })?;
     acc.finalize(max_shard)

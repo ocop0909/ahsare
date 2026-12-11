@@ -7,10 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use ahsare_matrix::DenseMatF32;
 use serde_json::{json, Value};
 
-use crate::ahsq::{
-    is_quantizable, preserve_tensor, quantize_and_validate_layer, QuantizeOptions,
-    QuantizeReportAccumulator,
-};
+use crate::ahsq::{is_quantizable, preserve_tensor, QuantizeOptions, QuantizeReportAccumulator};
 use crate::{
     encode_bf16_le, encode_f16_le, encode_f32_le, encode_safetensors, QuantizedModelReport,
     SafeTensorError, SafeTensorFile, TensorDType,
@@ -200,10 +197,8 @@ pub fn quantize_sharded_safetensors_dir(
                     continue;
                 }
 
-                let (q_layer, stats, eval_bytes) =
-                    quantize_and_validate_layer(&file, info, layer_idx, &opts)?;
+                acc.quantize_layer(&file, info, layer_idx, &opts)?;
                 layer_idx += 1;
-                acc.record_quantized(source_bytes, q_layer, stats, eval_bytes);
             }
         }
 

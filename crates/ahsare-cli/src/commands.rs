@@ -6,7 +6,7 @@ use ahsare_lang::{
 use ahsare_safetensors::{
     evaluate_fp32_vs_ahsq, quantize_safetensors_to_ahsq, quantize_sharded_safetensors_dir,
     write_demo_transformer_safetensors, AhsqModel, KvCache, KvPrecision, QuantizeOptions,
-    Tokenizer, TransformerConfig, TransformerRunner,
+    Tokenizer, TransformerConfig, TransformerRunner, WeightBits,
 };
 use thiserror::Error;
 
@@ -78,8 +78,9 @@ pub fn print_help() {
     println!("                                           tokenizer.json, generate greedily, print IDs and decoded text");
     println!("  ahsare tokenize <tokenizer.json> \"text\" [--no-special]");
     println!("                                           Print the token IDs of a text and the decoded round trip");
-    println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive] [--int8-embeddings]");
-    println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
+    println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--bits 1.58|4|8] [--group-size N] [--preserve-sensitive] [--int8-embeddings]");
+    println!("                                           Quantize single or sharded SafeTensors to .ahsq: 1.58-bit ternary (default),");
+    println!("                                           or 4/8-bit integers with one scale per group (default 32 columns)");
     println!("  ahsare quantize <hf_dir> [-o <out.ahsq>] [--group-size N] [--int8-embeddings]");
     println!("                                           Hugging Face Llama/Mistral directory (config.json + model.safetensors");
     println!("                                           or model.safetensors.index.json): transposes to this layout, fixes the");
@@ -1099,6 +1100,7 @@ pub fn cmd_quantize(
         group_size,
         preserve_sensitive,
         false,
+        WeightBits::Ternary,
     )
 }
 
@@ -1110,6 +1112,7 @@ pub fn cmd_quantize_opts(
     group_size: Option<usize>,
     preserve_sensitive: bool,
     int8_embeddings: bool,
+    bits: WeightBits,
 ) -> Result<()> {
     // A Hugging Face checkpoint directory (config.json present) goes through the Llama importer.
     // Its embeddings, LM head and norms always stay full precision: ternary embeddings would
@@ -1124,6 +1127,7 @@ pub fn cmd_quantize_opts(
         QuantizeOptions::default()
     };
     opts.group_size = group_size;
+    opts = opts.with_weight_bits(bits);
     if int8_embeddings {
         opts = opts.with_int8_embeddings();
     }
@@ -1180,7 +1184,13 @@ pub fn cmd_quantize_opts(
         AhsqModel::load(&ahsq_bytes).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     // Consistency check first: nothing is published unless the encoded model matches the report.
-    if verified_model.quantized_layers().len() != report.layers.len()
+    // 4/8-bit layers are stored as an integer tensor plus a scale tensor among the preserved ones.
+    let int_layers = verified_model
+        .preserved_tensors()
+        .iter()
+        .filter(|t| ahsare_safetensors::intq::is_group_scale_name(&t.name))
+        .count();
+    if verified_model.quantized_layers().len() + int_layers != report.layers.len()
         || verified_model.preserved_tensors().len() != report.preserved_tensors
     {
         return Err(CliError::InvalidArgs(
@@ -1206,8 +1216,9 @@ pub fn cmd_quantize_opts(
         "========================================================================================"
     );
     println!(
-        "            AHSARE {} SAFETENSORS -> 1.58-BIT (.ahsq) QUANTIZATION",
-        env!("CARGO_PKG_VERSION")
+        "            AHSARE {} SAFETENSORS -> {}-BIT (.ahsq) QUANTIZATION",
+        env!("CARGO_PKG_VERSION"),
+        bits.name()
     );
     println!(
         "========================================================================================"
@@ -1216,14 +1227,16 @@ pub fn cmd_quantize_opts(
         "  Layers Quantized: {} | Preserved Tensors: {} | Group Size: {} | Preserve Sensitive: {}",
         report.layers.len(),
         report.preserved_tensors,
-        group_size
-            .map(|g| g.to_string())
-            .unwrap_or_else(|| "per-tensor".to_string()),
+        match (group_size, bits.int_bits()) {
+            (Some(g), _) => g.to_string(),
+            (None, Some(_)) => ahsare_safetensors::intq::DEFAULT_INT_GROUP_SIZE.to_string(),
+            (None, None) => "per-tensor".to_string(),
+        },
         preserve_sensitive
     );
     for layer in &report.layers {
         println!(
-            "  - {:<36} {:?} {:?}: source_bytes={} B -> t158={} B ({:.2}x vs FP32, cos_sim={:.6}, MAE={:.6}, RMSE={:.6}, MaxAbsErr={:.6})",
+            "  - {:<36} {:?} {:?}: source_bytes={} B -> stored={} B ({:.2}x vs FP32, cos_sim={:.6}, MAE={:.6}, RMSE={:.6}, MaxAbsErr={:.6})",
             layer.name,
             layer.source_dtype,
             layer.shape,
@@ -1631,6 +1644,7 @@ mod tests {
             None,
             true,
             true,
+            WeightBits::Ternary,
         )
         .unwrap();
         assert!(

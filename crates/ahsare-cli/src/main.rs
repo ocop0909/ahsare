@@ -383,6 +383,7 @@ fn cli_main() {
             let mut group_size: Option<usize> = None;
             let mut preserve_sensitive = false;
             let mut int8_embeddings = false;
+            let mut bits = ahsare_safetensors::WeightBits::Ternary;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -421,6 +422,22 @@ fn cli_main() {
                         int8_embeddings = true;
                         i += 1;
                     }
+                    "--bits" => {
+                        match args
+                            .get(i + 1)
+                            .and_then(|v| ahsare_safetensors::WeightBits::parse(v))
+                        {
+                            Some(b) => bits = b,
+                            None => {
+                                eprintln!(
+                                    "Error: --bits expects 1.58, 4 or 8, got '{}'",
+                                    args.get(i + 1).map(String::as_str).unwrap_or("")
+                                );
+                                std::process::exit(1);
+                            }
+                        }
+                        i += 2;
+                    }
                     "--demo" | "demo" => {
                         if target_arg.is_none() {
                             target_arg = Some("--demo".to_string());
@@ -452,6 +469,7 @@ fn cli_main() {
                 group_size,
                 preserve_sensitive,
                 int8_embeddings,
+                bits,
             )
         }
         "inspect" => {

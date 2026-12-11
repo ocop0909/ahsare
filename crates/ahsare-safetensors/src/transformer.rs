@@ -705,6 +705,8 @@ pub enum LinearWeight {
     /// Int8 matrix with one scale per row or column (e.g. an LM head stored with
     /// `QuantizeOptions::with_int8_embeddings`), decoded while multiplying.
     Int8(Int8Mat),
+    /// 4/8-bit integers with one scale per group of columns (see [`crate::intq`]).
+    GroupInt(crate::intq::GroupIntMat),
 }
 
 impl LinearWeight {
@@ -756,6 +758,7 @@ impl LinearWeight {
                 m.matvec(x, out);
                 Ok(())
             }
+            Self::GroupInt(m) => m.matvec(x, out),
         }
     }
 
@@ -767,6 +770,7 @@ impl LinearWeight {
             Self::T158Group { scales, packed, .. } => packed.len() + scales.len() * 4,
             Self::Raw { raw, .. } => raw.len(),
             Self::Int8(m) => m.bytes(),
+            Self::GroupInt(m) => m.bytes(),
         }
     }
 
@@ -1511,7 +1515,18 @@ fn ahsq_tensor_shape_2d(model: &AhsqModel, name: &str) -> Result<(usize, usize),
                 p.shape
             )));
         }
-        return Ok((p.shape[0], p.shape[1]));
+        // A 4-bit weight stores two columns per byte.
+        let packed_q4 = model.preserved_tensors().iter().any(|s| {
+            crate::intq::parse_group_scale_name(&s.name, name).is_some_and(|(bits, _)| bits == 4)
+        });
+        return Ok((
+            p.shape[0],
+            if packed_q4 {
+                p.shape[1] * 2
+            } else {
+                p.shape[1]
+            },
+        ));
     }
     Err(SafeTensorError::TensorNotFound(name.to_string()))
 }
@@ -1657,6 +1672,22 @@ fn load_ahsq_linear(
             )));
         }
         return Ok(LinearWeight::from_ahsq_layer(q));
+    }
+    let scale_key = model
+        .preserved
+        .keys()
+        .find(|k| crate::intq::parse_group_scale_name(k, name).is_some())
+        .cloned();
+    if let Some(scale_key) = scale_key {
+        let scale = model.preserved.remove(&scale_key).expect("key just found");
+        let q = model.preserved.remove(name).ok_or_else(|| {
+            SafeTensorError::InvalidModelConfig(format!(
+                "scale tensor '{scale_key}' has no weight '{name}'"
+            ))
+        })?;
+        return Ok(LinearWeight::GroupInt(crate::intq::GroupIntMat::new(
+            &q, &scale, rows, cols,
+        )?));
     }
     if let Some(p) = model.preserved.remove(name) {
         if p.shape != [rows, cols] {
@@ -2505,6 +2536,7 @@ mod tests {
             LinearWeight::T158Group { packed, .. } => packed.is_view_of(&file),
             LinearWeight::Raw { raw, .. } => raw.is_view_of(&file),
             LinearWeight::Int8(m) => m.q.is_view_of(&file),
+            LinearWeight::GroupInt(m) => m.is_view_of(&file),
             LinearWeight::Dense(_) => false,
         };
         for l in &runner.layers {
@@ -2597,6 +2629,138 @@ mod tests {
         assert!(matches!(missing, SafeTensorError::Io(_)), "{missing:?}");
         drop(runner);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Worst logit cosine and top-1 agreement of `b` against `a` over 32 teacher-forced tokens.
+    fn agreement(a: &TransformerRunner, b: &TransformerRunner) -> (f64, usize) {
+        let cfg = a.config().clone();
+        let (mut ca, mut cb) = (KvCache::new(&cfg), KvCache::new(&cfg));
+        let (mut worst, mut same) = (1.0_f64, 0);
+        let argmax = |v: &[f32]| {
+            v.iter()
+                .enumerate()
+                .max_by(|x, y| x.1.total_cmp(y.1))
+                .unwrap()
+                .0
+        };
+        for (pos, tok) in (0..32).map(|i| (i * 37 + 11) % cfg.vocab_size).enumerate() {
+            let x = a.forward_token(tok, pos, &mut ca).unwrap();
+            let y = b.forward_token(tok, pos, &mut cb).unwrap();
+            let dot: f64 = x
+                .iter()
+                .zip(&y)
+                .map(|(p, q)| f64::from(*p) * f64::from(*q))
+                .sum();
+            let nx: f64 = x.iter().map(|p| f64::from(*p).powi(2)).sum::<f64>().sqrt();
+            let ny: f64 = y.iter().map(|p| f64::from(*p).powi(2)).sum::<f64>().sqrt();
+            worst = worst.min(dot / (nx * ny));
+            same += usize::from(argmax(&x) == argmax(&y));
+        }
+        (worst, same)
+    }
+
+    #[test]
+    fn four_and_eight_bit_weights_track_the_dense_model_far_better_than_ternary() {
+        use crate::intq::WeightBits;
+        let cfg = TransformerConfig::demo_micro();
+        let st = write_demo_transformer_safetensors(&cfg);
+        let dense =
+            TransformerRunner::from_safetensors(&SafeTensorFile::parse(&st).unwrap(), cfg.clone())
+                .unwrap();
+        let build = |bits: WeightBits| {
+            crate::ahsq::FileImage::from_vec(
+                quantize_safetensors_to_ahsq(
+                    &st,
+                    QuantizeOptions::llm_default().with_weight_bits(bits),
+                )
+                .unwrap()
+                .0,
+            )
+        };
+        let projections = |r: &TransformerRunner| -> usize {
+            r.layers
+                .iter()
+                .map(|l| {
+                    [
+                        &l.q_proj,
+                        &l.k_proj,
+                        &l.v_proj,
+                        &l.o_proj,
+                        &l.gate_proj,
+                        &l.up_proj,
+                        &l.down_proj,
+                    ]
+                    .iter()
+                    .map(|w| w.bytes())
+                    .sum::<usize>()
+                })
+                .sum()
+        };
+        let dense_bytes = projections(&dense);
+        let mut results = Vec::new();
+        for (bits, min_cos, min_top1, min_ratio) in [
+            (WeightBits::Int8, 0.9995, 31, 3.7),
+            (WeightBits::Int4, 0.98, 27, 7.0),
+            (WeightBits::Ternary, 0.0, 0, 7.0),
+        ] {
+            let file = build(bits);
+            let model = AhsqModel::load_shared(&file).unwrap();
+            let runner = TransformerRunner::from_ahsq_owned(model, cfg.clone()).unwrap();
+            let ratio = dense_bytes as f64 / projections(&runner) as f64;
+            let (cos, top1) = agreement(&dense, &runner);
+            assert!(
+                cos >= min_cos && top1 >= min_top1 && ratio >= min_ratio,
+                "{} bits: cosine {cos:.5}, top-1 {top1}/32, {ratio:.2}x smaller",
+                bits.name()
+            );
+            if bits != WeightBits::Ternary {
+                for l in &runner.layers {
+                    assert!(
+                        matches!(&l.up_proj, LinearWeight::GroupInt(m) if m.is_view_of(&file)
+                        && m.bits() == bits.int_bits().unwrap() && m.group_size() == 32)
+                    );
+                }
+            }
+            results.push(cos);
+        }
+        // More bits, closer to the dense model.
+        assert!(
+            results[0] > results[1] && results[1] > results[2],
+            "{results:?}"
+        );
+
+        // Group size is honoured, and a model without an embedded config still infers its
+        // shapes from 4-bit weights (two columns per byte).
+        let mut opts = QuantizeOptions::llm_default().with_weight_bits(WeightBits::Int4);
+        opts.group_size = Some(16);
+        let (bytes, report) = quantize_safetensors_to_ahsq(&st, opts).unwrap();
+        assert!(report
+            .layers
+            .iter()
+            .all(|l| l.cosine_sim_tmac_vs_dense > 0.99));
+        let model = AhsqModel::load(&bytes).unwrap();
+        assert!(model
+            .get_preserved_tensor("model.layers.0.mlp.up_proj.weight.ahsare_q4g16_scale")
+            .is_some());
+        let inferred = TransformerConfig::infer_from_ahsq_with(&model, true).unwrap();
+        assert_eq!(
+            (inferred.dim, inferred.hidden_dim),
+            (cfg.dim, cfg.hidden_dim)
+        );
+
+        // A weight whose scale tensor went missing, or a scale without its weight, is refused.
+        let mut tensors = AhsqTensors::new(AhsqModel::load(&build(WeightBits::Int8)).unwrap());
+        tensors
+            .preserved
+            .remove("model.layers.0.mlp.up_proj.weight");
+        let err = load_ahsq_linear(
+            &mut tensors,
+            "model.layers.0.mlp.up_proj.weight",
+            cfg.dim,
+            cfg.hidden_dim,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("has no weight"), "{err}");
     }
 
     fn quantized_demo(cfg: &TransformerConfig) -> Vec<u8> {

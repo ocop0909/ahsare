@@ -61,7 +61,8 @@ cargo run --release -p ahsare-cli -- infer --demo
 #    For a real .ahsq transformer: infer model.ahsq --kv int8 prints file/weight/KV bytes and peak RSS
 #    (the file is memory-mapped; add --no-mmap to read it into memory instead)
 #    Smaller files: quantize <model.safetensors> -o model.ahsq --preserve-sensitive --int8-embeddings
-#    Hugging Face Llama/Mistral dir: quantize <hf_dir> -o model.ahsq, then
+#    Hugging Face Llama/Mistral dir: quantize <hf_dir> -o model.ahsq --bits 4 (or 8; the
+#    1.58-bit default only suits BitNet-trained weights), then
 #    infer model.ahsq --tokenizer <hf_dir>/tokenizer.json --prompt "Merhaba"
 
 # 4. Quantize SafeTensors -> persistent .ahsq and inspect it.
