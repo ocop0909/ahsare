@@ -856,8 +856,8 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
     );
     println!("  Model Path:    {path_or_demo}");
     println!(
-        "  Config:        num_layers={} | dim={} | hidden_dim={} | num_heads={} | vocab_size={}",
-        cfg.num_layers, cfg.dim, cfg.hidden_dim, cfg.num_heads, cfg.vocab_size
+        "  Config:        num_layers={} | dim={} | hidden_dim={} | num_heads={} | num_kv_heads={} | vocab_size={}",
+        cfg.num_layers, cfg.dim, cfg.hidden_dim, cfg.num_heads, cfg.num_kv_heads, cfg.vocab_size
     );
     println!(
         "  Prompt:        {:?} (len={}) | Requested Tokens: {tokens}",

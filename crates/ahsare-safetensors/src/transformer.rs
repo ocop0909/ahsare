@@ -25,8 +25,13 @@ pub struct TransformerConfig {
     pub hidden_dim: usize,
     /// Number of Transformer decoder blocks.
     pub num_layers: usize,
-    /// Number of attention heads (`dim % num_heads == 0`).
+    /// Number of attention (query) heads (`dim % num_heads == 0`).
     pub num_heads: usize,
+    /// Number of key/value heads (`num_heads % num_kv_heads == 0`). Equal to `num_heads` for
+    /// classic multi-head attention; smaller for grouped-query attention (GQA), where each
+    /// group of `num_heads / num_kv_heads` query heads shares one key/value head, so the KV
+    /// cache is that many times smaller.
+    pub num_kv_heads: usize,
     /// Maximum supported sequence length for the pre-allocated KV-cache.
     pub max_seq_len: usize,
     /// RoPE rotary base frequency (`theta`, typically `10_000.0`).
@@ -44,10 +49,21 @@ impl TransformerConfig {
             hidden_dim: 128,
             num_layers: 2,
             num_heads: 4,
+            num_kv_heads: 4,
             max_seq_len: 128,
             rope_theta: 10_000.0,
             rms_eps: 1e-5,
         }
+    }
+
+    /// Width of one attention head (`dim / num_heads`).
+    pub fn head_dim(&self) -> usize {
+        self.dim / self.num_heads.max(1)
+    }
+
+    /// Width of the key/value projections (`num_kv_heads * head_dim`).
+    pub fn kv_dim(&self) -> usize {
+        self.num_kv_heads * self.head_dim()
     }
 
     /// Validates all architectural invariants required for forward inference.
@@ -57,6 +73,7 @@ impl TransformerConfig {
             || self.hidden_dim == 0
             || self.num_layers == 0
             || self.num_heads == 0
+            || self.num_kv_heads == 0
             || self.max_seq_len == 0
         {
             return Err(SafeTensorError::InvalidModelConfig(
@@ -67,6 +84,12 @@ impl TransformerConfig {
             return Err(SafeTensorError::InvalidModelConfig(format!(
                 "dim ({}) must be divisible by num_heads ({})",
                 self.dim, self.num_heads
+            )));
+        }
+        if !self.num_heads.is_multiple_of(self.num_kv_heads) {
+            return Err(SafeTensorError::InvalidModelConfig(format!(
+                "num_heads ({}) must be a multiple of num_kv_heads ({})",
+                self.num_heads, self.num_kv_heads
             )));
         }
         let head_dim = self.dim / self.num_heads;
@@ -99,8 +122,8 @@ impl TransformerConfig {
         AhsqModelConfig {
             config_version: AHSQ_MODEL_CONFIG_VERSION,
             num_heads: self.num_heads,
-            num_kv_heads: self.num_heads,
-            head_dim: self.dim / self.num_heads.max(1),
+            num_kv_heads: self.num_kv_heads,
+            head_dim: self.head_dim(),
             rope_theta: self.rope_theta,
             rms_eps: self.rms_eps,
             max_seq_len: self.max_seq_len,
@@ -173,18 +196,13 @@ impl TransformerConfig {
                     mc.num_heads, mc.head_dim
                 )));
             }
-            if mc.num_kv_heads != mc.num_heads {
-                return Err(SafeTensorError::InvalidModelConfig(format!(
-                    "grouped-query attention (num_kv_heads {} != num_heads {}) is not supported by this runner",
-                    mc.num_kv_heads, mc.num_heads
-                )));
-            }
             Self {
                 vocab_size,
                 dim,
                 hidden_dim,
                 num_layers,
                 num_heads: mc.num_heads,
+                num_kv_heads: mc.num_kv_heads,
                 max_seq_len: mc.max_seq_len,
                 rope_theta: mc.rope_theta,
                 rms_eps: mc.rms_eps,
@@ -197,8 +215,21 @@ impl TransformerConfig {
             } else {
                 1
             };
+            // The key projection's width gives the key/value head count for that head size.
+            let head_dim = dim / num_heads;
+            let num_kv_heads =
+                match ahsq_tensor_shape_2d(model, "model.layers.0.self_attn.k_proj.weight") {
+                    Ok((_, kv_dim))
+                        if kv_dim > 0
+                            && kv_dim.is_multiple_of(head_dim)
+                            && num_heads.is_multiple_of(kv_dim / head_dim) =>
+                    {
+                        kv_dim / head_dim
+                    }
+                    _ => num_heads,
+                };
             eprintln!(
-                "warning: .ahsq archive has no embedded model config; num_heads={num_heads} was GUESSED from hidden dim {dim} (rope_theta=10000, rms_eps=1e-5, max_seq_len=128 are defaults)"
+                "warning: .ahsq archive has no embedded model config; num_heads={num_heads} (num_kv_heads={num_kv_heads}) was GUESSED from hidden dim {dim} (rope_theta=10000, rms_eps=1e-5, max_seq_len=128 are defaults)"
             );
             Self {
                 vocab_size,
@@ -206,6 +237,7 @@ impl TransformerConfig {
                 hidden_dim,
                 num_layers,
                 num_heads,
+                num_kv_heads,
                 max_seq_len: 128,
                 rope_theta: 10_000.0,
                 rms_eps: 1e-5,
@@ -367,8 +399,9 @@ pub struct KvCache {
     k: Vec<KvStore>,
     v: Vec<KvStore>,
     num_layers: usize,
-    dim: usize,
-    num_heads: usize,
+    /// Key/value width per position (`num_kv_heads * head_dim`).
+    kv_dim: usize,
+    num_kv_heads: usize,
     max_seq_len: usize,
     seq_len: usize,
     precision: KvPrecision,
@@ -390,19 +423,21 @@ impl KvCache {
                 .map(|_| KvStore::new(precision))
                 .collect(),
             num_layers: cfg.num_layers,
-            dim: cfg.dim,
-            num_heads: cfg.num_heads,
+            kv_dim: cfg.kv_dim(),
+            num_kv_heads: cfg.num_kv_heads,
             max_seq_len: cfg.max_seq_len,
             seq_len: 0,
             precision,
         }
     }
 
-    /// Bytes one cached position takes across all layers (keys and values).
+    /// Bytes one cached position takes across all layers (keys and values). Only the
+    /// key/value heads are cached, so grouped-query attention divides this by
+    /// `num_heads / num_kv_heads`.
     pub fn bytes_per_position(cfg: &TransformerConfig, precision: KvPrecision) -> usize {
         let per_layer = match precision {
-            KvPrecision::F32 => cfg.dim * 4,
-            KvPrecision::Int8 => cfg.dim + cfg.num_heads * 4,
+            KvPrecision::F32 => cfg.kv_dim() * 4,
+            KvPrecision::Int8 => cfg.kv_dim() + cfg.num_kv_heads * 4,
         };
         2 * cfg.num_layers * per_layer
     }
@@ -695,13 +730,13 @@ impl TransformerRunner {
                     file,
                     &format!("model.layers.{l}.self_attn.k_proj.weight"),
                     cfg.dim,
-                    cfg.dim,
+                    cfg.kv_dim(),
                 )?,
                 v_proj: load_st_linear(
                     file,
                     &format!("model.layers.{l}.self_attn.v_proj.weight"),
                     cfg.dim,
-                    cfg.dim,
+                    cfg.kv_dim(),
                 )?,
                 o_proj: load_st_linear(
                     file,
@@ -781,13 +816,13 @@ impl TransformerRunner {
                     model,
                     &format!("model.layers.{l}.self_attn.k_proj.weight"),
                     cfg.dim,
-                    cfg.dim,
+                    cfg.kv_dim(),
                 )?,
                 v_proj: load_ahsq_linear(
                     model,
                     &format!("model.layers.{l}.self_attn.v_proj.weight"),
                     cfg.dim,
-                    cfg.dim,
+                    cfg.kv_dim(),
                 )?,
                 o_proj: load_ahsq_linear(
                     model,
@@ -877,7 +912,11 @@ impl TransformerRunner {
         let dim = self.config.dim;
         let hidden_dim = self.config.hidden_dim;
         let num_heads = self.config.num_heads;
-        let head_dim = dim / num_heads;
+        let num_kv_heads = self.config.num_kv_heads;
+        let head_dim = self.config.head_dim();
+        let kv_dim = self.config.kv_dim();
+        // Query heads per key/value head.
+        let group = num_heads / num_kv_heads;
 
         if token_id >= self.config.vocab_size {
             return Err(SafeTensorError::InvalidModelConfig(format!(
@@ -892,8 +931,8 @@ impl TransformerRunner {
             )));
         }
         if cache.num_layers != self.config.num_layers
-            || cache.dim != dim
-            || cache.num_heads != num_heads
+            || cache.kv_dim != kv_dim
+            || cache.num_kv_heads != num_kv_heads
             || cache.max_seq_len != self.config.max_seq_len
         {
             return Err(SafeTensorError::InvalidModelConfig(
@@ -906,8 +945,8 @@ impl TransformerRunner {
 
         let mut x_norm = vec![0.0_f32; dim];
         let mut q = vec![0.0_f32; dim];
-        let mut k = vec![0.0_f32; dim];
-        let mut v = vec![0.0_f32; dim];
+        let mut k = vec![0.0_f32; kv_dim];
+        let mut v = vec![0.0_f32; kv_dim];
         let mut attn_heads = vec![0.0_f32; dim];
         let mut attn_proj = vec![0.0_f32; dim];
         let mut gate = vec![0.0_f32; hidden_dim];
@@ -926,26 +965,27 @@ impl TransformerRunner {
             layer.v_proj.linear_forward(&x_norm, &mut v)?;
 
             apply_rope(&mut q, num_heads, head_dim, pos, self.config.rope_theta);
-            apply_rope(&mut k, num_heads, head_dim, pos, self.config.rope_theta);
+            apply_rope(&mut k, num_kv_heads, head_dim, pos, self.config.rope_theta);
 
-            cache.k[layer_idx].put(pos, &k, num_heads, head_dim);
-            cache.v[layer_idx].put(pos, &v, num_heads, head_dim);
+            cache.k[layer_idx].put(pos, &k, num_kv_heads, head_dim);
+            cache.v[layer_idx].put(pos, &v, num_kv_heads, head_dim);
             let (k_store, v_store) = (&cache.k[layer_idx], &cache.v[layer_idx]);
 
             attn_heads.fill(0.0);
             for h in 0..num_heads {
                 let h_off = h * head_dim;
                 let q_head = &q[h_off..h_off + head_dim];
+                let kvh = h / group;
 
                 for (t, score) in scores.iter_mut().enumerate() {
-                    *score = k_store.dot(t, h, q_head, dim, num_heads) * inv_sqrt_head_dim;
+                    *score = k_store.dot(t, kvh, q_head, kv_dim, num_kv_heads) * inv_sqrt_head_dim;
                 }
 
                 softmax_in_place(&mut scores);
 
                 let out_head = &mut attn_heads[h_off..h_off + head_dim];
                 for (t, &prob) in scores.iter().enumerate() {
-                    v_store.axpy(t, h, prob, out_head, dim, num_heads);
+                    v_store.axpy(t, kvh, prob, out_head, kv_dim, num_kv_heads);
                 }
             }
 
@@ -1090,8 +1130,8 @@ pub fn write_demo_transformer_safetensors(cfg: &TransformerConfig) -> Vec<u8> {
     for l in 0..cfg.num_layers {
         let in_norm = gen_norm_f32(cfg.dim, &mut seed);
         let q = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
-        let k = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
-        let v = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
+        let k = gen_ternary_clustered_f32(cfg.dim * cfg.kv_dim(), attn_scale, &mut seed);
+        let v = gen_ternary_clustered_f32(cfg.dim * cfg.kv_dim(), attn_scale, &mut seed);
         let o = gen_ternary_clustered_f32(cfg.dim * cfg.dim, attn_scale, &mut seed);
         let post_norm = gen_norm_f32(cfg.dim, &mut seed);
         let gate = gen_ternary_clustered_f32(cfg.dim * cfg.hidden_dim, mlp_up_scale, &mut seed);
@@ -1110,12 +1150,12 @@ pub fn write_demo_transformer_safetensors(cfg: &TransformerConfig) -> Vec<u8> {
         });
         owned.push(OwnedTensor {
             name: format!("model.layers.{l}.self_attn.k_proj.weight"),
-            shape: vec![cfg.dim, cfg.dim],
+            shape: vec![cfg.dim, cfg.kv_dim()],
             raw: encode_f32_le(&k),
         });
         owned.push(OwnedTensor {
             name: format!("model.layers.{l}.self_attn.v_proj.weight"),
-            shape: vec![cfg.dim, cfg.dim],
+            shape: vec![cfg.dim, cfg.kv_dim()],
             raw: encode_f32_le(&v),
         });
         owned.push(OwnedTensor {
@@ -1652,7 +1692,9 @@ mod tests {
         let dim = cfg.dim;
         let hidden_dim = cfg.hidden_dim;
         let num_heads = cfg.num_heads;
+        let num_kv_heads = cfg.num_kv_heads;
         let head_dim = dim / num_heads;
+        let kv_dim = num_kv_heads * head_dim;
         let inv_sqrt_head_dim = 1.0_f32 / (head_dim as f32).sqrt();
 
         // Hidden states [seq_len][dim]
@@ -1663,8 +1705,8 @@ mod tests {
 
         for layer in &runner.layers {
             let mut qs = vec![vec![0.0_f32; dim]; seq_len];
-            let mut ks = vec![vec![0.0_f32; dim]; seq_len];
-            let mut vs = vec![vec![0.0_f32; dim]; seq_len];
+            let mut ks = vec![vec![0.0_f32; kv_dim]; seq_len];
+            let mut vs = vec![vec![0.0_f32; kv_dim]; seq_len];
             let mut x_norm = vec![0.0_f32; dim];
 
             for pos in 0..seq_len {
@@ -1673,7 +1715,7 @@ mod tests {
                 layer.k_proj.linear_forward(&x_norm, &mut ks[pos]).unwrap();
                 layer.v_proj.linear_forward(&x_norm, &mut vs[pos]).unwrap();
                 apply_rope(&mut qs[pos], num_heads, head_dim, pos, cfg.rope_theta);
-                apply_rope(&mut ks[pos], num_heads, head_dim, pos, cfg.rope_theta);
+                apply_rope(&mut ks[pos], num_kv_heads, head_dim, pos, cfg.rope_theta);
             }
 
             let mut attn_proj = vec![0.0_f32; dim];
@@ -1686,10 +1728,12 @@ mod tests {
                 let mut attn_heads = vec![0.0_f32; dim];
                 for h in 0..num_heads {
                     let h_off = h * head_dim;
+                    // Query head h reads key/value head h / (num_heads / num_kv_heads).
+                    let kv_off = (h / (num_heads / num_kv_heads)) * head_dim;
                     let q_head = &qs[pos][h_off..h_off + head_dim];
                     let mut scores = vec![0.0_f32; pos + 1];
                     for t in 0..=pos {
-                        let k_head = &ks[t][h_off..h_off + head_dim];
+                        let k_head = &ks[t][kv_off..kv_off + head_dim];
                         let dot: f32 = q_head
                             .iter()
                             .zip(k_head.iter())
@@ -1699,7 +1743,7 @@ mod tests {
                     }
                     softmax_in_place(&mut scores);
                     for t in 0..=pos {
-                        let v_head = &vs[t][h_off..h_off + head_dim];
+                        let v_head = &vs[t][kv_off..kv_off + head_dim];
                         for i in 0..head_dim {
                             attn_heads[h_off + i] += scores[t] * v_head[i];
                         }
@@ -1741,6 +1785,77 @@ mod tests {
         let mut logits = vec![0.0_f32; cfg.vocab_size];
         runner.lm_head.linear_forward(&x_norm, &mut logits).unwrap();
         logits
+    }
+
+    #[test]
+    fn grouped_query_attention_matches_reference_and_shrinks_the_kv_cache() {
+        let tokens = [3usize, 17, 42, 99, 128, 7, 250];
+        for (heads, kv_heads) in [(8usize, 2usize), (8, 1), (4, 2)] {
+            let mut cfg = TransformerConfig::demo_micro();
+            cfg.num_heads = heads;
+            cfg.num_kv_heads = kv_heads;
+            assert_eq!(cfg.kv_dim(), kv_heads * (cfg.dim / heads));
+            let st_bytes = write_demo_transformer_safetensors(&cfg);
+            let st = SafeTensorFile::parse(&st_bytes).unwrap();
+            assert_eq!(
+                st.tensors()
+                    .iter()
+                    .find(|t| t.name == "model.layers.0.self_attn.k_proj.weight")
+                    .unwrap()
+                    .shape,
+                vec![cfg.dim, cfg.kv_dim()]
+            );
+            let fp32 = TransformerRunner::from_safetensors(&st, cfg.clone()).unwrap();
+
+            let bytes = quantize_safetensors_to_ahsq(&st_bytes, QuantizeOptions::llm_default())
+                .unwrap()
+                .0;
+            let model = AhsqModel::load(&bytes).unwrap();
+            let inferred = TransformerConfig::infer_from_ahsq_with(&model, false).unwrap();
+            assert_eq!(inferred, cfg, "config round trip for {heads}/{kv_heads}");
+            let ahsq = TransformerRunner::from_ahsq(&model, inferred).unwrap();
+
+            for (label, runner) in [("fp32", &fp32), ("ahsq", &ahsq)] {
+                let mut cache = KvCache::new(&cfg);
+                for (pos, &tok) in tokens.iter().enumerate() {
+                    let got = runner.forward_token(tok, pos, &mut cache).unwrap();
+                    let want = full_sequence_reference_last_logits(runner, &tokens[..=pos]);
+                    let err = got
+                        .iter()
+                        .zip(&want)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0_f32, f32::max);
+                    assert!(err < 1e-4, "{label} {heads}/{kv_heads} pos={pos}: {err}");
+                }
+                // Only the key/value heads are cached.
+                let group = heads / kv_heads;
+                let mut mha = cfg.clone();
+                mha.num_kv_heads = heads;
+                for p in [KvPrecision::F32, KvPrecision::Int8] {
+                    assert_eq!(
+                        KvCache::bytes_per_position(&cfg, p) * group,
+                        KvCache::bytes_per_position(&mha, p)
+                    );
+                }
+                assert_eq!(
+                    cache.allocated_bytes(),
+                    KvCache::bytes_per_position(&cfg, KvPrecision::F32) * 16,
+                    "first growth step holds 16 positions"
+                );
+            }
+            // A cache built for another head layout is refused.
+            let mut mha = cfg.clone();
+            mha.num_kv_heads = heads;
+            if kv_heads != heads {
+                let mut wrong = KvCache::new(&mha);
+                assert!(fp32.forward_token(1, 0, &mut wrong).is_err());
+            }
+        }
+        let mut bad = TransformerConfig::demo_micro();
+        bad.num_kv_heads = 3;
+        assert!(bad.validate().is_err());
+        bad.num_kv_heads = 0;
+        assert!(bad.validate().is_err());
     }
 
     #[test]
@@ -2201,6 +2316,7 @@ mod tests {
         for heads in [2usize, 4, 1] {
             let mut cfg = TransformerConfig::demo_micro();
             cfg.num_heads = heads;
+            cfg.num_kv_heads = heads;
             cfg.rope_theta = 500_000.0;
             cfg.rms_eps = 1e-6;
             cfg.max_seq_len = 96;
@@ -2245,12 +2361,18 @@ mod tests {
         let model = AhsqModel::load(&bytes).unwrap();
         let mut mc = cfg.to_ahsq_model_config();
         mc.head_dim = 8; // 4 * 8 != 64
-        let bad = model.with_model_config(mc).unwrap();
+        let bad = model.clone().with_model_config(mc).unwrap();
         assert!(TransformerConfig::infer_from_ahsq_with(&bad, false).is_err());
+        // A key/value head count that does not divide the head count is rejected.
+        let mut gqa = cfg.to_ahsq_model_config();
+        gqa.num_kv_heads = 3;
+        assert!(model.clone().with_model_config(gqa).is_err());
+        // Declaring GQA for a model whose key projection is full width fails at load.
         let mut gqa = cfg.to_ahsq_model_config();
         gqa.num_kv_heads = 2;
-        let gqa_model = bad.with_model_config(gqa).unwrap();
-        let err = TransformerConfig::infer_from_ahsq_with(&gqa_model, false).unwrap_err();
-        assert!(err.to_string().contains("grouped-query"), "{err}");
+        let gqa_model = model.with_model_config(gqa).unwrap();
+        let gqa_cfg = TransformerConfig::infer_from_ahsq_with(&gqa_model, false).unwrap();
+        assert_eq!(gqa_cfg.num_kv_heads, 2);
+        assert!(TransformerRunner::from_ahsq(&gqa_model, gqa_cfg).is_err());
     }
 }

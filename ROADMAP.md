@@ -37,5 +37,5 @@
 
 ## 4. Next Milestones (`0.4.0-alpha` → `1.0`, tentative)
 - **`0.4.0-alpha`:** Hugging Face `tokenizer.json` (BPE) and `GGUF` import; external PyTorch parity checks on real checkpoints.
-- **`0.5.0-alpha`:** grouped-query attention (GQA) and continuous fuzz targets in CI.
+- **`0.5.0-alpha`:** continuous fuzz targets in CI. Grouped-query attention (GQA) is already done: the `.ahsq` runner caches only the key/value heads.
 - **`0.6.0-beta`:** standard library (`File`, `Path`, `Net`) and DWARF / LSP tooling.
