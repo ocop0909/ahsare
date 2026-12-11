@@ -213,7 +213,9 @@ pub fn parse_ai_kernel(src: &str) -> Result<AiKernel, AiDslError> {
     let header = fn_section[..colon_pos].trim();
     let body = fn_section[colon_pos + 1..].trim();
     if body.is_empty() {
-        return Err(AiDslError::ParseError("empty pipeline body after `:`".into()));
+        return Err(AiDslError::ParseError(
+            "empty pipeline body after `:`".into(),
+        ));
     }
 
     let (name, symbolic_dims, params, return_dtype, return_shape) = parse_header(header)?;
@@ -344,7 +346,9 @@ fn parse_directives(section: &str) -> Result<(Vec<String>, usize, bool, bool), A
             }
             "tile" => {
                 let raw_size = arg_opt.ok_or_else(|| {
-                    AiDslError::ParseError("`@tile` requires an integer size, e.g. `@tile(64)`".into())
+                    AiDslError::ParseError(
+                        "`@tile` requires an integer size, e.g. `@tile(64)`".into(),
+                    )
                 })?;
                 let parsed: usize = raw_size.parse().map_err(|_| {
                     AiDslError::ParseError(format!("invalid tile size `{raw_size}`"))
@@ -398,7 +402,9 @@ fn parse_header(
         .rfind(')')
         .ok_or_else(|| AiDslError::ParseError("missing `)` in parameter list".into()))?;
     if paren_close <= paren_open {
-        return Err(AiDslError::ParseError("malformed parameter parentheses".into()));
+        return Err(AiDslError::ParseError(
+            "malformed parameter parentheses".into(),
+        ));
     }
 
     let name_and_dims = lhs[..paren_open].trim();
@@ -452,9 +458,9 @@ fn parse_dtype_and_shape(raw: &str) -> Result<(MatrixDType, SymbolicShape), AiDs
     let br_open = trimmed.find('[').ok_or_else(|| {
         AiDslError::ParseError(format!("expected shape `[...]` in type `{trimmed}`"))
     })?;
-    let br_close = trimmed.rfind(']').ok_or_else(|| {
-        AiDslError::ParseError(format!("unclosed `[` in type `{trimmed}`"))
-    })?;
+    let br_close = trimmed
+        .rfind(']')
+        .ok_or_else(|| AiDslError::ParseError(format!("unclosed `[` in type `{trimmed}`")))?;
     if !trimmed[br_close + 1..].trim().is_empty() {
         return Err(AiDslError::ParseError(format!(
             "unexpected trailing tokens in type `{trimmed}`"
@@ -522,7 +528,9 @@ fn split_pipeline_stages(body: &str) -> Result<Vec<&str>, AiDslError> {
 
     let tail = body[start..].trim();
     if tail.is_empty() {
-        return Err(AiDslError::ParseError("trailing `|>` with empty stage".into()));
+        return Err(AiDslError::ParseError(
+            "trailing `|>` with empty stage".into(),
+        ));
     }
     stages.push(tail);
     Ok(stages)

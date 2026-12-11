@@ -89,8 +89,16 @@ impl FusedFfnKernel {
                 }
 
                 let out_blk = &mut out[b0 * self.dim..b1 * self.dim];
-                let mut out_rows: [&mut [f32]; B_BLK] =
-                    [&mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut []];
+                let mut out_rows: [&mut [f32]; B_BLK] = [
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                ];
                 for (slot, row) in out_rows[..b_len]
                     .iter_mut()
                     .zip(out_blk.chunks_exact_mut(self.dim))
@@ -260,7 +268,12 @@ impl FusedFfnKernel {
             // NaN/Inf rows cannot go through the 7-bit activation quantizer (NaN would silently
             // become 0); run them through the exact f32 path so they propagate as in `forward`.
             if x_row.iter().any(|v| !v.is_finite()) {
-                self.forward(x_row, 1, &mut tile_scratch[..self.dim + self.tile_size], out_row)?;
+                self.forward(
+                    x_row,
+                    1,
+                    &mut tile_scratch[..self.dim + self.tile_size],
+                    out_row,
+                )?;
                 continue;
             }
 
@@ -440,8 +453,7 @@ pub fn rms_norm_row(x: &[f32], out: &mut [f32]) {
     }
     // Accumulate in f64: squares of large f32 values overflow f32 (-> inv_rms == 0, output 0).
     let sum_sq: f64 = x.iter().map(|&v| (v as f64) * (v as f64)).sum();
-    let inv_rms =
-        (1.0 / ((sum_sq / x.len() as f64) + RMS_NORM_EPS as f64).sqrt()) as f32;
+    let inv_rms = (1.0 / ((sum_sq / x.len() as f64) + RMS_NORM_EPS as f64).sqrt()) as f32;
     for (o, &v) in out.iter_mut().zip(x.iter()) {
         *o = v * inv_rms;
     }

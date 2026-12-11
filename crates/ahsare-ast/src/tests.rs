@@ -106,7 +106,8 @@ fn capability_mask_operations_and_names() {
     assert_eq!(missing.names(), vec!["DB", "QUANTUM"]);
     assert_eq!(allowed.missing_from(mask), CapabilityMask::FS);
     assert_eq!(
-        (CapabilityMask::NET | CapabilityMask::FS).missing_from(CapabilityMask::NET | CapabilityMask::FS | CapabilityMask::DB),
+        (CapabilityMask::NET | CapabilityMask::FS)
+            .missing_from(CapabilityMask::NET | CapabilityMask::FS | CapabilityMask::DB),
         CapabilityMask::PURE
     );
 
@@ -176,7 +177,14 @@ fn dim_vec_exponent_overflow_is_detected_and_never_panics() {
 #[test]
 fn semantic_hash_is_alpha_equivalent_across_renames() {
     let f1 = sample_fn(
-        ["compute_velocity", "distance", "elapsed", "speed", "distance", "elapsed"],
+        [
+            "compute_velocity",
+            "distance",
+            "elapsed",
+            "speed",
+            "distance",
+            "elapsed",
+        ],
         BinOp::Div,
         0,
         CapabilityMask::PURE,
@@ -184,7 +192,14 @@ fn semantic_hash_is_alpha_equivalent_across_renames() {
     );
 
     let f2 = sample_fn(
-        ["completely_different_fn_name", "x0", "x1", "tmp_result", "renamed_x0", "renamed_x1"],
+        [
+            "completely_different_fn_name",
+            "x0",
+            "x1",
+            "tmp_result",
+            "renamed_x0",
+            "renamed_x1",
+        ],
         BinOp::Div,
         0,
         CapabilityMask::PURE,

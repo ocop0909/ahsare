@@ -25,8 +25,8 @@ pub struct ReplSession {
 impl ReplSession {
     /// Creates a new empty [`ReplSession`].
     pub fn new() -> Result<Self, String> {
-        let interp = AhsareInterpreter::from_source("")
-            .map_err(|e| e.format_diagnostic("<repl>", ""))?;
+        let interp =
+            AhsareInterpreter::from_source("").map_err(|e| e.format_diagnostic("<repl>", ""))?;
         Ok(Self {
             definitions: Vec::new(),
             interp,
@@ -309,7 +309,10 @@ fn extract_declared_var_name(decl: &str) -> Option<String> {
     let ident_part = match first {
         "sync" => {
             let second = parts.next()?;
-            if matches!(second, "var" | "let" | "mut" | "değişken" | "degisken" | "sabit") {
+            if matches!(
+                second,
+                "var" | "let" | "mut" | "değişken" | "degisken" | "sabit"
+            ) {
                 parts.next()?
             } else {
                 second

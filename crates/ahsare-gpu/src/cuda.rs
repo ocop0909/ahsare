@@ -223,8 +223,8 @@ pub fn emit_cuda_kernel(kernel: &AiKernel) -> Result<String, GpuError> {
         }
     }
 
-    let needs_softmax =
-        plan.act1 == Activation::Softmax || (plan.projection_count == 2 && plan.act2 == Activation::Softmax);
+    let needs_softmax = plan.act1 == Activation::Softmax
+        || (plan.projection_count == 2 && plan.act2 == Activation::Softmax);
     if needs_softmax {
         let _ = writeln!(cu, "{CUDA_SOFTMAX_ROW_FN}");
     }

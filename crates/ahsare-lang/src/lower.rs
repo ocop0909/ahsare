@@ -1,7 +1,9 @@
 //! Lowering of surface Ahsare AST into content-addressed `ahsare_ast::AstModule`.
 
 use crate::ast as surf;
-use ahsare_ast::{AstModule, BinOp as AstBinOp, Expr as AstExpr, FnDef, NodeHash, Ownership, Param, TypeExpr};
+use ahsare_ast::{
+    AstModule, BinOp as AstBinOp, Expr as AstExpr, FnDef, NodeHash, Ownership, Param, TypeExpr,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Lowers a parsed [`surf::Program`] into an [`AstModule`] suitable for `.ahsr` encoding.
@@ -102,11 +104,7 @@ fn lower_fn(
         .map(|p| Param {
             name: p.name.clone(),
             ownership: Ownership::Own,
-            ty: p
-                .ty
-                .as_ref()
-                .map(lower_type_ann)
-                .unwrap_or(TypeExpr::Int64),
+            ty: p.ty.as_ref().map(lower_type_ann).unwrap_or(TypeExpr::Int64),
         })
         .collect();
 
@@ -238,7 +236,9 @@ fn lower_stmts(
                     else_branch: Box::new(AstExpr::Block(Vec::new())),
                 });
             }
-            surf::Stmt::For { var, iter, body, .. } => {
+            surf::Stmt::For {
+                var, iter, body, ..
+            } => {
                 let it = lower_expr(iter, env, globals, fn_hashes);
                 let saved = env.len();
                 env.push(var.clone());
@@ -479,6 +479,23 @@ fn lower_expr(
                 .map(|item| lower_expr(item, env, globals, fn_hashes))
                 .collect(),
         ),
+        surf::Expr::ListComp {
+            item,
+            vars,
+            iter,
+            cond,
+            ..
+        } => {
+            let it = lower_expr(iter, env, globals, fn_hashes);
+            let mut inner_env = env.to_vec();
+            inner_env.extend(vars.iter().cloned());
+            let mut parts = vec![it];
+            if let Some(c) = cond {
+                parts.push(lower_expr(c, &inner_env, globals, fn_hashes));
+            }
+            parts.push(lower_expr(item, &inner_env, globals, fn_hashes));
+            AstExpr::Block(parts)
+        }
         surf::Expr::MapLit(entries, _) => {
             let mut items = Vec::with_capacity(entries.len() * 2);
             for (k, v) in entries {
@@ -754,6 +771,20 @@ fn erase_expr_lines(expr: &mut surf::Expr) {
             *line = 0;
             for item in items {
                 erase_expr_lines(item);
+            }
+        }
+        surf::Expr::ListComp {
+            item,
+            iter,
+            cond,
+            line,
+            ..
+        } => {
+            *line = 0;
+            erase_expr_lines(item);
+            erase_expr_lines(iter);
+            if let Some(c) = cond {
+                erase_expr_lines(c);
             }
         }
         surf::Expr::MapLit(entries, line) => {

@@ -1,7 +1,5 @@
-for pair in [[10, 2], [5, 0], [9, 3]]:
-    let a = pair[0]
-    let b = pair[1]
+for a, b in [[10, 2], [5, 0], [9, 3]]:
     if b == 0:
-        println("{a} / {b} = error: division by zero")
+        print("{a} / {b} = error: division by zero")
     else:
-        println("{a} / {b} = {a / b}")
+        print("{a} / {b} = {a / b}")

@@ -1,9 +1,2 @@
 let xs = [4, 8, 15, 16, 23, 42]
-var lo = xs[0]
-var hi = xs[0]
-var total = 0
-for x in xs:
-    lo = min(lo, x)
-    hi = max(hi, x)
-    total += x
-println("min={lo} max={hi} avg={total / xs.len()}")
+print("min={min(xs)} max={max(xs)} avg={sum(xs) / len(xs)}")

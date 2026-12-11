@@ -82,11 +82,17 @@ pub enum TypeExpr {
     /// Linear quantum bit handle.
     Qubit,
     /// Numeric value tagged with a seven-element [`DimVec`].
-    Qty(#[serde(deserialize_with = "de_boxed")] Box<TypeExpr>, DimVec),
+    Qty(
+        #[serde(deserialize_with = "de_boxed")] Box<TypeExpr>,
+        DimVec,
+    ),
     /// Secret-tainted value subject to constant-time / non-leakage rules.
     Secret(#[serde(deserialize_with = "de_boxed")] Box<TypeExpr>),
     /// Fallible computation returning an `Ok` type or a named error tag.
-    Result(#[serde(deserialize_with = "de_boxed")] Box<TypeExpr>, String),
+    Result(
+        #[serde(deserialize_with = "de_boxed")] Box<TypeExpr>,
+        String,
+    ),
 }
 
 /// Binary operators supported in expressions.

@@ -8,21 +8,21 @@
 
 | Language | Tasks solved |
 | :--- | ---: |
-| Ahsare | 24 / 28 |
+| Ahsare | 28 / 28 |
 | Python | 28 / 28 |
 | JavaScript | 28 / 28 |
 | Rust | 27 / 28 |
 | C | 27 / 28 |
 
-## Totals over the 23 tasks every language solves
+## Totals over the 27 tasks every language solves
 
 | Language | `o200k_base` tokens | vs Python | `cl100k_base` tokens | vs Python | Characters | Non-blank lines |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ahsare | 1760 | 1.40x | 1761 | 1.40x | 5070 | 205 |
-| Python | 1259 | 1.00x | 1260 | 1.00x | 3607 | 118 |
-| JavaScript | 1620 | 1.29x | 1621 | 1.29x | 4632 | 179 |
-| Rust | 1813 | 1.44x | 1811 | 1.44x | 5634 | 231 |
-| C | 2869 | 2.28x | 2866 | 2.27x | 8577 | 346 |
+| Ahsare | 1566 | 1.11x | 1566 | 1.11x | 4447 | 155 |
+| Python | 1413 | 1.00x | 1412 | 1.00x | 4050 | 130 |
+| JavaScript | 1839 | 1.30x | 1838 | 1.30x | 5341 | 201 |
+| Rust | 2070 | 1.46x | 2065 | 1.46x | 6482 | 260 |
+| C | 3376 | 2.39x | 3373 | 2.39x | 10162 | 410 |
 
 ## Ahsare against each language, on the tasks both can express (`o200k_base`)
 
@@ -30,10 +30,10 @@ A ratio below 1.00 means Ahsare needs fewer tokens. The geometric mean weights e
 
 | Against | Tasks | Ahsare tokens | Their tokens | Total ratio | Geometric-mean ratio | Ahsare shorter in |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Python | 24 | 1842 | 1343 | 1.37x | 1.41x | 1 of 24 |
-| JavaScript | 24 | 1842 | 1715 | 1.07x | 1.07x | 7 of 24 |
-| Rust | 23 | 1760 | 1813 | 0.97x | 0.94x | 17 of 23 |
-| C | 23 | 1760 | 2869 | 0.61x | 0.57x | 23 of 23 |
+| Python | 28 | 1647 | 1497 | 1.10x | 1.08x | 7 of 28 |
+| JavaScript | 28 | 1647 | 1934 | 0.85x | 0.80x | 24 of 28 |
+| Rust | 27 | 1566 | 2070 | 0.76x | 0.70x | 26 of 27 |
+| C | 27 | 1566 | 3376 | 0.46x | 0.41x | 27 of 27 |
 
 ## Tokens per task (`o200k_base`)
 
@@ -42,39 +42,35 @@ A ratio below 1.00 means Ahsare needs fewer tokens. The geometric mean weights e
 | Task | Ahsare | Python | JavaScript | Rust | C |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | 01-hello | **6** | **6** | 7 | 12 | 23 |
-| 02-fizzbuzz | **63** | **63** | 87 | 78 | 105 |
-| 03-fibonacci | 42 | **32** | 48 | 55 | 73 |
-| 04-factorial | 52 | **44** | 50 | 66 | 89 |
-| 05-primes | 104 | **72** | 103 | 102 | 174 |
-| 06-gcd-lcm | 104 | **63** | 94 | 109 | 144 |
-| 07-collatz | 88 | **77** | 82 | 99 | 113 |
-| 08-digits | 65 | **30** | 52 | 73 | 87 |
-| 09-word-frequency | 69 | **42** | 73 | 90 | 249 |
-| 10-sort-numbers | 92 | **20** | 43 | 39 | 141 |
-| 11-binary-search | 143 | 91 | 143 | **75** | 153 |
-| 12-matrix-multiply | 104 | **57** | 94 | 102 | 155 |
+| 02-fizzbuzz | **61** | 63 | 87 | 78 | 105 |
+| 03-fibonacci | 34 | **32** | 48 | 55 | 73 |
+| 04-factorial | 47 | **44** | 50 | 66 | 89 |
+| 05-primes | **69** | 72 | 103 | 102 | 174 |
+| 06-gcd-lcm | 83 | **63** | 94 | 109 | 144 |
+| 07-collatz | 86 | **77** | 82 | 99 | 113 |
+| 08-digits | 32 | **30** | 52 | 73 | 87 |
+| 09-word-frequency | 58 | **42** | 73 | 90 | 249 |
+| 10-sort-numbers | **20** | **20** | 43 | 39 | 141 |
+| 11-binary-search | 133 | 91 | 143 | **75** | 153 |
+| 12-matrix-multiply | 68 | **57** | 94 | 102 | 155 |
 | 13-temperature | 50 | **38** | 42 | 61 | 79 |
 | 14-shopping-cart | 122 | **109** | 110 | 160 | 147 |
 | 15-bank-account | 150 | **133** | 138 | 164 | 180 |
-| 16-json | **82** | 84 | 95 | - | - |
-| 17-palindromes | - | **34** | 49 | 60 | 152 |
-| 18-vowels | - | **28** | 42 | 57 | 96 |
-| 19-even-squares | - | **24** | 50 | 49 | 114 |
-| 20-csv-sum | - | **68** | 78 | 91 | 145 |
+| 16-json | **81** | 84 | 95 | - | - |
+| 17-palindromes | 37 | **34** | 49 | 60 | 152 |
+| 18-vowels | 33 | **28** | 42 | 57 | 96 |
+| 19-even-squares | **21** | 24 | 50 | 49 | 114 |
+| 20-csv-sum | 70 | **68** | 78 | 91 | 145 |
 | 21-units | 41 | **40** | 42 | 55 | 68 |
-| 22-hanoi | 87 | **74** | 82 | 95 | 108 |
-| 23-grades | 90 | **83** | 89 | 94 | 144 |
-| 24-triangle | 21 | **17** | 25 | 25 | 64 |
-| 25-stats | 86 | **43** | 66 | 84 | 152 |
-| 26-safe-divide | 78 | **66** | 72 | 82 | 130 |
-| 27-join-upper | 45 | **23** | 28 | 34 | 136 |
-| 28-text-stats | 58 | **36** | 50 | 59 | 155 |
+| 22-hanoi | 76 | **74** | 82 | 95 | 108 |
+| 23-grades | **82** | 83 | 89 | 94 | 144 |
+| 24-triangle | **15** | 17 | 25 | 25 | 64 |
+| 25-stats | **43** | **43** | 66 | 84 | 152 |
+| 26-safe-divide | **64** | 66 | 72 | 82 | 130 |
+| 27-join-upper | 24 | **23** | 28 | 34 | 136 |
+| 28-text-stats | 41 | **36** | 50 | 59 | 155 |
 
 ## Not expressible
 
 - **16-json** - Rust: The Rust standard library has no JSON parser; idiomatic code needs the serde_json crate, which plain rustc cannot build.
 - **16-json** - C: The C standard library has no JSON parser.
-- **17-palindromes** - Ahsare: Strings cannot be indexed, sliced, reversed or iterated character by character.
-- **18-vowels** - Ahsare: Strings cannot be iterated character by character, so individual letters cannot be inspected.
-- **19-even-squares** - Ahsare: Lists cannot grow (no append or list concatenation) and there are no anonymous functions, so a new list cannot be built from a loop or a filter/map.
-- **20-csv-sum** - Ahsare: There is no string-to-number conversion, so numeric fields of text input cannot be read.

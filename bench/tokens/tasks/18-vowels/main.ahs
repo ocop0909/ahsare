@@ -1,0 +1,2 @@
+let vowels = [c for c in "Programming in Ahsare".lower() if c in "aeiou"]
+print(len(vowels), "vowels")

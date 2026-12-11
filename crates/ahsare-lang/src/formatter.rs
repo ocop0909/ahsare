@@ -67,7 +67,10 @@ pub fn format_source(source: &str) -> String {
                 raw_stack.push(raw_indent);
             }
             // Dedent `else:` / `değilse:` / `elif` / `else if` if raw indent equals current level
-            if is_else_or_elif(trimmed) && raw_stack.len() > 1 && raw_indent < *raw_stack.last().unwrap_or(&0) {
+            if is_else_or_elif(trimmed)
+                && raw_stack.len() > 1
+                && raw_indent < *raw_stack.last().unwrap_or(&0)
+            {
                 raw_stack.pop();
             }
             raw_stack.len() - 1

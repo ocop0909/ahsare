@@ -20,9 +20,7 @@ pub use parser::{
 };
 pub use proof::{is_literal_dim, validate_signature, verify_shapes, ShapeProof};
 pub use reference::{compute_error_metrics, eval_ir_reference, NumericalErrorMetrics};
-pub use tokens::{
-    compare_tokens, count_llm_tokens, TokenSavingsReport, PYTORCH_HIGHLEVEL_FFN_REF,
-};
+pub use tokens::{compare_tokens, count_llm_tokens, TokenSavingsReport, PYTORCH_HIGHLEVEL_FFN_REF};
 
 /// Realistic PyTorch + Triton zero-alloc tiled RMSNorm + 2-bit packed ternary FFN reference.
 pub const PYTORCH_FFN_REF: &str = r#"import torch
@@ -247,10 +245,8 @@ fn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,H]:
         assert!(!c_code.contains("free("));
         assert!(c_code.contains("restrict"));
 
-        let out_path = std::env::temp_dir().join(format!(
-            "ahsare_ffn_v2_test_{}",
-            std::process::id()
-        ));
+        let out_path =
+            std::env::temp_dir().join(format!("ahsare_ffn_v2_test_{}", std::process::id()));
         let report = compile_and_run_bare_metal(&kernel, 8, 256, 512, &out_path)
             .expect("clang bare-metal compile and run should succeed");
 
@@ -322,10 +318,8 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
     #[test]
     fn bare_metal_handles_non_multiple_of_4_dims() {
         let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
-        let out_path = std::env::temp_dir().join(format!(
-            "ahsare_ffn_v2_odd_{}",
-            std::process::id()
-        ));
+        let out_path =
+            std::env::temp_dir().join(format!("ahsare_ffn_v2_odd_{}", std::process::id()));
         let report = compile_and_run_bare_metal(&kernel, 3, 65, 130, &out_path).unwrap();
         assert!(report.binary_size_bytes > 0);
         assert!(report.checksum.is_finite());
@@ -342,19 +336,15 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
         assert!(c_code.contains("ahsare_tmac_block64"));
         assert!(c_code.contains("volatile double iter_sink = 0.0;"));
 
-        let out_path = std::env::temp_dir().join(format!(
-            "ahsare_ffn_v2_iters_{}",
-            std::process::id()
-        ));
+        let out_path =
+            std::env::temp_dir().join(format!("ahsare_ffn_v2_iters_{}", std::process::id()));
         let single = compile_and_run_bare_metal(&kernel, 8, 256, 512, &out_path).unwrap();
-        let multi =
-            compile_and_run_bare_metal_iters(&kernel, 8, 256, 512, 25, &out_path).unwrap();
+        let multi = compile_and_run_bare_metal_iters(&kernel, 8, 256, 512, 25, &out_path).unwrap();
         assert!(multi.binary_size_bytes > 0);
         assert!(multi.checksum.is_finite() && multi.checksum != 0.0);
         assert!((single.checksum - multi.checksum).abs() < 1e-6);
 
-        let err = compile_and_run_bare_metal_iters(&kernel, 8, 256, 512, 0, &out_path)
-            .unwrap_err();
+        let err = compile_and_run_bare_metal_iters(&kernel, 8, 256, 512, 0, &out_path).unwrap_err();
         assert!(matches!(err, AiDslError::ClangFailed(_)));
 
         let _ = std::fs::remove_file(&multi.output_path);
@@ -364,14 +354,10 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
     fn bare_metal_clang_zero_warnings_avx2_and_portable() {
         let kernel = parse_ai_kernel(AHSARE_FFN_V2).unwrap();
         let c_code = emit_bare_metal_c(&kernel).unwrap();
-        let c_path = std::env::temp_dir().join(format!(
-            "ahsare_ffn_werror_{}.c",
-            std::process::id()
-        ));
-        let base_bin_path = std::env::temp_dir().join(format!(
-            "ahsare_ffn_werror_bin_{}",
-            std::process::id()
-        ));
+        let c_path =
+            std::env::temp_dir().join(format!("ahsare_ffn_werror_{}.c", std::process::id()));
+        let base_bin_path =
+            std::env::temp_dir().join(format!("ahsare_ffn_werror_bin_{}", std::process::id()));
         #[cfg(windows)]
         let bin_path = base_bin_path.with_extension("exe");
         #[cfg(not(windows))]
@@ -529,10 +515,8 @@ fn lin[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
         let diff_vs_silu = compute_error_metrics(&ref_out, &silu_ref);
         assert!(diff_vs_silu.max_abs_err > 0.1);
 
-        let out_path = std::env::temp_dir().join(format!(
-            "ahsare_diff_identity_{}",
-            std::process::id()
-        ));
+        let out_path =
+            std::env::temp_dir().join(format!("ahsare_diff_identity_{}", std::process::id()));
         let (report, c_out) =
             compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path).unwrap();
         assert_eq!(c_out.len(), batch * dim);
@@ -569,10 +553,8 @@ fn proj_sm[B,D,H](x:f16[B,D], w1:t158[D,H]) -> f16[B,H]:
         let ref_out = eval_ir_reference(&ir, &x, batch, dim, hidden, &w1, None).unwrap();
         assert_eq!(ref_out.len(), batch * hidden);
 
-        let out_path = std::env::temp_dir().join(format!(
-            "ahsare_diff_softmax_{}",
-            std::process::id()
-        ));
+        let out_path =
+            std::env::temp_dir().join(format!("ahsare_diff_softmax_{}", std::process::id()));
         let (report, c_out) =
             compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path).unwrap();
         // Regression check for #03: must produce all batch * hidden elements, NOT truncated to dim!
@@ -643,10 +625,8 @@ fn two_act[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
         let (x, w1, w2) = deterministic_test_inputs(batch, dim, hidden);
         let ref_out = eval_ir_reference(&ir, &x, batch, dim, hidden, &w1, Some(&w2)).unwrap();
 
-        let out_path = std::env::temp_dir().join(format!(
-            "ahsare_diff_two_act_{}",
-            std::process::id()
-        ));
+        let out_path =
+            std::env::temp_dir().join(format!("ahsare_diff_two_act_{}", std::process::id()));
         let (report, c_out) =
             compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path).unwrap();
         assert_eq!(c_out.len(), batch * dim);
@@ -684,10 +664,8 @@ fn two_act[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:
             let c_code = emit_bare_metal_c(&kernel).unwrap();
             assert!(c_code.contains(&format!("#define AHSARE_TILE {tile}")));
 
-            let out_path = std::env::temp_dir().join(format!(
-                "ahsare_tile_{tile}_{}",
-                std::process::id()
-            ));
+            let out_path =
+                std::env::temp_dir().join(format!("ahsare_tile_{tile}_{}", std::process::id()));
             let (report, outputs) =
                 compile_and_capture_bare_metal_outputs(&kernel, batch, dim, hidden, &out_path)
                     .unwrap();

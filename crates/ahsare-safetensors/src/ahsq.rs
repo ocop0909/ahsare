@@ -180,8 +180,11 @@ impl AhsqModel {
             ));
         }
 
-        let payload_len_u64 =
-            u64::from_le_bytes(bytes[manifest_end..payload_len_end].try_into().expect("8 bytes"));
+        let payload_len_u64 = u64::from_le_bytes(
+            bytes[manifest_end..payload_len_end]
+                .try_into()
+                .expect("8 bytes"),
+        );
         let payload_len = usize::try_from(payload_len_u64).map_err(|_| {
             SafeTensorError::InvalidAhsqFormat("payload length overflows usize".into())
         })?;
@@ -357,13 +360,14 @@ impl AhsqModel {
                     })?;
                 shape.push(d);
             }
-            let numel = shape.iter().try_fold(1usize, |acc, &d| acc.checked_mul(d)).ok_or_else(
-                || {
+            let numel = shape
+                .iter()
+                .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+                .ok_or_else(|| {
                     SafeTensorError::InvalidAhsqFormat(format!(
                         "shape product overflows usize for '{name}'"
                     ))
-                },
-            )?;
+                })?;
             let expected_bytes = numel.checked_mul(dtype.byte_size()).ok_or_else(|| {
                 SafeTensorError::InvalidAhsqFormat(format!(
                     "byte size overflows usize for '{name}'"
@@ -716,7 +720,10 @@ pub(crate) fn quantize_and_validate_layer(
     if info.shape.len() != 2 {
         return Err(SafeTensorError::InvalidTensorSpec {
             name: info.name.clone(),
-            detail: format!("only 2D tensors can be quantized, got shape {:?}", info.shape),
+            detail: format!(
+                "only 2D tensors can be quantized, got shape {:?}",
+                info.shape
+            ),
         });
     }
     let rows = info.shape[0];
@@ -731,12 +738,9 @@ pub(crate) fn quantize_and_validate_layer(
     let dense = DenseMatF32::new(rows, cols, f32_weights)?;
     let fp32_bytes = dense.memory_bytes();
 
-    let x = DenseMatF32::deterministic_init(
-        VAL_BATCH,
-        rows,
-        0x5A17_0001u64.wrapping_add(idx as u64),
-    )
-    .data;
+    let x =
+        DenseMatF32::deterministic_init(VAL_BATCH, rows, 0x5A17_0001u64.wrapping_add(idx as u64))
+            .data;
     let mut y_dense = vec![0.0_f32; VAL_BATCH * cols];
     let mut y_quant = vec![0.0_f32; VAL_BATCH * cols];
     dense.matmul(&x, VAL_BATCH, &mut y_dense)?;
@@ -1018,9 +1022,8 @@ pub(crate) fn encode_ahsq(
     let manifest = serde_json::to_vec(&manifest_json)
         .map_err(|e| SafeTensorError::InvalidJson(e.to_string()))?;
 
-    let manifest_len_u64 = u64::try_from(manifest.len()).map_err(|_| {
-        SafeTensorError::InvalidAhsqFormat("manifest length overflows u64".into())
-    })?;
+    let manifest_len_u64 = u64::try_from(manifest.len())
+        .map_err(|_| SafeTensorError::InvalidAhsqFormat("manifest length overflows u64".into()))?;
     if manifest_len_u64 > MAX_HEADER_LEN {
         return Err(SafeTensorError::InvalidHeaderLength(manifest_len_u64));
     }
@@ -1081,16 +1084,20 @@ fn expected_packed_byte_len(rows: usize, cols: usize) -> Option<usize> {
 /// Verifies that a (possibly hand-built) layer has consistent dimensions, scale count and
 /// packed length so that matmul kernels can index it without going out of bounds.
 fn validate_layer_consistency(layer: &AhsqQuantizedLayer) -> Result<(), SafeTensorError> {
-    let bad = |detail: String| SafeTensorError::InvalidAhsqFormat(format!("layer '{}' {detail}", layer.name));
+    let bad = |detail: String| {
+        SafeTensorError::InvalidAhsqFormat(format!("layer '{}' {detail}", layer.name))
+    };
     if layer.group_size == Some(0) {
         return Err(SafeTensorError::InvalidQuantizeOption(
             "group_size must be >= 1".into(),
         ));
     }
-    let numel = layer
-        .rows
-        .checked_mul(layer.cols)
-        .ok_or_else(|| bad(format!("dimensions {}x{} overflow usize", layer.rows, layer.cols)))?;
+    let numel = layer.rows.checked_mul(layer.cols).ok_or_else(|| {
+        bad(format!(
+            "dimensions {}x{} overflow usize",
+            layer.rows, layer.cols
+        ))
+    })?;
     let expected_scales = expected_scale_count(numel, layer.group_size);
     if layer.scales.len() != expected_scales {
         return Err(bad(format!(
@@ -1115,12 +1122,14 @@ fn check_payload_bounds(
     len: usize,
     payload_len: usize,
 ) -> Result<usize, SafeTensorError> {
-    let end = offset.checked_add(len).ok_or_else(|| SafeTensorError::InvalidOffsets {
-        name: name.to_string(),
-        start: offset,
-        end: usize::MAX,
-        payload_len,
-    })?;
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| SafeTensorError::InvalidOffsets {
+            name: name.to_string(),
+            start: offset,
+            end: usize::MAX,
+            payload_len,
+        })?;
     if end > payload_len {
         return Err(SafeTensorError::InvalidOffsets {
             name: name.to_string(),
@@ -1141,10 +1150,7 @@ fn json_str<'a>(
         .ok_or_else(|| SafeTensorError::InvalidAhsqFormat(format!("missing or non-string '{key}'")))
 }
 
-fn json_usize(
-    obj: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<usize, SafeTensorError> {
+fn json_usize(obj: &serde_json::Map<String, Value>, key: &str) -> Result<usize, SafeTensorError> {
     obj.get(key)
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok())
@@ -1214,11 +1220,9 @@ mod tests {
         }
         let st = encode_safetensors(&[("w", TensorDType::F32, &[rows, cols], &raw)]);
 
-        let (ahsq_bytes, report) = quantize_safetensors_to_ahsq(
-            &st,
-            QuantizeOptions::with_group_size(Some(group_size)),
-        )
-        .unwrap();
+        let (ahsq_bytes, report) =
+            quantize_safetensors_to_ahsq(&st, QuantizeOptions::with_group_size(Some(group_size)))
+                .unwrap();
         assert_eq!(report.layers.len(), 1);
         let model = AhsqModel::load(&ahsq_bytes).unwrap();
         let layer = &model.quantized_layers()[0];
@@ -1356,9 +1360,12 @@ mod tests {
     fn integer_dtypes_roundtrip_through_ahsq_bytes_exactly() {
         for dtype in TensorDType::ALL {
             let numel = 5usize;
-            let raw: Vec<u8> = (0..numel * dtype.byte_size()).map(|i| (i * 13 + 1) as u8).collect();
+            let raw: Vec<u8> = (0..numel * dtype.byte_size())
+                .map(|i| (i * 13 + 1) as u8)
+                .collect();
             let st = encode_safetensors(&[("t", dtype, &[numel], &raw)]);
-            let (ahsq_bytes, _) = quantize_safetensors_to_ahsq(&st, QuantizeOptions::default()).unwrap();
+            let (ahsq_bytes, _) =
+                quantize_safetensors_to_ahsq(&st, QuantizeOptions::default()).unwrap();
             let model = AhsqModel::load(&ahsq_bytes).unwrap();
             let p = model.get_preserved_tensor("t").unwrap();
             assert_eq!((p.dtype, p.raw_bytes.as_slice()), (dtype, raw.as_slice()));
@@ -1438,11 +1445,19 @@ mod tests {
             preserved_entry("e2", "I64", "[2,0]", 8, 0),
         );
         assert_eq!(
-            AhsqModel::load(&build_ahsq(&adjacent, &payload)).unwrap().preserved_tensors().len(),
+            AhsqModel::load(&build_ahsq(&adjacent, &payload))
+                .unwrap()
+                .preserved_tensors()
+                .len(),
             4
         );
         // Beyond the payload, and offset + len overflowing usize.
-        for (offset, len) in [(6usize, 4usize), (9, 0), (usize::MAX, 1), (usize::MAX - 1, 4)] {
+        for (offset, len) in [
+            (6usize, 4usize),
+            (9, 0),
+            (usize::MAX, 1),
+            (usize::MAX - 1, 4),
+        ] {
             let tail = format!(
                 r#""quantized_layers":[],"preserved_tensors":[{}]"#,
                 preserved_entry("a", "U8", &format!("[{len}]"), offset, len),
@@ -1462,7 +1477,11 @@ mod tests {
         );
         assert!(matches!(
             AhsqModel::load(&build_ahsq(&mismatch, &payload)).unwrap_err(),
-            SafeTensorError::ByteLengthMismatch { expected: 8, found: 4, .. }
+            SafeTensorError::ByteLengthMismatch {
+                expected: 8,
+                found: 4,
+                ..
+            }
         ));
         // Shape product overflow.
         let shape_overflow = format!(
@@ -1504,7 +1523,10 @@ mod tests {
             layer(4, 8, "-1", 4, 8),
             layer(usize::MAX, 2, "null", 4, 8),
         ] {
-            assert!(AhsqModel::load(&build_ahsq(&tail, &payload)).is_err(), "{tail}");
+            assert!(
+                AhsqModel::load(&build_ahsq(&tail, &payload)).is_err(),
+                "{tail}"
+            );
         }
         // Group-wise: 4x8 = 32 elements, group 5 -> 7 scales = 28 bytes.
         assert!(AhsqModel::load(&build_ahsq(&layer(4, 8, "5", 28, 8), &payload)).is_ok());
@@ -1522,7 +1544,10 @@ mod tests {
         // Huge claimed dimension with zero columns costs nothing and does not panic.
         let huge = layer(1 << 60, 0, "null", 4, 0);
         let m = AhsqModel::load(&build_ahsq(&huge, &payload)).unwrap();
-        assert!(m.forward_linear("l", &[], 0).is_err() || m.forward_linear("l", &[], 0).unwrap().is_empty());
+        assert!(
+            m.forward_linear("l", &[], 0).is_err()
+                || m.forward_linear("l", &[], 0).unwrap().is_empty()
+        );
         assert!(m.forward_linear("l", &[], 2).is_err());
     }
 

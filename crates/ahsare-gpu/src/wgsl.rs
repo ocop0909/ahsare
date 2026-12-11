@@ -342,8 +342,8 @@ pub fn emit_wgsl_shader(kernel: &AiKernel) -> Result<String, GpuError> {
         dispatch_plan = dispatch_plan,
     );
 
-    let needs_softmax =
-        plan.act1 == Activation::Softmax || (plan.projection_count == 2 && plan.act2 == Activation::Softmax);
+    let needs_softmax = plan.act1 == Activation::Softmax
+        || (plan.projection_count == 2 && plan.act2 == Activation::Softmax);
     if needs_softmax {
         let _ = writeln!(shader, "var<workgroup> smem: array<f32, 64>;\n");
     }

@@ -43,11 +43,7 @@ fn compute_latency_stats(samples: &[u64]) -> LatencyStats {
     sorted.sort_unstable();
     let n = sorted.len();
 
-    let pct_idx = |pct: usize| -> usize {
-        ((n * pct).div_ceil(100))
-            .saturating_sub(1)
-            .min(n - 1)
-    };
+    let pct_idx = |pct: usize| -> usize { ((n * pct).div_ceil(100)).saturating_sub(1).min(n - 1) };
 
     let min_us = sorted[0];
     let max_us = sorted[n - 1];
@@ -272,10 +268,7 @@ fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue,
     Err(GpuError::DeviceCreation(last_err))
 }
 
-fn read_buffer_blocking(
-    device: &wgpu::Device,
-    buffer: &wgpu::Buffer,
-) -> Result<Vec<u8>, GpuError> {
+fn read_buffer_blocking(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>, GpuError> {
     let slice = buffer.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |res| {
@@ -437,8 +430,14 @@ pub fn run_kernel_wgsl_benchmark(
         &device.limits(),
         &[
             ("input buffer x", x_byte_len),
-            ("packed weight buffer w1", byte_len_of::<u32>(w1_word_count, "w1 buffer")?),
-            ("packed weight buffer w2", byte_len_of::<u32>(w2_word_count, "w2 buffer")?),
+            (
+                "packed weight buffer w1",
+                byte_len_of::<u32>(w1_word_count, "w1 buffer")?,
+            ),
+            (
+                "packed weight buffer w2",
+                byte_len_of::<u32>(w2_word_count, "w2 buffer")?,
+            ),
             ("output buffer", out_byte_len),
             ("hidden activation buffer", hidden_byte_len),
         ],
@@ -629,7 +628,9 @@ pub fn run_kernel_wgsl_benchmark(
     let mut gpu_samples_ns: Vec<u64> = Vec::new();
     if let Some((_, _, read_buf)) = timestamp_resources.as_ref() {
         let period_ns = f64::from(queue.get_timestamp_period());
-        guarded(&device, "timestamp query dispatch", || dispatch_kernel(true))?;
+        guarded(&device, "timestamp query dispatch", || {
+            dispatch_kernel(true)
+        })?;
         read_buffer_blocking(&device, read_buf)?;
         for _ in 0..TIMED_ITERS {
             dispatch_kernel(true);
@@ -738,7 +739,7 @@ pub fn run_wgsl_gpu_benchmark(
     x: &[f32],
     batch: usize,
 ) -> Result<GpuRunReport, GpuError> {
-    let kernel = parse_ai_kernel(AHSARE_FFN_V2)
-        .map_err(|e| GpuError::UnsupportedPipeline(e.to_string()))?;
+    let kernel =
+        parse_ai_kernel(AHSARE_FFN_V2).map_err(|e| GpuError::UnsupportedPipeline(e.to_string()))?;
     run_kernel_wgsl_benchmark(&kernel, w1, Some(w2), x, batch)
 }

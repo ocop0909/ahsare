@@ -47,7 +47,11 @@ impl McpLimits {
     /// Effective `.safetensors` size limit: `AHSARE_MCP_MAX_FILE_BYTES` when it is set to a
     /// positive integer, otherwise [`Self::MAX_FILE_BYTES`]. Never above 16 GiB.
     pub fn max_file_bytes() -> u64 {
-        env_limit("AHSARE_MCP_MAX_FILE_BYTES", Self::MAX_FILE_BYTES, 16 * 1024 * 1024 * 1024)
+        env_limit(
+            "AHSARE_MCP_MAX_FILE_BYTES",
+            Self::MAX_FILE_BYTES,
+            16 * 1024 * 1024 * 1024,
+        )
     }
 
     /// Effective request-line limit: `AHSARE_MCP_MAX_LINE_BYTES` when it is set to a positive
@@ -124,7 +128,11 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
         Some("2.0") => {}
         _ => {
             return id.map(|req_id| {
-                jsonrpc_error(req_id, -32600, "Invalid Request: missing or invalid jsonrpc \"2.0\"")
+                jsonrpc_error(
+                    req_id,
+                    -32600,
+                    "Invalid Request: missing or invalid jsonrpc \"2.0\"",
+                )
             });
         }
     }
@@ -447,7 +455,11 @@ fn tool_verify_kernel(args: &Value) -> Value {
     let tile_sram_bytes = kernel.tile_size * std::mem::size_of::<f32>();
 
     let mut text = String::new();
-    let _ = writeln!(text, "Kernel Verified: {} (verified={})", kernel.name, proof.verified);
+    let _ = writeln!(
+        text,
+        "Kernel Verified: {} (verified={})",
+        kernel.name, proof.verified
+    );
     let _ = writeln!(
         text,
         "Directives: bare={}, noalloc={}, tile_size={} ({} bytes f32 SRAM)",
@@ -605,16 +617,28 @@ fn ensure_all_finite(label: &str, data: &[f32]) -> Result<(), String> {
 
 fn tool_benchmark_matrix(args: &Value) -> Value {
     let Some(batch) = get_positive_usize(args, "batch") else {
-        return mcp_tool_result("Argument 'batch' must be a positive integer >= 1".into(), true);
+        return mcp_tool_result(
+            "Argument 'batch' must be a positive integer >= 1".into(),
+            true,
+        );
     };
     let Some(dim) = get_positive_usize(args, "dim") else {
-        return mcp_tool_result("Argument 'dim' must be a positive integer >= 1".into(), true);
+        return mcp_tool_result(
+            "Argument 'dim' must be a positive integer >= 1".into(),
+            true,
+        );
     };
     let Some(hidden) = get_positive_usize(args, "hidden") else {
-        return mcp_tool_result("Argument 'hidden' must be a positive integer >= 1".into(), true);
+        return mcp_tool_result(
+            "Argument 'hidden' must be a positive integer >= 1".into(),
+            true,
+        );
     };
     let Some(rank) = get_positive_usize(args, "rank") else {
-        return mcp_tool_result("Argument 'rank' must be a positive integer >= 1".into(), true);
+        return mcp_tool_result(
+            "Argument 'rank' must be a positive integer >= 1".into(),
+            true,
+        );
     };
 
     if let Err(msg) = validate_benchmark_limits(batch, dim, hidden, rank) {
@@ -842,8 +866,9 @@ fn load_sandboxed_safetensors(raw_path: &str) -> Result<(String, Vec<u8>), Strin
         requested.to_path_buf()
     };
 
-    let canon_path = std::fs::canonicalize(&candidate)
-        .map_err(|_| "Access denied or safetensors file not found within allowed MCP root".to_string())?;
+    let canon_path = std::fs::canonicalize(&candidate).map_err(|_| {
+        "Access denied or safetensors file not found within allowed MCP root".to_string()
+    })?;
 
     if !canon_path.starts_with(&canon_root) {
         return Err("Access denied: requested path escapes allowed MCP root".to_string());
@@ -1005,7 +1030,10 @@ mod tests {
         let resp = handle_jsonrpc_line(init_req).expect("initialize must respond");
         let parsed: Value = serde_json::from_str(&resp).unwrap();
         let res = parsed.get("result").unwrap();
-        assert_eq!(res.get("protocolVersion").and_then(Value::as_str), Some("2024-11-05"));
+        assert_eq!(
+            res.get("protocolVersion").and_then(Value::as_str),
+            Some("2024-11-05")
+        );
         assert!(res.get("capabilities").unwrap().get("tools").is_some());
         let info = res.get("serverInfo").unwrap();
         assert_eq!(info.get("name").and_then(Value::as_str), Some("ahsare-mcp"));
@@ -1017,7 +1045,8 @@ mod tests {
         let notif = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         assert_eq!(handle_jsonrpc_line(notif), None);
 
-        let generic_notif = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#;
+        let generic_notif =
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#;
         assert_eq!(handle_jsonrpc_line(generic_notif), None);
 
         assert_eq!(handle_jsonrpc_line("   \t  "), None);
@@ -1304,12 +1333,18 @@ mod tests {
             read_bounded_line(&mut input, 4).unwrap(),
             Some(RequestLine::Line(b"abcd".to_vec()))
         );
-        assert_eq!(read_bounded_line(&mut input, 4).unwrap(), Some(RequestLine::TooLong));
+        assert_eq!(
+            read_bounded_line(&mut input, 4).unwrap(),
+            Some(RequestLine::TooLong)
+        );
         assert_eq!(
             read_bounded_line(&mut input, 4).unwrap(),
             Some(RequestLine::Line(b"xy".to_vec()))
         );
-        assert_eq!(read_bounded_line(&mut input, 4).unwrap(), Some(RequestLine::Line(Vec::new())));
+        assert_eq!(
+            read_bounded_line(&mut input, 4).unwrap(),
+            Some(RequestLine::Line(Vec::new()))
+        );
         assert_eq!(
             read_bounded_line(&mut input, 4).unwrap(),
             Some(RequestLine::Line(b"last".to_vec()))
@@ -1321,7 +1356,10 @@ mod tests {
         let mut stream = huge.clone();
         stream.extend_from_slice(b"\nok\n");
         let mut small_buf = io::BufReader::with_capacity(16, io::Cursor::new(stream));
-        assert_eq!(read_bounded_line(&mut small_buf, 64).unwrap(), Some(RequestLine::TooLong));
+        assert_eq!(
+            read_bounded_line(&mut small_buf, 64).unwrap(),
+            Some(RequestLine::TooLong)
+        );
         assert_eq!(
             read_bounded_line(&mut small_buf, 64).unwrap(),
             Some(RequestLine::Line(b"ok".to_vec()))
@@ -1334,7 +1372,8 @@ mod tests {
         session.push(b'\n');
         session.extend_from_slice(&[0xff, 0xfe, b'\n']);
         session.extend_from_slice(b"{not json\n");
-        session.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+        session
+            .extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
         session.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}");
         let mut output = Vec::new();
         serve(io::Cursor::new(session), &mut output).unwrap();
@@ -1344,9 +1383,16 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(responses.len(), 4, "notification must not be answered");
-        let code = |v: &Value| v.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64);
+        let code = |v: &Value| {
+            v.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_i64)
+        };
         assert_eq!(code(&responses[0]), Some(-32600));
-        assert!(responses[0]["error"]["message"].as_str().unwrap().contains("byte limit"));
+        assert!(responses[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("byte limit"));
         assert_eq!(code(&responses[1]), Some(-32700));
         assert_eq!(code(&responses[2]), Some(-32700));
         assert_eq!(responses[3]["id"], json!(7));
@@ -1358,9 +1404,17 @@ mod tests {
         assert_eq!(parse_limit(None, 10, 100), 10);
         assert_eq!(parse_limit(Some("25"), 10, 100), 25);
         assert_eq!(parse_limit(Some(" 25 "), 10, 100), 25);
-        assert_eq!(parse_limit(Some("1000"), 10, 100), 100, "clamped to the hard maximum");
+        assert_eq!(
+            parse_limit(Some("1000"), 10, 100),
+            100,
+            "clamped to the hard maximum"
+        );
         for bad in ["0", "-5", "abc", "", "1e3", "18446744073709551616"] {
-            assert_eq!(parse_limit(Some(bad), 10, 100), 10, "`{bad}` must fall back");
+            assert_eq!(
+                parse_limit(Some(bad), 10, 100),
+                10,
+                "`{bad}` must fall back"
+            );
         }
     }
 
@@ -1402,10 +1456,16 @@ mod tests {
         let huge_source = " ".repeat(McpLimits::MAX_SOURCE_BYTES + 1);
         for (name, args) in [
             ("ahsare_verify_kernel", json!({ "source": huge_source })),
-            ("ahsare_compile_kernel", json!({ "source": huge_source, "target": "c99" })),
+            (
+                "ahsare_compile_kernel",
+                json!({ "source": huge_source, "target": "c99" }),
+            ),
         ] {
             let (text, is_error) = call(name, args);
-            assert!(is_error && text.contains("exceeds maximum limit"), "{name}: {text}");
+            assert!(
+                is_error && text.contains("exceeds maximum limit"),
+                "{name}: {text}"
+            );
         }
 
         // Shapes line up, but the kernel returns an integer tensor from a float pipeline:
@@ -1416,8 +1476,10 @@ mod tests {
 
         // A weight format the C99 generator does not implement is an error, never ternary code.
         let sparse = "@tile(64) fn k[B,D,H](x:f32[B,D], w1:sp24[D,H]) -> f32[B,H]: rms(x) |> w1";
-        let (text, is_error) =
-            call("ahsare_compile_kernel", json!({ "source": sparse, "target": "c99" }));
+        let (text, is_error) = call(
+            "ahsare_compile_kernel",
+            json!({ "source": sparse, "target": "c99" }),
+        );
         assert!(is_error && text.contains("C99 codegen failed"), "{text}");
         let (text, is_error) = call("ahsare_verify_kernel", json!({ "source": sparse }));
         assert!(!is_error, "sp24 kernels still verify: {text}");
@@ -1428,27 +1490,51 @@ mod tests {
         let bad_json = handle_jsonrpc_line("{not valid json").unwrap();
         let parsed: Value = serde_json::from_str(&bad_json).unwrap();
         assert_eq!(parsed.get("id").unwrap(), &Value::Null);
-        assert_eq!(parsed.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32700));
+        assert_eq!(
+            parsed
+                .get("error")
+                .unwrap()
+                .get("code")
+                .and_then(Value::as_i64),
+            Some(-32700)
+        );
 
-        let unknown_method = handle_jsonrpc_line(
-            r#"{"jsonrpc":"2.0","id":99,"method":"resources/list"}"#,
-        )
-        .unwrap();
+        let unknown_method =
+            handle_jsonrpc_line(r#"{"jsonrpc":"2.0","id":99,"method":"resources/list"}"#).unwrap();
         let parsed_unk: Value = serde_json::from_str(&unknown_method).unwrap();
-        assert_eq!(parsed_unk.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32601));
+        assert_eq!(
+            parsed_unk
+                .get("error")
+                .unwrap()
+                .get("code")
+                .and_then(Value::as_i64),
+            Some(-32601)
+        );
 
         let unknown_tool = handle_jsonrpc_line(
             r#"{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}"#,
         )
         .unwrap();
         let parsed_tool: Value = serde_json::from_str(&unknown_tool).unwrap();
-        assert_eq!(parsed_tool.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32602));
+        assert_eq!(
+            parsed_tool
+                .get("error")
+                .unwrap()
+                .get("code")
+                .and_then(Value::as_i64),
+            Some(-32602)
+        );
 
-        let bad_version = handle_jsonrpc_line(
-            r#"{"jsonrpc":"1.0","id":101,"method":"tools/list"}"#,
-        )
-        .unwrap();
+        let bad_version =
+            handle_jsonrpc_line(r#"{"jsonrpc":"1.0","id":101,"method":"tools/list"}"#).unwrap();
         let parsed_ver: Value = serde_json::from_str(&bad_version).unwrap();
-        assert_eq!(parsed_ver.get("error").unwrap().get("code").and_then(Value::as_i64), Some(-32600));
+        assert_eq!(
+            parsed_ver
+                .get("error")
+                .unwrap()
+                .get("code")
+                .and_then(Value::as_i64),
+            Some(-32600)
+        );
     }
 }

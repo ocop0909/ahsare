@@ -406,8 +406,12 @@ let z = x + y
                 "interpreter execution was non-deterministic for input #{idx}"
             );
 
-            let trace_a = trace_source(src).map(|r| r.return_value.to_string()).map_err(|e| format!("{e:?}"));
-            let trace_b = trace_source(src).map(|r| r.return_value.to_string()).map_err(|e| format!("{e:?}"));
+            let trace_a = trace_source(src)
+                .map(|r| r.return_value.to_string())
+                .map_err(|e| format!("{e:?}"));
+            let trace_b = trace_source(src)
+                .map(|r| r.return_value.to_string())
+                .map_err(|e| format!("{e:?}"));
             assert_eq!(
                 trace_a, trace_b,
                 "trace_source execution was non-deterministic for input #{idx}"

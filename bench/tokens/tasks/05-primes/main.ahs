@@ -1,17 +1,5 @@
-fn is_prime(n: Int) -> Bool:
-    if n < 2:
-        return false
-    var d = 2
-    while d * d <= n:
-        if n % d == 0:
-            return false
-        d += 1
-    return true
+fn is_prime(n):
+    return n >= 2 and len([d for d in 2..n if d * d <= n and n % d == 0]) == 0
 
-var count = 0
-var line = ""
-for n in 2..100:
-    if is_prime(n):
-        count += 1
-        line += " {n}"
-println("{count} primes:{line}")
+let primes = [n for n in 2..100 if is_prime(n)]
+print("{len(primes)} primes:", primes.join(" "))

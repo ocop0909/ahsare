@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 /// Seven-element dimensional exponent vector:
 /// `[Length/Meter, Mass/Kilogram, Time/Second, Current/Ampere, Temp/Kelvin, Currency/USD, Info/Byte]`.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default, Serialize, Deserialize,
+)]
 pub struct DimVec(pub [i8; 7]);
 
 impl DimVec {

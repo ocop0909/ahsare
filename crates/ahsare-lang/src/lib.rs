@@ -11,6 +11,7 @@ mod interpreter;
 mod lexer;
 mod lower;
 mod parser;
+mod stdlib;
 mod tracer;
 mod ui;
 mod value;
@@ -26,6 +27,9 @@ pub use value::Value;
 
 #[cfg(test)]
 mod fuzz_tests;
+
+#[cfg(test)]
+mod stdlib_tests;
 
 #[cfg(test)]
 mod tests;

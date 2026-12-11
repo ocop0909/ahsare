@@ -278,7 +278,10 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> Result<String, AiDslError> {
         c,
         "                        ahsare_tmac_block64(luts_x, W1_ROW_PAIRS, w1_packed + blk * 32 * W1_ROW_PAIRS, tile_i32);"
     );
-    let _ = writeln!(c, "                        for (int t = 0; t < h_len; ++t) {{");
+    let _ = writeln!(
+        c,
+        "                        for (int t = 0; t < h_len; ++t) {{"
+    );
     let _ = writeln!(
         c,
         "                            h_row[h0 + t] = (float)tile_i32[t] * w1_deq;"
@@ -327,7 +330,10 @@ pub fn emit_bare_metal_c(kernel: &AiKernel) -> Result<String, AiDslError> {
             c,
             "                        ahsare_tmac_block64(luts_h, W2_ROW_PAIRS, w2_packed + db * 32 * W2_ROW_PAIRS, out_i32);"
         );
-        let _ = writeln!(c, "                        for (int d = 0; d < d_len; ++d) {{");
+        let _ = writeln!(
+            c,
+            "                        for (int d = 0; d < d_len; ++d) {{"
+        );
         let _ = writeln!(
             c,
             "                            out_row[d0 + d] = (float)out_i32[d] * w2_deq;"
@@ -517,15 +523,9 @@ fn emit_apply_activations(
                     "{pad}for (int a0 = 0; a0 < {len_expr}; a0 += AHSARE_TILE) {{"
                 );
                 let _ = writeln!(c, "{pad}    int a_end = a0 + AHSARE_TILE;");
-                let _ = writeln!(
-                    c,
-                    "{pad}    if (a_end > {len_expr}) a_end = {len_expr};"
-                );
+                let _ = writeln!(c, "{pad}    if (a_end > {len_expr}) a_end = {len_expr};");
                 let _ = writeln!(c, "{pad}    for (int a = a0; a < a_end; ++a) {{");
-                let _ = writeln!(
-                    c,
-                    "{pad}        {buf_name}[a] = {helper}({buf_name}[a]);"
-                );
+                let _ = writeln!(c, "{pad}        {buf_name}[a] = {helper}({buf_name}[a]);");
                 let _ = writeln!(c, "{pad}    }}");
                 let _ = writeln!(c, "{pad}}}");
             }
@@ -534,10 +534,7 @@ fn emit_apply_activations(
 }
 
 fn emit_tmac_helpers(c: &mut String) {
-    let _ = writeln!(
-        c,
-        "static inline float ahsare_tmac_quantize_kpair_luts("
-    );
+    let _ = writeln!(c, "static inline float ahsare_tmac_quantize_kpair_luts(");
     let _ = writeln!(c, "    const float * restrict x_vals,");
     let _ = writeln!(c, "    int len,");
     let _ = writeln!(c, "    int8_t (* restrict luts)[16]");
@@ -631,10 +628,7 @@ fn emit_tmac_helpers(c: &mut String) {
         c,
         "            __m256i w = _mm256_loadu_si256((const __m256i *)(const void *)(w_blk + (off + k) * 32));"
     );
-    let _ = writeln!(
-        c,
-        "            __m256i lo = _mm256_and_si256(w, mask_0f);"
-    );
+    let _ = writeln!(c, "            __m256i lo = _mm256_and_si256(w, mask_0f);");
     let _ = writeln!(
         c,
         "            __m256i hi = _mm256_and_si256(_mm256_srli_epi16(w, 4), mask_0f);"
@@ -749,7 +743,10 @@ fn emit_tmac_helpers(c: &mut String) {
     let _ = writeln!(c, "            acc[j] = vdupq_n_s16(0);");
     let _ = writeln!(c, "        }}");
     let _ = writeln!(c, "        for (int k = 0; k < chunk; ++k) {{");
-    let _ = writeln!(c, "            int8x16_t lut_vec = vld1q_s8(luts[off + k]);");
+    let _ = writeln!(
+        c,
+        "            int8x16_t lut_vec = vld1q_s8(luts[off + k]);"
+    );
     let _ = writeln!(
         c,
         "            const uint8_t * restrict wp = w_blk + (off + k) * 32;"
@@ -793,10 +790,16 @@ fn emit_tmac_helpers(c: &mut String) {
     let _ = writeln!(c, "    }}");
     let _ = writeln!(c, "    for (int g = 0; g < row_pairs; ++g) {{");
     let _ = writeln!(c, "        const int8_t * restrict lut = luts[g];");
-    let _ = writeln!(c, "        const uint8_t * restrict w_row = w_blk + g * 32;");
+    let _ = writeln!(
+        c,
+        "        const uint8_t * restrict w_row = w_blk + g * 32;"
+    );
     let _ = writeln!(c, "        for (int i = 0; i < 32; ++i) {{");
     let _ = writeln!(c, "            uint8_t byte = w_row[i];");
-    let _ = writeln!(c, "            acc_out[i]      += (int32_t)lut[byte & 0x0Fu];");
+    let _ = writeln!(
+        c,
+        "            acc_out[i]      += (int32_t)lut[byte & 0x0Fu];"
+    );
     let _ = writeln!(c, "            acc_out[i + 32] += (int32_t)lut[byte >> 4];");
     let _ = writeln!(c, "        }}");
     let _ = writeln!(c, "    }}");
@@ -1051,14 +1054,19 @@ fn compile_and_exec(
     }
 
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let c_path = std::env::temp_dir().join(format!(
-        "ahsare_ai_dsl_{}_{}.c",
-        std::process::id(),
-        unique
-    ));
+    let c_path =
+        std::env::temp_dir().join(format!("ahsare_ai_dsl_{}_{}.c", std::process::id(), unique));
     std::fs::write(&c_path, &c_src)?;
 
-    let compile_res = run_clang(&c_path, &final_output, batch, dim, hidden, iters, dump_outputs);
+    let compile_res = run_clang(
+        &c_path,
+        &final_output,
+        batch,
+        dim,
+        hidden,
+        iters,
+        dump_outputs,
+    );
     let _ = std::fs::remove_file(&c_path);
     compile_res?;
 
@@ -1148,9 +1156,9 @@ fn run_clang(
         cmd.arg("-lm");
     }
 
-    let output = cmd.output().map_err(|e| {
-        AiDslError::ClangFailed(format!("failed to spawn `clang`: {e}"))
-    })?;
+    let output = cmd
+        .output()
+        .map_err(|e| AiDslError::ClangFailed(format!("failed to spawn `clang`: {e}")))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1163,7 +1171,10 @@ fn run_clang(
     Ok(())
 }
 
-fn parse_run_stdout(stdout: &str, capture_outputs: bool) -> Result<(u64, f64, Vec<f32>), AiDslError> {
+fn parse_run_stdout(
+    stdout: &str,
+    capture_outputs: bool,
+) -> Result<(u64, f64, Vec<f32>), AiDslError> {
     let mut elapsed_us: Option<u64> = None;
     let mut checksum: Option<f64> = None;
     let mut outputs = Vec::new();

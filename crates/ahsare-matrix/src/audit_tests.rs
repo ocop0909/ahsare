@@ -84,14 +84,22 @@ fn check_exact(rows: usize, cols: usize, batch: usize, seed: u64) {
     assert_eq!(bm.packed.len(), bitmat::packed_byte_len(rows, cols));
     for r in 0..rows {
         for c in 0..cols {
-            assert_eq!(bm.get(r, c), w[r * cols + c], "get({r},{c}) of {rows}x{cols}");
+            assert_eq!(
+                bm.get(r, c),
+                w[r * cols + c],
+                "get({r},{c}) of {rows}x{cols}"
+            );
         }
     }
     let x = int_x(batch, rows, seed ^ 0x55);
     let expected = ref_int(&w, &x, batch, rows, cols, 0.5);
     let mut out = vec![7.0f32; batch * cols];
     bm.matmul_add_only(&x, batch, &mut out).unwrap();
-    assert_eq!(bits(&out), bits(&expected), "add_only {rows}x{cols} b{batch}");
+    assert_eq!(
+        bits(&out),
+        bits(&expected),
+        "add_only {rows}x{cols} b{batch}"
+    );
     let mut out = vec![7.0f32; batch * cols];
     bm.matmul_tmac_simd(&x, batch, &mut out).unwrap();
     assert_eq!(bits(&out), bits(&expected), "tmac {rows}x{cols} b{batch}");
@@ -130,7 +138,14 @@ fn audit_boundary_matrix_exact_integer_squares() {
 fn audit_boundary_matrix_float_tolerance() {
     // add_only vs f64 reference: f32 accumulation error <= 1e-5 * (rows * max|x|) * scale + 1e-6.
     // tmac vs f64 reference: additionally 0.5 * x_scale (activation rounding) per row.
-    for &(rows, cols) in &[(1usize, 1usize), (3, 65), (17, 63), (65, 129), (257, 33), (1025, 65)] {
+    for &(rows, cols) in &[
+        (1usize, 1usize),
+        (3, 65),
+        (17, 63),
+        (65, 129),
+        (257, 33),
+        (1025, 65),
+    ] {
         for &batch in &[1usize, 3] {
             let w = ternary(rows * cols, 11 + rows as u64);
             let scale = 0.37f32;
@@ -144,14 +159,22 @@ fn audit_boundary_matrix_float_tolerance() {
             bm.matmul_tmac_simd(&x, batch, &mut t).unwrap();
 
             for b in 0..batch {
-                let absmax = x[b * rows..(b + 1) * rows].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                let absmax = x[b * rows..(b + 1) * rows]
+                    .iter()
+                    .fold(0.0f32, |m, v| m.max(v.abs()));
                 let x_scale = absmax / 63.0;
                 let tol_a = 1e-5 * rows as f64 * absmax as f64 * scale as f64 + 1e-6;
                 let tol_t = tol_a + 0.5 * x_scale as f64 * rows as f64 * scale as f64 * 1.001;
                 for c in 0..cols {
                     let i = b * cols + c;
-                    assert!((a[i] as f64 - reference[i]).abs() <= tol_a, "add_only {rows}x{cols} @{i}");
-                    assert!((t[i] as f64 - reference[i]).abs() <= tol_t, "tmac {rows}x{cols} @{i}");
+                    assert!(
+                        (a[i] as f64 - reference[i]).abs() <= tol_a,
+                        "add_only {rows}x{cols} @{i}"
+                    );
+                    assert!(
+                        (t[i] as f64 - reference[i]).abs() <= tol_t,
+                        "tmac {rows}x{cols} @{i}"
+                    );
                 }
             }
         }
@@ -172,7 +195,11 @@ fn audit_i16_accumulator_no_overflow_large_rows() {
                 let expected = 63.0 * rows as f32 * sign as f32;
                 let mut out = vec![0.0f32; batch * cols];
                 bm.matmul_tmac_simd(&x, batch, &mut out).unwrap();
-                assert!(out.iter().all(|&v| v == expected), "rows {rows} sign {sign} batch {batch}: {:?}", &out[..3]);
+                assert!(
+                    out.iter().all(|&v| v == expected),
+                    "rows {rows} sign {sign} batch {batch}: {:?}",
+                    &out[..3]
+                );
                 let mut out = vec![0.0f32; batch * cols];
                 bm.matmul_add_only(&x, batch, &mut out).unwrap();
                 assert!(out.iter().all(|&v| v == expected));
@@ -195,7 +222,13 @@ fn audit_all_zero_all_pos_all_neg() {
         for &fill in &[0.0f32, 2.5, -2.5] {
             let w = vec![fill; rows * cols];
             let bm = BitMat158::from_f32_absmean(&w, rows, cols).unwrap();
-            let sign = if fill > 0.0 { 1i8 } else if fill < 0.0 { -1 } else { 0 };
+            let sign = if fill > 0.0 {
+                1i8
+            } else if fill < 0.0 {
+                -1
+            } else {
+                0
+            };
             for r in 0..rows {
                 for c in 0..cols {
                     assert_eq!(bm.get(r, c), sign);
@@ -235,7 +268,8 @@ fn audit_empty_matrices() {
         assert!(out.iter().all(|&v| v == 0.0));
         let sp = SparseZeroSkipMat::from_threshold(&[], rows, cols, 0.0).unwrap();
         let mut out = vec![9.0f32; 2 * cols];
-        sp.matmul_zero_skip(&vec![1.0; 2 * rows], 2, &mut out).unwrap();
+        sp.matmul_zero_skip(&vec![1.0; 2 * rows], 2, &mut out)
+            .unwrap();
         assert!(out.iter().all(|&v| v == 0.0));
         assert_eq!(sp.sparsity_ratio(), 0.0);
     }
@@ -291,7 +325,10 @@ fn audit_quantize_rejects_non_finite_weights() {
         let mut w = vec![0.5f32; 12];
         w[7] = bad;
         assert!(
-            matches!(BitMat158::from_f32_absmean(&w, 3, 4), Err(MatrixError::NonFinite(_))),
+            matches!(
+                BitMat158::from_f32_absmean(&w, 3, 4),
+                Err(MatrixError::NonFinite(_))
+            ),
             "weight {bad}"
         );
         assert!(
@@ -330,7 +367,12 @@ fn audit_quantize_huge_weights() {
 #[test]
 fn audit_tmac_non_finite_activations_match_exact_path() {
     // NaN / Inf in an activation row must not be silently treated as 0.
-    for &(rows, cols, batch) in &[(5usize, 70usize, 1usize), (9, 33, 2), (9, 33, 3), (66, 64, 3)] {
+    for &(rows, cols, batch) in &[
+        (5usize, 70usize, 1usize),
+        (9, 33, 2),
+        (9, 33, 3),
+        (66, 64, 3),
+    ] {
         for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let w = ternary(rows * cols, 21);
             let bm = BitMat158::from_ternary_i8(&w, rows, cols, 0.5).unwrap();
@@ -342,9 +384,18 @@ fn audit_tmac_non_finite_activations_match_exact_path() {
             bm.matmul_tmac_simd(&x, batch, &mut tm).unwrap();
             let class = |v: f32| (v.is_nan(), v.is_infinite());
             for i in 0..exact.len() {
-                assert_eq!(class(exact[i]), class(tm[i]), "bad={bad} @{i}: exact {} tmac {}", exact[i], tm[i]);
+                assert_eq!(
+                    class(exact[i]),
+                    class(tm[i]),
+                    "bad={bad} @{i}: exact {} tmac {}",
+                    exact[i],
+                    tm[i]
+                );
             }
-            assert!(exact.iter().any(|v| !v.is_finite()), "test must actually poison an output");
+            assert!(
+                exact.iter().any(|v| !v.is_finite()),
+                "test must actually poison an output"
+            );
         }
     }
 }
@@ -369,7 +420,12 @@ fn audit_tmac_tiny_and_huge_activations() {
         bm.matmul_tmac_simd(&x, 1, &mut out).unwrap();
         for c in 0..cols {
             assert!(out[c].is_finite(), "{name} col {c}");
-            assert!((out[c] as f64 - reference[c]).abs() <= tol, "{name} col {c}: {} vs {}", out[c], reference[c]);
+            assert!(
+                (out[c] as f64 - reference[c]).abs() <= tol,
+                "{name} col {c}: {} vs {}",
+                out[c],
+                reference[c]
+            );
         }
     }
 }
@@ -380,9 +436,20 @@ fn audit_malformed_bitmat_returns_error_not_panic() {
     bm.packed.truncate(bm.packed.len() - 1);
     let x = vec![1.0f32; 100];
     let mut out = vec![0.0f32; 100];
-    assert!(matches!(bm.matmul_add_only(&x, 1, &mut out), Err(MatrixError::DimensionMismatch { .. })));
-    assert!(matches!(bm.matmul_tmac_simd(&x, 1, &mut out), Err(MatrixError::DimensionMismatch { .. })));
-    let lying = BitMat158 { rows: 1 << 40, cols: 1 << 40, scale: 1.0, packed: vec![] };
+    assert!(matches!(
+        bm.matmul_add_only(&x, 1, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
+    assert!(matches!(
+        bm.matmul_tmac_simd(&x, 1, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
+    let lying = BitMat158 {
+        rows: 1 << 40,
+        cols: 1 << 40,
+        scale: 1.0,
+        packed: vec![],
+    };
     let mut out = vec![0.0f32; 0];
     assert!(lying.matmul_add_only(&[], 0, &mut out).is_err());
 }
@@ -392,22 +459,37 @@ fn audit_malformed_dense_sparse_lowrank_return_error() {
     let mut d = DenseMatF32::new(2, 2, vec![1.0; 4]).unwrap();
     d.data.pop();
     let mut out = vec![0.0f32; 2];
-    assert!(matches!(d.matmul(&[1.0, 1.0], 1, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        d.matmul(&[1.0, 1.0], 1, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
 
     let good = SparseZeroSkipMat::from_threshold(&[1.0, 2.0, 3.0, 4.0], 2, 2, 0.0).unwrap();
     let mut out = vec![0.0f32; 2];
     let mut bad = good.clone();
     bad.col_idx[0] = 9;
-    assert!(matches!(bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
     let mut bad = good.clone();
     bad.row_ptr = vec![0, 9, 4];
-    assert!(matches!(bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
     let mut bad = good.clone();
     bad.row_ptr.pop();
-    assert!(matches!(bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
     let mut bad = good.clone();
     bad.values.pop();
-    assert!(matches!(bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        bad.matmul_zero_skip(&[1.0, 1.0], 1, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
     let mut bad = good;
     bad.values.extend([1.0; 8]);
     bad.col_idx.extend([0u16; 8]);
@@ -418,10 +500,16 @@ fn audit_malformed_dense_sparse_lowrank_return_error() {
     bad.u.pop();
     let mut scratch = vec![0.0f32; 2];
     let mut out = vec![0.0f32; 4];
-    assert!(matches!(bad.matmul_factorized(&[1.0; 4], 1, &mut scratch, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        bad.matmul_factorized(&[1.0; 4], 1, &mut scratch, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
     let mut bad = lr;
     bad.v.pop();
-    assert!(matches!(bad.matmul_factorized(&[1.0; 4], 1, &mut scratch, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        bad.matmul_factorized(&[1.0; 4], 1, &mut scratch, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
 }
 
 #[test]
@@ -442,8 +530,14 @@ fn audit_fused_malformed_weights_return_error() {
     k.w1.packed.truncate(3);
     let mut scratch = vec![0.0f32; 8 + 8];
     let mut out = vec![0.0f32; 8];
-    assert!(matches!(k.forward(&[1.0; 8], 1, &mut scratch, &mut out), Err(MatrixError::DimensionMismatch { .. })));
-    assert!(matches!(k.forward_tmac_simd(&[1.0; 8], 1, &mut scratch, &mut out), Err(MatrixError::DimensionMismatch { .. })));
+    assert!(matches!(
+        k.forward(&[1.0; 8], 1, &mut scratch, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
+    assert!(matches!(
+        k.forward_tmac_simd(&[1.0; 8], 1, &mut scratch, &mut out),
+        Err(MatrixError::DimensionMismatch { .. })
+    ));
 }
 
 fn silu64(x: f64) -> f64 {
@@ -522,15 +616,28 @@ fn audit_fused_ffn_differential_matrix() {
             let mut exact = vec![0.0f32; batch * dim];
             k.forward(&x, batch, &mut scratch, &mut exact).unwrap();
             let mut tm = vec![0.0f32; batch * dim];
-            k.forward_tmac_simd(&x, batch, &mut scratch, &mut tm).unwrap();
+            k.forward_tmac_simd(&x, batch, &mut scratch, &mut tm)
+                .unwrap();
 
             let err = |got: &[f32]| -> f64 {
-                got.iter().zip(&reference).map(|(&g, &r)| (g as f64 - r).powi(2)).sum::<f64>().sqrt()
+                got.iter()
+                    .zip(&reference)
+                    .map(|(&g, &r)| (g as f64 - r).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
             };
             // f32 add-only path: relative L2 error <= 1e-4 (+ absolute 1e-5).
-            assert!(err(&exact) <= 1e-4 * norm + 1e-5, "forward {dim}x{hidden} t{tile} b{batch}: err {} norm {norm}", err(&exact));
+            assert!(
+                err(&exact) <= 1e-4 * norm + 1e-5,
+                "forward {dim}x{hidden} t{tile} b{batch}: err {} norm {norm}",
+                err(&exact)
+            );
             // T-MAC (two 7-bit activation quantizations): relative L2 error <= 6%.
-            assert!(err(&tm) <= 0.06 * norm + 1e-5, "tmac {dim}x{hidden} t{tile} b{batch}: err {} norm {norm}", err(&tm));
+            assert!(
+                err(&tm) <= 0.06 * norm + 1e-5,
+                "tmac {dim}x{hidden} t{tile} b{batch}: err {} norm {norm}",
+                err(&tm)
+            );
         }
     }
 }
@@ -572,7 +679,10 @@ fn audit_fused_non_finite_input_not_silently_zero() {
     let mut b = vec![0.0f32; dim];
     k.forward_tmac_simd(&x, 1, &mut scratch, &mut b).unwrap();
     assert!(a.iter().any(|v| v.is_nan()));
-    assert_eq!(a.iter().map(|v| v.is_nan()).collect::<Vec<_>>(), b.iter().map(|v| v.is_nan()).collect::<Vec<_>>());
+    assert_eq!(
+        a.iter().map(|v| v.is_nan()).collect::<Vec<_>>(),
+        b.iter().map(|v| v.is_nan()).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -597,12 +707,19 @@ fn audit_dense_matches_naive_reference() {
 #[test]
 fn audit_sparse_threshold_and_2_4_match_naive_reference() {
     for &(rows, cols) in &[(1usize, 1usize), (3, 5), (7, 4), (9, 63), (16, 130)] {
-        let w: Vec<f32> = ternary(rows * cols, 31).iter().zip(float_x(rows * cols, 2, 1.0)).map(|(&t, f)| t as f32 * (1.0 + f.abs() * 4.0).round()).collect();
+        let w: Vec<f32> = ternary(rows * cols, 31)
+            .iter()
+            .zip(float_x(rows * cols, 2, 1.0))
+            .map(|(&t, f)| t as f32 * (1.0 + f.abs() * 4.0).round())
+            .collect();
         let x = int_x(2, rows, 8);
 
         // threshold: exact integer arithmetic.
         let sp = SparseZeroSkipMat::from_threshold(&w, rows, cols, 1.5).unwrap();
-        let masked: Vec<f32> = w.iter().map(|&v| if v.abs() > 1.5 { v } else { 0.0 }).collect();
+        let masked: Vec<f32> = w
+            .iter()
+            .map(|&v| if v.abs() > 1.5 { v } else { 0.0 })
+            .collect();
         check_sparse(&sp, &masked, &x, rows, cols);
 
         // 2:4 reference: keep top-2 |w| per 4-chunk (ties: lower index), drop zeros.
@@ -613,7 +730,12 @@ fn audit_sparse_threshold_and_2_4_match_naive_reference() {
             while c0 < cols {
                 let end = (c0 + 4).min(cols);
                 let mut idx: Vec<usize> = (c0..end).collect();
-                idx.sort_by(|&a, &b| w[r * cols + b].abs().total_cmp(&w[r * cols + a].abs()).then(a.cmp(&b)));
+                idx.sort_by(|&a, &b| {
+                    w[r * cols + b]
+                        .abs()
+                        .total_cmp(&w[r * cols + a].abs())
+                        .then(a.cmp(&b))
+                });
                 for &i in idx.iter().take(2) {
                     masked[r * cols + i] = w[r * cols + i];
                 }
@@ -712,7 +834,8 @@ fn audit_lowrank_truncation_recovers_exactly_low_rank_matrices() {
     dense.matmul(&x, batch, &mut expected).unwrap();
     let mut scratch = vec![0.0_f32; batch * rank];
     let mut got = vec![0.0_f32; batch * cols];
-    lr.matmul_factorized(&x, batch, &mut scratch, &mut got).unwrap();
+    lr.matmul_factorized(&x, batch, &mut scratch, &mut got)
+        .unwrap();
     for (g, e) in got.iter().zip(&expected) {
         assert!((g - e).abs() < 1e-3, "factorized {g} vs dense {e}");
     }
@@ -732,7 +855,10 @@ fn audit_lowrank_truncation_error_matches_singular_value_tail() {
     for rank in 1..=n {
         let lr = LowRankMat::from_dense_truncated(&w, n, n, rank, 3).unwrap();
         let err = lr.reconstruction_rel_error(&w).unwrap();
-        let tail: f64 = sigma[rank..].iter().map(|s| f64::from(*s) * f64::from(*s)).sum();
+        let tail: f64 = sigma[rank..]
+            .iter()
+            .map(|s| f64::from(*s) * f64::from(*s))
+            .sum();
         let optimal = (tail / total).sqrt();
         assert!(
             (err - optimal).abs() < 1e-4,
@@ -756,7 +882,10 @@ fn audit_lowrank_truncation_full_rank_and_degenerate_inputs() {
     // must report it instead of pretending the factorization is free.
     let partial = LowRankMat::from_dense_truncated(&w, rows, cols, 2, 9).unwrap();
     let partial_err = partial.reconstruction_rel_error(&w).unwrap();
-    assert!(partial_err > 0.1 && partial_err < 1.0, "rel err {partial_err}");
+    assert!(
+        partial_err > 0.1 && partial_err < 1.0,
+        "rel err {partial_err}"
+    );
 
     // The sketch is deterministic for a fixed seed.
     let again = LowRankMat::from_dense_truncated(&w, rows, cols, 2, 9).unwrap();

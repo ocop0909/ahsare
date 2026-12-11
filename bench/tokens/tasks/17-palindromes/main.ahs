@@ -1,0 +1,5 @@
+for word in ["level", "hello", "racecar"]:
+    if word == reversed(word):
+        print("{word}: yes")
+    else:
+        print("{word}: no")

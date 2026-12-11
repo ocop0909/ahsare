@@ -127,8 +127,7 @@ pub fn compare_tokens(pytorch_src: &str, ahsare_src: &str) -> TokenSavingsReport
     let savings_vs_highlevel_percent = if pytorch_highlevel_tokens == 0 {
         0.0
     } else {
-        ((pytorch_highlevel_tokens as f64 - ahsare_tokens as f64)
-            / pytorch_highlevel_tokens as f64)
+        ((pytorch_highlevel_tokens as f64 - ahsare_tokens as f64) / pytorch_highlevel_tokens as f64)
             * 100.0
     };
 

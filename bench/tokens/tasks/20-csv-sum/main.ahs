@@ -1,0 +1,7 @@
+let text = "name,qty\napple,3\npear,5\nplum,2"
+var total = 0
+for line in text.split("\n")[1:]:
+    let name, qty = line.split(",")
+    total += int(qty)
+    print("{name}: {qty}")
+print("total: {total}")

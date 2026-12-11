@@ -303,7 +303,10 @@ mod tests {
         // Unfused reference: RMSNorm(x) -> w1 -> SiLU -> w2
         let mut x_norm = vec![0.0; batch * dim];
         for b in 0..batch {
-            rms_norm_row(&x[b * dim..(b + 1) * dim], &mut x_norm[b * dim..(b + 1) * dim]);
+            rms_norm_row(
+                &x[b * dim..(b + 1) * dim],
+                &mut x_norm[b * dim..(b + 1) * dim],
+            );
         }
         let mut h = vec![0.0; batch * hidden];
         w1.matmul_add_only(&x_norm, batch, &mut h).unwrap();
@@ -328,7 +331,8 @@ mod tests {
         assert_eq!(out, vec![0.0; 10]);
 
         // SparseZeroSkipMat with non-multiple-of-4 columns and all-zero activations
-        let sp = SparseZeroSkipMat::from_2_4_structured(&[1.0, -3.0, 2.0, -4.0, 5.0], 1, 5).unwrap();
+        let sp =
+            SparseZeroSkipMat::from_2_4_structured(&[1.0, -3.0, 2.0, -4.0, 5.0], 1, 5).unwrap();
         let mut sp_out = vec![7.0; 5];
         sp.matmul_zero_skip(&[0.0], 1, &mut sp_out).unwrap();
         assert_eq!(sp_out, vec![0.0; 5]);
@@ -354,7 +358,8 @@ mod tests {
         // Batch == 0 succeeds cleanly
         let mut exact_scratch = vec![0.0; 8];
         let mut empty_out = Vec::new();
-        k.forward(&[], 0, &mut exact_scratch, &mut empty_out).unwrap();
+        k.forward(&[], 0, &mut exact_scratch, &mut empty_out)
+            .unwrap();
     }
 
     fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
@@ -435,8 +440,14 @@ mod tests {
 
                 assert_eq!(actual.len(), batch * cols);
                 for (i, &v) in actual.iter().enumerate() {
-                    assert!(!v.is_nan(), "NaN at index {i} for dims ({rows}, {cols}), batch {batch}");
-                    assert!(!v.is_infinite(), "Inf at index {i} for dims ({rows}, {cols}), batch {batch}");
+                    assert!(
+                        !v.is_nan(),
+                        "NaN at index {i} for dims ({rows}, {cols}), batch {batch}"
+                    );
+                    assert!(
+                        !v.is_infinite(),
+                        "Inf at index {i} for dims ({rows}, {cols}), batch {batch}"
+                    );
                 }
 
                 let norm_sq: f64 = expected.iter().map(|&v| (v as f64) * (v as f64)).sum();
@@ -461,7 +472,9 @@ mod tests {
         let bitmat_zero = BitMat158::from_f32_absmean(&zeros, rows, cols).unwrap();
         let x = make_deterministic_vec(batch * rows, 123);
         let mut actual_zero = vec![99.0_f32; batch * cols];
-        bitmat_zero.matmul_tmac_simd(&x, batch, &mut actual_zero).unwrap();
+        bitmat_zero
+            .matmul_tmac_simd(&x, batch, &mut actual_zero)
+            .unwrap();
         assert_eq!(actual_zero, vec![0.0_f32; batch * cols]);
 
         // 2. All-positive (+1 ternary) and all-negative (-1 ternary) on (65, 65) with batch = 2
@@ -472,27 +485,45 @@ mod tests {
         let x65 = make_deterministic_vec(batch * r65, 456);
 
         let mut expected_pos = vec![0.0_f32; batch * c65];
-        bitmat_pos.matmul_add_only(&x65, batch, &mut expected_pos).unwrap();
+        bitmat_pos
+            .matmul_add_only(&x65, batch, &mut expected_pos)
+            .unwrap();
         let mut actual_pos = vec![0.0_f32; batch * c65];
-        bitmat_pos.matmul_tmac_simd(&x65, batch, &mut actual_pos).unwrap();
+        bitmat_pos
+            .matmul_tmac_simd(&x65, batch, &mut actual_pos)
+            .unwrap();
 
         let cos_pos = cosine_similarity(&expected_pos, &actual_pos);
-        assert!(cos_pos >= 0.995, "Positive matrix cosine similarity {cos_pos} < 0.995");
+        assert!(
+            cos_pos >= 0.995,
+            "Positive matrix cosine similarity {cos_pos} < 0.995"
+        );
         for (&e, &a) in expected_pos.iter().zip(actual_pos.iter()) {
             if e.abs() > 1e-4 {
-                assert_eq!(e.signum(), a.signum(), "Sign mismatch: expected {e}, actual {a}");
+                assert_eq!(
+                    e.signum(),
+                    a.signum(),
+                    "Sign mismatch: expected {e}, actual {a}"
+                );
             }
         }
 
         let neg_data = vec![-1.0_f32; r65 * c65];
         let bitmat_neg = BitMat158::from_f32_absmean(&neg_data, r65, c65).unwrap();
         let mut expected_neg = vec![0.0_f32; batch * c65];
-        bitmat_neg.matmul_add_only(&x65, batch, &mut expected_neg).unwrap();
+        bitmat_neg
+            .matmul_add_only(&x65, batch, &mut expected_neg)
+            .unwrap();
         let mut actual_neg = vec![0.0_f32; batch * c65];
-        bitmat_neg.matmul_tmac_simd(&x65, batch, &mut actual_neg).unwrap();
+        bitmat_neg
+            .matmul_tmac_simd(&x65, batch, &mut actual_neg)
+            .unwrap();
 
         let cos_neg = cosine_similarity(&expected_neg, &actual_neg);
-        assert!(cos_neg >= 0.995, "Negative matrix cosine similarity {cos_neg} < 0.995");
+        assert!(
+            cos_neg >= 0.995,
+            "Negative matrix cosine similarity {cos_neg} < 0.995"
+        );
 
         // 3. Very small inputs (1e-5) and large inputs (1e3)
         let dense = DenseMatF32::deterministic_init(r65, c65, 789);
@@ -501,10 +532,14 @@ mod tests {
         for scale_val in &[1e-5_f32, 1e3_f32] {
             let x_scaled: Vec<f32> = x65.iter().map(|&v| v * scale_val).collect();
             let mut expected_s = vec![0.0_f32; batch * c65];
-            bitmat.matmul_add_only(&x_scaled, batch, &mut expected_s).unwrap();
+            bitmat
+                .matmul_add_only(&x_scaled, batch, &mut expected_s)
+                .unwrap();
 
             let mut actual_s = vec![0.0_f32; batch * c65];
-            bitmat.matmul_tmac_simd(&x_scaled, batch, &mut actual_s).unwrap();
+            bitmat
+                .matmul_tmac_simd(&x_scaled, batch, &mut actual_s)
+                .unwrap();
 
             for (i, &v) in actual_s.iter().enumerate() {
                 assert!(!v.is_nan(), "NaN for scale {scale_val} at index {i}");
@@ -514,14 +549,19 @@ mod tests {
             let norm_sq: f64 = expected_s.iter().map(|&v| (v as f64) * (v as f64)).sum();
             if norm_sq > 1e-6 {
                 let cos_s = cosine_similarity(&expected_s, &actual_s);
-                assert!(cos_s >= 0.995, "Cosine similarity {cos_s} < 0.995 for scale {scale_val}");
+                assert!(
+                    cos_s >= 0.995,
+                    "Cosine similarity {cos_s} < 0.995 for scale {scale_val}"
+                );
             }
         }
     }
 
     #[test]
     fn test_fused_ffn_tmac_simd_parity() {
-        for &(dim, hidden, tile_size, batch) in &[(256usize, 512usize, 64usize, 8usize), (65, 150, 32, 3)] {
+        for &(dim, hidden, tile_size, batch) in
+            &[(256usize, 512usize, 64usize, 8usize), (65, 150, 32, 3)]
+        {
             let w1_dense = DenseMatF32::deterministic_init(dim, hidden, 101 + dim as u64);
             let w2_dense = DenseMatF32::deterministic_init(hidden, dim, 202 + hidden as u64);
             let w1 = BitMat158::from_f32_absmean(&w1_dense.data, dim, hidden).unwrap();

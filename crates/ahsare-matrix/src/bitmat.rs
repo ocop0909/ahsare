@@ -55,7 +55,11 @@ pub struct BitMat158 {
 impl BitMat158 {
     /// Quantizes row-major `f32` weights `[rows, cols]` via `absmean` into `{-1, 0, +1}`
     /// and packs 4 ternary weights per byte in the 64-col-blocked K-pair nibble layout.
-    pub fn from_f32_absmean(weights: &[f32], rows: usize, cols: usize) -> Result<Self, MatrixError> {
+    pub fn from_f32_absmean(
+        weights: &[f32],
+        rows: usize,
+        cols: usize,
+    ) -> Result<Self, MatrixError> {
         let total = checked_numel(rows, cols)?;
         if weights.len() != total {
             return Err(MatrixError::DimensionMismatch {
@@ -222,8 +226,16 @@ impl BitMat158 {
             }
 
             let out_blk = &mut out[b0 * self.cols..b1 * self.cols];
-            let mut out_rows: [&mut [f32]; B_BLK] =
-                [&mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut []];
+            let mut out_rows: [&mut [f32]; B_BLK] = [
+                &mut [],
+                &mut [],
+                &mut [],
+                &mut [],
+                &mut [],
+                &mut [],
+                &mut [],
+                &mut [],
+            ];
             for (slot, row) in out_rows[..b_len]
                 .iter_mut()
                 .zip(out_blk.chunks_exact_mut(self.cols))
@@ -411,7 +423,8 @@ impl BitMat158 {
                 for g in g_start..g_end {
                     let r0 = g * 2;
                     let r1 = r0 + 1;
-                    let w_slice = &self.packed[blk_off + g * blk_bytes..blk_off + (g + 1) * blk_bytes];
+                    let w_slice =
+                        &self.packed[blk_off + g * blk_bytes..blk_off + (g + 1) * blk_bytes];
 
                     let mut luts = [[0.0_f32; 16]; 8];
                     for bi in 0..b_len {
@@ -431,7 +444,8 @@ impl BitMat158 {
                     let pairs_both = blk_cols - blk_bytes;
                     for (bi, acc_row) in acc_rows.iter_mut().enumerate() {
                         let lut = &luts[bi];
-                        let (lo_dst, rest) = acc_row[out_off..out_off + blk_cols].split_at_mut(blk_bytes);
+                        let (lo_dst, rest) =
+                            acc_row[out_off..out_off + blk_cols].split_at_mut(blk_bytes);
                         for i in 0..pairs_both {
                             let byte = w_slice[i];
                             lo_dst[i] += lut[(byte & 0x0F) as usize];
@@ -447,7 +461,8 @@ impl BitMat158 {
                 for g in g_start..g_end {
                     let r0 = g * 2;
                     let r1 = r0 + 1;
-                    let w_slice = &self.packed[blk_off + g * blk_bytes..blk_off + (g + 1) * blk_bytes];
+                    let w_slice =
+                        &self.packed[blk_off + g * blk_bytes..blk_off + (g + 1) * blk_bytes];
 
                     let mut luts = [[0.0_f32; 16]; 8];
                     for bi in 0..b_len {
@@ -543,8 +558,20 @@ impl BitMat158 {
             if blk_cols == 64 {
                 tmac_block64_two_dispatch(luts0, luts1, blk_packed, &mut acc0, &mut acc1);
             } else {
-                tmac_block_scalar(luts0, blk_packed, blk_cols, blk_bytes, &mut acc0[..blk_cols]);
-                tmac_block_scalar(luts1, blk_packed, blk_cols, blk_bytes, &mut acc1[..blk_cols]);
+                tmac_block_scalar(
+                    luts0,
+                    blk_packed,
+                    blk_cols,
+                    blk_bytes,
+                    &mut acc0[..blk_cols],
+                );
+                tmac_block_scalar(
+                    luts1,
+                    blk_packed,
+                    blk_cols,
+                    blk_bytes,
+                    &mut acc1[..blk_cols],
+                );
             }
 
             let dst0 = &mut out_row0[col_start..col_start + blk_cols];
@@ -580,7 +607,13 @@ impl BitMat158 {
             let acc_arr: &mut [i32; 64] = (&mut acc_out[..64]).try_into().unwrap();
             tmac_block64_dispatch(luts, blk_packed, acc_arr);
         } else {
-            tmac_block_scalar(luts, blk_packed, blk_cols, blk_bytes, &mut acc_out[..blk_cols]);
+            tmac_block_scalar(
+                luts,
+                blk_packed,
+                blk_cols,
+                blk_bytes,
+                &mut acc_out[..blk_cols],
+            );
         }
     }
 
@@ -614,9 +647,8 @@ impl BitMat158 {
             let out_off = (blk_col_start + c_lo) - col_start;
 
             if c_lo == 0 && c_hi == 64 && blk_cols == 64 {
-                let acc_arr: &mut [i32; 64] = (&mut acc_out[out_off..out_off + 64])
-                    .try_into()
-                    .unwrap();
+                let acc_arr: &mut [i32; 64] =
+                    (&mut acc_out[out_off..out_off + 64]).try_into().unwrap();
                 tmac_block64_dispatch(luts, blk_packed, acc_arr);
             } else if c_lo == 0 && c_hi == blk_cols {
                 tmac_block_scalar(
@@ -734,10 +766,8 @@ fn build_f32_kpair_lut(x0: f32, x1: f32, lut: &mut [f32; 16]) {
     let neg_sum = neg_x0 + neg_x1;
 
     *lut = [
-        0.0, x0, neg_x0, 0.0,
-        x1, sum, neg_diff, 0.0,
-        neg_x1, diff, neg_sum, 0.0,
-        0.0, 0.0, 0.0, 0.0,
+        0.0, x0, neg_x0, 0.0, x1, sum, neg_diff, 0.0, neg_x1, diff, neg_sum, 0.0, 0.0, 0.0, 0.0,
+        0.0,
     ];
 }
 
@@ -745,12 +775,7 @@ fn build_f32_kpair_lut(x0: f32, x1: f32, lut: &mut [f32; 16]) {
 fn fill_i8_kpair_lut(x0: i8, x1: i8, lut: &mut [i8; 16]) {
     let p = x0 + x1;
     let m = x0 - x1;
-    *lut = [
-        0, x0, -x0, 0,
-        x1, p, -m, 0,
-        -x1, m, -p, 0,
-        0, 0, 0, 0,
-    ];
+    *lut = [0, x0, -x0, 0, x1, p, -m, 0, -x1, m, -p, 0, 0, 0, 0, 0];
 }
 
 /// Dynamically quantizes an activation slice `x_vals` representing rows

@@ -64,7 +64,10 @@ fn duplicate_and_malformed_declarations_are_rejected() {
 #[test]
 fn non_float_activations_and_return_types_are_rejected() {
     let msg = lowering_error("fn f[B,D,H](x:t158[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1");
-    assert!(msg.contains("rms() input `x`") && msg.contains("t158"), "{msg}");
+    assert!(
+        msg.contains("rms() input `x`") && msg.contains("t158"),
+        "{msg}"
+    );
 
     let msg = lowering_error("fn f[B,D,H](x:i8[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1");
     assert!(msg.contains("i8"), "{msg}");
@@ -132,7 +135,10 @@ fn shared_symbol_forces_equal_concrete_sizes() {
     let out_path = std::env::temp_dir().join(format!("ahsare_sq_bad_{}", std::process::id()));
     let err = compile_and_capture_bare_metal_outputs(&kernel, 2, 8, 16, &out_path).unwrap_err();
     assert!(matches!(err, AiDslError::ShapeMismatch { .. }), "{err:?}");
-    assert!(!out_path.exists(), "no binary may be produced for a rejected binding");
+    assert!(
+        !out_path.exists(),
+        "no binary may be produced for a rejected binding"
+    );
 
     // The emitted C carries the same constraint for standalone builds.
     let c_src = emit_bare_metal_c(&kernel).unwrap();
@@ -155,10 +161,14 @@ fn shared_symbol_forces_equal_concrete_sizes() {
 
 #[test]
 fn literal_dimensions_become_defaults_and_are_enforced() {
-    let src = "@tile(32)\nfn lit[B](x:f32[B,24], w1:t158[24,40]) -> f32[B,40]: rms(x) |> (w1 +^ silu)";
+    let src =
+        "@tile(32)\nfn lit[B](x:f32[B,24], w1:t158[24,40]) -> f32[B,40]: rms(x) |> (w1 +^ silu)";
     let kernel = parse_ai_kernel(src).unwrap();
     let ir = lower_to_ir(&kernel).unwrap();
-    assert_eq!((ir.dim_symbol.as_str(), ir.hidden_symbol.as_str()), ("24", "40"));
+    assert_eq!(
+        (ir.dim_symbol.as_str(), ir.hidden_symbol.as_str()),
+        ("24", "40")
+    );
 
     let c_src = emit_bare_metal_c(&kernel).unwrap();
     assert!(c_src.contains("#define AHSARE_DIM 24"));
@@ -206,7 +216,8 @@ fn literal_dimensions_become_defaults_and_are_enforced() {
 #[test]
 fn output_width_follows_the_projection_count() {
     let one = lower_to_ir(
-        &parse_ai_kernel("fn p[B,D,H](x:f32[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1").unwrap(),
+        &parse_ai_kernel("fn p[B,D,H](x:f32[B,D], w1:t158[D,H]) -> f32[B,H]: rms(x) |> w1")
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(one.output_cols(256, 512), 512);

@@ -1,0 +1,670 @@
+//! Ahsare standard library: collection, string and conversion functions and methods.
+//!
+//! Names follow the spellings models already know from Python, JavaScript and Rust (`len`,
+//! `sorted`, `.join()`, `.starts_with()` / `.startswith()`), so generated code needs neither a
+//! hand-written loop nor a lookup. Every function here is pure, rejects `secret` values (an
+//! ordering, length or rendering of a secret would leak it) and bounds the size of what it builds.
+//! These functions run in the interpreter only; the C99 AOT backend reports them as unsupported.
+
+use std::cmp::Ordering;
+
+use crate::value::{eval_arith, eval_cmp, Value};
+use crate::LangError;
+
+/// Standard-library function names. Unlike the core built-ins, a program may define its own
+/// function with one of these names; the program's definition then takes precedence.
+pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
+    "len", "sum", "sorted", "reversed", "int", "float", "str", UNPACK_FN,
+];
+
+/// Internal helper the parser emits for `for a, b in pairs:`; it checks the element shape.
+pub(crate) const UNPACK_FN: &str = "__unpack";
+
+/// Largest list or string (in elements / characters) the library will build.
+pub(crate) const MAX_BUILT_LEN: usize = 10_000_000;
+
+/// Methods that change the list stored in a variable, field or element in place.
+pub(crate) const MUTATING_LIST_METHODS: &[&str] = &["push", "append", "pop", "sort", "reverse"];
+
+pub(crate) fn is_stdlib_function(name: &str) -> bool {
+    STDLIB_FUNCTIONS.contains(&name)
+}
+
+pub(crate) fn is_mutating_list_method(name: &str) -> bool {
+    MUTATING_LIST_METHODS.contains(&name)
+}
+
+fn err(msg: impl Into<String>) -> LangError {
+    LangError::RuntimeError(msg.into())
+}
+
+fn reject_secrets(what: &str, values: &[&Value]) -> Result<(), LangError> {
+    if values.iter().any(|v| v.contains_secret()) {
+        return Err(LangError::SecretLeak(format!(
+            "Cannot pass a secret value to `{what}`"
+        )));
+    }
+    Ok(())
+}
+
+fn expect_arity(what: &str, args: &[Value], expected: usize) -> Result<(), LangError> {
+    if args.len() != expected {
+        return Err(err(format!(
+            "`{what}` expects {expected} argument(s), got {}",
+            args.len()
+        )));
+    }
+    Ok(())
+}
+
+fn check_len(len: usize, what: &str) -> Result<(), LangError> {
+    if len > MAX_BUILT_LEN {
+        return Err(err(format!(
+            "`{what}` would build {len} elements (limit {MAX_BUILT_LEN})"
+        )));
+    }
+    Ok(())
+}
+
+fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Int(_) => "Int",
+        Value::Float(_) => "Float",
+        Value::Bool(_) => "Bool",
+        Value::Str(_) => "String",
+        Value::Unit => "Unit",
+        Value::Qty { .. } => "Quantity",
+        Value::List(_) => "List",
+        Value::Map(_) => "Map",
+        Value::Model { .. } => "Model",
+        Value::Secret(_) => "secret",
+    }
+}
+
+fn str_arg<'a>(what: &str, v: &'a Value) -> Result<&'a str, LangError> {
+    match v {
+        Value::Str(s) => Ok(s),
+        other => Err(err(format!(
+            "`{what}` expects a String argument, found {}",
+            type_name(other)
+        ))),
+    }
+}
+
+/// Resolves a possibly negative (Python-style, `-1` is the last element) index.
+pub(crate) fn resolve_index(i: i64, len: usize, what: &str) -> Result<usize, LangError> {
+    let len_i = len as i64;
+    let real = if i < 0 { len_i + i } else { i };
+    if real < 0 || real >= len_i {
+        return Err(err(format!("{what} index {i} out of bounds (len={len})")));
+    }
+    Ok(real as usize)
+}
+
+/// Clamps Python-style slice bounds (`Unit` means "open") to `0..=len`.
+fn slice_bounds(start: &Value, end: &Value, len: usize) -> Result<(usize, usize), LangError> {
+    let clamp = |v: &Value, default: usize| -> Result<usize, LangError> {
+        match v {
+            Value::Unit => Ok(default),
+            Value::Int(i) => {
+                let len_i = len as i64;
+                let real = if *i < 0 { len_i.saturating_add(*i) } else { *i };
+                Ok(real.clamp(0, len_i) as usize)
+            }
+            other => Err(err(format!(
+                "Slice bounds must be integers, found {}",
+                type_name(other)
+            ))),
+        }
+    };
+    let s = clamp(start, 0)?;
+    let e = clamp(end, len)?;
+    Ok((s, e.max(s)))
+}
+
+/// The values a `for` loop or a list comprehension visits: list elements, the characters of a
+/// string or the keys of a map (in sorted order).
+pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
+    match v {
+        Value::List(items) => Ok(items),
+        Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
+        Value::Map(map) => Ok(map.into_keys().map(Value::Str).collect()),
+        Value::Secret(_) => Err(LangError::SecretLeak(
+            "Cannot iterate over a secret value".into(),
+        )),
+        other => Err(err(format!(
+            "Cannot iterate over a {} value",
+            type_name(&other)
+        ))),
+    }
+}
+
+/// Equality used by `in` / `.contains()`: numbers compare by value across Int and Float.
+fn loosely_equal(a: &Value, b: &Value) -> bool {
+    matches!(eval_cmp("==", a.clone(), b.clone()), Ok(Value::Bool(true)))
+}
+
+/// Sort class of a value: only values of one class may be ordered against each other at the top
+/// level (Python raises for `[1, "a"]` too).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Num,
+    Qty(String),
+    Str,
+    Bool,
+    List,
+}
+
+fn rank(v: &Value) -> Option<Rank> {
+    match v {
+        Value::Int(_) | Value::Float(_) => Some(Rank::Num),
+        Value::Qty { dim, .. } => Some(Rank::Qty(format!("{dim:?}"))),
+        Value::Str(_) => Some(Rank::Str),
+        Value::Bool(_) => Some(Rank::Bool),
+        Value::List(_) => Some(Rank::List),
+        _ => None,
+    }
+}
+
+/// Exact comparison of an integer with a (non-NaN) float, without rounding the integer.
+fn cmp_int_float(i: i64, f: f64) -> Ordering {
+    const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+    if f >= TWO_POW_63 {
+        return Ordering::Less;
+    }
+    if f < -TWO_POW_63 {
+        return Ordering::Greater;
+    }
+    let floor = f.floor();
+    match i.cmp(&(floor as i64)) {
+        Ordering::Equal if f > floor => Ordering::Less,
+        other => other,
+    }
+}
+
+/// A total order over every value [`check_orderable`] accepts, so `sort_by` can never see an
+/// inconsistent comparator: numbers compare exactly across Int and Float, lists compare
+/// lexicographically, and values of different classes inside lists fall back to their class.
+fn total_order(a: &Value, b: &Value) -> Ordering {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Int(x), Value::Float(y)) => cmp_int_float(*x, *y),
+        (Value::Float(x), Value::Int(y)) => cmp_int_float(*y, *x).reverse(),
+        (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        (
+            Value::Qty {
+                raw: x, dim: dx, ..
+            },
+            Value::Qty {
+                raw: y, dim: dy, ..
+            },
+        ) if dx == dy => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Value::List(x), Value::List(y)) => {
+            for (l, r) in x.iter().zip(y.iter()) {
+                match total_order(l, r) {
+                    Ordering::Equal => continue,
+                    other => return other,
+                }
+            }
+            x.len().cmp(&y.len())
+        }
+        _ => rank(a).cmp(&rank(b)),
+    }
+}
+
+fn has_nan_or_unorderable(v: &Value) -> bool {
+    match v {
+        Value::Float(f) => f.is_nan(),
+        Value::Qty { raw, .. } => raw.is_nan(),
+        Value::List(items) => items.iter().any(has_nan_or_unorderable),
+        other => rank(other).is_none(),
+    }
+}
+
+/// Accepts a list whose elements all share one sort class and contain no NaN (nor maps,
+/// models or units anywhere inside), which makes [`total_order`] a total order on it.
+fn check_orderable(items: &[Value], what: &str) -> Result<(), LangError> {
+    if let Some(first) = items.first() {
+        let first_rank = rank(first);
+        for item in items {
+            if rank(item) != first_rank || first_rank.is_none() || has_nan_or_unorderable(item) {
+                return Err(err(format!(
+                    "`{what}` cannot order {} and {} values",
+                    type_name(first),
+                    type_name(item)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sorted_values(mut items: Vec<Value>, what: &str) -> Result<Vec<Value>, LangError> {
+    check_orderable(&items, what)?;
+    items.sort_by(total_order);
+    Ok(items)
+}
+
+fn render_join(items: &[Value], sep: &str) -> Result<String, LangError> {
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(&item.to_string());
+        check_len(out.len(), "join")?;
+    }
+    Ok(out)
+}
+
+/// `min(list)` / `max(list)`.
+pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangError> {
+    let what = if want_min { "min" } else { "max" };
+    reject_secrets(what, &[list])?;
+    let items = match list {
+        Value::List(items) => items,
+        other => {
+            return Err(err(format!(
+                "`{what}` with one argument expects a List, found {}",
+                type_name(other)
+            )))
+        }
+    };
+    check_orderable(items, what)?;
+    let mut best = items
+        .first()
+        .ok_or_else(|| err(format!("`{what}` of an empty list")))?;
+    for item in &items[1..] {
+        let better = match total_order(item, best) {
+            Ordering::Less => want_min,
+            Ordering::Greater => !want_min,
+            Ordering::Equal => false,
+        };
+        if better {
+            best = item;
+        }
+    }
+    Ok(best.clone())
+}
+
+fn parse_int(s: &str) -> Result<Value, LangError> {
+    let t = s.trim();
+    t.parse::<i64>()
+        .map(Value::Int)
+        .map_err(|_| err(format!("Cannot convert {s:?} to Int")))
+}
+
+fn parse_float(s: &str) -> Result<Value, LangError> {
+    let t = s.trim();
+    match t.parse::<f64>() {
+        Ok(f) if f.is_finite() => Ok(Value::Float(f)),
+        _ => Err(err(format!("Cannot convert {s:?} to Float"))),
+    }
+}
+
+/// Calls a standard-library function; `Ok(None)` if `name` is not one of them.
+pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>, LangError> {
+    if !is_stdlib_function(name) {
+        return Ok(None);
+    }
+    let all: Vec<&Value> = args.iter().collect();
+    // Unpacking only checks the list's length; secret elements pass through still sealed.
+    if name != UNPACK_FN {
+        reject_secrets(name, &all)?;
+    }
+    let value = match name {
+        "len" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::List(items) => Value::Int(items.len() as i64),
+                Value::Str(s) => Value::Int(s.chars().count() as i64),
+                Value::Map(map) => Value::Int(map.len() as i64),
+                other => return Err(err(format!("`len` of a {} value", type_name(other)))),
+            }
+        }
+        "sum" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::List(items) => {
+                    let mut total = Value::Int(0);
+                    for item in items {
+                        total = eval_arith("+", total, item.clone())?;
+                    }
+                    total
+                }
+                other => {
+                    return Err(err(format!(
+                        "`sum` expects a List, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "sorted" => {
+            expect_arity(name, args, 1)?;
+            Value::List(sorted_values(iteration_items(args[0].clone())?, name)?)
+        }
+        "reversed" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::List(items) => Value::List(items.iter().rev().cloned().collect()),
+                Value::Str(s) => Value::Str(s.chars().rev().collect()),
+                other => {
+                    return Err(err(format!(
+                        "`reversed` expects a List or String, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "int" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Int(n) => Value::Int(*n),
+                Value::Bool(b) => Value::Int(i64::from(*b)),
+                Value::Float(f) => {
+                    let t = f.trunc();
+                    if !t.is_finite() || t < i64::MIN as f64 || t >= i64::MAX as f64 {
+                        return Err(err(format!("Cannot convert {f} to Int")));
+                    }
+                    Value::Int(t as i64)
+                }
+                Value::Str(s) => parse_int(s)?,
+                other => {
+                    return Err(err(format!(
+                        "Cannot convert a {} value to Int",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "float" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Int(n) => Value::Float(*n as f64),
+                Value::Float(f) => Value::Float(*f),
+                Value::Str(s) => parse_float(s)?,
+                other => {
+                    return Err(err(format!(
+                        "Cannot convert a {} value to Float",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "str" => {
+            expect_arity(name, args, 1)?;
+            Value::Str(args[0].to_string())
+        }
+        UNPACK_FN => {
+            expect_arity(name, args, 2)?;
+            let want = match &args[1] {
+                Value::Int(n) => *n,
+                _ => return Err(err("internal: unpack width must be an Int")),
+            };
+            match &args[0] {
+                Value::List(items) if items.len() as i64 == want => args[0].clone(),
+                Value::List(items) => {
+                    return Err(err(format!(
+                        "Cannot unpack a list of {} element(s) into {want} names",
+                        items.len()
+                    )))
+                }
+                Value::Secret(_) => {
+                    return Err(LangError::SecretLeak("Cannot unpack a secret value".into()))
+                }
+                other => {
+                    return Err(err(format!(
+                        "Cannot unpack a {} value into {want} names",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+/// Calls a non-mutating standard-library method; `Ok(None)` if the target type has no such
+/// library method (the caller then reports its own error).
+pub(crate) fn call_method(
+    target: &Value,
+    method: &str,
+    args: &[Value],
+) -> Result<Option<Value>, LangError> {
+    let what = format!(".{method}()");
+    let arity = |n: usize| expect_arity(&what, args, n);
+    let mut all: Vec<&Value> = vec![target];
+    all.extend(args.iter());
+    let value = match (target, method) {
+        (Value::List(items), "join") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            Value::Str(render_join(items, str_arg(&what, &args[0])?)?)
+        }
+        (Value::List(items), "contains") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            Value::Bool(items.iter().any(|item| loosely_equal(item, &args[0])))
+        }
+        (Value::List(items), "slice") => {
+            arity(2)?;
+            let bounds: Vec<&Value> = args.iter().collect();
+            reject_secrets(&what, &bounds)?;
+            let (s, e) = slice_bounds(&args[0], &args[1], items.len())?;
+            Value::List(items[s..e].to_vec())
+        }
+        (Value::List(items), "index") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            let pos = items.iter().position(|item| loosely_equal(item, &args[0]));
+            Value::Int(pos.map_or(-1, |p| p as i64))
+        }
+        (Value::Str(s), "chars") => {
+            arity(0)?;
+            Value::List(s.chars().map(|c| Value::Str(c.to_string())).collect())
+        }
+        (Value::Str(s), "split") if args.is_empty() => Value::List(
+            s.split_whitespace()
+                .map(|p| Value::Str(p.to_string()))
+                .collect(),
+        ),
+        (Value::Str(s), "replace") => {
+            arity(2)?;
+            reject_secrets(&what, &all)?;
+            let from = str_arg(&what, &args[0])?;
+            let to = str_arg(&what, &args[1])?;
+            if from.is_empty() {
+                return Err(err("`.replace()` needs a non-empty pattern"));
+            }
+            let out = s.replace(from, to);
+            check_len(out.chars().count(), &what)?;
+            Value::Str(out)
+        }
+        (Value::Str(s), "starts_with" | "startswith") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            Value::Bool(s.starts_with(str_arg(&what, &args[0])?))
+        }
+        (Value::Str(s), "ends_with" | "endswith") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            Value::Bool(s.ends_with(str_arg(&what, &args[0])?))
+        }
+        (Value::Str(s), "find") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            let needle = str_arg(&what, &args[0])?;
+            match s.find(needle) {
+                Some(byte_pos) => Value::Int(s[..byte_pos].chars().count() as i64),
+                None => Value::Int(-1),
+            }
+        }
+        (Value::Str(sep), "join") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            match &args[0] {
+                Value::List(items) => Value::Str(render_join(items, sep)?),
+                other => {
+                    return Err(err(format!(
+                        "`.join()` expects a List, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        (Value::Str(s), "slice") => {
+            arity(2)?;
+            reject_secrets(&what, &all)?;
+            let chars: Vec<char> = s.chars().collect();
+            let (a, b) = slice_bounds(&args[0], &args[1], chars.len())?;
+            Value::Str(chars[a..b].iter().collect())
+        }
+        (Value::Str(s), "repeat") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            repeat_str(s, &args[0])?
+        }
+        (Value::Map(map), "values") => {
+            arity(0)?;
+            Value::List(map.values().cloned().collect())
+        }
+        (Value::Map(map), "items") => {
+            arity(0)?;
+            Value::List(
+                map.iter()
+                    .map(|(k, v)| Value::List(vec![Value::Str(k.clone()), v.clone()]))
+                    .collect(),
+            )
+        }
+        (Value::Map(map), "get") => {
+            arity(2)?;
+            let key = match &args[0] {
+                Value::Str(k) => k,
+                Value::Secret(_) => {
+                    return Err(LangError::SecretLeak(
+                        "Cannot use a secret value as map key".into(),
+                    ))
+                }
+                other => {
+                    return Err(err(format!(
+                        "Map key must be a String, found {}",
+                        type_name(other)
+                    )))
+                }
+            };
+            map.get(key).cloned().unwrap_or_else(|| args[1].clone())
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+fn repeat_count(n: &Value, what: &str) -> Result<usize, LangError> {
+    match n {
+        Value::Int(n) => Ok(usize::try_from(*n).unwrap_or(0)),
+        other => Err(err(format!(
+            "`{what}` needs an Int count, found {}",
+            type_name(other)
+        ))),
+    }
+}
+
+fn repeat_str(s: &str, n: &Value) -> Result<Value, LangError> {
+    let count = repeat_count(n, "repeat")?;
+    check_len(s.chars().count().saturating_mul(count), "repeat")?;
+    Ok(Value::Str(s.repeat(count)))
+}
+
+/// `String * Int`, `Int * String`, `List * Int`, `Int * List` and `List + List`.
+pub(crate) fn sequence_arith(
+    op: &str,
+    left: &Value,
+    right: &Value,
+) -> Option<Result<Value, LangError>> {
+    match (op, left, right) {
+        ("*", Value::Str(s), n @ Value::Int(_)) | ("*", n @ Value::Int(_), Value::Str(s)) => {
+            Some(repeat_str(s, n))
+        }
+        ("*", Value::List(items), n @ Value::Int(_))
+        | ("*", n @ Value::Int(_), Value::List(items)) => Some((|| {
+            let count = repeat_count(n, "*")?;
+            check_len(items.len().saturating_mul(count), "*")?;
+            let mut out = Vec::with_capacity(items.len() * count);
+            for _ in 0..count {
+                out.extend(items.iter().cloned());
+            }
+            Ok(Value::List(out))
+        })()),
+        ("+", Value::List(l), Value::List(r)) => Some((|| {
+            check_len(l.len().saturating_add(r.len()), "+")?;
+            let mut out = l.clone();
+            out.extend(r.iter().cloned());
+            Ok(Value::List(out))
+        })()),
+        _ => None,
+    }
+}
+
+/// Applies a list method that changes the list in place (`push`/`append`, `pop`, `sort`,
+/// `reverse`); returns the method's result (the removed element for `pop`, otherwise Unit).
+pub(crate) fn mutate_list(
+    slot: &mut Value,
+    method: &str,
+    args: Vec<Value>,
+) -> Result<Value, LangError> {
+    let what = format!(".{method}()");
+    let items = match slot {
+        Value::List(items) => items,
+        Value::Secret(_) => {
+            return Err(LangError::SecretLeak(format!(
+                "Cannot call `{what}` on a secret value"
+            )))
+        }
+        other => {
+            let hint = match (method, &*other) {
+                ("reverse", Value::Str(_)) => " (use `reversed(text)` for strings)",
+                ("sort", Value::Str(_)) => " (use `sorted(text)` for strings)",
+                _ => "",
+            };
+            return Err(err(format!(
+                "Method `{what}` needs a List, found {}{hint}",
+                type_name(other)
+            )));
+        }
+    };
+    match method {
+        "push" | "append" => {
+            expect_arity(&what, &args, 1)?;
+            check_len(items.len() + 1, &what)?;
+            items.extend(args);
+            Ok(Value::Unit)
+        }
+        "pop" => {
+            expect_arity(&what, &args, 0)?;
+            items
+                .pop()
+                .ok_or_else(|| err("`.pop()` from an empty list"))
+        }
+        "sort" => {
+            expect_arity(&what, &args, 0)?;
+            if items.iter().any(Value::contains_secret) {
+                return Err(LangError::SecretLeak(
+                    "Cannot sort a list that contains secret values".into(),
+                ));
+            }
+            let taken = std::mem::take(items);
+            *items = sorted_values(taken, "sort")?;
+            Ok(Value::Unit)
+        }
+        "reverse" => {
+            expect_arity(&what, &args, 0)?;
+            items.reverse();
+            Ok(Value::Unit)
+        }
+        _ => Err(err(format!("List has no method `{what}`"))),
+    }
+}

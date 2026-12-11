@@ -225,9 +225,7 @@ pub fn write_demo_sharded_safetensors_dir(
     let gate_f32 = DenseMatF32::deterministic_init(dim, hidden, 1001).data;
     let up_f32 = DenseMatF32::deterministic_init(dim, hidden, 2002).data;
     let down_f32 = DenseMatF32::deterministic_init(hidden, dim, 3003).data;
-    let norm_f32: Vec<f32> = (0..dim)
-        .map(|i| 0.75 + (i % 16) as f32 * 0.03125)
-        .collect();
+    let norm_f32: Vec<f32> = (0..dim).map(|i| 0.75 + (i % 16) as f32 * 0.03125).collect();
 
     let gate_bytes = encode_f32_le(&gate_f32);
     let up_bytes = encode_bf16_le(&up_f32);
@@ -277,8 +275,7 @@ pub fn write_demo_sharded_safetensors_dir(
     std::fs::write(&shard2_path, &shard2_bytes)
         .map_err(|e| SafeTensorError::Io(format!("{}: {e}", shard2_path.display())))?;
 
-    let total_size =
-        gate_bytes.len() + up_bytes.len() + down_bytes.len() + norm_bytes.len();
+    let total_size = gate_bytes.len() + up_bytes.len() + down_bytes.len() + norm_bytes.len();
     let index_json = json!({
         "metadata": {
             "total_size": total_size
@@ -456,7 +453,10 @@ mod tests {
         );
         match quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err() {
             SafeTensorError::Io(msg) => {
-                assert!(msg.contains("gone.safetensors") && msg.contains("missing"), "{msg}")
+                assert!(
+                    msg.contains("gone.safetensors") && msg.contains("missing"),
+                    "{msg}"
+                )
             }
             other => panic!("expected Io error, got {other:?}"),
         }
@@ -475,7 +475,10 @@ mod tests {
         let dir = unique_temp_dir("absent_tensor");
         let st = encode_safetensors(&[("a", TensorDType::U8, &[1], &[1])]);
         std::fs::write(dir.join("s.safetensors"), &st).unwrap();
-        write_index(&dir, &json!({"a": "s.safetensors", "ghost": "s.safetensors"}));
+        write_index(
+            &dir,
+            &json!({"a": "s.safetensors", "ghost": "s.safetensors"}),
+        );
         assert_eq!(
             quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err(),
             SafeTensorError::TensorNotFound("ghost".into())
@@ -528,8 +531,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let st = encode_safetensors(&[("a", TensorDType::U8, &[1], &[1])]);
         std::fs::write(outer.join("secret.safetensors"), &st).unwrap();
-        std::os::unix::fs::symlink(outer.join("secret.safetensors"), dir.join("link.safetensors"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            outer.join("secret.safetensors"),
+            dir.join("link.safetensors"),
+        )
+        .unwrap();
         write_index(&dir, &json!({"a": "link.safetensors"}));
         assert!(matches!(
             quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap_err(),
@@ -555,12 +561,16 @@ mod tests {
             &dir,
             &json!({"w": "a.safetensors", "position_ids": "a.safetensors", "int_table": "b.safetensors"}),
         );
-        let (ahsq, report) = quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap();
+        let (ahsq, report) =
+            quantize_sharded_safetensors_dir(&dir, QuantizeOptions::default()).unwrap();
         assert_eq!(report.layers.len(), 1);
         assert_eq!(report.preserved_tensors, 2);
         let model = AhsqModel::load(&ahsq).unwrap();
         let p = model.get_preserved_tensor("position_ids").unwrap();
-        assert_eq!((p.dtype, p.shape.clone(), p.raw_bytes.clone()), (TensorDType::I64, vec![1, 16], ids));
+        assert_eq!(
+            (p.dtype, p.shape.clone(), p.raw_bytes.clone()),
+            (TensorDType::I64, vec![1, 16], ids)
+        );
         let t = model.get_preserved_tensor("int_table").unwrap();
         assert_eq!((t.dtype, t.raw_bytes.clone()), (TensorDType::U32, table));
         let _ = std::fs::remove_dir_all(&dir);
@@ -579,10 +589,16 @@ mod tests {
                 .unwrap_err(),
             SafeTensorError::InvalidQuantizeOption(_)
         ));
-        for opts in [QuantizeOptions::default(), QuantizeOptions::with_group_size(Some(4))] {
+        for opts in [
+            QuantizeOptions::default(),
+            QuantizeOptions::with_group_size(Some(4)),
+        ] {
             assert_eq!(
                 quantize_sharded_safetensors_dir(&dir, opts).unwrap_err(),
-                SafeTensorError::NonFiniteWeight { name: "w".into(), index: 3 }
+                SafeTensorError::NonFiniteWeight {
+                    name: "w".into(),
+                    index: 3
+                }
             );
         }
         let _ = std::fs::remove_dir_all(&dir);

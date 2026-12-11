@@ -237,15 +237,9 @@ pub enum Stmt {
         line: usize,
     },
     /// `return expr` / `döndür expr`
-    Return {
-        value: Option<Expr>,
-        line: usize,
-    },
+    Return { value: Option<Expr>, line: usize },
     /// Expression statement (e.g. function call or `print(...)`).
-    Expr {
-        expr: Expr,
-        line: usize,
-    },
+    Expr { expr: Expr, line: usize },
 }
 
 /// Compound assignment operators.
@@ -354,17 +348,20 @@ pub enum Expr {
         line: usize,
     },
     /// Secret taint wrapper `secret(expr)` / `gizli(expr)`.
-    Secret {
-        expr: Box<Expr>,
-        line: usize,
-    },
+    Secret { expr: Box<Expr>, line: usize },
     /// Log sink `print(expr, ...)` / `yaz(expr, ...)`.
-    Print {
-        args: Vec<Expr>,
-        line: usize,
-    },
+    Print { args: Vec<Expr>, line: usize },
     /// List literal `[e1, e2, ...]`.
     ListLit(Vec<Expr>, usize),
+    /// List comprehension `[item for name in iter if cond]`; several names unpack each element
+    /// (`[a * b for a, b in pairs]`).
+    ListComp {
+        item: Box<Expr>,
+        vars: Vec<String>,
+        iter: Box<Expr>,
+        cond: Option<Box<Expr>>,
+        line: usize,
+    },
     /// Map literal `{k1: v1, k2: v2, ...}`.
     MapLit(Vec<(Expr, Expr)>, usize),
     /// Exclusive integer range `start..end`.

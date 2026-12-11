@@ -12,5 +12,5 @@ var total = 0
 for item in cart:
     let line = item.price * item.qty
     total += line
-    println("{item.name} x{item.qty} = {line}")
-println("Total: {total}")
+    print("{item.name} x{item.qty} = {line}")
+print("Total: {total}")

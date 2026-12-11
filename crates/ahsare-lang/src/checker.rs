@@ -1,6 +1,7 @@
 //! Static Type, Dimensional Unit, Secret-Taint, Capability, and Symbol Checker.
 
 use crate::ast::*;
+use crate::stdlib;
 use crate::LangError;
 use ahsare_ast::{CapabilityMask, DimVec};
 use std::collections::{HashMap, HashSet};
@@ -77,9 +78,7 @@ impl StaticType {
             (StaticType::Int, StaticType::Float) | (StaticType::Float, StaticType::Int) => {
                 StaticType::Float
             }
-            (StaticType::List(l), StaticType::List(r)) => {
-                StaticType::List(Box::new(l.join(r)))
-            }
+            (StaticType::List(l), StaticType::List(r)) => StaticType::List(Box::new(l.join(r))),
             _ => StaticType::Unknown,
         }
     }
@@ -87,6 +86,8 @@ impl StaticType {
 
 struct FnSig {
     arity: usize,
+    /// `true` for language built-ins (core or standard library), `false` for program functions.
+    builtin: bool,
     /// Declared parameter types (`Unknown` for unannotated parameters); empty for built-ins.
     param_types: Vec<StaticType>,
     return_type: StaticType,
@@ -108,6 +109,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
             name.to_string(),
             FnSig {
                 arity,
+                builtin: true,
                 param_types: Vec::new(),
                 return_type: ret,
                 capabilities: caps,
@@ -129,7 +131,30 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("table_count", 1, StaticType::Int, CapabilityMask::PURE);
     reg("file_read", 1, StaticType::Str, CapabilityMask::FS);
     reg("file_write", 2, StaticType::Bool, CapabilityMask::FS);
-    reg("tensor_t158_bench", 3, StaticType::Map, CapabilityMask::PURE);
+    reg(
+        "tensor_t158_bench",
+        3,
+        StaticType::Map,
+        CapabilityMask::PURE,
+    );
+    reg("len", 1, StaticType::Int, CapabilityMask::PURE);
+    reg("sum", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg(
+        "sorted",
+        1,
+        StaticType::List(Box::new(StaticType::Unknown)),
+        CapabilityMask::PURE,
+    );
+    reg("reversed", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg("int", 1, StaticType::Int, CapabilityMask::PURE);
+    reg("float", 1, StaticType::Float, CapabilityMask::PURE);
+    reg("str", 1, StaticType::Str, CapabilityMask::PURE);
+    reg(
+        stdlib::UNPACK_FN,
+        2,
+        StaticType::Unknown,
+        CapabilityMask::PURE,
+    );
 }
 
 fn validate_type_ann(
@@ -170,7 +195,9 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
                 f.name
             )));
         }
-        if fn_sigs.contains_key(&f.name) {
+        // Standard-library names (`len`, `sum`, `str`, ...) may be redefined by the program, as in
+        // Python; the core built-ins may not.
+        if fn_sigs.contains_key(&f.name) && !stdlib::is_stdlib_function(&f.name) {
             return Err(LangError::RuntimeError(format!(
                 "`{}` is a built-in function and cannot be redefined",
                 f.name
@@ -200,6 +227,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             f.name.clone(),
             FnSig {
                 arity: f.params.len(),
+                builtin: false,
                 param_types: f
                     .params
                     .iter()
@@ -320,11 +348,10 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             declared_ret: f.return_type.as_ref().map(StaticType::from_ann),
         };
         for p in &f.params {
-            let p_ty = p
-                .ty
-                .as_ref()
-                .map(StaticType::from_ann)
-                .unwrap_or(StaticType::Unknown);
+            let p_ty =
+                p.ty.as_ref()
+                    .map(StaticType::from_ann)
+                    .unwrap_or(StaticType::Unknown);
             checker.scopes[0].insert(p.name.clone(), p_ty);
         }
         checker.check_stmts(&f.body)?;
@@ -406,7 +433,11 @@ impl<'a> Checker<'a> {
 
     /// Returns `true` if `name` resolves to a binding of the innermost (current) scope.
     fn declared_in_current_scope(&self, name: &str) -> bool {
-        match self.scopes.iter().rposition(|scope| scope.contains_key(name)) {
+        match self
+            .scopes
+            .iter()
+            .rposition(|scope| scope.contains_key(name))
+        {
             Some(idx) => idx + 1 == self.scopes.len(),
             None => false,
         }
@@ -535,10 +566,7 @@ impl<'a> Checker<'a> {
                         "Cannot iterate `for` over a secret value".into(),
                     ));
                 }
-                let elem_ty = match iter_ty {
-                    StaticType::List(inner) => *inner,
-                    _ => StaticType::Unknown,
-                };
+                let elem_ty = element_type(iter_ty);
                 self.scopes.push(HashMap::new());
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.insert(var.clone(), elem_ty);
@@ -855,6 +883,43 @@ impl<'a> Checker<'a> {
                     elem_ty.unwrap_or(StaticType::Unknown),
                 )))
             }
+            Expr::ListComp {
+                item,
+                vars,
+                iter,
+                cond,
+                ..
+            } => {
+                let iter_ty = self.check_expr(iter)?;
+                if iter_ty.contains_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot iterate a comprehension over a secret value".into(),
+                    ));
+                }
+                let elem_ty = element_type(iter_ty);
+                let mut scope = HashMap::new();
+                for var in vars {
+                    let ty = if vars.len() == 1 {
+                        elem_ty.clone()
+                    } else {
+                        StaticType::Unknown
+                    };
+                    scope.insert(var.clone(), ty);
+                }
+                self.scopes.push(scope);
+                let result = (|| {
+                    if let Some(c) = cond {
+                        if self.check_expr(c)?.is_secret() {
+                            return Err(LangError::SecretLeak(
+                                "Cannot filter a comprehension on a secret value".into(),
+                            ));
+                        }
+                    }
+                    self.check_expr(item)
+                })();
+                self.scopes.pop();
+                Ok(StaticType::List(Box::new(result?)))
+            }
             Expr::MapLit(entries, _) => {
                 for (k, v) in entries {
                     let kt = self.check_expr(k)?;
@@ -921,18 +986,36 @@ impl<'a> Checker<'a> {
                 for a in args {
                     arg_tys.push(self.check_expr(a)?);
                 }
+                // Appending a secret makes the list variable secret-bearing from here on, so later
+                // branches on its elements are rejected statically, not only at run time.
+                if matches!(method.as_str(), "push" | "append") && arg_tys.len() == 1 {
+                    if let (Expr::Var(name, _), StaticType::List(inner)) = (target.as_ref(), &tt) {
+                        if arg_tys[0].contains_secret() && !inner.contains_secret() {
+                            let joined = StaticType::List(Box::new(inner.join(&arg_tys[0])));
+                            self.set_var_type(name, joined)?;
+                        }
+                    }
+                }
+                if let Some(ty) = stdlib_method_type(&tt, method, &arg_tys) {
+                    return ty;
+                }
                 self.check_method_call(&tt, method, &arg_tys)
             }
             Expr::ModelInit { name, fields, .. } => self.check_model_init(name, fields),
             Expr::Call { name, args, .. } => {
-                if args.is_empty() && !self.fn_sigs.contains_key(name) && self.models.contains_key(name) {
+                if args.is_empty()
+                    && !self.fn_sigs.contains_key(name)
+                    && self.models.contains_key(name)
+                {
                     return self.check_model_init(name, &[]);
                 }
                 let sig = self
                     .fn_sigs
                     .get(name)
                     .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
-                if args.len() != sig.arity {
+                let one_arg_extreme =
+                    sig.builtin && matches!(name.as_str(), "min" | "max") && args.len() == 1;
+                if args.len() != sig.arity && !one_arg_extreme {
                     return Err(LangError::RuntimeError(format!(
                         "Function `{name}` expects {} argument(s), got {}",
                         sig.arity,
@@ -949,6 +1032,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let ret_ty = sig.return_type.clone();
+                let is_builtin = sig.builtin;
                 let param_tys = sig.param_types.clone();
                 let mut arg_tys = Vec::with_capacity(args.len());
                 for arg in args {
@@ -956,6 +1040,12 @@ impl<'a> Checker<'a> {
                 }
                 for (param_ty, arg_ty) in param_tys.iter().zip(arg_tys.iter()) {
                     check_declared_compat(param_ty, arg_ty, "call argument")?;
+                }
+                if !is_builtin {
+                    return Ok(ret_ty);
+                }
+                if stdlib::is_stdlib_function(name) || one_arg_extreme {
+                    return stdlib_call_type(name, &arg_tys);
                 }
                 match name.as_str() {
                     "abs" => Ok(arg_tys[0].clone()),
@@ -1209,7 +1299,11 @@ fn check_declared_compat(
     check_type_compat(expected, actual, op)
 }
 
-fn check_type_compat(expected: &StaticType, actual: &StaticType, op: &str) -> Result<(), LangError> {
+fn check_type_compat(
+    expected: &StaticType,
+    actual: &StaticType,
+    op: &str,
+) -> Result<(), LangError> {
     if matches!(expected, StaticType::Unknown) || matches!(actual, StaticType::Unknown) {
         return Ok(());
     }
@@ -1254,6 +1348,18 @@ fn check_binop_types(
             "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or" => Ok(StaticType::Bool),
             _ => Ok(StaticType::Unknown),
         };
+    }
+
+    // Sequence repetition: `"-" * 10`, `[0] * n`.
+    if op == "*" {
+        match (left, right) {
+            (StaticType::Str, StaticType::Int) | (StaticType::Int, StaticType::Str) => {
+                return Ok(StaticType::Str)
+            }
+            (list @ StaticType::List(_), StaticType::Int)
+            | (StaticType::Int, list @ StaticType::List(_)) => return Ok(list.clone()),
+            _ => {}
+        }
     }
 
     match op {
@@ -1321,4 +1427,118 @@ fn check_binop_types(
         "and" | "or" => Ok(StaticType::Bool),
         _ => Ok(StaticType::Unknown),
     }
+}
+
+/// Element type seen by `for` loops and comprehensions: list elements, characters of a string,
+/// keys of a map.
+fn element_type(iter_ty: StaticType) -> StaticType {
+    match iter_ty {
+        StaticType::List(inner) => *inner,
+        StaticType::Str | StaticType::Map => StaticType::Str,
+        _ => StaticType::Unknown,
+    }
+}
+
+/// Static result type of a standard-library function call (and of one-argument `min`/`max`).
+fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, LangError> {
+    if name == stdlib::UNPACK_FN {
+        // Only the shape is checked; the element types (secret taint included) carry over.
+        let first = arg_tys.first().cloned().unwrap_or(StaticType::Unknown);
+        if first.is_secret() {
+            return Err(LangError::SecretLeak("Cannot unpack a secret value".into()));
+        }
+        return Ok(first);
+    }
+    if arg_tys.iter().any(StaticType::contains_secret) {
+        return Err(LangError::SecretLeak(format!(
+            "Cannot pass a secret value to `{name}`"
+        )));
+    }
+    let first = arg_tys.first().cloned().unwrap_or(StaticType::Unknown);
+    Ok(match name {
+        "len" => StaticType::Int,
+        "int" => StaticType::Int,
+        "float" => StaticType::Float,
+        "str" => StaticType::Str,
+        "min" | "max" | "sum" => match first {
+            StaticType::List(inner) => *inner,
+            _ => StaticType::Unknown,
+        },
+        "sorted" => match first {
+            StaticType::List(inner) => StaticType::List(inner),
+            StaticType::Str | StaticType::Map => StaticType::List(Box::new(StaticType::Str)),
+            _ => StaticType::List(Box::new(StaticType::Unknown)),
+        },
+        "reversed" => match first {
+            StaticType::List(inner) => StaticType::List(inner),
+            StaticType::Str => StaticType::Str,
+            _ => StaticType::Unknown,
+        },
+        _ => first,
+    })
+}
+
+/// Static type of a standard-library method call; `None` when `method` is not a library method
+/// of the target type (the caller then applies the core method rules).
+fn stdlib_method_type(
+    target: &StaticType,
+    method: &str,
+    arg_tys: &[StaticType],
+) -> Option<Result<StaticType, LangError>> {
+    use StaticType as T;
+    let list_of = |t: T| T::List(Box::new(t));
+    let (arity, ty) = match (target, method) {
+        (T::List(_), "join") => (1, T::Str),
+        (T::List(_), "contains") => (1, T::Bool),
+        (T::List(_), "index") => (1, T::Int),
+        (T::List(t), "slice") => (2, T::List(t.clone())),
+        (T::List(_), "append") => (1, T::Unit),
+        (T::List(t), "pop") => (0, (**t).clone()),
+        (T::List(_), "sort" | "reverse") => (0, T::Unit),
+        (T::Str, "chars") => (0, list_of(T::Str)),
+        (T::Str, "split") if arg_tys.is_empty() => (0, list_of(T::Str)),
+        (T::Str, "replace") => (2, T::Str),
+        (T::Str, "starts_with" | "startswith" | "ends_with" | "endswith") => (1, T::Bool),
+        (T::Str, "find") => (1, T::Int),
+        (T::Str, "join") => (1, T::Str),
+        (T::Str, "slice") => (2, T::Str),
+        (T::Str, "repeat") => (1, T::Str),
+        (T::Map, "values") => (0, list_of(T::Unknown)),
+        (T::Map, "items") => (0, list_of(list_of(T::Unknown))),
+        (T::Map, "get") => (2, T::Unknown),
+        (T::Unknown, m) => match m {
+            "join" | "replace" | "repeat" => (if m == "replace" { 2 } else { 1 }, T::Str),
+            "index" | "find" => (1, T::Int),
+            "slice" => (2, T::Unknown),
+            "append" => (1, T::Unit),
+            "pop" => (0, T::Unknown),
+            "sort" | "reverse" => (0, T::Unit),
+            "chars" => (0, list_of(T::Str)),
+            "split" if arg_tys.is_empty() => (0, list_of(T::Str)),
+            "starts_with" | "startswith" | "ends_with" | "endswith" => (1, T::Bool),
+            "values" => (0, list_of(T::Unknown)),
+            "items" => (0, list_of(list_of(T::Unknown))),
+            "get" => (2, T::Unknown),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if arg_tys.len() != arity {
+        return Some(Err(LangError::RuntimeError(format!(
+            "Method `.{method}()` expects {arity} argument(s), got {}",
+            arg_tys.len()
+        ))));
+    }
+    // Structural list operations may move secret elements around; anything that compares,
+    // renders or searches element values would reveal them. Only `append` may take a secret
+    // argument (a secret slice bound or search key would leak through the result).
+    let structural = matches!(method, "append" | "pop" | "reverse" | "slice");
+    let secret_target = target.contains_secret() && !structural;
+    let secret_arg = method != "append" && arg_tys.iter().any(T::contains_secret);
+    if secret_target || secret_arg {
+        return Some(Err(LangError::SecretLeak(format!(
+            "Cannot call `.{method}()` with or on a secret value"
+        ))));
+    }
+    Some(Ok(ty))
 }

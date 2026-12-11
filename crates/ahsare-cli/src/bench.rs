@@ -231,7 +231,11 @@ impl BenchmarkSuiteReport {
             self.dim.min(self.hidden),
         );
         if let Some(bin_bytes) = self.bare_metal_binary_bytes {
-            let _ = writeln!(out, "  Bare-Metal C99 Binary:               {} bytes (-O3)", bin_bytes);
+            let _ = writeln!(
+                out,
+                "  Bare-Metal C99 Binary:               {} bytes (-O3)",
+                bin_bytes
+            );
         }
         if let Some(c99) = &self.c99_vs_reference {
             let _ = writeln!(
@@ -270,7 +274,12 @@ impl BenchmarkSuiteReport {
                     format!("{:.5}", m.rmse),
                     format!("{:.5}", m.max_abs_err),
                 ),
-                None => ("n/a".to_string(), "n/a".to_string(), "n/a".to_string(), "n/a".to_string()),
+                None => (
+                    "n/a".to_string(),
+                    "n/a".to_string(),
+                    "n/a".to_string(),
+                    "n/a".to_string(),
+                ),
             };
             let _ = writeln!(
                 out,
@@ -406,8 +415,7 @@ pub fn run_benchmark(config: &BenchConfig) -> Result<BenchmarkSuiteReport> {
         Ok(())
     })?;
     let add_only_vs_fp32 = verified_metrics("BitMat158 add-only f32", &out_ternary, &out_dense)?;
-    let tmac_vs_ternary =
-        verified_metrics("T-MAC vs Ternary Ref", &out_tmac, &out_ternary)?;
+    let tmac_vs_ternary = verified_metrics("T-MAC vs Ternary Ref", &out_tmac, &out_ternary)?;
 
     // 4. SparseZeroSkipMat (2:4 structured)
     let sparse_time = time_ffn(iters, || {
@@ -448,17 +456,64 @@ pub fn run_benchmark(config: &BenchConfig) -> Result<BenchmarkSuiteReport> {
         Ok(())
     })?;
     let fused_vs_fp32 = verified_metrics("FusedFfnKernel (L1-tiled)", &out_fused, &out_dense)?;
-    let fused_vs_ternary =
-        verified_metrics("Fused L1 vs Ternary Ref", &out_fused, &out_ternary)?;
+    let fused_vs_ternary = verified_metrics("Fused L1 vs Ternary Ref", &out_fused, &out_ternary)?;
 
     let baseline = dense_time.total_us;
     let mut rows = vec![
-        make_row("DenseMatF32 (baseline)", dense_mem, dense_mem, &dense_time, baseline, iters, Some(dense_metrics)),
-        make_row("BitMat158 T-MAC SIMD", t158_mem, dense_mem, &tmac_time, baseline, iters, Some(tmac_vs_fp32)),
-        make_row("BitMat158 add-only f32", t158_mem, dense_mem, &add_only_time, baseline, iters, Some(add_only_vs_fp32)),
-        make_row("SparseZeroSkipMat (2:4)", sparse_mem, dense_mem, &sparse_time, baseline, iters, Some(sparse_vs_fp32)),
-        make_row(&lowrank_name, lr_mem, dense_mem, &lr_time, baseline, iters, Some(lr_vs_fp32)),
-        make_row("FusedFfnKernel (L1-tiled)", t158_mem, dense_mem, &fused_time, baseline, iters, Some(fused_vs_fp32)),
+        make_row(
+            "DenseMatF32 (baseline)",
+            dense_mem,
+            dense_mem,
+            &dense_time,
+            baseline,
+            iters,
+            Some(dense_metrics),
+        ),
+        make_row(
+            "BitMat158 T-MAC SIMD",
+            t158_mem,
+            dense_mem,
+            &tmac_time,
+            baseline,
+            iters,
+            Some(tmac_vs_fp32),
+        ),
+        make_row(
+            "BitMat158 add-only f32",
+            t158_mem,
+            dense_mem,
+            &add_only_time,
+            baseline,
+            iters,
+            Some(add_only_vs_fp32),
+        ),
+        make_row(
+            "SparseZeroSkipMat (2:4)",
+            sparse_mem,
+            dense_mem,
+            &sparse_time,
+            baseline,
+            iters,
+            Some(sparse_vs_fp32),
+        ),
+        make_row(
+            &lowrank_name,
+            lr_mem,
+            dense_mem,
+            &lr_time,
+            baseline,
+            iters,
+            Some(lr_vs_fp32),
+        ),
+        make_row(
+            "FusedFfnKernel (L1-tiled)",
+            t158_mem,
+            dense_mem,
+            &fused_time,
+            baseline,
+            iters,
+            Some(fused_vs_fp32),
+        ),
     ];
 
     // 7. Bare-Metal C99 (-O3): a separate process running the harness's own synthetic ternary
@@ -714,7 +769,10 @@ mod tests {
         assert!(table.contains("Host: "));
         assert!(table.contains("Scope: one synthetic, single-threaded workload"));
         assert!(table.contains("LowRank truncation (same weights)"));
-        assert_eq!(table.contains("WARNING: unoptimized (debug) build"), cfg!(debug_assertions));
+        assert_eq!(
+            table.contains("WARNING: unoptimized (debug) build"),
+            cfg!(debug_assertions)
+        );
     }
 
     #[test]
@@ -728,7 +786,13 @@ mod tests {
         };
         let report = run_benchmark(&config).unwrap();
         assert_eq!(
-            (report.batch, report.dim, report.hidden, report.rank, report.iters),
+            (
+                report.batch,
+                report.dim,
+                report.hidden,
+                report.rank,
+                report.iters
+            ),
             (3, 24, 40, 5, 4)
         );
 
@@ -738,7 +802,10 @@ mod tests {
         assert_eq!(base_metrics.max_abs_err, 0.0);
         assert!((baseline.speedup - 1.0).abs() < 1e-12);
         for row in report.rows.iter().take(6) {
-            let metrics = row.vs_fp32.as_ref().unwrap_or_else(|| panic!("{} has no metrics", row.name));
+            let metrics = row
+                .vs_fp32
+                .as_ref()
+                .unwrap_or_else(|| panic!("{} has no metrics", row.name));
             assert_eq!(metrics.nan_count, 0);
             assert!(row.p50_us.is_some() && row.min_us.is_some(), "{}", row.name);
             assert!(row.min_us.unwrap() <= row.p50_us.unwrap(), "{}", row.name);
@@ -746,7 +813,11 @@ mod tests {
 
         // The low-rank row follows the requested rank and is built from the dense weights:
         // a rank-5 truncation of a 24x40 random matrix loses energy but not all of it.
-        let lowrank = report.rows.iter().find(|r| r.name == "LowRankMat (rank=5)").unwrap();
+        let lowrank = report
+            .rows
+            .iter()
+            .find(|r| r.name == "LowRankMat (rank=5)")
+            .unwrap();
         assert!(report.lowrank_rel_error_w1 > 0.05 && report.lowrank_rel_error_w1 < 1.0);
         assert!(report.lowrank_rel_error_w2 > 0.05 && report.lowrank_rel_error_w2 < 1.0);
         let lr_metrics = lowrank.vs_fp32.as_ref().unwrap();
@@ -758,18 +829,33 @@ mod tests {
 
         // The C99 row never borrows another engine's accuracy. When the toolchain exists its
         // real output is verified against the IR reference instead.
-        match report.rows.iter().find(|r| r.name.starts_with("Bare-Metal C99")) {
+        match report
+            .rows
+            .iter()
+            .find(|r| r.name.starts_with("Bare-Metal C99"))
+        {
             Some(c99) => {
                 assert!(c99.vs_fp32.is_none());
                 assert!(c99.p50_us.is_none() && c99.min_us.is_none());
                 // The generated kernel quantizes activations to 7 bits (T-MAC), so it tracks the
                 // exact reference closely but not bit for bit.
                 let check = report.c99_vs_reference.as_ref().unwrap();
-                assert!(check.cosine_sim >= 0.995, "C99 vs reference CosSim {}", check.cosine_sim);
-                assert!(check.rel_l2_err < 0.08, "C99 vs reference RelL2 {}", check.rel_l2_err);
+                assert!(
+                    check.cosine_sim >= 0.995,
+                    "C99 vs reference CosSim {}",
+                    check.cosine_sim
+                );
+                assert!(
+                    check.rel_l2_err < 0.08,
+                    "C99 vs reference RelL2 {}",
+                    check.rel_l2_err
+                );
                 let table = report.format_table();
                 assert!(table.contains("Bare-Metal C99 vs IR Reference"));
-                let line = table.lines().find(|l| l.contains("Bare-Metal C99 (-O3")).unwrap();
+                let line = table
+                    .lines()
+                    .find(|l| l.contains("Bare-Metal C99 (-O3"))
+                    .unwrap();
                 assert!(line.contains("n/a"), "{line}");
             }
             None => {
@@ -799,9 +885,21 @@ mod tests {
             BenchConfig { iters: 0, ..base },
             BenchConfig { rank: 0, ..base },
             BenchConfig { rank: 257, ..base },
-            BenchConfig { batch: 5000, ..base },
-            BenchConfig { dim: 1 << 14, hidden: 1 << 14, ..base },
-            BenchConfig { dim: usize::MAX, hidden: 2, rank: 1, ..base },
+            BenchConfig {
+                batch: 5000,
+                ..base
+            },
+            BenchConfig {
+                dim: 1 << 14,
+                hidden: 1 << 14,
+                ..base
+            },
+            BenchConfig {
+                dim: usize::MAX,
+                hidden: 2,
+                rank: 1,
+                ..base
+            },
         ] {
             assert!(
                 matches!(run_benchmark(&bad), Err(CliError::InvalidArgs(_))),

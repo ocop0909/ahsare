@@ -2,6 +2,7 @@
 
 use crate::ast::*;
 use crate::lexer::{lex_inline_expr, Keyword, StrPart, Token, TokenKind};
+use crate::stdlib;
 use crate::value::resolve_unit_name;
 use crate::LangError;
 use ahsare_ast::{CapabilityMask, DimVec};
@@ -12,6 +13,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         tokens,
         pos: 0,
         depth: 0,
+        hidden: 0,
     };
     parser.parse_program()
 }
@@ -33,6 +35,17 @@ struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
     depth: usize,
+    /// Counter for the hidden names the parser introduces when it desugars `a, b = ...`
+    /// and `for a, b in ...`.
+    hidden: usize,
+}
+
+/// Right-hand side of a multiple binding `a, b = ...`.
+enum MultiRhs {
+    /// `= x, y`: one expression per name.
+    Values(Vec<Expr>),
+    /// `= pair`: one list value, unpacked element by element.
+    Unpack(Expr),
 }
 
 impl<'a> Parser<'a> {
@@ -160,7 +173,7 @@ impl<'a> Parser<'a> {
                     if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "mut") {
                         self.advance();
                     }
-                    globals.push(self.parse_global_var(true, line)?);
+                    globals.extend(self.parse_global_var(true, line)?);
                 }
                 // Once the script has started executing statements, a top-level `let` / `var`
                 // is an ordinary statement: it must run in source order, after the statements
@@ -175,7 +188,7 @@ impl<'a> Parser<'a> {
                     if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "mut") {
                         self.advance();
                     }
-                    globals.push(self.parse_global_var(false, line)?);
+                    globals.extend(self.parse_global_var(false, line)?);
                 }
                 TokenKind::Ident(s)
                     if s == "mut"
@@ -183,7 +196,7 @@ impl<'a> Parser<'a> {
                         && matches!(self.peek_n(2), TokenKind::Eq | TokenKind::Colon) =>
                 {
                     self.advance();
-                    globals.push(self.parse_global_var(false, line)?);
+                    globals.extend(self.parse_global_var(false, line)?);
                 }
                 TokenKind::Kw(Keyword::Fn) => {
                     functions.push(self.parse_fn_decl()?);
@@ -262,8 +275,30 @@ impl<'a> Parser<'a> {
         Ok(ModelDecl { name, fields, line })
     }
 
-    fn parse_global_var(&mut self, is_sync: bool, line: usize) -> Result<GlobalVarDecl, LangError> {
+    fn parse_global_var(
+        &mut self,
+        is_sync: bool,
+        line: usize,
+    ) -> Result<Vec<GlobalVarDecl>, LangError> {
         let name = self.expect_ident("variable")?;
+        if matches!(self.peek_kind(), TokenKind::Comma) {
+            let names = self.parse_more_names(name)?;
+            self.expect_kind(&TokenKind::Eq, "=")?;
+            let rhs = self.parse_multi_rhs(names.len(), line)?;
+            self.consume_newline_or_eof()?;
+            let global = |name: String, init: Expr| GlobalVarDecl {
+                name,
+                is_sync,
+                ty: None,
+                init,
+                line,
+            };
+            return Ok(self
+                .desugar_multi(names, rhs, line)
+                .into_iter()
+                .map(|(name, init)| global(name, init))
+                .collect());
+        }
         let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
             self.advance();
             Some(self.parse_type_ann()?)
@@ -273,13 +308,105 @@ impl<'a> Parser<'a> {
         self.expect_kind(&TokenKind::Eq, "=")?;
         let init = self.parse_expr()?;
         self.consume_newline_or_eof()?;
-        Ok(GlobalVarDecl {
+        Ok(vec![GlobalVarDecl {
             name,
             is_sync,
             ty,
             init,
             line,
-        })
+        }])
+    }
+
+    /// Continues `first, b, c` (the caller consumed `first`) and rejects repeated names.
+    fn parse_more_names(&mut self, first: String) -> Result<Vec<String>, LangError> {
+        let mut names = vec![first];
+        while matches!(self.peek_kind(), TokenKind::Comma) {
+            self.advance();
+            names.push(self.expect_ident("variable")?);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for name in &names {
+            if !seen.insert(name.as_str()) {
+                return Err(LangError::ParseError {
+                    line: self.line(),
+                    msg: format!("Name `{name}` appears twice in one binding"),
+                });
+            }
+        }
+        Ok(names)
+    }
+
+    /// Parses the right-hand side of `a, b = ...` for `count` names.
+    fn parse_multi_rhs(&mut self, count: usize, line: usize) -> Result<MultiRhs, LangError> {
+        let first = self.parse_expr()?;
+        if !matches!(self.peek_kind(), TokenKind::Comma) {
+            return Ok(MultiRhs::Unpack(first));
+        }
+        let mut values = vec![first];
+        while matches!(self.peek_kind(), TokenKind::Comma) {
+            self.advance();
+            values.push(self.parse_expr()?);
+        }
+        if values.len() != count {
+            return Err(LangError::ParseError {
+                line,
+                msg: format!("{count} names but {} values", values.len()),
+            });
+        }
+        Ok(MultiRhs::Values(values))
+    }
+
+    fn fresh_hidden(&mut self, kind: &str) -> String {
+        self.hidden += 1;
+        format!("__{kind}_{}", self.hidden)
+    }
+
+    /// Lowers `a, b = rhs` to `(hidden, value)` bindings followed by `(name, hidden)` reads, so
+    /// every right-hand value is computed before any name changes (`a, b = b, a` swaps).
+    /// Each value keeps its own static type, secret taint included.
+    fn desugar_multi(
+        &mut self,
+        names: Vec<String>,
+        rhs: MultiRhs,
+        line: usize,
+    ) -> Vec<(String, Expr)> {
+        let mut out = Vec::new();
+        match rhs {
+            MultiRhs::Values(values) => {
+                let mut temps = Vec::with_capacity(values.len());
+                for value in values {
+                    let temp = self.fresh_hidden("multi");
+                    out.push((temp.clone(), value));
+                    temps.push(temp);
+                }
+                for (name, temp) in names.into_iter().zip(temps) {
+                    out.push((name, Expr::Var(temp, line)));
+                }
+            }
+            MultiRhs::Unpack(value) => {
+                let temp = self.fresh_hidden("multi");
+                let width = names.len() as i64;
+                out.push((
+                    temp.clone(),
+                    Expr::Call {
+                        name: stdlib::UNPACK_FN.to_string(),
+                        args: vec![value, Expr::IntLit(width, line)],
+                        line,
+                    },
+                ));
+                for (i, name) in names.into_iter().enumerate() {
+                    out.push((
+                        name,
+                        Expr::Index {
+                            target: Box::new(Expr::Var(temp.clone(), line)),
+                            index: Box::new(Expr::IntLit(i as i64, line)),
+                            line,
+                        },
+                    ));
+                }
+            }
+        }
+        out
     }
 
     fn parse_type_ann(&mut self) -> Result<TypeAnn, LangError> {
@@ -459,13 +586,15 @@ impl<'a> Parser<'a> {
     fn parse_stmt_line(&mut self) -> Result<Vec<Stmt>, LangError> {
         if matches!(
             self.peek_kind(),
-            TokenKind::Kw(Keyword::If) | TokenKind::Kw(Keyword::While) | TokenKind::Kw(Keyword::For)
+            TokenKind::Kw(Keyword::If)
+                | TokenKind::Kw(Keyword::While)
+                | TokenKind::Kw(Keyword::For)
         ) {
             return Ok(vec![self.parse_block_stmt()?]);
         }
         let mut stmts = Vec::new();
         loop {
-            stmts.push(self.parse_single_stmt()?);
+            stmts.extend(self.parse_single_stmt()?);
             if matches!(self.peek_kind(), TokenKind::Semicolon) {
                 self.advance();
                 if matches!(
@@ -495,24 +624,49 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Kw(Keyword::For) => {
                 self.advance();
-                let var = self.expect_ident("loop variable")?;
-                let in_line = self.line();
-                match self.advance().kind {
-                    TokenKind::Ident(ref s) if s == "in" || s == "içinde" => {}
-                    other => {
-                        return Err(LangError::ParseError {
-                            line: in_line,
-                            msg: format!("Expected `in` / `içinde`, found {other:?}"),
-                        });
-                    }
-                }
+                let names = self.parse_loop_names()?;
                 let iter = self.parse_expr()?;
                 self.expect_kind(&TokenKind::Colon, ":")?;
-                let body = self.parse_stmt_block()?;
+                let mut body = self.parse_stmt_block()?;
+                if names.len() == 1 {
+                    let var = names.into_iter().next().unwrap_or_default();
+                    return Ok(Stmt::For {
+                        var,
+                        iter,
+                        body,
+                        line,
+                    });
+                }
+                // `for a, b in pairs:` binds each element to a hidden name and unpacks it with
+                // a shape-checked `__unpack`, so every later stage sees ordinary statements.
+                let item = self.fresh_hidden("for_item");
+                let checked = Expr::Call {
+                    name: stdlib::UNPACK_FN.to_string(),
+                    args: vec![
+                        Expr::Var(item.clone(), line),
+                        Expr::IntLit(names.len() as i64, line),
+                    ],
+                    line,
+                };
+                let mut prologue: Vec<Stmt> = names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| Stmt::Let {
+                        name,
+                        ty: None,
+                        value: Expr::Index {
+                            target: Box::new(checked.clone()),
+                            index: Box::new(Expr::IntLit(i as i64, line)),
+                            line,
+                        },
+                        line,
+                    })
+                    .collect();
+                prologue.append(&mut body);
                 Ok(Stmt::For {
-                    var,
+                    var: item,
                     iter,
-                    body,
+                    body: prologue,
                     line,
                 })
             }
@@ -520,7 +674,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_single_stmt(&mut self) -> Result<Stmt, LangError> {
+    fn parse_single_stmt(&mut self) -> Result<Vec<Stmt>, LangError> {
         let line = self.line();
         match self.peek_kind() {
             TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
@@ -529,6 +683,21 @@ impl<'a> Parser<'a> {
                     self.advance();
                 }
                 let name = self.expect_ident("variable")?;
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    let names = self.parse_more_names(name)?;
+                    self.expect_kind(&TokenKind::Eq, "=")?;
+                    let rhs = self.parse_multi_rhs(names.len(), line)?;
+                    return Ok(self
+                        .desugar_multi(names, rhs, line)
+                        .into_iter()
+                        .map(|(name, value)| Stmt::Let {
+                            name,
+                            ty: None,
+                            value,
+                            line,
+                        })
+                        .collect());
+                }
                 let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
                     self.advance();
                     Some(self.parse_type_ann()?)
@@ -537,12 +706,12 @@ impl<'a> Parser<'a> {
                 };
                 self.expect_kind(&TokenKind::Eq, "=")?;
                 let value = self.parse_expr()?;
-                Ok(Stmt::Let {
+                Ok(vec![Stmt::Let {
                     name,
                     ty,
                     value,
                     line,
-                })
+                }])
             }
             TokenKind::Ident(s)
                 if s == "mut"
@@ -559,12 +728,12 @@ impl<'a> Parser<'a> {
                 };
                 self.expect_kind(&TokenKind::Eq, "=")?;
                 let value = self.parse_expr()?;
-                Ok(Stmt::Let {
+                Ok(vec![Stmt::Let {
                     name,
                     ty,
                     value,
                     line,
-                })
+                }])
             }
             TokenKind::Kw(Keyword::Return) => {
                 self.advance();
@@ -580,14 +749,40 @@ impl<'a> Parser<'a> {
                 } else {
                     Some(self.parse_expr()?)
                 };
-                Ok(Stmt::Return { value, line })
+                Ok(vec![Stmt::Return { value, line }])
             }
             _ => self.parse_assign_or_expr_stmt(line),
         }
     }
 
-    fn parse_assign_or_expr_stmt(&mut self, line: usize) -> Result<Stmt, LangError> {
+    fn parse_assign_or_expr_stmt(&mut self, line: usize) -> Result<Vec<Stmt>, LangError> {
         let lhs = self.parse_expr()?;
+        if matches!(self.peek_kind(), TokenKind::Comma) {
+            // `a, b = b, a + b` / `xs[0], xs[1] = xs[1], xs[0]`
+            let mut targets = vec![lhs];
+            while matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                targets.push(self.parse_expr()?);
+            }
+            self.expect_kind(&TokenKind::Eq, "=")?;
+            let rhs = self.parse_multi_rhs(targets.len(), line)?;
+            let placeholders: Vec<String> = (0..targets.len()).map(|i| i.to_string()).collect();
+            let bindings = self.desugar_multi(placeholders, rhs, line);
+            let (temps, reads) = bindings.split_at(bindings.len() - targets.len());
+            let mut out: Vec<Stmt> = temps
+                .iter()
+                .map(|(name, value)| Stmt::Let {
+                    name: name.clone(),
+                    ty: None,
+                    value: value.clone(),
+                    line,
+                })
+                .collect();
+            for (target, (_, read)) in targets.into_iter().zip(reads.iter()) {
+                out.push(Self::make_assign(target, None, read.clone(), line)?);
+            }
+            return Ok(out);
+        }
         let op = match self.peek_kind() {
             TokenKind::Eq => {
                 self.advance();
@@ -601,9 +796,18 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Some(CompoundOp::SubAssign)
             }
-            _ => return Ok(Stmt::Expr { expr: lhs, line }),
+            _ => return Ok(vec![Stmt::Expr { expr: lhs, line }]),
         };
         let value = self.parse_expr()?;
+        Ok(vec![Self::make_assign(lhs, op, value, line)?])
+    }
+
+    fn make_assign(
+        lhs: Expr,
+        op: Option<CompoundOp>,
+        value: Expr,
+        line: usize,
+    ) -> Result<Stmt, LangError> {
         match (lhs, op) {
             (Expr::Var(name, _), None) => Ok(Stmt::Assign { name, value, line }),
             (Expr::Var(name, _), Some(op)) => Ok(Stmt::CompoundAssign {
@@ -914,7 +1118,7 @@ impl<'a> Parser<'a> {
         }
         let mut stmts = Vec::new();
         loop {
-            stmts.push(self.parse_single_stmt()?);
+            stmts.extend(self.parse_single_stmt()?);
             if matches!(self.peek_kind(), TokenKind::Semicolon) {
                 self.advance();
                 if (in_parens && matches!(self.peek_kind(), TokenKind::RParen))
@@ -1006,6 +1210,35 @@ impl<'a> Parser<'a> {
         let base_depth = self.depth;
         let mut left = self.parse_add()?;
         loop {
+            let negated_in = matches!(self.peek_kind(), TokenKind::Kw(Keyword::Not))
+                && matches!(self.peek_n(1), TokenKind::Ident(s) if s == "in" || s == "içinde");
+            if negated_in
+                || matches!(self.peek_kind(), TokenKind::Ident(s) if s == "in" || s == "içinde")
+            {
+                let line = self.line();
+                self.bump_depth()?;
+                if negated_in {
+                    self.advance();
+                }
+                self.advance();
+                let container = self.parse_add()?;
+                let contains = Expr::MethodCall {
+                    target: Box::new(container),
+                    method: "contains".to_string(),
+                    args: vec![left],
+                    line,
+                };
+                left = if negated_in {
+                    Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(contains),
+                        line,
+                    }
+                } else {
+                    contains
+                };
+                continue;
+            }
             let op = match self.peek_kind() {
                 TokenKind::EqEq => BinOp::Eq,
                 TokenKind::BangEq => BinOp::Ne,
@@ -1121,13 +1354,40 @@ impl<'a> Parser<'a> {
             match self.peek_kind() {
                 TokenKind::LBracket => {
                     self.advance();
-                    let index = self.parse_expr()?;
-                    self.expect_kind(&TokenKind::RBracket, "]")?;
-                    expr = Expr::Index {
-                        target: Box::new(expr),
-                        index: Box::new(index),
-                        line,
+                    let start = if matches!(self.peek_kind(), TokenKind::Colon) {
+                        None
+                    } else {
+                        Some(self.parse_expr()?)
                     };
+                    if matches!(self.peek_kind(), TokenKind::Colon) {
+                        // `xs[a:b]`, `xs[:b]`, `xs[a:]`: a slice, lowered to `.slice(a, b)`
+                        // with `()` for an open bound.
+                        self.advance();
+                        let end = if matches!(self.peek_kind(), TokenKind::RBracket) {
+                            None
+                        } else {
+                            Some(self.parse_expr()?)
+                        };
+                        self.expect_kind(&TokenKind::RBracket, "]")?;
+                        let bound = |b: Option<Expr>| b.unwrap_or(Expr::UnitLit(line));
+                        expr = Expr::MethodCall {
+                            target: Box::new(expr),
+                            method: "slice".to_string(),
+                            args: vec![bound(start), bound(end)],
+                            line,
+                        };
+                    } else {
+                        self.expect_kind(&TokenKind::RBracket, "]")?;
+                        let index = start.ok_or_else(|| LangError::ParseError {
+                            line,
+                            msg: "Expected an index inside `[]`".into(),
+                        })?;
+                        expr = Expr::Index {
+                            target: Box::new(expr),
+                            index: Box::new(index),
+                            line,
+                        };
+                    }
                 }
                 TokenKind::Dot => {
                     self.advance();
@@ -1155,6 +1415,32 @@ impl<'a> Parser<'a> {
         }
         self.depth = base_depth;
         Ok(expr)
+    }
+
+    /// Parses `name` or `a, b, ...` followed by `in` / `içinde` (for loops and comprehensions).
+    fn parse_loop_names(&mut self) -> Result<Vec<String>, LangError> {
+        let mut names = vec![self.expect_ident("loop variable")?];
+        while matches!(self.peek_kind(), TokenKind::Comma) {
+            self.advance();
+            names.push(self.expect_ident("loop variable")?);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for name in &names {
+            if !seen.insert(name.as_str()) {
+                return Err(LangError::ParseError {
+                    line: self.line(),
+                    msg: format!("Loop variable `{name}` appears twice"),
+                });
+            }
+        }
+        let in_line = self.line();
+        match self.advance().kind {
+            TokenKind::Ident(ref s) if s == "in" || s == "içinde" => Ok(names),
+            other => Err(LangError::ParseError {
+                line: in_line,
+                msg: format!("Expected `in` / `içinde`, found {other:?}"),
+            }),
+        }
     }
 
     fn parse_arg_list(&mut self) -> Result<Vec<Expr>, LangError> {
@@ -1255,6 +1541,35 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LBracket => {
                 let mut items = Vec::new();
+                if !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                    let first = self.parse_expr()?;
+                    if matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
+                        self.advance();
+                        let vars = self.parse_loop_names()?;
+                        let iter = self.parse_expr()?;
+                        let cond = if self.match_kw(Keyword::If) {
+                            Some(Box::new(self.parse_expr()?))
+                        } else {
+                            None
+                        };
+                        self.expect_kind(&TokenKind::RBracket, "]")?;
+                        return Ok(Expr::ListComp {
+                            item: Box::new(first),
+                            vars,
+                            iter: Box::new(iter),
+                            cond,
+                            line,
+                        });
+                    }
+                    items.push(first);
+                    // Without a comma the literal must end here (`[1 2]` stays an error).
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        self.expect_kind(&TokenKind::RBracket, "]")?;
+                        return Ok(Expr::ListLit(items, line));
+                    }
+                }
                 while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
                     items.push(self.parse_expr()?);
                     if matches!(self.peek_kind(), TokenKind::Comma) {
@@ -1322,7 +1637,10 @@ impl<'a> Parser<'a> {
         for part in parts {
             match part {
                 StrPart::Lit(s) => interp_parts.push(InterpPart::Lit(s)),
-                StrPart::Expr { src, line: expr_line } => {
+                StrPart::Expr {
+                    src,
+                    line: expr_line,
+                } => {
                     if src.trim().is_empty() {
                         return Err(LangError::ParseError {
                             line: expr_line,
@@ -1334,13 +1652,12 @@ impl<'a> Parser<'a> {
                         tokens: &toks,
                         pos: 0,
                         depth: self.depth + INTERP_DEPTH_COST,
+                        hidden: 0,
                     };
                     if sub_parser.depth >= MAX_NESTING_DEPTH {
                         return Err(LangError::ParseError {
                             line: expr_line,
-                            msg: format!(
-                                "Nesting too deep (limit is {MAX_NESTING_DEPTH} levels)"
-                            ),
+                            msg: format!("Nesting too deep (limit is {MAX_NESTING_DEPTH} levels)"),
                         });
                     }
                     let expr = sub_parser.parse_expr()?;

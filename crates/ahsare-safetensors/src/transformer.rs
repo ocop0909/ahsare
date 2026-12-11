@@ -907,10 +907,7 @@ fn ahsq_has_tensor(model: &AhsqModel, name: &str) -> bool {
     model.get_quantized_layer(name).is_some() || model.get_preserved_tensor(name).is_some()
 }
 
-fn ahsq_tensor_shape_2d(
-    model: &AhsqModel,
-    name: &str,
-) -> Result<(usize, usize), SafeTensorError> {
+fn ahsq_tensor_shape_2d(model: &AhsqModel, name: &str) -> Result<(usize, usize), SafeTensorError> {
     if let Some(q) = model.get_quantized_layer(name) {
         return Ok((q.rows, q.cols));
     }
@@ -1147,9 +1144,7 @@ fn next_prng_unit(state: &mut u64) -> f32 {
 }
 
 fn gen_dense_f32(len: usize, scale: f32, state: &mut u64) -> Vec<f32> {
-    (0..len)
-        .map(|_| next_prng_unit(state) * scale)
-        .collect()
+    (0..len).map(|_| next_prng_unit(state) * scale).collect()
 }
 
 fn gen_norm_f32(len: usize, state: &mut u64) -> Vec<f32> {
@@ -1344,10 +1339,14 @@ mod tests {
         assert_eq!(model.preserved_tensors().len(), 7);
         assert_eq!(report.preserved_tensors, 7);
 
-        assert!(model.get_preserved_tensor("model.embed_tokens.weight").is_some());
+        assert!(model
+            .get_preserved_tensor("model.embed_tokens.weight")
+            .is_some());
         assert!(model.get_preserved_tensor("lm_head.weight").is_some());
         assert!(model.get_preserved_tensor("model.norm.weight").is_some());
-        assert!(model.get_quantized_layer("model.embed_tokens.weight").is_none());
+        assert!(model
+            .get_quantized_layer("model.embed_tokens.weight")
+            .is_none());
         assert!(model.get_quantized_layer("lm_head.weight").is_none());
 
         for l in 0..cfg.num_layers {
@@ -1364,7 +1363,9 @@ mod tests {
 
         // Verify preserved_tensor_f32 matches original SafeTensor F32 values exactly.
         assert_eq!(
-            model.preserved_tensor_f32("model.embed_tokens.weight").unwrap(),
+            model
+                .preserved_tensor_f32("model.embed_tokens.weight")
+                .unwrap(),
             st_file.tensor_as_f32("model.embed_tokens.weight").unwrap()
         );
         assert_eq!(
@@ -1430,15 +1431,9 @@ mod tests {
         // Also verify group-wise mixed-precision evaluation works cleanly.
         let mut grp_opts = QuantizeOptions::llm_default();
         grp_opts.group_size = Some(64);
-        let grp_report = evaluate_fp32_vs_ahsq(
-            &st_bytes,
-            &cfg,
-            &prompt,
-            &eval_tokens,
-            gen_tokens,
-            grp_opts,
-        )
-        .unwrap();
+        let grp_report =
+            evaluate_fp32_vs_ahsq(&st_bytes, &cfg, &prompt, &eval_tokens, gen_tokens, grp_opts)
+                .unwrap();
         assert!(grp_report.logit_cosine_sim >= 0.90);
         assert!(grp_report.top1_agreement_pct >= 80.0);
 

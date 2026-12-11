@@ -59,18 +59,12 @@ fn greet_score(name, score):
 
     let mut interp = AhsareInterpreter::from_source(src).expect("English program should parse");
     let res1 = interp
-        .eval_fn(
-            "greet_score",
-            &[Value::Str("Ada".into()), Value::Int(96)],
-        )
+        .eval_fn("greet_score", &[Value::Str("Ada".into()), Value::Int(96)])
         .unwrap();
     assert_eq!(res1, Value::Str("gold".into()));
 
     let res2 = interp
-        .eval_fn(
-            "greet_score",
-            &[Value::Str("Alan".into()), Value::Int(40)],
-        )
+        .eval_fn("greet_score", &[Value::Str("Alan".into()), Value::Int(40)])
         .unwrap();
     assert_eq!(res2, Value::Str("silver".into()));
 
@@ -778,7 +772,10 @@ fn encode_any(v):
 "#;
     let mut dyn_interp = AhsareInterpreter::from_source(dyn_src).unwrap();
     let err = dyn_interp
-        .eval_fn("encode_any", &[Value::Secret(Box::new(Value::Str("s".into())))])
+        .eval_fn(
+            "encode_any",
+            &[Value::Secret(Box::new(Value::Str("s".into())))],
+        )
         .unwrap_err();
     assert!(matches!(err, LangError::SecretLeak(_)));
 }
@@ -872,16 +869,17 @@ işlev oku_veri(yol) yetki FileSystem:
     döndür file_read(yol)
 "#;
     let mut interp = AhsareInterpreter::from_source(ok_src).unwrap();
-    let tmp_path = std::env::temp_dir().join(format!(
-        "ahsare_lang_v03_test_{}.txt",
-        std::process::id()
-    ));
+    let tmp_path =
+        std::env::temp_dir().join(format!("ahsare_lang_v03_test_{}.txt", std::process::id()));
     let tmp_str = tmp_path.to_string_lossy().to_string();
 
     let wrote = interp
         .eval_fn(
             "save_data",
-            &[Value::Str(tmp_str.clone()), Value::Str("Merhaba v0.3!".into())],
+            &[
+                Value::Str(tmp_str.clone()),
+                Value::Str("Merhaba v0.3!".into()),
+            ],
         )
         .unwrap();
     assert_eq!(wrote, Value::Bool(true));
@@ -1160,10 +1158,7 @@ route GET "/api/total":
     );
 
     let ui1 = interp.render_ui().unwrap();
-    assert_eq!(
-        ui1[2],
-        UiNode::Badge("Orders: 2 | Total: 20 USD".into())
-    );
+    assert_eq!(ui1[2], UiNode::Badge("Orders: 2 | Total: 20 USD".into()));
     assert_eq!(
         ui1[3],
         UiNode::Progress {
@@ -1293,8 +1288,8 @@ fn source_mapped_diagnostics_formatting() {
     assert!(dim_diag.contains("Meter"));
     assert!(dim_diag.contains("USD"));
 
-    let sec_diag = LangError::SecretLeak("cannot print secret".into())
-        .format_diagnostic("sec.ahs", "");
+    let sec_diag =
+        LangError::SecretLeak("cannot print secret".into()).format_diagnostic("sec.ahs", "");
     assert!(sec_diag.contains("error: secret leak detected"));
     assert!(sec_diag.contains("--> sec.ahs"));
 
@@ -1310,7 +1305,8 @@ fn source_mapped_diagnostics_formatting() {
     assert!(sym_diag.contains("unknown symbol `missing_fn`"));
     assert!(sym_diag.contains("--> sym.ahs"));
 
-    let rt_diag = LangError::RuntimeError("division by zero".into()).format_diagnostic("rt.ahs", "");
+    let rt_diag =
+        LangError::RuntimeError("division by zero".into()).format_diagnostic("rt.ahs", "");
     assert!(rt_diag.contains("error: division by zero"));
     assert!(rt_diag.contains("--> rt.ahs"));
 }
@@ -1393,12 +1389,18 @@ fn fib_native_example_runs_traces_and_compiles_via_aot_c99() {
     // 2. Execution tracer
     let trace = trace_source(src).expect("trace_source should succeed");
     assert_eq!(trace.return_value, Value::Int(70));
-    assert_eq!(trace.logs, vec!["fib(10) = 55, primes(<50) = 15".to_string()]);
+    assert_eq!(
+        trace.logs,
+        vec!["fib(10) = 55, primes(<50) = 15".to_string()]
+    );
     assert!(!trace.events.is_empty());
     assert_eq!(trace.events[0].depth, 0);
     assert_eq!(trace.events[0].fn_name, "main");
     assert_eq!(trace.events[0].result, "70");
-    assert!(trace.events.iter().any(|e| e.fn_name == "fib" && e.depth >= 1));
+    assert!(trace
+        .events
+        .iter()
+        .any(|e| e.fn_name == "fib" && e.depth >= 1));
     assert!(trace
         .events
         .iter()
@@ -1410,7 +1412,8 @@ fn fib_native_example_runs_traces_and_compiles_via_aot_c99() {
     assert!(c_code.contains("examples/fib_native.ahs"));
     assert!(c_code.contains("int main(void)"));
 
-    let out_bin = std::env::temp_dir().join(format!("ahsare_fib_native_test_{}", std::process::id()));
+    let out_bin =
+        std::env::temp_dir().join(format!("ahsare_fib_native_test_{}", std::process::id()));
     let report = compile_general_native(src, "examples/fib_native.ahs", &out_bin)
         .expect("clang native build should succeed");
     assert!(report.c_bytes > 100);
@@ -1451,7 +1454,10 @@ println("Total USD:", total)
         .unwrap();
     let _ = std::fs::remove_file(&report.output_path);
     assert!(run_out.status.success());
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "Total USD: 47.5");
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "Total USD: 47.5"
+    );
 
     // Static DimensionMismatch must be rejected BEFORE emitting C99
     let bad_units = "fn f():\n    return 10 USD + 5 Meter\n";
@@ -1463,7 +1469,9 @@ println("Total USD:", total)
     // Unsupported dynamic construct returns clear RuntimeError
     let unsupported = "fn f():\n    let m = {\"a\": 1}\n    return m[\"a\"]\n";
     let err = emit_general_c99(unsupported, "map.ahs").unwrap_err();
-    assert!(matches!(err, LangError::RuntimeError(ref msg) if msg.contains("AOT C99 does not yet support")));
+    assert!(
+        matches!(err, LangError::RuntimeError(ref msg) if msg.contains("AOT C99 does not yet support"))
+    );
 }
 
 #[test]
@@ -1554,7 +1562,9 @@ fn assert_rejected(src: &str, needle: &str) {
         Err(e) => e,
     };
     assert!(
-        err.to_string().to_lowercase().contains(&needle.to_lowercase()),
+        err.to_string()
+            .to_lowercase()
+            .contains(&needle.to_lowercase()),
         "expected `{needle}` in `{err}` for:\n{src}"
     );
 }
@@ -1615,7 +1625,13 @@ fn dimension_exponent_overflow_is_rejected_statically_and_at_runtime() {
     assert!(matches!(inv, Err(LangError::RuntimeError(_))), "{inv:?}");
     // In-range exponents still work.
     let ok = value::eval_arith("*", big(60), big(60)).unwrap();
-    assert!(matches!(ok, Value::Qty { dim: DimVec([120, 0, 0, 0, 0, 0, 0]), .. }));
+    assert!(matches!(
+        ok,
+        Value::Qty {
+            dim: DimVec([120, 0, 0, 0, 0, 0, 0]),
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -1659,7 +1675,10 @@ fn parser_bounds_nesting_instead_of_overflowing_the_stack() {
         for _ in 0..n {
             interp = format!("\"{{{interp}}}\"");
         }
-        assert_rejected(&format!("fn main():\n    return {interp}\n"), "nesting too deep");
+        assert_rejected(
+            &format!("fn main():\n    return {interp}\n"),
+            "nesting too deep",
+        );
     }
 
     // Realistic nesting is unaffected.
@@ -1696,7 +1715,9 @@ fn evaluation_depth_is_bounded_across_recursive_calls_and_nested_expressions() {
         .stack_size(8 * 1024 * 1024)
         .spawn(move || run_main_err(&src))
         .unwrap();
-    let msg = handle.join().expect("interpreter must not overflow the stack");
+    let msg = handle
+        .join()
+        .expect("interpreter must not overflow the stack");
     assert!(msg.contains("nesting too deep"), "{msg}");
 
     // Plain deep recursion within the call-depth limit keeps working.
@@ -1757,7 +1778,8 @@ fn overwriting_a_secret_is_public_only_on_the_paths_that_overwrite_it() {
     assert_eq!(interp.logs(), &["5"]);
 
     // Within the overwriting block the value is public...
-    let inner = "fn main():\n    var x = secret(1)\n    if true:\n        x = 5\n        println(x)\n";
+    let inner =
+        "fn main():\n    var x = secret(1)\n    if true:\n        x = 5\n        println(x)\n";
     assert!(AhsareInterpreter::from_source(inner).is_ok());
 
     // ...but after the block the other path may still hold the secret.
@@ -1787,11 +1809,17 @@ fn model_field_defaults_cannot_bypass_capability_checks() {
     // A pure function must not reach the filesystem just by instantiating a model.
     let direct = "model M:\n    a: String = file_read(\"/etc/hostname\")\nfn main():\n    let m = M()\n    return m.a\n";
     let err = AhsareInterpreter::from_source(direct).err();
-    assert!(matches!(err, Some(LangError::CapabilityViolation { .. })), "{err:?}");
+    assert!(
+        matches!(err, Some(LangError::CapabilityViolation { .. })),
+        "{err:?}"
+    );
 
     let via_fn = "fn peek() uses FS:\n    return file_read(\"/etc/hostname\")\nmodel M:\n    a: String = peek()\nfn main():\n    let m = M()\n    return m.a\n";
     let err = AhsareInterpreter::from_source(via_fn).err();
-    assert!(matches!(err, Some(LangError::CapabilityViolation { .. })), "{err:?}");
+    assert!(
+        matches!(err, Some(LangError::CapabilityViolation { .. })),
+        "{err:?}"
+    );
 
     // Pure defaults, including calls to pure user functions, keep working.
     let pure = "fn base():\n    return 40\nmodel M:\n    a: Int = base() + 2\nfn main():\n    let m = M()\n    return m.a\n";
@@ -1803,13 +1831,19 @@ fn model_field_defaults_cannot_bypass_capability_checks() {
 fn program_semantic_hash_ignores_comments_blank_lines_and_line_shifts() {
     let base = "model M:\n    a: Int = 1\nsync var s = 3\nroute GET \"/x\":\n    return \"hi\"\nfn f(x):\n    return x\nview V():\n    VStack:\n        Title(\"t\")\n";
     let shifted = format!("# header comment\n\n\n{base}");
-    let h1 = AhsareInterpreter::from_source(base).unwrap().semantic_hash();
-    let h2 = AhsareInterpreter::from_source(&shifted).unwrap().semantic_hash();
+    let h1 = AhsareInterpreter::from_source(base)
+        .unwrap()
+        .semantic_hash();
+    let h2 = AhsareInterpreter::from_source(&shifted)
+        .unwrap()
+        .semantic_hash();
     assert_eq!(h1, h2);
     let edited = base.replace("a: Int = 1", "a: Int = 2");
     assert_ne!(
         h1,
-        AhsareInterpreter::from_source(&edited).unwrap().semantic_hash()
+        AhsareInterpreter::from_source(&edited)
+            .unwrap()
+            .semantic_hash()
     );
 }
 
@@ -1821,7 +1855,10 @@ fn formatter_ignores_brackets_inside_nested_strings_of_interpolations() {
     assert_eq!(format_source(&formatted), formatted);
     // Brackets inside plain strings and trailing comments were already ignored.
     let plain = "fn main():\n    let a = \"(\"  # (\n    return 1\n";
-    assert_eq!(format_source(plain), "fn main():\n    let a = \"(\"  # (\n    return 1\n");
+    assert_eq!(
+        format_source(plain),
+        "fn main():\n    let a = \"(\"  # (\n    return 1\n"
+    );
 }
 
 #[test]
@@ -1840,12 +1877,14 @@ fn top_level_bindings_after_statements_run_in_source_order() {
     assert_eq!(interp.logs(), &["6 2"]);
 
     // A binding between two prints sees the state at its own position.
-    let src = "var n = 1\nprintln(n)\nn += 1\nlet snapshot = n\nn += 10\nprintln(\"{snapshot} {n}\")\n";
+    let src =
+        "var n = 1\nprintln(n)\nn += 1\nlet snapshot = n\nn += 10\nprintln(\"{snapshot} {n}\")\n";
     let interp = AhsareInterpreter::from_source(src).unwrap();
     assert_eq!(interp.logs(), &["1", "2 12"]);
 
     // Bindings declared before the first statement are still globals visible to functions.
-    let src = "let scale = 3\nfn scaled(v: Int) -> Int:\n    return v * scale\nprintln(scaled(2))\n";
+    let src =
+        "let scale = 3\nfn scaled(v: Int) -> Int:\n    return v * scale\nprintln(scaled(2))\n";
     let interp = AhsareInterpreter::from_source(src).unwrap();
     assert_eq!(interp.logs(), &["6"]);
 }

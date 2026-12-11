@@ -222,7 +222,11 @@ impl LowRankMat {
             }
         }
         if reference_sq == 0.0 {
-            return Ok(if residual_sq == 0.0 { 0.0 } else { f64::INFINITY });
+            return Ok(if residual_sq == 0.0 {
+                0.0
+            } else {
+                f64::INFINITY
+            });
         }
         Ok((residual_sq / reference_sq).sqrt())
     }

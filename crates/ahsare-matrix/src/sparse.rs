@@ -47,8 +47,7 @@ impl SparseZeroSkipMat {
                 for (i, &w) in chunk.iter().enumerate() {
                     ranked[i] = (w.abs(), i);
                 }
-                ranked[..chunk_len]
-                    .sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                ranked[..chunk_len].sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
                 let mut keep = [false; 4];
                 let keep_count = chunk_len.min(2);
@@ -182,7 +181,9 @@ impl SparseZeroSkipMat {
             || self.row_ptr.windows(2).any(|w| w[0] > w[1])
             || self.row_ptr[self.rows] != self.values.len()
         {
-            return Err(bad("row_ptr not monotone from 0 to values.len()".to_string()));
+            return Err(bad(
+                "row_ptr not monotone from 0 to values.len()".to_string()
+            ));
         }
         if let Some(&c) = self.col_idx.iter().find(|&&c| c as usize >= self.cols) {
             return Err(bad(format!("column index {c}")));

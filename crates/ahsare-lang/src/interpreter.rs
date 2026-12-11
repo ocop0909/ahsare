@@ -5,6 +5,7 @@ use crate::checker::check_program;
 use crate::lexer::lex;
 use crate::lower::{lower_to_binary_ast, program_semantic_hash};
 use crate::parser::parse;
+use crate::stdlib;
 use crate::tracer::{format_trace_value, TraceEvent, MAX_TRACE_EVENTS};
 use crate::ui::UiNode;
 use crate::value::{eval_arith, eval_cmp, eval_neg, eval_not, Value};
@@ -102,7 +103,8 @@ impl AhsareInterpreter {
         let host_ctx = ExecCtx::host();
         for g in &globals {
             let mut empty_scopes = Vec::new();
-            let val = interp.eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)?;
+            let val =
+                interp.eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)?;
             interp.vars.insert(g.name.clone(), val);
         }
         let mut init_vars = std::mem::take(&mut interp.vars);
@@ -427,9 +429,7 @@ impl AhsareInterpreter {
                     let label_str = self
                         .eval_expr(label, scopes, 0)?
                         .to_observable_string("Slider label")?;
-                    let current = self
-                        .lookup_var(var_name, scopes, None)?
-                        .as_i64()?;
+                    let current = self.lookup_var(var_name, scopes, None)?.as_i64()?;
                     let min_val = self.eval_expr(min, scopes, 0)?.as_i64()?;
                     let max_val = self.eval_expr(max, scopes, 0)?.as_i64()?;
                     nodes.push(UiNode::Slider {
@@ -826,19 +826,7 @@ impl AhsareInterpreter {
         }
 
         let iter_val = self.eval_expr_ctx(iter, scopes, depth, ctx)?;
-        let items = match iter_val {
-            Value::List(items) => items,
-            Value::Secret(_) => {
-                return Err(LangError::SecretLeak(
-                    "Cannot iterate `for` over a secret value".into(),
-                ))
-            }
-            other => {
-                return Err(LangError::RuntimeError(format!(
-                    "Cannot iterate `for` over {other:?}"
-                )))
-            }
-        };
+        let items = stdlib::iteration_items(iter_val)?;
         for (iterations, item) in items.into_iter().enumerate() {
             if iterations >= MAX_LOOP_ITERATIONS {
                 return Err(LangError::RuntimeError(format!(
@@ -886,8 +874,7 @@ impl AhsareInterpreter {
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
         self.enter_eval()?;
-        let res =
-            self.eval_expr_node(expr, scopes, globals_override, models_override, depth, ctx);
+        let res = self.eval_expr_node(expr, scopes, globals_override, models_override, depth, ctx);
         self.eval_depth -= 1;
         res
     }
@@ -925,14 +912,9 @@ impl AhsareInterpreter {
                 dim: *dim,
                 label: label.clone(),
             }),
-            Expr::StrInterp(parts, _) => self.eval_str_interp(
-                parts,
-                scopes,
-                globals_override,
-                models_override,
-                depth,
-                ctx,
-            ),
+            Expr::StrInterp(parts, _) => {
+                self.eval_str_interp(parts, scopes, globals_override, models_override, depth, ctx)
+            }
             Expr::Var(name, _) => self.lookup_var(name, scopes, globals_override),
             Expr::Unary { op, expr, .. } => {
                 let val = self.eval_expr_inner(
@@ -975,16 +957,25 @@ impl AhsareInterpreter {
                     Ok(Value::Secret(Box::new(inner)))
                 }
             }
-            Expr::Print { args, .. } => self.eval_print_expr(
-                args,
-                scopes,
-                globals_override,
-                models_override,
-                depth,
-                ctx,
-            ),
-            Expr::ListLit(items, _) => self.eval_list_lit(
-                items,
+            Expr::Print { args, .. } => {
+                self.eval_print_expr(args, scopes, globals_override, models_override, depth, ctx)
+            }
+            Expr::ListLit(items, _) => {
+                self.eval_list_lit(items, scopes, globals_override, models_override, depth, ctx)
+            }
+            Expr::ListComp {
+                item,
+                vars,
+                iter,
+                cond,
+                ..
+            } => self.eval_list_comp(
+                ListCompParts {
+                    item,
+                    vars,
+                    iter,
+                    cond: cond.as_deref(),
+                },
                 scopes,
                 globals_override,
                 models_override,
@@ -1131,73 +1122,33 @@ impl AhsareInterpreter {
     ) -> Result<Value, LangError> {
         if op == BinOp::And {
             let l = self
-                .eval_expr_inner(
-                    left,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?
+                .eval_expr_inner(left, scopes, globals_override, models_override, depth, ctx)?
                 .as_bool()?;
             if !l {
                 return Ok(Value::Bool(false));
             }
             let r = self
-                .eval_expr_inner(
-                    right,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?
+                .eval_expr_inner(right, scopes, globals_override, models_override, depth, ctx)?
                 .as_bool()?;
             return Ok(Value::Bool(r));
         }
         if op == BinOp::Or {
             let l = self
-                .eval_expr_inner(
-                    left,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?
+                .eval_expr_inner(left, scopes, globals_override, models_override, depth, ctx)?
                 .as_bool()?;
             if l {
                 return Ok(Value::Bool(true));
             }
             let r = self
-                .eval_expr_inner(
-                    right,
-                    scopes,
-                    globals_override,
-                    models_override,
-                    depth,
-                    ctx,
-                )?
+                .eval_expr_inner(right, scopes, globals_override, models_override, depth, ctx)?
                 .as_bool()?;
             return Ok(Value::Bool(r));
         }
 
-        let l = self.eval_expr_inner(
-            left,
-            scopes,
-            globals_override,
-            models_override,
-            depth,
-            ctx,
-        )?;
-        let r = self.eval_expr_inner(
-            right,
-            scopes,
-            globals_override,
-            models_override,
-            depth,
-            ctx,
-        )?;
+        let l =
+            self.eval_expr_inner(left, scopes, globals_override, models_override, depth, ctx)?;
+        let r =
+            self.eval_expr_inner(right, scopes, globals_override, models_override, depth, ctx)?;
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 eval_arith(op.as_str(), l, r)
@@ -1222,14 +1173,8 @@ impl AhsareInterpreter {
     ) -> Result<Value, LangError> {
         let mut rendered = Vec::with_capacity(args.len());
         for arg in args {
-            let val = self.eval_expr_inner(
-                arg,
-                scopes,
-                globals_override,
-                models_override,
-                depth,
-                ctx,
-            )?;
+            let val =
+                self.eval_expr_inner(arg, scopes, globals_override, models_override, depth, ctx)?;
             rendered.push(val.to_observable_string("print")?);
         }
         self.logs.push(rendered.join(" "));
@@ -1257,6 +1202,80 @@ impl AhsareInterpreter {
                 depth,
                 ctx,
             )?);
+        }
+        Ok(Value::List(out))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_list_comp(
+        &mut self,
+        parts: ListCompParts<'_>,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        globals_override: Option<&BTreeMap<String, Value>>,
+        models_override: Option<&[ModelDecl]>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let source = self.eval_expr_inner(
+            parts.iter,
+            scopes,
+            globals_override,
+            models_override,
+            depth,
+            ctx,
+        )?;
+        let elements = stdlib::iteration_items(source)?;
+        if elements.len() > MAX_LOOP_ITERATIONS {
+            return Err(LangError::RuntimeError(format!(
+                "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
+            )));
+        }
+        let mut out = Vec::new();
+        for element in elements {
+            let mut frame = HashMap::new();
+            if parts.vars.len() == 1 {
+                frame.insert(parts.vars[0].clone(), element);
+            } else {
+                let width = Value::Int(parts.vars.len() as i64);
+                let unpacked = stdlib::call_function(stdlib::UNPACK_FN, &[element, width])?;
+                if let Some(Value::List(values)) = unpacked {
+                    for (name, value) in parts.vars.iter().zip(values) {
+                        frame.insert(name.clone(), value);
+                    }
+                }
+            }
+            scopes.push(frame);
+            let result = (|| {
+                if let Some(cond) = parts.cond {
+                    let keep = self
+                        .eval_expr_inner(
+                            cond,
+                            scopes,
+                            globals_override,
+                            models_override,
+                            depth,
+                            ctx,
+                        )?
+                        .as_bool()?;
+                    if !keep {
+                        return Ok(None);
+                    }
+                }
+                self.eval_expr_inner(
+                    parts.item,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )
+                .map(Some)
+            })();
+            scopes.pop();
+            if let Some(value) = result? {
+                out.push(value);
+            }
         }
         Ok(Value::List(out))
     }
@@ -1346,34 +1365,34 @@ impl AhsareInterpreter {
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
-        if method == "push" {
-            if args.len() != 1 {
-                return Err(LangError::RuntimeError(format!(
-                    "Method `.push()` expects 1 argument, got {}",
-                    args.len()
-                )));
+        if stdlib::is_mutating_list_method(method) {
+            let mut eval_args = Vec::with_capacity(args.len());
+            for a in args {
+                eval_args.push(self.eval_expr_inner(
+                    a,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )?);
             }
-            let val = self.eval_expr_inner(
-                &args[0],
+            if is_place_expr(target) {
+                let (root, steps) = self.resolve_place(target, scopes, depth, ctx)?;
+                return self.mutate_place(&root, &steps, scopes, false, |slot| {
+                    stdlib::mutate_list(slot, method, eval_args)
+                });
+            }
+            // A temporary (`sorted(xs).pop()`): apply the method to a copy and return its result.
+            let mut temp = self.eval_expr_inner(
+                target,
                 scopes,
                 globals_override,
                 models_override,
                 depth,
                 ctx,
             )?;
-            let (root, steps) = self.resolve_place(target, scopes, depth, ctx)?;
-            return self.mutate_place(&root, &steps, scopes, false, |slot| match slot {
-                Value::List(items) => {
-                    items.push(val);
-                    Ok(Value::Unit)
-                }
-                Value::Secret(_) => Err(LangError::SecretLeak(
-                    "Cannot call `.push()` on a secret value".into(),
-                )),
-                other => Err(LangError::RuntimeError(format!(
-                    "Method `.push()` is only supported on List, found {other:?}"
-                ))),
-            });
+            return stdlib::mutate_list(&mut temp, method, eval_args);
         }
 
         let tgt = self.eval_expr_inner(
@@ -1436,8 +1455,12 @@ impl AhsareInterpreter {
                 ctx,
             )?);
         }
-        if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
-            return Ok(res);
+        let user_shadows_stdlib = stdlib::is_stdlib_function(name)
+            && self.program.functions.iter().any(|f| f.name == name);
+        if !user_shadows_stdlib {
+            if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
+                return Ok(res);
+            }
         }
         self.eval_fn_depth(name, &eval_args, depth + 1, ctx)
     }
@@ -1473,14 +1496,8 @@ impl AhsareInterpreter {
                     "Duplicate field `{fname}` in `{name}` instantiation"
                 )));
             }
-            let val = self.eval_expr_inner(
-                fexpr,
-                scopes,
-                globals_override,
-                models_override,
-                depth,
-                ctx,
-            )?;
+            let val =
+                self.eval_expr_inner(fexpr, scopes, globals_override, models_override, depth, ctx)?;
             provided_vals.insert(fname.clone(), val);
         }
 
@@ -1578,13 +1595,8 @@ impl AhsareInterpreter {
                 PlaceStep::Index(idx_val) => match curr {
                     Value::List(items) => {
                         let i = extract_list_index(idx_val)?;
-                        if i < 0 || (i as usize) >= items.len() {
-                            return Err(LangError::RuntimeError(format!(
-                                "List index {i} out of bounds (len={})",
-                                items.len()
-                            )));
-                        }
-                        curr = &mut items[i as usize];
+                        let pos = stdlib::resolve_index(i, items.len(), "List")?;
+                        curr = &mut items[pos];
                     }
                     Value::Map(map) => {
                         let key = extract_map_key_ref(idx_val)?;
@@ -1655,6 +1667,9 @@ impl AhsareInterpreter {
                 check_arity(1)?;
                 Ok(Some(eval_abs(args[0].clone())?))
             }
+            "min" | "max" if args.len() == 1 => {
+                Ok(Some(stdlib::extreme_of(&args[0], name == "min")?))
+            }
             "min" => {
                 check_arity(2)?;
                 Ok(Some(eval_min_max(&args[0], &args[1], true)?))
@@ -1714,7 +1729,7 @@ impl AhsareInterpreter {
                 })?;
                 Ok(Some(Value::Bool(true)))
             }
-            _ => Ok(None),
+            _ => stdlib::call_function(name, args),
         }
     }
 
@@ -1830,13 +1845,16 @@ fn eval_index(target: Value, index: Value) -> Result<Value, LangError> {
     match target {
         Value::List(items) => {
             let i = extract_list_index(&index)?;
-            if i < 0 || (i as usize) >= items.len() {
-                return Err(LangError::RuntimeError(format!(
-                    "List index {i} out of bounds (len={})",
-                    items.len()
-                )));
-            }
-            Ok(items[i as usize].clone())
+            let pos = stdlib::resolve_index(i, items.len(), "List")?;
+            Ok(items[pos].clone())
+        }
+        Value::Str(s) => {
+            let i = extract_list_index(&index)?;
+            let len = s.chars().count();
+            let pos = stdlib::resolve_index(i, len, "String")?;
+            Ok(Value::Str(
+                s.chars().nth(pos).map(String::from).unwrap_or_default(),
+            ))
         }
         Value::Map(map) => {
             let key = extract_map_key(index)?;
@@ -1865,6 +1883,9 @@ fn eval_method_call(target: Value, method: &str, args: Vec<Value>) -> Result<Val
         }
     };
 
+    if let Some(result) = stdlib::call_method(&target, method, &args)? {
+        return Ok(result);
+    }
     match target {
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot call method on a secret value".into(),
@@ -1998,10 +2019,7 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
             })?;
             let mut obj = serde_json::Map::new();
             obj.insert("value".to_string(), serde_json::Value::Number(num));
-            obj.insert(
-                "unit".to_string(),
-                serde_json::Value::String(label.clone()),
-            );
+            obj.insert("unit".to_string(), serde_json::Value::String(label.clone()));
             Ok(serde_json::Value::Object(obj))
         }
         Value::List(items) => {
@@ -2125,7 +2143,9 @@ fn eval_tensor_t158_bench(
     for _ in 0..ITERS {
         bitmat
             .matmul_tmac_simd(&x, batch, &mut tmac_out)
-            .map_err(|e| LangError::RuntimeError(format!("BitMat158::matmul_tmac_simd failed: {e}")))?;
+            .map_err(|e| {
+                LangError::RuntimeError(format!("BitMat158::matmul_tmac_simd failed: {e}"))
+            })?;
     }
     let tmac_us = t_tmac.elapsed().as_micros() as i64;
 
@@ -2159,4 +2179,21 @@ fn eval_tensor_t158_bench(
     );
 
     Ok(Value::Map(result))
+}
+
+/// The pieces of a `[item for vars in iter if cond]` comprehension.
+struct ListCompParts<'e> {
+    item: &'e Expr,
+    vars: &'e [String],
+    iter: &'e Expr,
+    cond: Option<&'e Expr>,
+}
+
+/// `true` for expressions `resolve_place` can turn into a mutable location.
+fn is_place_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(..) => true,
+        Expr::Index { target, .. } | Expr::FieldAccess { target, .. } => is_place_expr(target),
+        _ => false,
+    }
 }

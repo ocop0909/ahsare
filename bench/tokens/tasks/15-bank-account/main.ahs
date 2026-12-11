@@ -4,15 +4,15 @@ model Account:
 
 fn deposit(acc: Account, amount: Int) -> Account:
     acc.balance += amount
-    println("Deposited {amount}, balance {acc.balance}")
+    print("Deposited {amount}, balance {acc.balance}")
     return acc
 
 fn withdraw(acc: Account, amount: Int) -> Account:
     if amount > acc.balance:
-        println("Insufficient funds for {amount}, balance {acc.balance}")
+        print("Insufficient funds for {amount}, balance {acc.balance}")
     else:
         acc.balance -= amount
-        println("Withdrew {amount}, balance {acc.balance}")
+        print("Withdrew {amount}, balance {acc.balance}")
     return acc
 
 var acc = Account(owner: "Ayse", balance: 100)

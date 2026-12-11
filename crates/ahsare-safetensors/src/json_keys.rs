@@ -90,7 +90,8 @@ impl Scanner<'_> {
         let (start, end) = self.string_range()?;
         let raw = &self.bytes[start..end];
         if raw.contains(&b'\\') {
-            serde_json::from_slice::<String>(&self.bytes[start - 1..=end]).map_err(|_| Stop::Malformed)
+            serde_json::from_slice::<String>(&self.bytes[start - 1..=end])
+                .map_err(|_| Stop::Malformed)
         } else {
             std::str::from_utf8(raw)
                 .map(str::to_string)
@@ -207,7 +208,9 @@ mod tests {
         let esc = find_duplicate_key(br#"{"a":1,"\u0061":2}"#).unwrap();
         assert_eq!(esc.key, "a");
         assert_eq!(
-            find_duplicate_key(br#"{"q\"uote":1,"q\"uote":2}"#).unwrap().key,
+            find_duplicate_key(br#"{"q\"uote":1,"q\"uote":2}"#)
+                .unwrap()
+                .key,
             "q\"uote"
         );
         assert_eq!(find_duplicate_key(br#"{"a\\":1,"a":2}"#), None);

@@ -130,9 +130,7 @@ pub fn verify_shapes(kernel: &AiKernel) -> Result<ShapeProof, AiDslError> {
                 current = Some(next);
             }
             PipeOp::MatMulAct {
-                weight,
-                activation,
-                ..
+                weight, activation, ..
             } => {
                 let act_label = activation.map_or("id", |a| a.as_str());
                 let step_name = format!("stage[{idx}] ({weight} ⊕ {act_label})");

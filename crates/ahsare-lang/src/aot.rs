@@ -4,6 +4,7 @@ use crate::ast::*;
 use crate::checker::check_program;
 use crate::lexer::lex;
 use crate::parser::parse;
+use crate::stdlib;
 use crate::LangError;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -116,7 +117,12 @@ pub fn emit_general_c99(source: &str, filename: &str) -> Result<String, LangErro
         global_types.insert(g.name.clone(), ty);
 
         let cname = sanitize_var_ident(&g.name);
-        let _ = writeln!(global_decls, "static {} {cname} = {};", ty.c_name(), ty.zero_lit());
+        let _ = writeln!(
+            global_decls,
+            "static {} {cname} = {};",
+            ty.c_name(),
+            ty.zero_lit()
+        );
     }
 
     // Emit global initializers into main_body
@@ -298,11 +304,7 @@ pub fn compile_general_native(
     }
 
     let uniq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_c = std::env::temp_dir().join(format!(
-        "ahsare_aot_{}_{}.c",
-        std::process::id(),
-        uniq
-    ));
+    let temp_c = std::env::temp_dir().join(format!("ahsare_aot_{}_{}.c", std::process::id(), uniq));
     std::fs::write(&temp_c, &c_code).map_err(|e| {
         LangError::RuntimeError(format!(
             "Failed to write temporary C99 file `{}`: {e}",
@@ -322,7 +324,9 @@ pub fn compile_general_native(
     let _ = std::fs::remove_file(&temp_c);
 
     let output = output.map_err(|e| {
-        LangError::RuntimeError(format!("Failed to invoke `clang` for native AOT build: {e}"))
+        LangError::RuntimeError(format!(
+            "Failed to invoke `clang` for native AOT build: {e}"
+        ))
     })?;
 
     if !output.status.success() {
@@ -350,6 +354,8 @@ pub fn compile_general_native(
 }
 
 fn validate_aot_subset(program: &Program) -> Result<(), LangError> {
+    let user_fns: HashSet<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
+    let user_fns = &user_fns;
     if !program.views.is_empty() || !program.routes.is_empty() {
         return Err(LangError::RuntimeError(
             "AOT C99 does not yet support interactive `view` or `route` declarations".into(),
@@ -361,21 +367,21 @@ fn validate_aot_subset(program: &Program) -> Result<(), LangError> {
         ));
     }
     for g in &program.globals {
-        validate_expr_subset(&g.init)?;
+        validate_expr_subset(&g.init, user_fns)?;
     }
     for f in &program.functions {
-        validate_stmts_subset(&f.body)?;
+        validate_stmts_subset(&f.body, user_fns)?;
     }
-    validate_stmts_subset(&program.top_stmts)?;
+    validate_stmts_subset(&program.top_stmts, user_fns)?;
     Ok(())
 }
 
-fn validate_stmts_subset(stmts: &[Stmt]) -> Result<(), LangError> {
+fn validate_stmts_subset(stmts: &[Stmt], user_fns: &HashSet<&str>) -> Result<(), LangError> {
     for stmt in stmts {
         match stmt {
             Stmt::Let { value, .. }
             | Stmt::Assign { value, .. }
-            | Stmt::CompoundAssign { value, .. } => validate_expr_subset(value)?,
+            | Stmt::CompoundAssign { value, .. } => validate_expr_subset(value, user_fns)?,
             Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {
                 return Err(LangError::RuntimeError(
                     "AOT C99 does not yet support List, Map, or Model mutation".into(),
@@ -387,19 +393,19 @@ fn validate_stmts_subset(stmts: &[Stmt]) -> Result<(), LangError> {
                 else_body,
                 ..
             } => {
-                validate_expr_subset(cond)?;
-                validate_stmts_subset(then_body)?;
-                validate_stmts_subset(else_body)?;
+                validate_expr_subset(cond, user_fns)?;
+                validate_stmts_subset(then_body, user_fns)?;
+                validate_stmts_subset(else_body, user_fns)?;
             }
             Stmt::While { cond, body, .. } => {
-                validate_expr_subset(cond)?;
-                validate_stmts_subset(body)?;
+                validate_expr_subset(cond, user_fns)?;
+                validate_stmts_subset(body, user_fns)?;
             }
             Stmt::For { iter, body, .. } => {
                 match iter {
                     Expr::Range { start, end, .. } => {
-                        validate_expr_subset(start)?;
-                        validate_expr_subset(end)?;
+                        validate_expr_subset(start, user_fns)?;
+                        validate_expr_subset(end, user_fns)?;
                     }
                     _ => {
                         return Err(LangError::RuntimeError(
@@ -408,20 +414,20 @@ fn validate_stmts_subset(stmts: &[Stmt]) -> Result<(), LangError> {
                         ));
                     }
                 }
-                validate_stmts_subset(body)?;
+                validate_stmts_subset(body, user_fns)?;
             }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
-                    validate_expr_subset(v)?;
+                    validate_expr_subset(v, user_fns)?;
                 }
             }
-            Stmt::Expr { expr, .. } => validate_expr_subset(expr)?,
+            Stmt::Expr { expr, .. } => validate_expr_subset(expr, user_fns)?,
         }
     }
     Ok(())
 }
 
-fn validate_expr_subset(expr: &Expr) -> Result<(), LangError> {
+fn validate_expr_subset(expr: &Expr, user_fns: &HashSet<&str>) -> Result<(), LangError> {
     match expr {
         Expr::IntLit(_, _)
         | Expr::FloatLit(_, _)
@@ -433,19 +439,21 @@ fn validate_expr_subset(expr: &Expr) -> Result<(), LangError> {
         Expr::StrInterp(parts, _) => {
             for p in parts {
                 if let InterpPart::Expr(e) = p {
-                    validate_expr_subset(e)?;
+                    validate_expr_subset(e, user_fns)?;
                 }
             }
             Ok(())
         }
-        Expr::Unary { expr, .. } | Expr::Secret { expr, .. } => validate_expr_subset(expr),
+        Expr::Unary { expr, .. } | Expr::Secret { expr, .. } => {
+            validate_expr_subset(expr, user_fns)
+        }
         Expr::Binary { left, right, .. } => {
-            validate_expr_subset(left)?;
-            validate_expr_subset(right)
+            validate_expr_subset(left, user_fns)?;
+            validate_expr_subset(right, user_fns)
         }
         Expr::Print { args, .. } => {
             for a in args {
-                validate_expr_subset(a)?;
+                validate_expr_subset(a, user_fns)?;
             }
             Ok(())
         }
@@ -465,13 +473,26 @@ fn validate_expr_subset(expr: &Expr) -> Result<(), LangError> {
                     "AOT C99 does not yet support dynamic runtime builtin `{name}`"
                 )));
             }
+            if stdlib::is_stdlib_function(name) && !user_fns.contains(name.as_str()) {
+                return Err(LangError::RuntimeError(format!(
+                    "AOT C99 does not yet support standard-library function `{name}`"
+                )));
+            }
+            if matches!(name.as_str(), "min" | "max") && args.len() != 2 {
+                return Err(LangError::RuntimeError(format!(
+                    "AOT C99 only supports two-argument `{name}(a, b)`"
+                )));
+            }
             for a in args {
-                validate_expr_subset(a)?;
+                validate_expr_subset(a, user_fns)?;
             }
             Ok(())
         }
         Expr::ListLit(_, _) => Err(LangError::RuntimeError(
             "AOT C99 does not yet support dynamic List literals".into(),
+        )),
+        Expr::ListComp { .. } => Err(LangError::RuntimeError(
+            "AOT C99 does not yet support list comprehensions".into(),
         )),
         Expr::MapLit(_, _) => Err(LangError::RuntimeError(
             "AOT C99 does not yet support dynamic Map literals".into(),
@@ -592,7 +613,9 @@ fn infer_and_propagate_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            Stmt::Let { name, ty, value, .. } => {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
                 let mut vty = infer_and_propagate_expr(value, env, fn_sigs);
                 if let Some(ann) = ty {
                     if let Ok(ct) = ctype_from_ann(ann) {
@@ -625,7 +648,9 @@ fn infer_and_propagate_stmts(
                 let _ = infer_and_propagate_expr(cond, env, fn_sigs);
                 infer_and_propagate_stmts(body, env, fn_sigs, fn_ret);
             }
-            Stmt::For { var, iter, body, .. } => {
+            Stmt::For {
+                var, iter, body, ..
+            } => {
                 if let Expr::Range { start, end, .. } = iter {
                     let _ = infer_and_propagate_expr(start, env, fn_sigs);
                     let _ = infer_and_propagate_expr(end, env, fn_sigs);
@@ -1078,7 +1103,10 @@ fn emit_print_value(
             let _ = writeln!(out, "{pad}printf(\"%g\", (double)({c_expr}));");
         }
         CType::Bool => {
-            let _ = writeln!(out, "{pad}fputs(({c_expr}) ? \"true\" : \"false\", stdout);");
+            let _ = writeln!(
+                out,
+                "{pad}fputs(({c_expr}) ? \"true\" : \"false\", stdout);"
+            );
         }
         CType::Str => {
             let _ = writeln!(out, "{pad}fputs({c_expr}, stdout);");
@@ -1314,16 +1342,24 @@ fn emit_helpers(helpers: &HelperUsage, out: &mut String) {
         out.push_str("static inline double _ahs_abs_f64(double x) { return x < 0.0 ? -x : x; }\n");
     }
     if helpers.min_i64 {
-        out.push_str("static inline int64_t _ahs_min_i64(int64_t a, int64_t b) { return a < b ? a : b; }\n");
+        out.push_str(
+            "static inline int64_t _ahs_min_i64(int64_t a, int64_t b) { return a < b ? a : b; }\n",
+        );
     }
     if helpers.min_f64 {
-        out.push_str("static inline double _ahs_min_f64(double a, double b) { return a < b ? a : b; }\n");
+        out.push_str(
+            "static inline double _ahs_min_f64(double a, double b) { return a < b ? a : b; }\n",
+        );
     }
     if helpers.max_i64 {
-        out.push_str("static inline int64_t _ahs_max_i64(int64_t a, int64_t b) { return a > b ? a : b; }\n");
+        out.push_str(
+            "static inline int64_t _ahs_max_i64(int64_t a, int64_t b) { return a > b ? a : b; }\n",
+        );
     }
     if helpers.max_f64 {
-        out.push_str("static inline double _ahs_max_f64(double a, double b) { return a > b ? a : b; }\n");
+        out.push_str(
+            "static inline double _ahs_max_f64(double a, double b) { return a > b ? a : b; }\n",
+        );
     }
     if helpers.str_buf {
         out.push_str(

@@ -90,7 +90,10 @@ impl KernelSpec {
         let op = if self.use_unicode_op { "⊕" } else { "+^" };
 
         if self.two_proj {
-            let body = if self.unfused && self.act1 == Activation::Identity && self.act2 == Activation::Identity {
+            let body = if self.unfused
+                && self.act1 == Activation::Identity
+                && self.act2 == Activation::Identity
+            {
                 "rms(x) |> w1 |> w2".to_string()
             } else if self.unfused {
                 format!(

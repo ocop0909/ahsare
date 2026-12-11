@@ -190,13 +190,7 @@ pub fn format_dim(dim: DimVec) -> String {
         return "Scalar".to_string();
     }
     const NAMES: [&str; 7] = [
-        "Meter",
-        "Kilogram",
-        "Second",
-        "Ampere",
-        "Kelvin",
-        "USD",
-        "Byte",
+        "Meter", "Kilogram", "Second", "Ampere", "Kelvin", "USD", "Byte",
     ];
     let mut num = Vec::new();
     let mut den = Vec::new();
@@ -285,6 +279,10 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             other => other,
         };
         return Ok(Value::Secret(Box::new(eval_arith(op, l, r)?)));
+    }
+
+    if let Some(result) = crate::stdlib::sequence_arith(op, &left, &right) {
+        return result;
     }
 
     match (op, left, right) {
@@ -382,12 +380,16 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
         }
         (
             op_s @ ("+" | "-"),
-            Value::Qty { raw: lr, dim: ld, .. },
+            Value::Qty {
+                raw: lr, dim: ld, ..
+            },
             Value::Int(r),
         ) if ld.is_scalar() => eval_float_arith(op_s, lr, r as f64),
         (
             op_s @ ("+" | "-"),
-            Value::Qty { raw: lr, dim: ld, .. },
+            Value::Qty {
+                raw: lr, dim: ld, ..
+            },
             Value::Float(r),
         ) if ld.is_scalar() => eval_float_arith(op_s, lr, r),
 
@@ -580,7 +582,14 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
                 "Cannot apply `{op}` to Unit"
             ))),
         },
-        (Value::Qty { raw: lr, dim: ld, .. }, Value::Qty { raw: rr, dim: rd, .. }) => {
+        (
+            Value::Qty {
+                raw: lr, dim: ld, ..
+            },
+            Value::Qty {
+                raw: rr, dim: rd, ..
+            },
+        ) => {
             if ld != rd {
                 return Err(LangError::DimensionMismatch {
                     left: ld,

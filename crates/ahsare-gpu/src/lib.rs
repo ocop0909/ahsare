@@ -176,18 +176,20 @@ mod tests {
         assert!(wgsl_silu.contains("w2_scale: f32"));
         assert!(wgsl_silu.contains("eps: f32"));
         assert!(wgsl_silu.contains("@group(0) @binding(0) var<storage, read> x: array<f32>;"));
-        assert!(wgsl_silu.contains("@group(0) @binding(1) var<storage, read> w1_packed: array<u32>;"));
-        assert!(wgsl_silu.contains("@group(0) @binding(2) var<storage, read> w2_packed: array<u32>;"));
-        assert!(wgsl_silu.contains("@group(0) @binding(3) var<storage, read_write> out: array<f32>;"));
         assert!(
-            wgsl_silu
-                .contains("@group(0) @binding(4) var<storage, read_write> hidden_buf: array<f32>;")
+            wgsl_silu.contains("@group(0) @binding(1) var<storage, read> w1_packed: array<u32>;")
         );
+        assert!(
+            wgsl_silu.contains("@group(0) @binding(2) var<storage, read> w2_packed: array<u32>;")
+        );
+        assert!(
+            wgsl_silu.contains("@group(0) @binding(3) var<storage, read_write> out: array<f32>;")
+        );
+        assert!(wgsl_silu
+            .contains("@group(0) @binding(4) var<storage, read_write> hidden_buf: array<f32>;"));
         assert!(wgsl_silu.contains("@group(0) @binding(5) var<uniform> params: Params;"));
-        assert!(
-            wgsl_silu
-                .contains("@group(0) @binding(6) var<storage, read_write> row_scale: array<f32>;")
-        );
+        assert!(wgsl_silu
+            .contains("@group(0) @binding(6) var<storage, read_write> row_scale: array<f32>;"));
         // The RMS reduction runs once per batch row in its own pass, never per output element.
         assert!(wgsl_silu.contains("fn pass0_rms("));
         assert_eq!(wgsl_silu.matches("inverseSqrt").count(), 1);
@@ -207,7 +209,10 @@ mod tests {
         "#;
         let wgsl_ident = emit_wgsl_shader(&parse_ai_kernel(src_identity).unwrap()).unwrap();
         assert!(wgsl_ident.contains("apply_identity"));
-        assert!(!wgsl_ident.contains("apply_silu"), "identity must never emit silu");
+        assert!(
+            !wgsl_ident.contains("apply_silu"),
+            "identity must never emit silu"
+        );
         validate_wgsl(&wgsl_ident).expect("identity WGSL must validate cleanly");
 
         // 3) All elementwise activations (Relu, Silu, Gelu, Tanh, Sigmoid).
@@ -217,7 +222,10 @@ mod tests {
             );
             let k = parse_ai_kernel(&src).unwrap();
             let wgsl = emit_wgsl_shader(&k).unwrap();
-            assert!(wgsl.contains(&format!("apply_{act}")), "expected apply_{act} in WGSL");
+            assert!(
+                wgsl.contains(&format!("apply_{act}")),
+                "expected apply_{act} in WGSL"
+            );
             validate_wgsl(&wgsl).unwrap_or_else(|e| {
                 panic!("WGSL validation failed for `{act}`: {e}");
             });
@@ -415,12 +423,25 @@ mod tests {
         assert!(rep.mean_us >= rep.min_us as f64);
         assert!(rep.std_dev_us >= 0.0 && rep.std_dev_us.is_finite());
         assert!(rep.p90_us <= rep.p95_us && rep.p95_us <= rep.p99_us);
-        assert!(rep.compute_passes >= 2, "{label}: rms + at least one projection pass");
-        assert!(rep.shader_compile_us > 0, "{label}: shader compilation must be timed");
-        match (rep.gpu_time_min_us, rep.gpu_time_p50_us, rep.gpu_time_p99_us) {
+        assert!(
+            rep.compute_passes >= 2,
+            "{label}: rms + at least one projection pass"
+        );
+        assert!(
+            rep.shader_compile_us > 0,
+            "{label}: shader compilation must be timed"
+        );
+        match (
+            rep.gpu_time_min_us,
+            rep.gpu_time_p50_us,
+            rep.gpu_time_p99_us,
+        ) {
             (Some(min), Some(p50), Some(p99)) => {
                 assert!(min.is_finite() && min >= 0.0);
-                assert!(min <= p50 && p50 <= p99, "{label}: gpu timestamps out of order");
+                assert!(
+                    min <= p50 && p50 <= p99,
+                    "{label}: gpu timestamps out of order"
+                );
             }
             (None, None, None) => {}
             other => panic!("{label}: partial GPU timestamp statistics: {other:?}"),
@@ -470,7 +491,9 @@ mod tests {
                 assert_valid_gpu_report(&rep, batch * dim, "ffn_v2_silu");
             }
             Err(GpuError::NoAdapter) => {
-                eprintln!("[wgpu GPU benchmark] skipped gracefully: GpuError::NoAdapter (headless CI)");
+                eprintln!(
+                    "[wgpu GPU benchmark] skipped gracefully: GpuError::NoAdapter (headless CI)"
+                );
                 return;
             }
             Err(other) => {
@@ -540,8 +563,7 @@ mod tests {
         )
         .unwrap();
         let rep_gt =
-            run_kernel_wgsl_benchmark(&k_gelu_tanh, &w1_odd, Some(&w2_odd), &x_odd, b_odd)
-                .unwrap();
+            run_kernel_wgsl_benchmark(&k_gelu_tanh, &w1_odd, Some(&w2_odd), &x_odd, b_odd).unwrap();
         assert_valid_gpu_report(&rep_gt, b_odd * d_odd, "2proj_gelu_tanh_odd");
     }
 
@@ -585,17 +607,26 @@ mod tests {
             // Every planned entry point exists in the shader, and the shader has no others.
             let wgsl = emit_wgsl_shader(&kernel).unwrap();
             for name in &names {
-                assert!(wgsl.contains(&format!("fn {name}(")), "missing `{name}` in {src}");
+                assert!(
+                    wgsl.contains(&format!("fn {name}(")),
+                    "missing `{name}` in {src}"
+                );
             }
             assert_eq!(wgsl.matches("@compute").count(), names.len(), "{src}");
         }
 
         // Workgroup counts cover every element exactly once (64 invocations per workgroup).
         assert_eq!(WorkgroupCount::BatchRows.resolve(130, 7, 9), Some(3));
-        assert_eq!(WorkgroupCount::BatchTimesHidden.resolve(3, 65, 130), Some(7));
+        assert_eq!(
+            WorkgroupCount::BatchTimesHidden.resolve(3, 65, 130),
+            Some(7)
+        );
         assert_eq!(WorkgroupCount::BatchTimesDim.resolve(3, 65, 130), Some(4));
         assert_eq!(WorkgroupCount::OnePerBatchRow.resolve(5, 65, 130), Some(5));
-        assert_eq!(WorkgroupCount::BatchTimesHidden.resolve(usize::MAX, 2, 2), None);
+        assert_eq!(
+            WorkgroupCount::BatchTimesHidden.resolve(usize::MAX, 2, 2),
+            None
+        );
     }
 
     #[test]
@@ -610,7 +641,8 @@ mod tests {
         };
         check_device_limits(&limits, &[("x", 1024)], &[("pass1_w1", 16)]).unwrap();
 
-        let err = check_device_limits(&limits, &[("x", 512), ("hidden_buf", 1025)], &[]).unwrap_err();
+        let err =
+            check_device_limits(&limits, &[("x", 512), ("hidden_buf", 1025)], &[]).unwrap_err();
         match err {
             GpuError::ResourceLimit(msg) => assert!(msg.contains("hidden_buf"), "{msg}"),
             other => panic!("expected ResourceLimit, got {other}"),
@@ -630,16 +662,16 @@ mod tests {
             "@tile(64) fn sq[B,D](x:f32[B,D], w1:t158[D,D]) -> f32[B,D]: rms(x) |> w1",
         )
         .unwrap();
-        let w_rect = BitMat158::from_f32_absmean(
-            &DenseMatF32::deterministic_init(8, 12, 1).data,
-            8,
-            12,
-        )
-        .unwrap();
+        let w_rect =
+            BitMat158::from_f32_absmean(&DenseMatF32::deterministic_init(8, 12, 1).data, 8, 12)
+                .unwrap();
         let x = make_test_vec(2 * 8, 9);
         let err = run_kernel_wgsl_benchmark(&square, &w_rect, None, &x, 2).unwrap_err();
         assert!(
-            matches!(err, GpuError::UnsupportedPipeline(_) | GpuError::DimensionMismatch(_)),
+            matches!(
+                err,
+                GpuError::UnsupportedPipeline(_) | GpuError::DimensionMismatch(_)
+            ),
             "unexpected error: {err}"
         );
 
@@ -649,7 +681,10 @@ mod tests {
         )
         .unwrap();
         let err = run_kernel_wgsl_benchmark(&two, &w_rect, None, &x, 2).unwrap_err();
-        assert!(matches!(err, GpuError::DimensionMismatch(_)), "unexpected error: {err}");
+        assert!(
+            matches!(err, GpuError::DimensionMismatch(_)),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -753,7 +788,14 @@ __device__ float tanhf(float);
 
         let check = |file: &std::path::Path| {
             Command::new("clang")
-                .args(["-x", "cuda", "-nocudainc", "-nocudalib", "-fsyntax-only", "-I"])
+                .args([
+                    "-x",
+                    "cuda",
+                    "-nocudainc",
+                    "-nocudalib",
+                    "-fsyntax-only",
+                    "-I",
+                ])
                 .arg(&stub_dir)
                 .arg(file)
                 .output()
