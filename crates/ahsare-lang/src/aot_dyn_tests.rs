@@ -302,6 +302,99 @@ print(sum([1.0 USD, 2.5 USD]) if false else 12.5 USD * 3, "{v}", json_encode([d,
     "let xs = [1.0 Meter, 2.0 Second]\nprint(xs[0])\nprint(xs[0] + xs[1])\n",
     "let xs = [1.0 Meter, 2]\nprint(xs[0] < xs[1])\n",
     "print(sorted([1.0 Meter, 2.0 Second]))\n",
+    // try / except / raise: messages, unwinding through calls and loops, nesting, returns.
+    r#"fn bol(a, b):
+    let xs = [a, b, "{a}/{b}"]
+    return a / b
+fn guvenli(a, b):
+    try:
+        return bol(a, b)
+    except e:
+        print("yakalandı: " + e)
+        return 0
+print(guvenli(7, 2), guvenli(1, 0))
+var toplam = 0
+for i in 0..5:
+    try:
+        let m = {"k": [i, i]}
+        if i % 2 == 1:
+            raise "tek {i}"
+        toplam += m["k"][0]
+    except hata:
+        print(hata, toplam)
+print("toplam", toplam)
+"#,
+    r#"fn derin(n):
+    let tampon = [n, "x" * n]
+    if n == 0:
+        fırlat ([1, "iki", {"a": 3.5}])
+    return derin(n - 1)
+dene:
+    derin(50)
+yakala h:
+    yaz("derin:", h)
+try:
+    try:
+        let ys = [1, 2]
+        print(ys[9])
+    except inner:
+        print("iç")
+        raise "yeniden: " + inner
+except dis:
+    print(len(dis) > 0)
+try:
+    print(int("abc"))
+except:
+    print("int hatası")
+try:
+    let d = {"a": 1}
+    print(d["b"])
+except e:
+    print("anahtar yok")
+try:
+    print("ara {1 / 0} son")
+except e:
+    print("interp")
+var x = 1
+try:
+    x = 5
+    raise x
+except e:
+    print(x, e)
+"#,
+    r#"fn f():
+    try:
+        return "gövde"
+    except e:
+        return "yakala"
+fn g():
+    try:
+        raise "r"
+    except e:
+        return "yakala " + e
+print(f(), g(), f())
+try:
+    print(f())
+    raise 1
+except:
+    print(g())
+"#,
+    r#"fn sonsuz(n):
+    if n < 0:
+        return 0
+    return sonsuz(n + 1)
+try:
+    sonsuz(0)
+except e:
+    print("derinlik")
+print("devam")
+"#,
+    "raise \"yakalanmadı\"\n",
+    r#"fn f():
+    raise {"kod": 7}
+print(1)
+f()
+"#,
 ];
 
 #[test]

@@ -172,7 +172,7 @@ print(a + b)
 
 ## 7. Secrets
 
-`secret(expr)` / `gizli(expr)` wraps a value. Arithmetic on secrets produces secrets. `==` between two secrets is a constant-time comparison whose `Bool` result is public, so a password check can branch on it. The static checker rejects every other flow of a secret to an observable sink: printing, string interpolation, branching (`if`/`while`) on a secret, returning one from a route, `raise`, file and table writes.
+`secret(expr)` / `gizli(expr)` wraps a value. Arithmetic on secrets produces secrets. `==` between two secrets is a constant-time comparison whose `Bool` result is public, so a password check can branch on it. Every other flow of a secret to an observable sink is rejected: printing, string interpolation, branching (`if`/`while`) on a secret, returning one from a route, `raise`, file and table writes. The static checker rejects these when the value's type is known (a `secret(...)` expression, an annotated variable or parameter); a secret reaching a sink through an unannotated function result is stopped at run time instead.
 
 ```ahsare
 let token = secret("abc")
@@ -221,19 +221,35 @@ for s in ["42", "-3", "abc"]:
 # hata
 ```
 
-There is no exception type hierarchy and no `finally`. Native compilation does not support `try`/`raise` yet (`ahsare build` reports the line and suggests `ahsare run`).
+There is no exception type hierarchy and no `finally`. A runtime error inside a function called from the `try` body is caught too, and every value created up to the error is released (native binaries unwind with `setjmp`/`longjmp` and a root stack of live values; the sanitizer tests check that nothing leaks). `raise [1, 2]` is read as indexing a variable named `raise`; write `raise ([1, 2])` to raise a list literal.
 
-## 10. Views and routes
+## 10. Modules
+
+`import "path"` / `al "path"` at column 0 loads another file. The path is relative to the importing file; `.ahs` is added when it has no extension. An imported module may contain only `fn` and `model` declarations (plus its own imports); each file is loaded once however often it is imported, so cycles are harmless. All names share one namespace: a function or model declared in two files is an error that names both places. Errors in a module are reported with that module's file and line, by `run`, `build`, `check` and `check --json` alike.
+
+```text
+# lib/geo.ahs
+fn alan(w, h):
+    return w * h
+
+# main.ahs
+import "lib/geo"
+print(alan(3, 4))      # 12
+```
+
+There are no namespaces, `as` aliases, selective imports or packages yet; imports work only for programs loaded from a file (not in the REPL).
+
+## 11. Views and routes
 
 `view Name:` / `ekran Ad:` declares a text UI (title, text, badge, button blocks) that `ahsare run` renders and updates with hot reload; `route "/path":` / `rota` declares an HTTP-style handler used by the interpreter's route dispatch. Both are interpreter-only features.
 
-## 11. Tooling contract
+## 12. Tooling contract
 
 - `ahsare run file.ahs` — interpreter; supports everything in this document.
-- `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes, `try`/`raise`. CI runs every benchmark task through both and requires identical output.
+- `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
 - `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version`, `ok`, `diagnostics[]` with `kind`, `line`, `message`, `help`, `declarations`, `native_build.supported`/`reason`) for editors and AI agents.
 - `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell.
 
-## 12. Not implemented
+## 13. Not implemented
 
-Modules/imports, a package manager, generics, closures/lambdas, user-defined methods, `finally`, integer exponent operators, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).
+Namespaced or selective imports, a package manager, generics, closures/lambdas, user-defined methods, `finally`, integer exponent operators, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).

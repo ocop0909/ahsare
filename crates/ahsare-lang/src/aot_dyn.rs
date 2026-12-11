@@ -71,6 +71,12 @@ struct Emitter<'p> {
     /// Owned temporaries per open C block, released when the block closes.
     temps: Vec<Vec<String>>,
     in_function: bool,
+    /// The program uses `try`: owned slots are registered on the runtime's root stack.
+    rooting: bool,
+    /// C variable holding the root-stack mark of the function (or `main`) being emitted.
+    fn_mark: String,
+    /// `AhsTry` handlers enclosing the current statement in this function, outermost first.
+    try_stack: Vec<String>,
     /// Source line of the statement being validated or emitted (for diagnostics).
     cur_line: std::cell::Cell<usize>,
 }
@@ -108,6 +114,9 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         frames: Vec::new(),
         temps: Vec::new(),
         in_function: false,
+        rooting: program_uses_try(program),
+        fn_mark: String::new(),
+        try_stack: Vec::new(),
         cur_line: std::cell::Cell::new(1),
     };
     em.validate_program()?;
@@ -188,6 +197,23 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     out.push_str(&em.release_globals());
     out.push_str("    fflush(stdout);\n    return 0;\n}\n");
     Ok(out)
+}
+
+fn stmts_use_try(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Try { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => stmts_use_try(then_body) || stmts_use_try(else_body),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => stmts_use_try(body),
+        _ => false,
+    })
+}
+
+fn program_uses_try(program: &Program) -> bool {
+    stmts_use_try(&program.top_stmts) || program.functions.iter().any(|f| stmts_use_try(&f.body))
 }
 
 fn fn_ident(name: &str) -> String {
@@ -312,12 +338,11 @@ impl<'p> Emitter<'p> {
                     }
                 }
                 Stmt::Expr { expr, .. } => self.validate_expr(expr)?,
-                Stmt::Try { line, .. } => {
-                    return Err(unsupported_at(*line, "`try` / `dene` error handling"))
+                Stmt::Try { body, handler, .. } => {
+                    self.validate_stmts(body)?;
+                    self.validate_stmts(handler)?;
                 }
-                Stmt::Raise { line, .. } => {
-                    return Err(unsupported_at(*line, "`raise` / `fırlat`"))
-                }
+                Stmt::Raise { value, .. } => self.validate_expr(value)?,
             }
         }
         Ok(())
@@ -481,10 +506,26 @@ impl<'p> Emitter<'p> {
         self.temps.push(Vec::new());
     }
 
+    /// Registers the owned C slot `c` on the root stack (programs using `try` only).
+    fn root(&mut self, c: &str) {
+        if self.rooting {
+            self.line(&format!("ahs_root(&{c});"));
+        }
+    }
+
+    /// Releases an owned slot at the end of its C block (unregistering it when rooted).
+    fn release_slot(&mut self, c: &str) {
+        if self.rooting {
+            self.line(&format!("ahs_unroot(&{c});"));
+        } else {
+            self.line(&format!("ahs_release({c});"));
+        }
+    }
+
     fn close(&mut self) {
         if let Some(temps) = self.temps.pop() {
             for t in temps.iter().rev() {
-                self.line(&format!("ahs_release({t});"));
+                self.release_slot(t);
             }
         }
         self.indent -= 1;
@@ -495,6 +536,7 @@ impl<'p> Emitter<'p> {
     fn owned(&mut self, init: &str) -> String {
         let t = self.fresh("t");
         self.line(&format!("AV {t} = {init};"));
+        self.root(&t);
         if let Some(scope) = self.temps.last_mut() {
             scope.push(t.clone());
         }
@@ -539,7 +581,7 @@ impl<'p> Emitter<'p> {
     fn pop_frame(&mut self) {
         if let Some(frame) = self.frames.pop() {
             for c in frame.owned.iter().rev() {
-                self.line(&format!("ahs_release({c});"));
+                self.release_slot(c);
             }
         }
     }
@@ -551,6 +593,7 @@ impl<'p> Emitter<'p> {
             self.next_id
         });
         self.line(&format!("AV {c} = ahs_unit();"));
+        self.root(&c);
         if let Some(frame) = self.frames.last_mut() {
             frame.vars.insert(name.to_string(), c.clone());
             frame.owned.push(c.clone());
@@ -572,7 +615,14 @@ impl<'p> Emitter<'p> {
         self.line(&format!("{sig} {{"));
         self.indent = 1;
         self.frames.clear();
+        self.try_stack.clear();
         self.push_frame();
+        if self.rooting {
+            self.fn_mark = self.fresh("rm");
+            let m = self.fn_mark.clone();
+            self.line(&format!("size_t {m} = ahs_roots_len;"));
+            self.line(&format!("(void){m};"));
+        }
         let lit = self.literal(&f.name);
         self.line(&format!("ahs_enter_call({lit}.u.s->data);"));
         for (i, p) in f.params.iter().enumerate() {
@@ -593,7 +643,14 @@ impl<'p> Emitter<'p> {
         self.in_function = false;
         self.indent = 1;
         self.frames.clear();
+        self.try_stack.clear();
         self.push_frame();
+        if self.rooting {
+            self.fn_mark = self.fresh("rm");
+            let m = self.fn_mark.clone();
+            self.line(&format!("size_t {m} = ahs_roots_len;"));
+            self.line(&format!("(void){m};"));
+        }
         for g in &self.program.globals {
             self.line_directive(g.line);
             let cname = self.lookup(&g.name)?;
@@ -663,6 +720,12 @@ impl<'p> Emitter<'p> {
         for c in locals.iter().rev() {
             self.line(&format!("ahs_release({c});"));
         }
+        if self.rooting {
+            self.line(&format!("ahs_roots_len = {};", self.fn_mark));
+        }
+        if let Some(outer) = self.try_stack.first() {
+            self.line(&format!("ahs_try_top = {outer}.prev;"));
+        }
         if self.in_function {
             self.line("ahs_call_depth--;");
             self.line(&format!("return {r};"));
@@ -694,6 +757,7 @@ impl<'p> Emitter<'p> {
                     let cname = format!("v_{}_{next}", c_safe(name));
                     self.next_id = next;
                     self.line(&format!("AV {cname} = ahs_unit();"));
+                    self.root(&cname);
                     self.open();
                     let v = self.emit_expr(value)?;
                     self.line(&format!("ahs_store(&{cname}, {v});"));
@@ -804,11 +868,47 @@ impl<'p> Emitter<'p> {
                 self.emit_return_value(&v);
                 self.close();
             }
-            // `validate_stmts` rejects these with a line-numbered message before emission.
-            Stmt::Try { line, .. } => {
-                return Err(unsupported_at(*line, "`try` / `dene` error handling"))
+            Stmt::Try {
+                body,
+                err_name,
+                handler,
+                ..
+            } => {
+                let h = self.fresh("h");
+                self.line("{");
+                self.indent += 1;
+                self.line(&format!("AhsTry {h};"));
+                self.line(&format!("ahs_try_enter(&{h});"));
+                self.line(&format!("if (setjmp({h}.jb) == 0) {{"));
+                self.indent += 1;
+                self.try_stack.push(h.clone());
+                self.emit_frame_block(body, tail)?;
+                self.try_stack.pop();
+                self.line(&format!("ahs_try_top = {h}.prev;"));
+                self.indent -= 1;
+                self.line("} else {");
+                self.indent += 1;
+                self.push_frame();
+                match err_name {
+                    Some(name) => {
+                        let c = self.declare_local(name);
+                        self.line(&format!("{c} = {h}.err;"));
+                    }
+                    None => self.line(&format!("ahs_release({h}.err);")),
+                }
+                self.emit_block_stmts(handler, tail)?;
+                self.pop_frame();
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
             }
-            Stmt::Raise { line, .. } => return Err(unsupported_at(*line, "`raise` / `fırlat`")),
+            Stmt::Raise { value, .. } => {
+                self.open();
+                let v = self.emit_expr(value)?;
+                self.line(&format!("ahs_raise({v});"));
+                self.close();
+            }
             Stmt::Expr { expr, .. } => {
                 self.open();
                 let v = self.emit_expr(expr)?;
@@ -853,6 +953,7 @@ impl<'p> Emitter<'p> {
         } else {
             let it = self.fresh("it");
             self.line(&format!("AV {it} = ahs_unit();"));
+            self.root(&it);
             if let Some(frame) = self.frames.last_mut() {
                 frame.owned.push(it.clone());
             }
@@ -916,8 +1017,17 @@ impl<'p> Emitter<'p> {
             Expr::UnitLit(_) => Ok("ahs_unit()".to_string()),
             Expr::StrLit(s, _) => Ok(self.literal(s)),
             Expr::StrInterp(parts, _) => {
+                // Every embedded expression is evaluated (into owned, rooted temporaries)
+                // before the builder exists, so an error caught by `try` cannot leak it.
+                let mut values = Vec::new();
+                for part in parts {
+                    if let InterpPart::Expr(e) = part {
+                        values.push(self.emit_expr(e)?);
+                    }
+                }
                 let sb = self.fresh("sb");
                 self.line(&format!("SB {sb} = {{NULL, 0, 0}};"));
+                let mut values = values.into_iter();
                 for part in parts {
                     match part {
                         InterpPart::Lit(s) => {
@@ -926,8 +1036,8 @@ impl<'p> Emitter<'p> {
                                 "ahs_sb_lit(&{sb}, {lit}.u.s->data, {lit}.u.s->len);"
                             ));
                         }
-                        InterpPart::Expr(e) => {
-                            let v = self.emit_expr(e)?;
+                        InterpPart::Expr(_) => {
+                            let v = values.next().unwrap_or_default();
                             self.line(&format!("ahs_sb_value(&{sb}, {v});"));
                         }
                     }
@@ -1304,7 +1414,7 @@ impl<'p> Emitter<'p> {
         self.close();
         if let Some(temps) = self.temps.pop() {
             for t in temps.iter().rev() {
-                self.line(&format!("ahs_release({t});"));
+                self.release_slot(t);
             }
         }
         self.pop_frame();

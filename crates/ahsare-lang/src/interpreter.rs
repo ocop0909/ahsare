@@ -62,19 +62,36 @@ pub struct AhsareInterpreter {
 impl AhsareInterpreter {
     /// Lexes, parses, type/unit/secret checks, and initializes an [`AhsareInterpreter`].
     pub fn from_source(src: &str) -> Result<Self, LangError> {
+        Self::from_source_internal(src, false).map_err(|(e, _)| e)
+    }
+
+    /// Like [`from_source`](Self::from_source), but a failing program also returns the lines it
+    /// printed before the error (so a CLI can show them, as a native binary does).
+    pub fn from_source_keeping_output(src: &str) -> Result<Self, (LangError, Vec<String>)> {
         Self::from_source_internal(src, false)
     }
 
     pub(crate) fn from_source_traced(src: &str) -> Result<Self, LangError> {
-        Self::from_source_internal(src, true)
+        Self::from_source_internal(src, true).map_err(|(e, _)| e)
     }
 
-    fn from_source_internal(src: &str, enable_trace: bool) -> Result<Self, LangError> {
-        let tokens = lex(src)?;
-        let program = parse(&tokens)?;
-        check_program(&program)?;
+    fn from_source_internal(
+        src: &str,
+        enable_trace: bool,
+    ) -> Result<Self, (LangError, Vec<String>)> {
+        let program = lex(src)
+            .and_then(|tokens| parse(&tokens))
+            .and_then(|program| check_program(&program).map(|()| program))
+            .map_err(|e| (e, Vec::new()))?;
+        let mut interp = Self::empty(enable_trace);
+        match interp.start(program) {
+            Ok(()) => Ok(interp),
+            Err(e) => Err((e, std::mem::take(&mut interp.logs))),
+        }
+    }
 
-        let mut interp = Self {
+    fn empty(enable_trace: bool) -> Self {
+        Self {
             program: Program {
                 models: Vec::new(),
                 globals: Vec::new(),
@@ -89,8 +106,12 @@ impl AhsareInterpreter {
             ui_actions: Vec::new(),
             trace_events: if enable_trace { Some(Vec::new()) } else { None },
             eval_depth: 0,
-        };
+        }
+    }
 
+    /// Installs a checked program and runs its global initializers and top-level statements.
+    fn start(&mut self, program: Program) -> Result<(), LangError> {
+        let interp = self;
         // Functions and models are installed before any global initializer runs, so an
         // initializer may call a function declared anywhere in the file, and that function sees
         // every global initialized before it (in source order).
@@ -126,7 +147,7 @@ impl AhsareInterpreter {
             let _ = interp.exec_stmts(&top_stmts, &mut scopes, 0, host_ctx)?;
         }
 
-        Ok(interp)
+        Ok(())
     }
 
     /// Parses and checks `new_src`, updating functions, views, routes, and newly added variables

@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use ahsare_lang::{compile_general_native, format_source, trace_source, AhsareInterpreter, Value};
+use ahsare_lang::{
+    compile_general_native, format_source, trace_source, AhsareInterpreter, SourceBundle, Value,
+};
 use ahsare_safetensors::{
     evaluate_fp32_vs_ahsq, quantize_safetensors_to_ahsq, quantize_sharded_safetensors_dir,
     write_demo_transformer_safetensors, AhsqModel, QuantizeOptions, TransformerConfig,
@@ -99,6 +101,15 @@ fn read_source_file(file_path: &str) -> Result<String> {
     Ok(std::fs::read_to_string(path)?)
 }
 
+/// Loads a program file together with the modules it imports (`import "x.ahs"`).
+fn load_program(file_path: &str) -> Result<SourceBundle> {
+    let path = Path::new(file_path);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(file_path.to_string()));
+    }
+    ahsare_lang::load_bundle(path).map_err(|e| CliError::Diagnostic(e.format_diagnostic()))
+}
+
 fn format_observable_value(val: &Value) -> String {
     if val.contains_secret() {
         "<secret>".to_string()
@@ -116,9 +127,10 @@ fn format_opt_metric(val: Option<f64>) -> String {
 
 /// Runs static type, unit, secret-taint, and capability checks on an Ahsare source file.
 pub fn cmd_check(file_path: &str) -> Result<()> {
-    let source = read_source_file(file_path)?;
-    let interp = AhsareInterpreter::from_source(&source)
-        .map_err(|e| CliError::Diagnostic(e.format_diagnostic(file_path, &source)))?;
+    let bundle = load_program(file_path)?;
+    let source = bundle.source.as_str();
+    let interp = AhsareInterpreter::from_source(source)
+        .map_err(|e| CliError::Diagnostic(bundle.format_diagnostic(&e)))?;
     let sem_hex = interp.semantic_hash().to_hex();
     let module = interp.lower_to_binary_ast("check_mod");
 
@@ -131,8 +143,10 @@ pub fn cmd_check(file_path: &str) -> Result<()> {
 /// `ahsare check --json`: static check report on stdout (the program is not executed). Exits
 /// with an error when the report has diagnostics, after printing it.
 pub fn cmd_check_json(file_path: &str) -> Result<()> {
-    let source = read_source_file(file_path)?;
-    let report = ahsare_lang::check_report(&source, file_path);
+    if !Path::new(file_path).exists() {
+        return Err(CliError::FileNotFound(file_path.to_string()));
+    }
+    let report = ahsare_lang::check_report_file(Path::new(file_path));
     let text = serde_json::to_string_pretty(&report)
         .map_err(|e| CliError::InvalidArgs(format!("cannot encode the check report: {e}")))?;
     println!("{text}");
@@ -147,9 +161,18 @@ pub fn cmd_check_json(file_path: &str) -> Result<()> {
 
 /// Executes a general-purpose Ahsare program using the interpreter.
 pub fn cmd_run(file_path: &str) -> Result<()> {
-    let source = read_source_file(file_path)?;
-    let mut interp = AhsareInterpreter::from_source(&source)
-        .map_err(|e| CliError::Diagnostic(e.format_diagnostic(file_path, &source)))?;
+    let bundle = load_program(file_path)?;
+    let source = bundle.source.as_str();
+    // Lines printed before a runtime error are shown before the error, as a native binary does.
+    let mut interp = match AhsareInterpreter::from_source_keeping_output(source) {
+        Ok(interp) => interp,
+        Err((e, printed)) => {
+            for log in &printed {
+                println!("{log}");
+            }
+            return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
+        }
+    };
 
     let module = interp.lower_to_binary_ast("run_mod");
     let entry_fn = if module.functions.iter().any(|f| f.name == "ana") {
@@ -167,9 +190,15 @@ pub fn cmd_run(file_path: &str) -> Result<()> {
     };
 
     let ret_val = if let Some(fn_name) = entry_fn {
-        interp
-            .eval_fn(&fn_name, &[])
-            .map_err(|e| CliError::Diagnostic(e.format_diagnostic(file_path, &source)))?
+        match interp.eval_fn(&fn_name, &[]) {
+            Ok(v) => v,
+            Err(e) => {
+                for log in interp.logs() {
+                    println!("{log}");
+                }
+                return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
+            }
+        }
     } else {
         Value::Unit
     };
@@ -186,9 +215,10 @@ pub fn cmd_run(file_path: &str) -> Result<()> {
 
 /// Compiles a general-purpose Ahsare source file to a standalone native binary (`-O3 -g`).
 pub fn cmd_build(file_path: &str, out_path: &str) -> Result<()> {
-    let source = read_source_file(file_path)?;
-    let report = compile_general_native(&source, file_path, Path::new(out_path))
-        .map_err(|e| CliError::Diagnostic(e.format_diagnostic(file_path, &source)))?;
+    let bundle = load_program(file_path)?;
+    let source = bundle.source.as_str();
+    let report = compile_general_native(source, file_path, Path::new(out_path))
+        .map_err(|e| CliError::Diagnostic(bundle.format_diagnostic(&e)))?;
 
     println!(
         "Built native binary '{}' ({} bytes C99 -> {} bytes binary)",
@@ -201,9 +231,10 @@ pub fn cmd_build(file_path: &str, out_path: &str) -> Result<()> {
 
 /// Executes an Ahsare program with function-call tracing and microsecond profiling.
 pub fn cmd_trace(file_path: &str) -> Result<()> {
-    let source = read_source_file(file_path)?;
-    let report = trace_source(&source)
-        .map_err(|e| CliError::Diagnostic(e.format_diagnostic(file_path, &source)))?;
+    let bundle = load_program(file_path)?;
+    let source = bundle.source.as_str();
+    let report =
+        trace_source(source).map_err(|e| CliError::Diagnostic(bundle.format_diagnostic(&e)))?;
 
     for log in &report.logs {
         println!("{log}");
@@ -1186,6 +1217,28 @@ mod tests {
         assert_eq!(after, "fn add(a: Int, b: Int) -> Int:\n    return a + b\n");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_run_and_check_load_imported_modules() {
+        let dir = std::env::temp_dir().join(format!("ahsare_cli_mod_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        let main = dir.join("main.ahs");
+        std::fs::write(&main, "import \"lib/geo\"\nprint(alan(3, 4))\n").unwrap();
+        std::fs::write(
+            dir.join("lib/geo.ahs"),
+            "fn alan(w, h):\n    return w * h\n",
+        )
+        .unwrap();
+        cmd_run(main.to_str().unwrap()).unwrap();
+        cmd_check(main.to_str().unwrap()).unwrap();
+        cmd_check_json(main.to_str().unwrap()).unwrap();
+
+        std::fs::write(dir.join("lib/geo.ahs"), "fn alan(w, h):\n    return w *\n").unwrap();
+        let err = cmd_run(main.to_str().unwrap()).unwrap_err().to_string();
+        assert!(err.contains("geo.ahs:2"), "{err}");
+        assert!(cmd_check_json(main.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -191,6 +191,18 @@ impl<'a> Parser<'a> {
                     globals.extend(self.parse_global_var(false, line)?);
                 }
                 TokenKind::Ident(s)
+                    if (s == "import" || s == "al")
+                        && matches!(self.peek_n(1), TokenKind::Str(_)) =>
+                {
+                    return Err(LangError::ParseError {
+                        line,
+                        msg: "`import` / `al` is resolved when a program is loaded from a file \
+                              (`ahsare run file.ahs`); it must start at column 0 and cannot be \
+                              used in this context"
+                            .into(),
+                    });
+                }
+                TokenKind::Ident(s)
                     if s == "mut"
                         && matches!(self.peek_n(1), TokenKind::Ident(_))
                         && matches!(self.peek_n(2), TokenKind::Eq | TokenKind::Colon) =>

@@ -12,6 +12,7 @@
  */
 #include <errno.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -95,8 +96,58 @@ static int ahs_call_depth = 0;
 
 /* ---------------------------------------------------------------- errors & memory */
 
+/* `try` / `dene` handlers. Programs that use `try` register every owned C slot (locals and
+ * temporaries) on a root stack; a runtime error inside a `try` body releases the slots
+ * registered after the handler was entered and jumps to the handler with the message. */
+typedef struct AhsTry {
+    jmp_buf jb;
+    struct AhsTry *prev;
+    size_t mark;
+    int depth;
+    AV err;
+} AhsTry;
+static AhsTry *ahs_try_top = NULL;
+static AV **ahs_roots = NULL;
+static size_t ahs_roots_len = 0, ahs_roots_cap = 0;
+static AHS_NORETURN void ahs_unwind(char *msg, size_t n, int heap);
+
+/* Errors no handler may catch (out of memory, broken runtime invariants). */
+AHS_FN AHS_NORETURN void ahs_fatal(const char *msg) {
+    fflush(stdout);
+    fprintf(stderr, "error: %s\n", msg);
+    exit(1);
+}
+
+/* Fails with the message `msg[0..n)` (heap-allocated; ownership is taken). */
+AHS_FN AHS_NORETURN void ahs_fail_msg(char *msg, size_t n) {
+    if (ahs_try_top) ahs_unwind(msg, n, 1);
+    fflush(stdout);
+    fputs("error: ", stderr);
+    fwrite(msg, 1, n, stderr);
+    fputc('\n', stderr);
+    free(msg);
+    exit(1);
+}
+
 AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
     va_list ap;
+    if (ahs_try_top) {
+        char small[256];
+        char *buf = small;
+        int n;
+        va_start(ap, fmt);
+        n = vsnprintf(small, sizeof small, fmt, ap);
+        va_end(ap);
+        if (n < 0) n = 0;
+        if ((size_t)n >= sizeof small) {
+            buf = (char *)malloc((size_t)n + 1);
+            if (!buf) ahs_fatal("out of memory");
+            va_start(ap, fmt);
+            vsnprintf(buf, (size_t)n + 1, fmt, ap);
+            va_end(ap);
+        }
+        ahs_unwind(buf, (size_t)n, buf != small);
+    }
     fflush(stdout);
     fputs("error: ", stderr);
     va_start(ap, fmt);
@@ -108,13 +159,13 @@ AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
 
 AHS_FN void *ahs_alloc(size_t n) {
     void *p = malloc(n ? n : 1);
-    if (!p) ahs_fail("out of memory");
+    if (!p) ahs_fatal("out of memory");
     return p;
 }
 
 AHS_FN void *ahs_realloc(void *p, size_t n) {
     void *q = realloc(p, n ? n : 1);
-    if (!q) ahs_fail("out of memory");
+    if (!q) ahs_fatal("out of memory");
     return q;
 }
 
@@ -644,6 +695,57 @@ AHS_FN void ahs_print_part(AV v, int first) {
     if (!first) sb_putc(&ahs_line, ' ');
     sb_put_value(&ahs_line, v, 0);
 }
+/* Registers an owned slot so a caught error can release it. */
+AHS_FN void ahs_root(AV *slot) {
+    if (ahs_roots_len == ahs_roots_cap) {
+        ahs_roots_cap = ahs_roots_cap ? ahs_roots_cap * 2 : 64;
+        ahs_roots = (AV **)ahs_realloc(ahs_roots, ahs_roots_cap * sizeof(AV *));
+    }
+    ahs_roots[ahs_roots_len++] = slot;
+}
+
+/* Releases the most recently registered slot, which must be `slot`. */
+AHS_FN void ahs_unroot(AV *slot) {
+    if (!ahs_roots_len || ahs_roots[ahs_roots_len - 1] != slot)
+        ahs_fatal("internal error: unbalanced value roots");
+    ahs_roots_len--;
+    ahs_release(*slot);
+}
+
+AHS_FN void ahs_try_enter(AhsTry *h) {
+    h->prev = ahs_try_top;
+    h->mark = ahs_roots_len;
+    h->depth = ahs_call_depth;
+    h->err = ahs_unit();
+    ahs_try_top = h;
+}
+
+static void ahs_unwind(char *msg, size_t n, int heap) {
+    AhsTry *h = ahs_try_top;
+    ahs_try_top = h->prev;
+    h->err = ahs_str_new(msg, n);
+    if (heap) free(msg);
+    while (ahs_roots_len > h->mark) {
+        AV *slot = ahs_roots[--ahs_roots_len];
+        ahs_release(*slot);
+        *slot = ahs_unit();
+    }
+    ahs_call_depth = h->depth;
+    ahs_line.len = 0;
+    longjmp(h->jb, 1);
+}
+
+/* `raise v` / `fırlat v`: fails with `v` rendered as `str(v)` does. */
+AHS_FN AHS_NORETURN void ahs_raise(AV v) {
+    AV s = ahs_to_str(v);
+    size_t n = s.u.s->len;
+    char *msg = (char *)ahs_alloc(n + 1);
+    memcpy(msg, s.u.s->data, n);
+    msg[n] = 0;
+    ahs_release(s);
+    ahs_fail_msg(msg, n);
+}
+
 AHS_FN void ahs_print_end(void) {
     sb_putc(&ahs_line, '\n');
     fwrite(ahs_line.p, 1, ahs_line.len, stdout);

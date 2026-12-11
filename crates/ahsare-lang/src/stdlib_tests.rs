@@ -606,12 +606,11 @@ fn try_cannot_hide_security_violations_and_raise_keeps_secrets() {
 }
 
 #[test]
-fn native_build_reports_try_with_its_line() {
-    let err = emit_general_c99(
+fn native_build_supports_try() {
+    let c = emit_general_c99(
         "print(1)\ntry:\n    raise 1\nexcept:\n    print(2)\n",
         "t.ahs",
     )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("line 2") && err.contains("try"), "{err}");
+    .unwrap();
+    assert!(c.contains("setjmp") && c.contains("ahs_raise"));
 }

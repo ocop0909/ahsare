@@ -6,11 +6,13 @@
 //! parsing human-oriented diagnostics.
 
 use crate::ast::{Program, TypeAnn};
+use crate::modules::{load_bundle, SourceBundle};
 use crate::{checker, lexer, parser, value, LangError};
 use serde_json::{json, Value as Json};
+use std::path::Path;
 
 /// Version of the report's JSON shape; bumped when fields change meaning or disappear.
-pub const CHECK_REPORT_VERSION: u32 = 1;
+pub const CHECK_REPORT_VERSION: u32 = 2;
 
 fn type_name(ann: &TypeAnn) -> String {
     match ann {
@@ -134,7 +136,72 @@ fn native_build(source: &str, filename: &str) -> Json {
 }
 
 /// Statically checks `source` and returns the JSON report (the program is not executed).
+/// `import` lines are not resolved here; use [`check_report_file`] for programs on disk.
 pub fn check_report(source: &str, filename: &str) -> Json {
+    check_bundle(&SourceBundle::single(filename, source))
+}
+
+/// Loads `path` with its imported modules and returns the JSON report for the whole program.
+/// Every `line` in the report is paired with the `file` it belongs to.
+pub fn check_report_file(path: &Path) -> Json {
+    match load_bundle(path) {
+        Ok(bundle) => check_bundle(&bundle),
+        Err(e) => {
+            let (kind, help, _) = classify(&e.error);
+            let (kind, help, message) = if e.is_import {
+                let msg = match &e.error {
+                    LangError::ParseError { msg, .. } => msg.clone(),
+                    other => other.to_string(),
+                };
+                ("import", "fix the import or the imported module", msg)
+            } else {
+                (kind, help, e.error.to_string())
+            };
+            json!({
+                "report_version": CHECK_REPORT_VERSION,
+                "ahsare_version": env!("CARGO_PKG_VERSION"),
+                "file": path.display().to_string(),
+                "files": [path.display().to_string()],
+                "ok": false,
+                "executed": false,
+                "diagnostics": [{
+                    "severity": "error",
+                    "kind": kind,
+                    "file": e.file,
+                    "line": if e.line == 0 { Json::Null } else { json!(e.line) },
+                    "message": message,
+                    "help": help,
+                }],
+                "declarations": Json::Null,
+                "native_build": Json::Null,
+            })
+        }
+    }
+}
+
+/// Replaces each bundle `line` under `value` with the file's own line and adds `file`.
+fn relocate_lines(value: &mut Json, bundle: &SourceBundle) {
+    match value {
+        Json::Object(map) => {
+            if let Some(line) = map.get("line").and_then(Json::as_u64) {
+                let (file, local) = bundle.locate(line as usize);
+                map.insert("file".into(), json!(file));
+                map.insert("line".into(), json!(local));
+            }
+            for (key, child) in map.iter_mut() {
+                if key != "line" && key != "file" {
+                    relocate_lines(child, bundle);
+                }
+            }
+        }
+        Json::Array(items) => items.iter_mut().for_each(|v| relocate_lines(v, bundle)),
+        _ => {}
+    }
+}
+
+fn check_bundle(bundle: &SourceBundle) -> Json {
+    let source = bundle.source.as_str();
+    let filename = bundle.entry();
     let program = lexer::lex(source).and_then(|tokens| parser::parse(&tokens));
     let (ok, diagnostics, decls, native) = match program {
         Err(e) => (false, vec![diagnostic(&e, None)], Json::Null, Json::Null),
@@ -149,10 +216,19 @@ pub fn check_report(source: &str, filename: &str) -> Json {
             }
         }
     };
+    let mut diagnostics = Json::Array(diagnostics);
+    let mut decls = decls;
+    relocate_lines(&mut diagnostics, bundle);
+    relocate_lines(&mut decls, bundle);
+    let mut native = native;
+    if let Some(reason) = native.get("reason").and_then(Json::as_str) {
+        native["reason"] = json!(bundle.relocate_message(reason));
+    }
     json!({
         "report_version": CHECK_REPORT_VERSION,
         "ahsare_version": env!("CARGO_PKG_VERSION"),
         "file": filename,
+        "files": bundle.files(),
         "ok": ok,
         "executed": false,
         "diagnostics": diagnostics,
