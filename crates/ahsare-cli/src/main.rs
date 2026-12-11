@@ -6,7 +6,26 @@ mod repl;
 #[cfg(test)]
 mod text_tests;
 
+/// Stack for the CLI's work. The interpreter's evaluation-nesting limit (400) needs more than
+/// Windows' 1 MiB main-thread stack (and than 8 MiB in debug builds); this is only reserved
+/// address space, pages are committed as they are touched.
+const CLI_STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
+    let worker = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(cli_main);
+    match worker.map(|h| h.join()) {
+        Ok(Ok(())) => {}
+        // A panic was already reported by the panic hook; exit like a panicking main would.
+        Ok(Err(_)) => std::process::exit(101),
+        // No thread could be created: run on the main thread's own stack.
+        Err(_) => cli_main(),
+    }
+}
+
+fn cli_main() {
     let args: Vec<String> = std::env::args().collect();
 
     if args.len() < 2 {

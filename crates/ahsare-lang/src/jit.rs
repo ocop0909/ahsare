@@ -1745,7 +1745,9 @@ fn compile(prog: &Program) -> R<Compiled<'_>> {
     for (k, v) in [
         ("opt_level", "speed"),
         ("use_colocated_libcalls", "false"),
-        ("is_pic", "true"),
+        // Host callbacks are called through constant pointers, so no PIC/PLT is needed;
+        // cranelift-jit only implements the PLT on x86_64 (aarch64 macOS would panic).
+        ("is_pic", "false"),
     ] {
         flags
             .set(k, v)
