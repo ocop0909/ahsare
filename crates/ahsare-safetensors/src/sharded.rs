@@ -65,7 +65,7 @@ pub(crate) fn resolve_safe_shard_path(
 
 /// Parses a Hugging Face `model.safetensors.index.json` buffer and groups tensor names
 /// deterministically by shard filename (`BTreeMap<shard_filename, Vec<tensor_name>>`).
-fn parse_weight_map_by_shard(
+pub(crate) fn parse_weight_map_by_shard(
     index_bytes: &[u8],
 ) -> Result<BTreeMap<String, Vec<String>>, SafeTensorError> {
     let root: Value = serde_json::from_slice(index_bytes)

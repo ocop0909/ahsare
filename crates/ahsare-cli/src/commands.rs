@@ -6,7 +6,7 @@ use ahsare_lang::{
 use ahsare_safetensors::{
     evaluate_fp32_vs_ahsq, quantize_safetensors_to_ahsq, quantize_sharded_safetensors_dir,
     write_demo_transformer_safetensors, AhsqModel, KvCache, KvPrecision, QuantizeOptions,
-    TransformerConfig, TransformerRunner,
+    Tokenizer, TransformerConfig, TransformerRunner,
 };
 use thiserror::Error;
 
@@ -70,8 +70,17 @@ pub fn print_help() {
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
     println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config] [--kv f32|int8] [--no-mmap] [--int8-embeddings]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
+    println!("  ahsare infer <model.ahsq> --tokenizer <tokenizer.json> --prompt \"text\" [--tokens N] [--kv f32|int8]");
+    println!("                                           Text in, text out: encode the prompt with a Hugging Face BPE");
+    println!("                                           tokenizer.json, generate greedily, print IDs and decoded text");
+    println!("  ahsare tokenize <tokenizer.json> \"text\" [--no-special]");
+    println!("                                           Print the token IDs of a text and the decoded round trip");
     println!("  ahsare quantize <file.safetensors|dir|index.json|--demo> [-o <out.ahsq>] [--group-size N] [--preserve-sensitive] [--int8-embeddings]");
     println!("                                           Quantize single or sharded SafeTensors to 1.58-bit .ahsq");
+    println!("  ahsare quantize <hf_dir> [-o <out.ahsq>] [--group-size N] [--int8-embeddings]");
+    println!("                                           Hugging Face Llama/Mistral directory (config.json + model.safetensors");
+    println!("                                           or model.safetensors.index.json): transposes to this layout, fixes the");
+    println!("                                           RoPE convention, embeds the config; embeddings/LM head/norms stay full precision");
     println!("  ahsare inspect <model.ahsq>              Inspect a checksum-verified .ahsq quantized model");
     println!("  ahsare bench [--batch N] [--dim N] [--hidden N] [--rank N] [--iters N]");
     println!("                                           Run CPU T-MAC SIMD vs Dense/Sparse/LowRank suite");
@@ -700,7 +709,7 @@ fn peak_rss_bytes() -> Option<u64> {
 }
 
 /// Options for [`cmd_infer_opts`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InferOptions {
     /// Tokens to generate (>= 1).
     pub tokens: usize,
@@ -714,6 +723,10 @@ pub struct InferOptions {
     pub mmap: bool,
     /// `--demo` only: store the embedding table and LM head as int8 in the evaluated `.ahsq`.
     pub int8_embeddings: bool,
+    /// Hugging Face `tokenizer.json` used to encode `prompt` and decode the output.
+    pub tokenizer: Option<String>,
+    /// Text prompt (needs `tokenizer`); without it the fixed demo token IDs are used.
+    pub prompt: Option<String>,
 }
 
 impl Default for InferOptions {
@@ -725,6 +738,8 @@ impl Default for InferOptions {
             kv: KvPrecision::F32,
             mmap: true,
             int8_embeddings: false,
+            tokenizer: None,
+            prompt: None,
         }
     }
 }
@@ -755,15 +770,27 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
         kv,
         mmap,
         int8_embeddings,
-    } = *opts;
+        tokenizer,
+        prompt,
+    } = opts.clone();
     if tokens == 0 {
         return Err(CliError::InvalidArgs("tokens must be >= 1".into()));
+    }
+    if tokenizer.is_some() != prompt.is_some() {
+        return Err(CliError::InvalidArgs(
+            "--tokenizer and --prompt must be given together".into(),
+        ));
+    }
+    if tokenizer.is_some() && (path_or_demo == "--demo" || path_or_demo == "demo") {
+        return Err(CliError::InvalidArgs(
+            "--tokenizer/--prompt need a <model.ahsq> (the demo model has no vocabulary)".into(),
+        ));
     }
     if group_size == Some(0) {
         return Err(CliError::InvalidArgs("group_size must be >= 1".into()));
     }
 
-    let prompt = [1usize, 2, 3, 4];
+    let demo_prompt = [1usize, 2, 3, 4];
 
     if path_or_demo == "--demo" || path_or_demo == "demo" {
         let cfg = TransformerConfig::demo_micro();
@@ -776,7 +803,7 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
         if int8_embeddings {
             opts = opts.with_int8_embeddings();
         }
-        let rep = evaluate_fp32_vs_ahsq(&st_bytes, &cfg, &prompt, &eval_tokens, tokens, opts)
+        let rep = evaluate_fp32_vs_ahsq(&st_bytes, &cfg, &demo_prompt, &eval_tokens, tokens, opts)
             .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
         let group_display = group_size
@@ -847,8 +874,34 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
     // Weights move into the runner; quantized and 16/32-bit tensors stay views into the file.
     let runner = TransformerRunner::from_ahsq_owned(model, cfg.clone())
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let tok = match &tokenizer {
+        Some(tp) => Some(
+            Tokenizer::from_file(Path::new(tp))
+                .map_err(|e| CliError::InvalidArgs(e.to_string()))?,
+        ),
+        None => None,
+    };
+    let (prompt_ids, prompt_text) = match (&tok, &prompt) {
+        (Some(t), Some(text)) => {
+            let ids: Vec<usize> = t.encode(text).into_iter().map(|i| i as usize).collect();
+            if let Some(&bad) = ids.iter().find(|&&i| i >= cfg.vocab_size) {
+                return Err(CliError::InvalidArgs(format!(
+                    "the tokenizer produced id {bad} but the model's vocabulary has {} entries: \
+                     this tokenizer.json does not belong to this model",
+                    cfg.vocab_size
+                )));
+            }
+            if ids.is_empty() {
+                return Err(CliError::InvalidArgs(
+                    "the prompt encodes to no tokens (empty text and no BOS token)".into(),
+                ));
+            }
+            (ids, Some(text.clone()))
+        }
+        _ => (demo_prompt.to_vec(), None),
+    };
     let gen = runner
-        .generate_greedy_with(&prompt, tokens, kv)
+        .generate_greedy_with(&prompt_ids, tokens, kv)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
     println!(
@@ -866,15 +919,23 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
         "  Config:        num_layers={} | dim={} | hidden_dim={} | num_heads={} | num_kv_heads={} | vocab_size={}",
         cfg.num_layers, cfg.dim, cfg.hidden_dim, cfg.num_heads, cfg.num_kv_heads, cfg.vocab_size
     );
+    if let Some(text) = &prompt_text {
+        println!("  Prompt:        {text:?}");
+    }
     println!(
-        "  Prompt:        {:?} (len={}) | Requested Tokens: {tokens}",
-        prompt, gen.prompt_len
+        "  Prompt IDs:    {:?} (len={}) | Requested Tokens: {tokens}",
+        prompt_ids, gen.prompt_len
     );
     println!(
         "  Performance:   TTFT={} µs | Decode={:.2} tok/s (elapsed={} µs)",
         gen.ttft_us, gen.tokens_per_sec, gen.decode_elapsed_us
     );
     println!("  Generated IDs: {:?}", gen.generated_tokens);
+    if let Some(t) = &tok {
+        let (continuation, full) = decode_continuation(t, &prompt_ids, &gen.generated_tokens);
+        println!("  Generated Text: {continuation:?}");
+        println!("  Full Text:      {full:?}");
+    }
     let f32_kv = KvCache::bytes_per_position(&cfg, KvPrecision::F32) * cfg.max_seq_len;
     println!(
         "  Memory:        file={} ({}) | weights={} (read in place from the file image) | KV cache ({})={} for {} positions (f32 at max_seq_len={}: {})",
@@ -909,6 +970,62 @@ pub fn cmd_infer_opts(path_or_demo: &str, opts: &InferOptions) -> Result<()> {
     Ok(())
 }
 
+/// Decodes the generated ids as a continuation of the prompt: `(continuation, full text)`.
+///
+/// The whole sequence is decoded and the decoded prompt is removed from its front, so a
+/// leading space (SentencePiece `▁`) or a multi-byte character split across the prompt/output
+/// boundary is rendered correctly; if the prompt text is not a prefix, the generated ids are
+/// decoded on their own.
+pub(crate) fn decode_continuation(
+    tok: &Tokenizer,
+    prompt_ids: &[usize],
+    generated: &[usize],
+) -> (String, String) {
+    let to_u32 = |ids: &[usize]| -> Vec<u32> { ids.iter().map(|&i| i as u32).collect() };
+    let prompt_u32 = to_u32(prompt_ids);
+    let mut all = prompt_u32.clone();
+    all.extend(to_u32(generated));
+    let full = tok.decode(&all);
+    let prompt_text = tok.decode(&prompt_u32);
+    let continuation = match full.strip_prefix(prompt_text.as_str()) {
+        Some(rest) => rest.to_string(),
+        None => tok.decode(&to_u32(generated)),
+    };
+    (continuation, full)
+}
+
+/// `ahsare tokenize <tokenizer.json> "text"`: prints the token ids of `text` and the decoded
+/// round trip. `add_special` controls the BOS/EOS tokens of the tokenizer's post-processor.
+pub fn cmd_tokenize(tokenizer_path: &str, text: &str, add_special: bool) -> Result<()> {
+    let path = Path::new(tokenizer_path);
+    if !path.exists() {
+        return Err(CliError::FileNotFound(tokenizer_path.to_string()));
+    }
+    let tok = Tokenizer::from_file(path).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let ids = tok.encode_with(text, add_special);
+    let round_trip = tok.decode(&ids);
+    println!("Text:       {text:?}");
+    println!("IDs:        {ids:?} ({} tokens)", ids.len());
+    let pieces: Vec<String> = ids
+        .iter()
+        .map(|&i| {
+            tok.id_to_token(i)
+                .unwrap_or("<out of vocabulary>")
+                .to_string()
+        })
+        .collect();
+    println!("Tokens:     {pieces:?}");
+    println!(
+        "Round trip: {round_trip:?} ({})",
+        if round_trip == text {
+            "identical"
+        } else {
+            "differs from the input: special tokens are dropped and some tokenizers normalize text"
+        }
+    );
+    Ok(())
+}
+
 /// Loads a Hugging Face `.safetensors` file, sharded directory (`model.safetensors.index.json`),
 /// or `--demo`, quantizes weights to 1.58-bit `BitMat158`, optionally writes a checksum-verified
 /// `.ahsq` archive, and verifies reload.
@@ -937,6 +1054,13 @@ pub fn cmd_quantize_opts(
     preserve_sensitive: bool,
     int8_embeddings: bool,
 ) -> Result<()> {
+    // A Hugging Face checkpoint directory (config.json present) goes through the Llama importer.
+    // Its embeddings, LM head and norms always stay full precision: ternary embeddings would
+    // make a real model unusable, and this is the only layout `infer` can run.
+    let is_hf = path_or_demo != "--demo"
+        && path_or_demo != "demo"
+        && ahsare_safetensors::is_hf_checkpoint_dir(Path::new(path_or_demo));
+    let preserve_sensitive = preserve_sensitive || is_hf;
     let mut opts = if preserve_sensitive {
         QuantizeOptions::llm_default()
     } else {
@@ -970,7 +1094,22 @@ pub fn cmd_quantize_opts(
         if !p.exists() {
             return Err(CliError::FileNotFound(path_or_demo.to_string()));
         }
-        if is_sharded_input(p) {
+        if is_hf {
+            let cfg = ahsare_safetensors::HfLlamaConfig::from_dir(p)
+                .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+            println!(
+                "Hugging Face checkpoint: {} ({} layers, dim {}, {} heads / {} KV heads, vocab {}, tied embeddings: {})",
+                cfg.architecture,
+                cfg.transformer.num_layers,
+                cfg.transformer.dim,
+                cfg.transformer.num_heads,
+                cfg.transformer.num_kv_heads,
+                cfg.transformer.vocab_size,
+                cfg.tie_word_embeddings
+            );
+            ahsare_safetensors::quantize_hf_dir(p, opts)
+                .map_err(|e| CliError::InvalidArgs(e.to_string()))?
+        } else if is_sharded_input(p) {
             quantize_sharded_safetensors_dir(p, opts)
                 .map_err(|e| CliError::InvalidArgs(e.to_string()))?
         } else {
