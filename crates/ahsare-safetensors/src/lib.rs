@@ -2,8 +2,10 @@
 
 pub mod ahsq;
 pub mod float_conv;
+pub mod hf;
 mod json_keys;
 pub mod sharded;
+pub mod tokenizer;
 pub mod transformer;
 
 use std::collections::BTreeMap;
@@ -17,7 +19,12 @@ pub use ahsq::{
     AhsqQuantizedLayer, FileImage, QuantizeOptions, SharedBytes, AHSQ_MAGIC, INT8_SCALE_SUFFIX,
 };
 pub use float_conv::{bf16_bits_to_f32, f16_bits_to_f32, f32_to_bf16_bits, f32_to_f16_bits};
+pub use hf::{
+    hf_dir_to_safetensors, is_hf_checkpoint_dir, quantize_hf_dir, write_demo_hf_checkpoint_dir,
+    HfLlamaConfig,
+};
 pub use sharded::{quantize_sharded_safetensors_dir, write_demo_sharded_safetensors_dir};
+pub use tokenizer::{Tokenizer, TokenizerError};
 pub use transformer::{
     evaluate_fp32_vs_ahsq, write_demo_transformer_safetensors, GenerationResult,
     InferenceEvalReport, Int8Mat, KvCache, KvPrecision, LinearWeight, TransformerConfig,

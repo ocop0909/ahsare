@@ -3,6 +3,8 @@ mod commands;
 mod pkg;
 mod publish;
 mod repl;
+#[cfg(test)]
+mod text_tests;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -195,6 +197,8 @@ fn main() {
             let mut mmap = true;
             let mut int8_embeddings = false;
             let mut kv = ahsare_safetensors::KvPrecision::F32;
+            let mut tokenizer: Option<String> = None;
+            let mut prompt: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -237,6 +241,18 @@ fn main() {
                     "--allow-inferred-config" => {
                         allow_inferred_config = true;
                         i += 1;
+                    }
+                    "--tokenizer" | "--prompt" => {
+                        let Some(value) = args.get(i + 1) else {
+                            eprintln!("Error: Missing value for {}", args[i]);
+                            std::process::exit(1);
+                        };
+                        if args[i] == "--tokenizer" {
+                            tokenizer = Some(value.clone());
+                        } else {
+                            prompt = Some(value.clone());
+                        }
+                        i += 2;
                     }
                     "--no-mmap" => {
                         mmap = false;
@@ -293,8 +309,34 @@ fn main() {
                     kv,
                     mmap,
                     int8_embeddings,
+                    tokenizer,
+                    prompt,
                 },
             )
+        }
+        "tokenize" => {
+            let add_special = !args[2..].iter().any(|a| a == "--no-special");
+            let positional: Vec<&String> = args[2..]
+                .iter()
+                .filter(|a| a.as_str() != "--no-special")
+                .collect();
+            if let Some(flag) = positional.iter().find(|a| a.starts_with("--")) {
+                eprintln!("Error: Unknown flag '{flag}' for 'tokenize'");
+                std::process::exit(1);
+            }
+            let (Some(tokenizer_path), Some(text)) = (positional.first(), positional.get(1)) else {
+                eprintln!("Error: 'tokenize' expects <tokenizer.json> \"text\"");
+                commands::print_help();
+                std::process::exit(1);
+            };
+            if positional.len() > 2 {
+                eprintln!(
+                    "Error: Unexpected argument '{}' for 'tokenize'",
+                    positional[2]
+                );
+                std::process::exit(1);
+            }
+            commands::cmd_tokenize(tokenizer_path, text, add_special)
         }
         "quantize" => {
             let mut target_arg: Option<String> = None;
