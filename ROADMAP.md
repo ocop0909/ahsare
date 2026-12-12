@@ -42,8 +42,8 @@
 - **Backend breadth:** `f32`, `sp24` and low-rank weights, and more than 2 projections, in the C99/WGSL/CUDA generators.
 - **Token target:** reached. The syntax in [docs/DESIGN_V2.md](docs/DESIGN_V2.md) measures 0.69x Python's tokens on the 28 tasks, and Ahsare is shorter in all of them. Next, measure on larger programs written by LLMs, not only on small tasks.
 
-## 4. Next Milestones (`0.4.0-alpha` → `1.0`, tentative)
-- **`0.4.0-alpha`:**
+## 4. Next Milestones (`0.4.0-alpha.2` → `1.0`, tentative)
+- **`0.4.0` (in progress; current alpha `0.4.0-alpha.2`):**
   - Load BitNet-trained ternary checkpoints, where 1.58-bit keeps quality. 4/8-bit group weights are already done; see the README.
   - Multi-threaded inference.
   - Measure peak RSS at 7B.

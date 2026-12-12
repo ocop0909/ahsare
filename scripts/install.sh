@@ -120,8 +120,8 @@ NEW_VERSION="$("${STAGING_DIR}/${CLI_BINARY}" version 2>/dev/null | head -n 1)" 
     || fail "the downloaded binary does not run on this system; nothing was installed"
 [ -n "$NEW_VERSION" ] || fail "the downloaded binary printed no version; nothing was installed"
 
-# A pinned tag must install exactly that version: `core-v0.3.0-alpha` and `v0.3.0-alpha`
-# expect `ahsare 0.3.0-alpha`, followed by the end of the line or ` (commit ...)`.
+# A pinned tag must install exactly that version: `core-v0.4.0-alpha.2` and `v0.4.0-alpha.2`
+# expect `ahsare 0.4.0-alpha.2`, followed by the end of the line or ` (commit ...)`.
 if [ "$AHSARE_VERSION" != "latest" ]; then
     EXPECTED_VERSION="${AHSARE_VERSION#core-}"
     EXPECTED_VERSION="${EXPECTED_VERSION#v}"
