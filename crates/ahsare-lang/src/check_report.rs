@@ -332,18 +332,24 @@ fn diagnostic_id(kind: &str, file: &str, symbol: &str, message: &str, entry: &st
     let dir = Path::new(entry)
         .parent()
         .map(|p| p.display().to_string())
-        .filter(|d| !d.is_empty());
-    let local = |text: &str| match &dir {
-        Some(d) => text
-            .replace(&format!("{d}/"), "")
-            .replace(&format!("{d}\\"), ""),
-        None => text.to_string(),
-    };
-    let (file, message) = (local(file), local(message));
+        .unwrap_or_default();
+    let (file, message) = (id_text(file, &dir), id_text(message, &dir));
     format!(
         "{kind}-{:012x}",
         fnv48([kind, file.as_str(), symbol, message.as_str()])
     )
+}
+
+/// `text` as it enters an id: `/` for every separator, no Windows verbatim prefix (`\\?\`,
+/// which canonical paths carry), and paths relative to the entry directory `dir`.
+fn id_text(text: &str, dir: &str) -> String {
+    let normal = |t: &str| t.replace('\\', "/").replace("//?/", "");
+    let (text, dir) = (normal(text), normal(dir));
+    if dir.is_empty() {
+        text
+    } else {
+        text.replace(&format!("{dir}/"), "")
+    }
 }
 
 /// The id of a diagnostic without its `-N` instance suffix.
@@ -909,6 +915,31 @@ mod tests {
         assert_eq!(lines, [2, 5, 8]);
         // `print(x)` would fail only because line 2 was set aside: suppressed, not listed.
         assert_eq!(r["suppressed"], 1);
+    }
+
+    #[test]
+    fn ids_see_the_same_path_however_it_was_spelt() {
+        let id_text = super::id_text;
+        assert_eq!(id_text("lib/geo.ahs", ""), "lib/geo.ahs");
+        assert_eq!(id_text("/p/proj/lib/geo.ahs", "/p/proj"), "lib/geo.ahs");
+        assert_eq!(id_text("proj/lib/geo.ahs", "proj"), "lib/geo.ahs");
+        // Windows: backslashes, and the verbatim prefix of canonical paths.
+        assert_eq!(
+            id_text("C:\\p\\proj\\lib\\geo.ahs", "C:\\p\\proj"),
+            "lib/geo.ahs"
+        );
+        assert_eq!(
+            id_text("\\\\?\\C:\\p\\proj\\lib/geo.ahs", "\\\\?\\C:\\p\\proj"),
+            "lib/geo.ahs"
+        );
+        assert_eq!(id_text("lib\\geo.ahs", ""), "lib/geo.ahs");
+        assert_eq!(
+            id_text(
+                "error in \\\\?\\C:\\p\\proj\\lib\\geo.ahs line 2",
+                "C:\\p\\proj"
+            ),
+            "error in lib/geo.ahs line 2"
+        );
     }
 
     #[test]
