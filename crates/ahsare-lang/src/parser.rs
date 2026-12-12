@@ -1153,6 +1153,7 @@ impl<'a> Parser<'a> {
             body,
             err_name,
             handler,
+            recover_only: false,
             line,
         })
     }

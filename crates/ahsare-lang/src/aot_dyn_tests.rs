@@ -428,6 +428,11 @@ print("devam")
     "print(1 / 0 else \"zero\")\nxs = [1]\nprint(xs[3] else -1)\nm = {\"a\": 1}\nprint(m[\"b\"] else 0)\n",
     "big = 9223372036854775807\nprint(\"before\")\nprint(big + 1 else 0)\n",
     "f(n) = n if n < 0 else f(n + 1)\nprint(f(0) else 0)\n",
+    // The decision follows the error's kind, not its text: raised errors always fall back,
+    // whatever they say; a key named like a limit is still a missing key; a nested fallback
+    // does not recover an overflow the inner one let through.
+    "rule(n):\n    if n > 3:\n        raise \"too many items (limit 3): Integer overflow\"\n    return n\nprint(rule(5) else \"refused\")\nm = {\"a\": 1}\nprint(m[\"Integer overflow\"] else \"no key\")\nprint(rule(2) else 0)\n",
+    "big = 9223372036854775807\nprint((big + 1 else 0) else 5)\n",
     r#"fn f():
     raise {"kod": 7}
 print(1)

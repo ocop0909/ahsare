@@ -55,6 +55,73 @@ pub enum LangError {
     /// Dynamic runtime execution failure.
     #[error("Runtime error: {0}")]
     RuntimeError(String),
+
+    /// An error the program raised itself with `raise` / `fırlat`. It prints like a runtime
+    /// error; it is kept apart so that its text never decides how it is handled.
+    #[error("Runtime error: {0}")]
+    Raised(String),
+}
+
+/// Message prefixes of the runtime's own errors that `a else b` does not recover from:
+/// arithmetic overflow, the execution limits of `limits.rs`, size limits, running out of memory
+/// and failed file operations. Every engine produces these messages from fixed templates, so
+/// the match is anchored at the start; data a message carries later (a path, a key) cannot
+/// change the decision. `aot_runtime.c` holds the same lists (a test compares them).
+pub(crate) const UNRECOVERABLE_PREFIXES: &[&str] = &[
+    "Integer overflow",
+    "Dimension exponent overflow",
+    "Maximum call depth",
+    "Loop iteration limit",
+    "Evaluation nesting too deep",
+    "Nesting too deep",
+    "Range size exceeds limit",
+    "List would exceed",
+    "String too long",
+    "JSON nesting too deep",
+    "tensor_t158_bench output size overflow",
+    "out of memory",
+    "file_read failed",
+    "file_write failed",
+];
+
+/// Unrecoverable messages that start with a quoted built-in name: ``"`lcm` overflowed Int"``,
+/// ``"`repeat` would build 9 elements (limit 8)"``, ``"`join` result too long"``.
+pub(crate) const UNRECOVERABLE_AFTER_NAME: &[&str] =
+    &[" overflowed Int", " would build", " result too long"];
+
+/// Whether a message produced by the runtime itself names an unrecoverable error.
+pub(crate) fn unrecoverable_message(msg: &str) -> bool {
+    if UNRECOVERABLE_PREFIXES.iter().any(|p| msg.starts_with(p)) {
+        return true;
+    }
+    let Some(rest) = msg.strip_prefix('`') else {
+        return false;
+    };
+    match rest.find('`') {
+        Some(end) if !rest[..end].contains(' ') => UNRECOVERABLE_AFTER_NAME
+            .iter()
+            .any(|s| rest[end + 1..].starts_with(s)),
+        _ => false,
+    }
+}
+
+impl LangError {
+    /// Whether `a else b` turns this error into `b`. Errors the program raises are always
+    /// recoverable, whatever their text says; the runtime's own errors are recoverable unless
+    /// they are overflow, a limit, out of memory or a file error. Errors `try` cannot catch
+    /// (secret leaks, capability violations, parse errors) are never recoverable.
+    pub fn is_recoverable(&self) -> bool {
+        match self {
+            LangError::Raised(_)
+            | LangError::DimensionMismatch { .. }
+            | LangError::UnknownSymbol(_) => true,
+            LangError::RuntimeError(msg) => !unrecoverable_message(msg),
+            LangError::LexError { .. }
+            | LangError::ParseError { .. }
+            | LangError::SecretLeak(_)
+            | LangError::CapabilityViolation { .. } => false,
+        }
+    }
 }
 
 impl LangError {
@@ -86,7 +153,7 @@ impl LangError {
                     "error: unknown symbol `{sym}`\n  --> {filename}\n   = note: ensure the identifier is declared before use"
                 )
             }
-            LangError::RuntimeError(msg) => {
+            LangError::RuntimeError(msg) | LangError::Raised(msg) => {
                 format!("error: {msg}\n  --> {filename}")
             }
         }

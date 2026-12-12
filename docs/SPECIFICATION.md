@@ -86,13 +86,13 @@ Integer `/` truncates toward zero and `%` keeps the sign of the dividend. Divisi
   - a String, List or Map (true unless empty).
 
   Other values used as a condition are an error.
-- **Fallback:** `a else b` is `a`, or `b` when evaluating `a` stops with a value error: division or modulo by zero, a missing key, an index out of range, a failed conversion or parse, or an error the program raises. Arithmetic overflow, the execution limits (call depth, loop iterations, sizes), running out of memory and failed file operations are not value errors: they propagate unchanged, so a default value never hides them. `try`/`except` still catches every catchable error.
+- **Fallback:** `a else b` is `a`, or `b` when evaluating `a` stops with a value error: division or modulo by zero, a missing key, an index out of range, a failed conversion or parse, or an error the program raises. Arithmetic overflow, the execution limits (call depth, loop iterations, sizes), running out of memory and failed file operations are not value errors: they propagate unchanged, so a default value never hides them, and an outer `else` does not recover them either. The decision follows the error's kind, never its text: an error raised with `raise` is always a value error, whatever its message says or whatever language it is written in, and data inside a runtime message (a key, a path) cannot change it. `try`/`except` still catches every catchable error; an error re-raised from an `except` handler is the program's own.
 - `print(a, b, ...)` / `yaz(...)` prints its arguments separated by spaces.
 - **A line that is a value shows it.** These print their value:
   - a literal, template, arithmetic or conditional expression;
   - a field;
   - a call of a built-in function or non-mutating method (`xs.sorted`, `json_encode(m)`);
-  - a call of a value function: one that returns a value (`f(x) = ...`, or a block with `return value`) and prints nothing itself. The rule follows the function's behaviour, not the shape of its body, so rewriting `f(x) = x + 1` as a block with a local variable prints the same.
+  - a call of a value function: one that returns a value (`f(x) = ...`, or a block with `return value`) and prints nothing itself. The rule follows the function's behaviour, not the shape of its body, so rewriting `f(x) = x + 1` as a block with a local variable prints the same. It is decided before the program runs: a function with a `print` anywhere in it, or calling one that prints, is a procedure even if that branch never runs. Write `print(f(x))` to show a value whatever the function contains.
 
   These run without printing:
   - a call of a procedure: a function with no `return value`, or one that prints (its result, such as a status code, is not shown);
@@ -417,13 +417,15 @@ Imports work only for programs loaded from a file, not in the REPL.
 - `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr. Every `--jit` run first prints one machine-readable stderr line, `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`; `--require-jit` fails instead of falling back. `--no-return-value` leaves out the `Return value: ...` line, so stdout is exactly the program's output.
 - `ahsare profile` — the execution limits every engine enforces (below).
 - `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
-- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 3) for editors and AI agents:
-  - `ok`, and `diagnostics[]` with a stable `id` (kind, file and message, not the line), `severity` (`error` or `warning`), `kind`, `line`, `message` and `help`;
-  - up to three independent errors (`--max-errors N`); after an error the failing statement is set aside and the rest is checked, and errors that only follow from it are counted in `suppressed`;
-  - warnings that never fail the check: `shadowed_it` (a nameless loop inside another one) and `unused_assignment` (a name assigned and never read while a name one edit away is read);
+- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 4) for editors and AI agents:
+  - `ok`, and `diagnostics[]` with `id`, `severity` (`error` or `warning`), `phase` (`parse`, `check` or `lint`), `symbol` (the enclosing function, `route <path>` or `<top>`), `kind`, `line`, `message` and `help`;
+  - each `id` names one instance: kind, file, symbol and message, not the line, so it survives code moving; the same diagnostic repeated in one symbol gets `-2`, `-3`, ... in line order;
+  - up to three independent errors (`--max-errors N`); after an error the failing statement is set aside and the rest is checked, and errors that only follow from it, in the same scope, are counted in `suppressed`;
+  - what was checked: `completed_phases`, `truncated` (more independent errors exist than were listed) and `complete` (every phase ran to the end and nothing was cut);
+  - warnings that never fail the check, reported with or without errors: `shadowed_it` (a nameless loop inside another one) and `unused_assignment` (a name assigned and never read while a name one edit away is read);
   - `declarations`, and `limits` (the execution profile);
   - `native_build` only with `--native`, because that analysis runs the code generators; a quick check generates no code;
-  - `--since old.json` prints only the `new` diagnostics, the `closed` ids and the `unchanged` count.
+  - `--since old.json` prints the `new` diagnostics, the `closed` ids, the `unknown` ids and the `unchanged` count. A diagnostic is `closed` only when the new report checked its phase to the end; one hidden by a parse error or cut by `--max-errors` is `unknown`, not closed.
 
 ### Execution limits
 

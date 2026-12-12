@@ -893,13 +893,17 @@ impl<'p> Emitter<'p> {
                 body,
                 err_name,
                 handler,
+                recover_only,
                 ..
             } => {
                 let h = self.fresh("h");
                 self.line("{");
                 self.indent += 1;
                 self.line(&format!("AhsTry {h};"));
-                self.line(&format!("ahs_try_enter(&{h});"));
+                self.line(&format!(
+                    "ahs_try_enter(&{h}, {});",
+                    u8::from(*recover_only)
+                ));
                 self.line(&format!("if (setjmp({h}.jb) == 0) {{"));
                 self.indent += 1;
                 self.try_stack.push(h.clone());

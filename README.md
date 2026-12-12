@@ -87,8 +87,8 @@ acc.withdraw(500)
   - secrets that cannot be printed or leaked;
   - capabilities (`uses FS`).
 
-  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, stable ids, diffs between runs), and `ahsare mcp` is an MCP server for coding agents.
-- **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 100000 iterations per loop) with the same messages (`ahsare profile`). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
+  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between runs that never call an unchecked error fixed), and `ahsare mcp` is an MCP server for coding agents.
+- **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 100000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (400). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
 
 ## The language in one screen
@@ -165,14 +165,14 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - `kare(n) = n * n` gibi matematik tanımları ve koşul listeleri var.
   - İsimsiz döngüler (`for xs: it * 2`), `tekrarla n:` ve `1 ila 10 olan it.even` süzgeci var.
   - `a.gcd(b)` biçiminde her fonksiyon noktayla çağrılabilir.
-  - `a / b else "tanımsız"` hata yedeği; taşma, sınır ve dosya hatalarını yutmaz.
+  - `a / b else "tanımsız"` hata yedeği; taşma, sınır ve dosya hatalarını yutmaz. Karar hatanın türüne bağlıdır, ileti metnine değil.
   - Sayılar ve listeler koşul olabilir.
   - Listelerde eleman bazında aritmetik, `csv` ve `a @ b` matris çarpımı var.
   - Kaydı güncelleyen metotlu `model`ler var.
   - Türkçe anahtar sözcükler tam desteklenir.
 - **Güvence:**
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
-  - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, kalıcı tanı kimlikleri, `--since` ile yalnız değişen tanılar, iç içe `it` ve yazım hatası uyarıları.
+  - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, `--since` ile değişen tanılar (yeniden denetlenmeyen hata "kapandı" sayılmaz), iç içe `it` ve yazım hatası uyarıları.
   - `ahsare mcp` kodlama ajanları için bir MCP sunucusudur.
 - **Tek program, dört motor:**
   - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir ve aynı sınırlarda (64 çağrı, döngü başına 100000 tur) aynı iletiyle durur (`ahsare profile`).
@@ -256,7 +256,8 @@ cargo run --release -p ahsare-cli -- inspect demo.ahsq
 
 A rejected program prints the line and the feature, e.g. ``error: line 16: native compilation does not yet support `secret` values; run this program with `ahsare run` (interpreter)``. CI checks the table:
 - `scripts/native_equivalence.py` builds every benchmark task and example with `-O3` and runs both paths. Both must exit with status 0 and print byte-identical stdout.
-- The same script runs eight failing programs, which must stop with the same `error:` line on both paths.
+- The same script runs nine failing programs. Each must print its expected output and stop with its expected `error:` line on both paths, so two paths failing the same wrong way do not pass.
+- Output is compared as bytes: a CRLF and an LF are different outputs.
 - A difference, a signal, a timeout or a build failure fails the check.
 - The differential tests in `crates/ahsare-lang/src/aot_dyn_tests.rs` run under AddressSanitizer/UBSan on Linux.
 
@@ -264,7 +265,7 @@ A rejected program prints the line and the feature, e.g. ``error: line 16: nativ
 
 ### `ahsare check --json` (for editors and AI agents)
 
-`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus a stable `id`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code), and `--since old.json` prints only new and closed diagnostics. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
+`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus an `id` per instance, `phase`, `symbol`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, whether the check was `complete` or `truncated`, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code), and `--since old.json` prints new, closed and `unknown` diagnostics: an error the new report did not recheck is never counted as closed. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
 
 ### Hugging Face checkpoints and text (`quantize <hf_dir>`, `infer --prompt`)
 

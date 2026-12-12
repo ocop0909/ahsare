@@ -580,6 +580,16 @@ fn formatter_drops_the_space_before_numbers() {
 }
 
 #[test]
+fn a_function_that_may_print_is_a_procedure_even_if_the_branch_never_runs() {
+    // The decision is static: a log line in a branch that does not run still makes `double` a
+    // procedure, so its call line runs silently and `print(...)` shows the value explicitly.
+    let src = "double(x):\n    if x < 0:\n        print(\"negative\")\n    return x * 2\ndouble(21)\nprint(double(21))\n";
+    assert_eq!(out(src), ["42"]);
+    let pure = "double(x):\n    return x * 2\ndouble(21)\n";
+    assert_eq!(out(pure), ["42"]);
+}
+
+#[test]
 fn refactoring_a_function_body_keeps_what_its_call_line_prints() {
     let one_line = "f(x) = x + 1\nf(2)\n\"after\"\n";
     let block = "f(x):\n    y = x + 1\n    return y\nf(2)\n\"after\"\n";
@@ -635,48 +645,106 @@ fn else_recovers_from_value_errors_only() {
 }
 
 #[test]
-fn every_unrecoverable_pattern_matches_a_real_message() {
-    let messages = [
+fn else_decides_by_the_error_kind_not_its_text() {
+    // The program's own errors fall back whatever they say, in any language.
+    for text in [
+        "too many",
         "Integer overflow",
+        "Loop iteration limit (100000) exceeded",
+        "limit aşıldı: taşma",
+        "file_read failed",
+    ] {
+        let src = format!("rule():\n    raise \"{text}\"\nprint(rule() else \"refused\")\n");
+        assert_eq!(out(&src), ["refused"], "{text}");
+    }
+    // Data inside a runtime message cannot flip the decision.
+    assert_eq!(
+        out("m = {\"a\": 1}\nprint(m[\"Integer overflow\"] else \"no key\")\n"),
+        ["no key"]
+    );
+    // A fallback around a fallback does not recover what the inner one let through.
+    let e = err("big = 9223372036854775807\nprint((big + 1 else 0) else 5)\n");
+    assert!(e.contains("Integer overflow"), "{e}");
+    // `try` keeps catching everything catchable, and a raise in its handler is the program's.
+    assert_eq!(
+        out("f():\n    try:\n        return 9223372036854775807 + 1\n    except e:\n        raise \"wrapped: \" + e\nprint(f() else \"fell back\")\n"),
+        ["fell back"]
+    );
+}
+
+#[test]
+fn unrecoverable_messages_are_matched_at_their_start() {
+    use crate::error::{unrecoverable_message, UNRECOVERABLE_AFTER_NAME, UNRECOVERABLE_PREFIXES};
+    // Messages the engines produce (interpreter and C runtime templates).
+    let unrecoverable = [
+        "Integer overflow",
+        "Integer overflow on negation",
+        "Integer overflow in `abs`",
+        "Dimension exponent overflow (unit exponents must fit in -128..=127)",
         "Maximum call depth (64) exceeded calling `f`",
         "Loop iteration limit (100000) exceeded",
         "Evaluation nesting too deep (limit is 400)",
+        "Nesting too deep (limit is 64 levels)",
         "Range size exceeds limit (100000)",
         "List would exceed 10000000 elements",
-        "`repeat` would build 9 elements (limit 8)",
-        "`+` would build too many elements",
         "String too long (9 bytes)",
         "JSON nesting too deep",
+        "tensor_t158_bench output size overflow",
         "out of memory",
         "file_read failed for `x`: denied",
         "file_write failed for `x`: denied",
+        "`lcm` overflowed Int",
+        "`repeat` would build 9 elements (limit 8)",
+        "`+` would build too many elements",
+        "`.replace()` result too long",
+        "`join` result too long",
     ];
-    for pat in crate::desugar::UNRECOVERABLE_ERRORS {
+    for m in unrecoverable {
+        assert!(unrecoverable_message(m), "{m}");
+    }
+    for p in UNRECOVERABLE_PREFIXES {
         assert!(
-            messages.iter().any(|m| m.contains(pat)),
-            "unused pattern {pat}"
+            unrecoverable.iter().any(|m| m.starts_with(p)),
+            "unused prefix {p}"
         );
     }
-    for m in messages {
+    for s in UNRECOVERABLE_AFTER_NAME {
         assert!(
-            crate::desugar::UNRECOVERABLE_ERRORS
-                .iter()
-                .any(|p| m.contains(p)),
-            "{m}"
+            unrecoverable.iter().any(|m| m.contains(s)),
+            "unused suffix {s}"
         );
     }
     for recoverable in [
         "Division by zero",
         "Modulo by zero",
         "Key `b` not found in map",
+        "Key `Integer overflow` not found in map",
         "List index 3 out of bounds (len=1)",
-        "Cannot convert \"x\" to Int",
+        "Cannot convert \"too many\" to Int",
+        "`my name` would build",
+        "`x",
     ] {
-        assert!(
-            !crate::desugar::UNRECOVERABLE_ERRORS
-                .iter()
-                .any(|p| recoverable.contains(p)),
-            "{recoverable}"
-        );
+        assert!(!unrecoverable_message(recoverable), "{recoverable}");
     }
+}
+
+#[test]
+fn the_c_runtime_classifies_errors_with_the_same_lists() {
+    use crate::error::{UNRECOVERABLE_AFTER_NAME, UNRECOVERABLE_PREFIXES};
+    let c = include_str!("aot_runtime.c");
+    let array = |name: &str| -> Vec<String> {
+        let start = c
+            .find(&format!("{name}[] = {{"))
+            .unwrap_or_else(|| panic!("{name}"));
+        let body = &c[start..start + c[start..].find("};").unwrap()];
+        body.lines()
+            .filter_map(|l| l.trim().strip_prefix('"'))
+            .map(|l| l.trim_end_matches("\",").to_string())
+            .collect()
+    };
+    assert_eq!(array("ahs_unrecoverable_prefixes"), UNRECOVERABLE_PREFIXES);
+    assert_eq!(
+        array("ahs_unrecoverable_after_name"),
+        UNRECOVERABLE_AFTER_NAME
+    );
 }

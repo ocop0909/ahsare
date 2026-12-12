@@ -111,12 +111,69 @@ typedef struct AhsTry {
     struct AhsTry *prev;
     size_t mark;
     int depth;
+    int recover_only; /* set by `a else b`: unrecoverable errors pass this handler by */
     AV err;
 } AhsTry;
 static AhsTry *ahs_try_top = NULL;
 static AV **ahs_roots = NULL;
 static size_t ahs_roots_len = 0, ahs_roots_cap = 0;
-static AHS_NORETURN void ahs_unwind(char *msg, size_t n, int heap);
+static AHS_NORETURN void ahs_unwind(AhsTry *h, char *msg, size_t n, int heap);
+
+/* Which errors `a else b` recovers from: the same lists as `error.rs`
+   (UNRECOVERABLE_PREFIXES, UNRECOVERABLE_AFTER_NAME; a test compares them). An error the
+   program raises itself is always recoverable, whatever its text says. */
+static const char *const ahs_unrecoverable_prefixes[] = {
+    "Integer overflow",
+    "Dimension exponent overflow",
+    "Maximum call depth",
+    "Loop iteration limit",
+    "Evaluation nesting too deep",
+    "Nesting too deep",
+    "Range size exceeds limit",
+    "List would exceed",
+    "String too long",
+    "JSON nesting too deep",
+    "tensor_t158_bench output size overflow",
+    "out of memory",
+    "file_read failed",
+    "file_write failed",
+    NULL,
+};
+static const char *const ahs_unrecoverable_after_name[] = {
+    " overflowed Int",
+    " would build",
+    " result too long",
+    NULL,
+};
+static int ahs_raising_user = 0;
+
+static int ahs_starts_with(const char *m, size_t n, const char *p) {
+    size_t k = strlen(p);
+    return n >= k && memcmp(m, p, k) == 0;
+}
+
+static int ahs_unrecoverable(const char *m, size_t n) {
+    const char *const *p;
+    size_t i;
+    for (p = ahs_unrecoverable_prefixes; *p; p++)
+        if (ahs_starts_with(m, n, *p)) return 1;
+    if (n == 0 || m[0] != '`') return 0;
+    for (i = 1; i < n && m[i] != '`'; i++)
+        if (m[i] == ' ') return 0;
+    if (i >= n) return 0;
+    for (p = ahs_unrecoverable_after_name; *p; p++)
+        if (ahs_starts_with(m + i + 1, n - i - 1, *p)) return 1;
+    return 0;
+}
+
+/* The innermost handler that takes this error, or NULL when none does. */
+static AhsTry *ahs_catcher(const char *msg, size_t n) {
+    int unrecoverable = !ahs_raising_user && ahs_unrecoverable(msg, n);
+    AhsTry *h = ahs_try_top;
+    ahs_raising_user = 0;
+    while (h && h->recover_only && unrecoverable) h = h->prev;
+    return h;
+}
 
 /* Ends the process after an error no handler caught. `_Exit` skips exit handlers: the values
    live at the failing point are left to the operating system instead of being reported as leaks
@@ -136,7 +193,8 @@ AHS_FN AHS_NORETURN void ahs_fatal(const char *msg) {
 
 /* Fails with the message `msg[0..n)` (heap-allocated; ownership is taken). */
 AHS_FN AHS_NORETURN void ahs_fail_msg(char *msg, size_t n) {
-    if (ahs_try_top) ahs_unwind(msg, n, 1);
+    AhsTry *h = ahs_try_top ? ahs_catcher(msg, n) : NULL;
+    if (h) ahs_unwind(h, msg, n, 1);
     fflush(stdout);
     fputs("error: ", stderr);
     fwrite(msg, 1, n, stderr);
@@ -162,7 +220,16 @@ AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
             vsnprintf(buf, (size_t)n + 1, fmt, ap);
             va_end(ap);
         }
-        ahs_unwind(buf, (size_t)n, buf != small);
+        {
+            AhsTry *h = ahs_catcher(buf, (size_t)n);
+            if (h) ahs_unwind(h, buf, (size_t)n, buf != small);
+        }
+        fflush(stdout);
+        fputs("error: ", stderr);
+        fwrite(buf, 1, (size_t)n, stderr);
+        fputc('\n', stderr);
+        if (buf != small) free(buf);
+        ahs_exit_failed();
     }
     fflush(stdout);
     fputs("error: ", stderr);
@@ -732,16 +799,16 @@ AHS_FN void ahs_unroot(AV *slot) {
     ahs_release(*slot);
 }
 
-AHS_FN void ahs_try_enter(AhsTry *h) {
+AHS_FN void ahs_try_enter(AhsTry *h, int recover_only) {
     h->prev = ahs_try_top;
+    h->recover_only = recover_only;
     h->mark = ahs_roots_len;
     h->depth = ahs_call_depth;
     h->err = ahs_unit();
     ahs_try_top = h;
 }
 
-static void ahs_unwind(char *msg, size_t n, int heap) {
-    AhsTry *h = ahs_try_top;
+static void ahs_unwind(AhsTry *h, char *msg, size_t n, int heap) {
     ahs_try_top = h->prev;
     h->err = ahs_str_new(msg, n);
     if (heap) free(msg);
@@ -763,6 +830,7 @@ AHS_FN AHS_NORETURN void ahs_raise(AV v) {
     memcpy(msg, s.u.s->data, n);
     msg[n] = 0;
     ahs_release(s);
+    ahs_raising_user = 1;
     ahs_fail_msg(msg, n);
 }
 

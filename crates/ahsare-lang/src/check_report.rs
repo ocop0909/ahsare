@@ -23,7 +23,7 @@ use serde_json::{json, Value as Json};
 use std::path::Path;
 
 /// Version of the report's JSON shape; bumped when fields change meaning or disappear.
-pub const CHECK_REPORT_VERSION: u32 = 3;
+pub const CHECK_REPORT_VERSION: u32 = 4;
 
 /// What a check report contains.
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +87,7 @@ fn classify(err: &LangError) -> (&'static str, &'static str, Option<usize>) {
             "declare the name before use or fix its spelling",
             None,
         ),
-        LangError::RuntimeError(_) => ("semantic", "see the message", None),
+        LangError::RuntimeError(_) | LangError::Raised(_) => ("semantic", "see the message", None),
     }
 }
 
@@ -211,9 +211,14 @@ pub fn check_report_file_with(path: &Path, opts: &CheckOptions) -> Json {
                 "files": [path.display().to_string()],
                 "ok": false,
                 "executed": false,
+                "complete": false,
+                "truncated": false,
+                "completed_phases": [],
                 "diagnostics": [{
-                    "id": diagnostic_id(kind, &e.file, &message),
+                    "id": diagnostic_id(kind, &e.file, TOP, &message),
                     "severity": "error",
+                    "phase": "parse",
+                    "symbol": TOP,
                     "kind": kind,
                     "file": e.file,
                     "line": if e.line == 0 { Json::Null } else { json!(e.line) },
@@ -259,14 +264,17 @@ fn demangle_strings(v: &mut Json, bundle: &SourceBundle) {
     }
 }
 
-/// Stable identifier of a diagnostic: kind, file and message, not the line (lines move when
-/// the code above changes).
-fn diagnostic_id(kind: &str, file: &str, message: &str) -> String {
+/// Stable identifier of a diagnostic: kind, file, enclosing symbol and message, not the line
+/// (lines move when the code above changes). Repeats of the same diagnostic in the same symbol
+/// get `-2`, `-3`, ... in line order, so every instance has its own id.
+fn diagnostic_id(kind: &str, file: &str, symbol: &str, message: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in kind
         .bytes()
         .chain([0])
         .chain(file.bytes())
+        .chain([0])
+        .chain(symbol.bytes())
         .chain([0])
         .chain(message.bytes())
     {
@@ -336,93 +344,190 @@ fn remove_stmt(stmts: &mut Vec<Stmt>, line: usize) -> Option<Vec<String>> {
     None
 }
 
-/// Sets aside what failed on `line` (a statement, else a declaration on that line); returns
-/// the names that no longer exist, or `None` when nothing on that line can be removed.
-fn set_aside(program: &mut Program, line: usize) -> Option<Vec<String>> {
+/// The symbol a scope belongs to: a function's name, `route <path>`, or [`TOP`].
+const TOP: &str = "<top>";
+
+/// The last line `stmts` cover, nested blocks included.
+fn last_line(stmts: &[Stmt]) -> usize {
+    stmts
+        .iter()
+        .map(|s| {
+            let nested = match s {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => last_line(then_body).max(last_line(else_body)),
+                Stmt::While { body, .. } | Stmt::For { body, .. } => last_line(body),
+                Stmt::Try { body, handler, .. } => last_line(body).max(last_line(handler)),
+                _ => 0,
+            };
+            s.line().max(nested)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The function or route whose body holds `line`, or [`TOP`]. Helper functions the desugaring
+/// creates (`__...`) belong to the code they were lifted from.
+fn symbol_at(program: &Program, line: usize) -> String {
+    let functions = program
+        .functions
+        .iter()
+        .filter(|f| !f.name.starts_with("__"))
+        .map(|f| (f.line, last_line(&f.body).max(f.line), f.name.clone()));
+    let routes = program.routes.iter().map(|r| {
+        (
+            r.line,
+            last_line(&r.body).max(r.line),
+            format!("route {}", r.path),
+        )
+    });
+    functions
+        .chain(routes)
+        .filter(|(start, end, _)| *start <= line && line <= *end)
+        .max_by_key(|(start, _, _)| *start)
+        .map(|(_, _, name)| name)
+        .unwrap_or_else(|| TOP.to_string())
+}
+
+/// Sets aside what failed on `line` (a statement, else a declaration on that line); returns the
+/// scope whose names no longer exist and those names, or `None` when nothing on that line can be
+/// removed. Names removed from the script's top level or a declaration are visible everywhere.
+fn set_aside(program: &mut Program, line: usize) -> Option<(Option<String>, Vec<String>)> {
     for f in &mut program.functions {
         if let Some(names) = remove_stmt(&mut f.body, line) {
-            return Some(names);
+            let scope = (!f.name.starts_with("__")).then(|| f.name.clone());
+            return Some((scope, names));
         }
     }
     for r in &mut program.routes {
         if let Some(names) = remove_stmt(&mut r.body, line) {
-            return Some(names);
+            return Some((Some(format!("route {}", r.path)), names));
         }
     }
     if let Some(names) = remove_stmt(&mut program.top_stmts, line) {
-        return Some(names);
+        return Some((None, names));
     }
     if let Some(i) = program.functions.iter().position(|f| f.line == line) {
-        return Some(vec![program.functions.remove(i).name]);
+        return Some((None, vec![program.functions.remove(i).name]));
     }
     if let Some(i) = program.globals.iter().position(|g| g.line == line) {
-        return Some(vec![program.globals.remove(i).name]);
+        return Some((None, vec![program.globals.remove(i).name]));
     }
     None
 }
 
-/// Checks `program`, collecting up to `max` independent errors as (error, line) and the number
-/// of cascading errors suppressed.
-fn collect_errors(program: &Program, max: usize) -> (Vec<(LangError, Option<usize>)>, usize) {
+/// What [`collect_errors`] found: up to `max` independent errors as (error, line), the number
+/// of cascading errors suppressed, and whether the check stopped before seeing the whole
+/// program (more independent errors exist, or a failing line could not be set aside).
+struct Collected {
+    errors: Vec<(LangError, Option<usize>)>,
+    suppressed: usize,
+    truncated: bool,
+    finished: bool,
+}
+
+/// Checks `program`, setting aside each failing statement and checking again.
+fn collect_errors(program: &Program, max: usize) -> Collected {
+    let max = max.max(1);
     let mut work = program.clone();
-    let mut errors = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut suppressed = 0;
+    let mut out = Collected {
+        errors: Vec::new(),
+        suppressed: 0,
+        truncated: false,
+        finished: false,
+    };
+    // (scope, name) of every definition set aside; `None` scope: visible everywhere.
+    let mut removed: Vec<(Option<String>, String)> = Vec::new();
     // Each round removes one statement, so this always ends; the bound keeps it cheap.
-    for _ in 0..(max.max(1) * 8) {
+    for _ in 0..(max * 8 + 8) {
         let Err(e) = checker::check_program(&work) else {
+            out.finished = true;
             break;
         };
         let line = match classify(&e).2 {
             Some(l) => Some(l),
             None => Some(checker::last_checked_line()).filter(|l| *l > 0),
         };
-        let cascade = matches!(&e, LangError::UnknownSymbol(name) if removed.contains(name));
-        if cascade {
-            suppressed += 1;
-        } else {
-            errors.push((e, line));
-            if errors.len() >= max.max(1) {
-                break;
+        let cascade = match &e {
+            LangError::UnknownSymbol(name) => {
+                let here = line.map(|l| symbol_at(program, l));
+                removed.iter().any(|(scope, n)| {
+                    n == name && (scope.is_none() || scope.as_deref() == here.as_deref())
+                })
             }
+            _ => false,
+        };
+        if cascade {
+            out.suppressed += 1;
+        } else if out.errors.len() == max {
+            // One more independent error exists beyond the ones reported.
+            out.truncated = true;
+            break;
+        } else {
+            out.errors.push((e, line));
         }
         match line.and_then(|l| set_aside(&mut work, l)) {
-            Some(names) => removed.extend(names),
+            Some((scope, names)) => removed.extend(names.into_iter().map(|n| (scope.clone(), n))),
             None => break,
         }
     }
-    (errors, suppressed)
+    out
 }
 
 fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
     let source = bundle.source.as_str();
     let filename = bundle.entry();
     let program = lexer::lex(source).and_then(|tokens| parser::parse(&tokens));
-    let mut warnings: Vec<Json> = Vec::new();
+    let mut phases: Vec<&str> = Vec::new();
+    let mut truncated = false;
     let (ok, diagnostics, suppressed, decls, native) = match program {
-        Err(e) => (false, vec![diagnostic(&e, None)], 0, Json::Null, Json::Null),
+        Err(e) => {
+            let mut d = diagnostic(&e, None);
+            d["phase"] = json!("parse");
+            d["symbol"] = json!(TOP);
+            (false, vec![d], 0, Json::Null, Json::Null)
+        }
         Ok(program) => {
+            phases.push("parse");
             let decls = declarations(&program);
-            let (errors, suppressed) = collect_errors(&program, opts.max_errors);
-            if errors.is_empty() {
-                warnings = crate::lint::lint(&program);
-                let native = if opts.native {
-                    native_build(&program, filename)
-                } else {
-                    json!({ "analysed": false, "hint": "pass --native to analyse native compilation" })
-                };
-                (true, Vec::new(), suppressed, decls, native)
-            } else {
-                let diags = errors
-                    .iter()
-                    .map(|(e, line)| diagnostic(e, *line))
-                    .collect();
-                (false, diags, suppressed, decls, Json::Null)
+            let found = collect_errors(&program, opts.max_errors);
+            truncated = found.truncated;
+            if found.finished {
+                phases.push("check");
             }
+            let mut diags: Vec<Json> = found
+                .errors
+                .iter()
+                .map(|(e, line)| {
+                    let mut d = diagnostic(e, *line);
+                    d["phase"] = json!("check");
+                    d["symbol"] =
+                        json!(line.map_or_else(|| TOP.to_string(), |l| symbol_at(&program, l)));
+                    d
+                })
+                .collect();
+            // Warnings come from the syntax alone, so they are complete whenever parsing is.
+            for mut w in crate::lint::lint(&program) {
+                let line = w["line"].as_u64().unwrap_or(0) as usize;
+                w["phase"] = json!("lint");
+                w["symbol"] = json!(symbol_at(&program, line));
+                diags.push(w);
+            }
+            phases.push("lint");
+            let ok = found.errors.is_empty();
+            let native = if !ok {
+                Json::Null
+            } else if opts.native {
+                native_build(&program, filename)
+            } else {
+                json!({ "analysed": false, "hint": "pass --native to analyse native compilation" })
+            };
+            (ok, diags, found.suppressed, decls, native)
         }
     };
-    let mut diagnostics = diagnostics;
-    diagnostics.extend(warnings);
+    let complete = phases.len() == 3 && !truncated;
     let mut diagnostics = Json::Array(diagnostics);
     let mut decls = decls;
     relocate_lines(&mut diagnostics, bundle);
@@ -430,13 +535,17 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
     demangle_strings(&mut diagnostics, bundle);
     demangle_strings(&mut decls, bundle);
     if let Json::Array(items) = &mut diagnostics {
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for d in items {
-            let id = diagnostic_id(
+            let base = diagnostic_id(
                 d["kind"].as_str().unwrap_or(""),
                 d["file"].as_str().unwrap_or(filename),
+                d["symbol"].as_str().unwrap_or(TOP),
                 d["message"].as_str().unwrap_or(""),
             );
-            d["id"] = json!(id);
+            let n = seen.entry(base.clone()).or_insert(0);
+            *n += 1;
+            d["id"] = json!(if *n == 1 { base } else { format!("{base}-{n}") });
         }
     }
     let mut native = native;
@@ -450,6 +559,9 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
         "files": bundle.files(),
         "ok": ok,
         "executed": false,
+        "complete": complete,
+        "truncated": truncated,
+        "completed_phases": phases,
         "diagnostics": diagnostics,
         "suppressed": suppressed,
         "declarations": decls,
@@ -459,39 +571,54 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
 }
 
 /// The change from `previous` to `current` (two check reports): the diagnostics that are new,
-/// the ids of those that were closed, and how many stayed.
+/// the ids of those that were closed, those whose state is unknown, and how many stayed.
+///
+/// A diagnostic missing from `current` is closed only when `current` checked its phase to the
+/// end: a parse error hides every check error, and a report cut at `--max-errors` may not list
+/// an error that still exists. Such diagnostics are `unknown`, never `closed`.
 pub fn diff_reports(previous: &Json, current: &Json) -> Json {
-    let ids = |r: &Json| -> Vec<String> {
-        r["diagnostics"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|d| d["id"].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let (before, after) = (ids(previous), ids(current));
-    let new: Vec<Json> = current["diagnostics"]
+    let diags =
+        |r: &Json| -> Vec<Json> { r["diagnostics"].as_array().cloned().unwrap_or_default() };
+    let id = |d: &Json| d["id"].as_str().unwrap_or("").to_string();
+    let (before, after) = (diags(previous), diags(current));
+    let before_ids: Vec<String> = before.iter().map(id).collect();
+    let after_ids: Vec<String> = after.iter().map(id).collect();
+    let phases: Vec<&str> = current["completed_phases"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|d| {
-                    d["id"]
-                        .as_str()
-                        .is_some_and(|id| !before.iter().any(|b| b == id))
-                })
-                .cloned()
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(Json::as_str).collect())
         .unwrap_or_default();
-    let closed: Vec<&String> = before.iter().filter(|b| !after.contains(b)).collect();
-    let unchanged = after.iter().filter(|a| before.contains(a)).count();
+    let truncated = current["truncated"].as_bool().unwrap_or(true);
+    let rechecked = |d: &Json| -> bool {
+        let phase = d["phase"]
+            .as_str()
+            .unwrap_or(if d["kind"] == "parse" || d["kind"] == "lex" {
+                "parse"
+            } else {
+                "check"
+            });
+        phases.contains(&phase) && !(phase == "check" && truncated)
+    };
+    let new: Vec<Json> = after
+        .iter()
+        .filter(|d| !before_ids.contains(&id(d)))
+        .cloned()
+        .collect();
+    let (mut closed, mut unknown) = (Vec::new(), Vec::new());
+    for d in before.iter().filter(|d| !after_ids.contains(&id(d))) {
+        if rechecked(d) {
+            closed.push(json!(id(d)));
+        } else {
+            unknown.push(json!(id(d)));
+        }
+    }
+    let unchanged = after_ids.iter().filter(|a| before_ids.contains(a)).count();
     json!({
         "report_version": CHECK_REPORT_VERSION,
         "ok": current["ok"],
+        "complete": current["complete"],
         "new": new,
         "closed": closed,
+        "unknown": unknown,
         "unchanged": unchanged,
         "suppressed": current["suppressed"],
     })
@@ -646,5 +773,104 @@ mod tests {
             "t.ahs",
         );
         assert_eq!(clean["diagnostics"].as_array().unwrap().len(), 0, "{clean}");
+    }
+
+    #[test]
+    fn repeated_diagnostics_are_separate_instances() {
+        // The same error twice in one function: two ids; fixing one closes exactly one.
+        let two = check_report("f():\n    print(nope)\n    print(nope)\nf()\n", "t.ahs");
+        let one = check_report("f():\n    print(1)\n    print(nope)\nf()\n", "t.ahs");
+        let ids = |r: &serde_json::Value| -> Vec<String> {
+            r["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["kind"] == "unknown_symbol")
+                .map(|d| d["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (a, b) = (ids(&two), ids(&one));
+        assert_eq!(a.len(), 2, "{two}");
+        assert_ne!(a[0], a[1]);
+        let diff = super::diff_reports(&two, &one);
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 1, "{diff}");
+        assert_eq!(diff["unchanged"], 1);
+        let back = super::diff_reports(&one, &two);
+        assert_eq!(back["new"].as_array().unwrap().len(), 1, "{back}");
+        // The same error in two functions: fixing one closes exactly one.
+        let both = check_report("f():\n    print(nope)\ng():\n    print(nope)\n", "t.ahs");
+        let fixed_f = check_report("f():\n    print(1)\ng():\n    print(nope)\n", "t.ahs");
+        assert_ne!(ids(&both)[0], ids(&both)[1]);
+        let diff = super::diff_reports(&both, &fixed_f);
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 1, "{diff}");
+        assert_eq!(diff["new"].as_array().unwrap().len(), 0, "{diff}");
+        assert_eq!(b, vec![ids(&two)[0].clone()]);
+    }
+
+    #[test]
+    fn errors_a_report_did_not_recheck_stay_unknown() {
+        let three = "fn a():\n    print(x1)\nfn b():\n    print(x2)\nfn c():\n    print(x3)\n";
+        let first = check_report(three, "t.ahs");
+        assert_eq!(first["complete"], true, "{first}");
+        assert_eq!(first["truncated"], false);
+        // A syntax error hides the check: the three errors are unknown, not closed.
+        let broken = check_report(&format!("{three}fn d(:\n"), "t.ahs");
+        assert_eq!(broken["complete"], false);
+        let diff = super::diff_reports(&first, &broken);
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 0, "{diff}");
+        assert_eq!(diff["unknown"].as_array().unwrap().len(), 3, "{diff}");
+        // A fourth error ahead of them pushes one past --max-errors: it is unknown too.
+        let more = check_report(&format!("fn z():\n    print(x0)\n{three}"), "t.ahs");
+        assert_eq!(more["truncated"], true, "{more}");
+        assert_eq!(more["complete"], false);
+        let diff = super::diff_reports(&first, &more);
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 0, "{diff}");
+        assert_eq!(diff["unknown"].as_array().unwrap().len(), 1, "{diff}");
+        assert_eq!(diff["new"].as_array().unwrap().len(), 1, "{diff}");
+        // A complete report closes what it no longer lists.
+        let fixed = check_report("fn a():\n    print(1)\n", "t.ahs");
+        let diff = super::diff_reports(&first, &fixed);
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 3, "{diff}");
+        assert_eq!(diff["unknown"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn suppression_stays_inside_the_scope_that_lost_the_name() {
+        // `x` set aside in `f` explains `print(x)` in `f`, not the unrelated one in `g`.
+        let r = check_report(
+            "f():\n    x = 1.0 Meter + 2.0 Second\n    print(x)\ng():\n    print(x)\n",
+            "t.ahs",
+        );
+        let d = r["diagnostics"].as_array().unwrap();
+        let kinds: Vec<(&str, u64)> = d
+            .iter()
+            .map(|d| (d["kind"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [("dimension_mismatch", 2), ("unknown_symbol", 5)],
+            "{r}"
+        );
+        assert_eq!(r["suppressed"], 1);
+        assert_eq!(d[1]["symbol"], "g");
+    }
+
+    #[test]
+    fn warnings_are_reported_alongside_errors() {
+        let r = check_report(
+            "total = 0\nfor x in [1, 2]:\n    totl = total + x\ntotal\nprint(nope)\n",
+            "t.ahs",
+        );
+        assert_eq!(r["ok"], false);
+        let kinds: Vec<&str> = r["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["kind"].as_str().unwrap())
+            .collect();
+        assert!(
+            kinds.contains(&"unknown_symbol") && kinds.contains(&"unused_assignment"),
+            "{r}"
+        );
     }
 }

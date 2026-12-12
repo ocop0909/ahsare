@@ -7,9 +7,10 @@ compiles it with the real `ahsare build` pipeline (clang -O3 -g), runs the binar
 compares the two runs:
 
 * programs expected to succeed must exit with status 0 on both sides and print byte-identical
-  standard output;
+  standard output (read as bytes: a CRLF and an LF are different outputs);
 * programs expected to fail (the negative set below) must exit with status 1 on both sides,
-  print the same standard output before the error and the same first `error:` line;
+  print exactly the expected standard output before the error and exactly the expected first
+  `error:` line, so two engines failing the same wrong way do not pass;
 * a run killed by a signal, a timeout or a failed build is reported as its own result and is
   never counted as a match.
 
@@ -29,26 +30,64 @@ EXAMPLES = ["word_freq.ahs", "finance_units.ahs", "fib_native.ahs"]
 RUN_TIMEOUT = 120
 BUILD_TIMEOUT = 600
 
-# Programs that must fail the same way on both sides (status 1, same output, same message).
+# Programs that must fail the same way on both sides: (name, source, the standard output
+# printed before the error, the first `error:` line).
 NEGATIVE = [
-    ("division-by-zero", 'fn main():\n    print("a")\n    print(1 / 0)\n'),
-    ("integer-overflow", "fn main():\n    let x = 9223372036854775807\n    print(x + 1)\n"),
-    ("index-out-of-range", 'xs = [1,2]\nprint("b")\nprint(xs[5])\n'),
-    ("type-error", 'print("a" + 1)\n'),
-    ("uncaught-raise", 'print(1)\nraise "stop"\n'),
-    ("call-depth", "fn f(n):\n    return 1 + f(n + 1)\nfn main():\n    print(f(0))\n"),
-    ("loop-limit", "fn main():\n    var i = 0\n    while true:\n        i += 1\n"),
-    ("else-keeps-overflow", "big = 9223372036854775807\nprint(big + 1 else 0)\n"),
+    (
+        "division-by-zero",
+        'fn main():\n    print("a")\n    print(1 / 0)\n',
+        b"a\n",
+        "error: Division by zero",
+    ),
+    (
+        "integer-overflow",
+        "fn main():\n    let x = 9223372036854775807\n    print(x + 1)\n",
+        b"",
+        "error: Integer overflow",
+    ),
+    (
+        "index-out-of-range",
+        'xs = [1,2]\nprint("b")\nprint(xs[5])\n',
+        b"b\n",
+        "error: List index 5 out of bounds (len=2)",
+    ),
+    ("type-error", 'print("a" + 1)\n', b"", "error: Cannot apply `+` to String and Int"),
+    ("uncaught-raise", 'print(1)\nraise "stop"\n', b"1\n", "error: stop"),
+    (
+        "call-depth",
+        "fn f(n):\n    return 1 + f(n + 1)\nfn main():\n    print(f(0))\n",
+        b"",
+        "error: Maximum call depth (64) exceeded calling `f`",
+    ),
+    (
+        "loop-limit",
+        "fn main():\n    var i = 0\n    while true:\n        i += 1\n",
+        b"",
+        "error: Loop iteration limit (100000) exceeded",
+    ),
+    (
+        "else-keeps-overflow",
+        "big = 9223372036854775807\nprint(big + 1 else 0)\n",
+        b"",
+        "error: Integer overflow",
+    ),
+    (
+        "nested-else-keeps-overflow",
+        'big = 9223372036854775807\nprint("x")\nprint((big + 1 else 0) else 5)\n',
+        b"x\n",
+        "error: Integer overflow",
+    ),
 ]
 
 
 @dataclass
 class Outcome:
-    """One run of a program: `returncode` is None after a timeout, negative after a signal."""
+    """One run of a program: `returncode` is None after a timeout, negative after a signal.
+    `stdout` and `stderr` are the bytes the process wrote."""
 
     returncode: object
-    stdout: str
-    stderr: str
+    stdout: bytes
+    stderr: bytes
 
     @property
     def kind(self):
@@ -60,7 +99,8 @@ class Outcome:
 
     @property
     def error_line(self):
-        for line in self.stderr.splitlines():
+        # Split on LF only, so a stray CR stays part of the line and is compared too.
+        for line in self.stderr.decode("utf-8", "replace").split("\n"):
             if line.startswith("error: "):
                 return line
         return ""
@@ -76,17 +116,17 @@ def first_line(cmd):
 
 
 def run(cmd, timeout=RUN_TIMEOUT):
+    """Runs `cmd` and keeps its output as bytes: no newline translation, no decoding."""
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        out = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
-        def text(b):
-            return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
-        return Outcome(None, text(exc.stdout), text(exc.stderr))
+        return Outcome(None, exc.stdout or b"", exc.stderr or b"")
     return Outcome(out.returncode, out.stdout, out.stderr)
 
 
-def compare(interp, native, expect_success):
-    """Returns (status, detail): status is matched or mismatch."""
+def compare(interp, native, expect_success, expected=None):
+    """Returns (status, detail): status is matched or mismatch. For a negative program,
+    `expected` is (stdout bytes, first error line) both sides must produce."""
     for side, out in (("run", interp), ("build", native)):
         if out.kind == "timeout" or out.kind.startswith("signal"):
             return "mismatch", f"{side}: {out.kind}"
@@ -103,25 +143,31 @@ def compare(interp, native, expect_success):
             return "mismatch", f"error differs: run {interp.error_line!r}, build {native.error_line!r}"
         if not interp.error_line:
             return "mismatch", "no `error:` line"
+        if expected is not None:
+            want_stdout, want_error = expected
+            if interp.error_line != want_error:
+                return "mismatch", f"both sides fail, but with {interp.error_line!r}, not {want_error!r}"
+            if interp.stdout != want_stdout:
+                return "mismatch", f"output before the error: {interp.stdout!r}, expected {want_stdout!r}"
     if interp.stdout != native.stdout:
         return "mismatch", f"output differs:\n  run:   {interp.stdout!r}\n  build: {native.stdout!r}"
     return "matched", ""
 
 
-def check(ahsare, path, workdir, expect_success=True):
+def check(ahsare, path, workdir, expect_success=True, expected=None):
     """Returns (status, detail) with status in matched / unsupported / build-error / mismatch."""
     interp = run([ahsare, "run", "--no-return-value", str(path)])
     binary = workdir / path.stem
     build = run([ahsare, "build", str(path), "-o", str(binary)], timeout=BUILD_TIMEOUT)
     if build.kind != "ok":
-        message = (build.stderr or build.stdout).strip()
+        message = (build.stderr or build.stdout).decode("utf-8", "replace").strip()
         if "does not yet support" in message:
             return "unsupported", message.splitlines()[0]
         return "build-error", f"{build.kind}: {message[:400]}"
     if not binary.exists() and binary.with_suffix(".exe").exists():
         binary = binary.with_suffix(".exe")
     native = run([str(binary)])
-    return compare(interp, native, expect_success)
+    return compare(interp, native, expect_success, expected)
 
 
 def main():
@@ -134,21 +180,21 @@ def main():
         print("error: clang is required for native builds", file=sys.stderr)
         return 2
     tasks = sorted((ROOT / "bench" / "tokens" / "tasks").glob("*/main.ahs"))
-    programs = [(p, True, True) for p in tasks] + [
-        (ROOT / "examples" / e, False, True) for e in EXAMPLES
+    programs = [(p, True, True, None) for p in tasks] + [
+        (ROOT / "examples" / e, False, True, None) for e in EXAMPLES
     ]
 
     rows, failed = [], False
     with tempfile.TemporaryDirectory() as tmp:
         negatives = []
-        for name, source in NEGATIVE:
+        for name, source, want_stdout, want_error in NEGATIVE:
             path = Path(tmp) / f"{name}.ahs"
             path.write_text(source, encoding="utf-8")
-            negatives.append((path, True, False))
-        for index, (path, required, expect_success) in enumerate(programs + negatives):
+            negatives.append((path, True, False, (want_stdout, want_error)))
+        for index, (path, required, expect_success, expected) in enumerate(programs + negatives):
             workdir = Path(tmp) / str(index)
             workdir.mkdir()
-            status, detail = check(args.ahsare, path, workdir, expect_success)
+            status, detail = check(args.ahsare, path, workdir, expect_success, expected)
             try:
                 name = str(path.relative_to(ROOT))
             except ValueError:
@@ -171,7 +217,7 @@ def main():
         f"- programs: {len(rows)} (benchmark tasks: {len(tasks)}, examples: {len(EXAMPLES)}, "
         f"negative: {len(NEGATIVE)})",
         "- success programs: exit 0 on both sides, byte-identical stdout",
-        "- negative programs: exit 1 on both sides, same stdout and first `error:` line",
+        "- negative programs: exit 1 on both sides, the expected stdout and first `error:` line",
         f"- compiled, run and matched: {counts['matched']}",
         f"- not compiled (unsupported feature, run on the interpreter): {counts['unsupported']}",
         f"- build failed: {counts['build-error']}",

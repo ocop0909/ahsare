@@ -702,6 +702,7 @@ impl AhsareInterpreter {
                 body,
                 err_name,
                 handler,
+                recover_only,
                 ..
             } => {
                 let saved_scopes = scopes.len();
@@ -712,8 +713,8 @@ impl AhsareInterpreter {
                     Ok(flow) => Ok(flow),
                     Err(err) => {
                         let message = match catchable_message(&err) {
-                            Some(m) => m,
-                            None => return Err(err),
+                            Some(m) if !*recover_only || err.is_recoverable() => m,
+                            _ => return Err(err),
                         };
                         // Output printed by the failed block before the error stays, as in
                         // Python; the block's local scopes are discarded.
@@ -730,7 +731,7 @@ impl AhsareInterpreter {
             }
             Stmt::Raise { value, .. } => {
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
-                Err(LangError::RuntimeError(format!("{val}")))
+                Err(LangError::Raised(format!("{val}")))
             }
             Stmt::While { cond, body, .. } => self.exec_while_stmt(cond, body, scopes, depth, ctx),
             Stmt::For {
@@ -2311,7 +2312,7 @@ fn is_place_expr(expr: &Expr) -> bool {
 /// caught: security violations (secret leaks, missing capabilities) always stop the program.
 fn catchable_message(err: &LangError) -> Option<String> {
     match err {
-        LangError::RuntimeError(msg) => Some(msg.clone()),
+        LangError::RuntimeError(msg) | LangError::Raised(msg) => Some(msg.clone()),
         LangError::DimensionMismatch { .. } | LangError::UnknownSymbol(_) => Some(err.to_string()),
         LangError::SecretLeak(_)
         | LangError::CapabilityViolation { .. }

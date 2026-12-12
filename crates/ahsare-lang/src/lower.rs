@@ -250,6 +250,7 @@ fn lower_stmts(
                 body,
                 err_name,
                 handler,
+                recover_only,
                 ..
             } => {
                 let b = lower_stmts(body, env, globals, fn_hashes);
@@ -260,7 +261,11 @@ fn lower_stmts(
                 let h = lower_stmts(handler, env, globals, fn_hashes);
                 env.truncate(saved);
                 lowered.push(AstExpr::Call {
-                    target_hash: NodeHash::from_blake3(b"__try"),
+                    target_hash: NodeHash::from_blake3(if *recover_only {
+                        b"__try_recoverable".as_slice()
+                    } else {
+                        b"__try".as_slice()
+                    }),
                     args: vec![b, AstExpr::BoolLit(err_name.is_some()), h],
                 });
             }

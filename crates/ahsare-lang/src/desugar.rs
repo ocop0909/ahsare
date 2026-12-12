@@ -588,56 +588,6 @@ fn lift_fallbacks(program: &mut Program) {
     program.functions = functions;
 }
 
-/// The error a lifted `a else b` inspects before falling back.
-const ELSE_ERR_VAR: &str = "__else_err";
-
-/// Errors `a else b` never turns into `b`; they propagate unchanged. `else` recovers from
-/// value errors (division by zero, a missing key, an index out of range, a failed conversion
-/// or parse, an error the program raises). It does not hide arithmetic overflow, the resource
-/// limits of `limits.rs`, size limits, running out of memory or a failed file operation:
-/// turning those into a default value would report a wrong cause or lose data silently.
-/// (Secret leaks and capability violations are never catchable at all.)
-pub(crate) const UNRECOVERABLE_ERRORS: &[&str] = &[
-    "overflow",
-    "Maximum call depth",
-    "Loop iteration limit",
-    "Evaluation nesting too deep",
-    "exceeds limit",
-    "would exceed",
-    "(limit ",
-    "too many",
-    "too long",
-    "too deep",
-    "out of memory",
-    "file_read failed",
-    "file_write failed",
-];
-
-/// `not (err.contains("overflow") or err.contains(...) ...)`.
-fn recoverable_check(line: usize) -> Expr {
-    let contains = |pat: &str| Expr::MethodCall {
-        target: Box::new(Expr::Var(ELSE_ERR_VAR.to_string(), line)),
-        method: "contains".into(),
-        args: vec![Expr::StrLit(pat.to_string(), line)],
-        line,
-    };
-    let any = UNRECOVERABLE_ERRORS
-        .iter()
-        .map(|p| contains(p))
-        .reduce(|a, b| Expr::Binary {
-            op: BinOp::Or,
-            left: Box::new(a),
-            right: Box::new(b),
-            line,
-        })
-        .unwrap_or(Expr::BoolLit(false, line));
-    Expr::Unary {
-        op: UnaryOp::Not,
-        expr: Box::new(any),
-        line,
-    }
-}
-
 fn lift_one(e: &mut Expr, caps: CapabilityMask, lifted: &mut Vec<FnDecl>, counter: &mut usize) {
     let Expr::Call { name, args, line } = e else {
         return;
@@ -665,27 +615,19 @@ fn lift_one(e: &mut Expr, caps: CapabilityMask, lifted: &mut Vec<FnDecl>, counte
             .collect(),
         return_type: None,
         capabilities: caps,
+        // Only recoverable errors reach the handler; overflow, limits and file errors pass
+        // through with their own kind, so nested fallbacks cannot recover them either.
         body: vec![Stmt::Try {
             body: vec![Stmt::Return {
                 value: Some(value),
                 line,
             }],
-            err_name: Some(ELSE_ERR_VAR.to_string()),
-            handler: vec![
-                Stmt::If {
-                    cond: recoverable_check(line),
-                    then_body: vec![Stmt::Return {
-                        value: Some(fallback),
-                        line,
-                    }],
-                    else_body: Vec::new(),
-                    line,
-                },
-                Stmt::Raise {
-                    value: Expr::Var(ELSE_ERR_VAR.to_string(), line),
-                    line,
-                },
-            ],
+            err_name: None,
+            handler: vec![Stmt::Return {
+                value: Some(fallback),
+                line,
+            }],
+            recover_only: true,
             line,
         }],
         line,

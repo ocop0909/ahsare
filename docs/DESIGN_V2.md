@@ -139,6 +139,8 @@ acc.deposit(50)
 
 `else` does not recover from arithmetic overflow, the execution limits, running out of memory or a failed file operation: those propagate with their own message. A short fallback must not report the wrong cause ("division by zero" for an overflow) or turn a permission error into empty data.
 
+The decision follows the error's kind, not its text. An error the program raises is always recoverable, so a business rule that says "too many items" in any language falls back like any other; the runtime's own errors are classified by the fixed start of their message, so a key or path inside it cannot change the decision. The fallback is a filtered `try` that does not catch the rest at all, so a fallback around a fallback cannot recover an overflow either.
+
 ### 12. Conditions accept numbers and collections
 
 A number other than zero, and a non-empty String, List or Map, are true in `if`, `while`, `a if c else b`, `where`, `not`, `and`, `or`, `all` and `any`. A model or Unit used as a condition is still an error, with a message that names its type.

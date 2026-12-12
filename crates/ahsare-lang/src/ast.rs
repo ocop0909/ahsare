@@ -246,6 +246,9 @@ pub enum Stmt {
         body: Vec<Stmt>,
         err_name: Option<String>,
         handler: Vec<Stmt>,
+        /// Catch only recoverable errors (see [`crate::error::LangError::is_recoverable`]);
+        /// the rest pass through untouched. Set by `a else b`, never by `try`.
+        recover_only: bool,
         line: usize,
     },
     /// `raise expr` / `fırlat expr`: stops with a runtime error whose message is `expr` as text.
