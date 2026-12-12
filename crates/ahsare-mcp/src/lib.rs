@@ -614,7 +614,7 @@ fn check_program_file(
             McpLimits::MAX_SOURCE_BYTES
         ));
     }
-    let report = ahsare_lang::check_report_file_with(&canon, opts);
+    let report = ahsare_lang::check_report_file_with(&without_verbatim_prefix(&canon), opts);
     let inside = |f: &Value| {
         f.as_str()
             .and_then(|f| std::fs::canonicalize(f).ok())
@@ -625,6 +625,16 @@ fn check_program_file(
         return Err("Access denied: the program imports a file outside AHSARE_MCP_ROOT".into());
     }
     Ok(report)
+}
+
+/// `path` without the Windows verbatim prefix `\\?\` that `canonicalize` adds to a drive
+/// path, so reports show `C:/dir/main.ahs` as the CLI would. Other paths are unchanged.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn tool_verify_kernel(args: &Value) -> Value {
@@ -2126,9 +2136,23 @@ mod tests {
         assert_eq!(r["isError"], false, "{r}");
         let report = &r["structuredContent"];
         assert_eq!(report["files"].as_array().unwrap().len(), 2);
+        let shown = report["diagnostics"][0]["file"].as_str().unwrap();
+        assert!(shown.ends_with("lib/geo.ahs"), "{shown}");
+        assert!(
+            !shown.contains('?'),
+            "no verbatim prefix in reports: {shown}"
+        );
         assert_eq!(
-            report["diagnostics"][0]["file"].as_str().unwrap(),
-            root.join("lib/geo.ahs").display().to_string()
+            without_verbatim_prefix(Path::new(r"\\?\C:\p\main.ahs")),
+            PathBuf::from(r"C:\p\main.ahs")
+        );
+        assert_eq!(
+            without_verbatim_prefix(Path::new(r"\\?\UNC\host\share\a.ahs")),
+            PathBuf::from(r"\\?\UNC\host\share\a.ahs")
+        );
+        assert_eq!(
+            without_verbatim_prefix(Path::new("/p/main.ahs")),
+            PathBuf::from("/p/main.ahs")
         );
 
         for (path, why) in [
