@@ -500,6 +500,8 @@ fn private_temp_dir() -> Result<std::path::PathBuf, LangError> {
             "ahsare_build_{}_{nanos:08x}_{uniq}",
             std::process::id()
         ));
+        // Only Unix sets a mode; elsewhere the builder is not mutated.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

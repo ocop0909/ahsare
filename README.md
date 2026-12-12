@@ -15,7 +15,7 @@
 
 AI agents now write and read a large share of new code, and every token they spend is paid for in money and latency. Mainstream languages were designed for human typists, and none of them measured its syntax against a tokenizer. **Ahsare is designed and measured against the real tokenizers** (`o200k_base`, `cl100k_base`), and it is meant to stay as readable as Python.
 
-The same bank account, both printing the same four lines:
+The same bank account, both printing the same three lines:
 
 **Python: 133 tokens**
 ```python
@@ -81,14 +81,14 @@ acc.withdraw(500)
   - `if`/`elif` chains become case lists;
   - data is read with a dot (`rows.price.sum`).
 
-  The canonical formatter writes `[5,2,9]` rather than `[5, 2, 9]`, because a space before a digit is a separate token in both tokenizers.
+  The canonical formatter writes `[5,2,9]` rather than `[5, 2, 9]`, because a space before a digit is a separate token in both tokenizers. This one rule is measured on its own: without it the ratio is 0.72x instead of 0.69x.
 - **AI-written code needs guarantees a reviewer can trust.** These are checked before a program runs:
   - units of measure (`100.0 Meter / 8.0 Second`; adding meters to seconds is an error);
   - secrets that cannot be printed or leaked;
   - capabilities (`uses FS`).
 
-  `ahsare check --json` gives agents machine-readable diagnostics without running the code, and `ahsare mcp` is an MCP server for coding agents.
-- **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime all print the same output, and a program that fails in one fails in all of them; the JIT also matches the interpreter's error messages. The 28 benchmark programs and the examples are compared in CI, natively under AddressSanitizer and UndefinedBehaviorSanitizer.
+  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, stable ids, diffs between runs), and `ahsare mcp` is an MCP server for coding agents.
+- **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 100000 iterations per loop) with the same messages (`ahsare profile`). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
 
 ## The language in one screen
@@ -143,7 +143,7 @@ Ayse: 150
 speed: 12.5 Meter/Second
 ```
 
-The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose examples are run by the test suite, and the design and measurements in [docs/DESIGN_V2.md](docs/DESIGN_V2.md). Every Python-style program (`fn`, `print`, `let`, `if`/`elif`, comprehensions) still works, and Turkish keywords are first-class (`işlev`, `eğer`, `için`, `yaz`).
+The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose examples are run by the test suite, and the design and measurements in [docs/DESIGN_V2.md](docs/DESIGN_V2.md). The Python-style forms (`fn`, `print`, `let`, `if`/`elif`, comprehensions) still work, and Turkish keywords are first-class (`işlev`, `eğer`, `için`, `yaz`).
 
 ## What is in the box
 
@@ -154,7 +154,7 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
 4. **A small 1.58-bit AI toolkit:**
    - **AI-DSL kernels (`ahsare-ai-dsl`, `ahsare kernel-check`):** a 3-line tensor kernel DSL. `verify_shapes` proves *symbolic shapes* only (and signature validity); it says nothing about numerical correctness. Semantic rules (dtype of `rms`, one projection per weight, role/size consistency, literal dimensions) are enforced when the kernel is lowered to the IR. Numerics are checked by running a backend against the reference evaluator.
    - **Backends:** the reference evaluator runs any lowered kernel. The C99, WGSL and CUDA generators implement **only packed ternary `t158` weights and 1-2 projections**; kernels with `f32` / `sp24` / `lr` weights are reported as unsupported by those backends (never silently compiled as ternary).
-   - **SafeTensors, `.ahsq` and `ahsare quantize` (`ahsare-safetensors`):** post-training absmean ternarisation into a persistent `.ahsq` file, plus `ahsare infer --demo`, a tiny randomly initialised Transformer that demonstrates the pipeline.
+   - **SafeTensors, `.ahsq` and `ahsare quantize` (`ahsare-safetensors`):** Hugging Face Llama/Mistral import, 8-bit and 4-bit grouped quantization and post-training absmean ternarisation into a persistent `.ahsq` file, a memory-mapped runner (`ahsare infer`) and `ahsare infer --demo`, a tiny randomly initialised Transformer that demonstrates the pipeline.
    - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 4 tools.
 
 ## Türkçe özet
@@ -176,10 +176,11 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - `ahsare mcp` kodlama ajanları için bir MCP sunucusudur.
 - **Tek program, dört motor:**
   - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir ve aynı sınırlarda (64 çağrı, döngü başına 100000 tur) aynı iletiyle durur (`ahsare profile`).
-  - 28 görev ve örnekler CI'da AddressSanitizer altında karşılaştırılır.
+  - 28 görev ve örnekler CI'da `-O3` ile derlenip yorumlayıcıyla bayt bayt karşılaştırılır; fark testleri AddressSanitizer/UBSan altında çalışır.
 - **YZ belleği:** `ahsare quantize --bits 4|8` gerçek Hugging Face modellerini grup başına ölçekli tamsayıya çevirir. TinyLlama-1.1B 2.2 GB'tan 808 MB'a iner, perplexity 3.43'ten 3.52'ye çıkar. Model belleğe eşlenir; int8 KV önbelleği ve gruplu sorgu dikkati vardır.
 - **Dürüst sınırlar:**
   - Alfa sürümüdür; paket kaydı ve veritabanı yoktur.
+  - Son yayımlanan sürüm (`core-v0.3.0-alpha`) bu README'deki yeni sözdiziminden eskidir; örnekleri çalıştırmak için kaynaktan derleyin.
   - JIT yalnız tamsayı/mantıksal programları derler.
   - CUDA kaynağı hiç GPU'da çalıştırılmadı.
   - 1.58-bit nicemleme yalnız buna göre eğitilmiş (BitNet tarzı) modellerde anlamlıdır.
@@ -212,6 +213,13 @@ cargo build --release -p ahsare-cli
 
 | Command | Behaviour |
 | :--- | :--- |
+| `ahsare run [--jit\|--require-jit] [--no-return-value] <file.ahs>` | Runs a program on the interpreter, or on the Cranelift JIT with `--jit` (see below). `--no-return-value` leaves out the `Return value: ...` line. |
+| `ahsare check <file.ahs> [--json] [--native] [--max-errors N] [--since old.json]` | Checks types, units, secrets and capabilities without running the program (see below). |
+| `ahsare build <file.ahs> -o <out>` | Compiles to a standalone native binary through C99 and `clang -O3 -g`. |
+| `ahsare fmt <file.ahs> [--write]` / `ahsare repl` / `ahsare trace <file.ahs>` | Canonical formatter, interactive REPL, and a run with a call tree and per-call timing. |
+| `ahsare profile` | Prints the execution limits every engine enforces. |
+| `ahsare pkg init\|add\|tree\|lock` | Local path packages: an `ahsare.toml` manifest and an `ahsare.lock` with content hashes. |
+| `ahsare tokenize <tokenizer.json> "text"` | Encodes text with a Hugging Face `tokenizer.json` and shows the IDs, pieces and round trip. |
 | `ahsare kernel-check <file.ahs>` | Verifies symbolic shapes, lowers to the IR and prints a **per-backend support list** (reference / C99 / WGSL / CUDA), plus both token comparisons. |
 | `ahsare gpu-emit <file.ahs> --target wgsl\|cuda [-o out]` | Emits WGSL or CUDA source (ternary `t158`, 1-2 projections only). The CUDA wrapper `launch_ahsare_cuda_<name>` returns an `int` error code. |
 | `ahsare gpu-bench [--batch N] [--dim N] [--hidden N]` | Runs the very shader `gpu-emit` produces on a real `wgpu` device and checks the output against the CPU reference. Reports host dispatch-latency percentiles (20 warmup + 50 timed), on-device time from GPU timestamp queries when the adapter supports them, and one-off upload / shader-compile / readback costs separately. Device limits are checked before allocation and device errors are returned, not aborted on. |
@@ -247,7 +255,13 @@ cargo run --release -p ahsare-cli -- inspect demo.ahsq
 | `import "file"` / `al "file"` modules (`fn` and `model` declarations) | yes | yes |
 | Call depth / loop iterations | 64 / 100000 | 64 / 100000 (same messages) |
 
-A rejected program prints the line and the feature, e.g. `line 4: native compilation does not yet support 'secret' values`, and suggests `ahsare run`. CI checks the table: `scripts/native_equivalence.py` runs every benchmark task and example through both paths (real `-O3` build), requires exit status 0 and byte-identical stdout on both, runs a set of failing programs that must stop with the same `error:` line, and fails on any difference, a signal or a timeout, and the differential tests in `crates/ahsare-lang/src/aot_dyn_tests.rs` run under AddressSanitizer/UBSan on Linux. `ahsare run` also prints the entry function's non-Unit return value (`Return value: ...`); a native binary does not.
+A rejected program prints the line and the feature, e.g. ``error: line 16: native compilation does not yet support `secret` values; run this program with `ahsare run` (interpreter)``. CI checks the table:
+- `scripts/native_equivalence.py` builds every benchmark task and example with `-O3` and runs both paths. Both must exit with status 0 and print byte-identical stdout.
+- The same script runs eight failing programs, which must stop with the same `error:` line on both paths.
+- A difference, a signal, a timeout or a build failure fails the check.
+- The differential tests in `crates/ahsare-lang/src/aot_dyn_tests.rs` run under AddressSanitizer/UBSan on Linux.
+
+`ahsare run` also prints the entry function's non-Unit return value (`Return value: ...`) unless `--no-return-value` is given; a native binary never does.
 
 ### `ahsare check --json` (for editors and AI agents)
 
@@ -301,7 +315,7 @@ A rejected program prints the line and the feature, e.g. `line 4: native compila
 - **Which engine ran:** every `--jit` run prints `ahsare: backend requested=jit actual=...` to stderr, and `--require-jit` turns a fallback into an error.
 - **Verification:**
   - every eligible benchmark/example program is compared with the interpreter (stdout, stderr, exit code);
-  - 38 targeted tests;
+  - 40 targeted tests in the language crate and 11 CLI tests, including the limits at 63/64 frames and 100000/100001 iterations;
   - 1,500 random generated programs.
 - **Speed:** `fib(27)` takes 0.6 s on the interpreter and about 2 ms with `--jit`, compilation (0.5 ms) included.
 - **Options:** `AHSARE_JIT_TIMING=1` prints compile and run time. `cargo build -p ahsare-cli --no-default-features` builds without Cranelift.
@@ -375,7 +389,7 @@ This is not a quality claim for real models.
 ### How to read numbers
 
 * **Storage:** ternary weights `{-1, 0, +1}` carry `log2(3) ≈ 1.585` bits of information, but `BitMat158` stores them at **2 bits per weight** (4 per byte). "1.58-bit" is the information content, not the on-disk size. The `16x` figure is the weight-storage reduction **versus FP32 weights only** (about `8x` vs FP16); it is not a whole-model or peak-process memory reduction (scales, preserved tensors and conversion RSS are extra).
-* **Timings, speedups and cosine/error numbers** printed by `bench`, `gpu-bench`, `quantize` and `infer --demo` are valid only for the machine, build profile and shape they were measured on, and the accuracy columns use random weights. They are **not** general properties of Ahsare and this README deliberately quotes none; run the commands on your own hardware.
+* **Timings, speedups and cosine/error numbers** printed by `bench`, `gpu-bench`, `quantize` and `infer --demo` are valid only for the machine, build profile and shape they were measured on, and the accuracy columns use random weights. They are **not** general properties of Ahsare; the numbers this README quotes name the model, passage and machine they come from. Run the commands on your own hardware.
 * **Token counts:** `bench` and `kernel-check` print two comparisons. The DSL is shorter than a low-level Triton/bit-packing reference but **longer** than a concise high-level PyTorch FFN; both are reported, and the counts are a heuristic, not a real tokenizer.
 * **Token benchmark (real tokenizers):** [bench/tokens/RESULTS.md](bench/tokens/RESULTS.md) compares the same 28 small programs in Ahsare, Python, JavaScript, Rust and C with tiktoken's `o200k_base` and `cl100k_base`. Every solution is executed and must print the expected output, and CI checks that the file is current. Ahsare solves all 28 tasks and needs 0.69x Python's tokens, 0.54x JavaScript's, 0.48x Rust's and 0.29x C's (`o200k_base` totals). It is shorter than Python in all 28 tasks, by a margin that depends on the task, and the report lists every task a language cannot express.
 
@@ -383,7 +397,9 @@ This is not a quality claim for real models.
 
 ## Try in 60 Seconds
 
-Prebuilt binaries are published **only for `linux-x86_64` and `macos-arm64`** (the Windows `.exe` is a manual download from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest)). Other platforms build from source.
+The installer supports **`linux-x86_64` and `macos-arm64`**; each release also has a Windows `.exe` to download by hand from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). Other platforms build from source.
+
+> The latest release, `core-v0.3.0-alpha`, predates the syntax in this README (value lines, `square(n) = ...`, nameless loops, `else` fallbacks) and the `check --json` v3 report. Until the next release, build from source to run the examples above.
 
 Safer path (download, inspect, then run):
 ```bash
@@ -410,12 +426,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Limitations / What Is Not Claimed
 
-- **Not a finished language.** No package registry (only local path packages), database drivers or web UI framework. The JIT covers only integer/bool programs. There is no studio/IDE, no P2P/mesh, no quantum or TEE support, no autodiff, no database and no CRDT. [docs/VISION.md](docs/VISION.md) is a long-term vision, not a feature list; [docs/SPECIFICATION.md](docs/SPECIFICATION.md) describes the language as implemented today (its examples are run by the test suite).
+- **Not a finished language.** No package registry (only local path packages) and no web UI framework. The JIT covers only integer/bool programs. There is no studio/IDE, no P2P/mesh, no quantum or TEE support, no autodiff, no database and no CRDT. [docs/VISION.md](docs/VISION.md) is a long-term vision, not a feature list; [docs/SPECIFICATION.md](docs/SPECIFICATION.md) describes the language as implemented today (its examples are run by the test suite).
 - **`verify_shapes` is a shape check, not a proof of correct numerics.**
 - **AOT coverage:** `ahsare build` does not compile `secret` values, `view`/`route` declarations or the `table_*`/`file_*`/tensor built-ins (these run on the interpreter). Native binaries stop at the interpreter's limits (call depth 64, 100000 iterations per loop) with the same messages; a runtime error in a native binary prints `error: ...` after the output produced so far.
 - **`secret` and `uses` are compile-time checks** of this interpreter. No cryptographic memory pinning or wiping exists.
 - **GPU/CUDA:** the WGSL path runs on real devices through `wgpu`. The CUDA emitter produces source only; it is syntax-checked with clang's CUDA front end in tests but has **never been compiled with `nvcc` or run on a GPU** in this repository. C99/WGSL/CUDA support only packed ternary `t158` weights with 1-2 projections.
-- **Quantization is naive:** post-training absmean ternarisation with no calibration or fine-tuning, so accuracy loss on real models is large. No evaluation on real public checkpoints has been done; the demo's metrics come from random weights.
+- **Ternary quantization is naive:** post-training absmean ternarisation has no calibration or fine-tuning. Only one public checkpoint (TinyLlama-1.1B, above) has been evaluated; the demo's metrics come from random weights.
 - **1.58-bit needs a model trained for it:** importing a real Llama checkpoint is exact in 16 bits (TinyLlama-1.1B, above). Ternary post-training quantization of that model is not usable (perplexity 3.43 → over 50,000), so 1.58-bit only pays off with quantization-aware-trained (BitNet-style) weights. For existing models, use `--bits 8` (no measurable loss) or `--bits 4` (+2.6% perplexity, a third of the memory). There is no GGUF import ([ROADMAP.md](ROADMAP.md)).
 - **Testing limits:** CI runs tests on Linux/macOS/Windows with warnings as errors, clippy with warnings as errors, `cargo audit` and CLI smoke runs. There are deterministic fuzz-style tests, but no coverage-guided fuzzing and no miri. The NEON code path is not exercised by local x86 development, and CUDA is not executed anywhere. For the current test status see the CI badge or run `cargo test --workspace`.
 - **Why GitHub shows `Rust 100%`:** `.ahs` is not in GitHub's Linguist dictionary.
@@ -433,7 +449,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 | `ahsare-gpu` | `wgpu` WGSL execution + benchmark runner, CUDA `.cu` source emitter |
 | `ahsare-safetensors` | SafeTensors reader, sharded `index.json` quantizer, persistent `.ahsq`, small Transformer inference demo |
 | `ahsare-mcp` | Resource-bounded, path-sandboxed JSON-RPC 2.0 `stdio` MCP server |
-| `ahsare-cli` | The `ahsare` binary (`run`, `check`, `build`, `trace`, `fmt`, `repl`, `kernel-check`, `gpu-emit`, `gpu-bench`, `sysinfo`, `infer`, `quantize`, `inspect`, `bench`, `mcp`, `version`) |
+| `ahsare-cli` | The `ahsare` binary (`run`, `check`, `build`, `trace`, `fmt`, `repl`, `profile`, `pkg`, `tokenize`, `kernel-check`, `gpu-emit`, `gpu-bench`, `sysinfo`, `infer`, `quantize`, `inspect`, `bench`, `mcp`, `version`) |
 
 ---
 
