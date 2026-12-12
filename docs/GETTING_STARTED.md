@@ -15,7 +15,7 @@ less install.sh
 bash install.sh
 ahsare version
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically into `~/.local/bin` (override with `AHSARE_INSTALL_DIR`) and keeps the previous binary as `ahsare.previous`. Pin a release with `AHSARE_VERSION=core-v0.3.0-alpha bash install.sh`.
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically into `~/.local/bin` (override with `AHSARE_INSTALL_DIR`) and keeps the previous binary as `ahsare.previous`. Pin a release with `AHSARE_VERSION=core-v0.4.0-alpha.1 bash install.sh`.
 
 If you trust the source you can skip the inspection step (this runs a remote script unread):
 ```bash

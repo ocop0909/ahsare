@@ -180,7 +180,6 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
 - **YZ belleği:** `ahsare quantize --bits 4|8` gerçek Hugging Face modellerini grup başına ölçekli tamsayıya çevirir. TinyLlama-1.1B 2.2 GB'tan 808 MB'a iner, perplexity 3.43'ten 3.52'ye çıkar. Model belleğe eşlenir; int8 KV önbelleği ve gruplu sorgu dikkati vardır.
 - **Dürüst sınırlar:**
   - Alfa sürümüdür; paket kaydı ve veritabanı yoktur.
-  - Son yayımlanan sürüm (`core-v0.3.0-alpha`) bu README'deki yeni sözdiziminden eskidir; örnekleri çalıştırmak için kaynaktan derleyin.
   - JIT yalnız tamsayı/mantıksal programları derler.
   - CUDA kaynağı hiç GPU'da çalıştırılmadı.
   - 1.58-bit nicemleme yalnız buna göre eğitilmiş (BitNet tarzı) modellerde anlamlıdır.
@@ -399,8 +398,6 @@ This is not a quality claim for real models.
 
 The installer supports **`linux-x86_64` and `macos-arm64`**; each release also has a Windows `.exe` to download by hand from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). Other platforms build from source.
 
-> The latest release, `core-v0.3.0-alpha`, predates the syntax in this README (value lines, `square(n) = ...`, nameless loops, `else` fallbacks) and the `check --json` v3 report. Until the next release, build from source to run the examples above.
-
 Safer path (download, inspect, then run):
 ```bash
 curl -fsSLo install.sh https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh
@@ -412,7 +409,7 @@ Shortcut (executes a remote script without inspection; only if you trust the sou
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.3.0-alpha` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.1` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
 
 Build from source:
 ```bash
