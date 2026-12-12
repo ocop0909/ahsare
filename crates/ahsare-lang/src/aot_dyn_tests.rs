@@ -34,16 +34,29 @@ fn interpreter_output(src: &str) -> Option<Vec<String>> {
 }
 
 /// Whether the native tests can run here. With `AHSARE_REQUIRE_CLANG=1` (set by the required
-/// Linux CI job) a missing toolchain is a failure, never a silent skip.
+/// Linux CI job) a missing toolchain is a failure, never a silent skip. Any other value,
+/// including the empty string the release workflow sets on Windows and macOS, does not require it.
 fn native_toolchain_ready() -> bool {
     let ready = cfg!(unix) && clang_available();
-    if !ready && std::env::var_os("AHSARE_REQUIRE_CLANG").is_some() {
+    if !ready && clang_required(std::env::var("AHSARE_REQUIRE_CLANG").ok().as_deref()) {
         panic!("AHSARE_REQUIRE_CLANG is set but clang is not available on this Unix host");
     }
     if !ready {
         eprintln!("SKIPPED: native tests need clang on a Unix host");
     }
     ready
+}
+
+fn clang_required(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+#[test]
+fn only_the_value_1_requires_clang() {
+    assert!(clang_required(Some("1")));
+    assert!(!clang_required(Some("")));
+    assert!(!clang_required(Some("0")));
+    assert!(!clang_required(None));
 }
 
 fn clang_available() -> bool {

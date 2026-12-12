@@ -1,6 +1,6 @@
-# Getting Started with Ahsare (`0.4.0-alpha.1`) in 60 Seconds
+# Getting Started with Ahsare (`0.4.0-alpha.2`) in 60 Seconds
 
-> **Türkçe Özet:** Ahsare (`0.4.0-alpha.1`) alfa bir sürümdür. Hazır ikililer yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows `.exe` elle indirilir); diğer platformlarda kaynaktan derleyin. Kurulum betiği SHA-256'yı doğrular; betiği önce indirip okumak, doğrudan `curl | bash` yapmaktan daha güvenlidir. Aşağıdaki komutlar tek bir makinede, tek bir şekil için ölçüm yapar; sayılar genelleştirilemez.
+> **Türkçe Özet:** Ahsare (`0.4.0-alpha.2`) alfa bir sürümdür. Hazır ikililer yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows `.exe` elle indirilir); diğer platformlarda kaynaktan derleyin. Kurulum betiği SHA-256'yı doğrular; betiği önce indirip okumak, doğrudan `curl | bash` yapmaktan daha güvenlidir. Aşağıdaki komutlar tek bir makinede, tek bir şekil için ölçüm yapar; sayılar genelleştirilemez.
 
 ---
 
@@ -15,7 +15,7 @@ less install.sh
 bash install.sh
 ahsare version
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically into `~/.local/bin` (override with `AHSARE_INSTALL_DIR`) and keeps the previous binary as `ahsare.previous`. Pin a release with `AHSARE_VERSION=core-v0.4.0-alpha.1 bash install.sh`.
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically into `~/.local/bin` (override with `AHSARE_INSTALL_DIR`) and keeps the previous binary as `ahsare.previous`. Pin a release with `AHSARE_VERSION=core-v0.4.0-alpha.2 bash install.sh`.
 
 If you trust the source you can skip the inspection step (this runs a remote script unread):
 ```bash

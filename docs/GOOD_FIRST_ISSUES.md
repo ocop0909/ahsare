@@ -1,6 +1,6 @@
 # Ahsare Good First Issues
 
-> **Important:** This document outlines 7 ready-to-copy GitHub Issue templates for contributors. Every crate and file named below exists in the current workspace (`0.4.0-alpha.1`, 8 crates). Run `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` before opening a PR (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+> **Important:** This document outlines 7 ready-to-copy GitHub Issue templates for contributors. Every crate and file named below exists in the current workspace (`0.4.0-alpha.2`, 8 crates). Run `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` before opening a PR (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ---
 

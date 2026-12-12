@@ -1,4 +1,4 @@
-# Ahsare Language Specification (`0.4.0-alpha.1`, as implemented)
+# Ahsare Language Specification (`0.4.0-alpha.2`, as implemented)
 
 > **Türkçe Özet:** Bu belge dilin **bugün gerçekten çalışan** halini tarif eder; uzun vadeli tasarım [VISION.md](VISION.md) içindedir. Buradaki her `ahsare` kod bloğu test paketinde yorumlayıcıyla çalıştırılır ve çıktısı belgede yazanla karşılaştırılır; `ahsare-reject` blokları statik denetimde reddedilmelidir. Belge ile dil ayrışırsa CI kırılır. Her anahtar sözcüğün Türkçe karşılığı vardır ve ikisi aynı programda karışık kullanılabilir.
 

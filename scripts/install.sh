@@ -2,7 +2,7 @@
 # Ahsare CLI installer.
 #
 #   AHSARE_VERSION      release tag to install (default: latest). Pin it for reproducible
-#                       installs, e.g. AHSARE_VERSION=core-v0.4.0-alpha.1.
+#                       installs, e.g. AHSARE_VERSION=core-v0.4.0-alpha.2.
 #   AHSARE_INSTALL_DIR  destination directory (default: ~/.local/bin).
 #   AHSARE_RELEASE_BASE_URL  download directory holding the binary and its .sha256 file
 #                       (default: the GitHub release for AHSARE_VERSION); for mirrors and tests.

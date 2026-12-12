@@ -1,9 +1,9 @@
 # Ahsare Programlama Dili ve Ahsare Studio — Baş Derleyici Mimarisi ve Tam Teknik Spesifikasyon
 
 > [!WARNING]
-> **DURUM (0.4.0-alpha.1): Bu belge uzun vadeli bir TASARIM VİZYONUDUR; bugünkü ürünün tarifi değildir.**
+> **DURUM (0.4.0-alpha.2): Bu belge uzun vadeli bir TASARIM VİZYONUDUR; bugünkü ürünün tarifi değildir.**
 >
-> **Bugün gerçekten var olan (tam olarak 8 Rust kasası, sürüm `0.4.0-alpha.1`):**
+> **Bugün gerçekten var olan (tam olarak 8 Rust kasası, sürüm `0.4.0-alpha.2`):**
 > - `ahsare-ast` — kanonik AST/IR düğümleri, yetenek (capability) ve boyut vektörleri.
 > - `ahsare-lang` — lexer, parser, birim/`secret`/`uses` denetleyicisi (derleme zamanı), ağaç gezen yorumlayıcı (interpreter), `clang` ile C99 AOT, tracer, formatter.
 > - `ahsare-matrix` — yoğun FP32, paketli üçlü (`t158`, 2 bit/ağırlık) matris, 2:4 seyrek, düşük rank ve birleşik FFN çekirdekleri.
