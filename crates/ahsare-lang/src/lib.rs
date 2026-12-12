@@ -15,6 +15,8 @@ mod interpreter;
 #[cfg(feature = "jit")]
 mod jit;
 mod lexer;
+pub mod limits;
+mod lint;
 mod lower;
 mod modules;
 pub mod packages;
@@ -25,8 +27,11 @@ mod ui;
 mod value;
 
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
-pub use aot::{compile_general_native, emit_general_c99, AotBuildReport};
-pub use check_report::{check_report, check_report_file, CHECK_REPORT_VERSION};
+pub use aot::{compile_general_native, emit_general_c99, AotBuildReport, NativeBackend};
+pub use check_report::{
+    check_report, check_report_file, check_report_file_with, diff_reports, CheckOptions,
+    CHECK_REPORT_VERSION,
+};
 pub use error::LangError;
 pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;

@@ -294,8 +294,8 @@ fn deep_but_allowed_recursion_with_output_between_calls() {
 
 #[test]
 fn loop_iteration_limit_counts_like_the_interpreter() {
-    // `while`: the limit is checked before the condition, so exactly 100000 body runs fail.
-    for (n, fails) in [(99_999, false), (100_000, true), (100_001, true)] {
+    // `while`: like `for`, 100000 body runs are fine and one more fails.
+    for (n, fails) in [(99_999, false), (100_000, false), (100_001, true)] {
         let src = format!(
             "fn main():\n    var i = 0\n    while i < {n}:\n        i += 1\n    print(i)\n"
         );
@@ -949,5 +949,24 @@ fn repeated_runs_are_independent() {
     for _ in 0..3 {
         let run = assert_same(src);
         assert_eq!(run.output, "1\n");
+    }
+}
+
+/// The shared profile (`limits.rs`) at its boundaries: 63/64/65 frames counting the root, and
+/// 99 999 / 100 000 / 100 001 loop iterations, for scripts and entry functions.
+#[test]
+fn resource_limits_match_the_interpreter_at_the_boundaries() {
+    for n in [62, 63, 64] {
+        let rec = "fn f(n):\n    if n == 0:\n        return 0\n    return f(n - 1)\n";
+        assert_same(&format!("{rec}print(f({n}))\n"));
+        assert_same(&format!("{rec}fn main():\n    print(f({n}))\n"));
+    }
+    for n in [99_999, 100_000, 100_001] {
+        assert_same(&format!(
+            "var i = 0\nwhile i < {n}:\n    i += 1\nprint(i)\n"
+        ));
+        assert_same(&format!(
+            "fn main():\n    var c = 0\n    for k in 0..{n}:\n        c += 1\n    print(c)\n"
+        ));
     }
 }

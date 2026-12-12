@@ -91,8 +91,15 @@ typedef struct AQty {
 #define AHS_IMMORTAL (((size_t)1) << (sizeof(size_t) * 8 - 2))
 #define AHS_MAX_BUILT ((size_t)10000000)
 
+/* The shared execution profile (limits.rs). The emitter defines both limits before this file;
+ * the fallbacks keep the runtime compilable on its own. */
 static int ahs_call_depth = 0;
-#define AHS_MAX_CALL_DEPTH 20000
+#ifndef AHS_MAX_CALL_DEPTH
+#define AHS_MAX_CALL_DEPTH 64
+#endif
+#ifndef AHS_MAX_LOOP_ITERATIONS
+#define AHS_MAX_LOOP_ITERATIONS 100000
+#endif
 
 /* ---------------------------------------------------------------- errors & memory */
 
@@ -176,6 +183,10 @@ AHS_FN void *ahs_realloc(void *p, size_t n) {
     void *q = realloc(p, n ? n : 1);
     if (!q) ahs_fatal("out of memory");
     return q;
+}
+
+AHS_FN AHS_NORETURN void ahs_loop_limit(void) {
+    ahs_fail("Loop iteration limit (%d) exceeded", AHS_MAX_LOOP_ITERATIONS);
 }
 
 AHS_FN void ahs_enter_call(const char *name) {
@@ -1444,7 +1455,8 @@ AHS_FN int64_t ahs_range_bound(AV v) {
 AHS_FN AV ahs_range(AV a, AV b) {
     int64_t s = ahs_range_bound(a), e = ahs_range_bound(b), k;
     AV out;
-    if (e > s && (uint64_t)(e - s) > AHS_MAX_BUILT) ahs_fail("Range size exceeds limit");
+    if (e > s && (uint64_t)(e - s) > AHS_MAX_LOOP_ITERATIONS)
+        ahs_fail("Range size exceeds limit (%d)", AHS_MAX_LOOP_ITERATIONS);
     out = ahs_list_new(e > s ? (size_t)(e - s) : 0);
     for (k = s; k < e; k++) ahs_list_push_move(out, ahs_int(k));
     return out;

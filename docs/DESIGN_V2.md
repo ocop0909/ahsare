@@ -40,7 +40,9 @@ for [10, 20]: "{it}! = {factorial(it)}"
 ```
 
 - An expression statement that is not a call is printed: a literal, a template, arithmetic, a field, a paren-less method such as `.sorted`, or a conditional.
-- A call with parentheses (`hanoi(3, "A", "C", "B")`, `acc.deposit(50)`) is run for its effect, and its result is not printed.
+- A call of a value function (one that returns a value and prints nothing itself, such as `double(21)`) shows its result. A call of a procedure (`hanoi(3, "A", "C", "B")`, `acc.deposit(50)`, or any function that prints) is run for its effect, and its result is not printed.
+- The decision follows the function's behaviour, not the shape of its body: rewriting `f(x) = x + 1` as a block with a local variable and `return` prints the same, so a behaviour-preserving refactor cannot change a program's output.
+- Effects are not shown: a line `file_read(p)` reads without printing; `print(file_read(p))` prints.
 - `print(...)` still works.
 - The rule is static, so every backend compiles it to the same `print`.
 
@@ -133,7 +135,9 @@ acc.deposit(50)
 
 ### 11. `a else b`: a value with a fallback
 
-`a / b else "undefined"` is `a`, or `b` when evaluating `a` stops with a runtime error (division by zero, a missing key, a bad conversion). It replaces a four-line `try`/`except`, and it is compiled as one: every backend that runs `try` runs it. `else:` after an `if` keeps its meaning.
+`a / b else "undefined"` is `a`, or `b` when evaluating `a` stops with a value error (division by zero, a missing key, a bad conversion, an error the program raises). It replaces a four-line `try`/`except`, and it is compiled as one: every backend that runs `try` runs it. `else:` after an `if` keeps its meaning.
+
+`else` does not recover from arithmetic overflow, the execution limits, running out of memory or a failed file operation: those propagate with their own message. A short fallback must not report the wrong cause ("division by zero" for an overflow) or turn a permission error into empty data.
 
 ### 12. Conditions accept numbers and collections
 

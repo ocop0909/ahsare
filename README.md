@@ -165,17 +165,17 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - `kare(n) = n * n` gibi matematik tanımları ve koşul listeleri var.
   - İsimsiz döngüler (`for xs: it * 2`), `tekrarla n:` ve `1 ila 10 olan it.even` süzgeci var.
   - `a.gcd(b)` biçiminde her fonksiyon noktayla çağrılabilir.
-  - `a / b else "tanımsız"` hata yedeği.
+  - `a / b else "tanımsız"` hata yedeği; taşma, sınır ve dosya hatalarını yutmaz.
   - Sayılar ve listeler koşul olabilir.
   - Listelerde eleman bazında aritmetik, `csv` ve `a @ b` matris çarpımı var.
   - Kaydı güncelleyen metotlu `model`ler var.
   - Türkçe anahtar sözcükler tam desteklenir.
 - **Güvence:**
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
-  - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir.
+  - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, kalıcı tanı kimlikleri, `--since` ile yalnız değişen tanılar, iç içe `it` ve yazım hatası uyarıları.
   - `ahsare mcp` kodlama ajanları için bir MCP sunucusudur.
 - **Tek program, dört motor:**
-  - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir.
+  - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir ve aynı sınırlarda (64 çağrı, döngü başına 100000 tur) aynı iletiyle durur (`ahsare profile`).
   - 28 görev ve örnekler CI'da AddressSanitizer altında karşılaştırılır.
 - **YZ belleği:** `ahsare quantize --bits 4|8` gerçek Hugging Face modellerini grup başına ölçekli tamsayıya çevirir. TinyLlama-1.1B 2.2 GB'tan 808 MB'a iner, perplexity 3.43'ten 3.52'ye çıkar. Model belleğe eşlenir; int8 KV önbelleği ve gruplu sorgu dikkati vardır.
 - **Dürüst sınırlar:**
@@ -245,13 +245,13 @@ cargo run --release -p ahsare-cli -- inspect demo.ahsq
 | `table_*`, `file_*`, `tensor_t158_bench` built-ins | yes | no: rejected with the source line |
 | `try` / `except` / `raise` (`dene` / `yakala` / `fırlat`) | yes | yes (setjmp unwinding, leak-checked) |
 | `import "file"` / `al "file"` modules (`fn` and `model` declarations) | yes | yes |
-| Call depth / loop iterations | 64 / 100000 | 20000 / unlimited |
+| Call depth / loop iterations | 64 / 100000 | 64 / 100000 (same messages) |
 
-A rejected program prints the line and the feature, e.g. `line 4: native compilation does not yet support 'secret' values`, and suggests `ahsare run`. CI checks the table: `scripts/native_equivalence.py` runs every benchmark task and example through both paths (real `-O3` build) and fails on any difference, and the differential tests in `crates/ahsare-lang/src/aot_dyn_tests.rs` run under AddressSanitizer/UBSan on Linux. `ahsare run` also prints the entry function's non-Unit return value (`Return value: ...`); a native binary does not.
+A rejected program prints the line and the feature, e.g. `line 4: native compilation does not yet support 'secret' values`, and suggests `ahsare run`. CI checks the table: `scripts/native_equivalence.py` runs every benchmark task and example through both paths (real `-O3` build), requires exit status 0 and byte-identical stdout on both, runs a set of failing programs that must stop with the same `error:` line, and fails on any difference, a signal or a timeout, and the differential tests in `crates/ahsare-lang/src/aot_dyn_tests.rs` run under AddressSanitizer/UBSan on Linux. `ahsare run` also prints the entry function's non-Unit return value (`Return value: ...`); a native binary does not.
 
 ### `ahsare check --json` (for editors and AI agents)
 
-`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus `line`, `message`, `help`), the declared functions/models/globals with their types, and whether `ahsare build` can compile it natively (and why not). It exits non-zero when there are diagnostics. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
+`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus a stable `id`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code), and `--since old.json` prints only new and closed diagnostics. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
 
 ### Hugging Face checkpoints and text (`quantize <hf_dir>`, `infer --prompt`)
 
@@ -297,7 +297,8 @@ A rejected program prints the line and the feature, e.g. `line 4: native compila
 `ahsare run --jit file.ahs` compiles the program in-process with Cranelift, with no C compiler needed.
 - **Covered programs:** integer and boolean values, functions (including recursion), `if`/`while`/`for`, arithmetic, comparisons, `abs`/`min`/`max`, and `print` of these values with string interpolation.
 - **Fallback:** anything else (floats, strings as values, lists, maps, models, stdlib calls) is reported in one stderr line and the program runs on the interpreter.
-- **Matching the interpreter:** the JIT keeps the interpreter's results, error messages, overflow checks, call-depth limit (64) and loop limit (100,000 iterations). The interpreter is the reference here; the typed C backend allows deeper recursion and unlimited loops.
+- **Matching the interpreter:** the JIT keeps the interpreter's results, error messages, overflow checks, call-depth limit (64) and loop limit (100,000 iterations), which both C backends enforce too (`ahsare profile`).
+- **Which engine ran:** every `--jit` run prints `ahsare: backend requested=jit actual=...` to stderr, and `--require-jit` turns a fallback into an error.
 - **Verification:**
   - every eligible benchmark/example program is compared with the interpreter (stdout, stderr, exit code);
   - 38 targeted tests;
@@ -411,7 +412,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - **Not a finished language.** No package registry (only local path packages), database drivers or web UI framework. The JIT covers only integer/bool programs. There is no studio/IDE, no P2P/mesh, no quantum or TEE support, no autodiff, no database and no CRDT. [docs/VISION.md](docs/VISION.md) is a long-term vision, not a feature list; [docs/SPECIFICATION.md](docs/SPECIFICATION.md) describes the language as implemented today (its examples are run by the test suite).
 - **`verify_shapes` is a shape check, not a proof of correct numerics.**
-- **AOT coverage:** `ahsare build` does not compile `secret` values, `view`/`route` declarations or the `table_*`/`file_*`/tensor built-ins (these run on the interpreter). Native binaries allow a call depth of 20000 and have no loop-iteration cap, while the interpreter stops at depth 64 and 100000 loop iterations; a runtime error in a native binary prints `error: ...` after the output produced so far.
+- **AOT coverage:** `ahsare build` does not compile `secret` values, `view`/`route` declarations or the `table_*`/`file_*`/tensor built-ins (these run on the interpreter). Native binaries stop at the interpreter's limits (call depth 64, 100000 iterations per loop) with the same messages; a runtime error in a native binary prints `error: ...` after the output produced so far.
 - **`secret` and `uses` are compile-time checks** of this interpreter. No cryptographic memory pinning or wiping exists.
 - **GPU/CUDA:** the WGSL path runs on real devices through `wgpu`. The CUDA emitter produces source only; it is syntax-checked with clang's CUDA front end in tests but has **never been compiled with `nvcc` or run on a GPU** in this repository. C99/WGSL/CUDA support only packed ternary `t158` weights with 1-2 projections.
 - **Quantization is naive:** post-training absmean ternarisation with no calibration or fine-tuning, so accuracy loss on real models is large. No evaluation on real public checkpoints has been done; the demo's metrics come from random weights.

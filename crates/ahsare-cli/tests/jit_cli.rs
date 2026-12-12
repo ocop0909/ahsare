@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const FALLBACK_PREFIX: &str = "ahsare: --jit: ";
+const BACKEND_PREFIX: &str = "ahsare: backend ";
 
 fn ahsare(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ahsare"))
@@ -48,7 +49,7 @@ fn compare(path: &Path) -> (Output, Output) {
     let plain_err = String::from_utf8_lossy(&plain.stderr).into_owned();
     let without_note: String = jit_err
         .lines()
-        .filter(|l| !l.starts_with(FALLBACK_PREFIX))
+        .filter(|l| !l.starts_with(FALLBACK_PREFIX) && !l.starts_with(BACKEND_PREFIX))
         .map(|l| format!("{l}\n"))
         .collect();
     assert_eq!(
@@ -186,14 +187,21 @@ fn timing_is_printed_only_when_requested() {
     let path = scratch("timing.ahs", "fn main():\n    print(1)\n");
     let file = path.to_str().unwrap();
     let quiet = ahsare(&["run", "--jit", file]);
-    assert!(quiet.stderr.is_empty());
+    // Only the backend line, no timing.
+    let quiet_err = String::from_utf8_lossy(&quiet.stderr);
+    assert_eq!(quiet_err.lines().count(), 1, "{quiet_err}");
+    assert!(quiet_err.starts_with(BACKEND_PREFIX), "{quiet_err}");
     let timed = Command::new(env!("CARGO_BIN_EXE_ahsare"))
         .args(["run", "--jit", file])
         .env("AHSARE_JIT_TIMING", "1")
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&timed.stderr);
-    assert!(err.starts_with("ahsare: jit: compiled in "), "{err}");
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("ahsare: jit: compiled in ")),
+        "{err}"
+    );
     assert_eq!(timed.stdout, quiet.stdout);
 }
 
@@ -211,5 +219,74 @@ fn flag_position_and_usage_errors() {
     assert_eq!(extra.status.code(), Some(1));
     let help = ahsare(&["help"]);
     let text = String::from_utf8_lossy(&help.stdout);
-    assert!(text.contains("ahsare run [--jit] <file.ahs>"), "{text}");
+    assert!(
+        text.contains("ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>"),
+        "{text}"
+    );
+}
+
+fn backend_line(out: &Output) -> String {
+    let lines: Vec<String> = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter(|l| l.starts_with(BACKEND_PREFIX))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(lines.len(), 1, "expected one backend line: {lines:?}");
+    lines[0].clone()
+}
+
+#[test]
+fn every_jit_run_reports_the_backend_that_ran() {
+    let int_prog = scratch("int.ahs", "fn main():\n    print(6 * 7)\n");
+    let (_, jit) = compare(&int_prog);
+    let line = backend_line(&jit);
+    assert!(
+        line.starts_with("ahsare: backend requested=jit actual=jit compile_us="),
+        "{line}"
+    );
+
+    let str_prog = scratch("str.ahs", "print(\"a\" + \"b\")\n");
+    let (_, jit) = compare(&str_prog);
+    let line = backend_line(&jit);
+    assert!(
+        line.starts_with("ahsare: backend requested=jit actual=interpreter reason=\""),
+        "{line}"
+    );
+}
+
+#[test]
+fn require_jit_refuses_to_fall_back() {
+    let str_prog = scratch("req_str.ahs", "print(\"a\" + \"b\")\n");
+    let out = ahsare(&["run", "--require-jit", str_prog.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "the program must not run");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("error: --require-jit"));
+
+    let int_prog = scratch(
+        "req_int.ahs",
+        "fn main():\n    print(6 * 7)\n    return 1\n",
+    );
+    let out = ahsare(&[
+        "run",
+        "--require-jit",
+        "--no-return-value",
+        int_prog.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+}
+
+#[test]
+fn no_return_value_keeps_stdout_to_the_program_output() {
+    let path = scratch(
+        "nrv.ahs",
+        "fn main():\n    print(\"Return value: 1\")\n    return 2\n",
+    );
+    let out = ahsare(&["run", "--no-return-value", path.to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "Return value: 1\n");
+    let out = ahsare(&["run", path.to_str().unwrap()]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Return value: 1\nReturn value: 2\n"
+    );
 }

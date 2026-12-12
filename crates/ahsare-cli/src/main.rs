@@ -45,10 +45,17 @@ fn cli_main() {
         }
         "run" => {
             let mut jit = false;
+            let mut require_jit = false;
+            let mut show_return = true;
             let mut file = None;
             for arg in &args[2..] {
                 match arg.as_str() {
                     "--jit" => jit = true,
+                    "--require-jit" => {
+                        jit = true;
+                        require_jit = true;
+                    }
+                    "--no-return-value" => show_return = false,
                     other if file.is_none() => file = Some(other),
                     other => {
                         eprintln!("Error: Unexpected argument '{other}' for 'run'");
@@ -61,28 +68,64 @@ fn cli_main() {
                 commands::print_help();
                 std::process::exit(1);
             };
+            let opts = commands::RunOptions {
+                show_return,
+                require_jit,
+            };
             if jit {
-                commands::cmd_run_jit(file)
+                commands::cmd_run_jit(file, opts)
             } else {
-                commands::cmd_run(file)
+                commands::cmd_run(file, opts)
             }
         }
         "check" => {
-            let json = args.iter().skip(2).any(|a| a == "--json");
-            let file = args
-                .iter()
-                .skip(2)
-                .find(|a| a.as_str() != "--json")
-                .map(String::as_str);
+            let mut json = false;
+            let mut opts = commands::CheckJsonOptions::default();
+            let mut file = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--json" => json = true,
+                    "--native" => opts.native = true,
+                    "--since" | "--max-errors" if i + 1 >= args.len() => {
+                        eprintln!("Error: '{}' needs a value", args[i]);
+                        std::process::exit(1);
+                    }
+                    "--since" => {
+                        i += 1;
+                        opts.since = Some(args[i].clone());
+                    }
+                    "--max-errors" => {
+                        i += 1;
+                        opts.max_errors = match args[i].parse::<usize>() {
+                            Ok(n) if n > 0 => n,
+                            _ => {
+                                eprintln!("Error: --max-errors needs a positive integer");
+                                std::process::exit(1);
+                            }
+                        };
+                    }
+                    other if file.is_none() => file = Some(other.to_string()),
+                    other => {
+                        eprintln!("Error: Unexpected argument '{other}' for 'check'");
+                        std::process::exit(1);
+                    }
+                }
+                i += 1;
+            }
             let file = match file {
                 Some(f) => f,
-                None => require_arg(&args, args.len(), "check", "<file.ahs> [--json]"),
+                None => require_arg(&args, args.len(), "check", "<file.ahs> [--json]").to_string(),
             };
             if json {
-                commands::cmd_check_json(file)
+                commands::cmd_check_json(&file, &opts)
             } else {
-                commands::cmd_check(file)
+                commands::cmd_check(&file)
             }
+        }
+        "profile" => {
+            println!("{}", ahsare_lang::limits::describe());
+            Ok(())
         }
         "build" => {
             let mut file_path = None;

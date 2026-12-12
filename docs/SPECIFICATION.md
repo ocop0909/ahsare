@@ -86,18 +86,18 @@ Integer `/` truncates toward zero and `%` keeps the sign of the dividend. Divisi
   - a String, List or Map (true unless empty).
 
   Other values used as a condition are an error.
-- **Fallback:** `a else b` is `a`, or `b` when evaluating `a` stops with a runtime error.
+- **Fallback:** `a else b` is `a`, or `b` when evaluating `a` stops with a value error: division or modulo by zero, a missing key, an index out of range, a failed conversion or parse, or an error the program raises. Arithmetic overflow, the execution limits (call depth, loop iterations, sizes), running out of memory and failed file operations are not value errors: they propagate unchanged, so a default value never hides them. `try`/`except` still catches every catchable error.
 - `print(a, b, ...)` / `yaz(...)` prints its arguments separated by spaces.
 - **A line that is a value shows it.** These print their value:
   - a literal, template, arithmetic or conditional expression;
   - a field;
   - a call of a built-in function or non-mutating method (`xs.sorted`, `json_encode(m)`);
-  - a call of a value function (`fn f(x) = ...`).
+  - a call of a value function: one that returns a value (`f(x) = ...`, or a block with `return value`) and prints nothing itself. The rule follows the function's behaviour, not the shape of its body, so rewriting `f(x) = x + 1` as a block with a local variable prints the same.
 
   These run without printing:
-  - a call of a block function;
+  - a call of a procedure: a function with no `return value`, or one that prints (its result, such as a status code, is not shown);
   - `print`;
-  - an effect such as `file_write`;
+  - an effect such as `file_write` or `file_read` (write `print(file_read(p))` to show a file);
   - a list mutation such as `xs.push(1)`.
 
   `route` and `view` bodies are not affected; their last value is the response.
@@ -414,9 +414,24 @@ Imports work only for programs loaded from a file, not in the REPL.
 ## 12. Tooling contract
 
 - `ahsare run file.ahs` — interpreter; supports everything in this document.
-- `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr.
+- `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr. Every `--jit` run first prints one machine-readable stderr line, `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`; `--require-jit` fails instead of falling back. `--no-return-value` leaves out the `Return value: ...` line, so stdout is exactly the program's output.
+- `ahsare profile` — the execution limits every engine enforces (below).
 - `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
-- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version`, `ok`, `diagnostics[]` with `kind`, `line`, `message`, `help`, `declarations`, `native_build.supported`/`reason`) for editors and AI agents.
+- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 3) for editors and AI agents:
+  - `ok`, and `diagnostics[]` with a stable `id` (kind, file and message, not the line), `severity` (`error` or `warning`), `kind`, `line`, `message` and `help`;
+  - up to three independent errors (`--max-errors N`); after an error the failing statement is set aside and the rest is checked, and errors that only follow from it are counted in `suppressed`;
+  - warnings that never fail the check: `shadowed_it` (a nameless loop inside another one) and `unused_assignment` (a name assigned and never read while a name one edit away is read);
+  - `declarations`, and `limits` (the execution profile);
+  - `native_build` only with `--native`, because that analysis runs the code generators; a quick check generates no code;
+  - `--since old.json` prints only the `new` diagnostics, the `closed` ids and the `unchanged` count.
+
+### Execution limits
+
+Every engine (interpreter, JIT, typed C backend, dynamic C runtime) enforces the same profile, with the same messages:
+
+- **Call depth:** at most 64 active frames, counting the root frame (the script, or the entry function). The next call fails with ``Maximum call depth (64) exceeded calling `f` ``.
+- **Loops:** one execution of a `while` or `for` loop runs its body at most 100000 times; the next iteration fails with `Loop iteration limit (100000) exceeded`. A comprehension over more elements fails the same way, and a range value `a..b` with more elements fails with `Range size exceeds limit (100000)`.
+- **Expression nesting** (400 active evaluations) bounds the interpreter's stack; the JIT leaves programs that could reach it to the interpreter, and the C backends have no such limit.
 - `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell. `fmt` indents by four spaces and writes a comma directly before a number literal (`[5,2,9]`), leaving strings and comments unchanged.
 - `ahsare pkg init [dir]`, `pkg add <name> --path <dir> [--version V]`, `pkg tree`, `pkg lock` — package manifest, local dependencies, dependency tree, lock file (§10).
 

@@ -128,10 +128,8 @@ fn where_filters_with_it() {
 #[test]
 fn first_assignment_declares_in_its_block() {
     assert_eq!(out("x = 1\nx += 2\nx\n"), ["3"]);
-    assert_eq!(
-        out("fn f():\n    y = 5\n    return y\nf()\n"),
-        Vec::<String>::new()
-    );
+    // `f` returns a value and prints nothing itself, so its call line shows the value.
+    assert_eq!(out("fn f():\n    y = 5\n    return y\nf()\n"), ["5"]);
     assert_eq!(out("fn f():\n    y = 5\n    return y\nprint(f())\n"), ["5"]);
     assert!(err("if true:\n    z = 1\nz\n").contains("z"));
 }
@@ -466,11 +464,23 @@ json_decode('{bad') else {"ok": false}
         out("if 1 > 2: \"a\"\nelse: \"b\"\n\"x\" if false else \"y\"\n"),
         ["b", "y"]
     );
-    // The fallback keeps the capabilities of the function it appears in.
+    // The fallback keeps the capabilities of the function it appears in. A failed file read
+    // is not a value error and propagates; a bad value read from the file falls back.
+    let dir = std::env::temp_dir().join(format!("ahsare_else_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("n.txt");
+    std::fs::write(&path, "abc").unwrap();
+    let p = path.to_str().unwrap().replace('\\', "/");
     assert_eq!(
-        out("fn h(path) uses FS = file_read(path) else \"none\"\nprint(h(\"/no/such/file\"))\n"),
-        ["none"]
+        out(&format!(
+            "fn h(path) uses FS = int(file_read(path)) else -1\nprint(h(\"{p}\"))\n"
+        )),
+        ["-1"]
     );
+    assert!(err(
+        "fn h(path) uses FS = file_read(path) else \"none\"\nprint(h(\"/no/such/file\"))\n"
+    )
+    .contains("file_read failed"));
     assert!(err("fn h(path) = file_read(path) else \"none\"\nprint(h(\"x\"))\n").contains("FS"));
 }
 
@@ -567,4 +577,106 @@ fn formatter_drops_the_space_before_numbers() {
         "model A(x):\n    area() = x * 2\n    grow(by):\n        x += by\n"
     );
     assert_eq!(f(&once), once);
+}
+
+#[test]
+fn refactoring_a_function_body_keeps_what_its_call_line_prints() {
+    let one_line = "f(x) = x + 1\nf(2)\n\"after\"\n";
+    let block = "f(x):\n    y = x + 1\n    return y\nf(2)\n\"after\"\n";
+    let early =
+        "f(x):\n    if x > 100:\n        return 0\n    y = x + 1\n    return y\nf(2)\n\"after\"\n";
+    assert_eq!(out(one_line), vec!["3", "after"]);
+    assert_eq!(out(block), out(one_line));
+    assert_eq!(out(early), out(one_line));
+    // A procedure (no `return value`) runs without printing its result, whatever its shape.
+    let proc_ = "p(x):\n    y = x + 1\n    \"inside {y}\"\np(2)\n";
+    assert_eq!(out(proc_), vec!["inside 3"]);
+    // A function that prints is a procedure even when it returns a status value.
+    let status = "p(n):\n    print(n)\n    return 0\np(1)\nq(n):\n    p(n)\n    return 1\nq(2)\n";
+    assert_eq!(out(status), vec!["1", "2"]);
+}
+
+#[test]
+fn a_file_read_line_does_not_print_the_file() {
+    let dir = std::env::temp_dir().join(format!("ahsare_show_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("secret.txt");
+    std::fs::write(&path, "contents").unwrap();
+    let p = path.to_str().unwrap().replace('\\', "/");
+    let src = format!("file_read(\"{p}\")\nprint(file_read(\"{p}\"))\n");
+    assert_eq!(out(&src), vec!["contents"]);
+}
+
+#[test]
+fn else_recovers_from_value_errors_only() {
+    // Value errors fall back.
+    assert_eq!(out("print(1 / 0 else \"zero\")\n"), ["zero"]);
+    assert_eq!(out("m = {\"a\": 1}\nprint(m[\"b\"] else 0)\n"), ["0"]);
+    assert_eq!(out("xs = [1]\nprint(xs[3] else -1)\n"), ["-1"]);
+    assert_eq!(out("print(int(\"x\") else 7)\n"), ["7"]);
+    assert_eq!(
+        out("f():\n    raise \"bad record\"\nprint(f() else \"missing\")\n"),
+        ["missing"]
+    );
+    // Overflow, resource limits and file errors keep their own message.
+    let e = err("big = 9223372036854775807\nprint(big + 1 else 0)\n");
+    assert!(e.contains("Integer overflow"), "{e}");
+    let e = err("f(n) = f(n + 1)\nprint(f(0) else 0)\n");
+    assert!(e.contains("Maximum call depth"), "{e}");
+    let e = err("spin():\n    var i = 0\n    while true:\n        i += 1\n    return i\nprint(spin() else 0)\n");
+    assert!(e.contains("Loop iteration limit"), "{e}");
+    let e = err("read() uses FS = file_read(\"/no/such/ahsare/file\")\nprint(read() else \"\")\n");
+    assert!(e.contains("file_read failed"), "{e}");
+    // A `try` still catches everything catchable, as before.
+    assert_eq!(
+        out("try:\n    print(9223372036854775807 + 1)\nexcept e:\n    print(\"caught: \" + e)\n"),
+        ["caught: Integer overflow"]
+    );
+}
+
+#[test]
+fn every_unrecoverable_pattern_matches_a_real_message() {
+    let messages = [
+        "Integer overflow",
+        "Maximum call depth (64) exceeded calling `f`",
+        "Loop iteration limit (100000) exceeded",
+        "Evaluation nesting too deep (limit is 400)",
+        "Range size exceeds limit (100000)",
+        "List would exceed 10000000 elements",
+        "`repeat` would build 9 elements (limit 8)",
+        "`+` would build too many elements",
+        "String too long (9 bytes)",
+        "JSON nesting too deep",
+        "out of memory",
+        "file_read failed for `x`: denied",
+        "file_write failed for `x`: denied",
+    ];
+    for pat in crate::desugar::UNRECOVERABLE_ERRORS {
+        assert!(
+            messages.iter().any(|m| m.contains(pat)),
+            "unused pattern {pat}"
+        );
+    }
+    for m in messages {
+        assert!(
+            crate::desugar::UNRECOVERABLE_ERRORS
+                .iter()
+                .any(|p| m.contains(p)),
+            "{m}"
+        );
+    }
+    for recoverable in [
+        "Division by zero",
+        "Modulo by zero",
+        "Key `b` not found in map",
+        "List index 3 out of bounds (len=1)",
+        "Cannot convert \"x\" to Int",
+    ] {
+        assert!(
+            !crate::desugar::UNRECOVERABLE_ERRORS
+                .iter()
+                .any(|p| recoverable.contains(p)),
+            "{recoverable}"
+        );
+    }
 }

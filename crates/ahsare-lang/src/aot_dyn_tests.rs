@@ -85,12 +85,16 @@ fn native_output(src: &str) -> (bool, Vec<String>, String) {
         .arg("-lm")
         .output()
         .unwrap();
+    let _ = std::fs::remove_file(&c_path);
     assert!(
         out.status.success(),
         "clang failed:\n{}\n{src}",
         String::from_utf8_lossy(&out.stderr)
     );
-    run_binary(&bin)
+    let result = run_binary(&bin);
+    // Sanitizer binaries are large; nothing is left behind in the temporary directory.
+    let _ = std::fs::remove_file(&bin);
+    result
 }
 
 fn run_binary(bin: &Path) -> (bool, Vec<String>, String) {
@@ -407,6 +411,10 @@ except e:
 print("devam")
 "#,
     "raise \"yakalanmadı\"\n",
+    // `else` falls back on value errors only; overflow and limits propagate.
+    "print(1 / 0 else \"zero\")\nxs = [1]\nprint(xs[3] else -1)\nm = {\"a\": 1}\nprint(m[\"b\"] else 0)\n",
+    "big = 9223372036854775807\nprint(\"before\")\nprint(big + 1 else 0)\n",
+    "f(n) = n if n < 0 else f(n + 1)\nprint(f(0) else 0)\n",
     r#"fn f():
     raise {"kod": 7}
 print(1)
@@ -460,6 +468,8 @@ fn native_benchmark_tasks_match_expected_output() {
             String::from_utf8_lossy(&out.stderr)
         );
         let (ok, lines, stderr) = run_binary(&bin);
+        let _ = std::fs::remove_file(&c_path);
+        let _ = std::fs::remove_file(&bin);
         assert!(ok, "{:?}: {stderr}", entry.path());
         let want: Vec<&str> = expected.lines().collect();
         assert_eq!(lines, want, "{:?}", entry.path());
@@ -516,4 +526,79 @@ fn unsupported_features_are_reported() {
             other => panic!("expected an unsupported-feature error, got {other:?}\n{src}"),
         }
     }
+}
+
+/// Native output and first `error:` line for `src` (either backend `emit_general_c99` picks).
+fn native_result(src: &str) -> (Vec<String>, String) {
+    let (_, lines, stderr) = native_output(src);
+    assert!(!stderr.contains("Sanitizer"), "{stderr}\n{src}");
+    (lines, stderr.lines().next().unwrap_or("").to_string())
+}
+
+/// The shared execution profile (`limits.rs`): both C backends stop at the same boundaries
+/// as the interpreter, with the same messages.
+#[test]
+fn resource_limits_match_the_interpreter_at_the_boundaries() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    let depth = "error: Maximum call depth (64) exceeded calling `f`";
+    let looped = "error: Loop iteration limit (100000) exceeded";
+    let rec = "fn f(n):\n    if n == 0:\n        return 0\n    return f(n - 1)\n";
+    // The typed backend takes the integer programs, the dynamic runtime the ones with text.
+    for tag in ["", "t = \"x\"\n"] {
+        for (n, err) in [(62, ""), (63, depth), (64, depth)] {
+            for src in [
+                format!("{tag}{rec}print(f({n}))\n"),
+                format!("{tag}{rec}fn main():\n    print(f({n}))\n"),
+            ] {
+                let (lines, first) = native_result(&src);
+                assert_eq!(first, err, "{src}");
+                assert_eq!(lines.is_empty(), !err.is_empty(), "{src}");
+                assert_same(&src);
+            }
+        }
+        for (n, err) in [(99_999, ""), (100_000, ""), (100_001, looped)] {
+            for src in [
+                format!("{tag}var i = 0\nwhile i < {n}:\n    i += 1\nprint(i)\n"),
+                format!("{tag}var c = 0\nfor k in 0..{n}:\n    c += 1\nprint(c)\n"),
+            ] {
+                let (lines, first) = native_result(&src);
+                assert_eq!(first, err, "{src}");
+                if err.is_empty() {
+                    assert_eq!(lines, vec![n.to_string()], "{src}");
+                }
+                assert_same(&src);
+            }
+        }
+    }
+    for (src, err) in [
+        (
+            "xs = 0..100001\nprint(len(xs))\n",
+            "error: Range size exceeds limit (100000)",
+        ),
+        ("xs = [1] * 100001\nys = [x for x in xs]\n", looped),
+        ("xs = [1] * 100001\nfor x in xs:\n    t = x\n", looped),
+    ] {
+        assert_eq!(native_result(src).1, err, "{src}");
+        assert_same(src);
+    }
+}
+
+#[test]
+fn the_c_backends_compile_with_the_shared_limits() {
+    let defines = crate::limits::c_defines();
+    for src in ["print(1)\n", "print(\"a\")\n"] {
+        let c = emit_general_c99(src, "t.ahs").unwrap();
+        assert!(c.contains(&defines), "{c}");
+    }
+    let runtime = include_str!("aot_runtime.c");
+    assert!(runtime.contains(&format!(
+        "#define AHS_MAX_CALL_DEPTH {}",
+        crate::limits::MAX_CALL_DEPTH
+    )));
+    assert!(runtime.contains(&format!(
+        "#define AHS_MAX_LOOP_ITERATIONS {}",
+        crate::limits::MAX_LOOP_ITERATIONS
+    )));
 }

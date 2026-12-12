@@ -6,8 +6,8 @@
 //!
 //! * `print` output, `Return value` of the entry function, error message text, exit status;
 //! * checked 64-bit arithmetic (`Integer overflow`, `Division by zero`, `Modulo by zero`);
-//! * the interpreter's resource limits: call depth 64, 100 000 iterations per loop execution
-//!   and the evaluation-nesting limit of 400 (see "Bail-out" below).
+//! * the shared resource limits of `limits.rs`: call depth 64, 100 000 iterations per loop
+//!   execution and the evaluation-nesting limit of 400 (see "Bail-out" below).
 //!
 //! # Subset
 //!
@@ -55,12 +55,12 @@ use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
-/// Maximum function-call nesting (same as the interpreter).
-const MAX_CALL_DEPTH: i64 = 64;
-/// Maximum iterations of one loop execution (same as the interpreter).
-const MAX_LOOP_ITERATIONS: i64 = 100_000;
-/// Maximum simultaneously active evaluations (same as the interpreter).
-const MAX_EVAL_DEPTH: i64 = 400;
+/// Maximum function-call nesting (the shared profile, `limits.rs`).
+const MAX_CALL_DEPTH: i64 = crate::limits::MAX_CALL_DEPTH as i64;
+/// Maximum iterations of one loop execution (the shared profile).
+const MAX_LOOP_ITERATIONS: i64 = crate::limits::MAX_LOOP_ITERATIONS as i64;
+/// Maximum simultaneously active evaluations (the shared profile).
+const MAX_EVAL_DEPTH: i64 = crate::limits::MAX_EVAL_DEPTH as i64;
 /// Error code used by generated code to abandon the run (see the module docs).
 const BAIL_CODE: u64 = u64::MAX;
 
@@ -1173,12 +1173,12 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         let exit = self.b.create_block();
         self.b.ins().jump(header, &[]);
         self.b.switch_to_block(header);
-        // The interpreter checks the limit before evaluating the condition.
-        self.loop_limit_check(count);
+        // As in the interpreter, only an iteration beyond the limit (condition true) fails.
         let c = self.cond(cond)?;
         self.b.ins().brif(c, body_b, &[], exit, &[]);
         self.b.switch_to_block(body_b);
         self.terminated = false;
+        self.loop_limit_check(count);
         self.bump(count);
         self.scoped(body, false, HashMap::new())?;
         if !self.terminated {

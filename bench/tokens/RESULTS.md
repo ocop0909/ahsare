@@ -35,6 +35,15 @@ A ratio below 1.00 means Ahsare needs fewer tokens. The geometric mean weights e
 | Rust | 27 | 984 | 2070 | 0.48x | 0.45x | 27 of 27 |
 | C | 27 | 984 | 3376 | 0.29x | 0.27x | 27 of 27 |
 
+## Ablation: the formatter's number rule (`o200k_base`)
+
+`ahsare fmt` writes `[5,2,9]`, not `[5, 2, 9]`, because neither tokenizer has a token joining a space with a digit. This is the one formatting rule chosen for tokens, so it is measured on its own: the second row restores the space after every comma that precedes a number (code and interpolations only).
+
+| Ahsare sources | Tasks | Ahsare tokens | Python tokens | Ratio |
+| :--- | ---: | ---: | ---: | ---: |
+| as formatted | 28 | 1039 | 1497 | 0.69x |
+| number rule off | 28 | 1083 | 1497 | 0.72x |
+
 ## Tokens per task (`o200k_base`)
 
 `-` marks a task the language cannot express (see below); the smallest count in a row is bold.

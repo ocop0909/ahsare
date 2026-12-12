@@ -217,3 +217,14 @@ class MeasureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class SpacedNumbersTests(unittest.TestCase):
+    def test_restores_the_space_before_numbers_in_code_only(self):
+        self.assertEqual(tb.spaced_numbers("[5,2,-9]"), "[5, 2, -9]")
+        self.assertEqual(tb.spaced_numbers('"a,1" + x'), '"a,1" + x')
+        self.assertEqual(tb.spaced_numbers("'a,1'"), "'a,1'")
+        self.assertEqual(tb.spaced_numbers("f(1,2) # x,3\n"), "f(1, 2) # x,3\n")
+        self.assertEqual(tb.spaced_numbers('"{f(1,2)} ,3"'), '"{f(1, 2)} ,3"')
+        self.assertEqual(tb.spaced_numbers("f(a,b)"), "f(a,b)")
+        self.assertEqual(tb.spaced_numbers('"x\\",1"'), '"x\\",1"')

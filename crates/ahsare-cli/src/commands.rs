@@ -40,12 +40,12 @@ pub fn print_help() {
         env!("CARGO_PKG_VERSION")
     );
     println!("Usage:");
-    println!("  ahsare run [--jit] <file.ahs>            Execute an Ahsare program");
+    println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
     println!(
-        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
+        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
     );
     println!(
-        "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run)"
+        "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only new and closed diagnostics)\n  ahsare profile                           Print the execution limits every engine enforces"
     );
     println!(
         "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)"
@@ -159,14 +159,52 @@ pub fn cmd_check(file_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Options of `ahsare check --json`.
+#[derive(Clone, Debug)]
+pub struct CheckJsonOptions {
+    /// `--native`: also analyse native compilation (runs the code generators).
+    pub native: bool,
+    /// `--max-errors N`: independent errors listed (default 3).
+    pub max_errors: usize,
+    /// `--since old.json`: print only what changed since that earlier report.
+    pub since: Option<String>,
+}
+
+impl Default for CheckJsonOptions {
+    fn default() -> Self {
+        Self {
+            native: false,
+            max_errors: 3,
+            since: None,
+        }
+    }
+}
+
 /// `ahsare check --json`: static check report on stdout (the program is not executed). Exits
-/// with an error when the report has diagnostics, after printing it.
-pub fn cmd_check_json(file_path: &str) -> Result<()> {
+/// with an error when the report has diagnostics, after printing it. A quick check does no
+/// code generation; `--native` adds the native-compilation analysis. With `--since old.json`
+/// only the new diagnostics, the closed ids and the unchanged count are printed.
+pub fn cmd_check_json(file_path: &str, opts: &CheckJsonOptions) -> Result<()> {
     if !Path::new(file_path).exists() {
         return Err(CliError::FileNotFound(file_path.to_string()));
     }
-    let report = ahsare_lang::check_report_file(Path::new(file_path));
-    let text = serde_json::to_string_pretty(&report)
+    let lang_opts = ahsare_lang::CheckOptions {
+        native: opts.native,
+        max_errors: opts.max_errors,
+    };
+    let report = ahsare_lang::check_report_file_with(Path::new(file_path), &lang_opts);
+    let shown = match &opts.since {
+        None => report.clone(),
+        Some(old) => {
+            let text = std::fs::read_to_string(old)
+                .map_err(|_| CliError::FileNotFound(old.to_string()))?;
+            let previous: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                CliError::InvalidArgs(format!("'{old}' is not a check report: {e}"))
+            })?;
+            ahsare_lang::diff_reports(&previous, &report)
+        }
+    };
+    let text = serde_json::to_string_pretty(&shown)
         .map_err(|e| CliError::InvalidArgs(format!("cannot encode the check report: {e}")))?;
     println!("{text}");
     if report["ok"] == serde_json::Value::Bool(true) {
@@ -178,8 +216,27 @@ pub fn cmd_check_json(file_path: &str) -> Result<()> {
     }
 }
 
+/// Options of `ahsare run`.
+#[derive(Clone, Copy, Debug)]
+pub struct RunOptions {
+    /// Print the entry function's non-Unit result as a final `Return value: ...` line.
+    /// `--no-return-value` turns it off, so stdout is exactly the program's own output.
+    pub show_return: bool,
+    /// `--require-jit`: fail instead of falling back to the interpreter.
+    pub require_jit: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            show_return: true,
+            require_jit: false,
+        }
+    }
+}
+
 /// Executes a general-purpose Ahsare program using the interpreter.
-pub fn cmd_run(file_path: &str) -> Result<()> {
+pub fn cmd_run(file_path: &str, opts: RunOptions) -> Result<()> {
     let bundle = load_program(file_path)?;
     let source = bundle.source.as_str();
     // Lines printed before a runtime error are shown before the error, as a native binary does.
@@ -226,7 +283,7 @@ pub fn cmd_run(file_path: &str) -> Result<()> {
         println!("{log}");
     }
 
-    if ret_val != Value::Unit {
+    if opts.show_return && ret_val != Value::Unit {
         println!("Return value: {}", format_observable_value(&ret_val));
     }
     Ok(())
@@ -237,7 +294,12 @@ pub fn cmd_run(file_path: &str) -> Result<()> {
 /// A program outside the JIT subset (see [`ahsare_lang::jit_run`]) falls back to the
 /// interpreter after one explanatory line on stderr. Output, errors and the `Return value`
 /// trailer are the interpreter's.
-pub fn cmd_run_jit(file_path: &str) -> Result<()> {
+///
+/// Every run prints one machine-readable line to stderr first, so automation that reads only
+/// stdout or the exit status can still tell a JIT run from a fallback:
+/// `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`.
+/// With `--require-jit` a fallback is an error (exit status 1) and the program does not run.
+pub fn cmd_run_jit(file_path: &str, opts: RunOptions) -> Result<()> {
     #[cfg(feature = "jit")]
     {
         use ahsare_lang::{jit_run, JitOutcome};
@@ -247,10 +309,20 @@ pub fn cmd_run_jit(file_path: &str) -> Result<()> {
         match jit_run(bundle.source.as_str(), file_path) {
             Err(e) => Err(CliError::Diagnostic(bundle.format_diagnostic(&e))),
             Ok(JitOutcome::Unsupported(reason)) => {
+                eprintln!("{}", backend_line("interpreter", None, Some(&reason)));
+                if opts.require_jit {
+                    return Err(CliError::Diagnostic(format!(
+                        "error: --require-jit: the JIT cannot compile this program: {reason}"
+                    )));
+                }
                 eprintln!("ahsare: --jit: {reason}; running on the interpreter");
-                cmd_run(file_path)
+                cmd_run(file_path, opts)
             }
             Ok(JitOutcome::Executed(run)) => {
+                eprintln!(
+                    "{}",
+                    backend_line("jit", Some(run.compile_time.as_micros()), None)
+                );
                 if std::env::var_os("AHSARE_JIT_TIMING").is_some_and(|v| v != "0") {
                     eprintln!(
                         "ahsare: jit: compiled in {:?}, ran in {:?}",
@@ -263,7 +335,7 @@ pub fn cmd_run_jit(file_path: &str) -> Result<()> {
                 if let Some(e) = run.error {
                     return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
                 }
-                if let Some(value) = run.return_value {
+                if let Some(value) = run.return_value.filter(|_| opts.show_return) {
                     println!("Return value: {value}");
                 }
                 Ok(())
@@ -272,12 +344,28 @@ pub fn cmd_run_jit(file_path: &str) -> Result<()> {
     }
     #[cfg(not(feature = "jit"))]
     {
-        eprintln!(
-            "ahsare: --jit: this build has no JIT (built without the `jit` feature); \
-             running on the interpreter"
-        );
-        cmd_run(file_path)
+        let reason = "this build has no JIT (built without the `jit` feature)";
+        eprintln!("{}", backend_line("interpreter", None, Some(reason)));
+        if opts.require_jit {
+            return Err(CliError::Diagnostic(format!(
+                "error: --require-jit: {reason}"
+            )));
+        }
+        eprintln!("ahsare: --jit: {reason}; running on the interpreter");
+        cmd_run(file_path, opts)
     }
+}
+
+/// The machine-readable backend line of `ahsare run --jit` (see [`cmd_run_jit`]).
+fn backend_line(actual: &str, compile_us: Option<u128>, reason: Option<&str>) -> String {
+    let mut line = format!("ahsare: backend requested=jit actual={actual}");
+    if let Some(us) = compile_us {
+        line.push_str(&format!(" compile_us={us}"));
+    }
+    if let Some(r) = reason {
+        line.push_str(&format!(" reason={:?}", r));
+    }
+    line
 }
 
 /// Compiles a general-purpose Ahsare source file to a standalone native binary (`-O3 -g`).
@@ -1463,7 +1551,7 @@ mod tests {
             let path = example_path(name);
             if path.exists() {
                 cmd_check(path.to_str().unwrap()).unwrap();
-                cmd_run(path.to_str().unwrap()).unwrap();
+                cmd_run(path.to_str().unwrap(), RunOptions::default()).unwrap();
             }
         }
     }
@@ -1479,7 +1567,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = cmd_run(bad_file.to_str().unwrap()).unwrap_err();
+        let err = cmd_run(bad_file.to_str().unwrap(), RunOptions::default()).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("error: dimension mismatch"), "got: {msg}");
         assert!(msg.contains("bad_units.ahs"), "got: {msg}");
@@ -1559,14 +1647,16 @@ mod tests {
             "fn alan(w, h):\n    return w * h\n",
         )
         .unwrap();
-        cmd_run(main.to_str().unwrap()).unwrap();
+        cmd_run(main.to_str().unwrap(), RunOptions::default()).unwrap();
         cmd_check(main.to_str().unwrap()).unwrap();
-        cmd_check_json(main.to_str().unwrap()).unwrap();
+        cmd_check_json(main.to_str().unwrap(), &CheckJsonOptions::default()).unwrap();
 
         std::fs::write(dir.join("lib/geo.ahs"), "fn alan(w, h):\n    return w *\n").unwrap();
-        let err = cmd_run(main.to_str().unwrap()).unwrap_err().to_string();
+        let err = cmd_run(main.to_str().unwrap(), RunOptions::default())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("geo.ahs:2"), "{err}");
-        assert!(cmd_check_json(main.to_str().unwrap()).is_err());
+        assert!(cmd_check_json(main.to_str().unwrap(), &CheckJsonOptions::default()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

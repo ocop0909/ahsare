@@ -15,12 +15,10 @@ use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
-const MAX_LOOP_ITERATIONS: usize = 100_000;
-const MAX_CALL_DEPTH: usize = 64;
-/// Maximum number of simultaneously active expression/statement evaluations (across nested
-/// calls). Bounds native stack usage: the call-depth limit alone is not enough, because every
-/// active call may itself sit deep inside a nested expression.
-const MAX_EVAL_DEPTH: usize = 400;
+// The shared execution profile (see `limits.rs`). The expression-nesting limit bounds native
+// stack usage: the call-depth limit alone is not enough, because every active call may itself
+// sit deep inside a nested expression.
+use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
 
 #[derive(Copy, Clone)]
 struct ExecCtx<'a> {
@@ -825,14 +823,16 @@ impl AhsareInterpreter {
     ) -> Result<ControlFlow, LangError> {
         let mut iterations = 0usize;
         loop {
+            let c = self.eval_expr_ctx(cond, scopes, depth, ctx)?.as_bool()?;
+            if !c {
+                break;
+            }
+            // Like `for`: the body runs at most MAX_LOOP_ITERATIONS times, and only an
+            // iteration beyond that fails.
             if iterations >= MAX_LOOP_ITERATIONS {
                 return Err(LangError::RuntimeError(format!(
                     "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
                 )));
-            }
-            let c = self.eval_expr_ctx(cond, scopes, depth, ctx)?.as_bool()?;
-            if !c {
-                break;
             }
             iterations += 1;
             scopes.push(HashMap::new());

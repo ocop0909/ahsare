@@ -250,6 +250,58 @@ class SourceStats:
     tokens: Mapping[str, int]
     chars: int
     lines: int
+    # Ahsare only: tokens with the formatter's number rule turned off (see `spaced_numbers`).
+    tokens_spaced: Optional[Mapping[str, int]] = None
+
+
+def spaced_numbers(source: str) -> str:
+    """Undoes `ahsare fmt`'s one tokenizer-motivated rule: puts back the space after a comma
+    that precedes a number (`[5,2,-9]` -> `[5, 2, -9]`) in code and string interpolations, not
+    in string text or comments. Used for the ablation row of the report."""
+    out = []
+    i, n = 0, len(source)
+    mode = "code"  # code | dq (double-quoted text) | sq (single-quoted raw) | comment
+    depth = 0  # brace depth of an interpolation inside a double-quoted string
+    while i < n:
+        c = source[i]
+        if mode == "comment":
+            if c == "\n":
+                mode = "code" if depth == 0 else "dq"
+            out.append(c)
+        elif mode == "sq":
+            if c == "'":
+                mode = "code"
+            out.append(c)
+        elif mode == "dq" and depth == 0:
+            if c == "\\" and i + 1 < n:
+                out.append(source[i : i + 2])
+                i += 2
+                continue
+            if c == '"':
+                mode = "code"
+            elif c == "{":
+                depth = 1
+            out.append(c)
+        else:
+            # code, or code inside an interpolation
+            if mode == "dq":
+                if c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+            elif c == '"':
+                mode = "dq"
+            elif c == "'":
+                mode = "sq"
+            elif c == "#":
+                mode = "comment"
+            out.append(c)
+            if c == ",":
+                rest = source[i + 1 : i + 3]
+                if rest[:1].isdigit() or (rest[:1] == "-" and rest[1:2].isdigit()):
+                    out.append(" ")
+        i += 1
+    return "".join(out)
 
 
 def measure(tasks: Sequence[Task], counters: Mapping[str, Callable[[str], int]]):
@@ -258,10 +310,15 @@ def measure(tasks: Sequence[Task], counters: Mapping[str, Callable[[str], int]])
         per_lang = {}
         for lang_key, source in task.sources.items():
             text = source.read_text(encoding="utf-8")
+            spaced = None
+            if lang_key == "ahsare":
+                alt = spaced_numbers(text)
+                spaced = {name: count(alt) for name, count in counters.items()}
             per_lang[lang_key] = SourceStats(
                 tokens={name: count(text) for name, count in counters.items()},
                 chars=len(text),
                 lines=sum(1 for line in text.splitlines() if line.strip()),
+                tokens_spaced=spaced,
             )
         stats[task.name] = per_lang
     return stats
@@ -302,7 +359,23 @@ def summarize(tasks: Sequence[Task], stats, languages: Sequence[Language], encod
                 entry["geomean_ratio"][e] = geometric_mean([x / y for x, y in zip(a, o)]) if shared else None
                 entry["shorter"][e] = sum(1 for x, y in zip(a, o) if x < y)
             pairwise[other] = entry
-    return {"coverage": coverage, "common": common, "totals": totals, "pairwise": pairwise}
+    ablation = None
+    if "ahsare" in keys and BASELINE in keys:
+        shared = [t.name for t in tasks if "ahsare" in t.sources and BASELINE in t.sources]
+        if shared and all(stats[n]["ahsare"].tokens_spaced for n in shared):
+            ablation = {
+                "tasks": len(shared),
+                "formatted": {e: sum(stats[n]["ahsare"].tokens[e] for n in shared) for e in encodings},
+                "spaced": {e: sum(stats[n]["ahsare"].tokens_spaced[e] for n in shared) for e in encodings},
+                "baseline": {e: sum(stats[n][BASELINE].tokens[e] for n in shared) for e in encodings},
+            }
+    return {
+        "coverage": coverage,
+        "common": common,
+        "totals": totals,
+        "pairwise": pairwise,
+        "ablation": ablation,
+    }
 
 
 def _ratio(value: int, base: int) -> str:
@@ -372,6 +445,25 @@ def render_report(tasks, stats, summary, languages: Sequence[Language], encoding
                 f"{_ratio(p['ahsare'][primary], p['other'][primary])} | "
                 f"{'n/a' if gm is None else f'{gm:.2f}x'} | {p['shorter'][primary]} of {p['tasks']} |"
             )
+
+    ab = summary.get("ablation")
+    if ab:
+        out += [
+            "",
+            f"## Ablation: the formatter's number rule (`{primary}`)",
+            "",
+            "`ahsare fmt` writes `[5,2,9]`, not `[5, 2, 9]`, because neither tokenizer has a token "
+            "joining a space with a digit. This is the one formatting rule chosen for tokens, so "
+            "it is measured on its own: the second row restores the space after every comma that "
+            "precedes a number (code and interpolations only).",
+            "",
+            "| Ahsare sources | Tasks | Ahsare tokens | Python tokens | Ratio |",
+            "| :--- | ---: | ---: | ---: | ---: |",
+            f"| as formatted | {ab['tasks']} | {ab['formatted'][primary]} | {ab['baseline'][primary]} | "
+            f"{_ratio(ab['formatted'][primary], ab['baseline'][primary])} |",
+            f"| number rule off | {ab['tasks']} | {ab['spaced'][primary]} | {ab['baseline'][primary]} | "
+            f"{_ratio(ab['spaced'][primary], ab['baseline'][primary])} |",
+        ]
 
     out += [
         "",

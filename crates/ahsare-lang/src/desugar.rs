@@ -39,32 +39,124 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     Ok(())
 }
 
-/// Built-in functions whose result a call line shows (pure library functions).
-const SHOWN_BUILTINS: &[&str] = &[
-    "abs",
-    "min",
-    "max",
-    "json_encode",
-    "json_decode",
-    "file_read",
-];
+/// Built-in functions whose result a call line shows (pure library functions). Effects are not
+/// here: reading a file and printing it are separate decisions (`print(file_read(p))`).
+const SHOWN_BUILTINS: &[&str] = &["abs", "min", "max", "json_encode", "json_decode"];
+
+/// Whether `stmts` contain a `return <value>` anywhere (nested blocks included).
+fn returns_a_value(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Return { value, .. } => value.is_some(),
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => returns_a_value(then_body) || returns_a_value(else_body),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => returns_a_value(body),
+        Stmt::Try { body, handler, .. } => returns_a_value(body) || returns_a_value(handler),
+        _ => false,
+    })
+}
+
+/// Functions whose run writes to standard output, directly (a `print` or a value line that
+/// prints) or through a function they call. `returns` are the functions that return a value:
+/// a value line calling one of them prints its result.
+fn output_writers(program: &Program, returns: &HashSet<String>) -> HashSet<String> {
+    struct Facts {
+        direct: bool,
+        callees: HashSet<String>,
+        shown_calls: HashSet<String>,
+    }
+    let mut facts: HashMap<String, Facts> = HashMap::new();
+    for func in &program.functions {
+        let mut body = func.body.clone();
+        let mut direct = false;
+        let mut callees = HashSet::new();
+        let mut shown_calls = HashSet::new();
+        walk_stmts(&mut body, &mut |e| match e {
+            Expr::Print { .. } => direct = true,
+            Expr::Call { name, args, .. } if name == SHOW_MARK => match args.first() {
+                Some(Expr::Call { name: inner, .. }) => {
+                    shown_calls.insert(inner.clone());
+                    if stdlib::is_stdlib_function(inner) || SHOWN_BUILTINS.contains(&inner.as_str())
+                    {
+                        direct = true;
+                    }
+                }
+                Some(Expr::MethodCall { method, .. }) => {
+                    if !stdlib::is_mutating_list_method(method) {
+                        direct = true;
+                    }
+                }
+                Some(_) => direct = true,
+                None => {}
+            },
+            Expr::Call { name, .. } => {
+                if matches!(name.as_str(), "print" | "yaz") {
+                    direct = true;
+                }
+                callees.insert(name.clone());
+            }
+            _ => {}
+        });
+        facts.insert(
+            func.name.clone(),
+            Facts {
+                direct,
+                callees,
+                shown_calls,
+            },
+        );
+    }
+    let mut writers: HashSet<String> = facts
+        .iter()
+        .filter(|(_, f)| f.direct)
+        .map(|(n, _)| n.clone())
+        .collect();
+    loop {
+        let more: Vec<String> = facts
+            .iter()
+            .filter(|(n, _)| !writers.contains(*n))
+            .filter(|(_, f)| {
+                f.callees.iter().any(|c| writers.contains(c))
+                    || f.shown_calls.iter().any(|c| returns.contains(c))
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        if more.is_empty() {
+            return writers;
+        }
+        writers.extend(more);
+    }
+}
 
 /// Decides for every value line whether it prints. Anything but a call does. So does a call of
-/// a pure built-in function or method, or of a value function (`fn f(x) = value`, whose body is
-/// one `return`). A call of a block function, `print`, an effect (files, network, tables) or a
-/// list mutation (`push`, `pop`, ...) runs without printing.
+/// a pure built-in function or method, or of a value function: one that returns a value
+/// (`f(x) = value`, or a block with `return value`) and writes no output of its own. The
+/// decision depends on the function's contract, not on the shape of its body, so a
+/// behaviour-preserving refactor of the body (adding a local, splitting a line, an early
+/// return) never changes what the calling line prints. A call of a procedure (no
+/// `return value`, or one that prints), `print`, an effect (files, network, tables) or a list
+/// mutation (`push`, `pop`, ...) runs without printing its result.
 fn resolve_shows(program: &mut Program, value_dispatchers: &HashSet<String>) {
     let user_fns: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
-    let value_fns: HashSet<String> = program
+    let returns: HashSet<String> = program
         .functions
         .iter()
         .filter(|f| {
-            matches!(f.body.as_slice(), [Stmt::Return { value: Some(_), .. }])
-                || f.name.starts_with(FALLBACK_FN_PREFIX)
+            if f.name.starts_with("__m_") {
+                // Methods: value methods (`name(..) = value`) compute a value; block methods
+                // return the updated record and their calls are assignments.
+                matches!(f.body.as_slice(), [Stmt::Return { value: Some(_), .. }])
+            } else {
+                returns_a_value(&f.body)
+            }
         })
         .map(|f| f.name.clone())
         .chain(value_dispatchers.iter().cloned())
         .collect();
+    let writers = output_writers(program, &returns);
+    let value_fns: HashSet<String> = returns.difference(&writers).cloned().collect();
     let decide = |stmt: &mut Stmt| {
         let Stmt::Expr { expr, line } = stmt else {
             return;
@@ -334,7 +426,7 @@ fn walk_ui(stmts: &mut [UiStmt], f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-fn walk_stmts(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn walk_stmts(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     for s in stmts {
         match s {
             Stmt::Let { value, .. }
@@ -386,7 +478,7 @@ fn walk_stmts(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-fn walk_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn walk_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match e {
         Expr::IntLit(..)
         | Expr::FloatLit(..)
@@ -496,6 +588,56 @@ fn lift_fallbacks(program: &mut Program) {
     program.functions = functions;
 }
 
+/// The error a lifted `a else b` inspects before falling back.
+const ELSE_ERR_VAR: &str = "__else_err";
+
+/// Errors `a else b` never turns into `b`; they propagate unchanged. `else` recovers from
+/// value errors (division by zero, a missing key, an index out of range, a failed conversion
+/// or parse, an error the program raises). It does not hide arithmetic overflow, the resource
+/// limits of `limits.rs`, size limits, running out of memory or a failed file operation:
+/// turning those into a default value would report a wrong cause or lose data silently.
+/// (Secret leaks and capability violations are never catchable at all.)
+pub(crate) const UNRECOVERABLE_ERRORS: &[&str] = &[
+    "overflow",
+    "Maximum call depth",
+    "Loop iteration limit",
+    "Evaluation nesting too deep",
+    "exceeds limit",
+    "would exceed",
+    "(limit ",
+    "too many",
+    "too long",
+    "too deep",
+    "out of memory",
+    "file_read failed",
+    "file_write failed",
+];
+
+/// `not (err.contains("overflow") or err.contains(...) ...)`.
+fn recoverable_check(line: usize) -> Expr {
+    let contains = |pat: &str| Expr::MethodCall {
+        target: Box::new(Expr::Var(ELSE_ERR_VAR.to_string(), line)),
+        method: "contains".into(),
+        args: vec![Expr::StrLit(pat.to_string(), line)],
+        line,
+    };
+    let any = UNRECOVERABLE_ERRORS
+        .iter()
+        .map(|p| contains(p))
+        .reduce(|a, b| Expr::Binary {
+            op: BinOp::Or,
+            left: Box::new(a),
+            right: Box::new(b),
+            line,
+        })
+        .unwrap_or(Expr::BoolLit(false, line));
+    Expr::Unary {
+        op: UnaryOp::Not,
+        expr: Box::new(any),
+        line,
+    }
+}
+
 fn lift_one(e: &mut Expr, caps: CapabilityMask, lifted: &mut Vec<FnDecl>, counter: &mut usize) {
     let Expr::Call { name, args, line } = e else {
         return;
@@ -528,11 +670,22 @@ fn lift_one(e: &mut Expr, caps: CapabilityMask, lifted: &mut Vec<FnDecl>, counte
                 value: Some(value),
                 line,
             }],
-            err_name: None,
-            handler: vec![Stmt::Return {
-                value: Some(fallback),
-                line,
-            }],
+            err_name: Some(ELSE_ERR_VAR.to_string()),
+            handler: vec![
+                Stmt::If {
+                    cond: recoverable_check(line),
+                    then_body: vec![Stmt::Return {
+                        value: Some(fallback),
+                        line,
+                    }],
+                    else_body: Vec::new(),
+                    line,
+                },
+                Stmt::Raise {
+                    value: Expr::Var(ELSE_ERR_VAR.to_string(), line),
+                    line,
+                },
+            ],
             line,
         }],
         line,
