@@ -1,0 +1,132 @@
+//! The MCP server and the CLI must describe the same program and the same build identically.
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn ahsare(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ahsare"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("ahsare runs")
+}
+
+/// Sends `requests` to `ahsare mcp` (one per line) and returns the responses.
+fn mcp(root: &Path, requests: &[Value]) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ahsare"))
+        .arg("mcp")
+        .env("AHSARE_MCP_ROOT", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("ahsare mcp starts");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for r in requests {
+            writeln!(stdin, "{r}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn ids(report: &Value) -> Vec<String> {
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn project(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ahsare_mcp_cli_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("lib/geo.ahs"),
+        "fn alan(x):\n    return x * nope\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ahs"),
+        "al \"lib/geo\"\nprint(geo.alan(2))\nprint(zz)\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn cli_and_mcp_give_the_same_diagnostic_ids_from_any_directory() {
+    let dir = project("ids");
+    let local = ahsare(&dir, &["check", "main.ahs", "--json"]);
+    let local: Value = serde_json::from_slice(&local.stdout).unwrap();
+    let expected = ids(&local);
+    assert_eq!(expected.len(), 3, "{local}");
+
+    // The same program by its absolute path, from another directory.
+    let abs = dir.join("main.ahs");
+    let elsewhere = ahsare(
+        &std::env::temp_dir(),
+        &["check", abs.to_str().unwrap(), "--json"],
+    );
+    let elsewhere: Value = serde_json::from_slice(&elsewhere.stdout).unwrap();
+    assert_eq!(ids(&elsewhere), expected);
+
+    let source = std::fs::read_to_string(&abs).unwrap();
+    let responses = mcp(
+        &dir,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "ahsare_check_program", "arguments": {"path": "main.ahs"}}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "ahsare_check_program", "arguments": {"source": "print(zz)\n"}}}),
+        ],
+    );
+    let by_path = &responses[0]["result"]["structuredContent"];
+    assert_eq!(ids(by_path), expected, "{by_path}");
+    let by_source = &responses[1]["result"]["structuredContent"];
+    let cli_single = {
+        let d = std::env::temp_dir().join(format!("ahsare_mcp_cli_single_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("main.ahs"), "print(zz)\n").unwrap();
+        let out = ahsare(&d, &["check", "main.ahs", "--json"]);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(ids(by_source), ids(&cli_single));
+    assert!(source.contains("zz"));
+}
+
+#[test]
+fn version_json_and_mcp_capabilities_name_the_same_build() {
+    let dir = project("caps");
+    let line = String::from_utf8(ahsare(&dir, &["version"]).stdout).unwrap();
+    let out = ahsare(&dir, &["version", "--json"]);
+    assert!(out.status.success());
+    let caps: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(caps["schema"], "ahsare.capabilities.v1");
+    let commit = caps["commit"].as_str().unwrap();
+    assert!(
+        line.contains(&format!("(commit {commit})")),
+        "{line} vs {commit}"
+    );
+    let responses = mcp(
+        &dir,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "ahsare_capabilities", "arguments": {}}}),
+        ],
+    );
+    let served = &responses[0]["result"]["structuredContent"];
+    assert_eq!(served["commit"], caps["commit"]);
+    assert_eq!(served["check_report_version"], caps["check_report_version"]);
+    assert_eq!(served["engines"]["jit"], caps["engines"]["jit"]);
+
+    let bad = ahsare(&dir, &["version", "--yaml"]);
+    assert!(!bad.status.success());
+}

@@ -15,6 +15,7 @@ const DOCUMENTS: &[&str] = &[
     "docs/SPECIFICATION.md",
     "docs/VISION.md",
     "docs/GOOD_FIRST_ISSUES.md",
+    "docs/AGENT_GUIDE.md",
     "scripts/install.sh",
 ];
 

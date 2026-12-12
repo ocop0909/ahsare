@@ -91,4 +91,4 @@ cargo run --release -p ahsare-cli -- bench --batch 8 --dim 256 --hidden 512 --ra
 - Token counts: the DSL is shorter than a low-level Triton/packing reference but longer than concise high-level PyTorch; the tool prints both.
 
 ### MCP server
-`ahsare mcp` starts a stdio JSON-RPC MCP server with 4 tools. It only reads `.safetensors` files below `AHSARE_MCP_ROOT` (default: the current directory); see [SECURITY.md](../SECURITY.md) for its limits.
+`ahsare mcp` starts a stdio JSON-RPC MCP server with 6 tools: `ahsare_capabilities`, `ahsare_check_program` (the same static report as `check --json`; no tool runs a program) and four AI-DSL/quantization tools. It only reads `.ahs` and `.safetensors` files below `AHSARE_MCP_ROOT` (default: the current directory); see [SECURITY.md](../SECURITY.md) for its limits. For agents, start with [AGENT_GUIDE.md](AGENT_GUIDE.md).

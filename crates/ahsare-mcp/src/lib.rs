@@ -3,6 +3,11 @@
 //! Every request is bounded: input lines, kernel sources, tensor sizes, file sizes and the
 //! wall-clock time of the benchmark tool all have limits, and file access is confined to
 //! `AHSARE_MCP_ROOT`. See [`McpLimits`].
+//!
+//! Two tools serve general Ahsare programs: `ahsare_capabilities` says which build answers
+//! and what it supports, and `ahsare_check_program` returns the same static check report as
+//! `ahsare check --json`, with the same diagnostic ids. Both also return the JSON as
+//! `structuredContent`. No tool runs a program.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
@@ -11,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ahsare_ai_dsl::{
-    compare_tokens, compute_error_metrics, emit_bare_metal_c, lower_to_ir, parse_ai_kernel,
-    verify_shapes, PYTORCH_FFN_REF,
+    compute_error_metrics, emit_bare_metal_c, estimate_kernel_tokens, lower_to_ir, parse_ai_kernel,
+    verify_shapes,
 };
 use ahsare_gpu::{emit_cuda_kernel, emit_wgsl_shader};
 use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32, LowRankMat};
@@ -21,6 +26,28 @@ use serde_json::{json, Value};
 
 /// MCP protocol version supported by this server.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Every tool this server offers, in `tools/list` order.
+pub const TOOL_NAMES: [&str; 6] = [
+    "ahsare_capabilities",
+    "ahsare_check_program",
+    "ahsare_verify_kernel",
+    "ahsare_compile_kernel",
+    "ahsare_benchmark_matrix",
+    "ahsare_quantize_safetensors",
+];
+
+static BUILD_COMMIT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Records the git commit of the binary that hosts the server, reported by
+/// `ahsare_capabilities` (`unknown` until set).
+pub fn set_build_commit(commit: &'static str) {
+    let _ = BUILD_COMMIT.set(commit);
+}
+
+fn build_commit() -> &'static str {
+    BUILD_COMMIT.get().copied().unwrap_or("unknown")
+}
 
 /// Resource limits and sandboxing bounds enforced by the Ahsare MCP server.
 pub struct McpLimits;
@@ -41,6 +68,8 @@ impl McpLimits {
     pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
     /// Maximum length of an AI-DSL kernel source passed to a tool, in bytes (64 KiB).
     pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+    /// Most independent errors `ahsare_check_program` lists.
+    pub const MAX_CHECK_ERRORS: u64 = 50;
     /// Wall-clock budget for the timed loops of `ahsare_benchmark_matrix`, in milliseconds.
     pub const BENCH_BUDGET_MS: u64 = 10_000;
 
@@ -293,6 +322,14 @@ fn mcp_tool_result(text: String, is_error: bool) -> Value {
     })
 }
 
+/// A tool result whose JSON is also returned as `structuredContent`.
+fn mcp_structured_result(summary: &str, data: Value) -> Value {
+    let pretty = serde_json::to_string_pretty(&data).expect("JSON values serialize");
+    let mut result = mcp_tool_result(format!("{summary}\n{pretty}"), false);
+    result["structuredContent"] = data;
+    result
+}
+
 fn handle_initialize(id: Value) -> String {
     let result = json!({
         "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -311,8 +348,27 @@ fn handle_tools_list(id: Value) -> String {
     let result = json!({
         "tools": [
             {
+                "name": "ahsare_capabilities",
+                "description": "Reports which Ahsare build answers (version, git commit), the check report version it writes, the engines available here (interpreter, JIT, native via clang), the execution limits and the semantics that differ from Python. Call it first. Schema ahsare.capabilities.v1, also in structuredContent.",
+                "inputSchema": { "type": "object", "properties": {} },
+            },
+            {
+                "name": "ahsare_check_program",
+                "description": "Statically checks a general Ahsare program without running it and returns the same JSON report as `ahsare check --json` (kind snapshot, report_version, diagnostics with stable ids, complete, truncated). Pass `source` (with an optional `file` name, default main.ahs) or `path` of a .ahs file inside AHSARE_MCP_ROOT (its imports are resolved and must stay inside the root). A report with errors is a successful tool call: read `ok` and `diagnostics`, not isError.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "source": { "type": "string", "description": "Program source text" },
+                        "file": { "type": "string", "description": "File name for `source`, used in diagnostics and ids (default main.ahs)" },
+                        "path": { "type": "string", "description": "Relative path of a .ahs file inside AHSARE_MCP_ROOT, instead of source" },
+                        "native": { "type": "boolean", "description": "Also analyse native compilation (default false)" },
+                        "max_errors": { "type": "integer", "minimum": 1, "maximum": McpLimits::MAX_CHECK_ERRORS, "description": "Independent errors listed (default 3)" },
+                    },
+                },
+            },
+            {
                 "name": "ahsare_verify_kernel",
-                "description": "Parses Ahsare AI-DSL kernel, proves symbolic tensor shapes, computes subword token savings vs PyTorch/Triton, and reports tile SRAM footprint.",
+                "description": "Parses an Ahsare AI-DSL kernel, proves symbolic tensor shapes and reports the tile SRAM footprint. Token numbers are heuristic estimates, not tokenizer measurements; a savings figure (signed: negative is an overhead) is given only for a kernel that computes the reference FFN (rms -> w1 -> silu -> w2).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -415,6 +471,8 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
     };
 
     let tool_res = match tool_name {
+        "ahsare_capabilities" => tool_capabilities(),
+        "ahsare_check_program" => tool_check_program(args),
         "ahsare_verify_kernel" => tool_verify_kernel(args),
         "ahsare_compile_kernel" => tool_compile_kernel(args),
         "ahsare_benchmark_matrix" => tool_benchmark_matrix(args),
@@ -425,6 +483,148 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
     };
 
     jsonrpc_ok(id, tool_res)
+}
+
+fn tool_capabilities() -> Value {
+    let mut caps = ahsare_lang::capabilities(build_commit());
+    caps["mcp_protocol_version"] = json!(MCP_PROTOCOL_VERSION);
+    caps["mcp_tools"] = json!(TOOL_NAMES);
+    caps["runs_programs"] = json!(false);
+    let summary = format!(
+        "ahsare {} (commit {}), check report v{}",
+        env!("CARGO_PKG_VERSION"),
+        build_commit(),
+        ahsare_lang::CHECK_REPORT_VERSION
+    );
+    mcp_structured_result(&summary, caps)
+}
+
+fn tool_check_program(args: &Value) -> Value {
+    match resolve_allowed_root() {
+        Ok(root) => tool_check_program_in(&root, args),
+        Err(e) if args.get("path").is_some() => mcp_tool_result(e, true),
+        // A source check reads no file, so it needs no root.
+        Err(_) => tool_check_program_in(Path::new(""), args),
+    }
+}
+
+/// `ahsare_check_program` with `canon_root` as the sandbox for `path`.
+fn tool_check_program_in(canon_root: &Path, args: &Value) -> Value {
+    let native = match args.get("native") {
+        None => false,
+        Some(v) => match v.as_bool() {
+            Some(b) => b,
+            None => return mcp_tool_result("Argument 'native' must be a boolean".into(), true),
+        },
+    };
+    let max_errors = match args.get("max_errors") {
+        None => 3,
+        Some(v) => match v.as_u64() {
+            Some(n) if (1..=McpLimits::MAX_CHECK_ERRORS).contains(&n) => n as usize,
+            _ => {
+                return mcp_tool_result(
+                    format!(
+                        "Argument 'max_errors' must be an integer from 1 to {}",
+                        McpLimits::MAX_CHECK_ERRORS
+                    ),
+                    true,
+                )
+            }
+        },
+    };
+    let opts = ahsare_lang::CheckOptions { native, max_errors };
+    let report = match (args.get("source"), args.get("path")) {
+        (Some(_), Some(_)) => {
+            return mcp_tool_result("Pass either 'source' or 'path', not both".into(), true)
+        }
+        (None, None) => {
+            return mcp_tool_result("Missing argument: 'source' or 'path'".into(), true)
+        }
+        (Some(source), None) => {
+            let Some(source) = source.as_str() else {
+                return mcp_tool_result("Argument 'source' must be a string".into(), true);
+            };
+            if let Err(msg) = check_source_size(source) {
+                return mcp_tool_result(msg, true);
+            }
+            let file = match args.get("file") {
+                None => "main.ahs",
+                Some(f) => match f.as_str().filter(|f| !f.trim().is_empty()) {
+                    Some(f) => f,
+                    None => {
+                        return mcp_tool_result(
+                            "Argument 'file' must be a non-empty string".into(),
+                            true,
+                        )
+                    }
+                },
+            };
+            ahsare_lang::check_report_with(source, file, &opts)
+        }
+        (None, Some(path)) => {
+            let Some(path) = path.as_str() else {
+                return mcp_tool_result("Argument 'path' must be a string".into(), true);
+            };
+            match check_program_file(canon_root, path, &opts) {
+                Ok(report) => report,
+                Err(e) => return mcp_tool_result(e, true),
+            }
+        }
+    };
+    let summary = format!(
+        "check ok={} complete={} errors={} warnings={} (program not run)",
+        report["ok"], report["complete"], report["counts"]["errors"], report["counts"]["warnings"]
+    );
+    mcp_structured_result(&summary, report)
+}
+
+/// Checks the `.ahs` file `raw_path` inside `canon_root`. The file and every module it imports
+/// must lie inside the root; otherwise no report is returned.
+fn check_program_file(
+    canon_root: &Path,
+    raw_path: &str,
+    opts: &ahsare_lang::CheckOptions,
+) -> Result<Value, String> {
+    const DENIED: &str = "Access denied: the program must lie inside AHSARE_MCP_ROOT";
+    let relative = Path::new(raw_path);
+    if relative.is_absolute()
+        || relative.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(DENIED.into());
+    }
+    if relative.extension().and_then(|e| e.to_str()) != Some("ahs") {
+        return Err("Argument 'path' must name a .ahs file".into());
+    }
+    let canon = std::fs::canonicalize(canon_root.join(relative))
+        .map_err(|_| "Program file not found inside AHSARE_MCP_ROOT".to_string())?;
+    if !canon.starts_with(canon_root) || !canon.is_file() {
+        return Err(DENIED.into());
+    }
+    let size = std::fs::metadata(&canon)
+        .map(|m| m.len())
+        .unwrap_or(u64::MAX);
+    if size > McpLimits::MAX_SOURCE_BYTES as u64 {
+        return Err(format!(
+            "Program file ({size} bytes) exceeds maximum limit {} bytes",
+            McpLimits::MAX_SOURCE_BYTES
+        ));
+    }
+    let report = ahsare_lang::check_report_file_with(&canon, opts);
+    let inside = |f: &Value| {
+        f.as_str()
+            .and_then(|f| std::fs::canonicalize(f).ok())
+            .is_some_and(|f| f.starts_with(canon_root))
+    };
+    let files = report["files"].as_array().cloned().unwrap_or_default();
+    if !files.iter().all(inside) {
+        return Err("Access denied: the program imports a file outside AHSARE_MCP_ROOT".into());
+    }
+    Ok(report)
 }
 
 fn tool_verify_kernel(args: &Value) -> Value {
@@ -447,11 +647,11 @@ fn tool_verify_kernel(args: &Value) -> Value {
     };
     // Shapes alone do not make a kernel executable: dtype and weight-usage rules are
     // enforced when the pipeline is lowered to the tensor IR.
-    if let Err(e) = lower_to_ir(&kernel) {
-        return mcp_tool_result(format!("Kernel semantics error: {e}"), true);
-    }
-
-    let tokens = compare_tokens(PYTORCH_FFN_REF, source);
+    let ir = match lower_to_ir(&kernel) {
+        Ok(ir) => ir,
+        Err(e) => return mcp_tool_result(format!("Kernel semantics error: {e}"), true),
+    };
+    let tokens = estimate_kernel_tokens(&ir, source);
     let tile_sram_bytes = kernel.tile_size * std::mem::size_of::<f32>();
 
     let mut text = String::new();
@@ -466,23 +666,37 @@ fn tool_verify_kernel(args: &Value) -> Value {
         kernel.bare, kernel.noalloc, kernel.tile_size, tile_sram_bytes
     );
     let _ = writeln!(text, "Symbolic Dims: [{}]", kernel.symbolic_dims.join(", "));
-    let _ = writeln!(
-        text,
-        "Token Savings vs PyTorch/Triton: triton={} tokens, highlevel_pytorch={} tokens, ahsare={} tokens, saved_vs_triton={} ({:.2}%), vs_highlevel={:.2}%",
-        tokens.pytorch_tokens,
-        tokens.pytorch_highlevel_tokens,
-        tokens.ahsare_tokens,
-        tokens.saved_tokens,
-        tokens.savings_percent,
-        tokens.savings_vs_highlevel_percent
-    );
+    let _ = writeln!(text, "{}", tokens.describe());
     let _ = writeln!(text, "Symbolic Proof Stages ({}):", proof.steps.len());
     for (idx, step) in proof.steps.iter().enumerate() {
         let _ = writeln!(text, "  {}. {}", idx + 1, step);
     }
     let _ = write!(text, "Proof Hash: {}", hex_encode(&proof.proof_hash));
 
-    mcp_tool_result(text, false)
+    let reference = tokens.reference.as_ref().map(|r| {
+        json!({
+            "id": ahsare_ai_dsl::FFN_REFERENCE_ID,
+            "pytorch_triton_tokens": r.pytorch_tokens,
+            "pytorch_highlevel_tokens": r.pytorch_highlevel_tokens,
+            "difference_tokens": r.difference_tokens,
+            "savings_percent": r.savings_percent,
+            "savings_vs_highlevel_percent": r.savings_vs_highlevel_percent,
+        })
+    });
+    let mut result = mcp_tool_result(text, false);
+    result["structuredContent"] = json!({
+        "schema": "ahsare.verify_kernel.v1",
+        "kernel": kernel.name,
+        "shapes_verified": proof.verified,
+        "numerics_verified": false,
+        "tokens": {
+            "kind": "estimate",
+            "method": tokens.method,
+            "ahsare_tokens": tokens.ahsare_tokens,
+            "reference": reference,
+        },
+    });
+    result
 }
 
 fn tool_compile_kernel(args: &Value) -> Value {
@@ -1196,7 +1410,7 @@ mod tests {
             .unwrap()
             .as_array()
             .expect("expected tools array");
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), TOOL_NAMES.len());
         let names: Vec<&str> = tools
             .iter()
             .map(|t| t.get("name").and_then(Value::as_str).unwrap())
@@ -1204,6 +1418,8 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "ahsare_capabilities",
+                "ahsare_check_program",
                 "ahsare_verify_kernel",
                 "ahsare_compile_kernel",
                 "ahsare_benchmark_matrix",
@@ -1234,7 +1450,8 @@ mod tests {
         assert!(!is_error);
         assert!(text.contains("verified=true"));
         assert!(text.contains("256 bytes f32 SRAM"));
-        assert!(text.contains("Token Savings vs PyTorch/Triton"));
+        assert!(text.contains("Token estimate (heuristic estimate"));
+        assert!(text.contains("% saved"));
 
         let bad_src = "@bare @noalloc @tile(64)\nfn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[D,D]) -> f16[B,D]: rms(x) |> (w1 ⊕ silu) |> w2";
         let bad_req = serde_json::to_string(&json!({
@@ -1788,5 +2005,162 @@ mod tests {
                 .and_then(Value::as_i64),
             Some(-32600)
         );
+    }
+
+    fn call(name: &str, arguments: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        });
+        let line = handle_jsonrpc_line(&req.to_string()).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
+    }
+
+    #[test]
+    fn capabilities_name_the_build_and_what_it_offers() {
+        let r = call("ahsare_capabilities", json!({}));
+        assert_eq!(r["isError"], false);
+        let caps = &r["structuredContent"];
+        assert_eq!(caps["schema"], "ahsare.capabilities.v1");
+        assert_eq!(caps["ahsare_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            caps["check_report_version"],
+            ahsare_lang::CHECK_REPORT_VERSION
+        );
+        assert_eq!(caps["mcp_tools"], json!(TOOL_NAMES));
+        assert_eq!(caps["runs_programs"], false);
+        assert_eq!(caps["engines"]["interpreter"]["available"], true);
+        assert!(caps["semantics"]["integer_division"]
+            .as_str()
+            .unwrap()
+            .contains("-2"));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with(&format!("ahsare {}", env!("CARGO_PKG_VERSION"))));
+    }
+
+    #[test]
+    fn check_program_returns_the_cli_report_for_source() {
+        let source = "print(nope)\nf():\n    print(nope)\n    print(nope)\n";
+        let r = call("ahsare_check_program", json!({ "source": source }));
+        assert_eq!(
+            r["isError"], false,
+            "a report with errors is a successful call"
+        );
+        let report = &r["structuredContent"];
+        let opts = ahsare_lang::CheckOptions {
+            native: false,
+            max_errors: 3,
+        };
+        let direct = ahsare_lang::check_report_with(source, "main.ahs", &opts);
+        assert_eq!(report, &direct);
+        assert_eq!(report["kind"], "snapshot");
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["counts"]["errors"], 3);
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("check ok=false complete=true errors=3 warnings=0 (program not run)"),
+            "{text}"
+        );
+
+        let named = call(
+            "ahsare_check_program",
+            json!({ "source": "print(1)\n", "file": "calc.ahs", "native": true, "max_errors": 5 }),
+        );
+        assert_eq!(named["structuredContent"]["file"], "calc.ahs");
+        assert_eq!(named["structuredContent"]["ok"], true);
+        assert_eq!(named["structuredContent"]["options"]["max_errors"], 5);
+        assert_eq!(
+            named["structuredContent"]["native_build"]["supported"],
+            true
+        );
+    }
+
+    #[test]
+    fn check_program_rejects_bad_arguments() {
+        for (args, why) in [
+            (json!({}), "Missing argument"),
+            (json!({ "source": "1", "path": "a.ahs" }), "not both"),
+            (json!({ "source": 5 }), "must be a string"),
+            (json!({ "source": "1", "file": "" }), "non-empty"),
+            (json!({ "source": "1", "native": "yes" }), "boolean"),
+            (json!({ "source": "1", "max_errors": 0 }), "from 1 to 50"),
+            (json!({ "source": "1", "max_errors": 51 }), "from 1 to 50"),
+            (
+                json!({ "source": "x".repeat(McpLimits::MAX_SOURCE_BYTES + 1) }),
+                "exceeds",
+            ),
+        ] {
+            let r = call("ahsare_check_program", args.clone());
+            assert_eq!(r["isError"], true, "{args}");
+            let text = r["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(why), "{args}: {text}");
+            assert!(r.get("structuredContent").is_none());
+        }
+    }
+
+    #[test]
+    fn check_program_paths_stay_inside_the_root() {
+        let base = std::env::temp_dir().join(format!("ahsare_mcp_check_{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(
+            root.join("lib/geo.ahs"),
+            "fn alan(x):\n    return x * nope\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("main.ahs"),
+            "al \"lib/geo\"\nprint(geo.alan(2))\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("outside.ahs"), "fn f():\n    return 1\n").unwrap();
+        std::fs::write(
+            root.join("escape.ahs"),
+            "al \"../outside\"\nprint(outside.f())\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), "print(1)\n").unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+
+        let r = tool_check_program_in(&root, &json!({ "path": "main.ahs" }));
+        assert_eq!(r["isError"], false, "{r}");
+        let report = &r["structuredContent"];
+        assert_eq!(report["files"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            report["diagnostics"][0]["file"].as_str().unwrap(),
+            root.join("lib/geo.ahs").display().to_string()
+        );
+
+        for (path, why) in [
+            ("../outside.ahs", "Access denied"),
+            ("/etc/passwd", "Access denied"),
+            ("escape.ahs", "imports a file outside"),
+            ("notes.txt", ".ahs file"),
+            ("missing.ahs", "not found"),
+        ] {
+            let r = tool_check_program_in(&root, &json!({ "path": path }));
+            assert_eq!(r["isError"], true, "{path}");
+            let text = r["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(why), "{path}: {text}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn verify_kernel_marks_tokens_as_an_estimate() {
+        let ffn = "@bare @noalloc @tile(64)\nfn ffn[B,D,H](x:f16[B,D], w1:t158[D,H], w2:t158[H,D]) -> f16[B,D]:\n    rms(x) |> (w1 ⊕ silu) |> w2";
+        let r = call("ahsare_verify_kernel", json!({ "source": ffn }));
+        let tokens = &r["structuredContent"]["tokens"];
+        assert_eq!(tokens["kind"], "estimate");
+        assert_eq!(r["structuredContent"]["numerics_verified"], false);
+        assert_eq!(tokens["reference"]["id"], ahsare_ai_dsl::FFN_REFERENCE_ID);
+        // A kernel that computes something else gets no savings figure at all.
+        let relu = ffn.replace("silu", "relu");
+        let r = call("ahsare_verify_kernel", json!({ "source": relu }));
+        assert!(r["structuredContent"]["tokens"]["reference"].is_null());
+        assert!(r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no savings figure"));
     }
 }

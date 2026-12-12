@@ -20,7 +20,11 @@ pub use parser::{
 };
 pub use proof::{is_literal_dim, validate_signature, verify_shapes, ShapeProof};
 pub use reference::{compute_error_metrics, eval_ir_reference, NumericalErrorMetrics};
-pub use tokens::{compare_tokens, count_llm_tokens, TokenSavingsReport, PYTORCH_HIGHLEVEL_FFN_REF};
+pub use tokens::{
+    compare_tokens, count_llm_tokens, estimate_kernel_tokens, matches_ffn_reference,
+    KernelTokenEstimate, TokenSavingsReport, FFN_REFERENCE_ID, PYTORCH_HIGHLEVEL_FFN_REF,
+    TOKEN_METHOD,
+};
 
 /// Realistic PyTorch + Triton zero-alloc tiled RMSNorm + 2-bit packed ternary FFN reference.
 pub const PYTORCH_FFN_REF: &str = r#"import torch

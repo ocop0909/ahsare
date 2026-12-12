@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 ahsare-ai-dsl.workspace = true
 ahsare-gpu.workspace = true
+ahsare-lang.workspace = true
 ahsare-matrix.workspace = true
 ahsare-safetensors.workspace = true
 serde_json.workspace = true

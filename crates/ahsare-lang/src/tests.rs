@@ -1922,7 +1922,21 @@ fn hot_reload_initializes_new_globals_with_new_functions_and_rolls_back_on_error
 /// `ahsare-reject` block fails the static check with the error kind in its first comment.
 #[test]
 fn specification_examples_run_as_documented() {
-    let spec = include_str!("../../../docs/SPECIFICATION.md").replace("\r\n", "\n");
+    let (runs, rejects) = run_documented_examples(include_str!("../../../docs/SPECIFICATION.md"));
+    assert!(runs >= 8 && rejects >= 3, "runs={runs} rejects={rejects}");
+}
+
+/// The agent guide is loaded into models as the whole language primer, so its examples must
+/// run exactly as written too.
+#[test]
+fn agent_guide_examples_run_as_documented() {
+    let (runs, _) = run_documented_examples(include_str!("../../../docs/AGENT_GUIDE.md"));
+    assert!(runs >= 2, "runs={runs}");
+}
+
+/// Runs the `ahsare` and `ahsare-reject` blocks of a Markdown document; returns their counts.
+fn run_documented_examples(doc: &str) -> (usize, usize) {
+    let spec = doc.replace("\r\n", "\n");
     let mut runs = 0;
     let mut rejects = 0;
     let mut rest = spec.as_str();
@@ -1962,5 +1976,5 @@ fn specification_examples_run_as_documented() {
             other => panic!("unknown code block language `{other}`"),
         }
     }
-    assert!(runs >= 8 && rejects >= 3, "runs={runs} rejects={rejects}");
+    (runs, rejects)
 }

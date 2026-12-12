@@ -45,7 +45,8 @@ pub fn print_help() {
         "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
     );
     println!(
-        "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only new and closed diagnostics)\n  ahsare profile                           Print the execution limits every engine enforces"
+        "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
+                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces"
     );
     println!(
         "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)"
@@ -95,7 +96,7 @@ pub fn print_help() {
         "                                           Add a local dependency (imported as \"@name\")"
     );
     println!("  ahsare pkg tree [dir] | pkg lock [dir]   Show dependencies / write ahsare.lock (content hashes)");
-    println!("  ahsare version                           Print version information");
+    println!("  ahsare version [--json]                  Print version information (--json: version, commit,\n                                           report versions, engines and limits)");
 }
 
 /// `ahsare <version> (commit <hash>)`; the hash comes from `build.rs` (`unknown` outside git).
@@ -110,6 +111,16 @@ pub(crate) fn version_line() -> String {
 /// Prints the CLI version banner.
 pub fn print_version() {
     println!("{}", version_line());
+}
+
+/// `ahsare version --json`: the build's capabilities (version, commit, report versions,
+/// engines, limits), the same object the MCP tool `ahsare_capabilities` returns.
+pub fn print_capabilities() {
+    let caps = ahsare_lang::capabilities(env!("AHSARE_GIT_COMMIT"));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&caps).expect("JSON values serialize")
+    );
 }
 
 fn read_source_file(file_path: &str) -> Result<String> {
@@ -166,8 +177,11 @@ pub struct CheckJsonOptions {
     pub native: bool,
     /// `--max-errors N`: independent errors listed (default 3).
     pub max_errors: usize,
-    /// `--since old.json`: print only what changed since that earlier report.
+    /// `--since old.json`: print only what changed since that earlier full report.
     pub since: Option<String>,
+    /// `--save-report new.json`: also write the full report there, so the next `--since` has a
+    /// full report to compare with even when stdout shows only the diff.
+    pub save_report: Option<String>,
 }
 
 impl Default for CheckJsonOptions {
@@ -176,6 +190,7 @@ impl Default for CheckJsonOptions {
             native: false,
             max_errors: 3,
             since: None,
+            save_report: None,
         }
     }
 }
@@ -183,7 +198,9 @@ impl Default for CheckJsonOptions {
 /// `ahsare check --json`: static check report on stdout (the program is not executed). Exits
 /// with an error when the report has diagnostics, after printing it. A quick check does no
 /// code generation; `--native` adds the native-compilation analysis. With `--since old.json`
-/// only the new diagnostics, the closed ids and the unchanged count are printed.
+/// only the change since that full report is printed; a diff, another file's report or an
+/// older report shape is refused. `--save-report` writes the full report of this same analysis
+/// to a file, so one run gives both the diff and the next baseline.
 pub fn cmd_check_json(file_path: &str, opts: &CheckJsonOptions) -> Result<()> {
     if !Path::new(file_path).exists() {
         return Err(CliError::FileNotFound(file_path.to_string()));
@@ -201,9 +218,17 @@ pub fn cmd_check_json(file_path: &str, opts: &CheckJsonOptions) -> Result<()> {
             let previous: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
                 CliError::InvalidArgs(format!("'{old}' is not a check report: {e}"))
             })?;
-            ahsare_lang::diff_reports(&previous, &report)
+            ahsare_lang::diff_reports(&previous, &report).map_err(|why| {
+                CliError::InvalidArgs(format!("cannot compare with '{old}': {why}"))
+            })?
         }
     };
+    if let Some(path) = &opts.save_report {
+        let full = serde_json::to_string_pretty(&report)
+            .map_err(|e| CliError::InvalidArgs(format!("cannot encode the check report: {e}")))?;
+        std::fs::write(path, full + "\n")
+            .map_err(|e| CliError::InvalidArgs(format!("cannot write '{path}': {e}")))?;
+    }
     let text = serde_json::to_string_pretty(&shown)
         .map_err(|e| CliError::InvalidArgs(format!("cannot encode the check report: {e}")))?;
     println!("{text}");
@@ -459,7 +484,7 @@ pub fn cmd_kernel_check(file_path: &str) -> Result<()> {
         ahsare_ai_dsl::verify_shapes(&kernel).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
     let ir =
         ahsare_ai_dsl::lower_to_ir(&kernel).map_err(|e| CliError::InvalidArgs(e.to_string()))?;
-    let tokens = ahsare_ai_dsl::compare_tokens(ahsare_ai_dsl::PYTORCH_FFN_REF, &source);
+    let tokens = ahsare_ai_dsl::estimate_kernel_tokens(&ir, &source);
 
     let c99 = ahsare_ai_dsl::emit_bare_metal_c(&kernel).map_err(|e| e.to_string());
     let wgsl = ahsare_gpu::emit_wgsl_shader(&kernel).map_err(|e| e.to_string());
@@ -499,15 +524,7 @@ pub fn cmd_kernel_check(file_path: &str) -> Result<()> {
             Err(reason) => println!("    - {label}: unsupported ({reason})"),
         }
     }
-    println!(
-        "  Token Savings vs Triton/Packing Ref: {:.2}% ({}/{}) | vs PyTorch High-Level Ref: {:.2}% ({}/{})",
-        tokens.savings_percent,
-        tokens.ahsare_tokens,
-        tokens.pytorch_tokens,
-        tokens.savings_vs_highlevel_percent,
-        tokens.ahsare_tokens,
-        tokens.pytorch_highlevel_tokens
-    );
+    println!("  {}", tokens.describe());
     if let Ok(c_preview) = &c99 {
         println!("  Generated Bare-Metal C Preview (first 10 lines):");
         for line in c_preview.lines().take(10) {
@@ -1419,6 +1436,7 @@ pub fn cmd_inspect(file_path: &str) -> Result<()> {
 
 /// Starts the stdio MCP JSON-RPC 2.0 server for AI coding agents.
 pub fn cmd_mcp() -> Result<()> {
+    ahsare_mcp::set_build_commit(env!("AHSARE_GIT_COMMIT"));
     ahsare_mcp::run_stdio_server()?;
     Ok(())
 }

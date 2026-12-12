@@ -8,9 +8,10 @@
 //!   the failing statement is set aside and the rest is checked again; errors that only follow
 //!   from a removed statement (an unknown name it would have defined) are counted in
 //!   `suppressed`, not listed;
-//! * every diagnostic has a stable `id` (kind, file and message, not the line), so
+//! * every diagnostic has a stable `id` (kind, file, symbol and message, not the line), so
 //!   [`diff_reports`] (`ahsare check --json --since old.json`) can return only the new and the
-//!   closed diagnostics;
+//!   closed diagnostics; a full report has `kind: "snapshot"`, a diff `kind: "diff"`, and a
+//!   diff is only computed against a snapshot of the same file and report version;
 //! * whether `ahsare build` can compile the program (`native_build`) is only analysed when
 //!   asked ([`CheckOptions::native`], `--native`), because that analysis runs the code
 //!   generators; a quick check does no code generation;
@@ -23,7 +24,7 @@ use serde_json::{json, Value as Json};
 use std::path::Path;
 
 /// Version of the report's JSON shape; bumped when fields change meaning or disappear.
-pub const CHECK_REPORT_VERSION: u32 = 4;
+pub const CHECK_REPORT_VERSION: u32 = 5;
 
 /// What a check report contains.
 #[derive(Clone, Copy, Debug)]
@@ -183,6 +184,49 @@ pub fn check_report(source: &str, filename: &str) -> Json {
     )
 }
 
+/// [`check_report`] with explicit options.
+pub fn check_report_with(source: &str, filename: &str, opts: &CheckOptions) -> Json {
+    check_bundle(&SourceBundle::single(filename, source), opts)
+}
+
+/// Schema name of [`capabilities`]; the suffix changes when fields change meaning.
+pub const CAPABILITIES_SCHEMA: &str = "ahsare.capabilities.v1";
+
+/// What this build offers, so an agent can tell which build it talks to and what it may ask
+/// for before writing any code: version and commit, report versions, engines and limits.
+/// `commit` is the git commit of the binary (the CLI knows it; a library user passes its own).
+pub fn capabilities(commit: &str) -> Json {
+    let clang = std::process::Command::new("clang")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    json!({
+        "schema": CAPABILITIES_SCHEMA,
+        "ahsare_version": env!("CARGO_PKG_VERSION"),
+        "commit": commit,
+        "check_report_version": CHECK_REPORT_VERSION,
+        "check_report_kinds": ["snapshot", "diff"],
+        "engines": {
+            "interpreter": { "available": true, "scope": "every program" },
+            "jit": {
+                "available": cfg!(feature = "jit"),
+                "scope": "integer and boolean programs; others fall back to the interpreter unless --require-jit",
+            },
+            "native": {
+                "available": clang,
+                "needs": "clang",
+                "scope": "see native_build in a --native check report; view and route are interpreter-only",
+            },
+        },
+        "limits": limits(),
+        "semantics": {
+            "integer_division": "truncates toward zero (-5 / 2 == -2; Python's // gives -3)",
+            "implicit_print": "a bare expression statement prints its value",
+            "else": "`a else b` recovers from value errors and raise, never from overflow or limit errors",
+        },
+    })
+}
+
 /// Loads `path` with its imported modules and returns the JSON report for the whole program.
 /// Every `line` in the report is paired with the `file` it belongs to.
 pub fn check_report_file(path: &Path) -> Json {
@@ -204,7 +248,7 @@ pub fn check_report_file_with(path: &Path, opts: &CheckOptions) -> Json {
             } else {
                 (kind, help, e.error.to_string())
             };
-            json!({
+            let mut report = json!({
                 "report_version": CHECK_REPORT_VERSION,
                 "ahsare_version": env!("CARGO_PKG_VERSION"),
                 "file": path.display().to_string(),
@@ -215,7 +259,7 @@ pub fn check_report_file_with(path: &Path, opts: &CheckOptions) -> Json {
                 "truncated": false,
                 "completed_phases": [],
                 "diagnostics": [{
-                    "id": diagnostic_id(kind, &e.file, TOP, &message),
+                    "id": diagnostic_id(kind, &e.file, TOP, &message, &path.display().to_string()),
                     "severity": "error",
                     "phase": "parse",
                     "symbol": TOP,
@@ -229,7 +273,9 @@ pub fn check_report_file_with(path: &Path, opts: &CheckOptions) -> Json {
                 "declarations": Json::Null,
                 "native_build": Json::Null,
                 "limits": limits(),
-            })
+            });
+            finish_snapshot(&mut report, opts);
+            report
         }
     }
 }
@@ -267,21 +313,75 @@ fn demangle_strings(v: &mut Json, bundle: &SourceBundle) {
 /// Stable identifier of a diagnostic: kind, file, enclosing symbol and message, not the line
 /// (lines move when the code above changes). Repeats of the same diagnostic in the same symbol
 /// get `-2`, `-3`, ... in line order, so every instance has its own id.
-fn diagnostic_id(kind: &str, file: &str, symbol: &str, message: &str) -> String {
+/// 48-bit FNV-1a hash of `parts`, each followed by a zero byte.
+fn fnv48<'a>(parts: impl IntoIterator<Item = &'a str>) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in kind
-        .bytes()
-        .chain([0])
-        .chain(file.bytes())
-        .chain([0])
-        .chain(symbol.bytes())
-        .chain([0])
-        .chain(message.bytes())
-    {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+    for part in parts {
+        for b in part.bytes().chain([0]) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
     }
-    format!("{kind}-{:012x}", h & 0xffff_ffff_ffff)
+    h & 0xffff_ffff_ffff
+}
+
+/// The id of a diagnostic. Paths enter it relative to the entry file's directory, so the same
+/// program gets the same ids whether it is checked as `main.ahs`, `proj/main.ahs` or by its
+/// absolute path, from the CLI or from the MCP server.
+fn diagnostic_id(kind: &str, file: &str, symbol: &str, message: &str, entry: &str) -> String {
+    let dir = Path::new(entry)
+        .parent()
+        .map(|p| p.display().to_string())
+        .filter(|d| !d.is_empty());
+    let local = |text: &str| match &dir {
+        Some(d) => text
+            .replace(&format!("{d}/"), "")
+            .replace(&format!("{d}\\"), ""),
+        None => text.to_string(),
+    };
+    let (file, message) = (local(file), local(message));
+    format!(
+        "{kind}-{:012x}",
+        fnv48([kind, file.as_str(), symbol, message.as_str()])
+    )
+}
+
+/// The id of a diagnostic without its `-N` instance suffix.
+fn base_id(id: &str) -> &str {
+    match id.rsplit_once('-') {
+        Some((base, n)) if base.contains('-') && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => id,
+    }
+}
+
+/// Fills the fields every snapshot carries besides its findings: `kind`, `options`, `counts`
+/// and `report_id` (a hash of the version, file, phases and diagnostic ids, so two reports
+/// with the same findings have the same id).
+fn finish_snapshot(report: &mut Json, opts: &CheckOptions) {
+    let diags = report["diagnostics"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let errors = diags.iter().filter(|d| d["severity"] == "error").count();
+    let mut ids: Vec<String> = diags
+        .iter()
+        .map(|d| d["id"].as_str().unwrap_or("").to_string())
+        .collect();
+    ids.sort();
+    let phases = report["completed_phases"].to_string();
+    let truncated = report["truncated"].to_string();
+    let file = report["file"].as_str().unwrap_or("").to_string();
+    let head = [
+        env!("CARGO_PKG_VERSION"),
+        file.as_str(),
+        &phases,
+        &truncated,
+    ];
+    let id = fnv48(head.into_iter().chain(ids.iter().map(String::as_str)));
+    report["kind"] = json!("snapshot");
+    report["report_id"] = json!(format!("report-{id:012x}"));
+    report["options"] = json!({ "native": opts.native, "max_errors": opts.max_errors });
+    report["counts"] = json!({ "errors": errors, "warnings": diags.len() - errors });
 }
 
 /// Names a statement defines (so a later "unknown symbol" error for them is a cascade).
@@ -316,8 +416,19 @@ fn defined_names(stmt: &Stmt, out: &mut Vec<String>) {
     }
 }
 
-/// Removes the innermost statement on `line` from `stmts`; returns the names it defined.
-fn remove_stmt(stmts: &mut Vec<Stmt>, line: usize) -> Option<Vec<String>> {
+/// Where names set aside stay unknown: from the removed statement to the end of the block that
+/// held it (blocks scope their names), inside one function or route.
+#[derive(Clone)]
+struct Scope {
+    symbol: String,
+    from: usize,
+    to: usize,
+}
+
+/// Removes the innermost statement on `line` from `stmts`; returns the names it defined and
+/// the line range in which they would have been visible.
+fn remove_stmt(stmts: &mut Vec<Stmt>, line: usize) -> Option<(Vec<String>, (usize, usize))> {
+    let block_end = last_line(stmts);
     for i in 0..stmts.len() {
         let nested = match &mut stmts[i] {
             Stmt::If {
@@ -338,7 +449,7 @@ fn remove_stmt(stmts: &mut Vec<Stmt>, line: usize) -> Option<Vec<String>> {
             let mut names = Vec::new();
             defined_names(&stmts[i], &mut names);
             stmts.remove(i);
-            return Some(names);
+            return Some((names, (line, block_end)));
         }
     }
     None
@@ -394,19 +505,24 @@ fn symbol_at(program: &Program, line: usize) -> String {
 /// Sets aside what failed on `line` (a statement, else a declaration on that line); returns the
 /// scope whose names no longer exist and those names, or `None` when nothing on that line can be
 /// removed. Names removed from the script's top level or a declaration are visible everywhere.
-fn set_aside(program: &mut Program, line: usize) -> Option<(Option<String>, Vec<String>)> {
+fn set_aside(program: &mut Program, line: usize) -> Option<(Option<Scope>, Vec<String>)> {
+    let symbol = symbol_at(program, line);
+    let scope = |(from, to): (usize, usize)| Scope {
+        symbol: symbol.clone(),
+        from,
+        to,
+    };
     for f in &mut program.functions {
-        if let Some(names) = remove_stmt(&mut f.body, line) {
-            let scope = (!f.name.starts_with("__")).then(|| f.name.clone());
-            return Some((scope, names));
+        if let Some((names, range)) = remove_stmt(&mut f.body, line) {
+            return Some((Some(scope(range)), names));
         }
     }
     for r in &mut program.routes {
-        if let Some(names) = remove_stmt(&mut r.body, line) {
-            return Some((Some(format!("route {}", r.path)), names));
+        if let Some((names, range)) = remove_stmt(&mut r.body, line) {
+            return Some((Some(scope(range)), names));
         }
     }
-    if let Some(names) = remove_stmt(&mut program.top_stmts, line) {
+    if let Some((names, _)) = remove_stmt(&mut program.top_stmts, line) {
         return Some((None, names));
     }
     if let Some(i) = program.functions.iter().position(|f| f.line == line) {
@@ -439,7 +555,7 @@ fn collect_errors(program: &Program, max: usize) -> Collected {
         finished: false,
     };
     // (scope, name) of every definition set aside; `None` scope: visible everywhere.
-    let mut removed: Vec<(Option<String>, String)> = Vec::new();
+    let mut removed: Vec<(Option<Scope>, String)> = Vec::new();
     // Each round removes one statement, so this always ends; the bound keeps it cheap.
     for _ in 0..(max * 8 + 8) {
         let Err(e) = checker::check_program(&work) else {
@@ -452,9 +568,16 @@ fn collect_errors(program: &Program, max: usize) -> Collected {
         };
         let cascade = match &e {
             LangError::UnknownSymbol(name) => {
-                let here = line.map(|l| symbol_at(program, l));
+                let here = line.map(|l| (symbol_at(program, l), l));
                 removed.iter().any(|(scope, n)| {
-                    n == name && (scope.is_none() || scope.as_deref() == here.as_deref())
+                    n == name
+                        && match (scope, &here) {
+                            (None, _) => true,
+                            (Some(s), Some((symbol, l))) => {
+                                *symbol == s.symbol && s.from <= *l && *l <= s.to
+                            }
+                            (Some(_), None) => false,
+                        }
                 })
             }
             _ => false,
@@ -542,6 +665,7 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
                 d["file"].as_str().unwrap_or(filename),
                 d["symbol"].as_str().unwrap_or(TOP),
                 d["message"].as_str().unwrap_or(""),
+                filename,
             );
             let n = seen.entry(base.clone()).or_insert(0);
             *n += 1;
@@ -552,7 +676,7 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
     if let Some(reason) = native.get("reason").and_then(Json::as_str) {
         native["reason"] = json!(bundle.relocate_message(reason));
     }
-    json!({
+    let mut report = json!({
         "report_version": CHECK_REPORT_VERSION,
         "ahsare_version": env!("CARGO_PKG_VERSION"),
         "file": filename,
@@ -567,28 +691,62 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
         "declarations": decls,
         "native_build": native,
         "limits": limits(),
-    })
+    });
+    finish_snapshot(&mut report, opts);
+    report
 }
 
-/// The change from `previous` to `current` (two check reports): the diagnostics that are new,
-/// the ids of those that were closed, those whose state is unknown, and how many stayed.
+/// The change from `previous` to `current`, two snapshots of the same file.
 ///
-/// A diagnostic missing from `current` is closed only when `current` checked its phase to the
-/// end: a parse error hides every check error, and a report cut at `--max-errors` may not list
-/// an error that still exists. Such diagnostics are `unknown`, never `closed`.
-pub fn diff_reports(previous: &Json, current: &Json) -> Json {
+/// `previous` must be a full report (`kind: "snapshot"`) of the same `file` and
+/// `report_version`; a diff, another file's report, an older report shape or arbitrary JSON is
+/// rejected with an explanation, because comparing against it would report errors as new or
+/// closed that never changed.
+///
+/// * `new`: in `current` only, and `previous` had checked that phase to the end;
+/// * `first_seen`: in `current` only, but `previous` was cut short (a parse error, or
+///   `--max-errors`) and may simply not have listed it;
+/// * `closed`: in `previous` only, and `current` checked its phase to the end;
+/// * `unknown`: in `previous` only, but `current` did not recheck its phase completely;
+/// * `ambiguous`: a diagnostic repeated in one symbol whose instance count changed. Instances
+///   are numbered in order (`-2`, `-3`), so the ids cannot tell which instance was fixed or
+///   added; read the full report's lines instead.
+pub fn diff_reports(previous: &Json, current: &Json) -> Result<Json, String> {
+    if !previous.is_object() || (previous["kind"].is_null() && previous["report_version"].is_null())
+    {
+        return Err("it is not a check report (no kind and no report_version)".into());
+    }
+    if previous["kind"] == "diff" {
+        return Err("it is a diff, not a full report; save full reports with --save-report and pass one of those".into());
+    }
+    if previous["report_version"] != json!(CHECK_REPORT_VERSION) {
+        return Err(format!(
+            "it has report_version {}, this ahsare writes {CHECK_REPORT_VERSION}; check again without --since to get a new full report",
+            previous["report_version"]
+        ));
+    }
+    if previous["kind"] != "snapshot" || !previous["diagnostics"].is_array() {
+        return Err("it is not a full check report (no kind \"snapshot\" with diagnostics)".into());
+    }
+    if previous["file"] != current["file"] {
+        return Err(format!(
+            "it is the report of {}, not of {}",
+            previous["file"], current["file"]
+        ));
+    }
     let diags =
         |r: &Json| -> Vec<Json> { r["diagnostics"].as_array().cloned().unwrap_or_default() };
     let id = |d: &Json| d["id"].as_str().unwrap_or("").to_string();
     let (before, after) = (diags(previous), diags(current));
     let before_ids: Vec<String> = before.iter().map(id).collect();
     let after_ids: Vec<String> = after.iter().map(id).collect();
-    let phases: Vec<&str> = current["completed_phases"]
-        .as_array()
-        .map(|a| a.iter().filter_map(Json::as_str).collect())
-        .unwrap_or_default();
-    let truncated = current["truncated"].as_bool().unwrap_or(true);
-    let rechecked = |d: &Json| -> bool {
+    // Whether `report` checked the phase of diagnostic `d` to the end.
+    let rechecked = |report: &Json, d: &Json| -> bool {
+        let phases: Vec<&str> = report["completed_phases"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Json::as_str).collect())
+            .unwrap_or_default();
+        let truncated = report["truncated"].as_bool().unwrap_or(true);
         let phase = d["phase"]
             .as_str()
             .unwrap_or(if d["kind"] == "parse" || d["kind"] == "lex" {
@@ -598,35 +756,72 @@ pub fn diff_reports(previous: &Json, current: &Json) -> Json {
             });
         phases.contains(&phase) && !(phase == "check" && truncated)
     };
-    let new: Vec<Json> = after
-        .iter()
-        .filter(|d| !before_ids.contains(&id(d)))
-        .cloned()
-        .collect();
+    let (mut new, mut first_seen) = (Vec::new(), Vec::new());
+    for d in after.iter().filter(|d| !before_ids.contains(&id(d))) {
+        if rechecked(previous, d) {
+            new.push(d.clone());
+        } else {
+            first_seen.push(d.clone());
+        }
+    }
     let (mut closed, mut unknown) = (Vec::new(), Vec::new());
     for d in before.iter().filter(|d| !after_ids.contains(&id(d))) {
-        if rechecked(d) {
+        if rechecked(current, d) {
             closed.push(json!(id(d)));
         } else {
             unknown.push(json!(id(d)));
         }
     }
+    let count = |ids: &[String], base: &str| ids.iter().filter(|i| base_id(i) == base).count();
+    let mut bases: Vec<&str> = before_ids
+        .iter()
+        .chain(&after_ids)
+        .map(|i| base_id(i))
+        .collect();
+    bases.sort_unstable();
+    bases.dedup();
+    let ambiguous: Vec<Json> = bases
+        .into_iter()
+        .filter_map(|base| {
+            let (b, a) = (count(&before_ids, base), count(&after_ids, base));
+            (b > 0 && a > 0 && b != a).then(|| json!({ "id": base, "before": b, "after": a }))
+        })
+        .collect();
     let unchanged = after_ids.iter().filter(|a| before_ids.contains(a)).count();
-    json!({
+    Ok(json!({
+        "kind": "diff",
         "report_version": CHECK_REPORT_VERSION,
+        "ahsare_version": env!("CARGO_PKG_VERSION"),
+        "file": current["file"],
+        "previous_report_id": previous["report_id"],
+        "report_id": current["report_id"],
         "ok": current["ok"],
+        "executed": current["executed"],
         "complete": current["complete"],
+        "truncated": current["truncated"],
+        "completed_phases": current["completed_phases"],
+        "counts": current["counts"],
         "new": new,
+        "first_seen": first_seen,
         "closed": closed,
         "unknown": unknown,
+        "ambiguous": ambiguous,
         "unchanged": unchanged,
         "suppressed": current["suppressed"],
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::check_report;
+
+    /// The diff of two reports that are valid inputs for it.
+    fn diff_reports_ok(
+        previous: &serde_json::Value,
+        current: &serde_json::Value,
+    ) -> serde_json::Value {
+        super::diff_reports(previous, current).expect("both are snapshots of one file")
+    }
 
     #[test]
     fn clean_program_lists_declarations_and_native_support() {
@@ -724,12 +919,12 @@ mod tests {
             before["diagnostics"][0]["id"],
             after["diagnostics"][0]["id"]
         );
-        let diff = super::diff_reports(&before, &after);
+        let diff = diff_reports_ok(&before, &after);
         assert_eq!(diff["new"].as_array().unwrap().len(), 0);
         assert_eq!(diff["closed"].as_array().unwrap().len(), 1);
         assert_eq!(diff["unchanged"], 1);
         let fixed = check_report("print(1)\n", "t.ahs");
-        let diff = super::diff_reports(&after, &fixed);
+        let diff = diff_reports_ok(&after, &fixed);
         assert_eq!(diff["ok"], true);
         assert_eq!(diff["closed"].as_array().unwrap().len(), 1);
     }
@@ -792,16 +987,16 @@ mod tests {
         let (a, b) = (ids(&two), ids(&one));
         assert_eq!(a.len(), 2, "{two}");
         assert_ne!(a[0], a[1]);
-        let diff = super::diff_reports(&two, &one);
+        let diff = diff_reports_ok(&two, &one);
         assert_eq!(diff["closed"].as_array().unwrap().len(), 1, "{diff}");
         assert_eq!(diff["unchanged"], 1);
-        let back = super::diff_reports(&one, &two);
+        let back = diff_reports_ok(&one, &two);
         assert_eq!(back["new"].as_array().unwrap().len(), 1, "{back}");
         // The same error in two functions: fixing one closes exactly one.
         let both = check_report("f():\n    print(nope)\ng():\n    print(nope)\n", "t.ahs");
         let fixed_f = check_report("f():\n    print(1)\ng():\n    print(nope)\n", "t.ahs");
         assert_ne!(ids(&both)[0], ids(&both)[1]);
-        let diff = super::diff_reports(&both, &fixed_f);
+        let diff = diff_reports_ok(&both, &fixed_f);
         assert_eq!(diff["closed"].as_array().unwrap().len(), 1, "{diff}");
         assert_eq!(diff["new"].as_array().unwrap().len(), 0, "{diff}");
         assert_eq!(b, vec![ids(&two)[0].clone()]);
@@ -816,20 +1011,20 @@ mod tests {
         // A syntax error hides the check: the three errors are unknown, not closed.
         let broken = check_report(&format!("{three}fn d(:\n"), "t.ahs");
         assert_eq!(broken["complete"], false);
-        let diff = super::diff_reports(&first, &broken);
+        let diff = diff_reports_ok(&first, &broken);
         assert_eq!(diff["closed"].as_array().unwrap().len(), 0, "{diff}");
         assert_eq!(diff["unknown"].as_array().unwrap().len(), 3, "{diff}");
         // A fourth error ahead of them pushes one past --max-errors: it is unknown too.
         let more = check_report(&format!("fn z():\n    print(x0)\n{three}"), "t.ahs");
         assert_eq!(more["truncated"], true, "{more}");
         assert_eq!(more["complete"], false);
-        let diff = super::diff_reports(&first, &more);
+        let diff = diff_reports_ok(&first, &more);
         assert_eq!(diff["closed"].as_array().unwrap().len(), 0, "{diff}");
         assert_eq!(diff["unknown"].as_array().unwrap().len(), 1, "{diff}");
         assert_eq!(diff["new"].as_array().unwrap().len(), 1, "{diff}");
         // A complete report closes what it no longer lists.
         let fixed = check_report("fn a():\n    print(1)\n", "t.ahs");
-        let diff = super::diff_reports(&first, &fixed);
+        let diff = diff_reports_ok(&first, &fixed);
         assert_eq!(diff["closed"].as_array().unwrap().len(), 3, "{diff}");
         assert_eq!(diff["unknown"].as_array().unwrap().len(), 0);
     }
@@ -872,5 +1067,111 @@ mod tests {
             kinds.contains(&"unknown_symbol") && kinds.contains(&"unused_assignment"),
             "{r}"
         );
+    }
+
+    #[test]
+    fn a_diff_only_accepts_a_full_report_of_the_same_file() {
+        let first = check_report("print(nope)\n", "t.ahs");
+        assert_eq!(first["kind"], "snapshot");
+        assert_eq!(first["counts"]["errors"], 1);
+        assert!(first["report_id"].as_str().unwrap().starts_with("report-"));
+        let again = check_report("print(nope)\n", "t.ahs");
+        assert_eq!(first["report_id"], again["report_id"]);
+        let diff = diff_reports_ok(&first, &again);
+        assert_eq!(diff["kind"], "diff");
+        assert_eq!(diff["unchanged"], 1);
+        assert_eq!(diff["previous_report_id"], first["report_id"]);
+        assert_eq!(diff["executed"], false);
+        assert_eq!(diff["completed_phases"], first["completed_phases"]);
+
+        let refuse = |previous: serde_json::Value, why: &str| {
+            let err = super::diff_reports(&previous, &again).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
+        // Chaining a diff would report the unchanged error as new.
+        refuse(diff, "is a diff");
+        refuse(serde_json::json!({}), "not a check report");
+        refuse(serde_json::json!([1, 2]), "not a check report");
+        refuse(
+            check_report("print(nope)\n", "other.ahs"),
+            "report of \"other.ahs\"",
+        );
+        let mut old = first.clone();
+        old["report_version"] = serde_json::json!(4);
+        refuse(old, "report_version 4");
+        let mut stripped = first.clone();
+        stripped.as_object_mut().unwrap().remove("diagnostics");
+        refuse(stripped, "not a full check report");
+    }
+
+    #[test]
+    fn errors_an_incomplete_baseline_could_not_list_are_first_seen() {
+        let three = "fn a():\n    print(x1)\nfn b():\n    print(x2)\nfn c():\n    print(x3)\n";
+        // The baseline stopped at a syntax error: its check errors were never looked for.
+        let broken = check_report(&format!("{three}fn d(:\n"), "t.ahs");
+        let fixed_syntax = check_report(three, "t.ahs");
+        let diff = diff_reports_ok(&broken, &fixed_syntax);
+        assert_eq!(diff["new"].as_array().unwrap().len(), 0, "{diff}");
+        assert_eq!(diff["first_seen"].as_array().unwrap().len(), 3, "{diff}");
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 1, "{diff}");
+        // From a complete baseline, a freshly written error is new.
+        let added = check_report(&format!("{three}print(x4)\n"), "t.ahs");
+        let one = check_report("fn a():\n    print(x1)\n", "t.ahs");
+        let diff = diff_reports_ok(
+            &one,
+            &check_report("fn a():\n    print(x1)\nprint(x4)\n", "t.ahs"),
+        );
+        assert_eq!(diff["new"].as_array().unwrap().len(), 1, "{diff}");
+        assert_eq!(diff["first_seen"].as_array().unwrap().len(), 0, "{diff}");
+        assert_eq!(added["truncated"], true);
+    }
+
+    #[test]
+    fn a_changed_count_of_repeated_diagnostics_is_ambiguous() {
+        // Removing the FIRST of two identical errors renumbers the second: the ids alone would
+        // say the second closed. The diff flags the base id so the agent reads the lines.
+        let two = check_report("f():\n    print(nope)\n    print(nope)\nf()\n", "t.ahs");
+        let first_removed = check_report("f():\n    print(1)\n    print(nope)\nf()\n", "t.ahs");
+        let diff = diff_reports_ok(&two, &first_removed);
+        let amb = diff["ambiguous"].as_array().unwrap();
+        assert_eq!(amb.len(), 1, "{diff}");
+        assert_eq!(amb[0]["before"], 2);
+        assert_eq!(amb[0]["after"], 1);
+        let base = amb[0]["id"].as_str().unwrap();
+        assert_eq!(first_removed["diagnostics"][0]["id"], base);
+        assert_eq!(diff["closed"][0], format!("{base}-2"));
+        // An unchanged count is not ambiguous.
+        let diff = diff_reports_ok(&two, &two.clone());
+        assert_eq!(diff["ambiguous"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            super::base_id("unknown_symbol-0123456789ab-12"),
+            "unknown_symbol-0123456789ab"
+        );
+        assert_eq!(
+            super::base_id("unknown_symbol-0123456789ab"),
+            "unknown_symbol-0123456789ab"
+        );
+    }
+
+    #[test]
+    fn suppression_stays_inside_the_block_that_lost_the_name() {
+        // `x` set aside in the first `if` explains `print(x)` there, not the one in the second
+        // block of the same function, where `x` was never defined.
+        let r = check_report(
+            "g():\n    if true:\n        x = 1.0 Meter + 2.0 Second\n        print(x)\n    if false:\n        print(x)\n",
+            "t.ahs",
+        );
+        let kinds: Vec<(&str, u64)> = r["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["kind"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [("dimension_mismatch", 3), ("unknown_symbol", 6)],
+            "{r}"
+        );
+        assert_eq!(r["suppressed"], 1);
     }
 }

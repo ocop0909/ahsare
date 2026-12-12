@@ -275,12 +275,12 @@ impl BenchmarkSuiteReport {
         );
         let _ = writeln!(
             out,
-            "  AI-DSL Tokens (Triton/packing ref):  {} vs {} Triton/packing ref ({:.2}% saved)",
+            "  AI-DSL Tokens (Triton/packing ref):  {} vs {} Triton/packing ref ({:+.2}% saved; heuristic estimate)",
             self.ahsare_tokens, self.pytorch_tokens, self.token_savings_percent
         );
         let _ = writeln!(
             out,
-            "  AI-DSL Tokens (PyTorch high-level):  {} vs {} PyTorch high-level ref ({:.2}%)",
+            "  AI-DSL Tokens (PyTorch high-level):  {} vs {} PyTorch high-level ref ({:+.2}% saved; negative is an overhead)",
             self.ahsare_tokens,
             self.pytorch_highlevel_tokens,
             self.token_savings_vs_highlevel_percent

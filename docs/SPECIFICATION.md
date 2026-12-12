@@ -417,15 +417,23 @@ Imports work only for programs loaded from a file, not in the REPL.
 - `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr. Every `--jit` run first prints one machine-readable stderr line, `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`; `--require-jit` fails instead of falling back. `--no-return-value` leaves out the `Return value: ...` line, so stdout is exactly the program's output.
 - `ahsare profile` — the execution limits every engine enforces (below).
 - `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
-- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 4) for editors and AI agents:
-  - `ok`, and `diagnostics[]` with `id`, `severity` (`error` or `warning`), `phase` (`parse`, `check` or `lint`), `symbol` (the enclosing function, `route <path>` or `<top>`), `kind`, `line`, `message` and `help`;
-  - each `id` names one instance: kind, file, symbol and message, not the line, so it survives code moving; the same diagnostic repeated in one symbol gets `-2`, `-3`, ... in line order;
-  - up to three independent errors (`--max-errors N`); after an error the failing statement is set aside and the rest is checked, and errors that only follow from it, in the same scope, are counted in `suppressed`;
+- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 5, `kind: "snapshot"`) for editors and AI agents:
+  - `ok`, `counts` (`errors`, `warnings`), and `diagnostics[]` with `id`, `severity` (`error` or `warning`), `phase` (`parse`, `check` or `lint`), `symbol` (the enclosing function, `route <path>` or `<top>`), `kind`, `line`, `message` and `help`;
+  - each `id` names one instance: kind, file, symbol and message, not the line, so it survives code moving; the same diagnostic repeated in one symbol gets `-2`, `-3`, ... in line order. Paths enter the id relative to the entry file's directory, so `main.ahs`, `proj/main.ahs`, an absolute path and the MCP tool give the same ids;
+  - up to three independent errors (`--max-errors N`); after an error the failing statement is set aside and the rest is checked. An error that only follows from it (a name it would have defined, used later in the same block) is counted in `suppressed`; the same name in another block or function is reported;
   - what was checked: `completed_phases`, `truncated` (more independent errors exist than were listed) and `complete` (every phase ran to the end and nothing was cut);
   - warnings that never fail the check, reported with or without errors: `shadowed_it` (a nameless loop inside another one) and `unused_assignment` (a name assigned and never read while a name one edit away is read);
-  - `declarations`, and `limits` (the execution profile);
+  - `declarations`, `limits` (the execution profile), `options` (`native`, `max_errors`) and `report_id` (a hash of the version, file, phases and diagnostic ids);
   - `native_build` only with `--native`, because that analysis runs the code generators; a quick check generates no code;
-  - `--since old.json` prints the `new` diagnostics, the `closed` ids, the `unknown` ids and the `unchanged` count. A diagnostic is `closed` only when the new report checked its phase to the end; one hidden by a parse error or cut by `--max-errors` is `unknown`, not closed.
+  - `--since old.json` prints a `kind: "diff"` report against a full report of the same file and report version; a diff, another file's report, an older report or other JSON is refused with an error. It carries `previous_report_id`, `report_id`, `ok`, `executed`, `complete`, `truncated`, `completed_phases`, `counts`, `suppressed`, the `unchanged` count and five lists:
+    - `new`: diagnostics the old report did not have although it had checked that phase completely;
+    - `first_seen`: diagnostics the old report did not have because it was cut short (a parse error, or `--max-errors`);
+    - `closed`: ids the new report no longer has after checking their phase completely;
+    - `unknown`: ids the new report did not recheck; never counted as closed;
+    - `ambiguous`: base ids of a diagnostic repeated in one symbol whose count changed (`before`, `after`), because instance numbers cannot tell which one was fixed or added;
+  - `--save-report new.json` writes the full report of the same run, so one check gives the diff and the next baseline.
+- `ahsare version [--json]` — the version and git commit; `--json` prints the build's capabilities (`schema: "ahsare.capabilities.v1"`): version, commit, check report version, engines available on this machine, limits, and the semantics that differ from Python.
+- `ahsare mcp` — a stdio MCP server. `ahsare_capabilities` returns the same capabilities object; `ahsare_check_program` takes `source` (with an optional `file` name) or the `path` of a `.ahs` file inside `AHSARE_MCP_ROOT` and returns the same report and ids as `check --json`, also as `structuredContent`. No tool runs a program.
 
 ### Execution limits
 

@@ -87,9 +87,31 @@ acc.withdraw(500)
   - secrets that cannot be printed or leaked;
   - capabilities (`uses FS`).
 
-  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between runs that never call an unchecked error fixed), and `ahsare mcp` is an MCP server for coding agents.
+  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients.
 - **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 100000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (400). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
+
+## First task with an agent
+
+A model does not need to know Ahsare in advance. Give it [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md), a one-page primer whose examples are run by the tests, and the tools its host allows:
+
+| The agent has | It can deliver |
+| :--- | :--- |
+| Chat only | Source and the output it expects, saying that nothing ran |
+| A terminal | A checked program, its real output and a byte comparison with an expected output |
+| Only the MCP server | Static reports (`ahsare_check_program`) and capabilities (`ahsare_capabilities`); no MCP tool runs a program |
+
+With a terminal, task 26 of the token benchmark runs like this (from the repository root, after `cargo build --release -p ahsare-cli`):
+
+```bash
+cd bench/tokens/tasks/26-safe-divide
+ahsare version --json                                  # which build, engines and report version
+ahsare check main.ahs --json --save-report check.json  # static report; nothing runs
+ahsare run main.ahs --no-return-value > actual.txt
+cmp expected.txt actual.txt                            # passes: the three lines match
+```
+
+`main.ahs` is one line, `for a, b in [[10,2],[5,0],[9,3]]: "{a} / {b} = {a / b else "error: division by zero"}"`, and prints `10 / 2 = 5`, `5 / 0 = error: division by zero`, `9 / 3 = 3`. The report says `ok: true`, `complete: true` and `executed: false`: the check passed and nothing ran yet. After the next edit, `--since check.json` lists only what changed. Where Ahsare differs from Python (integer `/` truncates toward zero, a value line prints itself, `else` never hides overflow) is on the guide's first screen.
 
 ## The language in one screen
 
@@ -155,7 +177,7 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
    - **AI-DSL kernels (`ahsare-ai-dsl`, `ahsare kernel-check`):** a 3-line tensor kernel DSL. `verify_shapes` proves *symbolic shapes* only (and signature validity); it says nothing about numerical correctness. Semantic rules (dtype of `rms`, one projection per weight, role/size consistency, literal dimensions) are enforced when the kernel is lowered to the IR. Numerics are checked by running a backend against the reference evaluator.
    - **Backends:** the reference evaluator runs any lowered kernel. The C99, WGSL and CUDA generators implement **only packed ternary `t158` weights and 1-2 projections**; kernels with `f32` / `sp24` / `lr` weights are reported as unsupported by those backends (never silently compiled as ternary).
    - **SafeTensors, `.ahsq` and `ahsare quantize` (`ahsare-safetensors`):** Hugging Face Llama/Mistral import, 8-bit and 4-bit grouped quantization and post-training absmean ternarisation into a persistent `.ahsq` file, a memory-mapped runner (`ahsare infer`) and `ahsare infer --demo`, a tiny randomly initialised Transformer that demonstrates the pipeline.
-   - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 4 tools.
+   - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 6 tools: `ahsare_capabilities` and `ahsare_check_program` for general programs (the same report and ids as `check --json`, also as `structuredContent`; no tool runs a program), and four AI-DSL/quantization tools.
 
 ## Türkçe özet
 
@@ -172,8 +194,10 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - Türkçe anahtar sözcükler tam desteklenir.
 - **Güvence:**
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
-  - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, `--since` ile değişen tanılar (yeniden denetlenmeyen hata "kapandı" sayılmaz), iç içe `it` ve yazım hatası uyarıları.
-  - `ahsare mcp` kodlama ajanları için bir MCP sunucusudur.
+  - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, iç içe `it` ve yazım hatası uyarıları.
+  - `--since` yalnız `--save-report` ile saklanan tam raporla karşılaştırır; fark raporu, başka dosyanın raporu ya da eski sürüm reddedilir. Yeniden denetlenmeyen hata "kapandı" sayılmaz.
+  - `ahsare mcp` aynı denetimi ve aynı kimlikleri MCP istemcilerine verir; hiçbir MCP aracı programı çalıştırmaz. `ahsare version --json` sürümü, commit'i ve bu makinedeki motorları söyler.
+  - Ajanlar için tek sayfalık kılavuz: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md).
 - **Tek program, dört motor:**
   - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir ve aynı sınırlarda (64 çağrı, döngü başına 100000 tur) aynı iletiyle durur (`ahsare profile`).
   - 28 görev ve örnekler CI'da `-O3` ile derlenip yorumlayıcıyla bayt bayt karşılaştırılır; fark testleri AddressSanitizer/UBSan altında çalışır.
@@ -213,13 +237,13 @@ cargo build --release -p ahsare-cli
 | Command | Behaviour |
 | :--- | :--- |
 | `ahsare run [--jit\|--require-jit] [--no-return-value] <file.ahs>` | Runs a program on the interpreter, or on the Cranelift JIT with `--jit` (see below). `--no-return-value` leaves out the `Return value: ...` line. |
-| `ahsare check <file.ahs> [--json] [--native] [--max-errors N] [--since old.json]` | Checks types, units, secrets and capabilities without running the program (see below). |
+| `ahsare check <file.ahs> [--json] [--native] [--max-errors N] [--since old.json] [--save-report new.json]` | Checks types, units, secrets and capabilities without running the program (see below). |
 | `ahsare build <file.ahs> -o <out>` | Compiles to a standalone native binary through C99 and `clang -O3 -g`. |
 | `ahsare fmt <file.ahs> [--write]` / `ahsare repl` / `ahsare trace <file.ahs>` | Canonical formatter, interactive REPL, and a run with a call tree and per-call timing. |
 | `ahsare profile` | Prints the execution limits every engine enforces. |
 | `ahsare pkg init\|add\|tree\|lock` | Local path packages: an `ahsare.toml` manifest and an `ahsare.lock` with content hashes. |
 | `ahsare tokenize <tokenizer.json> "text"` | Encodes text with a Hugging Face `tokenizer.json` and shows the IDs, pieces and round trip. |
-| `ahsare kernel-check <file.ahs>` | Verifies symbolic shapes, lowers to the IR and prints a **per-backend support list** (reference / C99 / WGSL / CUDA), plus both token comparisons. |
+| `ahsare kernel-check <file.ahs>` | Verifies symbolic shapes, lowers to the IR and prints a **per-backend support list** (reference / C99 / WGSL / CUDA), plus a heuristic token estimate, compared with PyTorch only when the kernel computes the reference FFN. |
 | `ahsare gpu-emit <file.ahs> --target wgsl\|cuda [-o out]` | Emits WGSL or CUDA source (ternary `t158`, 1-2 projections only). The CUDA wrapper `launch_ahsare_cuda_<name>` returns an `int` error code. |
 | `ahsare gpu-bench [--batch N] [--dim N] [--hidden N]` | Runs the very shader `gpu-emit` produces on a real `wgpu` device and checks the output against the CPU reference. Reports host dispatch-latency percentiles (20 warmup + 50 timed), on-device time from GPU timestamp queries when the adapter supports them, and one-off upload / shader-compile / readback costs separately. Device limits are checked before allocation and device errors are returned, not aborted on. |
 | `ahsare bench [--batch N] [--dim N] [--hidden N] [--rank N] [--iters N]` | One **synthetic, single-threaded FFN workload**. Prints the host CPU, warns on debug builds, reports avg/p50/min per engine. Error columns compare against FP32 on **random** weights, so they say nothing about real model quality. The low-rank row is the optimal rank-r truncation of the same dense weights (its reconstruction error is printed). The bare-metal C99 row runs the harness's own synthetic weights in a separate process: timing only, accuracy columns are `n/a`, and its real output is verified against the IR reference evaluator. |
@@ -228,6 +252,7 @@ cargo build --release -p ahsare-cli
 | `ahsare infer [--demo\|<model.ahsq>] [--tokens N] [--group-size G]` | Runs a Transformer over integer token IDs. `--demo` is a tiny **randomly initialised** model: it demonstrates the pipeline, not model quality. |
 | `ahsare sysinfo` | Reports host CPU SIMD, `wgpu` adapter and C99 toolchain. |
 | `ahsare mcp` | Starts the stdio MCP server (see [SECURITY.md](SECURITY.md) for its limits). |
+| `ahsare version [--json]` | Prints the version and git commit; `--json` adds the check report version, the engines available on this machine and the limits. |
 
 ```bash
 cargo run --release -p ahsare-cli -- kernel-check examples/mlp_sparse.ahs
@@ -265,7 +290,7 @@ A rejected program prints the line and the feature, e.g. ``error: line 16: nativ
 
 ### `ahsare check --json` (for editors and AI agents)
 
-`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus an `id` per instance, `phase`, `symbol`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, whether the check was `complete` or `truncated`, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code), and `--since old.json` prints new, closed and `unknown` diagnostics: an error the new report did not recheck is never counted as closed. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
+`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus an `id` per instance, `phase`, `symbol`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, whether the check was `complete` or `truncated`, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code). `--since old.json` prints a diff against a full report saved with `--save-report`: `new`, `first_seen` (missed by a baseline that was cut short), `closed`, `unknown` (not rechecked, never counted as closed) and `ambiguous` (a repeated diagnostic whose count changed). A diff, another file's report or an older report version is refused. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
 
 ### Hugging Face checkpoints and text (`quantize <hf_dir>`, `infer --prompt`)
 
@@ -390,7 +415,7 @@ This is not a quality claim for real models.
 
 * **Storage:** ternary weights `{-1, 0, +1}` carry `log2(3) ≈ 1.585` bits of information, but `BitMat158` stores them at **2 bits per weight** (4 per byte). "1.58-bit" is the information content, not the on-disk size. The `16x` figure is the weight-storage reduction **versus FP32 weights only** (about `8x` vs FP16); it is not a whole-model or peak-process memory reduction (scales, preserved tensors and conversion RSS are extra).
 * **Timings, speedups and cosine/error numbers** printed by `bench`, `gpu-bench`, `quantize` and `infer --demo` are valid only for the machine, build profile and shape they were measured on, and the accuracy columns use random weights. They are **not** general properties of Ahsare; the numbers this README quotes name the model, passage and machine they come from. Run the commands on your own hardware.
-* **Token counts:** `bench` and `kernel-check` print two comparisons. The DSL is shorter than a low-level Triton/bit-packing reference but **longer** than a concise high-level PyTorch FFN; both are reported, and the counts are a heuristic, not a real tokenizer.
+* **Token counts:** `bench`, `kernel-check` and the MCP verify tool print a heuristic estimate, not a real tokenizer count. They compare it with PyTorch only for a kernel that computes the reference FFN (rms → w1 → silu → w2); any other kernel gets no savings figure. The difference is signed: the FFN DSL is shorter than a low-level Triton/bit-packing reference but **longer** than a concise high-level PyTorch FFN, and that overhead is printed as a negative saving.
 * **Token benchmark (real tokenizers):** [bench/tokens/RESULTS.md](bench/tokens/RESULTS.md) compares the same 28 small programs in Ahsare, Python, JavaScript, Rust and C with tiktoken's `o200k_base` and `cl100k_base`. Every solution is executed and must print the expected output, and CI checks that the file is current. Ahsare solves all 28 tasks and needs 0.69x Python's tokens, 0.54x JavaScript's, 0.48x Rust's and 0.29x C's (`o200k_base` totals). It is shorter than Python in all 28 tasks, by a margin that depends on the task, and the report lists every task a language cannot express.
 
 ---

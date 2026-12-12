@@ -40,7 +40,14 @@ fn cli_main() {
             Ok(())
         }
         "version" | "--version" | "-v" => {
-            commands::print_version();
+            match args.get(2).map(String::as_str) {
+                None => commands::print_version(),
+                Some("--json") => commands::print_capabilities(),
+                Some(other) => {
+                    eprintln!("Error: Unexpected argument '{other}' for 'version'");
+                    std::process::exit(1);
+                }
+            }
             Ok(())
         }
         "run" => {
@@ -87,13 +94,17 @@ fn cli_main() {
                 match args[i].as_str() {
                     "--json" => json = true,
                     "--native" => opts.native = true,
-                    "--since" | "--max-errors" if i + 1 >= args.len() => {
+                    "--since" | "--max-errors" | "--save-report" if i + 1 >= args.len() => {
                         eprintln!("Error: '{}' needs a value", args[i]);
                         std::process::exit(1);
                     }
                     "--since" => {
                         i += 1;
                         opts.since = Some(args[i].clone());
+                    }
+                    "--save-report" => {
+                        i += 1;
+                        opts.save_report = Some(args[i].clone());
                     }
                     "--max-errors" => {
                         i += 1;
