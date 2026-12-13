@@ -1,0 +1,88 @@
+{
+ "cases": [
+  {
+   "name": "audit example",
+   "files": {
+    "events.json": "[{\"event_id\": \"x\", \"event_time_ms\": 0}, {\"event_id\": \"x\", \"event_time_ms\": 40}, {\"event_id\": \"x\", \"event_time_ms\": 160}]\n"
+   },
+   "stdout": "x 0\n"
+  },
+  {
+   "name": "exactly 100",
+   "files": {
+    "events.json": "[{\"event_id\": \"x\", \"event_time_ms\": 0}, {\"event_id\": \"x\", \"event_time_ms\": 100}]\n"
+   },
+   "stdout": "x 0\n"
+  },
+  {
+   "name": "exactly 250",
+   "files": {
+    "events.json": "[{\"event_id\": \"x\", \"event_time_ms\": 0}, {\"event_id\": \"x\", \"event_time_ms\": 250}, {\"event_id\": \"x\", \"event_time_ms\": 251}]\n"
+   },
+   "stdout": "x 0\nx 251\n"
+  },
+  {
+   "name": "anchor",
+   "files": {
+    "events.json": "[{\"event_id\": \"x\", \"event_time_ms\": 0}, {\"event_id\": \"x\", \"event_time_ms\": 60}, {\"event_id\": \"x\", \"event_time_ms\": 120}, {\"event_id\": \"x\", \"event_time_ms\": 200}, {\"event_id\": \"x\", \"event_time_ms\": 260}]\n"
+   },
+   "stdout": "x 0\nx 260\n"
+  },
+  {
+   "name": "two ids",
+   "files": {
+    "events.json": "[{\"event_id\": \"a\", \"event_time_ms\": 0}, {\"event_id\": \"b\", \"event_time_ms\": 40}, {\"event_id\": \"a\", \"event_time_ms\": 50}, {\"event_id\": \"b\", \"event_time_ms\": 150}, {\"event_id\": \"a\", \"event_time_ms\": 300}]\n"
+   },
+   "stdout": "a 0\nb 40\na 300\n"
+  },
+  {
+   "name": "same time",
+   "files": {
+    "events.json": "[{\"event_id\": \"a\", \"event_time_ms\": 5}, {\"event_id\": \"a\", \"event_time_ms\": 5}, {\"event_id\": \"b\", \"event_time_ms\": 5}]\n"
+   },
+   "stdout": "a 5\nb 5\n"
+  },
+  {
+   "name": "extra fields",
+   "files": {
+    "events.json": "[{\"event_id\": \"a\", \"event_time_ms\": 0, \"v\": 1.5}, {\"event_id\": \"a\", \"event_time_ms\": 400, \"tags\": [\"t\"]}]\n"
+   },
+   "stdout": "a 0\na 400\n"
+  },
+  {
+   "name": "empty",
+   "files": {
+    "events.json": "[]\n"
+   },
+   "stdout": ""
+  },
+  {
+   "name": "missing time",
+   "files": {
+    "events.json": "[{\"event_id\": \"a\", \"event_time_ms\": 0}, {\"event_id\": \"a\"}]\n"
+   },
+   "error": "missing"
+  },
+  {
+   "name": "long",
+   "files": {
+    "events.json": "[{\"event_id\": \"b\", \"event_time_ms\": 249}, {\"event_id\": \"a\", \"event_time_ms\": 279}, {\"event_id\": \"c\", \"event_time_ms\": 679}, {\"event_id\": \"c\", \"event_time_ms\": 778}, {\"event_id\": \"b\", \"event_time_ms\": 1178}, {\"event_id\": \"a\", \"event_time_ms\": 1208}, {\"event_id\": \"a\", \"event_time_ms\": 1309}, {\"event_id\": \"c\", \"event_time_ms\": 1309}, {\"event_id\": \"a\", \"event_time_ms\": 1410}, {\"event_id\": \"a\", \"event_time_ms\": 1410}, {\"event_id\": \"c\", \"event_time_ms\": 1660}, {\"event_id\": \"a\", \"event_time_ms\": 1910}, {\"event_id\": \"b\", \"event_time_ms\": 2310}, {\"event_id\": \"a\", \"event_time_ms\": 2310}, {\"event_id\": \"a\", \"event_time_ms\": 2561}, {\"event_id\": \"b\", \"event_time_ms\": 2591}, {\"event_id\": \"b\", \"event_time_ms\": 2591}, {\"event_id\": \"b\", \"event_time_ms\": 2842}, {\"event_id\": \"c\", \"event_time_ms\": 2941}, {\"event_id\": \"a\", \"event_time_ms\": 3041}, {\"event_id\": \"c\", \"event_time_ms\": 3071}, {\"event_id\": \"a\", \"event_time_ms\": 3320}, {\"event_id\": \"a\", \"event_time_ms\": 3571}, {\"event_id\": \"c\", \"event_time_ms\": 3672}, {\"event_id\": \"a\", \"event_time_ms\": 4072}, {\"event_id\": \"b\", \"event_time_ms\": 4322}, {\"event_id\": \"b\", \"event_time_ms\": 4352}, {\"event_id\": \"a\", \"event_time_ms\": 4603}, {\"event_id\": \"c\", \"event_time_ms\": 5003}, {\"event_id\": \"a\", \"event_time_ms\": 5102}, {\"event_id\": \"c\", \"event_time_ms\": 5502}, {\"event_id\": \"b\", \"event_time_ms\": 5532}, {\"event_id\": \"a\", \"event_time_ms\": 5782}, {\"event_id\": \"c\", \"event_time_ms\": 6032}, {\"event_id\": \"a\", \"event_time_ms\": 6032}, {\"event_id\": \"a\", \"event_time_ms\": 6132}, {\"event_id\": \"b\", \"event_time_ms\": 6162}, {\"event_id\": \"c\", \"event_time_ms\": 6192}, {\"event_id\": \"a\", \"event_time_ms\": 6442}, {\"event_id\": \"b\", \"event_time_ms\": 6693}, {\"event_id\": \"a\", \"event_time_ms\": 6693}, {\"event_id\": \"c\", \"event_time_ms\": 6792}, {\"event_id\": \"b\", \"event_time_ms\": 6891}, {\"event_id\": \"c\", \"event_time_ms\": 6990}, {\"event_id\": \"b\", \"event_time_ms\": 7089}, {\"event_id\": \"a\", \"event_time_ms\": 7338}, {\"event_id\": \"b\", \"event_time_ms\": 7589}, {\"event_id\": \"b\", \"event_time_ms\": 7838}, {\"event_id\": \"b\", \"event_time_ms\": 8089}, {\"event_id\": \"b\", \"event_time_ms\": 8188}, {\"event_id\": \"a\", \"event_time_ms\": 8289}, {\"event_id\": \"c\", \"event_time_ms\": 8540}, {\"event_id\": \"c\", \"event_time_ms\": 8791}, {\"event_id\": \"c\", \"event_time_ms\": 9040}, {\"event_id\": \"c\", \"event_time_ms\": 9070}, {\"event_id\": \"b\", \"event_time_ms\": 9070}, {\"event_id\": \"c\", \"event_time_ms\": 9070}, {\"event_id\": \"c\", \"event_time_ms\": 9169}, {\"event_id\": \"c\", \"event_time_ms\": 9268}, {\"event_id\": \"c\", \"event_time_ms\": 9368}]\n"
+   },
+   "stdout": "b 249\na 279\nc 679\nb 1178\na 1208\nc 1309\nc 1660\na 1910\nb 2310\na 2310\na 2561\nb 2591\nb 2842\nc 2941\na 3041\na 3320\na 3571\nc 3672\na 4072\nb 4322\na 4603\nc 5003\na 5102\nc 5502\nb 5532\na 5782\nc 6032\na 6132\nb 6162\na 6442\nb 6693\na 6693\nc 6792\nb 7089\na 7338\nb 7589\nb 8089\na 8289\nc 8540\nc 8791\nc 9070\nb 9070\nc 9368\n"
+  },
+  {
+   "name": "late ignored",
+   "files": {
+    "events.json": "[{\"event_id\": \"a\", \"event_time_ms\": 0}, {\"event_id\": \"b\", \"event_time_ms\": 300}, {\"event_id\": \"a\", \"event_time_ms\": 200}, {\"event_id\": \"a\", \"event_time_ms\": 400}]\n"
+   },
+   "stdout": "a 0\nb 300\na 400\n"
+  },
+  {
+   "name": "late stream",
+   "files": {
+    "events.json": "[{\"event_id\": \"b\", \"event_time_ms\": 300}, {\"event_id\": \"a\", \"event_time_ms\": 551}, {\"event_id\": \"b\", \"event_time_ms\": 802}, {\"event_id\": \"a\", \"event_time_ms\": 1102}, {\"event_id\": \"b\", \"event_time_ms\": 1332}, {\"event_id\": \"a\", \"event_time_ms\": 1502}, {\"event_id\": \"a\", \"event_time_ms\": 1502}, {\"event_id\": \"a\", \"event_time_ms\": 1802}, {\"event_id\": \"b\", \"event_time_ms\": 1983}, {\"event_id\": \"a\", \"event_time_ms\": 2053}, {\"event_id\": \"a\", \"event_time_ms\": 2353}, {\"event_id\": \"b\", \"event_time_ms\": 2653}, {\"event_id\": \"b\", \"event_time_ms\": 2834}, {\"event_id\": \"a\", \"event_time_ms\": 3155}, {\"event_id\": \"a\", \"event_time_ms\": 3255}, {\"event_id\": \"a\", \"event_time_ms\": 3555}, {\"event_id\": \"b\", \"event_time_ms\": 3736}, {\"event_id\": \"a\", \"event_time_ms\": 4106}, {\"event_id\": \"b\", \"event_time_ms\": 4106}, {\"event_id\": \"a\", \"event_time_ms\": 4406}, {\"event_id\": \"b\", \"event_time_ms\": 4636}, {\"event_id\": \"b\", \"event_time_ms\": 4706}, {\"event_id\": \"a\", \"event_time_ms\": 4806}, {\"event_id\": \"a\", \"event_time_ms\": 5106}, {\"event_id\": \"a\", \"event_time_ms\": 5287}, {\"event_id\": \"a\", \"event_time_ms\": 5657}, {\"event_id\": \"b\", \"event_time_ms\": 5957}, {\"event_id\": \"b\", \"event_time_ms\": 6257}, {\"event_id\": \"b\", \"event_time_ms\": 6438}, {\"event_id\": \"a\", \"event_time_ms\": 6759}, {\"event_id\": \"a\", \"event_time_ms\": 7010}, {\"event_id\": \"a\", \"event_time_ms\": 7110}, {\"event_id\": \"a\", \"event_time_ms\": 7291}, {\"event_id\": \"a\", \"event_time_ms\": 7461}, {\"event_id\": \"a\", \"event_time_ms\": 7461}, {\"event_id\": \"b\", \"event_time_ms\": 7712}, {\"event_id\": \"a\", \"event_time_ms\": 7942}, {\"event_id\": \"a\", \"event_time_ms\": 8012}, {\"event_id\": \"b\", \"event_time_ms\": 8112}, {\"event_id\": \"b\", \"event_time_ms\": 8363}, {\"event_id\": \"a\", \"event_time_ms\": 8393}, {\"event_id\": \"b\", \"event_time_ms\": 8714}, {\"event_id\": \"a\", \"event_time_ms\": 8965}, {\"event_id\": \"b\", \"event_time_ms\": 9065}, {\"event_id\": \"a\", \"event_time_ms\": 9095}, {\"event_id\": \"a\", \"event_time_ms\": 9416}, {\"event_id\": \"b\", \"event_time_ms\": 9416}, {\"event_id\": \"b\", \"event_time_ms\": 9416}, {\"event_id\": \"b\", \"event_time_ms\": 9646}, {\"event_id\": \"b\", \"event_time_ms\": 9967}]\n"
+   },
+   "stdout": "b 300\na 551\nb 802\na 1102\nb 1332\na 1502\na 1802\nb 1983\na 2053\na 2353\nb 2653\na 3155\na 3555\nb 3736\na 4106\nb 4106\na 4406\nb 4636\na 4806\na 5106\na 5657\nb 5957\nb 6257\na 6759\na 7010\na 7291\nb 7712\na 7942\nb 8112\nb 8363\na 8393\nb 8714\na 8965\nb 9065\na 9416\nb 9416\nb 9967\n"
+  }
+ ]
+}

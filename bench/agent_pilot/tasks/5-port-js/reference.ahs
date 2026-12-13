@@ -1,0 +1,11 @@
+var counts = {}
+for line in file_read("access.log").split("\n"):
+    parts = line.split()
+    if parts.len >= 3 and (parts[0] == "GET" or parts[0] == "POST"):
+        key = parts[1] + " " + parts[2]
+        counts[key] = (counts[key] else 0) + 1
+var total = 0
+for key in counts.keys().sorted:
+    print(key + " " + str(counts[key]))
+    total = total + counts[key]
+print("total " + str(total))

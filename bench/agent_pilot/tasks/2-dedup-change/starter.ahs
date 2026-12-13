@@ -1,0 +1,13 @@
+events = json_decode(file_read("events.json"))
+var last = 0
+var i = 0
+for e in events:
+    if not e.contains("event_time_ms"):
+        raise "event {i}: missing event_time_ms"
+    t = e["event_time_ms"]
+    if i > 0 and t < last:
+        raise "event {i} is late"
+    if i == 0 or t - last >= 100:
+        print("{e["event_id"]} {t}")
+    last = t
+    i = i + 1

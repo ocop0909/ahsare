@@ -1,0 +1,60 @@
+{
+ "cases": [
+  {
+   "name": "given",
+   "files": {
+    "config.json": "{\"threshold\": 50, \"cooldown_ms\": 1000}\n",
+    "readings.txt": "0 55\n500 70\n900 10\n1000 60\n1500 49\n"
+   },
+   "stdout": "ALARM 0 55\nALARM 1000 60\nalarms=2\n"
+  },
+  {
+   "name": "exactly cooldown",
+   "files": {
+    "config.json": "{\"threshold\": 10, \"cooldown_ms\": 300}\n",
+    "readings.txt": "0 10\n300 10\n599 10\n600 10\n"
+   },
+   "stdout": "ALARM 0 10\nALARM 300 10\nALARM 600 10\nalarms=3\n"
+  },
+  {
+   "name": "no alarm",
+   "files": {
+    "config.json": "{\"threshold\": 100, \"cooldown_ms\": 10}\n",
+    "readings.txt": "0 99\n5 -4\n"
+   },
+   "stdout": "alarms=0\n"
+  },
+  {
+   "name": "empty",
+   "files": {
+    "config.json": "{\"threshold\": 1, \"cooldown_ms\": 1}\n",
+    "readings.txt": "\n"
+   },
+   "stdout": "alarms=0\n"
+  },
+  {
+   "name": "tabs and blanks",
+   "files": {
+    "config.json": "{\"threshold\": 0, \"cooldown_ms\": 0}\n",
+    "readings.txt": "\n7\t0\n7 \t 0\n\n8  -1\n"
+   },
+   "stdout": "ALARM 7 0\nALARM 7 0\nalarms=2\n"
+  },
+  {
+   "name": "negative threshold",
+   "files": {
+    "config.json": "{\"threshold\": -10, \"cooldown_ms\": 50}\n",
+    "readings.txt": "0 -10\n10 -11\n60 -10\n"
+   },
+   "stdout": "ALARM 0 -10\nALARM 60 -10\nalarms=2\n"
+  },
+  {
+   "name": "many",
+   "files": {
+    "config.json": "{\"threshold\": 60, \"cooldown_ms\": 1000}\n",
+    "readings.txt": "400 -9\n1400 111\n2399 47\n2499  102\n2599\t77\n3600 -3\n4599\t15\n4999\t25\n4999  -8\n5998  18\n6398\t46\n6498 19\n7498\t-19\n8498 -19\n9497  -19\n10497 82\n11496 82\n11596  30\n12597  5\n12997\t68\n13996 109\n14997  92\n15998  -10\n15998\t94\n16997  52\n17996 -4\n18096 46\n19095\t24\n19095\t-13\n20095 23\n21096  -2\n21196 68\n21296\t73\n21296\t75\n22296 17\n23296\t120\n23396\t111\n24397  -10\n25398\t39\n26399\t106\n27398\t67\n27798\t40\n28797 107\n28897  95\n29898\t68\n30897\t110\n31897 74\n31997\t35\n32097  12\n33097  94\n33097\t48\n33097\t-11\n34096 18\n34496  118\n34496 72\n35496 82\n35896\t95\n36296  6\n36696 49\n36796 88\n"
+   },
+   "stdout": "ALARM 1400 111\nALARM 2499 102\nALARM 10497 82\nALARM 12997 68\nALARM 14997 92\nALARM 15998 94\nALARM 21196 68\nALARM 23296 120\nALARM 26399 106\nALARM 28797 107\nALARM 29898 68\nALARM 31897 74\nALARM 33097 94\nALARM 34496 118\nALARM 35496 82\nALARM 36796 88\nalarms=16\n"
+  }
+ ]
+}

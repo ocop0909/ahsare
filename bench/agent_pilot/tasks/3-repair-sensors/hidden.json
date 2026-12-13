@@ -1,0 +1,60 @@
+{
+ "cases": [
+  {
+   "name": "given",
+   "files": {
+    "readings.csv": "sensor,value\ntemp,2\nhumidity,40\ntemp,-3\n\ntemp,7\nhumidity,45\n"
+   },
+   "stdout": "humidity count=2 min=40 max=45 total=85\ntemp count=3 min=-3 max=7 total=6\n"
+  },
+  {
+   "name": "negatives",
+   "files": {
+    "readings.csv": "sensor,value\nt,-5\nt,-2\nt,-9\n"
+   },
+   "stdout": "t count=3 min=-9 max=-2 total=-16\n"
+  },
+  {
+   "name": "one row",
+   "files": {
+    "readings.csv": "sensor,value\nonly,7\n"
+   },
+   "stdout": "only count=1 min=7 max=7 total=7\n"
+  },
+  {
+   "name": "header only",
+   "files": {
+    "readings.csv": "sensor,value\n"
+   },
+   "stdout": ""
+  },
+  {
+   "name": "windows lines",
+   "files": {
+    "readings.csv": "sensor,value\r\nb,1\r\n\r\na,-1\r\nb,3\r\n"
+   },
+   "stdout": "a count=1 min=-1 max=-1 total=-1\nb count=2 min=1 max=3 total=4\n"
+  },
+  {
+   "name": "no final newline",
+   "files": {
+    "readings.csv": "sensor,value\nz,1\ny,2"
+   },
+   "stdout": "y count=1 min=2 max=2 total=2\nz count=1 min=1 max=1 total=1\n"
+  },
+  {
+   "name": "blank lines",
+   "files": {
+    "readings.csv": "sensor,value\n\nm,4\n\n\nm,6\n\n"
+   },
+   "stdout": "m count=2 min=4 max=6 total=10\n"
+  },
+  {
+   "name": "many",
+   "files": {
+    "readings.csv": "sensor,value\nZed,-30\nalpha,40\nbeta,8\nbeta,-4\ns2,-1\nbeta,-25\ns1,-22\nZed,0\nalpha,42\nZed,7\nZed,-5\nZed,-42\nZed,7\nbeta,-5\nbeta,11\nbeta,-13\ns1,-14\nbeta,41\ns1,31\nalpha,29\ns1,23\nalpha,38\ns2,-16\ns2,-8\nbeta,44\ns2,-50\nalpha,9\ns1,-40\ns2,3\ns2,-44\ns2,-48\nalpha,-30\nZed,-46\nbeta,-8\nZed,42\ns1,-45\nalpha,-38\nalpha,12\nbeta,9\nZed,-33\n"
+   },
+   "stdout": "Zed count=9 min=-46 max=42 total=-100\nalpha count=8 min=-38 max=42 total=102\nbeta count=10 min=-25 max=44 total=58\ns1 count=6 min=-45 max=31 total=-67\ns2 count=7 min=-50 max=3 total=-164\n"
+  }
+ ]
+}

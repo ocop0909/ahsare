@@ -1,0 +1,15 @@
+events = json_decode(file_read("events.json"))
+var last_seen = {}
+var latest = 0
+var i = 0
+for e in events:
+    if not e.contains("ts"):
+        raise "event {i}: missing ts"
+    ms = int(float(e["ts"]) * 1000.0 + 0.5)
+    if i == 0 or ms >= latest:
+        latest = ms
+        k = json_encode(e["id"])
+        if not last_seen.contains(k) or ms - last_seen[k] > 2000:
+            print("{e["id"]} {ms}")
+        last_seen[k] = ms
+    i = i + 1

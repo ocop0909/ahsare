@@ -1,0 +1,21 @@
+lines = file_read("readings.csv").split("\n")
+var stats = {}
+var n = 0
+for raw in lines:
+    n = n + 1
+    line = raw.trim()
+    if n > 1 and line != "":
+        parts = line.split(",")
+        sensor = parts[0]
+        value = int(parts[1])
+        if not stats.contains(sensor):
+            stats[sensor] = {"count": 0, "min": value, "max": value, "total": 0}
+        var st = stats[sensor]
+        st["count"] = st["count"] + 1
+        st["min"] = min(st["min"], value)
+        st["max"] = max(st["max"], value)
+        st["total"] = st["total"] + value
+        stats[sensor] = st
+for sensor in stats.keys().sorted:
+    st = stats[sensor]
+    print("{sensor} count={st["count"]} min={st["min"]} max={st["max"]} total={st["total"]}")

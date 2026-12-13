@@ -1,0 +1,5 @@
+GET /a 200
+GET /b 200
+PUT /a 200
+POST /a 404
+GET /a 200 12ms

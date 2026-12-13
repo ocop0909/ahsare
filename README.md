@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.3 — experimental language core and 1.58-bit AI toolkit" width="100%">
+  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.4 — experimental language core and 1.58-bit AI toolkit" width="100%">
 </p>
 
 <p align="center">
@@ -87,7 +87,7 @@ acc.withdraw(500)
   - secrets that cannot be printed or leaked;
   - capabilities (`uses FS`).
 
-  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare verify` checks a program, runs its cases each in a fresh directory and returns one JSON record whose `ok` always agrees with the exit code. `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients.
+  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare verify` checks a program, runs its cases each in a fresh directory and returns one JSON record whose `ok` always agrees with the exit code. `ahsare rule dedup` turns examples and a few decisions into a verified deduplication program. `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients. The interpreter and checker also run in a browser as an import-free WebAssembly module (`scripts/build_web.sh`), tested offline against the desktop build.
 - **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 100000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (400). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
 
@@ -168,7 +168,7 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
 
 ## What is in the box
 
-**Ahsare (`0.4.0-alpha.3`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
+**Ahsare (`0.4.0-alpha.4`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
 1. **Indented bilingual (EN/TR) syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL** (`ahsare repl`), a canonical **formatter** (`ahsare fmt`), source-mapped diagnostics and a call-tree/latency **tracer** (`ahsare trace`). Programs run on a **tree-walking interpreter**.
 2. **Compile-time checks beyond standard types:** physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow checks and explicit function capabilities (`uses FileSystem`). These are static-checker features of the interpreter; there is no cryptographic memory pinning or wiping.
 3. **Native C99 AOT (`ahsare build`):** programs are compiled through `clang -std=c99 -O3 -g` (with `#line` directives) into native executables. Integer-only programs use plain C `int64_t`/`bool` with checked arithmetic; every other program (lists, strings, maps, models, JSON, units of measure, the standard library) uses an embedded reference-counted C runtime that reproduces the interpreter's values and output. All 28 benchmark tasks compile natively and print exactly the interpreter's output; differential tests run the native binaries under AddressSanitizer/UBSan.
@@ -197,11 +197,15 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - `--since` yalnız `--save-report` ile saklanan tam raporla karşılaştırır; fark raporu, başka dosyanın raporu ya da eski sürüm reddedilir. Yeniden denetlenmeyen hata "kapandı" sayılmaz.
   - `ahsare verify` programı denetler, her durumu ayrı ve boş bir klasörde zaman sınırıyla çalıştırır, çıktıyı, hata kanalını ve çıkış kodunu karşılaştırır; tek JSON kaydı verir ve çıkış kodu kayıttaki `ok` ile hiç çelişmez.
   - JSON'dan geçen ondalık sayı her motorda Float kalır (`1e16` geri okununca tamsayıya dönmez). `json_decode_exact`, Int aralığını aşan tamsayıyı, sıfıra yuvarlanan sayıyı ve tekrarlanan anahtarı bayt konumuyla reddeder.
+  - `ahsare rule dedup` yinelenen olay kuralını örneklerden kurar: örneklere uyan aday kuralları süzer, açık kalan her karar için adayları ayıran en kısa girdiyi ve her seçimin çıktısını gösterir; küçük bir karar JSON'undan programı, `verify` durumlarını ve açıklamayı üretir. Geç gelen olay kararı verilmediyse program varsayım yapmaz, ilk geç olayda durur.
+  - Geçersiz JSON her motorda aynı iletiyle ve aynı baytta reddedilir (`JSON decoding failed at byte N`); yorumlayıcı ve C çalışma kütüphanesi aynı ayrıştırıcıyı kullanır.
+  - Tarayıcı hedefi: yorumlayıcı ve denetleyici içe aktarımsız bir WebAssembly modülü olarak çalışır (`scripts/build_web.sh`, tek dosyalık `ahsare.html`). CI ağ kapalıyken masaüstü ile aynı vektörleri (28 görev, 1200 Float, 225 JSON belgesi, kural durumları) karşılaştırır.
   - `ahsare mcp` aynı denetimi ve aynı kimlikleri MCP istemcilerine verir; hiçbir MCP aracı programı çalıştırmaz. `ahsare version --json` sürümü, commit'i ve bu makinedeki motorları söyler.
   - Ajanlar için tek sayfalık kılavuz: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md).
+  - Ajan pilotu (6 görev × 4 kol × 2 tekrar, 48 oturum): her kolda her oturum gizli testlerin tamamını geçti, yanlış "geçti" kaydı yok. Ahsare bir ajana Python'dan ucuz gelmedi: kısa başvuruyla görev başına yaklaşık %3, tam kılavuzla yaklaşık %21 daha fazla token harcandı. Kural aracını hiçbir ajan kullanmadı. Ayrıntılar: [docs/AGENT_PILOT.md](docs/AGENT_PILOT.md).
 - **Tek program, dört motor:**
   - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir ve aynı sınırlarda (64 çağrı, döngü başına 100000 tur) aynı iletiyle durur (`ahsare profile`).
-  - 28 görev ve örnekler CI'da `-O3` ile derlenip yorumlayıcıyla bayt bayt karşılaştırılır; fark testleri AddressSanitizer/UBSan altında çalışır.
+  - 28 görev ve örnekler CI'da `-O3` ile derlenip yorumlayıcıyla bayt bayt karşılaştırılır; fark testleri Linux, macOS ve Windows'ta çalışır, Linux'ta AddressSanitizer/UBSan altında.
 - **YZ belleği:** `ahsare quantize --bits 4|8` gerçek Hugging Face modellerini grup başına ölçekli tamsayıya çevirir. TinyLlama-1.1B 2.2 GB'tan 808 MB'a iner, perplexity 3.43'ten 3.52'ye çıkar. Model belleğe eşlenir; int8 KV önbelleği ve gruplu sorgu dikkati vardır.
 - **Dürüst sınırlar:**
   - Alfa sürümüdür; paket kaydı ve veritabanı yoktur.
@@ -240,6 +244,7 @@ cargo build --release -p ahsare-cli
 | `ahsare run [--jit\|--require-jit] [--no-return-value] <file.ahs>` | Runs a program on the interpreter, or on the Cranelift JIT with `--jit` (see below). `--no-return-value` leaves out the `Return value: ...` line. |
 | `ahsare check <file.ahs> [--json] [--native] [--max-errors N] [--since old.json] [--save-report new.json]` | Checks types, units, secrets and capabilities without running the program (see below). |
 | `ahsare verify <file.ahs> --cases cases.json [--engine interpreter\|native] [--timeout-ms N] [--since old.json] [--save-report new.json]` | Checks, then runs every case in a fresh directory under a time limit and compares stdout, stderr and exit code; one JSON record, exit 0 only when every case passed. |
+| `ahsare rule dedup <examples.json> [--decision d.json] [--emit DIR]` | A deduplication rule from examples and decisions: the candidate rules the examples allow, the shortest input that settles each open decision, and from a decision the program, its `verify` cases and an explanation (see below). |
 | `ahsare build <file.ahs> -o <out>` | Compiles to a standalone native binary through C99 and `clang -O3 -g`. |
 | `ahsare fmt <file.ahs> [--write]` / `ahsare repl` / `ahsare trace <file.ahs>` | Canonical formatter, interactive REPL, and a run with a call tree and per-call timing. |
 | `ahsare profile` | Prints the execution limits every engine enforces. |
@@ -419,6 +424,7 @@ This is not a quality claim for real models.
 * **Timings, speedups and cosine/error numbers** printed by `bench`, `gpu-bench`, `quantize` and `infer --demo` are valid only for the machine, build profile and shape they were measured on, and the accuracy columns use random weights. They are **not** general properties of Ahsare; the numbers this README quotes name the model, passage and machine they come from. Run the commands on your own hardware.
 * **Token counts:** `bench`, `kernel-check` and the MCP verify tool print a heuristic estimate, not a real tokenizer count. They compare it with PyTorch only for a kernel that computes the reference FFN (rms → w1 → silu → w2); any other kernel gets no savings figure. The difference is signed: the FFN DSL is shorter than a low-level Triton/bit-packing reference but **longer** than a concise high-level PyTorch FFN, and that overhead is printed as a negative saving.
 * **Token benchmark (real tokenizers):** [bench/tokens/RESULTS.md](bench/tokens/RESULTS.md) compares the same 28 small programs in Ahsare, Python, JavaScript, Rust and C with tiktoken's `o200k_base` and `cl100k_base`. Every solution is executed and must print the expected output, and CI checks that the file is current. Ahsare solves all 28 tasks and needs 0.69x Python's tokens, 0.54x JavaScript's, 0.48x Rust's and 0.29x C's (`o200k_base` totals). It is shorter than Python in all 28 tasks, by a margin that depends on the task, and the report lists every task a language cannot express.
+* **Agent pilot:** [docs/AGENT_PILOT.md](docs/AGENT_PILOT.md) reports 48 agent sessions (6 tasks × 4 arms × 2 repeats) with hidden acceptance cases. Every session in every arm succeeded and none claimed a false pass, so the tasks were too easy to separate the arms by success. For an agent, Ahsare was **not** cheaper than Python: with a short reference it cost about 3% more tokens per task, and with the full guide about 21% more. No agent used the rule tool.
 
 ---
 
@@ -437,7 +443,7 @@ Shortcut (executes a remote script without inspection; only if you trust the sou
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.3` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.4` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
 
 Build from source:
 ```bash

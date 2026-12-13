@@ -1,0 +1,60 @@
+{
+ "cases": [
+  {
+   "name": "given",
+   "files": {
+    "access.log": "GET /a 200\nGET /b 200\nPUT /a 200\nPOST /a 404\nGET /a 200 12ms\n"
+   },
+   "stdout": "/a 200 2\n/a 404 1\n/b 200 1\ntotal 4\n"
+  },
+  {
+   "name": "empty",
+   "files": {
+    "access.log": ""
+   },
+   "stdout": "total 0\n"
+  },
+  {
+   "name": "short lines",
+   "files": {
+    "access.log": "GET /a\nGET\n\nPOST /a 200\n"
+   },
+   "stdout": "/a 200 1\ntotal 1\n"
+  },
+  {
+   "name": "spacing",
+   "files": {
+    "access.log": "  GET\t/a   200  \nGET /a 200\r\n\tPOST /b 201\n"
+   },
+   "stdout": "/a 200 2\n/b 201 1\ntotal 3\n"
+  },
+  {
+   "name": "windows lines",
+   "files": {
+    "access.log": "GET /x 200\r\nGET /x 200\r\n"
+   },
+   "stdout": "/x 200 2\ntotal 2\n"
+  },
+  {
+   "name": "sort order",
+   "files": {
+    "access.log": "GET /b 200\nGET /B 200\nGET /a 404\nGET /a 200\nGET /a/b 200\nGET /a 1000\n"
+   },
+   "stdout": "/B 200 1\n/a 1000 1\n/a 200 1\n/a 404 1\n/a/b 200 1\n/b 200 1\ntotal 6\n"
+  },
+  {
+   "name": "case of method",
+   "files": {
+    "access.log": "get /a 200\nPost /a 200\nGET /a 200\n"
+   },
+   "stdout": "/a 200 1\ntotal 1\n"
+  },
+  {
+   "name": "many",
+   "files": {
+    "access.log": "PUT /a 200\nPUT /_x 500 5ms\nPUT /b 30\nPUT /_x 500 5ms\nPOST /_x 404  extra  fields\nget /_x 200 5ms\nGET /a/b 30  extra  fields\nPOST /Z 500  extra  fields\nPOST / 404 5ms\nPUT /a 30  extra  fields\nPOST /a/b 404  extra  fields\nGET /a/b 404 5ms\nget / 404\nget /Z 500 5ms\nget /b 30  extra  fields\nPOST /_x 500  extra  fields\nget /b 200  extra  fields\nPUT /a/b 30 5ms\nGET /_x 404\nget /a 30 5ms\nPOST /_x 30  extra  fields\nPUT /Z 500 5ms\nPUT /_x 200  extra  fields\nGET /Z 500\nGET /a/b 500\nPUT /Z 500\nGET /_x 404\nPUT /a 30\nget / 500  extra  fields\nGET /a/b 30 5ms\nPOST / 200\nPOST /b 404 5ms\nPOST /b 200 5ms\nPOST / 500\nPUT /Z 30  extra  fields\nPUT /_x 500\nget / 30 5ms\nGET /Z 200\nGET /_x 404\nPUT /a 500 5ms\nget /b 200 5ms\nget /_x 30  extra  fields\nPUT /a 200  extra  fields\nPUT / 200\nPUT /Z 200\nPUT /a 404  extra  fields\nGET /Z 30\nget /a/b 404\nGET /Z 30\nget /a 30  extra  fields\nGET /b 404  extra  fields\nPUT /b 500 5ms\nget /a 200\nget / 200 5ms\nGET /a 200 5ms\nget /b 30\nPUT /a 404\nPOST /_x 404 5ms\nPUT /b 404 5ms\nPOST /a 200 5ms\nPUT /Z 200  extra  fields\nPUT /a/b 404\nget / 404  extra  fields\nPUT /Z 30 5ms\nget /a 200 5ms\nget /Z 200  extra  fields\nGET /Z 200  extra  fields\nPUT /a 30\nPOST /_x 404 5ms\nPUT /b 30\nget /a 500\nget /a/b 404 5ms\nGET /Z 200 5ms\nget /b 404 5ms\nPUT /Z 404  extra  fields\nPOST /Z 30 5ms\nPUT /a 500  extra  fields\nGET / 30 5ms\nPUT /a 30\nPUT /a 500\n"
+   },
+   "stdout": "/ 200 1\n/ 30 1\n/ 404 1\n/ 500 1\n/Z 200 3\n/Z 30 3\n/Z 500 2\n/_x 30 1\n/_x 404 6\n/_x 500 1\n/a 200 2\n/a/b 30 2\n/a/b 404 2\n/a/b 500 1\n/b 200 1\n/b 404 2\ntotal 30\n"
+  }
+ ]
+}

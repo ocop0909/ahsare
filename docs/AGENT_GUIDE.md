@@ -1,4 +1,4 @@
-# Ahsare for coding agents (`0.4.0-alpha.3`)
+# Ahsare for coding agents (`0.4.0-alpha.4`)
 
 > **Türkçe Özet:** Bu sayfa bir YZ ajanına bütün README yerine yüklenecek kısa kılavuzdur. Ortamına göre neyi teslim edebileceğini söyler: yalnız sohbet erişimi olan ajan kodu çalıştırmadığını belirtir, terminal erişimi olan ajan `ahsare verify` ile statik kontrolü, çalıştırmayı ve bağımsız beklenen çıktıyla karşılaştırmayı tek kayıtta yapar (çıkış kodu ile kaydın `ok` alanı hiç çelişmez), yalnız MCP erişimi olan ajan statik rapor alır ama programı çalıştıramaz. Python'dan ayrılan noktalar (değer satırının kendini yazması, sıfıra doğru kesen tamsayı bölmesi, `else` yedeğinin taşmayı yutmaması, blok kapsamlı adlar) ilk bölümdedir. Bu sayfadaki her Ahsare örneği testlerde çalıştırılır.
 
@@ -30,6 +30,8 @@ double(21)
 - **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (64 calls deep, 100000 iterations per loop) or a file error: those stop the program.
 - **Names are block-scoped.** A name first assigned inside an `if` or a loop does not exist after it; assign it before the block.
 - **Every function can be called with a dot** (`xs.sorted`, `a.gcd(b)`), and `xs.price.sum` reads a column.
+- **There is no `break` or `continue`.** Use a flag (`keep = true` … `if keep:`), or a `while` loop whose condition you clear.
+- **Strings sort by code point**, as in Python. JavaScript's `.sort()` compares UTF-16 units, so outside the Basic Multilingual Plane the orders differ: `["😀", "～"].sorted` is `["～", "😀"]`, while JavaScript keeps `😀` first.
 - **`json_decode` is approximate for ids and counters.** An integer beyond the 64-bit `Int` becomes an approximate Float and a repeated key keeps its last value. `json_decode_exact` refuses both, and a number that would read as zero, naming the byte. Floats keep their type through `json_encode` and back in every engine.
 
 ```ahsare
@@ -107,13 +109,17 @@ cmp expected.txt actual.txt
 | `ambiguous` | The same error repeated in one function changed count: only `before` and `after` are given, and none of its copies is counted as new, closed or unchanged. Read the lines in the full report |
 | `source_changed` | Whether the source differs from the old report's (`source_id`) |
 
+### Deduplication rules from examples
+
+`ahsare rule dedup examples.json` takes a few examples of a repeated-event rule (`{"operation": "deduplicate", "key": "event_id", "clock": "event_time_ms", "window_ms": 100, "examples": [{"input": [0, 40, 160], "output": [0, 160]}]}`, where `40` is an event of key `a` and `"B@40"` one of key `B`). It answers with one question per decision the examples leave open, each a short input and what every choice outputs, and a `draft_decision`. Put the user's answers in the draft (`boundary`, `anchor`, `scope`, `late_event`) and run `--decision decision.json --emit rule`: `rule/dedup.ahs`, `rule/cases.json` and `rule/EXPLANATION.md` come from that one decision, and `ahsare verify rule/dedup.ahs --cases rule/cases.json` must pass. Never fill a decision the user did not make: leave it `"unresolved"`.
+
 ## 4. Engines
 
 - `ahsare run` (interpreter) runs every program.
 - `ahsare run --jit` compiles integer and boolean programs and falls back to the interpreter for the rest; `--require-jit` fails instead.
 - `ahsare build main.ahs -o app` needs `clang`. It does not support secrets, file and table built-ins, tensors, `view` or `route`.
 
-All engines print the same output and stop at the same limits with the same messages.
+All engines print the same output and stop at the same limits with the same messages. A browser build runs the interpreter and the checker as WebAssembly (`scripts/build_web.sh`); it has no files, imports or native builds.
 
 ## 5. MCP
 

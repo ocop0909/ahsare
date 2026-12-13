@@ -1,0 +1,15 @@
+config = json_decode(file_read("config.json"))
+threshold = config["threshold"]
+cooldown = config["cooldown_ms"]
+var last = 0
+var count = 0
+for line in file_read("readings.txt").split("\n"):
+    parts = line.split()
+    if parts.len == 2:
+        t = int(parts[0])
+        v = int(parts[1])
+        if v >= threshold and (count == 0 or t - last >= cooldown):
+            print("ALARM {t} {v}")
+            last = t
+            count = count + 1
+print("alarms={count}")
