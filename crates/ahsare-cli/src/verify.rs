@@ -217,26 +217,62 @@ struct Ran {
     ms: u128,
 }
 
+/// How long the output of a finished or stopped program is still read. A process the program
+/// started may keep its pipes open; it must not hold `verify` beyond its time limit.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
+
+/// Reads `pipe` into a shared buffer, so what arrived can be taken without waiting for EOF.
+fn reader<R: Read + Send + 'static>(
+    mut pipe: R,
+) -> (
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    std::thread::JoinHandle<()>,
+) {
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&buf);
+    let handle = std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut b) = sink.lock() {
+                b.extend_from_slice(&chunk[..n]);
+            }
+        }
+    });
+    (buf, handle)
+}
+
+/// Stops the program and, on Unix, every process it started (they share its process group).
+fn stop(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn run_limited(mut cmd: Command, dir: &Path, timeout: Duration) -> std::io::Result<Ran> {
     let started = Instant::now();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let mut out = child.stdout.take().expect("piped");
-    let mut err = child.stderr.take().expect("piped");
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = err.read_to_end(&mut buf);
-        buf
-    });
+    let (out, out_thread) = reader(child.stdout.take().expect("piped"));
+    let (err, err_thread) = reader(child.stderr.take().expect("piped"));
     let mut timed_out = false;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -244,17 +280,24 @@ fn run_limited(mut cmd: Command, dir: &Path, timeout: Duration) -> std::io::Resu
         }
         if started.elapsed() >= timeout {
             timed_out = true;
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             break None;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
+    let drained = Instant::now();
+    while !(out_thread.is_finished() && err_thread.is_finished()) && drained.elapsed() < DRAIN_GRACE
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let take = |b: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+        b.lock()
+            .map(|v| String::from_utf8_lossy(&v).into_owned())
+            .unwrap_or_default()
+    };
     Ok(Ran {
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stdout: take(&out),
+        stderr: take(&err),
         code: status.and_then(|s| s.code()),
         timed_out,
         ms: started.elapsed().as_millis(),
@@ -604,6 +647,7 @@ pub fn cmd_verify(file_path: &str, opts: &VerifyOptions) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn case(stdout: &str, error: Option<&str>, timeout_ms: u64) -> Case {
         Case {
             name: "c".into(),
@@ -614,6 +658,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn sh(script: &str) -> Vec<String> {
         vec!["sh".into(), "-c".into(), script.into()]
     }
@@ -626,9 +671,26 @@ mod tests {
         assert_eq!(r["status"], "unexpected_stderr", "{r}");
         assert_eq!(r["stderr"], "warn\n");
         let started = Instant::now();
-        let r = run_case(&case("", None, 200), &sh("sleep 5"));
+        // `sleep` runs as a child of the shell and holds the output pipes open.
+        let r = run_case(&case("", None, 200), &sh("sleep 5; echo late"));
         assert_eq!(r["status"], "timeout", "{r}");
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        // A program that ends while a process it started still holds the pipes is not held up.
+        let started = Instant::now();
+        let r = run_case(
+            &case("early\n", None, 5_000),
+            &sh("echo early; (sleep 5 &)"),
+        );
+        assert_eq!(r["status"], "passed", "{r}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
         // The case's files are there, in a directory of its own, and nothing else is.
         let r = run_case(
             &case("data\n", None, 5_000),
