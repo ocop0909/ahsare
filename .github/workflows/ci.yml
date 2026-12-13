@@ -103,6 +103,7 @@ jobs:
         # unshare -n gives the test no network at all, not even loopback to the outside.
         run: sudo unshare -n -- sudo -u "$USER" env PATH="$PATH" node web/test.mjs target/web target/release/ahsare
 
+  native-equivalence:
     # Required evidence for the native compiler: these steps fail (never skip) without clang.
     runs-on: ubuntu-latest
     env:

@@ -10,7 +10,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/target/web"
 # The interpreter nests deeply (call depth 64, expression depth 400): 32 MiB of stack, where
 # WebAssembly's default is 1 MiB.
-RUSTFLAGS="-C link-arg=-zstack-size=33554432" \
+RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-zstack-size=33554432" \
   cargo build --release -p ahsare-web --target wasm32-unknown-unknown \
   --manifest-path "$root/Cargo.toml"
 mkdir -p "$out"
