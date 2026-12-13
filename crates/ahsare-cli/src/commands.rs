@@ -348,53 +348,19 @@ impl Default for RunOptions {
 /// Executes a general-purpose Ahsare program using the interpreter.
 pub fn cmd_run(file_path: &str, opts: RunOptions) -> Result<()> {
     let bundle = load_program(file_path)?;
-    let source = bundle.source.as_str();
+    let run = ahsare_lang::run_source(&bundle.source);
     // Lines printed before a runtime error are shown before the error, as a native binary does.
-    let mut interp = match AhsareInterpreter::from_source_keeping_output(source) {
-        Ok(interp) => interp,
-        Err((e, printed)) => {
-            for log in &printed {
-                println!("{log}");
-            }
-            return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
-        }
-    };
-
-    let module = interp.lower_to_binary_ast("run_mod");
-    let entry_fn = if module.functions.iter().any(|f| f.name == "ana") {
-        Some("ana".to_string())
-    } else if module.functions.iter().any(|f| f.name == "main") {
-        Some("main".to_string())
-    } else if interp.logs().is_empty() {
-        module
-            .functions
-            .first()
-            .filter(|f| f.params.is_empty())
-            .map(|f| f.name.clone())
-    } else {
-        None
-    };
-
-    let ret_val = if let Some(fn_name) = entry_fn {
-        match interp.eval_fn(&fn_name, &[]) {
-            Ok(v) => v,
-            Err(e) => {
-                for log in interp.logs() {
-                    println!("{log}");
-                }
-                return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
-            }
-        }
-    } else {
-        Value::Unit
-    };
-
-    for log in interp.logs() {
+    for log in &run.stdout {
         println!("{log}");
     }
-
-    if opts.show_return && ret_val != Value::Unit {
-        println!("Return value: {}", format_observable_value(&ret_val));
+    if let Some(e) = &run.error {
+        return Err(CliError::Diagnostic(bundle.format_diagnostic(e)));
+    }
+    if opts.show_return && run.return_value != Value::Unit {
+        println!(
+            "Return value: {}",
+            format_observable_value(&run.return_value)
+        );
     }
     Ok(())
 }

@@ -9,6 +9,7 @@ members = [
     "crates/ahsare-safetensors",
     "crates/ahsare-mcp",
     "crates/ahsare-cli",
+    "crates/ahsare-web",
 ]
 
 [workspace.package]

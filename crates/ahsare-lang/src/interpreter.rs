@@ -2164,6 +2164,12 @@ fn eval_tensor_t158_bench(
     dim_val: &Value,
     hidden_val: &Value,
 ) -> Result<Value, LangError> {
+    // The browser build has no clock to time the kernels with.
+    if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+        return Err(LangError::RuntimeError(
+            "`tensor_t158_bench` times kernels and needs a clock, which the browser build does not have".into(),
+        ));
+    }
     let batch = extract_pos_dim(batch_val, "batch")?;
     let dim = extract_pos_dim(dim_val, "dim")?;
     let hidden = extract_pos_dim(hidden_val, "hidden")?;

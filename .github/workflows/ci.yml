@@ -83,7 +83,26 @@ jobs:
           cargo run -p ahsare-cli -- bench --batch 2 --dim 64 --hidden 96 --rank 8 --iters 5
           rm -f /tmp/demo.ahsq ahsare_ci_fib ahsare_ci_fib.exe
 
-  native-equivalence:
+  web:
+    # The browser build: WebAssembly with no imports, run in Node against the desktop CLI on
+    # the same vectors (benchmark tasks, floats through JSON, invalid JSON, errors, limits).
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the browser module and pages
+        run: scripts/build_web.sh
+      - name: Build the desktop CLI
+        run: cargo build --release -p ahsare-cli
+      - name: Compare the browser build with the CLI, offline
+        # unshare -n gives the test no network at all, not even loopback to the outside.
+        run: sudo unshare -n -- sudo -u "$USER" env PATH="$PATH" node web/test.mjs target/web target/release/ahsare
+
     # Required evidence for the native compiler: these steps fail (never skip) without clang.
     runs-on: ubuntu-latest
     env:

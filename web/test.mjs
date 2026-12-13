@@ -1,0 +1,158 @@
+// Offline test of the browser build: runs the WebAssembly module in Node and compares it with
+// the desktop CLI on the same vectors. Needs no network: the module imports nothing.
+//
+//   node web/test.mjs target/web target/release/ahsare
+//
+// Vectors: the 28 benchmark tasks (stdout must equal expected.txt and the CLI's bytes), 1200
+// floats through JSON (also read back by JavaScript), the invalid-JSON documents of the
+// engine differential test, and programs that stop with errors or nest to the limits.
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { loadAhsare } from "./ahsare.js";
+
+const [webDir, cli] = process.argv.slice(2).map((p) => resolve(p));
+if (!webDir || !cli) {
+  console.error("usage: node web/test.mjs <target/web> <ahsare binary>");
+  process.exit(2);
+}
+const root = resolve(new URL("..", import.meta.url).pathname);
+const scratch = mkdtempSync(join(tmpdir(), "ahsare-web-"));
+let failures = 0;
+let checks = 0;
+
+function fail(what, detail) {
+  failures += 1;
+  console.error(`FAIL ${what}\n${detail}\n`);
+}
+
+function cliRun(source) {
+  const file = join(scratch, "main.ahs");
+  writeFileSync(file, source);
+  const r = spawnSync(cli, ["run", "--no-return-value", file], { encoding: "utf8" });
+  return { ok: r.status === 0, stdout: r.stdout };
+}
+
+function same(what, source, ahsare) {
+  checks += 1;
+  const web = ahsare.run(source);
+  const desk = cliRun(source);
+  if (web.ok !== desk.ok || web.stdout !== desk.stdout) {
+    fail(what, `web ${JSON.stringify(web)}\ncli ${JSON.stringify(desk)}\n${source}`);
+  }
+  return web;
+}
+
+const wasmBytes = readFileSync(join(webDir, "ahsare_web.wasm"));
+const module = new WebAssembly.Module(wasmBytes);
+if (WebAssembly.Module.imports(module).length !== 0) {
+  fail("imports", "the module must import nothing, so it runs offline");
+}
+const ahsare = await loadAhsare(wasmBytes);
+const cliVersion = execFileSync(cli, ["--version"], { encoding: "utf8" });
+if (!cliVersion.includes(ahsare.version().ahsare_version)) {
+  fail("version", `${cliVersion} vs ${JSON.stringify(ahsare.version())}`);
+}
+
+// 1. The benchmark tasks.
+const normalize = (t) =>
+  t.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").replace(/\n+$/, "") + "\n";
+const tasksDir = join(root, "bench/tokens/tasks");
+const tasks = readdirSync(tasksDir).sort();
+for (const task of tasks) {
+  const src = readFileSync(join(tasksDir, task, "main.ahs"), "utf8");
+  const expected = readFileSync(join(tasksDir, task, "expected.txt"), "utf8");
+  const web = same(`task ${task}`, src, ahsare);
+  checks += 1;
+  if (!web.ok || normalize(web.stdout) !== normalize(expected)) {
+    fail(`task ${task} expected.txt`, web.stdout);
+  }
+}
+
+// 2. Floats through JSON: random bit patterns and the awkward cases.
+let state = 0x9e3779b97f4a7c15n;
+const next = () => {
+  state ^= (state << 13n) & 0xffffffffffffffffn;
+  state ^= state >> 7n;
+  state ^= (state << 17n) & 0xffffffffffffffffn;
+  return state;
+};
+const view = new DataView(new ArrayBuffer(8));
+const floats = [0, -0, 1e16, 1e15, 1.5e-7, 0.1, 5e-324, 1.7976931348623157e308, 2 ** 53, -(2 ** 63), 100, 1e21, 123456.789];
+while (floats.length < 1200) {
+  view.setBigUint64(0, next());
+  const f = view.getFloat64(0);
+  if (Number.isFinite(f)) floats.push(f);
+}
+const spell = (f) => (Object.is(f, -0) ? "-0.0" : String(f));
+for (let i = 0; i < floats.length; i += 200) {
+  const doc = "[" + floats.slice(i, i + 200).map(spell).join(", ") + "]";
+  const web = same(`floats ${i}`, `print(json_encode(json_decode("${doc}")))\n`, ahsare);
+  checks += 1;
+  const back = JSON.parse(web.stdout);
+  const want = floats.slice(i, i + 200);
+  const bad = back.findIndex((v, j) => !Object.is(v, want[j]));
+  if (back.length !== want.length || bad >= 0) fail(`floats ${i} read back`, `${back[bad]} vs ${want[bad]}`);
+}
+
+// 3. Invalid and damaged JSON: same message at the same byte as the desktop.
+const docs = ["01", "1e", "1+2", "1.", "-", ".5", "[1,]", '{"a"}', '{"a":}', "[", "]", "nul", "tru", "1e400",
+  "1 2", '{"a":1,}', "[1 2]", '"abc', '{"a":1}x', "", "-0", "9223372036854775808", "1e-400",
+  "[".repeat(129) + "1" + "]".repeat(129), '{"a":1,"a":2}'];
+const base = '{"items": [1, 2.5, -3e2, true, false, null, "x y"], "n": {"k": [0]}}';
+const alphabet = '[]{}:,"0123456789-+.eE tfnalsru';
+for (let i = 0; i < 200; i += 1) {
+  const b = [...base];
+  const at = Number(next() % BigInt(b.length));
+  const c = alphabet[Number(next() % BigInt(alphabet.length))];
+  [() => (b[at] = c), () => b.splice(at, 1), () => b.splice(at, 0, c)][Number(next() % 3n)]();
+  docs.push(b.join(""));
+}
+const quoted = docs.map((d) => `'${d}'`).join(", ");
+for (const fn of ["json_decode", "json_decode_exact"]) {
+  same(`invalid json ${fn}`,
+    `for d in [${quoted}]:\n    try:\n        print(json_encode(${fn}(d)))\n    except e:\n        print("E " + e)\n`,
+    ahsare);
+}
+
+// 4. Errors, Unicode, and nesting to the limits (the module must not run out of stack).
+const programs = [
+  'print(1)\nprint(10 / 0)\n',
+  'print(undefined_name)\n',
+  'print("ışık İstanbul ß".upper(), "ÇĞÖ".lower())\n',
+  'down(n) = 0 if n == 0 else 1 + down(n - 1)\nprint(down(60))\n',
+  'down(n) = 0 if n == 0 else 1 + down(n - 1)\nprint(down(100))\n',
+  `print(${"(".repeat(390)}1${")".repeat(390)})\n`,
+  `print(${"(".repeat(1000)}1${")".repeat(1000)})\n`,
+  'var xs = []\nfor i in 0..100000: xs.append(i)\nprint(len(xs))\n',
+  'print(file_read("x.txt"))\n',
+  'main():\n    print("from main")\n    return 3\n',
+];
+programs.forEach((p, i) => same(`program ${i}`, p, ahsare));
+
+// 5. The checker sees what the desktop checker sees.
+for (const p of programs) {
+  checks += 1;
+  const file = join(scratch, "main.ahs");
+  writeFileSync(file, p);
+  const r = spawnSync(cli, ["check", "--json", file], { encoding: "utf8" });
+  const desk = JSON.parse(r.stdout);
+  const web = ahsare.check(p);
+  const key = (rep) => JSON.stringify([rep.ok, (rep.diagnostics || []).map((d) => [d.kind, d.line, d.message])]);
+  if (key(desk) !== key(web)) fail(`check ${JSON.stringify(p.slice(0, 40))}`, `${key(web)}\n${key(desk)}`);
+}
+
+// 6. The single-file page carries exactly this module and loads nothing from the network.
+checks += 1;
+const page = readFileSync(join(webDir, "ahsare.html"), "utf8");
+const embedded = /const EMBEDDED_WASM = "([A-Za-z0-9+/=]+)";/.exec(page);
+if (!embedded || !Buffer.from(embedded[1], "base64").equals(wasmBytes)) fail("ahsare.html", "embedded module differs");
+if (/https?:\/\/|\bimport\s*\{|<script[^>]+src=|<link[^>]+href=/.test(page)) {
+  fail("ahsare.html", "the single-file page must not load anything");
+}
+if (!existsSync(join(webDir, "index.html"))) fail("index.html", "missing");
+
+rmSync(scratch, { recursive: true, force: true });
+console.log(`${checks} checks, ${failures} failures (${tasks.length} tasks, ${floats.length} floats, ${docs.length} JSON documents)`);
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ahsare in the browser</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #4f6bed; }
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 24px; max-width: 980px; margin-inline: auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.note { margin: 0 0 16px; opacity: .75; }
+  .panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  textarea, pre { font: 14px/1.45 ui-monospace, monospace; box-sizing: border-box; width: 100%;
+    height: 360px; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
+  textarea { resize: vertical; }
+  pre { overflow: auto; white-space: pre-wrap; }
+  .bar { display: flex; gap: 8px; align-items: center; margin: 12px 0; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent);
+    background: var(--accent); color: white; cursor: pointer; }
+  button.plain { background: transparent; color: var(--accent); }
+  #status { margin-left: auto; opacity: .75; }
+  .error { color: #d33; }
+  @media (max-width: 720px) { .panes { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>Ahsare in the browser</h1>
+<p class="note">The interpreter and the static checker run here as WebAssembly, offline. Files, imports and native builds need the command-line tool.</p>
+<div class="bar">
+  <button id="run">Run</button>
+  <button id="check" class="plain">Check</button>
+  <span id="status">Loading…</span>
+</div>
+<div class="panes">
+  <textarea id="src" spellcheck="false">square(n) = n * n
+for 1 to 5: square(it)
+print(10 / 0 else "undefined")
+x = json_decode("1e16")
+print(type(x), json_encode(x))</textarea>
+  <pre id="out"></pre>
+</div>
+<script type="module">
+// The single-file build replaces the next line with the module's bytes in base64.
+const EMBEDDED_WASM = null;
+// The loader, inlined by the single-file build; otherwise imported from ahsare.js.
+import { loadAhsare } from "./ahsare.js";
+
+const $ = (id) => document.getElementById(id);
+async function wasmBytes() {
+  if (EMBEDDED_WASM) return Uint8Array.from(atob(EMBEDDED_WASM), (c) => c.charCodeAt(0));
+  return new Uint8Array(await (await fetch("ahsare_web.wasm")).arrayBuffer());
+}
+try {
+  const ahsare = await loadAhsare(await wasmBytes());
+  $("status").textContent = `Ahsare ${ahsare.version().ahsare_version}`;
+  $("run").onclick = () => {
+    const r = ahsare.run($("src").value);
+    $("out").textContent = r.stdout;
+    if (!r.ok) {
+      const e = document.createElement("span");
+      e.className = "error";
+      e.textContent = `error: ${r.error}`;
+      $("out").append(e);
+    }
+  };
+  $("check").onclick = () => {
+    $("out").textContent = JSON.stringify(ahsare.check($("src").value), null, 2);
+  };
+} catch (e) {
+  $("status").textContent = `Could not load Ahsare: ${e}`;
+}
+</script>
+</body>
+</html>

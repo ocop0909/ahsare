@@ -6,6 +6,7 @@ use crate::{checked_numel, validate_matmul_dims};
 
 /// Number of K-pairs (2 rows per pair) accumulated in `i16` before flushing to `i32`.
 /// Since each K-pair LUT entry is in `[-126, +126]`, `128 * 126 = 16,128 < 32,767` (zero `i16` overflow).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const TMAC_I16_FLUSH_PAIRS: usize = 128;
 
 /// Stack LUT buffer capacity (in K-pairs) for zero-heap-allocation T-MAC execution.

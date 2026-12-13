@@ -22,6 +22,7 @@ mod lower;
 mod modules;
 pub mod packages;
 mod parser;
+mod run;
 mod stdlib;
 mod tracer;
 mod ui;
@@ -39,6 +40,7 @@ pub use interpreter::AhsareInterpreter;
 #[cfg(feature = "jit")]
 pub use jit::{jit_run, JitOutcome, JitRun};
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
+pub use run::{run_source, ProgramRun};
 pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
 pub use value::Value;

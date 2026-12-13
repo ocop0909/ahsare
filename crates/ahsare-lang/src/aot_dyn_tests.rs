@@ -91,13 +91,12 @@ fn native_output(src: &str) -> (bool, Vec<String>, String) {
             "-fno-omit-frame-pointer",
         ]);
     }
-    if cfg!(windows) {
-        // The Microsoft C library marks standard functions (snprintf, strtod) as deprecated.
-        cmd.arg("-D_CRT_SECURE_NO_WARNINGS");
-    } else {
-        cmd.arg("-lm");
-    }
-    let out = cmd.arg(&c_path).arg("-o").arg(&bin).output().unwrap();
+    let out = platform_args(&mut cmd)
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&c_path);
     assert!(
         out.status.success(),
@@ -108,6 +107,17 @@ fn native_output(src: &str) -> (bool, Vec<String>, String) {
     // Sanitizer binaries are large; nothing is left behind in the temporary directory.
     let _ = std::fs::remove_file(&bin);
     result
+}
+
+/// What clang needs beyond the common flags on this platform.
+fn platform_args(cmd: &mut Command) -> &mut Command {
+    if cfg!(windows) {
+        // The Microsoft C library marks standard functions (snprintf, strtod) as deprecated,
+        // and its maths functions need no separate library.
+        cmd.arg("-D_CRT_SECURE_NO_WARNINGS")
+    } else {
+        cmd.arg("-lm")
+    }
 }
 
 fn run_binary(bin: &Path) -> (bool, Vec<String>, String) {
@@ -476,14 +486,15 @@ fn native_benchmark_tasks_match_expected_output() {
         let c = emit_general_c99(&src, "task.ahs").unwrap();
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = scratch_dir();
-        let (c_path, bin) = (dir.join(format!("b{n}.c")), dir.join(format!("b{n}")));
+        let (c_path, bin) = (
+            dir.join(format!("b{n}.c")),
+            dir.join(format!("b{n}{}", std::env::consts::EXE_SUFFIX)),
+        );
         std::fs::write(&c_path, &c).unwrap();
-        let out = Command::new("clang")
-            .args(["-std=c99", "-O1", "-w"])
+        let out = platform_args(Command::new("clang").args(["-std=c99", "-O1", "-w"]))
             .arg(&c_path)
             .arg("-o")
             .arg(&bin)
-            .arg("-lm")
             .output()
             .unwrap();
         assert!(
