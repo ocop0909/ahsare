@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ahsare_lang::{
     compile_general_native, format_source, trace_source, AhsareInterpreter, SourceBundle, Value,
@@ -96,6 +96,7 @@ pub fn print_help() {
         "                                           Add a local dependency (imported as \"@name\")"
     );
     println!("  ahsare pkg tree [dir] | pkg lock [dir]   Show dependencies / write ahsare.lock (content hashes)");
+    println!("  ahsare verify <file.ahs> --cases c.json   Check, then run every case in a fresh directory and\n                                           compare stdout, stderr and exit code; one JSON record,\n                                           exit 0 only when every case passed (--engine\n                                           interpreter|native, --timeout-ms N, --since old.json,\n                                           --save-report new.json)");
     println!("  ahsare version [--json]                  Print version information (--json: version, commit,\n                                           report versions, engines and limits)");
 }
 
@@ -209,12 +210,22 @@ pub fn cmd_check_json(file_path: &str, opts: &CheckJsonOptions) -> Result<()> {
         native: opts.native,
         max_errors: opts.max_errors,
     };
+    if let Some(path) = &opts.save_report {
+        if same_file(path, file_path) {
+            return Err(CliError::InvalidArgs(format!(
+                "--save-report '{path}' is the program itself; choose another file"
+            )));
+        }
+    }
     let report = ahsare_lang::check_report_file_with(Path::new(file_path), &lang_opts);
+    // The baseline as read, so that overwriting it can make sure nobody replaced it meanwhile.
+    let mut baseline: Option<(String, Vec<u8>)> = None;
     let shown = match &opts.since {
         None => report.clone(),
         Some(old) => {
             let text = std::fs::read_to_string(old)
                 .map_err(|_| CliError::FileNotFound(old.to_string()))?;
+            baseline = Some((old.clone(), text.clone().into_bytes()));
             let previous: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
                 CliError::InvalidArgs(format!("'{old}' is not a check report: {e}"))
             })?;
@@ -226,7 +237,11 @@ pub fn cmd_check_json(file_path: &str, opts: &CheckJsonOptions) -> Result<()> {
     if let Some(path) = &opts.save_report {
         let full = serde_json::to_string_pretty(&report)
             .map_err(|e| CliError::InvalidArgs(format!("cannot encode the check report: {e}")))?;
-        std::fs::write(path, full + "\n")
+        let expected = baseline
+            .as_ref()
+            .filter(|(old, _)| same_file(old, path))
+            .map(|(_, bytes)| bytes.as_slice());
+        write_report_atomically(Path::new(path), &(full + "\n"), expected, None)
             .map_err(|e| CliError::InvalidArgs(format!("cannot write '{path}': {e}")))?;
     }
     let text = serde_json::to_string_pretty(&shown)
@@ -239,6 +254,76 @@ pub fn cmd_check_json(file_path: &str, opts: &CheckJsonOptions) -> Result<()> {
             "check failed for '{file_path}' (see the JSON diagnostics)"
         )))
     }
+}
+
+/// Whether two paths name the same existing file (a missing file is the same as nothing).
+fn same_file(a: &str, b: &str) -> bool {
+    crate::publish::same_file(Path::new(a), Path::new(b))
+}
+
+/// Where [`write_report_atomically`] stops in tests, as if the process were killed there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WriteStop {
+    /// Part of the new report is in the temporary file.
+    HalfWritten,
+    /// The new report is complete in the temporary file, not yet moved into place.
+    BeforeRename,
+}
+
+/// Writes a report so that `path` only ever holds the old or the new complete report: the
+/// text goes to a temporary file in the same directory, is flushed to disk and read back as
+/// JSON, then renamed over `path` (an atomic replace on the same file system). When
+/// `expected` is given (the bytes of `path` as read for `--since`), the write is refused if
+/// `path` changed meanwhile, so two agents sharing a baseline do not silently overwrite
+/// each other's report.
+pub(crate) fn write_report_atomically(
+    path: &Path,
+    text: &str,
+    expected: Option<&[u8]>,
+    stop: Option<WriteStop>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "report.json".into());
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        if stop == Some(WriteStop::HalfWritten) {
+            f.write_all(&text.as_bytes()[..text.len() / 2])?;
+            return Err(std::io::Error::other("stopped half-way (test)"));
+        }
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        let back = std::fs::read(&tmp)?;
+        if serde_json::from_slice::<serde_json::Value>(&back).is_err() {
+            return Err(std::io::Error::other(
+                "the written report does not read back as JSON",
+            ));
+        }
+        if stop == Some(WriteStop::BeforeRename) {
+            return Err(std::io::Error::other("stopped before the rename (test)"));
+        }
+        if let Some(expected) = expected {
+            let now = std::fs::read(path).unwrap_or_default();
+            if now != expected {
+                return Err(std::io::Error::other(
+                    "it changed after it was read for --since (another run wrote it); check again",
+                ));
+            }
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() && stop.is_none() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Options of `ahsare run`.
@@ -1449,6 +1534,69 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
             .join(name)
+    }
+
+    #[test]
+    fn an_interrupted_report_write_leaves_the_old_report_whole() {
+        let dir = std::env::temp_dir().join(format!("ahsare_atomic_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("r.json");
+        let old = "{\"kind\": \"snapshot\", \"n\": 1}\n";
+        let new = format!(
+            "{{\"kind\": \"snapshot\", \"n\": 2, \"pad\": \"{}\"}}\n",
+            "x".repeat(4000)
+        );
+        for stop in [WriteStop::HalfWritten, WriteStop::BeforeRename] {
+            std::fs::write(&path, old).unwrap();
+            assert!(write_report_atomically(&path, &new, None, Some(stop)).is_err());
+            // Whatever was left in the temporary file, the report itself is the old one.
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old, "{stop:?}");
+        }
+        write_report_atomically(&path, &new, None, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
+        // A first write creates the file.
+        let fresh = dir.join("fresh.json");
+        write_report_atomically(&fresh, old, None, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), old);
+        // Text that is not JSON never replaces a report.
+        assert!(write_report_atomically(&path, "{half", None, None).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
+        // A baseline another run replaced after it was read is not overwritten.
+        let seen = new.clone().into_bytes();
+        std::fs::write(&path, old).unwrap();
+        let err = write_report_atomically(&path, &new, Some(&seen), None).unwrap_err();
+        assert!(
+            err.to_string().contains("changed after it was read"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        write_report_atomically(&path, &new, Some(old.as_bytes()), None).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp") && !n.contains(&std::process::id().to_string()))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_report_is_never_saved_over_the_program() {
+        let dir = std::env::temp_dir().join(format!("ahsare_selfsave_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prog = dir.join("p.ahs");
+        std::fs::write(&prog, "print(1)\n").unwrap();
+        let p = prog.to_str().unwrap().to_string();
+        let opts = CheckJsonOptions {
+            save_report: Some(p.clone()),
+            ..CheckJsonOptions::default()
+        };
+        let err = cmd_check_json(&p, &opts).unwrap_err();
+        assert!(err.to_string().contains("is the program itself"), "{err}");
+        assert_eq!(std::fs::read_to_string(&prog).unwrap(), "print(1)\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

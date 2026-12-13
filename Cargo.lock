@@ -30,6 +30,7 @@ dependencies = [
  "ahsare-matrix",
  "ahsare-mcp",
  "ahsare-safetensors",
+ "blake3",
  "same-file",
  "serde_json",
  "thiserror 2.0.21",

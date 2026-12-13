@@ -914,6 +914,13 @@ impl SourceBundle {
         &self.segments[0].display
     }
 
+    /// Every file of the program (entry first) with its text, as read.
+    pub(crate) fn file_texts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.segments
+            .iter()
+            .map(|s| (s.display.as_str(), s.text.as_str()))
+    }
+
     /// Every file of the program (entry first), as displayed.
     pub fn files(&self) -> Vec<&str> {
         self.segments.iter().map(|s| s.display.as_str()).collect()

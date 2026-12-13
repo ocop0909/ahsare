@@ -667,6 +667,92 @@ static void sb_put_float(SB *b, double x) {
     }
 }
 
+/* A finite float as JSON, spelt exactly as the interpreter's serde_json (ryu) spells it: the
+ * shortest digits that read back to the same double, with a decimal point or an exponent
+ * always present, so the value reads back as a Float at every magnitude (1e16 stays a Float,
+ * -0.0 keeps its sign). */
+static void sb_put_json_float(SB *b, double x) {
+    char buf[64], digits[32], tmp[16];
+    int prec, exp10 = 0, nd = 0, k, kk, found = 0;
+    double a = fabs(x);
+    if (x == 0.0) {
+        sb_puts(b, signbit(x) ? "-0.0" : "0.0");
+        return;
+    }
+    /* The rule of json_numbers.rs: the fewest digits p for which some p-digit decimal reads
+     * back as x; the correctly rounded one (printf rounds exactly, ties to even), else its
+     * neighbour on the other side of x. */
+    for (prec = 0; prec < 17 && !found; prec++) {
+        unsigned long long n = 0, top = 1;
+        double v;
+        char *e;
+        snprintf(buf, sizeof buf, "%.*e", prec, a);
+        v = strtod(buf, NULL);
+        e = strchr(buf, 'e');
+        exp10 = atoi(e + 1);
+        nd = 0;
+        for (k = 0; buf + k < e; k++) {
+            if (buf[k] >= '0' && buf[k] <= '9') digits[nd++] = buf[k];
+        }
+        if (v == a) {
+            found = 1;
+            break;
+        }
+        for (k = 0; k < nd; k++) {
+            n = n * 10 + (unsigned long long)(digits[k] - '0');
+            top *= 10;
+        }
+        if (v < a) {
+            if (++n == top) {
+                n = top / 10;
+                exp10++;
+            }
+        } else if (n == top / 10) {
+            n = top - 1;
+            exp10--;
+        } else {
+            n--;
+        }
+        snprintf(digits, sizeof digits, "%llu", n);
+        nd = (int)strlen(digits);
+        snprintf(buf, sizeof buf, "%c.%se%d", digits[0], digits + 1, exp10);
+        if (strtod(buf, NULL) == a) found = 1;
+    }
+    if (!found) {
+        snprintf(buf, sizeof buf, "%.16e", a);
+        exp10 = atoi(strchr(buf, 'e') + 1);
+        nd = 0;
+        for (k = 0; buf[k] != 'e'; k++) {
+            if (buf[k] >= '0' && buf[k] <= '9') digits[nd++] = buf[k];
+        }
+    }
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    /* value = 0.d1d2...dnd * 10^kk */
+    kk = exp10 + 1;
+    if (x < 0) sb_putc(b, '-');
+    if (nd <= kk && kk <= 16) {
+        sb_put(b, digits, (size_t)nd);
+        for (k = nd; k < kk; k++) sb_putc(b, '0');
+        sb_puts(b, ".0");
+    } else if (0 < kk && kk <= 16) {
+        sb_put(b, digits, (size_t)kk);
+        sb_putc(b, '.');
+        sb_put(b, digits + kk, (size_t)(nd - kk));
+    } else if (-5 < kk && kk <= 0) {
+        sb_puts(b, "0.");
+        for (k = 0; k < -kk; k++) sb_putc(b, '0');
+        sb_put(b, digits, (size_t)nd);
+    } else {
+        sb_putc(b, digits[0]);
+        if (nd > 1) {
+            sb_putc(b, '.');
+            sb_put(b, digits + 1, (size_t)(nd - 1));
+        }
+        snprintf(tmp, sizeof tmp, "e%d", kk - 1);
+        sb_puts(b, tmp);
+    }
+}
+
 /* Rust `{:?}` for strings. */
 static void sb_put_debug_str(SB *b, const char *p, size_t n) {
     size_t k = 0;
@@ -2117,8 +2203,7 @@ static void ahs_json_put(SB *b, AV v) {
         break;
     case AT_FLOAT:
         if (!isfinite(v.u.f)) ahs_fail("Cannot encode non-finite float to JSON");
-        sb_put_float(b, v.u.f);
-        if (v.u.f == trunc(v.u.f) && fabs(v.u.f) < 1e16) sb_puts(b, ".0");
+        sb_put_json_float(b, v.u.f);
         break;
     case AT_BOOL:
         sb_puts(b, v.u.b ? "true" : "false");
@@ -2175,9 +2260,29 @@ typedef struct {
     const char *p;
     size_t n, k;
     int depth;
+    /* json_decode_exact: refuse what json_decode would read with a loss (json_numbers.rs). */
+    int exact;
+    /* The string being read, freed if decoding fails inside a `try`. */
+    SB *sb;
 } JP;
 
-static AHS_NORETURN void jp_fail(JP *j) { ahs_fail("JSON decoding failed at byte %zu", j->k); }
+static void jp_drop_scratch(JP *j) {
+    if (j->sb) {
+        free(j->sb->p);
+        j->sb = NULL;
+    }
+}
+static AHS_NORETURN void jp_fail(JP *j) {
+    jp_drop_scratch(j);
+    ahs_fail("JSON decoding failed at byte %zu", j->k);
+}
+/* Containers and keys under construction are rooted, so an error a `try` catches releases
+   them; on success the root is dropped and the value is handed on. */
+static void jp_unroot_keep(AV *slot) {
+    if (!ahs_roots_len || ahs_roots[ahs_roots_len - 1] != slot)
+        ahs_fatal("internal error: unbalanced value roots");
+    ahs_roots_len--;
+}
 static void jp_ws(JP *j) {
     while (j->k < j->n && (j->p[j->k] == ' ' || j->p[j->k] == '\t' || j->p[j->k] == '\n' ||
                            j->p[j->k] == '\r'))
@@ -2211,6 +2316,7 @@ static unsigned jp_hex4(JP *j) {
 }
 static AV jp_string(JP *j) {
     SB b = {NULL, 0, 0};
+    j->sb = &b;
     j->k++; /* opening quote */
     while (1) {
         char c;
@@ -2263,6 +2369,7 @@ static AV jp_string(JP *j) {
             jp_fail(j);
         }
     }
+    j->sb = NULL;
     return sb_finish(&b);
 }
 static int jp_digit(JP *j) { return j->k < j->n && j->p[j->k] >= '0' && j->p[j->k] <= '9'; }
@@ -2309,16 +2416,27 @@ static AV jp_number(JP *j) {
             /* serde_json reads `-0` as the float -0.0. */
             return neg_zero ? ahs_float(-0.0) : ahs_int((int64_t)v);
         }
+        if (j->exact) {
+            free(buf);
+            ahs_fail("JSON integer out of Int range at byte %zu", s);
+        }
     }
     errno = 0;
     {
         double f = strtod(buf, &end);
         int bad = end != buf + len || !isfinite(f);
+        int lost = 0;
+        if (j->exact && f == 0.0) {
+            size_t q;
+            for (q = 0; q < len && buf[q] != 'e' && buf[q] != 'E'; q++)
+                if (buf[q] >= '1' && buf[q] <= '9') lost = 1;
+        }
         free(buf);
         if (bad) {
             j->k = s;
             ahs_fail("JSON number out of range at byte %zu", s);
         }
+        if (lost) ahs_fail("JSON number underflows to zero at byte %zu", s);
         out = ahs_float(f);
     }
     return out;
@@ -2331,23 +2449,35 @@ static AV jp_value(JP *j) {
     switch (j->p[j->k]) {
     case '{': {
         AV m = ahs_map_new();
+        ahs_root(&m);
         j->k++;
         jp_ws(j);
         if (j->k < j->n && j->p[j->k] == '}') {
             j->k++;
             j->depth--;
+            jp_unroot_keep(&m);
             return m;
         }
         while (1) {
-            AV key, val;
+            AV key = ahs_unit(), val;
+            size_t key_at;
             jp_ws(j);
             if (j->k >= j->n || j->p[j->k] != '"') jp_fail(j);
+            key_at = j->k;
+            ahs_root(&key);
             key = jp_string(j);
+            if (j->exact) {
+                size_t pos;
+                if (ahs_map_find(m.u.m, key.u.s, &pos))
+                    ahs_fail("Duplicate JSON key `%.*s` at byte %zu", (int)key.u.s->len,
+                             key.u.s->data, key_at);
+            }
             jp_ws(j);
             if (j->k >= j->n || j->p[j->k] != ':') jp_fail(j);
             j->k++;
             val = jp_value(j);
             ahs_map_set(m, key, val);
+            jp_unroot_keep(&key);
             ahs_release(key);
             ahs_release(val);
             jp_ws(j);
@@ -2362,15 +2492,18 @@ static AV jp_value(JP *j) {
             jp_fail(j);
         }
         j->depth--;
+        jp_unroot_keep(&m);
         return m;
     }
     case '[': {
         AV l = ahs_list_new(4);
+        ahs_root(&l);
         j->k++;
         jp_ws(j);
         if (j->k < j->n && j->p[j->k] == ']') {
             j->k++;
             j->depth--;
+            jp_unroot_keep(&l);
             return l;
         }
         while (1) {
@@ -2387,6 +2520,7 @@ static AV jp_value(JP *j) {
             jp_fail(j);
         }
         j->depth--;
+        jp_unroot_keep(&l);
         return l;
     }
     case '"':
@@ -2401,18 +2535,28 @@ static AV jp_value(JP *j) {
     }
 }
 
-AHS_FN AV ahs_f_json_decode(AV v) {
+static AV ahs_json_decode_with(AV v, const char *name, int exact) {
     JP j;
     AV out;
-    AStr *s = ahs_need_str(v, "json_decode");
+    AStr *s = ahs_need_str(v, name);
     j.p = s->data;
     j.n = s->len;
     j.k = 0;
     j.depth = 0;
+    j.exact = exact;
+    j.sb = NULL;
     out = jp_value(&j);
     jp_ws(&j);
-    if (j.k != j.n) jp_fail(&j);
+    if (j.k != j.n) {
+        ahs_root(&out);
+        jp_fail(&j);
+    }
     return out;
+}
+
+AHS_FN AV ahs_f_json_decode(AV v) { return ahs_json_decode_with(v, "json_decode", 0); }
+AHS_FN AV ahs_f_json_decode_exact(AV v) {
+    return ahs_json_decode_with(v, "json_decode_exact", 1);
 }
 
 /* ---------------------------------------------------------------- case mapping */

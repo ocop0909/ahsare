@@ -748,3 +748,39 @@ fn the_c_runtime_classifies_errors_with_the_same_lists() {
         UNRECOVERABLE_AFTER_NAME
     );
 }
+
+#[test]
+fn json_keeps_floats_floats_and_exact_reading_refuses_losses() {
+    // Audit 7, P0-01: 1e16 was written as 10000000000000000 and read back as an Int.
+    assert_eq!(
+        out("x = json_decode(\"1e16\")\ny = json_decode(json_encode(x))\nprint(type(x), type(y), json_encode(x))\nprint(x / 6000000000000000, y / 6000000000000000)\nprint(json_encode([0.0, -0.0, 100.0, 0.0000001, 1000000000000000.0]))\n"),
+        [
+            "Float Float 1e16",
+            "1.6666666666666667 1.6666666666666667",
+            "[0.0,-0.0,100.0,1e-7,1000000000000000.0]",
+        ]
+    );
+    // P0-02: `json_decode` stays approximate; `json_decode_exact` names the loss and its byte.
+    assert_eq!(
+        out("print(json_decode(\"[9223372036854775808, 9223372036854775809, 1e-400]\"))\nprint(json_decode('{\"a\": 1, \"a\": 2}'))\n"),
+        ["[9223372036854776000, 9223372036854776000, 0]", "{\"a\": 2}"]
+    );
+    for (doc, message) in [
+        (
+            "9223372036854775808",
+            "JSON integer out of Int range at byte 0",
+        ),
+        ("[1, 1e-400]", "JSON number underflows to zero at byte 4"),
+        (
+            "{\"id\": 1, \"id\": 2}",
+            "Duplicate JSON key `id` at byte 10",
+        ),
+    ] {
+        let src = format!("json_decode_exact('{doc}')\n");
+        assert_eq!(err(&src), format!("Runtime error: {message}"), "{doc}");
+    }
+    assert_eq!(
+        out("json_decode_exact(\"[1e-400]\") else \"fallback\"\njson_decode_exact('[1, -0, 9223372036854775807]')\n"),
+        ["fallback", "[1, -0, 9223372036854775807]"]
+    );
+}

@@ -123,6 +123,12 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("max", 2, StaticType::Unknown, CapabilityMask::PURE);
     reg("json_encode", 1, StaticType::Str, CapabilityMask::PURE);
     reg("json_decode", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg(
+        "json_decode_exact",
+        1,
+        StaticType::Unknown,
+        CapabilityMask::PURE,
+    );
     reg("table_insert", 2, StaticType::Int, CapabilityMask::PURE);
     reg(
         "table_all",
@@ -1166,11 +1172,11 @@ impl<'a> Checker<'a> {
                         }
                         Ok(StaticType::Str)
                     }
-                    "json_decode" => {
+                    "json_decode" | "json_decode_exact" => {
                         if arg_tys[0].contains_secret() {
-                            return Err(LangError::SecretLeak(
-                                "Cannot pass secret value to `json_decode`".into(),
-                            ));
+                            return Err(LangError::SecretLeak(format!(
+                                "Cannot pass secret value to `{name}`"
+                            )));
                         }
                         Ok(StaticType::Unknown)
                     }

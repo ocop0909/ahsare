@@ -24,7 +24,11 @@ use serde_json::{json, Value as Json};
 use std::path::Path;
 
 /// Version of the report's JSON shape; bumped when fields change meaning or disappear.
-pub const CHECK_REPORT_VERSION: u32 = 5;
+pub const CHECK_REPORT_VERSION: u32 = 6;
+
+/// Version of the `ahsare verify` record (a CLI command: it runs programs, which the library
+/// and the MCP server do not).
+pub const VERIFY_REPORT_VERSION: u32 = 1;
 
 /// What a check report contains.
 #[derive(Clone, Copy, Debug)]
@@ -205,6 +209,7 @@ pub fn capabilities(commit: &str) -> Json {
         "ahsare_version": env!("CARGO_PKG_VERSION"),
         "commit": commit,
         "check_report_version": CHECK_REPORT_VERSION,
+        "verify_report_version": VERIFY_REPORT_VERSION,
         "check_report_kinds": ["snapshot", "diff"],
         "engines": {
             "interpreter": { "available": true, "scope": "every program" },
@@ -273,6 +278,8 @@ pub fn check_report_file_with(path: &Path, opts: &CheckOptions) -> Json {
                 "declarations": Json::Null,
                 "native_build": Json::Null,
                 "limits": limits(),
+                // The program's files could not all be read, so no source is named.
+                "source_id": Json::Null,
             });
             finish_snapshot(&mut report, opts);
             report
@@ -352,6 +359,28 @@ fn id_text(text: &str, dir: &str) -> String {
     }
 }
 
+/// The identity of the program text that was checked: a BLAKE3 hash of the entry file and
+/// every module it resolved, each with its path relative to the entry directory (so a
+/// machine's absolute paths do not enter it). Any edit, a comment included, changes it, while
+/// the diagnostics and `report_id` may stay the same; an agent uses it to tell whether a
+/// report, or a test result, belongs to the source it is about to run.
+fn source_id(bundle: &SourceBundle) -> String {
+    let dir = Path::new(bundle.entry())
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let mut h = blake3::Hasher::new();
+    for (path, text) in bundle.file_texts() {
+        let path = id_text(path, &dir);
+        h.update(&(path.len() as u64).to_le_bytes());
+        h.update(path.as_bytes());
+        h.update(&(text.len() as u64).to_le_bytes());
+        h.update(text.as_bytes());
+    }
+    let hex = h.finalize().to_hex();
+    format!("source-{}", &hex[..16])
+}
+
 /// The id of a diagnostic without its `-N` instance suffix.
 fn base_id(id: &str) -> &str {
     match id.rsplit_once('-') {
@@ -361,8 +390,9 @@ fn base_id(id: &str) -> &str {
 }
 
 /// Fills the fields every snapshot carries besides its findings: `kind`, `options`, `counts`
-/// and `report_id` (a hash of the version, file, phases and diagnostic ids, so two reports
-/// with the same findings have the same id).
+/// and `report_id`, the identity of the findings (a hash of the version, file, phases and
+/// diagnostic ids): two reports with the same findings have the same `report_id` even when
+/// the source differs. `source_id` names the source.
 fn finish_snapshot(report: &mut Json, opts: &CheckOptions) {
     let diags = report["diagnostics"]
         .as_array()
@@ -697,6 +727,7 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
         "declarations": decls,
         "native_build": native,
         "limits": limits(),
+        "source_id": source_id(bundle),
     });
     finish_snapshot(&mut report, opts);
     report
@@ -716,7 +747,8 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
 /// * `unknown`: in `previous` only, but `current` did not recheck its phase completely;
 /// * `ambiguous`: a diagnostic repeated in one symbol whose instance count changed. Instances
 ///   are numbered in order (`-2`, `-3`), so the ids cannot tell which instance was fixed or
-///   added; read the full report's lines instead.
+///   added: the group appears here with its counts only, and none of its instances is listed
+///   as new, closed or unchanged. Read the full report's lines instead.
 pub fn diff_reports(previous: &Json, current: &Json) -> Result<Json, String> {
     if !previous.is_object() || (previous["kind"].is_null() && previous["report_version"].is_null())
     {
@@ -762,22 +794,6 @@ pub fn diff_reports(previous: &Json, current: &Json) -> Result<Json, String> {
             });
         phases.contains(&phase) && !(phase == "check" && truncated)
     };
-    let (mut new, mut first_seen) = (Vec::new(), Vec::new());
-    for d in after.iter().filter(|d| !before_ids.contains(&id(d))) {
-        if rechecked(previous, d) {
-            new.push(d.clone());
-        } else {
-            first_seen.push(d.clone());
-        }
-    }
-    let (mut closed, mut unknown) = (Vec::new(), Vec::new());
-    for d in before.iter().filter(|d| !after_ids.contains(&id(d))) {
-        if rechecked(current, d) {
-            closed.push(json!(id(d)));
-        } else {
-            unknown.push(json!(id(d)));
-        }
-    }
     let count = |ids: &[String], base: &str| ids.iter().filter(|i| base_id(i) == base).count();
     let mut bases: Vec<&str> = before_ids
         .iter()
@@ -786,14 +802,45 @@ pub fn diff_reports(previous: &Json, current: &Json) -> Result<Json, String> {
         .collect();
     bases.sort_unstable();
     bases.dedup();
+    let mut ambiguous_bases: Vec<&str> = Vec::new();
     let ambiguous: Vec<Json> = bases
         .into_iter()
         .filter_map(|base| {
             let (b, a) = (count(&before_ids, base), count(&after_ids, base));
-            (b > 0 && a > 0 && b != a).then(|| json!({ "id": base, "before": b, "after": a }))
+            let changed = b > 0 && a > 0 && b != a;
+            if changed {
+                ambiguous_bases.push(base);
+            }
+            changed.then(|| json!({ "id": base, "before": b, "after": a }))
         })
         .collect();
-    let unchanged = after_ids.iter().filter(|a| before_ids.contains(a)).count();
+    let settled = |i: &String| !ambiguous_bases.contains(&base_id(i));
+    let (mut new, mut first_seen) = (Vec::new(), Vec::new());
+    for d in after
+        .iter()
+        .filter(|d| !before_ids.contains(&id(d)) && settled(&id(d)))
+    {
+        if rechecked(previous, d) {
+            new.push(d.clone());
+        } else {
+            first_seen.push(d.clone());
+        }
+    }
+    let (mut closed, mut unknown) = (Vec::new(), Vec::new());
+    for d in before
+        .iter()
+        .filter(|d| !after_ids.contains(&id(d)) && settled(&id(d)))
+    {
+        if rechecked(current, d) {
+            closed.push(json!(id(d)));
+        } else {
+            unknown.push(json!(id(d)));
+        }
+    }
+    let unchanged = after_ids
+        .iter()
+        .filter(|a| before_ids.contains(a) && settled(a))
+        .count();
     Ok(json!({
         "kind": "diff",
         "report_version": CHECK_REPORT_VERSION,
@@ -801,6 +848,9 @@ pub fn diff_reports(previous: &Json, current: &Json) -> Result<Json, String> {
         "file": current["file"],
         "previous_report_id": previous["report_id"],
         "report_id": current["report_id"],
+        "previous_source_id": previous["source_id"],
+        "source_id": current["source_id"],
+        "source_changed": previous["source_id"] != current["source_id"],
         "ok": current["ok"],
         "executed": current["executed"],
         "complete": current["complete"],
@@ -1018,11 +1068,13 @@ mod tests {
         let (a, b) = (ids(&two), ids(&one));
         assert_eq!(a.len(), 2, "{two}");
         assert_ne!(a[0], a[1]);
+        // Which copy was fixed cannot be told from ids: the change is reported as a count.
         let diff = diff_reports_ok(&two, &one);
-        assert_eq!(diff["closed"].as_array().unwrap().len(), 1, "{diff}");
-        assert_eq!(diff["unchanged"], 1);
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 0, "{diff}");
+        assert_eq!(diff["ambiguous"][0]["before"], 2, "{diff}");
         let back = diff_reports_ok(&one, &two);
-        assert_eq!(back["new"].as_array().unwrap().len(), 1, "{back}");
+        assert_eq!(back["new"].as_array().unwrap().len(), 0, "{back}");
+        assert_eq!(back["ambiguous"][0]["after"], 2, "{back}");
         // The same error in two functions: fixing one closes exactly one.
         let both = check_report("f():\n    print(nope)\ng():\n    print(nope)\n", "t.ahs");
         let fixed_f = check_report("f():\n    print(1)\ng():\n    print(nope)\n", "t.ahs");
@@ -1170,7 +1222,9 @@ mod tests {
         assert_eq!(amb[0]["after"], 1);
         let base = amb[0]["id"].as_str().unwrap();
         assert_eq!(first_removed["diagnostics"][0]["id"], base);
-        assert_eq!(diff["closed"][0], format!("{base}-2"));
+        // The ids alone would call `-2` closed and the survivor unchanged; neither is known.
+        assert_eq!(diff["closed"].as_array().unwrap().len(), 0, "{diff}");
+        assert_eq!(diff["unchanged"], 0, "{diff}");
         // An unchanged count is not ambiguous.
         let diff = diff_reports_ok(&two, &two.clone());
         assert_eq!(diff["ambiguous"].as_array().unwrap().len(), 0);
@@ -1182,6 +1236,91 @@ mod tests {
             super::base_id("unknown_symbol-0123456789ab"),
             "unknown_symbol-0123456789ab"
         );
+    }
+
+    #[test]
+    fn removing_the_first_middle_or_last_copy_closes_nothing_for_certain() {
+        let opts = super::CheckOptions {
+            native: false,
+            max_errors: 10,
+        };
+        let check = |src: &str| super::check_report_with(src, "t.ahs", &opts);
+        let three = check(
+            "f():\n    print(nope)\n    print(nope)\n    print(nope)\n    print(gone)\nf()\n",
+        );
+        for line in 1..=3 {
+            let mut lines = [
+                "f():",
+                "    print(nope)",
+                "    print(nope)",
+                "    print(nope)",
+            ];
+            lines[line] = "    print(1)";
+            let src = format!("{}\n    print(gone)\nf()\n", lines.join("\n"));
+            let two = check(&src);
+            let diff = diff_reports_ok(&three, &two);
+            assert_eq!(diff["ambiguous"][0]["before"], 3, "copy {line}: {diff}");
+            assert_eq!(diff["ambiguous"][0]["after"], 2, "copy {line}: {diff}");
+            assert_eq!(
+                diff["closed"].as_array().unwrap().len(),
+                0,
+                "copy {line}: {diff}"
+            );
+            assert_eq!(
+                diff["new"].as_array().unwrap().len(),
+                0,
+                "copy {line}: {diff}"
+            );
+            // The unrelated error is still compared exactly.
+            assert_eq!(diff["unchanged"], 1, "copy {line}: {diff}");
+            let fixed = check(&src.replace("print(gone)", "print(2)"));
+            let diff = diff_reports_ok(&two, &fixed);
+            assert_eq!(diff["closed"].as_array().unwrap().len(), 1, "{diff}");
+            assert_eq!(diff["unchanged"], 2, "{diff}");
+        }
+    }
+
+    #[test]
+    fn source_id_follows_the_text_while_report_id_follows_the_findings() {
+        let one = check_report("print(1)\n", "t.ahs");
+        let two = check_report("print(2)\n", "t.ahs");
+        let commented = check_report("# note\nprint(1)\n", "t.ahs");
+        assert_eq!(one["report_id"], two["report_id"]);
+        assert_ne!(one["source_id"], two["source_id"]);
+        assert_ne!(one["source_id"], commented["source_id"]);
+        assert_eq!(
+            one["source_id"],
+            check_report("print(1)\n", "t.ahs")["source_id"]
+        );
+        assert!(one["source_id"].as_str().unwrap().starts_with("source-"));
+        let diff = diff_reports_ok(&one, &two);
+        assert_eq!(diff["source_changed"], true);
+        assert_eq!(diff["previous_source_id"], one["source_id"]);
+        assert_eq!(diff_reports_ok(&one, &one.clone())["source_changed"], false);
+    }
+
+    #[test]
+    fn source_id_covers_imported_files_but_not_where_the_project_lives() {
+        let root = std::env::temp_dir().join(format!("ahsare_srcid_{}", std::process::id()));
+        let report = |dir: &std::path::Path, lib: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("lib.ahs"), lib).unwrap();
+            std::fs::write(
+                dir.join("main.ahs"),
+                "import \"lib.ahs\"\nprint(twice(2))\n",
+            )
+            .unwrap();
+            let opts = super::CheckOptions::default();
+            super::check_report_file_with(&dir.join("main.ahs"), &opts)
+        };
+        let a = report(&root.join("a"), "fn twice(n) = n * 2\n");
+        let b = report(&root.join("b"), "fn twice(n) = n * 2\n");
+        let c = report(&root.join("a"), "fn twice(n) = n + n\n");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(a["ok"], true, "{a}");
+        assert_eq!(a["source_id"], b["source_id"]);
+        assert_ne!(a["source_id"], c["source_id"]);
+        assert_eq!(a["report_id"], c["report_id"]);
     }
 
     #[test]

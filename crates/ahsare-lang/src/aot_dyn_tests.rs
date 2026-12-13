@@ -620,3 +620,71 @@ fn the_c_backends_compile_with_the_shared_limits() {
         crate::limits::MAX_LOOP_ITERATIONS
     )));
 }
+
+/// Audit 7, P0-01/P0-02: numbers keep their type and value through JSON in every engine.
+/// The float spellings come from bit patterns (edge values, every power of two, random bits);
+/// the interpreter's spelling is checked against Rust's own parser in `json_numbers.rs`, so
+/// two engines agreeing on a wrong spelling would still fail there.
+#[test]
+fn json_numbers_cross_both_engines_unchanged() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    let mut floats: Vec<f64> = vec![
+        0.0,
+        -0.0,
+        1e-8,
+        1e15,
+        1e16,
+        1e17,
+        1e18,
+        9.223372036854776e18,
+        -9.223372036854776e18,
+        1.8446744073709552e19,
+        5e-324,
+        2.225073858507201e-308,
+        2.2250738585072014e-308,
+        f64::MAX,
+        0.1,
+        0.30000000000000004,
+        1e21,
+        1e23,
+        123456789012345680.0,
+    ];
+    floats.extend((0..2046u64).step_by(7).map(|e| f64::from_bits(e << 52)));
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    while floats.len() < 900 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let x = f64::from_bits(state);
+        if x.is_finite() {
+            floats.push(x);
+        }
+    }
+    let list: Vec<String> = floats.iter().map(|x| format!("{x:?}")).collect();
+    let src = format!(
+        "xs = json_decode('[{}]')\nfor xs:\n    t = json_encode(it)\n    back = json_decode(t)\n    \"{{t}} {{type(back)}} {{back == it}} {{json_encode(back) == t}}\"\n",
+        list.join(",")
+    );
+    assert_same(&src);
+    let lines = interpreter_output(&src).unwrap();
+    assert_eq!(lines.len(), floats.len());
+    for (line, x) in lines.iter().zip(&floats) {
+        let text = line.split(' ').next().unwrap();
+        assert_eq!(
+            text.parse::<f64>().unwrap().to_bits(),
+            x.to_bits(),
+            "{line}"
+        );
+        assert!(line.ends_with(" Float true true"), "{line}");
+    }
+    // The audit's program: 1e16 written and read back must still divide as a Float.
+    assert_same(
+        "x = json_decode(\"1e16\")\ny = json_decode(json_encode(x))\nprint(type(x), type(y), json_encode(x))\nprint(x / 6000000000000000)\nprint(y / 6000000000000000)\n",
+    );
+    // Exact reading refuses the same documents with the same messages in both engines.
+    assert_same(
+        "for s in ['[1, 2.5, -0, 9223372036854775807, -9223372036854775808, 1e16]', '9223372036854775808', '[-9223372036854775809]', '[0.0e9, 1e-400]', '{\"a\": 1, \"a\": 2}', '{\"a\": 1, \"\\u0061\": 2}', '{\"a\": {\"b\": 1}, \"b\": {\"b\": 2}}']:\n    try:\n        print(json_decode_exact(s))\n    except e:\n        print(\"refused: \" + e)\nprint(json_decode_exact(\"[1e-400]\") else \"fallback\")\nprint(json_decode(\"[1e-400, 9223372036854775808]\"))\n",
+    );
+}

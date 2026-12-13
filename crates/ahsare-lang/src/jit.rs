@@ -258,6 +258,7 @@ fn is_builtin_name(name: &str) -> bool {
             | "odd"
             | "json_encode"
             | "json_decode"
+            | "json_decode_exact"
             | "tensor_t158_bench"
             | "table_insert"
             | "table_all"

@@ -1,6 +1,6 @@
 # Ahsare for coding agents (`0.4.0-alpha.3`)
 
-> **Türkçe Özet:** Bu sayfa bir YZ ajanına bütün README yerine yüklenecek kısa kılavuzdur. Ortamına göre neyi teslim edebileceğini söyler: yalnız sohbet erişimi olan ajan kodu çalıştırmadığını belirtir, terminal erişimi olan ajan `check`, `run` ve bağımsız beklenen çıktıyla karşılaştırma yapar, yalnız MCP erişimi olan ajan statik rapor alır ama programı çalıştıramaz. Python'dan ayrılan noktalar (değer satırının kendini yazması, sıfıra doğru kesen tamsayı bölmesi, `else` yedeğinin taşmayı yutmaması, blok kapsamlı adlar) ilk bölümdedir. Bu sayfadaki her Ahsare örneği testlerde çalıştırılır.
+> **Türkçe Özet:** Bu sayfa bir YZ ajanına bütün README yerine yüklenecek kısa kılavuzdur. Ortamına göre neyi teslim edebileceğini söyler: yalnız sohbet erişimi olan ajan kodu çalıştırmadığını belirtir, terminal erişimi olan ajan `ahsare verify` ile statik kontrolü, çalıştırmayı ve bağımsız beklenen çıktıyla karşılaştırmayı tek kayıtta yapar (çıkış kodu ile kaydın `ok` alanı hiç çelişmez), yalnız MCP erişimi olan ajan statik rapor alır ama programı çalıştıramaz. Python'dan ayrılan noktalar (değer satırının kendini yazması, sıfıra doğru kesen tamsayı bölmesi, `else` yedeğinin taşmayı yutmaması, blok kapsamlı adlar) ilk bölümdedir. Bu sayfadaki her Ahsare örneği testlerde çalıştırılır.
 
 Load this page, not the whole README: it is what a model needs to write, check and run Ahsare. The full language is in [SPECIFICATION.md](SPECIFICATION.md). Every `ahsare` example on this page is run by the test suite and prints what it says.
 
@@ -30,36 +30,73 @@ double(21)
 - **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (64 calls deep, 100000 iterations per loop) or a file error: those stop the program.
 - **Names are block-scoped.** A name first assigned inside an `if` or a loop does not exist after it; assign it before the block.
 - **Every function can be called with a dot** (`xs.sorted`, `a.gcd(b)`), and `xs.price.sum` reads a column.
+- **`json_decode` is approximate for ids and counters.** An integer beyond the 64-bit `Int` becomes an approximate Float and a repeated key keeps its last value. `json_decode_exact` refuses both, and a number that would read as zero, naming the byte. Floats keep their type through `json_encode` and back in every engine.
+
+```ahsare
+x = json_decode("1e16")
+print(type(x), json_encode(x))
+print(json_decode("12345678901234567890"))
+print(json_decode_exact("12345678901234567890") else "refused")
+print(json_decode_exact('{"id": 1, "id": 2}') else "refused")
+# output:
+# Float 1e16
+# 12345678901234567000
+# refused
+# refused
+```
 
 ## 2. What you can deliver
 
 | Your access | What you can deliver | What you must not claim |
 | :--- | :--- | :--- |
 | Chat only | The source and the output you expect from it | That it ran, or that it processed real data |
-| A terminal | A checked program, its real output and a comparison with an expected output you did not derive from that output | Success before the comparison passes |
+| A terminal | A program that passes `ahsare verify` on cases whose expected output you did not derive from the program's own output | Success before `verify` exits 0 with `ok: true` |
 | MCP only (`ahsare mcp`) | A static check report (`ahsare_check_program`) and the kernel tools | That a program ran: no MCP tool runs programs |
 
 Start by asking which build you talk to: `ahsare version --json` (or the MCP tool `ahsare_capabilities`) gives the version, the git commit, the check report version and the engines available on this machine.
 
 ## 3. The loop with a terminal
 
+Write the expected output first, from the task, not from a run. Then one command checks the program, runs every case and compares:
+
+```json
+{"cases": [
+  {"name": "three", "files": {"n.txt": "3\n"}, "stdout": "1\n4\n9\n"},
+  {"name": "negative", "files": {"n.txt": "-1\n"}, "error": "negative input"},
+  {"name": "from a file", "files": {"n.txt": "5\n"}, "stdout_file": "expected/five.txt"}
+]}
+```
+
 ```bash
-ahsare check main.ahs --json --save-report r1.json   # static report, nothing runs
+ahsare verify main.ahs --cases cases.json --save-report v1.json
 # ... edit main.ahs ...
-ahsare check main.ahs --json --since r1.json --save-report r2.json
-ahsare run main.ahs --no-return-value > actual.txt
+ahsare verify main.ahs --cases cases.json --since v1.json --save-report v1.json
+```
+
+- **Exit 0 exactly when `ok` is `true`.** The JSON record is printed either way, also when the check fails (then no case runs) or the cases file is wrong (then `error` says why).
+- Each case runs in a new empty directory holding only its `files`, in its own process, under `timeout_ms` (10000 by default, `--timeout-ms N`). `--engine native` builds once with clang and runs the binary; a program it cannot compile gets `build_failed` with the reason.
+- A case's `status` is `passed`, `wrong_stdout` (with the first differing `line`, `expected` and `actual`), `nonzero_exit`, `missing_error`, `wrong_error`, `unexpected_stderr`, `timeout`, `expected_unreadable`, `setup_failed` or `build_failed`. `\r\n` is read as `\n` on both sides.
+- `source_id` names the program text that was checked (every imported file included); `execution_id` adds the build, engine, platform and cases. A result with another `execution_id` is not evidence for this run.
+- `--since` prints only `changed` cases with details, the names of cases that `still_failing` the same way, and the `still_passing` count.
+
+On a build without `verify`, chain the steps so that any failure stops the chain, and read the exit status:
+
+```bash
+ahsare check main.ahs --json --save-report r.json > check.json &&
+ahsare run main.ahs --no-return-value > actual.txt &&
 cmp expected.txt actual.txt
 ```
 
-Read the exit status and the JSON together:
+`ahsare check --json` is the static part alone, and the loop to use while the program does not compile yet:
 
 - A failing check exits non-zero and still prints a full report. A missing file prints no report at all, so empty stdout is never a clean report.
 - `ok: true` means the static check found no error. It does not mean the program is correct, and `executed` is always `false`: nothing ran yet.
 - `complete: false` or `truncated: true` means some errors were not looked for or not listed. Fix what is listed and check again.
 - Warnings (`severity: "warning"`) never fail the check; read them anyway.
 - `native_build` is only analysed with `--native`.
+- `report_id` names the findings (two sources with the same diagnostics share it); `source_id` names the source.
 
-`--since` prints only the change since a **full** report (`kind: "snapshot"`). Keep full reports with `--save-report`; a diff (`kind: "diff"`), another file's report or an older report version is refused.
+`--since` prints only the change since a **full** report (`kind: "snapshot"`). Keep full reports with `--save-report`, which replaces the file atomically and refuses to overwrite a baseline another run changed after it was read; a diff (`kind: "diff"`), another file's report or an older report version is refused.
 
 | Field | Meaning |
 | :--- | :--- |
@@ -67,7 +104,8 @@ Read the exit status and the JSON together:
 | `first_seen` | Not in the old report, but the old report was cut short and may have missed it |
 | `closed` | Gone, and the new report checked its phase completely |
 | `unknown` | Gone from the list, but the new report did not recheck its phase: not fixed |
-| `ambiguous` | The same error repeated in one function changed count; read the lines in the full report to see which one changed |
+| `ambiguous` | The same error repeated in one function changed count: only `before` and `after` are given, and none of its copies is counted as new, closed or unchanged. Read the lines in the full report |
+| `source_changed` | Whether the source differs from the old report's (`source_id`) |
 
 ## 4. Engines
 
@@ -104,4 +142,4 @@ for a, b in [[10,2],[5,0],[9,3]]: "{a} / {b} = {a / b else "error: division by z
 # 9 / 3 = 3
 ```
 
-Only after `cmp expected.txt actual.txt` passes, answer the user with what happened: two results (5 and 3), and one division that could not be computed. Do not report the three matching lines as three successful divisions.
+With `{"cases": [{"name": "task", "stdout": "10 / 2 = 5\n5 / 0 = error: division by zero\n9 / 3 = 3\n"}]}`, only after `ahsare verify` exits 0 answer the user with what happened: two results (5 and 3), and one division that could not be computed. Do not report the three matching lines as three successful divisions.

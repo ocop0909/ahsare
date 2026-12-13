@@ -655,6 +655,7 @@ fn validate_expr_subset(expr: &Expr, user_fns: &HashSet<&str>) -> Result<(), Lan
                 name.as_str(),
                 "json_encode"
                     | "json_decode"
+                    | "json_decode_exact"
                     | "table_insert"
                     | "table_all"
                     | "table_count"

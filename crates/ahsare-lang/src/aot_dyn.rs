@@ -39,6 +39,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("max", &[1, 2]),
     ("json_encode", &[1]),
     ("json_decode", &[1]),
+    ("json_decode_exact", &[1]),
     ("even", &[1]),
     ("odd", &[1]),
     ("digits", &[1]),

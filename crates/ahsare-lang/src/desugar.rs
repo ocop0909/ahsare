@@ -41,7 +41,14 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
 
 /// Built-in functions whose result a call line shows (pure library functions). Effects are not
 /// here: reading a file and printing it are separate decisions (`print(file_read(p))`).
-const SHOWN_BUILTINS: &[&str] = &["abs", "min", "max", "json_encode", "json_decode"];
+const SHOWN_BUILTINS: &[&str] = &[
+    "abs",
+    "min",
+    "max",
+    "json_encode",
+    "json_decode",
+    "json_decode_exact",
+];
 
 /// Whether `stmts` contain a `return <value>` anywhere (nested blocks included).
 fn returns_a_value(stmts: &[Stmt]) -> bool {

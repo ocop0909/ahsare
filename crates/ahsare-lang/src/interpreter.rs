@@ -1764,6 +1764,13 @@ impl AhsareInterpreter {
                 let src = extract_str_arg(&args[0], "json_decode")?;
                 Ok(Some(json_decode_value(src)?))
             }
+            "json_decode_exact" => {
+                check_arity(1)?;
+                let src = extract_str_arg(&args[0], "json_decode_exact")?;
+                let value = json_decode_value(src)?;
+                crate::json_numbers::check_exact(src).map_err(LangError::RuntimeError)?;
+                Ok(Some(value))
+            }
             "tensor_t158_bench" => {
                 check_arity(3)?;
                 Ok(Some(eval_tensor_t158_bench(&args[0], &args[1], &args[2])?))
@@ -2082,7 +2089,7 @@ fn json_encode_value(val: &Value) -> Result<String, LangError> {
         ));
     }
     let json_val = value_to_json(val)?;
-    serde_json::to_string(&json_val)
+    crate::json_numbers::to_text(&json_val)
         .map_err(|e| LangError::RuntimeError(format!("JSON encoding failed: {e}")))
 }
 

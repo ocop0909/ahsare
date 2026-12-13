@@ -225,7 +225,7 @@ for [acc, Square(3)]: "{type(it)} {it.rich}"
 
 ## 5. Built-in functions and methods
 
-Core: `abs`, `min`, `max`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`, `even`, `odd`, `digits`, `type`, `csv`, `matmul` (also written `a @ b`).
+Core: `abs`, `min`, `max`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`, `json_decode_exact`, `even`, `odd`, `digits`, `type`, `csv`, `matmul` (also written `a @ b`).
 
 **Paren-less calls:** `x.name` without parentheses calls a one-argument built-in (`xs.len`, `xs.sum`, `n.digits`, `n.even`) or a zero-argument method (`text.upper`, `text.lines`, `text.split`, `m.keys`). A model field of the same name takes precedence everywhere in the program.
 
@@ -243,6 +243,12 @@ File access (needs `uses FS`, section 8): `file_read`, `file_write`. In-memory t
 List methods: `push`/`append`, `pop`, `sort`, `reverse`, `len`, `contains`. Map methods: `keys`, `contains`, `len`. String methods: `upper`, `lower`, `trim`, `split`, `contains`, `len`.
 
 `upper`/`lower` use full Unicode case mapping (`"ışık".upper()` is `IŞIK`, `"ΟΣ".lower()` is `ος`). `int("12")` and `float("2.5")` parse the whole string and fail on anything else. `json_decode` accepts RFC 8259 JSON only.
+
+**Numbers in JSON** (the same in every engine; `json_numbers.rs` and the C runtime follow one written rule):
+
+- `json_encode` writes a finite Float with the shortest digits that read back to the same double and always with a decimal point or an exponent, so it reads back as a Float at every magnitude: `1e16`, `1.5e-7`, `100.0`, `-0.0`. Integers stay integers. Plain notation is used while the number has at most 16 digits before the point and the exponent is above -5. Non-finite floats cannot be encoded.
+- `json_decode` is approximate: an integer outside the 64-bit `Int` range becomes the nearest Float, a number that underflows becomes `0.0`, and a repeated key keeps its last value.
+- `json_decode_exact` is the exact profile: it refuses all three with a recoverable error naming the byte (`JSON integer out of Int range at byte N`, `JSON number underflows to zero at byte N`, ``Duplicate JSON key `k` at byte N``). Use it for ids, counters and money. Choosing the approximate reading is an explicit choice of `json_decode`.
 
 ```ahsare
 factorial(n) = 1 if n <= 1 else n * factorial(n - 1)
@@ -417,22 +423,28 @@ Imports work only for programs loaded from a file, not in the REPL.
 - `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr. Every `--jit` run first prints one machine-readable stderr line, `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`; `--require-jit` fails instead of falling back. `--no-return-value` leaves out the `Return value: ...` line, so stdout is exactly the program's output.
 - `ahsare profile` — the execution limits every engine enforces (below).
 - `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
-- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 5, `kind: "snapshot"`) for editors and AI agents:
+- `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 6, `kind: "snapshot"`) for editors and AI agents:
   - `ok`, `counts` (`errors`, `warnings`), and `diagnostics[]` with `id`, `severity` (`error` or `warning`), `phase` (`parse`, `check` or `lint`), `symbol` (the enclosing function, `route <path>` or `<top>`), `kind`, `line`, `message` and `help`;
   - each `id` names one instance: kind, file, symbol and message, not the line, so it survives code moving; the same diagnostic repeated in one symbol gets `-2`, `-3`, ... in line order. Paths enter the id relative to the entry file's directory, so `main.ahs`, `proj/main.ahs`, an absolute path and the MCP tool give the same ids;
   - up to three independent errors (`--max-errors N`); after an error the failing statement is set aside and the rest is checked. An error that only follows from it (a name it would have defined, used later in the same block) is counted in `suppressed`; the same name in another block or function is reported;
   - what was checked: `completed_phases`, `truncated` (more independent errors exist than were listed) and `complete` (every phase ran to the end and nothing was cut);
   - warnings that never fail the check, reported with or without errors: `shadowed_it` (a nameless loop inside another one) and `unused_assignment` (a name assigned and never read while a name one edit away is read);
-  - `declarations`, `limits` (the execution profile), `options` (`native`, `max_errors`) and `report_id` (a hash of the version, file, phases and diagnostic ids);
+  - `declarations`, `limits` (the execution profile), `options` (`native`, `max_errors`), `report_id` (the identity of the findings: a hash of the version, file, phases and diagnostic ids, shared by two sources with the same diagnostics) and `source_id` (the identity of the source: a BLAKE3 hash of the entry file and every module it resolved, with paths relative to the entry directory; any edit, a comment included, changes it; `null` when an import could not be read);
   - `native_build` only with `--native`, because that analysis runs the code generators; a quick check generates no code;
-  - `--since old.json` prints a `kind: "diff"` report against a full report of the same file and report version; a diff, another file's report, an older report or other JSON is refused with an error. It carries `previous_report_id`, `report_id`, `ok`, `executed`, `complete`, `truncated`, `completed_phases`, `counts`, `suppressed`, the `unchanged` count and five lists:
+  - `--since old.json` prints a `kind: "diff"` report against a full report of the same file and report version; a diff, another file's report, an older report or other JSON is refused with an error. It carries `previous_report_id`, `report_id`, `previous_source_id`, `source_id`, `source_changed`, `ok`, `executed`, `complete`, `truncated`, `completed_phases`, `counts`, `suppressed`, the `unchanged` count and five lists:
     - `new`: diagnostics the old report did not have although it had checked that phase completely;
     - `first_seen`: diagnostics the old report did not have because it was cut short (a parse error, or `--max-errors`);
     - `closed`: ids the new report no longer has after checking their phase completely;
     - `unknown`: ids the new report did not recheck; never counted as closed;
-    - `ambiguous`: base ids of a diagnostic repeated in one symbol whose count changed (`before`, `after`), because instance numbers cannot tell which one was fixed or added;
-  - `--save-report new.json` writes the full report of the same run, so one check gives the diff and the next baseline.
-- `ahsare version [--json]` — the version and git commit; `--json` prints the build's capabilities (`schema: "ahsare.capabilities.v1"`): version, commit, check report version, engines available on this machine, limits, and the semantics that differ from Python.
+    - `ambiguous`: base ids of a diagnostic repeated in one symbol whose count changed (`before`, `after`), because instance numbers cannot tell which one was fixed or added; none of the group's instances is listed in `new`, `first_seen`, `closed` or `unknown`, or counted as `unchanged`;
+  - `--save-report new.json` writes the full report of the same run, so one check gives the diff and the next baseline. The file is replaced atomically (written to a temporary file, flushed, read back as JSON, renamed), so it holds the old or the new complete report, never a part. It refuses the program file itself, and when it is also the `--since` file it refuses to overwrite a baseline that changed after it was read.
+- `ahsare verify file.ahs --cases cases.json` — checks the program, runs every case and compares; one JSON record (`kind: "verify"`, `verify_report_version` 1) whose `ok` agrees with the exit code (0 exactly when `ok` is true):
+  - the cases file is `{"cases": [...]}`; a case has a unique `name`, optional `files` (relative path → content, written into a new empty directory the case runs in), exactly one of `stdout` (exact text) and `stdout_file` (relative to the cases file) unless it gives `error`, an optional `error` (a text the program's stderr must contain, with a non-zero exit) and an optional `timeout_ms`;
+  - each case runs in its own process under its time limit (`--timeout-ms`, 10000 by default). `--engine interpreter` (default) runs `ahsare run --no-return-value`; `--engine native` builds once and runs the binary;
+  - a case's `status` is `passed`, `timeout`, `nonzero_exit`, `missing_error`, `wrong_error`, `wrong_stdout` (with the first differing `line`, `expected`, `actual`), `unexpected_stderr`, `expected_unreadable`, `setup_failed` or `build_failed` (with the reason). `\r\n` reads as `\n` on both sides;
+  - the record carries `source_id`, `cases_id` (the cases file and every `stdout_file`), `execution_id` (source, version, commit, engine, platform, cases and time limit), `check` (`ok`, `report_id`, `counts`, and the diagnostics when it failed; no case runs then) and `counts`. A cases file that cannot be used gives a record with `error`;
+  - `--since old.json` prints a `kind: "verify_diff"`: `changed` cases with their previous status and full new record, the names of cases `still_failing` with the same result, the `still_passing` count, `removed` cases and `source_changed`. `--save-report` writes the full record as `check` does.
+- `ahsare version [--json]` — the version and git commit; `--json` prints the build's capabilities (`schema: "ahsare.capabilities.v1"`): version, commit, check and verify report versions, engines available on this machine, limits, and the semantics that differ from Python.
 - `ahsare mcp` — a stdio MCP server. `ahsare_capabilities` returns the same capabilities object; `ahsare_check_program` takes `source` (with an optional `file` name) or the `path` of a `.ahs` file inside `AHSARE_MCP_ROOT` and returns the same report and ids as `check --json`, also as `structuredContent`. No tool runs a program.
 
 ### Execution limits

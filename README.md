@@ -87,7 +87,7 @@ acc.withdraw(500)
   - secrets that cannot be printed or leaked;
   - capabilities (`uses FS`).
 
-  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients.
+  `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare verify` checks a program, runs its cases each in a fresh directory and returns one JSON record whose `ok` always agrees with the exit code. `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients.
 - **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 100000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (400). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
 
@@ -98,20 +98,19 @@ A model does not need to know Ahsare in advance. Give it [docs/AGENT_GUIDE.md](d
 | The agent has | It can deliver |
 | :--- | :--- |
 | Chat only | Source and the output it expects, saying that nothing ran |
-| A terminal | A checked program, its real output and a byte comparison with an expected output |
+| A terminal | A program that passes `ahsare verify` on expected outputs written from the task |
 | Only the MCP server | Static reports (`ahsare_check_program`) and capabilities (`ahsare_capabilities`); no MCP tool runs a program |
 
 With a terminal, task 26 of the token benchmark runs like this (from the repository root, after `cargo build --release -p ahsare-cli`):
 
 ```bash
 cd bench/tokens/tasks/26-safe-divide
-ahsare version --json                                  # which build, engines and report version
-ahsare check main.ahs --json --save-report check.json  # static report; nothing runs
-ahsare run main.ahs --no-return-value > actual.txt
-cmp expected.txt actual.txt                            # passes: the three lines match
+ahsare version --json                                  # which build, engines and report versions
+echo '{"cases": [{"name": "task 26", "stdout_file": "expected.txt"}]}' > cases.json
+ahsare verify main.ahs --cases cases.json --save-report v1.json   # exit 0: ok
 ```
 
-`main.ahs` is one line, `for a, b in [[10,2],[5,0],[9,3]]: "{a} / {b} = {a / b else "error: division by zero"}"`, and prints `10 / 2 = 5`, `5 / 0 = error: division by zero`, `9 / 3 = 3`. The report says `ok: true`, `complete: true` and `executed: false`: the check passed and nothing ran yet. After the next edit, `--since check.json` lists only what changed. Where Ahsare differs from Python (integer `/` truncates toward zero, a value line prints itself, `else` never hides overflow) is on the guide's first screen.
+`main.ahs` is one line, `for a, b in [[10,2],[5,0],[9,3]]: "{a} / {b} = {a / b else "error: division by zero"}"`, and prints `10 / 2 = 5`, `5 / 0 = error: division by zero`, `9 / 3 = 3`. The record says `ok: true`, with the static check, the case's status (`passed`) and the ids of the source and of this run. A wrong line would give `wrong_stdout` with the line number, and a non-zero exit. After the next edit, `--since v1.json` lists only the cases whose result changed. Where Ahsare differs from Python (integer `/` truncates toward zero, a value line prints itself, `else` never hides overflow) is on the guide's first screen.
 
 ## The language in one screen
 
@@ -196,6 +195,8 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
   - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, iç içe `it` ve yazım hatası uyarıları.
   - `--since` yalnız `--save-report` ile saklanan tam raporla karşılaştırır; fark raporu, başka dosyanın raporu ya da eski sürüm reddedilir. Yeniden denetlenmeyen hata "kapandı" sayılmaz.
+  - `ahsare verify` programı denetler, her durumu ayrı ve boş bir klasörde zaman sınırıyla çalıştırır, çıktıyı, hata kanalını ve çıkış kodunu karşılaştırır; tek JSON kaydı verir ve çıkış kodu kayıttaki `ok` ile hiç çelişmez.
+  - JSON'dan geçen ondalık sayı her motorda Float kalır (`1e16` geri okununca tamsayıya dönmez). `json_decode_exact`, Int aralığını aşan tamsayıyı, sıfıra yuvarlanan sayıyı ve tekrarlanan anahtarı bayt konumuyla reddeder.
   - `ahsare mcp` aynı denetimi ve aynı kimlikleri MCP istemcilerine verir; hiçbir MCP aracı programı çalıştırmaz. `ahsare version --json` sürümü, commit'i ve bu makinedeki motorları söyler.
   - Ajanlar için tek sayfalık kılavuz: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md).
 - **Tek program, dört motor:**
@@ -238,6 +239,7 @@ cargo build --release -p ahsare-cli
 | :--- | :--- |
 | `ahsare run [--jit\|--require-jit] [--no-return-value] <file.ahs>` | Runs a program on the interpreter, or on the Cranelift JIT with `--jit` (see below). `--no-return-value` leaves out the `Return value: ...` line. |
 | `ahsare check <file.ahs> [--json] [--native] [--max-errors N] [--since old.json] [--save-report new.json]` | Checks types, units, secrets and capabilities without running the program (see below). |
+| `ahsare verify <file.ahs> --cases cases.json [--engine interpreter\|native] [--timeout-ms N] [--since old.json] [--save-report new.json]` | Checks, then runs every case in a fresh directory under a time limit and compares stdout, stderr and exit code; one JSON record, exit 0 only when every case passed. |
 | `ahsare build <file.ahs> -o <out>` | Compiles to a standalone native binary through C99 and `clang -O3 -g`. |
 | `ahsare fmt <file.ahs> [--write]` / `ahsare repl` / `ahsare trace <file.ahs>` | Canonical formatter, interactive REPL, and a run with a call tree and per-call timing. |
 | `ahsare profile` | Prints the execution limits every engine enforces. |
@@ -252,7 +254,7 @@ cargo build --release -p ahsare-cli
 | `ahsare infer [--demo\|<model.ahsq>] [--tokens N] [--group-size G]` | Runs a Transformer over integer token IDs. `--demo` is a tiny **randomly initialised** model: it demonstrates the pipeline, not model quality. |
 | `ahsare sysinfo` | Reports host CPU SIMD, `wgpu` adapter and C99 toolchain. |
 | `ahsare mcp` | Starts the stdio MCP server (see [SECURITY.md](SECURITY.md) for its limits). |
-| `ahsare version [--json]` | Prints the version and git commit; `--json` adds the check report version, the engines available on this machine and the limits. |
+| `ahsare version [--json]` | Prints the version and git commit; `--json` adds the check and verify report versions, the engines available on this machine and the limits. |
 
 ```bash
 cargo run --release -p ahsare-cli -- kernel-check examples/mlp_sparse.ahs
@@ -269,7 +271,7 @@ cargo run --release -p ahsare-cli -- inspect demo.ahsq
 | Int / Float / Bool / String arithmetic, checked Int overflow and division | yes | yes |
 | Lists, maps, models, comprehensions, slicing, multiple assignment | yes | yes |
 | Standard library (`len`, `sorted`, `counts`, `zip`, string methods, ...) | yes | yes |
-| `json_encode` / `json_decode` (RFC 8259 numbers) | yes | yes |
+| `json_encode` / `json_decode` / `json_decode_exact` (RFC 8259 numbers; Floats keep their type through JSON) | yes | yes |
 | Units of measure (`12.5 USD`, `Meter/Second`) | yes | yes |
 | Unicode `upper()` / `lower()` | yes | yes (same pinned tables) |
 | `secret` / `gizli` values | yes | no: rejected with the source line |
@@ -290,7 +292,7 @@ A rejected program prints the line and the feature, e.g. ``error: line 16: nativ
 
 ### `ahsare check --json` (for editors and AI agents)
 
-`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus an `id` per instance, `phase`, `symbol`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, whether the check was `complete` or `truncated`, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code). `--since old.json` prints a diff against a full report saved with `--save-report`: `new`, `first_seen` (missed by a baseline that was cut short), `closed`, `unknown` (not rechecked, never counted as closed) and `ambiguous` (a repeated diagnostic whose count changed). A diff, another file's report or an older report version is refused. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
+`ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus an `id` per instance, `phase`, `symbol`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, whether the check was `complete` or `truncated`, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code). `--since old.json` prints a diff against a full report saved with `--save-report` (replaced atomically): `new`, `first_seen` (missed by a baseline that was cut short), `closed`, `unknown` (not rechecked, never counted as closed) and `ambiguous` (a repeated diagnostic whose count changed; its copies are not counted as closed). `report_id` names the findings and `source_id` the source text, imports included. A diff, another file's report or an older report version is refused. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
 
 ### Hugging Face checkpoints and text (`quantize <hf_dir>`, `infer --prompt`)
 

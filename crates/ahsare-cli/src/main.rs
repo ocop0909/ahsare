@@ -5,6 +5,7 @@ mod publish;
 mod repl;
 #[cfg(test)]
 mod text_tests;
+mod verify;
 
 /// Stack for the CLI's work. The interpreter's evaluation-nesting limit (400) needs more than
 /// Windows' 1 MiB main-thread stack (and than 8 MiB in debug builds); this is only reserved
@@ -133,6 +134,71 @@ fn cli_main() {
             } else {
                 commands::cmd_check(&file)
             }
+        }
+        "verify" => {
+            let mut opts = verify::VerifyOptions {
+                cases: String::new(),
+                engine: verify::Engine::Interpreter,
+                timeout_ms: verify::DEFAULT_TIMEOUT_MS,
+                since: None,
+                save_report: None,
+            };
+            let mut file = None;
+            let mut i = 2;
+            while i < args.len() {
+                let flag = args[i].as_str();
+                match flag {
+                    // The record is always JSON; the flag is accepted for symmetry with `check`.
+                    "--json" => {}
+                    "--cases" | "--engine" | "--timeout-ms" | "--since" | "--save-report"
+                        if i + 1 >= args.len() =>
+                    {
+                        eprintln!("Error: '{flag}' needs a value");
+                        std::process::exit(1);
+                    }
+                    "--cases" | "--engine" | "--timeout-ms" | "--since" | "--save-report" => {
+                        i += 1;
+                        let value = args[i].clone();
+                        match flag {
+                            "--cases" => opts.cases = value,
+                            "--since" => opts.since = Some(value),
+                            "--save-report" => opts.save_report = Some(value),
+                            "--engine" => {
+                                opts.engine = verify::Engine::parse(&value).unwrap_or_else(|| {
+                                    eprintln!("Error: --engine is 'interpreter' or 'native', not '{value}'");
+                                    std::process::exit(1);
+                                })
+                            }
+                            _ => {
+                                opts.timeout_ms = match value.parse::<u64>() {
+                                    Ok(n) if n > 0 => n,
+                                    _ => {
+                                        eprintln!("Error: --timeout-ms needs a positive integer");
+                                        std::process::exit(1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    other if file.is_none() && !other.starts_with("--") => {
+                        file = Some(other.to_string())
+                    }
+                    other => {
+                        eprintln!("Error: Unexpected argument '{other}' for 'verify'");
+                        std::process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            let Some(file) = file else {
+                eprintln!("Error: Missing <file.ahs> argument for 'verify'");
+                std::process::exit(1);
+            };
+            if opts.cases.is_empty() {
+                eprintln!("Error: 'verify' needs --cases <cases.json>");
+                std::process::exit(1);
+            }
+            verify::cmd_verify(&file, &opts)
         }
         "profile" => {
             println!("{}", ahsare_lang::limits::describe());
