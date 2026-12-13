@@ -3,6 +3,7 @@ mod commands;
 mod pkg;
 mod publish;
 mod repl;
+mod rule;
 #[cfg(test)]
 mod text_tests;
 mod verify;
@@ -199,6 +200,49 @@ fn cli_main() {
                 std::process::exit(1);
             }
             verify::cmd_verify(&file, &opts)
+        }
+        "rule" => {
+            if args.get(2).map(String::as_str) != Some("dedup") {
+                eprintln!("Error: 'rule' supports one operation: ahsare rule dedup <examples.json> [--decision d.json] [--emit DIR]");
+                std::process::exit(1);
+            }
+            let mut opts = rule::RuleOptions {
+                examples: String::new(),
+                decision: None,
+                emit: None,
+            };
+            let mut i = 3;
+            while i < args.len() {
+                let flag = args[i].as_str();
+                match flag {
+                    "--json" => {}
+                    "--decision" | "--emit" if i + 1 >= args.len() => {
+                        eprintln!("Error: '{flag}' needs a value");
+                        std::process::exit(1);
+                    }
+                    "--decision" => {
+                        i += 1;
+                        opts.decision = Some(args[i].clone());
+                    }
+                    "--emit" => {
+                        i += 1;
+                        opts.emit = Some(args[i].clone());
+                    }
+                    other if opts.examples.is_empty() && !other.starts_with("--") => {
+                        opts.examples = other.to_string()
+                    }
+                    other => {
+                        eprintln!("Error: Unexpected argument '{other}' for 'rule dedup'");
+                        std::process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            if opts.examples.is_empty() {
+                eprintln!("Error: Missing <examples.json> argument for 'rule dedup'");
+                std::process::exit(1);
+            }
+            rule::cmd_rule(&opts)
         }
         "profile" => {
             println!("{}", ahsare_lang::limits::describe());

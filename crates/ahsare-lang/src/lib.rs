@@ -39,6 +39,7 @@ pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;
 #[cfg(feature = "jit")]
 pub use jit::{jit_run, JitOutcome, JitRun};
+pub use json_numbers::to_text as json_text;
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
 pub use run::{run_source, ProgramRun};
 pub use tracer::{trace_source, TraceEvent, TraceReport};

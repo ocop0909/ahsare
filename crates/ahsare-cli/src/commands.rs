@@ -96,6 +96,7 @@ pub fn print_help() {
         "                                           Add a local dependency (imported as \"@name\")"
     );
     println!("  ahsare pkg tree [dir] | pkg lock [dir]   Show dependencies / write ahsare.lock (content hashes)");
+    println!("  ahsare rule dedup <examples.json>        Deduplication rule from examples: the candidate rules,\n                                           the shortest input that settles each open decision and\n                                           a draft decision (--decision d.json checks one,\n                                           --emit DIR writes dedup.ahs, cases.json, decision.json\n                                           and EXPLANATION.md)");
     println!("  ahsare verify <file.ahs> --cases c.json   Check, then run every case in a fresh directory and\n                                           compare stdout, stderr and exit code; one JSON record,\n                                           exit 0 only when every case passed (--engine\n                                           interpreter|native, --timeout-ms N, --since old.json,\n                                           --save-report new.json)");
     println!("  ahsare version [--json]                  Print version information (--json: version, commit,\n                                           report versions, engines and limits)");
 }

@@ -119,7 +119,7 @@ impl serde_json::ser::Formatter for Floats {
 }
 
 /// `value` as compact JSON text with Ahsare's float spelling.
-pub(crate) fn to_text(value: &serde_json::Value) -> Result<String, String> {
+pub fn to_text(value: &serde_json::Value) -> Result<String, String> {
     use serde::Serialize;
     let mut buf = Vec::new();
     let mut ser = serde_json::Serializer::with_formatter(&mut buf, Floats);

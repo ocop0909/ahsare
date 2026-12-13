@@ -5,7 +5,8 @@
 //
 // Vectors: the 28 benchmark tasks (stdout must equal expected.txt and the CLI's bytes), 1200
 // floats through JSON (also read back by JavaScript), the invalid-JSON documents of the
-// engine differential test, and programs that stop with errors or nest to the limits.
+// engine differential test, programs that stop with errors or nest to the limits, and the
+// deduplication rule `ahsare rule dedup` emits, on its own cases.
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -143,7 +144,34 @@ for (const p of programs) {
   if (key(desk) !== key(web)) fail(`check ${JSON.stringify(p.slice(0, 40))}`, `${key(web)}\n${key(desk)}`);
 }
 
-// 6. The single-file page carries exactly this module and loads nothing from the network.
+// 6. The deduplication rule from `ahsare rule dedup`: the same program and cases on the desktop
+// and here, including events with no time, late events and events at the same time.
+writeFileSync(join(scratch, "examples.json"), JSON.stringify({
+  operation: "deduplicate", key: "event_id", clock: "event_time_ms", window_ms: 100,
+  examples: [{ input: [0, 40, 160], output: [0, 160] }],
+}));
+let ruleCases = 0;
+for (const [anchor, scope, late] of [["last_accepted", "per_key", "unresolved"], ["last_seen", "global", "drop"]]) {
+  const decision = { operation: "deduplicate", key: "event_id", clock: "event_time_ms", window_ms: 100,
+    boundary: "at_least", anchor, scope, late_event: late };
+  writeFileSync(join(scratch, "decision.json"), JSON.stringify(decision));
+  const emitted = join(scratch, `rule-${late}`);
+  execFileSync(cli, ["rule", "dedup", join(scratch, "examples.json"), "--decision", join(scratch, "decision.json"),
+    "--emit", emitted]);
+  const program = readFileSync(join(emitted, "dedup.ahs"), "utf8");
+  const { cases } = JSON.parse(readFileSync(join(emitted, "cases.json"), "utf8"));
+  for (const c of cases) {
+    const events = c.files["events.json"].trim();
+    const src = program.replace('file_read("events.json")', `'${events}'`);
+    const web = same(`rule ${late} ${c.name}`, src, ahsare);
+    checks += 1;
+    ruleCases += 1;
+    const right = c.stdout !== undefined ? web.ok && web.stdout === c.stdout : !web.ok && web.error.includes(c.error);
+    if (!right) fail(`rule ${late} ${c.name}`, `${JSON.stringify(web)}\nexpected ${JSON.stringify(c)}`);
+  }
+}
+
+// 7. The single-file page carries exactly this module and loads nothing from the network.
 checks += 1;
 const page = readFileSync(join(webDir, "ahsare.html"), "utf8");
 const embedded = /const EMBEDDED_WASM = "([A-Za-z0-9+/=]+)";/.exec(page);
@@ -154,5 +182,5 @@ if (/https?:\/\/|\bimport\s*\{|<script[^>]+src=|<link[^>]+href=/.test(page)) {
 if (!existsSync(join(webDir, "index.html"))) fail("index.html", "missing");
 
 rmSync(scratch, { recursive: true, force: true });
-console.log(`${checks} checks, ${failures} failures (${tasks.length} tasks, ${floats.length} floats, ${docs.length} JSON documents)`);
+console.log(`${checks} checks, ${failures} failures (${tasks.length} tasks, ${floats.length} floats, ${docs.length} JSON documents, ${ruleCases} rule cases)`);
 process.exit(failures ? 1 : 0);
