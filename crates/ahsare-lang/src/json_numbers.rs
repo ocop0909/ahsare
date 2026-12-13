@@ -6,15 +6,17 @@
 //! whatever the JSON library of the day prints, so the bytes stay stable across releases.
 //!
 //! **Exact reading.** `json_decode_exact` refuses a document `json_decode` would read with a
-//! loss. `aot_runtime.c` applies the same rules while it parses (its `exact` flag) and
-//! reports the same messages at the same byte offsets.
+//! loss. Reading is one parser written twice, here and in `aot_runtime.c`, so both engines
+//! report the same messages at the same byte offsets.
 //!
 //! - an integer (no `.` or exponent) outside the 64-bit `Int` range: `json_decode` reads it
 //!   as an approximate Float, so two different ids could become one value;
 //! - a number with non-zero digits that reads as zero (`1e-400`);
 //! - a key repeated inside one object: `json_decode` keeps the last value.
 
-use std::collections::HashSet;
+use crate::error::LangError;
+use crate::value::Value;
+use std::collections::BTreeMap;
 use std::io;
 
 /// The shortest decimal digits of a finite, non-zero `x` and their exponent:
@@ -125,137 +127,316 @@ pub(crate) fn to_text(value: &serde_json::Value) -> Result<String, String> {
     String::from_utf8(buf).map_err(|e| e.to_string())
 }
 
-/// Checks `src`, which serde_json has already accepted as JSON, against the exact rules.
-pub(crate) fn check_exact(src: &str) -> Result<(), String> {
-    let mut walker = Walker {
+/// Reads JSON text into a value: the same algorithm as `jp_value` in `aot_runtime.c`, step
+/// for step, so both engines accept the same documents, build the same values and fail with
+/// the same message at the same byte (`JSON decoding failed at byte N`). With `exact`
+/// (`json_decode_exact`) it also refuses what the plain reading would change (see the module
+/// documentation).
+pub(crate) fn decode(src: &str, exact: bool) -> Result<Value, LangError> {
+    let mut p = Parser {
         b: src.as_bytes(),
         k: 0,
+        depth: 0,
+        exact,
     };
-    walker.value()
+    let out = p.value()?;
+    p.ws();
+    if p.k != p.b.len() {
+        return Err(p.fail());
+    }
+    Ok(out)
 }
 
-struct Walker<'a> {
+struct Parser<'a> {
     b: &'a [u8],
     k: usize,
+    depth: usize,
+    exact: bool,
 }
 
-impl Walker<'_> {
+impl Parser<'_> {
+    fn fail(&self) -> LangError {
+        LangError::RuntimeError(format!("JSON decoding failed at byte {}", self.k))
+    }
+
+    fn at(&self) -> Option<u8> {
+        self.b.get(self.k).copied()
+    }
+
     fn ws(&mut self) {
-        while self.k < self.b.len() && matches!(self.b[self.k], b' ' | b'\t' | b'\n' | b'\r') {
+        while matches!(self.at(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
             self.k += 1;
         }
     }
 
-    fn peek(&self) -> u8 {
-        self.b.get(self.k).copied().unwrap_or(0)
+    fn lit(&mut self, word: &[u8]) -> bool {
+        if self.b[self.k..].starts_with(word) {
+            self.k += word.len();
+            true
+        } else {
+            false
+        }
     }
 
-    fn value(&mut self) -> Result<(), String> {
+    fn digit(&self) -> bool {
+        self.at().is_some_and(|c| c.is_ascii_digit())
+    }
+
+    fn hex4(&mut self) -> Result<u32, LangError> {
+        if self.k + 4 > self.b.len() {
+            return Err(self.fail());
+        }
+        let mut v = 0u32;
+        for _ in 0..4 {
+            let c = self.b[self.k];
+            self.k += 1;
+            let d = match c {
+                b'0'..=b'9' => c - b'0',
+                b'a'..=b'f' => c - b'a' + 10,
+                b'A'..=b'F' => c - b'A' + 10,
+                _ => return Err(self.fail()),
+            };
+            v = (v << 4) | u32::from(d);
+        }
+        Ok(v)
+    }
+
+    fn string(&mut self) -> Result<String, LangError> {
+        let mut out: Vec<u8> = Vec::new();
+        self.k += 1; // opening quote
+        loop {
+            let Some(c) = self.at() else {
+                return Err(self.fail());
+            };
+            self.k += 1;
+            if c == b'"' {
+                break;
+            }
+            if c < 0x20 {
+                return Err(self.fail());
+            }
+            if c != b'\\' {
+                out.push(c);
+                continue;
+            }
+            let Some(c) = self.at() else {
+                return Err(self.fail());
+            };
+            self.k += 1;
+            match c {
+                b'"' | b'\\' | b'/' => out.push(c),
+                b'n' => out.push(b'\n'),
+                b't' => out.push(b'\t'),
+                b'r' => out.push(b'\r'),
+                b'b' => out.push(8),
+                b'f' => out.push(12),
+                b'u' => {
+                    let mut cp = self.hex4()?;
+                    if (0xD800..0xDC00).contains(&cp) {
+                        if !self.lit(b"\\u") {
+                            return Err(self.fail());
+                        }
+                        let lo = self.hex4()?;
+                        if !(0xDC00..=0xDFFF).contains(&lo) {
+                            return Err(self.fail());
+                        }
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    } else if (0xDC00..=0xDFFF).contains(&cp) {
+                        return Err(self.fail());
+                    }
+                    let ch = char::from_u32(cp).ok_or_else(|| self.fail())?;
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+                _ => return Err(self.fail()),
+            }
+        }
+        // The text was valid UTF-8 and escapes add whole characters.
+        String::from_utf8(out).map_err(|_| self.fail())
+    }
+
+    fn number(&mut self) -> Result<Value, LangError> {
+        let s = self.k;
+        let mut is_float = false;
+        if self.at() == Some(b'-') {
+            self.k += 1;
+        }
+        if !self.digit() {
+            return Err(self.fail());
+        }
+        if self.at() == Some(b'0') {
+            self.k += 1;
+            if self.digit() {
+                return Err(self.fail()); // leading zero
+            }
+        } else {
+            while self.digit() {
+                self.k += 1;
+            }
+        }
+        if self.at() == Some(b'.') {
+            is_float = true;
+            self.k += 1;
+            if !self.digit() {
+                return Err(self.fail());
+            }
+            while self.digit() {
+                self.k += 1;
+            }
+        }
+        if matches!(self.at(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.k += 1;
+            if matches!(self.at(), Some(b'+' | b'-')) {
+                self.k += 1;
+            }
+            if !self.digit() {
+                return Err(self.fail());
+            }
+            while self.digit() {
+                self.k += 1;
+            }
+        }
+        let text = std::str::from_utf8(&self.b[s..self.k]).unwrap_or("");
+        if !is_float {
+            if let Ok(v) = text.parse::<i64>() {
+                // `-0` reads as the float -0.0.
+                return Ok(if v == 0 && text.starts_with('-') {
+                    Value::Float(-0.0)
+                } else {
+                    Value::Int(v)
+                });
+            }
+            if self.exact {
+                return Err(LangError::RuntimeError(format!(
+                    "JSON integer out of Int range at byte {s}"
+                )));
+            }
+        }
+        let f = text.parse::<f64>().unwrap_or(f64::INFINITY);
+        if !f.is_finite() {
+            self.k = s;
+            return Err(LangError::RuntimeError(format!(
+                "JSON number out of range at byte {s}"
+            )));
+        }
+        if self.exact && f == 0.0 {
+            let mantissa = text.split(['e', 'E']).next().unwrap_or("");
+            if mantissa.bytes().any(|c| matches!(c, b'1'..=b'9')) {
+                return Err(LangError::RuntimeError(format!(
+                    "JSON number underflows to zero at byte {s}"
+                )));
+            }
+        }
+        Ok(Value::Float(f))
+    }
+
+    fn value(&mut self) -> Result<Value, LangError> {
         self.ws();
-        match self.peek() {
-            b'{' => self.object(),
-            b'[' => {
+        let Some(c) = self.at() else {
+            return Err(self.fail());
+        };
+        self.depth += 1;
+        if self.depth > 128 {
+            return Err(LangError::RuntimeError("JSON nesting too deep".into()));
+        }
+        match c {
+            b'{' => {
+                let mut map = BTreeMap::new();
                 self.k += 1;
                 self.ws();
-                if self.peek() == b']' {
+                if self.at() == Some(b'}') {
                     self.k += 1;
-                    return Ok(());
+                    self.depth -= 1;
+                    return Ok(Value::Map(map));
                 }
                 loop {
-                    self.value()?;
                     self.ws();
-                    let c = self.peek();
+                    if self.at() != Some(b'"') {
+                        return Err(self.fail());
+                    }
+                    let key_at = self.k;
+                    let key = self.string()?;
+                    if self.exact && map.contains_key(&key) {
+                        return Err(LangError::RuntimeError(format!(
+                            "Duplicate JSON key `{key}` at byte {key_at}"
+                        )));
+                    }
+                    self.ws();
+                    if self.at() != Some(b':') {
+                        return Err(self.fail());
+                    }
                     self.k += 1;
-                    if c == b']' {
-                        return Ok(());
+                    let val = self.value()?;
+                    map.insert(key, val);
+                    self.ws();
+                    match self.at() {
+                        Some(b',') => self.k += 1,
+                        Some(b'}') => {
+                            self.k += 1;
+                            break;
+                        }
+                        _ => return Err(self.fail()),
                     }
                 }
+                self.depth -= 1;
+                Ok(Value::Map(map))
+            }
+            b'[' => {
+                let mut items = Vec::new();
+                self.k += 1;
+                self.ws();
+                if self.at() == Some(b']') {
+                    self.k += 1;
+                    self.depth -= 1;
+                    return Ok(Value::List(items));
+                }
+                loop {
+                    items.push(self.value()?);
+                    self.ws();
+                    match self.at() {
+                        Some(b',') => self.k += 1,
+                        Some(b']') => {
+                            self.k += 1;
+                            break;
+                        }
+                        _ => return Err(self.fail()),
+                    }
+                }
+                self.depth -= 1;
+                Ok(Value::List(items))
             }
             b'"' => {
-                self.string();
-                Ok(())
+                self.depth -= 1;
+                Ok(Value::Str(self.string()?))
             }
-            b't' | b'n' => {
-                self.k += 4;
-                Ok(())
-            }
-            b'f' => {
-                self.k += 5;
-                Ok(())
-            }
-            _ => self.number(),
-        }
-    }
-
-    fn object(&mut self) -> Result<(), String> {
-        let mut keys = HashSet::new();
-        self.k += 1;
-        self.ws();
-        if self.peek() == b'}' {
-            self.k += 1;
-            return Ok(());
-        }
-        loop {
-            self.ws();
-            let at = self.k;
-            let raw = self.string();
-            let key: String = serde_json::from_slice(raw).unwrap_or_default();
-            if !keys.insert(key.clone()) {
-                return Err(format!("Duplicate JSON key `{key}` at byte {at}"));
-            }
-            self.ws();
-            self.k += 1; // ':'
-            self.value()?;
-            self.ws();
-            let c = self.peek();
-            self.k += 1;
-            if c == b'}' {
-                return Ok(());
+            _ => {
+                self.depth -= 1;
+                if self.lit(b"true") {
+                    return Ok(Value::Bool(true));
+                }
+                if self.lit(b"false") {
+                    return Ok(Value::Bool(false));
+                }
+                if self.lit(b"null") {
+                    return Ok(Value::Unit);
+                }
+                self.number()
             }
         }
-    }
-
-    /// Skips a string literal and returns it with its quotes.
-    fn string(&mut self) -> &[u8] {
-        let start = self.k;
-        self.k += 1;
-        while self.k < self.b.len() && self.b[self.k] != b'"' {
-            self.k += if self.b[self.k] == b'\\' { 2 } else { 1 };
-        }
-        self.k += 1;
-        &self.b[start..self.k.min(self.b.len())]
-    }
-
-    fn number(&mut self) -> Result<(), String> {
-        let at = self.k;
-        while self.k < self.b.len()
-            && matches!(
-                self.b[self.k],
-                b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
-            )
-        {
-            self.k += 1;
-        }
-        let text = std::str::from_utf8(&self.b[at..self.k]).unwrap_or("");
-        let integer = !text.contains(['.', 'e', 'E']);
-        if integer {
-            if text.parse::<i64>().is_err() {
-                return Err(format!("JSON integer out of Int range at byte {at}"));
-            }
-            return Ok(());
-        }
-        let mantissa = text.split(['e', 'E']).next().unwrap_or("");
-        let nonzero = mantissa.bytes().any(|c| matches!(c, b'1'..=b'9'));
-        if nonzero && text.parse::<f64>().is_ok_and(|f| f == 0.0) {
-            return Err(format!("JSON number underflows to zero at byte {at}"));
-        }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{check_exact as check, float_text};
+    use super::{decode, float_text};
+
+    fn check(src: &str) -> Result<(), String> {
+        decode(src, true).map(|_| ()).map_err(|e| match e {
+            crate::LangError::RuntimeError(m) => m,
+            other => other.to_string(),
+        })
+    }
 
     #[test]
     fn exact_documents_pass() {

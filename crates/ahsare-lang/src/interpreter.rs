@@ -1767,9 +1767,7 @@ impl AhsareInterpreter {
             "json_decode_exact" => {
                 check_arity(1)?;
                 let src = extract_str_arg(&args[0], "json_decode_exact")?;
-                let value = json_decode_value(src)?;
-                crate::json_numbers::check_exact(src).map_err(LangError::RuntimeError)?;
-                Ok(Some(value))
+                Ok(Some(crate::json_numbers::decode(src, true)?))
             }
             "tensor_t158_bench" => {
                 check_arity(3)?;
@@ -2142,48 +2140,7 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
 }
 
 fn json_decode_value(src: &str) -> Result<Value, LangError> {
-    let parsed = serde_json::from_str::<serde_json::Value>(src)
-        .map_err(|e| LangError::RuntimeError(format!("Invalid JSON: {e}")))?;
-    json_to_value(parsed)
-}
-
-fn json_to_value(val: serde_json::Value) -> Result<Value, LangError> {
-    match val {
-        serde_json::Value::Null => Ok(Value::Unit),
-        serde_json::Value::Bool(b) => Ok(Value::Bool(b)),
-        serde_json::Value::Number(num) => {
-            if let Some(i) = num.as_i64() {
-                Ok(Value::Int(i))
-            } else if let Some(u) = num.as_u64() {
-                if let Ok(i) = i64::try_from(u) {
-                    Ok(Value::Int(i))
-                } else {
-                    Ok(Value::Float(u as f64))
-                }
-            } else if let Some(f) = num.as_f64() {
-                Ok(Value::Float(f))
-            } else {
-                Err(LangError::RuntimeError(format!(
-                    "Unsupported JSON number `{num}`"
-                )))
-            }
-        }
-        serde_json::Value::String(s) => Ok(Value::Str(s)),
-        serde_json::Value::Array(arr) => {
-            let mut items = Vec::with_capacity(arr.len());
-            for item in arr {
-                items.push(json_to_value(item)?);
-            }
-            Ok(Value::List(items))
-        }
-        serde_json::Value::Object(obj) => {
-            let mut map = BTreeMap::new();
-            for (k, v) in obj {
-                map.insert(k, json_to_value(v)?);
-            }
-            Ok(Value::Map(map))
-        }
-    }
+    crate::json_numbers::decode(src, false)
 }
 
 fn extract_pos_dim(val: &Value, name: &str) -> Result<usize, LangError> {

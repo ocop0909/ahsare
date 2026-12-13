@@ -19,6 +19,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 /* AHSARE_CASE_TABLES: the emitter inserts the Unicode case tables (case_map.rs) here. */
 
@@ -182,6 +186,15 @@ static AHS_NORETURN void ahs_exit_failed(void) {
     fflush(stdout);
     fflush(stderr);
     _Exit(1);
+}
+
+/* Called first by every program: on Windows stdout and stderr are switched to binary mode, so
+   "\n" is written as one byte as the interpreter writes it (text mode would make it "\r\n"). */
+AHS_FN void ahs_start(void) {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
 }
 
 /* Errors no handler may catch (out of memory, broken runtime invariants). */

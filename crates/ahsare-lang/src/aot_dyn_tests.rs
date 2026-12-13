@@ -33,16 +33,16 @@ fn interpreter_output(src: &str) -> Option<Vec<String>> {
     Some(interp.logs().to_vec())
 }
 
-/// Whether the native tests can run here. With `AHSARE_REQUIRE_CLANG=1` (set by the required
-/// Linux CI job) a missing toolchain is a failure, never a silent skip. Any other value,
-/// including the empty string the release workflow sets on Windows and macOS, does not require it.
+/// Whether the native tests can run here: wherever clang is, Linux, macOS and Windows alike.
+/// With `AHSARE_REQUIRE_CLANG=1` (set by the CI test jobs) a missing toolchain is a failure,
+/// never a silent skip. Any other value, including the empty string, does not require it.
 fn native_toolchain_ready() -> bool {
-    let ready = cfg!(unix) && clang_available();
+    let ready = clang_available();
     if !ready && clang_required(std::env::var("AHSARE_REQUIRE_CLANG").ok().as_deref()) {
-        panic!("AHSARE_REQUIRE_CLANG is set but clang is not available on this Unix host");
+        panic!("AHSARE_REQUIRE_CLANG is set but clang is not available on this host");
     }
     if !ready {
-        eprintln!("SKIPPED: native tests need clang on a Unix host");
+        eprintln!("SKIPPED: native tests need clang");
     }
     ready
 }
@@ -80,7 +80,7 @@ fn native_output(src: &str) -> (bool, Vec<String>, String) {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = scratch_dir();
     let c_path = dir.join(format!("p{n}.c"));
-    let bin = dir.join(format!("p{n}"));
+    let bin = dir.join(format!("p{n}{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&c_path, &c).unwrap();
     let mut cmd = Command::new("clang");
     cmd.args(["-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror"]);
@@ -91,13 +91,13 @@ fn native_output(src: &str) -> (bool, Vec<String>, String) {
             "-fno-omit-frame-pointer",
         ]);
     }
-    let out = cmd
-        .arg(&c_path)
-        .arg("-o")
-        .arg(&bin)
-        .arg("-lm")
-        .output()
-        .unwrap();
+    if cfg!(windows) {
+        // The Microsoft C library marks standard functions (snprintf, strtod) as deprecated.
+        cmd.arg("-D_CRT_SECURE_NO_WARNINGS");
+    } else {
+        cmd.arg("-lm");
+    }
+    let out = cmd.arg(&c_path).arg("-o").arg(&bin).output().unwrap();
     let _ = std::fs::remove_file(&c_path);
     assert!(
         out.status.success(),
@@ -117,7 +117,13 @@ fn run_binary(bin: &Path) -> (bool, Vec<String>, String) {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let lines = stdout.lines().map(str::to_string).collect();
+    // Split on `\n` only: a `\r` the C library added (Windows text mode) stays in the line and
+    // fails the comparison, so the bytes must match the interpreter's, not just the lines.
+    let lines = match stdout.strip_suffix('\n') {
+        Some(body) => body.split('\n').map(str::to_string).collect(),
+        None if stdout.is_empty() => Vec::new(),
+        None => panic!("native stdout does not end with a newline: {stdout:?}"),
+    };
     (out.status.success(), lines, stderr)
 }
 
@@ -686,5 +692,94 @@ fn json_numbers_cross_both_engines_unchanged() {
     // Exact reading refuses the same documents with the same messages in both engines.
     assert_same(
         "for s in ['[1, 2.5, -0, 9223372036854775807, -9223372036854775808, 1e16]', '9223372036854775808', '[-9223372036854775809]', '[0.0e9, 1e-400]', '{\"a\": 1, \"a\": 2}', '{\"a\": 1, \"\\u0061\": 2}', '{\"a\": {\"b\": 1}, \"b\": {\"b\": 2}}']:\n    try:\n        print(json_decode_exact(s))\n    except e:\n        print(\"refused: \" + e)\nprint(json_decode_exact(\"[1e-400]\") else \"fallback\")\nprint(json_decode(\"[1e-400, 9223372036854775808]\"))\n",
+    );
+}
+
+/// Documents that are valid, invalid in one place, or damaged at random positions, as a
+/// list of single-quoted Ahsare strings (no backslash or quote, so no escaping is needed).
+pub(crate) fn json_documents() -> Vec<String> {
+    let mut docs: Vec<String> = [
+        "01",
+        "1e",
+        "1+2",
+        "1.",
+        "-",
+        ".5",
+        "[1,]",
+        "{\"a\"}",
+        "{\"a\":}",
+        "[",
+        "]",
+        "nul",
+        "tru",
+        "1e400",
+        "-1e400",
+        "1 2",
+        "{\"a\":1,}",
+        "{,}",
+        "[1 2]",
+        "\"abc",
+        "{\"a\":1}x",
+        "  ",
+        "",
+        "-0",
+        "[-0, 0.0, 1E+2, 2e-3]",
+        "{\"b\":[{\"c\":null}],\"a\":true}",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775808",
+        "1e-400",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    docs.push(format!("{}1{}", "[".repeat(127), "]".repeat(127)));
+    docs.push(format!("{}1{}", "[".repeat(129), "]".repeat(129)));
+    let base = "{\"items\": [1, 2.5, -3e2, true, false, null, \"x y\"], \"n\": {\"k\": [0]}}";
+    let alphabet = b"[]{}:,\"0123456789-+.eE tfnalsru";
+    let mut state = 0x0123_4567_89ab_cdef_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..300 {
+        let mut b = base.as_bytes().to_vec();
+        for _ in 0..1 + next() % 2 {
+            let at = (next() % b.len() as u64) as usize;
+            match next() % 3 {
+                0 => b[at] = alphabet[(next() % alphabet.len() as u64) as usize],
+                1 => {
+                    b.remove(at);
+                }
+                _ => b.insert(at, alphabet[(next() % alphabet.len() as u64) as usize]),
+            }
+        }
+        docs.push(String::from_utf8(b).unwrap());
+    }
+    docs
+}
+
+/// Every engine accepts the same JSON, builds the same value and fails with the same message
+/// at the same byte (`JSON decoding failed at byte N`).
+#[test]
+fn invalid_json_fails_the_same_way_in_both_engines() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    let list: Vec<String> = json_documents().iter().map(|d| format!("'{d}'")).collect();
+    let src = format!(
+        "for d in [{}]:\n    try:\n        print(json_encode(json_decode(d)))\n    except e:\n        print(\"E \" + e)\n",
+        list.join(", ")
+    );
+    assert_same(&src);
+    let lines = interpreter_output(&src).unwrap();
+    assert!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("E JSON decoding failed at byte"))
+            .count()
+            > 100
     );
 }

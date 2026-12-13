@@ -193,7 +193,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     out.push_str(&fn_protos);
     out.push('\n');
     out.push_str(&fn_defs);
-    out.push_str("int main(void) {\n");
+    out.push_str("int main(void) {\n    ahs_start();\n");
     for (id, text) in &em.literals {
         let _ = writeln!(
             out,

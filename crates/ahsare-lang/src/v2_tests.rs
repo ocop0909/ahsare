@@ -784,3 +784,59 @@ fn json_keeps_floats_floats_and_exact_reading_refuses_losses() {
         ["fallback", "[1, -0, 9223372036854775807]"]
     );
 }
+
+/// An independent check of the JSON reader: it accepts exactly what serde_json accepts (apart
+/// from nesting deeper than 128, which Ahsare refuses) and reads the same numbers.
+#[test]
+fn the_json_reader_agrees_with_serde_json() {
+    fn same(a: &crate::Value, b: &serde_json::Value) -> bool {
+        use crate::Value as V;
+        match (a, b) {
+            (V::Unit, serde_json::Value::Null) => true,
+            (V::Bool(x), serde_json::Value::Bool(y)) => x == y,
+            (V::Str(x), serde_json::Value::String(y)) => x == y,
+            (V::Int(x), serde_json::Value::Number(n)) => n.as_i64() == Some(*x),
+            (V::Float(x), serde_json::Value::Number(n)) => {
+                n.as_f64().map(f64::to_bits) == Some(x.to_bits())
+                    || (*x == 0.0 && n.as_f64() == Some(0.0))
+            }
+            (V::List(x), serde_json::Value::Array(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
+            }
+            (V::Map(x), serde_json::Value::Object(y)) => {
+                x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+            }
+            _ => false,
+        }
+    }
+    let mut docs = crate::aot_dyn_tests::json_documents();
+    docs.extend(
+        [
+            "\"\\u00e9\\ud83d\\ude00\"",
+            "\"\\ud800\"",
+            "\"\\udc00\"",
+            "\"\\u12G4\"",
+            "\"a\\qb\"",
+            "\"\u{1}\"",
+        ]
+        .map(str::to_string),
+    );
+    let mut accepted = 0;
+    for doc in &docs {
+        let ours = crate::json_numbers::decode(doc, false);
+        let theirs = serde_json::from_str::<serde_json::Value>(doc);
+        if doc.starts_with(&"[".repeat(129)) {
+            assert!(ours.is_err() && ours.unwrap_err().to_string().contains("nesting"));
+            continue;
+        }
+        match (&ours, &theirs) {
+            (Ok(a), Ok(b)) => {
+                accepted += 1;
+                assert!(same(a, b), "{doc}: {a:?} vs {b}");
+            }
+            (Err(e), Err(_)) => assert!(e.to_string().contains("JSON"), "{doc}: {e}"),
+            _ => panic!("{doc}: ours {ours:?}, serde_json {theirs:?}"),
+        }
+    }
+    assert!(accepted > 20, "{accepted}");
+}

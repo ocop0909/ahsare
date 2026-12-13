@@ -48,6 +48,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       RUSTFLAGS: "-D warnings"
+      # The native differential tests run on every OS (clang ships with the macOS and Windows
+      # runners); a missing clang fails them instead of skipping.
+      AHSARE_REQUIRE_CLANG: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
