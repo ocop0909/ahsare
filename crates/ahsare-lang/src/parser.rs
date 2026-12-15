@@ -20,7 +20,9 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         methods: Vec::new(),
         last_fn_value: false,
     };
-    parser.parse_program()
+    parser
+        .parse_program()
+        .map_err(|e| crate::hints::explain_parse_error(e, tokens))
 }
 
 /// Maximum syntactic nesting (parenthesised/unary/postfix/binary expression depth plus nested
@@ -984,6 +986,23 @@ impl<'a> Parser<'a> {
         let line = self.line();
         if let Some(jump) = self.parse_loop_jump(line)? {
             return Ok(vec![jump]);
+        }
+        // `pass` / `geç` alone on a line does nothing: the body of a block left empty on
+        // purpose. Anywhere else the words are ordinary names.
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "pass" || s == "geç")
+            && matches!(
+                self.peek_n(1),
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof | TokenKind::Semicolon
+            )
+        {
+            self.advance();
+            // An `if` that is never taken: a statement with no value in every engine.
+            return Ok(vec![Stmt::If {
+                cond: Expr::BoolLit(false, line),
+                then_body: Vec::new(),
+                else_body: Vec::new(),
+                line,
+            }]);
         }
         // `raise expr` / `fırlat expr`; the word stays usable as a variable (`raise = 1`).
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "raise" || s == "fırlat")

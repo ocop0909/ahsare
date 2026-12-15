@@ -253,6 +253,30 @@ fn drop(q):
 print(drop([1, 2, 3]))
 xs.count(1)
 "#,
+    // `pass` / `geç` as an empty statement; elsewhere the word is a name.
+    r#"fn nothing():
+    pass
+fn sign(n):
+    if n > 0:
+        pass
+    else:
+        return -1
+    return 1
+var c = 0
+for i in 0..3:
+    pass
+while c < 2:
+    c += 1
+    geç
+try:
+    print(1 / 0)
+except:
+    pass
+nothing()
+print(sign(4), sign(-4), c)
+pass = 7
+print(pass + 1)
+"#,
 ];
 
 #[test]
@@ -448,7 +472,7 @@ fn an_uncaught_error_names_the_line_it_came_from() {
 
 #[test]
 fn lists_and_maps_take_values_out_and_put_them_in() {
-    let lines = out(NATIVE_PROGRAMS[NATIVE_PROGRAMS.len() - 1]);
+    let lines = out(NATIVE_PROGRAMS[NATIVE_PROGRAMS.len() - 2]);
     assert_eq!(lines[0], "[6, 7] [5, 6] [7, 8] mer");
     assert_eq!(lines[1], "5 9 [6, 7, 8]");
     assert_eq!(lines[2], "[1, 6, 7, 8, 3, 2]");
@@ -464,4 +488,144 @@ fn lists_and_maps_take_values_out_and_put_them_in() {
     assert!(err("m = {\"a\": 1}\nm.remove(1)\n").contains("Map key must be a String"));
     // A removed value is not printed; a count is.
     assert_eq!(out("xs = [1, 1]\nxs.remove(1)\nxs.count(1)\n"), ["1"]);
+}
+
+#[test]
+fn pass_is_an_empty_statement() {
+    assert_eq!(
+        out(NATIVE_PROGRAMS[NATIVE_PROGRAMS.len() - 1]),
+        ["1 -1 2", "8"]
+    );
+    // A function that only passes returns nothing, like any function without `return`.
+    assert_eq!(out("fn f():\n    pass\nprint(f())\n"), ["()"]);
+}
+
+/// The whole diagnostic the command line prints for a failing program.
+fn diagnostic(src: &str) -> String {
+    let mut no_files = |_: &std::path::Path| -> std::io::Result<String> {
+        Err(std::io::ErrorKind::NotFound.into())
+    };
+    let bundle = match crate::bundle_from(
+        std::path::Path::new("main.ahs"),
+        src.to_string(),
+        &mut no_files,
+    ) {
+        Ok(bundle) => bundle,
+        Err(e) => return e.format_diagnostic(),
+    };
+    let run = crate::run_source(&bundle.source);
+    let error = run
+        .error
+        .unwrap_or_else(|| panic!("expected an error\n{src}"));
+    bundle.format_diagnostic_at(&error, run.error_line)
+}
+
+#[test]
+fn habits_from_other_languages_get_the_ahsare_spelling() {
+    // Syntax: the hint is part of the message, so the JSON report carries it too.
+    for (src, hint) in [
+        ("def f(x):\n    return x\n", "a function starts with `fn`"),
+        (
+            "function f(x):\n    return x\n",
+            "a function starts with `fn`",
+        ),
+        ("class A:\n    x = 1\n", "`model Name(field, field)`"),
+        ("import math\n", "need no import"),
+        ("from math import sqrt\n", "need no import"),
+        ("f = lambda x: x + 1\n", "no anonymous functions"),
+        (
+            "xs = [1]\nys = xs.map(x => x * 2)\n",
+            "no anonymous functions",
+        ),
+        ("x = 1\nx++\n", "write `x += 1`"),
+        ("fn f(x) {\n    return x\n}\n", "there are no braces"),
+        ("x = 1\nif x == 1 then\n    x\n", "a block starts with `:`"),
+        (
+            "try:\n    1 / 0\nexcept Exception as e:\n    e\n",
+            "write `except e:`",
+        ),
+        ("x = 1\nprint(x is 1)\n", "compare with `==`"),
+        ("x = 3\nprint(f\"{x}\")\n", "interpolates without a prefix"),
+        ("print \"a\"\n", "`print` is a function"),
+        ("fn f(a, b=2):\n    return a\n", "no default values"),
+        ("x = 5\nprint(\"{x:>4}\")\n", "format specs"),
+        ("for (i = 0; i < 3; i += 1):\n    i\n", "`for i in 0..n:`"),
+        ("global x\n", "already sees the script's names"),
+        ("xs = [1]\ndel xs[0]\n", "`xs.pop(i)`"),
+        ("assert 1 == 1\n", "there is no `assert`"),
+        (
+            "fn f(x: int) -> int:\n    return x\n",
+            "type names are capitalised",
+        ),
+        ("x = 1 ? 2 : 3\n", "`a if cond else b`"),
+    ] {
+        let e = err(src);
+        assert!(e.contains(hint), "{src}\n{e}");
+    }
+    // Names, methods and types: the first line is the engines' own, the hint is a help line.
+    for (src, help) in [
+        ("x = True\n", "`true` / `false` in lower case"),
+        ("x = None\n", "there is no null value"),
+        ("for i in range(3): i\n", "`0..n`"),
+        ("x = math.pi\n", "`sqrt(x)`"),
+        ("console.log(1)\n", "`print(a, b)`"),
+        ("xs = [1, 2]\nxs.length\n", "`len(x)`"),
+        ("s = \" a \"\nprint(s.strip())\n", "`text.trim`"),
+        (
+            "fn g(v):\n    return v.strip()\nprint(g(\" a \"))\n",
+            "`text.trim`",
+        ),
+        (
+            "m = {\"a\": 1}\nprint(m.get(\"a\"))\n",
+            "`m[key] else default`",
+        ),
+        ("x = \"5\"\nprint(x + 1)\n", "`str(n)`"),
+    ] {
+        let shown = diagnostic(src);
+        let first = shown.lines().next().unwrap_or("");
+        assert!(!first.contains("help"), "{shown}");
+        assert!(
+            shown.contains("   = help: ") && shown.contains(help),
+            "{src}\n{shown}"
+        );
+    }
+    // A name the program simply forgot keeps the general note.
+    assert!(diagnostic("print(totl)\n").contains("= note: ensure the identifier is declared"));
+    // The JSON report gives the same help.
+    let report = crate::check_report("x = True\n", "main.ahs");
+    assert_eq!(report["ok"], false);
+    assert!(report["diagnostics"][0]["help"]
+        .as_str()
+        .is_some_and(|h| h.contains("lower case")));
+}
+
+#[test]
+fn a_floor_division_from_python_is_not_read_as_a_comment() {
+    for src in [
+        "mid = (1 + 8) // 2\n",
+        "print(abs(-3), 7 // 2)\n",
+        "if 25 // 10:\n    1\n",
+    ] {
+        let e = err(src);
+        assert!(e.contains("`//` starts a comment"), "{src}\n{e}");
+        assert!(e.contains("Integer division is `/`"), "{src}\n{e}");
+    }
+    // Real comments stay comments: words after a number, a date, a comment on its own line.
+    assert_eq!(
+        out("x = 5 // 3 retries allowed\ny = 5 // 2024-01-01\n// 2 things\nu = \"a//b\" // ok\nprint(x, y, u)\n"),
+        ["5 5 a//b"]
+    );
+    // `total // count` cannot be told from a comment, so it is a warning in the report.
+    let report = crate::check_report(
+        "total = 10\ncount = 3\navg = total // count\nk = total // TODO\nj = total // a note\nprint(avg, k, j)\n",
+        "main.ahs",
+    );
+    assert_eq!(report["ok"], true);
+    let warned: Vec<(u64, &str)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["line"].as_u64().unwrap(), d["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(warned, [(3, "comment_after_value")]);
 }

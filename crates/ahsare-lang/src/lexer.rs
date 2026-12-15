@@ -100,6 +100,17 @@ pub struct Token {
     pub line: usize,
 }
 
+/// Whether the text after a `//` reads as the rest of a Python floor division (`// 2`,
+/// `// 2)`, `// 10 + 1:`): a number, then only digits, brackets and operators. Such a
+/// "comment" after a value is a division written in another language, and silently dropping
+/// it would change the result.
+fn is_division_tail(rest: &str) -> bool {
+    rest.starts_with(|c: char| c.is_ascii_digit())
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || "_. )]:,+*%".contains(c))
+}
+
 /// Tokenizes Ahsare source code with Python-style indentation tracking.
 pub fn lex(src: &str) -> Result<Vec<Token>, LangError> {
     lex_with_base_line(src, 1, true)
@@ -190,6 +201,30 @@ fn lex_with_base_line(
 
             // Line comments
             if ch == '#' || (ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '/') {
+                if ch == '/' {
+                    let after_value = tokens.last().is_some_and(|t| {
+                        t.line == line_no
+                            && matches!(
+                                t.kind,
+                                TokenKind::Int(_)
+                                    | TokenKind::Float(_)
+                                    | TokenKind::Ident(_)
+                                    | TokenKind::RParen
+                                    | TokenKind::RBracket
+                            )
+                    });
+                    let rest: String = chars[pos + 2..].iter().collect();
+                    if after_value && is_division_tail(rest.trim()) {
+                        return Err(LangError::LexError {
+                            line: line_no,
+                            msg: format!(
+                                "`//` starts a comment, so `// {}` would be ignored. Integer \
+                                 division is `/` (`7 / 2` is `3`); start a comment with `#`",
+                                rest.trim()
+                            ),
+                        });
+                    }
+                }
                 break;
             }
 
@@ -517,7 +552,11 @@ fn lex_with_base_line(
                 other => {
                     return Err(LangError::LexError {
                         line: line_no,
-                        msg: format!("Unexpected character `{other}`"),
+                        msg: if other == '?' {
+                            "Unexpected character `?`. Hint: a conditional value is `a if cond else b`".to_string()
+                        } else {
+                            format!("Unexpected character `{other}`")
+                        },
                     });
                 }
             }

@@ -213,7 +213,10 @@ fn validate_type_ann(
     match ann {
         TypeAnn::Model(name) if !model_names.contains(name) => Err(LangError::ParseError {
             line,
-            msg: format!("Unknown type annotation `{name}`"),
+            msg: format!(
+                "Unknown type annotation `{name}`{}",
+                crate::hints::type_hint(name)
+            ),
         }),
         TypeAnn::Secret(inner) => validate_type_ann(inner, model_names, line),
         _ => Ok(()),

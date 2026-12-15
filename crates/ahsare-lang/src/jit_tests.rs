@@ -443,6 +443,13 @@ fn every_compound_operator_checks_like_its_binary_form() {
 }
 
 #[test]
+fn pass_compiles_to_nothing() {
+    let src = "fn sign(n):\n    if n > 0:\n        pass\n    else:\n        return -1\n    return 1\n\nfn main():\n    for i in 0..3:\n        pass\n    print(sign(4), sign(-4))\n";
+    let run = assert_same(src);
+    assert_eq!(run.output, "1 -1\n");
+}
+
+#[test]
 fn function_with_many_arguments() {
     let src = "fn mix(a, b, c, d, e, f, g, h, i, j):\n    return a - b + c * d - e + f * g - h + i * j\n\nfn main():\n    print(mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))\n    print(mix(10, 9, 8, 7, 6, 5, 4, 3, 2, 1))\n    return mix(0, 0, 0, 0, 0, 0, 0, 0, 0, 1)\n";
     let run = assert_same(src);

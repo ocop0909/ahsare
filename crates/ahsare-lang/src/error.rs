@@ -148,13 +148,19 @@ impl LangError {
                     "error: capability violation in `{fn_name}`: missing {missing}\n  --> {filename}\n   = note: declare required permissions with `uses {missing}` / `yetki {missing}`"
                 )
             }
-            LangError::UnknownSymbol(sym) => {
-                format!(
+            LangError::UnknownSymbol(sym) => match crate::hints::hint(self) {
+                Some(help) => format!(
+                    "error: unknown symbol `{sym}`\n  --> {filename}\n   = help: {help}"
+                ),
+                None => format!(
                     "error: unknown symbol `{sym}`\n  --> {filename}\n   = note: ensure the identifier is declared before use"
-                )
-            }
+                ),
+            },
             LangError::RuntimeError(msg) | LangError::Raised(msg) => {
-                format!("error: {msg}\n  --> {filename}")
+                match crate::hints::hint(self) {
+                    Some(help) => format!("error: {msg}\n  --> {filename}\n   = help: {help}"),
+                    None => format!("error: {msg}\n  --> {filename}"),
+                }
             }
         }
     }

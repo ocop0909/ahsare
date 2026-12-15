@@ -964,11 +964,15 @@ impl SourceBundle {
             other => {
                 let msg = self.relocate_message(&other.to_string());
                 match other {
-                    LangError::RuntimeError(_) => format!(
-                        "error: {}\n  --> {}",
-                        msg.strip_prefix("Runtime error: ").unwrap_or(&msg),
-                        self.entry()
-                    ),
+                    LangError::RuntimeError(_) => {
+                        let help = crate::hints::hint(other)
+                            .map_or_else(String::new, |h| format!("\n   = help: {h}"));
+                        format!(
+                            "error: {}\n  --> {}{help}",
+                            msg.strip_prefix("Runtime error: ").unwrap_or(&msg),
+                            self.entry()
+                        )
+                    }
                     _ => self
                         .demangle(&other.format_diagnostic(self.entry(), &self.segments[0].text)),
                 }

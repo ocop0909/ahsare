@@ -11,6 +11,7 @@ mod checker;
 mod desugar;
 mod error;
 mod formatter;
+mod hints;
 mod interpreter;
 #[cfg(feature = "jit")]
 mod jit;
