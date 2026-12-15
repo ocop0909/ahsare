@@ -1,6 +1,6 @@
-# Ahsare Roadmap (`0.4.0-alpha.5` → `1.0`)
+# Ahsare Roadmap (`0.4.0-alpha.6` → `1.0`)
 
-> **Türkçe Özet:** `0.4.0-alpha.5` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT yalnız tamsayı/mantıksal programları kapsar; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
+> **Türkçe Özet:** `0.4.0-alpha.6` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT yalnız tamsayı/mantıksal programları kapsar; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---
 
@@ -11,7 +11,7 @@
 - **CPU kernels (`ahsare-matrix`):** dense FP32, packed ternary `BitMat158` (AVX2 path; a NEON path exists but is not exercised by local x86 development), 2:4 sparse, low-rank, fused FFN. `ahsare bench` is a single synthetic single-threaded workload whose numbers do not transfer to other shapes or hosts.
 - **SafeTensors / `.ahsq` (`ahsare-safetensors`):** layout-validating SafeTensors parser (all 13 dtypes parsed, NaN/Inf weights rejected), sharded `index.json` streaming, post-training absmean ternarisation of 2-D float tensors into a verified, atomically written `.ahsq` file (other tensors preserved verbatim), and a tiny randomly initialised Transformer for `ahsare infer --demo`.
 - **MCP server (`ahsare-mcp`):** 6 tools over stdio, including `ahsare_capabilities` and `ahsare_check_program` (the CLI's check report and ids), with request, source, tensor and file size limits, a 10 s benchmark budget and a path sandbox (`AHSARE_MCP_ROOT`). A sandboxed program runner is not built yet.
-- **Supply chain:** SHA-256 verified installer for linux-x86_64 and macos-arm64 with atomic install and rollback copy, GitHub build-provenance attestations on releases, `cargo audit` in CI.
+- **Supply chain:** SHA-256 verified installer for linux-x86_64 and macos-arm64 with atomic install and rollback copy, GitHub build-provenance attestations on releases, `cargo audit` in CI. The Linux binary is linked against glibc 2.17 and started inside five distributions (CentOS 7 to Ubuntu 24.04) before a release is published.
 - **Testing:** CI runs tests on Linux/macOS/Windows with warnings as errors, clippy with warnings as errors and CLI smoke runs; deterministic fuzz-style tests cover the parsers and decoders.
 
 ---
@@ -42,8 +42,8 @@
 - **Backend breadth:** `f32`, `sp24` and low-rank weights, and more than 2 projections, in the C99/WGSL/CUDA generators.
 - **Token target:** reached. The syntax in [docs/DESIGN_V2.md](docs/DESIGN_V2.md) measures 0.69x Python's tokens on the 28 tasks, and Ahsare is shorter in all of them. On eight further tasks that need the additions in [docs/DESIGN_V4.md](docs/DESIGN_V4.md) (early loop exit, list editing, powers, rounding), Ahsare went from 1.29x to 0.89x Python's tokens. Next, measure on larger programs written by LLMs, not only on small tasks.
 
-## 4. Next Milestones (`0.4.0-alpha.5` → `1.0`, tentative)
-- **`0.4.0` (in progress; current alpha `0.4.0-alpha.5`):**
+## 4. Next Milestones (`0.4.0-alpha.6` → `1.0`, tentative)
+- **`0.4.0` (in progress; current alpha `0.4.0-alpha.6`):**
   - Load BitNet-trained ternary checkpoints, where 1.58-bit keeps quality. 4/8-bit group weights are already done; see the README.
   - Multi-threaded inference.
   - Measure peak RSS at 7B.

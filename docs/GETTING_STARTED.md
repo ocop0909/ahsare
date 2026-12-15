@@ -1,12 +1,14 @@
-# Getting Started with Ahsare (`0.4.0-alpha.5`) in 60 Seconds
+# Getting Started with Ahsare (`0.4.0-alpha.6`) in 60 Seconds
 
-> **Türkçe Özet:** Ahsare (`0.4.0-alpha.5`) alfa bir sürümdür. Hazır ikililer yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows `.exe` elle indirilir); diğer platformlarda kaynaktan derleyin. Kurulum betiği SHA-256'yı doğrular; betiği önce indirip okumak, doğrudan `curl | bash` yapmaktan daha güvenlidir. Aşağıdaki komutlar tek bir makinede, tek bir şekil için ölçüm yapar; sayılar genelleştirilemez.
+> **Türkçe Özet:** Ahsare (`0.4.0-alpha.6`) alfa bir sürümdür. Hazır ikililer yalnızca Linux x86_64 ve macOS arm64 için yayımlanır (Windows `.exe` elle indirilir); diğer platformlarda kaynaktan derleyin. Kurulum betiği SHA-256'yı doğrular; betiği önce indirip okumak, doğrudan `curl | bash` yapmaktan daha güvenlidir. Aşağıdaki komutlar tek bir makinede, tek bir şekil için ölçüm yapar; sayılar genelleştirilemez.
 
 ---
 
 ## Option 1: Prebuilt CLI Binary (No Rust Required)
 
 Prebuilt binaries are published **only for linux-x86_64 and macos-arm64** on [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). On any other platform use Option 2.
+
+The Linux binary needs glibc 2.17 or newer. Before a release is published, the release workflow starts the file inside CentOS 7, AlmaLinux 8, Debian 11, Ubuntu 22.04 and Ubuntu 24.04. Distributions without glibc, such as Alpine, build from source. The Linux files of earlier releases needed glibc 2.43 and do not start on most systems.
 
 ### Linux / macOS (`bash`) - download, inspect, run
 ```bash
@@ -15,7 +17,7 @@ less install.sh
 bash install.sh
 ahsare version
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically into `~/.local/bin` (override with `AHSARE_INSTALL_DIR`) and keeps the previous binary as `ahsare.previous`. Pin a release with `AHSARE_VERSION=core-v0.4.0-alpha.5 bash install.sh`.
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically into `~/.local/bin` (override with `AHSARE_INSTALL_DIR`) and keeps the previous binary as `ahsare.previous`. Pin a release with `AHSARE_VERSION=core-v0.4.0-alpha.6 bash install.sh`.
 
 If you trust the source you can skip the inspection step (this runs a remote script unread):
 ```bash
