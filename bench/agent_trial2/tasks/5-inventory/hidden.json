@@ -1,0 +1,88 @@
+{
+ "cases": [
+  {
+   "name": "given",
+   "files": {
+    "log.txt": "stock bolt 10\nstock nut 5\norder o1 bolt 4 nut 5\norder o2 bolt 5 nut 2\nreport\n\nstock nut 2\ncancel o1\nreport\n"
+   },
+   "stdout": "filled o1\nwaiting o2\nstock: bolt=6\nwaiting: o2\nfilled o2\nreturned o1\nstock: bolt=5 nut=5\nwaiting:\n"
+  },
+  {
+   "name": "empty",
+   "files": {
+    "log.txt": "\n"
+   },
+   "stdout": ""
+  },
+  {
+   "name": "report only",
+   "files": {
+    "log.txt": "report\n"
+   },
+   "stdout": "stock:\nwaiting:\n"
+  },
+  {
+   "name": "exact stock",
+   "files": {
+    "log.txt": "stock a 3\norder x a 3\nreport\norder y a 1\nreport\n"
+   },
+   "stdout": "filled x\nstock:\nwaiting:\nwaiting y\nstock:\nwaiting: y\n"
+  },
+  {
+   "name": "waiting order filled later",
+   "files": {
+    "log.txt": "order w1 a 2 b 1\nstock a 2\nreport\nstock b 1\nreport\n"
+   },
+   "stdout": "waiting w1\nstock: a=2\nwaiting: w1\nfilled w1\nstock:\nwaiting:\n"
+  },
+  {
+   "name": "oldest first",
+   "files": {
+    "log.txt": "order w1 a 5\norder w2 a 2\norder w3 a 2\nstock a 4\nreport\nstock a 1\nreport\nstock a 4\nreport\n"
+   },
+   "stdout": "waiting w1\nwaiting w2\nwaiting w3\nfilled w2\nfilled w3\nstock:\nwaiting: w1\nstock: a=1\nwaiting: w1\nfilled w1\nstock:\nwaiting:\n"
+  },
+  {
+   "name": "one pass",
+   "files": {
+    "log.txt": "order w1 a 1 b 1\norder w2 a 1\nstock a 1\nreport\nstock b 1\nreport\n"
+   },
+   "stdout": "waiting w1\nwaiting w2\nfilled w2\nstock:\nwaiting: w1\nstock: b=1\nwaiting: w1\n"
+  },
+  {
+   "name": "cancel waiting",
+   "files": {
+    "log.txt": "order w1 a 1\ncancel w1\ncancel w1\nstock a 1\nreport\n"
+   },
+   "stdout": "waiting w1\ncancelled w1\nunknown w1\nstock: a=1\nwaiting:\n"
+  },
+  {
+   "name": "cancel filled refills",
+   "files": {
+    "log.txt": "stock a 2\norder f1 a 2\norder w1 a 1\norder w2 a 1\ncancel f1\nreport\ncancel f1\ncancel nobody\n"
+   },
+   "stdout": "filled f1\nwaiting w1\nwaiting w2\nreturned f1\nfilled w1\nfilled w2\nstock:\nwaiting:\nunknown f1\nunknown nobody\n"
+  },
+  {
+   "name": "cancel filled from waiting",
+   "files": {
+    "log.txt": "order w1 a 2\nstock a 2\ncancel w1\nreport\n"
+   },
+   "stdout": "waiting w1\nfilled w1\nreturned w1\nstock: a=2\nwaiting:\n"
+  },
+  {
+   "name": "sorted report",
+   "files": {
+    "log.txt": "stock zinc 1\nstock Brass 2\nstock alloy 3\nstock _tin 4\norder o1 zinc 1\nreport\n"
+   },
+   "stdout": "filled o1\nstock: Brass=2 _tin=4 alloy=3\nwaiting:\n"
+  },
+  {
+   "name": "many",
+   "files": {
+    "log.txt": "report\norder o1 bolt 1\norder o2 Axle 6\nreport\norder o3 Axle 4 nut 3\nreport\norder o4 bolt 4\nreport\ncancel o3\norder o5 belt 3 bolt 8 Axle 6\ncancel o5\nstock belt 6\nstock Axle 2\norder o6 Axle 1 nut 3 bolt 4\norder o7 belt 3\nstock Axle 5\nstock bolt 9\norder o8 gear 1 Axle 5\norder o9 gear 5\ncancel o999\nstock bolt 2\norder o10 gear 6 belt 2 Axle 8\nstock Axle 6\norder o11 bolt 3 nut 4\nstock nut 3\ncancel o5\nstock nut 2\nreport\norder o12 nut 8 belt 6\norder o13 bolt 4 belt 4\norder o14 Axle 2\ncancel o14\nstock Axle 8\nreport\ncancel o5\nstock belt 1\nstock nut 7\norder o15 Axle 3\ncancel o2\nstock nut 3\norder o16 nut 2 gear 1\norder o17 bolt 3 gear 5\nstock bolt 2\nstock gear 1\norder o18 gear 8\ncancel o11\nstock nut 4\norder o19 belt 3 nut 8\ncancel o999\nstock Axle 8\nstock Axle 9\norder o20 Axle 2 nut 8\norder o21 bolt 6 Axle 1 nut 2\norder o22 belt 3 nut 3 gear 2\norder o23 Axle 7 belt 7\norder o24 gear 1 belt 6 Axle 4\norder o25 gear 1 belt 6\nstock belt 2\norder o26 nut 2 belt 1\norder o27 belt 8\norder o28 belt 5 Axle 2\nstock gear 4\norder o29 gear 7\norder o30 Axle 2 bolt 4\nstock nut 8\norder o31 belt 2\norder o32 nut 6 belt 2 gear 8\ncancel o25\nstock belt 4\ncancel o999\ncancel o1\norder o33 belt 3 gear 6\norder o34 belt 1 gear 6 nut 1\ncancel o24\ncancel o23\ncancel o9\nreport\norder o35 belt 5\nstock bolt 4\nstock nut 4\norder o36 gear 2 bolt 2 nut 3\nstock nut 9\ncancel o25\norder o37 gear 7\ncancel o37\ncancel o29\nstock belt 3\nreport\nreport\ncancel o11\norder o38 belt 6\nstock gear 7\nreport\norder o39 Axle 5 nut 6\nstock gear 3\norder o40 belt 3\nstock bolt 1\ncancel o35\norder o41 gear 6 nut 2 bolt 6\nreport\norder o42 gear 3 nut 4\nstock nut 9\nstock belt 9\norder o43 nut 4 bolt 5 gear 6\ncancel o33\ncancel o43\norder o44 bolt 3\norder o45 gear 7\nstock bolt 7\nreport\ncancel o9\norder o46 Axle 4 belt 7 bolt 1\ncancel o42\norder o47 Axle 6 belt 3\nstock nut 6\nstock Axle 5\nreport\ncancel o29\ncancel o39\norder o48 belt 5\nstock nut 4\ncancel o37\norder o49 gear 5\norder o50 Axle 4\norder o51 nut 6 bolt 8 belt 4\ncancel o26\nstock bolt 2\norder o52 belt 7\norder o53 nut 2\nstock gear 7\ncancel o31\norder o54 belt 2 gear 8\nstock bolt 2\nstock gear 7\ncancel o42\ncancel o13\norder o55 nut 7 Axle 1\norder o56 Axle 2 nut 5 gear 3\nreport\norder o57 belt 2 bolt 2\norder o58 belt 3 Axle 3\nstock belt 4\nstock Axle 8\nstock belt 8\norder o59 belt 2 bolt 5\nstock belt 9\nstock bolt 4\ncancel o4\norder o60 Axle 6\ncancel o22\nreport\norder o61 Axle 6 bolt 3 gear 5\nstock gear 4\ncancel o57\nstock Axle 8\norder o62 belt 2\nstock Axle 6\ncancel o61\ncancel o10\norder o63 Axle 3 gear 8 bolt 4\nreport\n"
+   },
+   "stdout": "stock:\nwaiting:\nwaiting o1\nwaiting o2\nstock:\nwaiting: o1 o2\nwaiting o3\nstock:\nwaiting: o1 o2 o3\nwaiting o4\nstock:\nwaiting: o1 o2 o3 o4\ncancelled o3\nwaiting o5\ncancelled o5\nwaiting o6\nfilled o7\nfilled o2\nfilled o1\nfilled o4\nwaiting o8\nwaiting o9\nunknown o999\nwaiting o10\nwaiting o11\nfilled o6\nunknown o5\nstock: Axle=6 belt=3 bolt=2 nut=2\nwaiting: o8 o9 o10 o11\nwaiting o12\nwaiting o13\nfilled o14\nreturned o14\nstock: Axle=14 belt=3 bolt=2 nut=2\nwaiting: o8 o9 o10 o11 o12 o13\nunknown o5\nfilled o15\nreturned o2\nwaiting o16\nwaiting o17\nfilled o11\nfilled o8\nwaiting o18\nreturned o11\nfilled o13\nwaiting o19\nunknown o999\nfilled o20\nwaiting o21\nwaiting o22\nwaiting o23\nwaiting o24\nwaiting o25\nfilled o26\nwaiting o27\nwaiting o28\nfilled o16\nwaiting o29\nwaiting o30\nwaiting o31\nwaiting o32\ncancelled o25\nfilled o19\nfilled o31\nunknown o999\nreturned o1\nwaiting o33\nwaiting o34\ncancelled o24\ncancelled o23\ncancelled o9\nstock: Axle=27 bolt=1 gear=3 nut=4\nwaiting: o10 o12 o17 o18 o21 o22 o27 o28 o29 o30 o32 o33 o34\nwaiting o35\nfilled o30\nwaiting o36\nunknown o25\nwaiting o37\ncancelled o37\ncancelled o29\nfilled o22\nstock: Axle=25 bolt=1 gear=1 nut=14\nwaiting: o10 o12 o17 o18 o21 o27 o28 o32 o33 o34 o35 o36\nstock: Axle=25 bolt=1 gear=1 nut=14\nwaiting: o10 o12 o17 o18 o21 o27 o28 o32 o33 o34 o35 o36\nunknown o11\nwaiting o38\nfilled o18\nstock: Axle=25 bolt=1 nut=14\nwaiting: o10 o12 o17 o21 o27 o28 o32 o33 o34 o35 o36 o38\nfilled o39\nwaiting o40\nfilled o36\ncancelled o35\nwaiting o41\nstock: Axle=20 gear=1 nut=5\nwaiting: o10 o12 o17 o21 o27 o28 o32 o33 o34 o38 o40 o41\nwaiting o42\nfilled o12\nfilled o40\nwaiting o43\ncancelled o33\ncancelled o43\nwaiting o44\nwaiting o45\nfilled o21\nstock: Axle=19 bolt=1 gear=1 nut=4\nwaiting: o10 o17 o27 o28 o32 o34 o38 o41 o42 o44 o45\nunknown o9\nwaiting o46\ncancelled o42\nwaiting o47\nstock: Axle=24 bolt=1 gear=1 nut=10\nwaiting: o10 o17 o27 o28 o32 o34 o38 o41 o44 o45 o46 o47\nunknown o29\nreturned o39\nwaiting o48\nunknown o37\nwaiting o49\nfilled o50\nwaiting o51\nreturned o26\nfilled o44\nwaiting o52\nfilled o53\nfilled o34\nreturned o31\nwaiting o54\nfilled o10\nunknown o42\nreturned o13\nfilled o47\nfilled o55\nfilled o56\nstock: Axle=8 belt=1 bolt=6 nut=7\nwaiting: o17 o27 o28 o32 o38 o41 o45 o46 o48 o49 o51 o52 o54\nwaiting o57\nwaiting o58\nfilled o28\nfilled o27\nwaiting o59\nfilled o38\nfilled o57\nreturned o4\nfilled o60\nreturned o22\nfilled o51\nstock: Axle=8 bolt=4 gear=2 nut=4\nwaiting: o17 o32 o41 o45 o46 o48 o49 o52 o54 o58 o59\nwaiting o61\nfilled o17\nreturned o57\nfilled o62\ncancelled o61\nreturned o10\nfilled o45\nwaiting o63\nstock: Axle=30 belt=2 bolt=3 nut=4\nwaiting: o32 o41 o46 o48 o49 o52 o54 o58 o59 o63\n"
+  }
+ ]
+}

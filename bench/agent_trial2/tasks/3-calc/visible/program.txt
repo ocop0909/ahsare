@@ -1,0 +1,7 @@
+x = 2 + 3 * 4
+print x
+print -(x + 6)
+
+print y + 1
+y = (x - 5) * (x - 13)
+print y

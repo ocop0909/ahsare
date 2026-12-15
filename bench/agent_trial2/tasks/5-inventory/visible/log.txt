@@ -1,0 +1,9 @@
+stock bolt 10
+stock nut 5
+order o1 bolt 4 nut 5
+order o2 bolt 5 nut 2
+report
+
+stock nut 2
+cancel o1
+report
