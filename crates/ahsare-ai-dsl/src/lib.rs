@@ -381,7 +381,7 @@ fn mlp[B,D,H](x:f32[B,D], w1:t158[D,H], w2:sp24[H,D]) -> f32[B,D]:
         ]);
         #[cfg(not(windows))]
         {
-            cmd_native.arg("-march=native");
+            cmd_native.args(crate::codegen::NATIVE_ARCH_FLAGS);
         }
         cmd_native.arg(&c_path).arg("-o").arg(&bin_path);
         #[cfg(not(windows))]
