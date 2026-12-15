@@ -334,6 +334,7 @@ Core: `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `len`, `sum`
   - a width fills the text up to that many characters; `<`, `>` and `^` put the value left, right or in the middle, and a character before the side is the filler (`{name:*^9}`). Without a side a number goes right and anything else left;
   - `0` before the width fills a number with zeros after its sign (`{n:05}`);
   - `d` asks for an Int and `s` changes nothing.
+  - inside a string a format may take a part from a value: `"{name:>{width}}"`, `"{x:.{places}f}"`. Such a format is put together and checked when the line runs.
 
   A format the language does not know is an error that lists these forms; inside a string it is found when the program is read. A program's own function named `fmt` does not change `{value:format}`. The output is the same on every engine and platform.
 File access (needs `uses FS`, section 8): `file_read`, `file_write`. In-memory tables: `table_insert`, `table_all`, `table_count` (process-local, no capability needed; there is no database).

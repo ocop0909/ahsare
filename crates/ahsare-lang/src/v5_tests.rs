@@ -266,6 +266,28 @@ print(m.keys by m[it], ps where it.score > 3 by it.name)
             r#"["y", "z", "x"] [P { name: "ada", score: 9 }, P { name: "bob", score: 7 }, P { name: "cem", score: 7 }]"#,
         ],
     ),
+    // A format that takes its width or places from a value.
+    (
+        r###"rw = 3
+nw = 6
+names = ["ali", "zeynep", "can"]
+for i in 0..3:
+    r = i + 1
+    nm = names[i]
+    print("{r:>{rw}}. {nm:<{nw}}|{r * 1.5:>{nw}.{i}f}|")
+w = "x"
+try:
+    print("{rw:>{w}}")
+except e:
+    print(e)
+"###,
+        &[
+            "  1. ali   |     2|",
+            "  2. zeynep|   3.0|",
+            "  3. can   |  4.50|",
+            "Unknown format `>x`; write `.2f` (decimal places), `>8` `<8` `^8` (width, with the side the value goes to), `05` (zeros in front), or a mix such as `>10.2f`",
+        ],
+    ),
 ];
 
 /// The function gets what the place holds when the call starts, after every argument was

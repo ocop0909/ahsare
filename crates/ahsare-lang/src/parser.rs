@@ -2295,12 +2295,16 @@ impl<'a> Parser<'a> {
                                 msg: "A format needs a value in front of the `:`".into(),
                             });
                         }
-                        crate::stdlib::parse_format(format).map_err(|msg| {
-                            LangError::ParseError {
-                                line: expr_line,
-                                msg,
-                            }
-                        })?;
+                        // A format with a `{value}` of its own (`{name:>{width}}`) is put
+                        // together and checked when the line runs.
+                        if !format.contains('{') {
+                            crate::stdlib::parse_format(format).map_err(|msg| {
+                                LangError::ParseError {
+                                    line: expr_line,
+                                    msg,
+                                }
+                            })?;
+                        }
                     }
                     let toks = lex_inline_expr(src, expr_line)?;
                     let mut sub_parser = Parser {
@@ -2332,7 +2336,7 @@ impl<'a> Parser<'a> {
                     let expr = match format {
                         Some(format) => Expr::Call {
                             name: crate::stdlib::FMT_FN.to_string(),
-                            args: vec![expr, Expr::StrLit(format.to_string(), expr_line)],
+                            args: vec![expr, self.format_expr(format, expr_line)?],
                             line: expr_line,
                         },
                         None => expr,
@@ -2342,6 +2346,45 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Expr::StrInterp(interp_parts, line))
+    }
+
+    /// The format of `{value:format}` as an expression: its text, or, when it holds a
+    /// `{value}` of its own (`>{width}`), that text read as a string with interpolation.
+    fn format_expr(&self, format: &str, line: usize) -> Result<Expr, LangError> {
+        if !format.contains('{') {
+            return Ok(Expr::StrLit(format.to_string(), line));
+        }
+        if format.contains(['"', '\\', '\n']) {
+            return Err(LangError::ParseError {
+                line,
+                msg: crate::stdlib::unknown_format(format),
+            });
+        }
+        let toks = lex_inline_expr(&format!("\"{format}\""), line)?;
+        let mut sub_parser = Parser {
+            tokens: &toks,
+            pos: 0,
+            depth: self.depth + INTERP_DEPTH_COST,
+            hidden: 0,
+            no_show: self.no_show,
+            loops: 0,
+            methods: Vec::new(),
+            last_fn_value: false,
+        };
+        if sub_parser.depth >= MAX_NESTING_DEPTH {
+            return Err(LangError::ParseError {
+                line,
+                msg: format!("Nesting too deep (limit is {MAX_NESTING_DEPTH} levels)"),
+            });
+        }
+        let expr = sub_parser.parse_expr()?;
+        if !sub_parser.is_eof() {
+            return Err(LangError::ParseError {
+                line,
+                msg: crate::stdlib::unknown_format(format),
+            });
+        }
+        Ok(expr)
     }
 }
 

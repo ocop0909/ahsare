@@ -99,7 +99,7 @@ d = json_decode('{"id": 7, "tags": ["a", "b"], "gone": null}')  # '...' has no {
 | --- | --- |
 | `def f(x):` | `fn f(x):`, or `f(x) = ...` on one line |
 | `True`, `False`, `None` | `true`, `false`; a missing value is an error, handled with `else` |
-| `f"{x}"`, `f"{x:.2f}"`, `f"{s:>8}"` | `"{x}"`, `"{x:.2f}"`, `"{s:>8}"`; also `fmt(x, ".2f")` |
+| `f"{x}"`, `f"{x:.2f}"`, `f"{s:>8}"`, `f"{s:>{w}}"` | the same without the `f`: `"{x}"`, `"{x:.2f}"`, `"{s:>8}"`, `"{s:>{w}}"`; also `fmt(x, ".2f")` |
 | `7 // 2` | `7 / 2` (Int / Int truncates); `//` starts a comment, like `#` |
 | `len(xs)`, `xs.append(v)` | `xs.len`, `xs.push(v)` |
 | `range(n)`, `range(a, b)` | `0..n`, `a..b` |
