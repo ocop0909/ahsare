@@ -355,7 +355,9 @@ pub fn cmd_run(file_path: &str, opts: RunOptions) -> Result<()> {
         println!("{log}");
     }
     if let Some(e) = &run.error {
-        return Err(CliError::Diagnostic(bundle.format_diagnostic(e)));
+        return Err(CliError::Diagnostic(
+            bundle.format_diagnostic_at(e, run.error_line),
+        ));
     }
     if opts.show_return && run.return_value != Value::Unit {
         println!(
@@ -384,7 +386,9 @@ pub fn cmd_run_jit(file_path: &str, opts: RunOptions) -> Result<()> {
 
         let bundle = load_program(file_path)?;
         match jit_run(bundle.source.as_str(), file_path) {
-            Err(e) => Err(CliError::Diagnostic(bundle.format_diagnostic(&e))),
+            Err(e) => Err(CliError::Diagnostic(
+                bundle.format_diagnostic_at(&e, ahsare_lang::last_error_line()),
+            )),
             Ok(JitOutcome::Unsupported(reason)) => {
                 eprintln!("{}", backend_line("interpreter", None, Some(&reason)));
                 if opts.require_jit {
@@ -410,7 +414,9 @@ pub fn cmd_run_jit(file_path: &str, opts: RunOptions) -> Result<()> {
                 stdout.write_all(run.output.as_bytes())?;
                 stdout.flush()?;
                 if let Some(e) = run.error {
-                    return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
+                    return Err(CliError::Diagnostic(
+                        bundle.format_diagnostic_at(&e, run.error_line),
+                    ));
                 }
                 if let Some(value) = run.return_value.filter(|_| opts.show_return) {
                     println!("Return value: {value}");

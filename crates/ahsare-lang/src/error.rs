@@ -160,6 +160,39 @@ impl LangError {
     }
 }
 
+thread_local! {
+    /// Source line of the statement that raised the error now travelling up the interpreter
+    /// (0: none). The innermost statement sets it and a handler that catches the error clears
+    /// it, so after a failed run it names the line the uncaught error came from.
+    static FAULT_LINE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Records `line` as the origin of the error being raised, unless one is recorded already.
+pub(crate) fn note_fault(line: usize) {
+    FAULT_LINE.with(|l| {
+        if l.get() == 0 {
+            l.set(line);
+        }
+    });
+}
+
+/// Forgets the recorded origin: the error was handled, or a new run starts.
+pub(crate) fn clear_fault() {
+    FAULT_LINE.with(|l| l.set(0));
+}
+
+/// The recorded origin of the last uncaught error on this thread, if any.
+pub(crate) fn fault_line() -> Option<usize> {
+    Some(FAULT_LINE.with(std::cell::Cell::get)).filter(|l| *l > 0)
+}
+
+/// The source excerpt lines of a diagnostic: the `-->` location and the marked line.
+pub(crate) fn format_location(filename: &str, line: usize, source: &str) -> String {
+    let full = format_line_diagnostic("", filename, line, source);
+    full.split_once('\n')
+        .map_or(String::new(), |(_, rest)| rest.to_string())
+}
+
 fn format_line_diagnostic(msg: &str, filename: &str, line: usize, source: &str) -> String {
     let display_line = line.max(1);
     let line_str = display_line.to_string();

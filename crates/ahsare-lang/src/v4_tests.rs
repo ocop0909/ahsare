@@ -366,3 +366,51 @@ fn rounding_is_half_away_from_zero_and_whole_results_are_ints() {
     assert!(err("round(1.5, -1)\n").contains("0 to 15"));
     assert!(err("round(1, 2, 3)\n").contains("argument"));
 }
+
+#[test]
+fn an_uncaught_error_names_the_line_it_came_from() {
+    let src =
+        "fn f(xs):\n    t = 0\n    for x in xs:\n        t += 10 / x\n    t\nprint(1)\nf([1, 0])\n";
+    let run = crate::run_source(src);
+    assert_eq!(run.stdout, ["1"]);
+    assert_eq!(run.error_line, Some(4));
+    // A handled error leaves no line behind; the next uncaught one names its own.
+    let run = crate::run_source("try:\n    1 / 0\nexcept e:\n    print(e)\nxs = [1]\nxs[3]\n");
+    assert_eq!(run.stdout, ["Division by zero"]);
+    assert_eq!(run.error_line, Some(6));
+    // An error the checker finds names the statement it rejected.
+    assert_eq!(
+        crate::run_source("x = 1\ny = nope + 1\n").error_line,
+        Some(2)
+    );
+    // A failing global initializer names its declaration.
+    assert_eq!(
+        crate::run_source("x = 1\nvar g = 1 / 0\n").error_line,
+        Some(2)
+    );
+    // A run without an error has no line, also after a failed one on the same thread.
+    assert_eq!(crate::run_source("print(1)\n").error_line, None);
+
+    // The diagnostic keeps its first line and gains the location and the source text.
+    let mut no_files = |_: &std::path::Path| -> std::io::Result<String> {
+        Err(std::io::ErrorKind::NotFound.into())
+    };
+    let bundle = crate::bundle_from(
+        std::path::Path::new("main.ahs"),
+        src.to_string(),
+        &mut no_files,
+    )
+    .unwrap_or_else(|e| panic!("{}", e.format_diagnostic()));
+    let run = crate::run_source(&bundle.source);
+    let error = run.error.expect("the program divides by zero");
+    let shown = bundle.format_diagnostic_at(&error, run.error_line);
+    assert!(
+        shown.starts_with("error: Division by zero\n  --> main.ahs:4\n"),
+        "{shown}"
+    );
+    assert!(shown.contains(" 4 |         t += 10 / x"), "{shown}");
+    assert_eq!(
+        bundle.format_diagnostic_at(&error, None),
+        bundle.format_diagnostic(&error)
+    );
+}

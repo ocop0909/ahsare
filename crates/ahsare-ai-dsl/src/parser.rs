@@ -279,12 +279,10 @@ fn find_top_level_colon(src: &str) -> Option<usize> {
             ')' => paren_depth = paren_depth.saturating_sub(1),
             '[' => bracket_depth += 1,
             ']' => bracket_depth = bracket_depth.saturating_sub(1),
-            ':' if paren_depth == 0 && bracket_depth == 0 => {
-                // Only treat `:` after `->` as the signature terminator so parameter types
-                // never confuse the scanner if parens are malformed.
-                if src[..idx].contains("->") {
-                    return Some(idx);
-                }
+            // Only treat `:` after `->` as the signature terminator so parameter types
+            // never confuse the scanner if parens are malformed.
+            ':' if paren_depth == 0 && bracket_depth == 0 && src[..idx].contains("->") => {
+                return Some(idx);
             }
             _ => {}
         }

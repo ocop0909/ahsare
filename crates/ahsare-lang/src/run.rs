@@ -13,6 +13,9 @@ pub struct ProgramRun {
     pub return_value: Value,
     /// The error that stopped the program, if any.
     pub error: Option<LangError>,
+    /// The source line the error came from, when it is known: the statement that failed at
+    /// run time, or the statement the checker rejected.
+    pub error_line: Option<usize>,
 }
 
 /// Runs `source` (one file, its imports already joined) on the interpreter.
@@ -24,6 +27,7 @@ pub fn run_source(source: &str) -> ProgramRun {
                 stdout: printed,
                 return_value: Value::Unit,
                 error: Some(e),
+                error_line: crate::error::fault_line(),
             }
         }
     };
@@ -48,9 +52,11 @@ pub fn run_source(source: &str) -> ProgramRun {
         },
         None => (Value::Unit, None),
     };
+    let error_line = error.as_ref().and_then(|_| crate::error::fault_line());
     ProgramRun {
         stdout: interp.logs().to_vec(),
         return_value,
         error,
+        error_line,
     }
 }

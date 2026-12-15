@@ -85,10 +85,14 @@ impl AhsareInterpreter {
         src: &str,
         enable_trace: bool,
     ) -> Result<Self, (LangError, Vec<String>)> {
+        crate::error::clear_fault();
         let program = lex(src)
             .and_then(|tokens| parse(&tokens))
-            .and_then(|program| check_program(&program).map(|()| program))
             .map_err(|e| (e, Vec::new()))?;
+        if let Err(e) = check_program(&program) {
+            crate::error::note_fault(crate::checker::last_checked_line());
+            return Err((e, Vec::new()));
+        }
         let mut interp = Self::empty(enable_trace);
         match interp.start(program) {
             Ok(()) => Ok(interp),
@@ -131,8 +135,9 @@ impl AhsareInterpreter {
         let host_ctx = ExecCtx::host();
         for g in &globals {
             let mut empty_scopes = Vec::new();
-            let val =
-                interp.eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)?;
+            let val = interp
+                .eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)
+                .inspect_err(|_| crate::error::note_fault(g.line))?;
             interp.vars.insert(g.name.clone(), val);
         }
         let mut init_vars = std::mem::take(&mut interp.vars);
@@ -622,9 +627,14 @@ impl AhsareInterpreter {
     ) -> Result<ControlFlow, LangError> {
         let mut last_val = None;
         for stmt in stmts {
-            match self.exec_stmt(stmt, scopes, depth, ctx)? {
-                ControlFlow::Continue(v) => last_val = v,
-                jump => return Ok(jump),
+            match self.exec_stmt(stmt, scopes, depth, ctx) {
+                Ok(ControlFlow::Continue(v)) => last_val = v,
+                Ok(jump) => return Ok(jump),
+                Err(e) => {
+                    // The innermost statement is the first to see the error.
+                    crate::error::note_fault(stmt.line());
+                    return Err(e);
+                }
             }
         }
         Ok(ControlFlow::Continue(last_val))
@@ -725,6 +735,7 @@ impl AhsareInterpreter {
                             Some(m) if !*recover_only || err.is_recoverable() => m,
                             _ => return Err(err),
                         };
+                        crate::error::clear_fault();
                         // Output printed by the failed block before the error stays, as in
                         // Python; the block's local scopes are discarded.
                         let mut frame = HashMap::new();

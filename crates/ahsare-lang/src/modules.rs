@@ -976,6 +976,30 @@ impl SourceBundle {
         }
     }
 
+    /// Like [`Self::format_diagnostic`], with the source line the error came from when the
+    /// error does not carry one itself (see [`crate::ProgramRun::error_line`]). The first
+    /// line of the diagnostic is unchanged; the location gains the line and its source text.
+    pub fn format_diagnostic_at(&self, err: &LangError, line: Option<usize>) -> String {
+        let plain = self.format_diagnostic(err);
+        let line = match (err, line) {
+            (LangError::LexError { .. } | LangError::ParseError { .. }, _) | (_, None) => {
+                return plain
+            }
+            (_, Some(line)) => line,
+        };
+        let bare = format!("\n  --> {}", self.entry());
+        let Some((head, tail)) = plain.split_once(bare.as_str()) else {
+            return plain;
+        };
+        if !(tail.is_empty() || tail.starts_with('\n')) {
+            return plain;
+        }
+        let s = self.segment(line);
+        let local = (line + 1).saturating_sub(s.first_line).max(1);
+        let location = crate::error::format_location(&s.display, local, &s.text);
+        format!("{head}\n{location}{tail}")
+    }
+
     /// Rewrites a leading `line N:` of a message to `file:line:` when `N` is in a module.
     pub fn relocate_message(&self, msg: &str) -> String {
         let msg = self.demangle(msg);

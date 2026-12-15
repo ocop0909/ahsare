@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 struct Reference {
     output: String,
     error: Option<LangError>,
+    error_line: Option<usize>,
     return_value: Option<String>,
 }
 
@@ -33,6 +34,7 @@ fn interpret_here(src: &str) -> Result<Reference, LangError> {
             return Ok(Reference {
                 output: printed.iter().map(|l| format!("{l}\n")).collect(),
                 error: Some(e),
+                error_line: crate::last_error_line(),
                 return_value: None,
             })
         }
@@ -63,6 +65,7 @@ fn interpret_here(src: &str) -> Result<Reference, LangError> {
     let return_value = (error.is_none() && ret != Value::Unit).then(|| ret.to_string());
     Ok(Reference {
         output: interp.logs().iter().map(|l| format!("{l}\n")).collect(),
+        error_line: error.as_ref().and_then(|_| crate::last_error_line()),
         error,
         return_value,
     })
@@ -83,6 +86,10 @@ fn assert_same(src: &str) -> JitRun {
     let run = executed(src);
     assert_eq!(run.output, reference.output, "stdout differs for:\n{src}");
     assert_eq!(run.error, reference.error, "error differs for:\n{src}");
+    assert_eq!(
+        run.error_line, reference.error_line,
+        "the line the error is reported at differs for:\n{src}"
+    );
     assert_eq!(
         run.return_value, reference.return_value,
         "return value differs for:\n{src}"

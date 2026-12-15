@@ -35,6 +35,12 @@ pub use check_report::{
     diff_reports, CheckOptions, CAPABILITIES_SCHEMA, CHECK_REPORT_VERSION, VERIFY_REPORT_VERSION,
 };
 pub use error::LangError;
+
+/// Source line of the statement the last failed check or run on this thread stopped at,
+/// when it is known (see [`ProgramRun::error_line`]).
+pub fn last_error_line() -> Option<usize> {
+    error::fault_line()
+}
 pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;
 #[cfg(feature = "jit")]
