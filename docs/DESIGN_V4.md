@@ -43,6 +43,7 @@ The trap this leaves is `count = count + 1`: it would read the script's `count` 
 
 - `*=`, `/=`, `%=` beside `+=` and `-=`.
 - `a ** b`, grouping to the right and binding tighter than a sign on its left, as in Python. Two Ints give an exact Int or the overflow error. A negative Int exponent is an error that says to use a Float base, because `2 ** -1` silently becoming `0` or a Float would both surprise.
+- A Float power never calls the platform's `pow`. The first version did, and the browser build then printed `0.8069868509721574` where Linux printed `0.8069868509721573`. Now a whole-number exponent is double-double squaring, `0.5` / `-0.5` are `sqrt`, and any other exponent is `exp(e * ln(b))` in double-double arithmetic, so every step is an operation all platforms round the same way. The interpreter (`stdlib.rs`, `float_power`) and the C runtime (`aot_runtime.c`, `ahs_float_power`) run the same steps in the same order.
 - `a < b <= c` chains ordering comparisons. The middle operand is read twice, so it may not hold a call.
 - `1e3` and `2.5e-3` are Float literals; `0..=n` is the inclusive range beside `1 to n`.
 - `round`, `floor`, `ceil`, `sqrt`, `pow`. `round(x)` gives an Int with halves away from zero. `round(x, places)` is computed as scale, round, unscale with exact IEEE steps, so every engine and platform gives the same Float.
@@ -91,7 +92,10 @@ How to read them:
 - Each addition has tests in `v4_tests.rs`. The programs in `NATIVE_PROGRAMS` run on the interpreter, the typed C backend and the dynamic C runtime under AddressSanitizer and UndefinedBehaviorSanitizer and must print the same bytes; `jit_tests.rs` compares the JIT with the interpreter, including the line an error is reported at.
 - Every example in this document's siblings (the specification, the agent guide, the quick reference) is run by the test suite.
 - The changes were built and tested on Linux x86-64 only. The CI workflow tests macOS and Windows, but it has not run on these commits.
-- Float `**` and `sqrt` call the platform's `pow` and `sqrt`. `sqrt` is exact by IEEE 754; `pow` is not required to be, so the last digit of a Float power could differ between platforms. Int powers are computed by squaring and are exact everywhere.
+- The browser build (WebAssembly) was built and `web/test.mjs` compared it with the desktop binary: 139 checks, no difference.
+- Float powers: 355 generated powers with whole-number exponents and `0.5` / `-0.5` print the same bytes on the interpreter, a native binary and the browser build. Against exact rational arithmetic, 353 are the correctly rounded value; the other two have results beyond 1e280, where plain squaring is used. Python's `**` matches the exact value on 354.
+- Fractional exponents: 3000 generated powers (bases from 1e-200 to 1e200, exponents from -20 to 20) print the same bytes on the interpreter, a native binary and the browser build, and all 3000 are the correctly rounded value by 70-digit decimal arithmetic; Python's `**` is on 2998. Before the change, 3 of 30 such powers differed between the browser build and Linux. 32 hand-picked cases at the edges (subnormal results, overflow, exponents near 1e18) also match the exact value.
+- Printing a Float: a native binary printed a value that lies exactly halfway between two shortest spellings differently from the interpreter (`1852058390409189.2` against `1852058390409189.3`; 1530 of 4500 such values). The C runtime now picks the same neighbour as the interpreter. 150000 generated Floats of every size print the same bytes on the interpreter, a native binary and the browser build.
 
 ## What changed for existing programs
 

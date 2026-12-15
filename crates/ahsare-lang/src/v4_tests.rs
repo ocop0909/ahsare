@@ -222,6 +222,27 @@ try:
 except e:
     e
 "#,
+    // Fractional exponents, at ordinary sizes and at the edges of the Float range, and Floats
+    // whose exact value lies halfway between two shortest spellings. Each engine computes
+    // the power with the same IEEE steps and prints the larger neighbour of a halfway value.
+    r#"print(2.0 ** 0.3, 10.0 ** 1.5, 8.0 ** (1.0 / 3.0), 0.7 ** -2.25, 123.456 ** 0.789)
+print(1e300 ** 1.05, 1e-300 ** 1.2, 2.0 ** -1075.5, 1.0 ** 123.456, 3.0 ** 1e-300)
+print(1.0000000000000002 ** 1e18, (-1.0000000000000002) ** 1e17, 9.5 ** 2.5, 1e22 ** 0.1)
+print(2.718281828459045 ** 3.141592653589793, 3.141592653589793 ** 2.718281828459045)
+print(1.0000001 ** 12345678.9, 6.02e23 ** -0.75 * 1e18, 5e-324 ** 0.999 > 0.0, 2.0 ** -1074.5 == 5e-324)
+print(1852058390409189.25, 1701110372269125.75, 4503599627370496.5, 1125899906842624.25)
+print(562949953421312.125, 562949953421312.375, 0.1 + 0.2, 1e21, 1.5e-7)
+"#,
+    // Float powers with a whole-number exponent or +-0.5: the same bits on every engine.
+    r#"print(1.05 ** 10, 0.93 ** -179, 1.1 ** 3, 2.5 ** -7, 7.77 ** 25)
+print(0.3 ** 40, 123.456 ** -12, (-1.5) ** 9, (-0.7) ** -11, 3.0 ** 646)
+print(0.5 ** 2000, 2.0 ** -1074, 1e200 ** 2, 9.0 ** -0.5, 8.0 ** -0.5)
+print(2.0 ** 0.5, 1e-300 ** 0.5, 12.0 ** -0.5, 10.0 ** -3, 2 ** -2.0)
+print(3 ** 4.0, 1.0000001 ** 1000000, 0.999 ** -5000, 6.02e23 ** 3, 1.6e-19 ** -4)
+print(24.991487 ** -0.5, 37.709521 ** -0.5, 1.3544 ** 39, 26.03 ** 0.5, 18.87 ** -0.5)
+print(4.26 ** -0.5, 8.826 ** 0.5, 6.6 ** -0.5, 24.77 ** -44, 38.9 ** -34)
+print(38.41 ** 51, 11.71 ** -0.5, 25.1 ** -0.5, 8.0358 ** -22, 14.58 ** 59)
+"#,
     // Range slices, `pop(i)`, `insert`, `remove` on lists and maps, `count`.
     r#"xs = [5, 6, 7, 8, 9]
 print(xs[1..3], xs[0..=1], xs[2 to 3], "merhaba"[0..3])
@@ -648,4 +669,52 @@ fn the_word_not_covers_a_whole_comparison() {
     );
     // `!` still binds to the one value after it, so this compares a Bool with an Int.
     assert!(err("n = 17\nprint(!n > 20)\n").contains("Cannot"));
+}
+
+#[test]
+fn float_powers_with_fractional_exponents_are_correctly_rounded() {
+    // The expected values were computed with 120-digit decimal arithmetic and rounded once.
+    assert_eq!(
+        out(NATIVE_PROGRAMS[NATIVE_PROGRAMS.len() - 4]),
+        [
+            "1.2311444133449163 31.622776601683793 2 2.231153293732844 44.68925627034346",
+            "inf 0 0 1 1",
+            "2708611108976671700000000000000000000000000000000000000000000000000000000000000000000000000000000 4398196873.9457445 278.16918188397506 158.4893192461114",
+            "23.140692632779263 22.45915771836104",
+            "3.4368928742452223 1.4631964256415628 true true",
+            "1852058390409189.3 1701110372269125.8 4503599627370496 1125899906842624.3",
+            "562949953421312.1 562949953421312.4 0.30000000000000004 1000000000000000000000 0.00000015",
+        ]
+    );
+    // A negative base has no real power with a fractional exponent, at any size.
+    assert!(err("print((-2.0) ** 0.3)\n").contains("no real result"));
+    assert_eq!(out("print(0.0 ** 0.3, 0 ** 1.5)\n"), ["0 0"]);
+}
+
+#[test]
+fn float_powers_with_whole_exponents_are_correctly_rounded() {
+    // The expected values were computed with exact rational arithmetic and rounded once.
+    let lines = out(NATIVE_PROGRAMS[NATIVE_PROGRAMS.len() - 3]);
+    assert!(lines[0].starts_with(
+        "1.628894626777442 438078.7717801805 1.3310000000000004 0.0016384 18219039189664880000000"
+    ));
+    assert!(lines[1].contains(" -38.443359375 -50.57333106630626 "));
+    assert!(
+        lines[2].starts_with("0 0.0000")
+            && lines[2].contains(" inf 0.3333333333333333 0.3535533905932738")
+    );
+    assert!(
+        lines[3].starts_with("1.4142135623730951 ")
+            && lines[3].ends_with(" 0.28867513459481287 0.001 0.25")
+    );
+    assert!(lines[4].starts_with("81 1.1051709126143208 148.78490433895382 "));
+    assert!(lines[5]
+        .starts_with("0.2000340606990088 0.16284502383040772 137445.6055245355 5.101960407529639"));
+    // Two Ints stay exact Ints, and a Float base takes a negative whole exponent.
+    assert_eq!(
+        out("print(3 ** 39, 2.0 ** -1, 0.0 ** 0.5, 4 ** 0.5)\n"),
+        ["4052555153018976267 0.5 0 2"]
+    );
+    assert!(err("print((-8.0) ** 0.5)\n").contains("no real result"));
+    assert!(err("print(0.0 ** -2)\n").contains("Division by zero"));
 }

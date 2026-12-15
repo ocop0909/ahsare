@@ -645,6 +645,47 @@ static const char *ahs_type_name(AV v) {
     }
 }
 
+/* The significant digits of `%.*e` output, without sign, point or exponent. */
+static int float_digit_string(const char *text, char *out) {
+    int n = 0;
+    for (; *text && *text != 'e'; text++) {
+        if (*text >= '0' && *text <= '9') out[n++] = *text;
+    }
+    return n;
+}
+
+/* Does the exact decimal value of `x` lie halfway between two numbers of `nd` significant
+ * digits? Then `printf` picks the even neighbour, while the interpreter (Rust's `Display`)
+ * picks the larger one; `sb_put_float` follows the interpreter. A cheap look at nine more
+ * digits rules nearly every Float out before the exact expansion (at most 767 digits) is
+ * printed. */
+static bool float_is_halfway(double x, int nd) {
+    char text[832], all[800];
+    int n, k;
+    snprintf(text, sizeof text, "%.*e", nd + 8, x);
+    n = float_digit_string(text, all);
+    if (all[nd] != '5') return false;
+    for (k = nd + 1; k < n; k++) {
+        if (all[k] != '0') return false;
+    }
+    snprintf(text, sizeof text, "%.*e", 780, x);
+    n = float_digit_string(text, all);
+    if (all[nd] != '5') return false;
+    for (k = nd + 1; k < n; k++) {
+        if (all[k] != '0') return false;
+    }
+    return true;
+}
+
+/* Are `digits` the first `nd` digits of `x` cut off, that is, did `printf` round a halfway
+ * value down? */
+static bool float_digits_truncated(double x, const char *digits, int nd) {
+    char text[64], all[40];
+    snprintf(text, sizeof text, "%.*e", nd, x);
+    float_digit_string(text, all);
+    return memcmp(all, digits, (size_t)nd) == 0;
+}
+
 /* Rust `Display` for f64: shortest round-trip digits, never exponent notation. */
 static void sb_put_float(SB *b, double x) {
     char buf[64], digits[32];
@@ -672,6 +713,7 @@ static void sb_put_float(SB *b, double x) {
     for (k = 0; buf + k < e; k++) {
         if (buf[k] >= '0' && buf[k] <= '9') digits[nd++] = buf[k];
     }
+    if (float_is_halfway(x, nd) && float_digits_truncated(x, digits, nd)) digits[nd - 1]++;
     while (nd > 1 && digits[nd - 1] == '0') nd--;
     if (x < 0) sb_putc(b, '-');
     if (exp10 >= 0) {
@@ -1880,6 +1922,241 @@ AHS_FN AV ahs_f_sqrt(AV v) {
     return ahs_float(sqrt(x));
 }
 
+/* Float powers use only the IEEE operations every platform rounds the same way (+ - * /,
+ * sqrt and floor) in the interpreter's order (stdlib.rs, `float_power`), so the result has
+ * the same bits everywhere: whole exponents by squaring, 0.5 / -0.5 by sqrt, every other
+ * exponent as exp(e * ln(b)) in double-double arithmetic. Every step is stored in a
+ * `volatile`, so no compiler fuses a multiply with an add or keeps extra precision. */
+AHS_FN double ahs_plain_power(double b, uint64_t n) {
+    volatile double acc = 1.0, square = b;
+    while (n > 0) {
+        if (n & 1) acc = acc * square;
+        n >>= 1;
+        if (n > 0) square = square * square;
+    }
+    return acc;
+}
+
+AHS_FN void ahs_dd_split(double a, double *hi, double *lo) {
+    volatile double c = 134217729.0 * a;
+    volatile double d = c - a;
+    volatile double h = c - d;
+    *hi = h;
+    *lo = a - h;
+}
+
+AHS_FN void ahs_two_prod(double a, double b, double *prod, double *err) {
+    volatile double p = a * b, t1, t2, t3, t4, s;
+    double ah, al, bh, bl;
+    ahs_dd_split(a, &ah, &al);
+    ahs_dd_split(b, &bh, &bl);
+    t1 = ah * bh;
+    t2 = ah * bl;
+    t3 = al * bh;
+    t4 = al * bl;
+    s = t1 - p;
+    s = s + t2;
+    s = s + t3;
+    s = s + t4;
+    *prod = p;
+    *err = s;
+}
+
+AHS_FN void ahs_dd_mul(double xh, double xl, double yh, double yl, double *hi, double *lo) {
+    double p, e;
+    volatile double t1, t2, cross, err, h, d;
+    ahs_two_prod(xh, yh, &p, &e);
+    t1 = xh * yl;
+    t2 = xl * yh;
+    cross = t1 + t2;
+    err = e + cross;
+    h = p + err;
+    d = h - p;
+    *hi = h;
+    *lo = err - d;
+}
+
+AHS_FN double ahs_whole_power(double b, uint64_t n, int negative) {
+    double plain = ahs_plain_power(b, n), ah = 1.0, al = 0.0, sh = b, sl = 0.0, p, e;
+    volatile double q, r, t;
+    if (!(fabs(plain) >= 1e-280 && fabs(plain) <= 1e280))
+        return negative ? ahs_plain_power(1.0 / b, n) : plain;
+    while (n > 0) {
+        if (n & 1) ahs_dd_mul(ah, al, sh, sl, &ah, &al);
+        n >>= 1;
+        if (n > 0) ahs_dd_mul(sh, sl, sh, sl, &sh, &sl);
+    }
+    if (!negative) return ah;
+    q = 1.0 / ah;
+    ahs_two_prod(q, ah, &p, &e);
+    r = 1.0 - p;
+    r = r - e;
+    t = q * al;
+    r = r - t;
+    t = r / ah;
+    return q + t;
+}
+
+AHS_FN double ahs_inverse_sqrt(double b) {
+    volatile double y = 1.0 / sqrt(b), r, t;
+    double p, e, hi, lo;
+    if (!(isfinite(y) && y >= 1e-140 && y <= 1e140)) return y;
+    ahs_two_prod(y, y, &p, &e);
+    ahs_dd_mul(p, e, b, 0.0, &hi, &lo);
+    r = 1.0 - hi;
+    r = r - lo;
+    t = 0.5 * y;
+    t = t * r;
+    return y + t;
+}
+
+AHS_FN void ahs_two_sum(double a, double b, double *sum, double *err) {
+    volatile double s = a + b, bb, t1, t2, e;
+    bb = s - a;
+    t1 = s - bb;
+    t1 = a - t1;
+    t2 = b - bb;
+    e = t1 + t2;
+    *sum = s;
+    *err = e;
+}
+
+AHS_FN void ahs_dd_add(double xh, double xl, double yh, double yl, double *hi, double *lo) {
+    double s, e0;
+    volatile double t, e, h, d;
+    ahs_two_sum(xh, yh, &s, &e0);
+    t = xl + yl;
+    e = e0 + t;
+    h = s + e;
+    d = h - s;
+    *hi = h;
+    *lo = e - d;
+}
+
+AHS_FN void ahs_dd_div(double xh, double xl, double yh, double yl, double *hi, double *lo) {
+    volatile double q1 = xh / yh, q2, h, d;
+    double ph, pl, rh, rl;
+    ahs_dd_mul(yh, yl, q1, 0.0, &ph, &pl);
+    ahs_dd_add(xh, xl, -ph, -pl, &rh, &rl);
+    q2 = rh / yh;
+    h = q1 + q2;
+    d = h - q1;
+    *hi = h;
+    *lo = q2 - d;
+}
+
+/* 2^n for n in -1022..1023. */
+AHS_FN double ahs_power_of_two(int64_t n) {
+    uint64_t bits = (uint64_t)(n + 1023) << 52;
+    double out;
+    memcpy(&out, &bits, sizeof out);
+    return out;
+}
+
+AHS_FN double ahs_scale_by_power_of_two(double value, int64_t n) {
+    volatile double x = value;
+    while (n > 1000) {
+        x = x * ahs_power_of_two(1000);
+        n -= 1000;
+    }
+    while (n < -1000) {
+        x = x * ahs_power_of_two(-1000);
+        n += 1000;
+    }
+    x = x * ahs_power_of_two(n);
+    return x;
+}
+
+#define AHS_LN2_HI 0.6931471805599453
+#define AHS_LN2_LO 2.3190468138462996e-17
+
+/* ln(x) for a finite x > 0, as a double-double (stdlib.rs, `dd_ln`). */
+AHS_FN void ahs_dd_ln(double value, double *hi, double *lo) {
+    volatile double x = value, m;
+    uint64_t bits;
+    int64_t k = 0;
+    double dh, dl, zh, zl, z2h, z2l, sh, sl, th, tl, kh, kl, odd;
+    memcpy(&bits, &value, sizeof bits);
+    if (((bits >> 52) & 0x7ff) == 0) {
+        x = x * 18014398509481984.0;
+        k = -54;
+        value = x;
+        memcpy(&bits, &value, sizeof bits);
+    }
+    k += (int64_t)((bits >> 52) & 0x7ff) - 1023;
+    bits = (bits & ~((uint64_t)0x7ff << 52)) | ((uint64_t)1023 << 52);
+    memcpy(&value, &bits, sizeof value);
+    m = value;
+    if (m >= 1.4142135623730951) {
+        m = m * 0.5;
+        k += 1;
+    }
+    ahs_two_sum(m, 1.0, &dh, &dl);
+    x = m - 1.0;
+    ahs_dd_div(x, 0.0, dh, dl, &zh, &zl);
+    ahs_dd_mul(zh, zl, zh, zl, &z2h, &z2l);
+    ahs_dd_div(1.0, 0.0, 45.0, 0.0, &sh, &sl);
+    for (odd = 43.0; odd >= 1.0; odd -= 2.0) {
+        ahs_dd_mul(sh, sl, z2h, z2l, &sh, &sl);
+        ahs_dd_div(1.0, 0.0, odd, 0.0, &th, &tl);
+        ahs_dd_add(sh, sl, th, tl, &sh, &sl);
+    }
+    ahs_dd_mul(zh, zl, sh, sl, &th, &tl);
+    ahs_dd_mul(AHS_LN2_HI, AHS_LN2_LO, (double)k, 0.0, &kh, &kl);
+    ahs_dd_add(kh, kl, 2.0 * th, 2.0 * tl, hi, lo);
+}
+
+/* e ** (th + tl), rounded to a double (stdlib.rs, `dd_exp`). */
+AHS_FN double ahs_dd_exp(double th, double tl) {
+    volatile double scaled = th * 1.4426950408889634, sum;
+    double n, sh, sl, rh, rl, ah = 1.0, al = 0.0, ph, pl, term;
+    int i;
+    scaled = scaled + 0.5;
+    n = floor(scaled);
+    ahs_dd_mul(AHS_LN2_HI, AHS_LN2_LO, n, 0.0, &sh, &sl);
+    ahs_dd_add(th, tl, -sh, -sl, &rh, &rl);
+    rh *= 0.001953125;
+    rl *= 0.001953125;
+    for (term = 11.0; term >= 1.0; term -= 1.0) {
+        ahs_dd_mul(ah, al, rh, rl, &ph, &pl);
+        ahs_dd_div(ph, pl, term, 0.0, &ph, &pl);
+        ahs_dd_add(1.0, 0.0, ph, pl, &ah, &al);
+    }
+    for (i = 0; i < 9; i++) ahs_dd_mul(ah, al, ah, al, &ah, &al);
+    sum = ah + al;
+    return ahs_scale_by_power_of_two(sum, (int64_t)n);
+}
+
+/* b ** e for a finite b > 0 and a finite e (stdlib.rs, `general_power`). */
+AHS_FN double ahs_general_power(double b, double e) {
+    double lh, ll, th, tl;
+    volatile double rough;
+    ahs_dd_ln(b, &lh, &ll);
+    rough = lh * e;
+    if (rough > 710.0) return INFINITY;
+    if (rough < -746.0) return 0.0;
+    ahs_dd_mul(lh, ll, e, 0.0, &th, &tl);
+    return ahs_dd_exp(th, tl);
+}
+
+AHS_FN double ahs_float_power(double b, double e) {
+    int whole;
+    if (e == 0.0) return 1.0;
+    if (isnan(b) || isnan(e)) return NAN;
+    whole = e == trunc(e);
+    if (whole && fabs(e) <= 9007199254740992.0)
+        return ahs_whole_power(b, (uint64_t)fabs(e), e < 0.0);
+    if (e == 0.5) return b == 0.0 ? 0.0 : sqrt(b);
+    if (e == -0.5) return ahs_inverse_sqrt(b);
+    if (isfinite(b) && isfinite(e) && b != 0.0) {
+        if (b > 0.0) return ahs_general_power(b, e);
+        /* A whole exponent this large is even, so the sign of the base drops out. */
+        return whole ? ahs_general_power(-b, e) : NAN;
+    }
+    /* A zero or infinite base, or an infinite exponent: IEEE 754 fixes the result. */
+    return pow(b, e);
+}
+
 /* `base ** exponent`: exact for two Ints (by squaring, as the interpreter does), a Float
  * otherwise. */
 AHS_FN AV ahs_f_pow(AV base, AV exponent) {
@@ -1902,7 +2179,7 @@ AHS_FN AV ahs_f_pow(AV base, AV exponent) {
     b = base.tag == AT_INT ? (double)base.u.i : base.u.f;
     e = exponent.tag == AT_INT ? (double)exponent.u.i : exponent.u.f;
     if (b == 0.0 && e < 0.0) ahs_fail("Division by zero");
-    result = pow(b, e);
+    result = ahs_float_power(b, e);
     if (isnan(result))
         ahs_fail("`**` has no real result for a negative base with a fractional exponent");
     return ahs_float(result);

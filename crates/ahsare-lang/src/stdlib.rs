@@ -406,13 +406,263 @@ fn power(base: &Value, exponent: &Value) -> Result<Value, LangError> {
     if b == 0.0 && e < 0.0 {
         return Err(err("Division by zero"));
     }
-    let result = b.powf(e);
+    let result = float_power(b, e);
     if result.is_nan() {
         return Err(err(
             "`**` has no real result for a negative base with a fractional exponent",
         ));
     }
     Ok(Value::Float(result))
+}
+
+/// The largest Float below which every whole number is exact (2^53).
+const MAX_EXACT_WHOLE: f64 = 9_007_199_254_740_992.0;
+/// A whole-number power whose result lies in this range is computed in double-double
+/// arithmetic; outside it the splitting below could overflow or lose bits to underflow.
+const DD_POWER_RANGE: (f64, f64) = (1e-280, 1e280);
+
+/// `b ** e` for Floats, using only the IEEE operations every platform rounds the same way
+/// (`+ - * /`, `sqrt` and `floor`) in a fixed order, so every engine and platform gives the
+/// same bits; the C runtime (`aot_runtime.c`, `ahs_float_power`) runs the same steps. Whole
+/// exponents are repeated squaring, `0.5` / `-0.5` are `sqrt`, and every other exponent is
+/// `exp(e * ln(b))` in double-double arithmetic (`general_power`). The platform's `pow` is
+/// left only the cases IEEE 754 fixes exactly: a zero or infinite base, an infinite exponent.
+fn float_power(b: f64, e: f64) -> f64 {
+    if e == 0.0 {
+        return 1.0;
+    }
+    if b.is_nan() || e.is_nan() {
+        return f64::NAN;
+    }
+    let whole = e == e.trunc();
+    if whole && e.abs() <= MAX_EXACT_WHOLE {
+        return whole_power(b, e.abs() as u64, e < 0.0);
+    }
+    if e == 0.5 {
+        return if b == 0.0 { 0.0 } else { b.sqrt() };
+    }
+    if e == -0.5 {
+        return inverse_sqrt(b);
+    }
+    if b.is_finite() && e.is_finite() && b != 0.0 {
+        if b > 0.0 {
+            return general_power(b, e);
+        }
+        // A whole exponent this large is even, so the sign of the base drops out.
+        return if whole {
+            general_power(-b, e)
+        } else {
+            f64::NAN
+        };
+    }
+    b.powf(e)
+}
+
+/// `ln 2` as a double-double: the nearest Float and what it leaves out.
+const LN2: (f64, f64) = (std::f64::consts::LN_2, 2.319_046_813_846_299_6e-17);
+/// `1 / ln 2`, to pick the power of two nearest a result.
+const INV_LN2: f64 = std::f64::consts::LOG2_E;
+
+/// `b ** e` for a finite `b > 0` and a finite `e`, as `exp(e * ln(b))` with every step in
+/// double-double arithmetic. The roughly 100 bits carried leave the rounded result equal to
+/// the correctly rounded one in every case tried (see `v4_tests`).
+fn general_power(b: f64, e: f64) -> f64 {
+    let log = dd_ln(b);
+    // Far outside the range of a Float: decide before the product itself can overflow.
+    let rough = log.0 * e;
+    if rough > 710.0 {
+        return f64::INFINITY;
+    }
+    if rough < -746.0 {
+        return 0.0;
+    }
+    dd_exp(dd_mul(log, (e, 0.0)))
+}
+
+/// `ln(x)` for a finite `x > 0`: `x = m * 2^k` with `m` in `[sqrt(1/2), sqrt(2))`, then
+/// `ln(m) = 2 * atanh(z)` with `z = (m - 1) / (m + 1)`, summed as a fixed 23-term series.
+fn dd_ln(x: f64) -> (f64, f64) {
+    let (m, k) = split_exponent(x);
+    let z = dd_div((m - 1.0, 0.0), two_sum(m, 1.0));
+    let z2 = dd_mul(z, z);
+    let mut sum = dd_div((1.0, 0.0), (45.0, 0.0));
+    let mut odd = 43.0;
+    while odd >= 1.0 {
+        sum = dd_add(dd_mul(sum, z2), dd_div((1.0, 0.0), (odd, 0.0)));
+        odd -= 2.0;
+    }
+    let series = dd_mul(z, sum);
+    dd_add(
+        dd_mul(LN2, (k as f64, 0.0)),
+        (2.0 * series.0, 2.0 * series.1),
+    )
+}
+
+/// `e ** t` rounded to a Float: `t = n * ln 2 + r`, the Taylor series of `exp(r / 512)` to
+/// eleven terms, nine squarings, then an exact scaling by `2^n`.
+fn dd_exp(t: (f64, f64)) -> f64 {
+    let n = (t.0 * INV_LN2 + 0.5).floor();
+    let shift = dd_mul(LN2, (n, 0.0));
+    let r = dd_add(t, (-shift.0, -shift.1));
+    let r = (r.0 * 0.001_953_125, r.1 * 0.001_953_125);
+    let mut acc = (1.0, 0.0);
+    let mut term = 11.0;
+    while term >= 1.0 {
+        acc = dd_add((1.0, 0.0), dd_div(dd_mul(acc, r), (term, 0.0)));
+        term -= 1.0;
+    }
+    for _ in 0..9 {
+        acc = dd_mul(acc, acc);
+    }
+    scale_by_power_of_two(acc.0 + acc.1, n as i64)
+}
+
+/// `x = m * 2^k` with `m` in `[sqrt(1/2), sqrt(2))`, for a finite `x > 0`.
+fn split_exponent(x: f64) -> (f64, i64) {
+    let mut x = x;
+    let mut k = 0i64;
+    if (x.to_bits() >> 52) & 0x7ff == 0 {
+        // Subnormal: scale into the normal range first (an exact multiplication by 2^54).
+        x *= 18_014_398_509_481_984.0;
+        k = -54;
+    }
+    let bits = x.to_bits();
+    k += ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mut m = f64::from_bits((bits & !(0x7ff << 52)) | (1023 << 52));
+    if m >= std::f64::consts::SQRT_2 {
+        m *= 0.5;
+        k += 1;
+    }
+    (m, k)
+}
+
+/// `2^n` for `n` in `-1022..=1023`.
+fn power_of_two(n: i64) -> f64 {
+    f64::from_bits(((n + 1023) as u64) << 52)
+}
+
+/// `x * 2^n`, exact unless the result is subnormal or overflows (then rounded once).
+fn scale_by_power_of_two(x: f64, n: i64) -> f64 {
+    let mut x = x;
+    let mut n = n;
+    while n > 1000 {
+        x *= power_of_two(1000);
+        n -= 1000;
+    }
+    while n < -1000 {
+        x *= power_of_two(-1000);
+        n += 1000;
+    }
+    x * power_of_two(n)
+}
+
+/// `a + b` as a rounded sum and its exact rounding error.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+fn dd_add(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let (s, e) = two_sum(x.0, y.0);
+    let e = e + (x.1 + y.1);
+    let hi = s + e;
+    (hi, e - (hi - s))
+}
+
+fn dd_div(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let q1 = x.0 / y.0;
+    let p = dd_mul(y, (q1, 0.0));
+    let r = dd_add(x, (-p.0, -p.1));
+    let q2 = r.0 / y.0;
+    let hi = q1 + q2;
+    (hi, q2 - (hi - q1))
+}
+
+/// `1 / sqrt(b)`: one division, then one correction step from the residual `1 - b * y * y`
+/// computed in double-double, which removes the second rounding.
+fn inverse_sqrt(b: f64) -> f64 {
+    let y = 1.0 / b.sqrt();
+    if !(y.is_finite() && y > 0.0 && (1e-140..=1e140).contains(&y)) {
+        return y;
+    }
+    let (hi, lo) = dd_mul(two_prod(y, y), (b, 0.0));
+    let residual = (1.0 - hi) - lo;
+    y + 0.5 * y * residual
+}
+
+/// `b ** n` or `b ** -n` for a whole `n >= 1`: the correctly rounded result in practice
+/// (double-double squaring), or plain squaring when the result leaves `DD_POWER_RANGE`.
+fn whole_power(b: f64, n: u64, negative: bool) -> f64 {
+    let plain = plain_power(b, n);
+    if !(plain.abs() >= DD_POWER_RANGE.0 && plain.abs() <= DD_POWER_RANGE.1) {
+        return if negative {
+            plain_power(1.0 / b, n)
+        } else {
+            plain
+        };
+    }
+    let mut acc = (1.0, 0.0);
+    let mut square = (b, 0.0);
+    let mut left = n;
+    while left > 0 {
+        if left & 1 == 1 {
+            acc = dd_mul(acc, square);
+        }
+        left >>= 1;
+        if left > 0 {
+            square = dd_mul(square, square);
+        }
+    }
+    let (hi, lo) = acc;
+    if !negative {
+        return hi;
+    }
+    // 1 / (hi + lo): one division, then one correction step from the exact residual.
+    let q = 1.0 / hi;
+    let (p, err) = two_prod(q, hi);
+    let residual = ((1.0 - p) - err) - q * lo;
+    q + residual / hi
+}
+
+fn plain_power(b: f64, n: u64) -> f64 {
+    let mut acc = 1.0;
+    let mut square = b;
+    let mut left = n;
+    while left > 0 {
+        if left & 1 == 1 {
+            acc *= square;
+        }
+        left >>= 1;
+        if left > 0 {
+            square *= square;
+        }
+    }
+    acc
+}
+
+/// Dekker's split of a Float into two halves of at most 26 significant bits.
+fn dd_split(a: f64) -> (f64, f64) {
+    let c = 134_217_729.0 * a;
+    let hi = c - (c - a);
+    (hi, a - hi)
+}
+
+/// `a * b` as a rounded product and its exact rounding error.
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let (ah, al) = dd_split(a);
+    let (bh, bl) = dd_split(b);
+    let err = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    (p, err)
+}
+
+/// The product of two double-double numbers.
+fn dd_mul(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let (p, err) = two_prod(x.0, y.0);
+    let err = err + (x.0 * y.1 + x.1 * y.0);
+    let hi = p + err;
+    (hi, err - (hi - p))
 }
 
 /// Exact integer power by squaring; the C runtime runs the same steps.
