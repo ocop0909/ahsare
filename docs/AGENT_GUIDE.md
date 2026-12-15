@@ -27,7 +27,7 @@ double(21)
 
 - **A line that is a value prints it.** `7 / 2` on its own line prints `3`. A block function still needs `return` (or the one-line form `double(n) = n * 2`).
 - **Integer `/` truncates toward zero** and `%` keeps the sign of the dividend: `-5 / 2` is `-2`, while Python's `-5 // 2` is `-3`. Use `float(a) / b` for a fraction. When you port Python, check negative inputs.
-- **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (64 calls deep, 100000 iterations per loop) or a file error: those stop the program.
+- **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (64 calls deep, 1000000 iterations per loop) or a file error: those stop the program.
 - **Names are block-scoped.** A name first assigned inside an `if` or a loop does not exist after it; assign it before the block.
 - **Every function can be called with a dot** (`xs.sorted`, `a.gcd(b)`), and `xs.price.sum` reads a column.
 - **There is no `break` or `continue`.** Use a flag (`keep = true` … `if keep:`), or a `while` loop whose condition you clear.

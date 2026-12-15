@@ -458,7 +458,7 @@ Imports work only for programs loaded from a file, not in the REPL.
 Every engine (interpreter, JIT, typed C backend, dynamic C runtime) enforces the same profile, with the same messages:
 
 - **Call depth:** at most 64 active frames, counting the root frame (the script, or the entry function). The next call fails with ``Maximum call depth (64) exceeded calling `f` ``.
-- **Loops:** one execution of a `while` or `for` loop runs its body at most 100000 times; the next iteration fails with `Loop iteration limit (100000) exceeded`. A comprehension over more elements fails the same way, and a range value `a..b` with more elements fails with `Range size exceeds limit (100000)`.
+- **Loops:** one execution of a `while` or `for` loop runs its body at most 1000000 times; the next iteration fails with `Loop iteration limit (1000000) exceeded`. A comprehension over more elements fails the same way, and a range value `a..b` with more elements fails with `Range size exceeds limit (1000000)`.
 - **Expression nesting** (400 active evaluations) bounds the interpreter's stack; the JIT leaves programs that could reach it to the interpreter, and the C backends have no such limit.
 - `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell. `fmt` indents by four spaces and writes a comma directly before a number literal (`[5,2,9]`), leaving strings and comments unchanged.
 - `ahsare pkg init [dir]`, `pkg add <name> --path <dir> [--version V]`, `pkg tree`, `pkg lock` — package manifest, local dependencies, dependency tree, lock file (§10).

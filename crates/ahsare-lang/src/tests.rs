@@ -671,7 +671,7 @@ fn find_first_gt(nums, limit):
 
 fn huge_range():
     var c = 0
-    for i in 0..1000000:
+    for i in 0..2000000:
         c += 1
     return c
 "#;

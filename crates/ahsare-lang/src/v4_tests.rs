@@ -305,7 +305,7 @@ fn break_and_continue_need_a_loop() {
 
 #[test]
 fn a_loop_left_early_does_not_count_the_skipped_iterations() {
-    // 100000 iterations is the limit; leaving at once never reaches it.
+    // 1000000 iterations is the limit; leaving at once never reaches it.
     let src = "var n = 0\nwhile true:\n    n += 1\n    if n == 3:\n        break\nfor i in 0..5000000:\n    if i == 2:\n        break\nprint(n)\n";
     assert_eq!(out(src), ["3"]);
 }

@@ -63,7 +63,7 @@ NEGATIVE = [
         "loop-limit",
         "fn main():\n    var i = 0\n    while true:\n        i += 1\n",
         b"",
-        "error: Loop iteration limit (100000) exceeded",
+        "error: Loop iteration limit (1000000) exceeded",
     ),
     (
         "else-keeps-overflow",

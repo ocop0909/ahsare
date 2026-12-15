@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(r["native_build"]["supported"], true);
         assert_eq!(r["native_build"]["backend"], "runtime");
         assert_eq!(r["limits"]["call_depth"], 64);
-        assert_eq!(r["limits"]["loop_iterations"], 100_000);
+        assert_eq!(r["limits"]["loop_iterations"], 1_000_000);
     }
 
     #[test]

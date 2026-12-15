@@ -88,7 +88,7 @@ acc.withdraw(500)
   - capabilities (`uses FS`).
 
   `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare verify` checks a program, runs its cases each in a fresh directory and returns one JSON record whose `ok` always agrees with the exit code. `ahsare rule dedup` turns examples and a few decisions into a verified deduplication program. `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients. The interpreter and checker also run in a browser as an import-free WebAssembly module (`scripts/build_web.sh`), tested offline against the desktop build.
-- **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 100000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (400). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
+- **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 64, 1000000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (400). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
 
 ## First task with an agent
@@ -204,7 +204,7 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - Ajanlar için tek sayfalık kılavuz: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md).
   - Ajan pilotu (6 görev × 4 kol × 2 tekrar, 48 oturum): her kolda her oturum gizli testlerin tamamını geçti, yanlış "geçti" kaydı yok. Ahsare bir ajana Python'dan ucuz gelmedi: kısa başvuruyla görev başına yaklaşık %3, tam kılavuzla yaklaşık %21 daha fazla token harcandı. Kural aracını hiçbir ajan kullanmadı. Ayrıntılar: [docs/AGENT_PILOT.md](docs/AGENT_PILOT.md).
 - **Tek program, dört motor:**
-  - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir ve aynı sınırlarda (64 çağrı, döngü başına 100000 tur) aynı iletiyle durur (`ahsare profile`).
+  - Yorumlayıcı, Cranelift JIT, tipli C ve dinamik C çalışma kütüphanesi aynı çıktıyı verir ve aynı sınırlarda (64 çağrı, döngü başına 1000000 tur) aynı iletiyle durur (`ahsare profile`).
   - 28 görev ve örnekler CI'da `-O3` ile derlenip yorumlayıcıyla bayt bayt karşılaştırılır; fark testleri Linux, macOS ve Windows'ta çalışır, Linux'ta AddressSanitizer/UBSan altında.
 - **YZ belleği:** `ahsare quantize --bits 4|8` gerçek Hugging Face modellerini grup başına ölçekli tamsayıya çevirir. TinyLlama-1.1B 2.2 GB'tan 808 MB'a iner, perplexity 3.43'ten 3.52'ye çıkar. Model belleğe eşlenir; int8 KV önbelleği ve gruplu sorgu dikkati vardır.
 - **Dürüst sınırlar:**
@@ -284,7 +284,7 @@ cargo run --release -p ahsare-cli -- inspect demo.ahsq
 | `table_*`, `file_*`, `tensor_t158_bench` built-ins | yes | no: rejected with the source line |
 | `try` / `except` / `raise` (`dene` / `yakala` / `fırlat`) | yes | yes (setjmp unwinding, leak-checked) |
 | `import "file"` / `al "file"` modules (`fn` and `model` declarations) | yes | yes |
-| Call depth / loop iterations | 64 / 100000 | 64 / 100000 (same messages) |
+| Call depth / loop iterations |  64 / 1000000 |  64 / 1000000 (same messages) |
 
 A rejected program prints the line and the feature, e.g. ``error: line 16: native compilation does not yet support `secret` values; run this program with `ahsare run` (interpreter)``. CI checks the table:
 - `scripts/native_equivalence.py` builds every benchmark task and example with `-O3` and runs both paths. Both must exit with status 0 and print byte-identical stdout.
@@ -343,11 +343,11 @@ A rejected program prints the line and the feature, e.g. ``error: line 16: nativ
 `ahsare run --jit file.ahs` compiles the program in-process with Cranelift, with no C compiler needed.
 - **Covered programs:** integer and boolean values, functions (including recursion), `if`/`while`/`for`, arithmetic, comparisons, `abs`/`min`/`max`, and `print` of these values with string interpolation.
 - **Fallback:** anything else (floats, strings as values, lists, maps, models, stdlib calls) is reported in one stderr line and the program runs on the interpreter.
-- **Matching the interpreter:** the JIT keeps the interpreter's results, error messages, overflow checks, call-depth limit (64) and loop limit (100,000 iterations), which both C backends enforce too (`ahsare profile`).
+- **Matching the interpreter:** the JIT keeps the interpreter's results, error messages, overflow checks, call-depth limit (64) and loop limit (1,000,000 iterations), which both C backends enforce too (`ahsare profile`).
 - **Which engine ran:** every `--jit` run prints `ahsare: backend requested=jit actual=...` to stderr, and `--require-jit` turns a fallback into an error.
 - **Verification:**
   - every eligible benchmark/example program is compared with the interpreter (stdout, stderr, exit code);
-  - 40 targeted tests in the language crate and 11 CLI tests, including the limits at 63/64 frames and 100000/100001 iterations;
+  - 40 targeted tests in the language crate and 11 CLI tests, including the limits at 63/64 frames and 1000000/1000001 iterations;
   - 1,500 random generated programs.
 - **Speed:** `fib(27)` takes 0.6 s on the interpreter and about 2 ms with `--jit`, compilation (0.5 ms) included.
 - **Options:** `AHSARE_JIT_TIMING=1` prints compile and run time. `cargo build -p ahsare-cli --no-default-features` builds without Cranelift.
@@ -459,7 +459,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - **Not a finished language.** No package registry (only local path packages) and no web UI framework. The JIT covers only integer/bool programs. There is no studio/IDE, no P2P/mesh, no quantum or TEE support, no autodiff, no database and no CRDT. [docs/VISION.md](docs/VISION.md) is a long-term vision, not a feature list; [docs/SPECIFICATION.md](docs/SPECIFICATION.md) describes the language as implemented today (its examples are run by the test suite).
 - **`verify_shapes` is a shape check, not a proof of correct numerics.**
-- **AOT coverage:** `ahsare build` does not compile `secret` values, `view`/`route` declarations or the `table_*`/`file_*`/tensor built-ins (these run on the interpreter). Native binaries stop at the interpreter's limits (call depth 64, 100000 iterations per loop) with the same messages; a runtime error in a native binary prints `error: ...` after the output produced so far.
+- **AOT coverage:** `ahsare build` does not compile `secret` values, `view`/`route` declarations or the `table_*`/`file_*`/tensor built-ins (these run on the interpreter). Native binaries stop at the interpreter's limits (call depth 64, 1000000 iterations per loop) with the same messages; a runtime error in a native binary prints `error: ...` after the output produced so far.
 - **`secret` and `uses` are compile-time checks** of this interpreter. No cryptographic memory pinning or wiping exists.
 - **GPU/CUDA:** the WGSL path runs on real devices through `wgpu`. The CUDA emitter produces source only; it is syntax-checked with clang's CUDA front end in tests but has **never been compiled with `nvcc` or run on a GPU** in this repository. C99/WGSL/CUDA support only packed ternary `t158` weights with 1-2 projections.
 - **Ternary quantization is naive:** post-training absmean ternarisation has no calibration or fine-tuning. Only one public checkpoint (TinyLlama-1.1B, above) has been evaluated; the demo's metrics come from random weights.

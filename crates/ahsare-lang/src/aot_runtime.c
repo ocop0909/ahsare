@@ -102,7 +102,7 @@ static int ahs_call_depth = 0;
 #define AHS_MAX_CALL_DEPTH 64
 #endif
 #ifndef AHS_MAX_LOOP_ITERATIONS
-#define AHS_MAX_LOOP_ITERATIONS 100000
+#define AHS_MAX_LOOP_ITERATIONS 1000000
 #endif
 
 /* ---------------------------------------------------------------- errors & memory */

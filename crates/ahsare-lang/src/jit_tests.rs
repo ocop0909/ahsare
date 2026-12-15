@@ -301,19 +301,19 @@ fn deep_but_allowed_recursion_with_output_between_calls() {
 
 #[test]
 fn loop_iteration_limit_counts_like_the_interpreter() {
-    // `while`: like `for`, 100000 body runs are fine and one more fails.
-    for (n, fails) in [(99_999, false), (100_000, false), (100_001, true)] {
+    // `while`: like `for`, 1000000 body runs are fine and one more fails.
+    for (n, fails) in [(999_999, false), (1_000_000, false), (1_000_001, true)] {
         let src = format!(
             "fn main():\n    var i = 0\n    while i < {n}:\n        i += 1\n    print(i)\n"
         );
         let run = assert_same(&src);
         assert_eq!(run.error.is_some(), fails, "while {n}");
         if fails {
-            assert_eq!(error_text(&run), "Loop iteration limit (100000) exceeded");
+            assert_eq!(error_text(&run), "Loop iteration limit (1000000) exceeded");
         }
     }
-    // `for` over a range: 100000 iterations are fine, one more is not.
-    for (n, fails) in [(100_000, false), (100_001, true)] {
+    // `for` over a range: 1000000 iterations are fine, one more is not.
+    for (n, fails) in [(1_000_000, false), (1_000_001, true)] {
         let src = format!(
             "fn main():\n    var s = 0\n    for i in 0..{n}:\n        s += 1\n    print(s)\n"
         );
@@ -992,7 +992,7 @@ fn resource_limits_match_the_interpreter_at_the_boundaries() {
         assert_same(&format!("{rec}print(f({n}))\n"));
         assert_same(&format!("{rec}fn main():\n    print(f({n}))\n"));
     }
-    for n in [99_999, 100_000, 100_001] {
+    for n in [999_999, 1_000_000, 1_000_001] {
         assert_same(&format!(
             "var i = 0\nwhile i < {n}:\n    i += 1\nprint(i)\n"
         ));
