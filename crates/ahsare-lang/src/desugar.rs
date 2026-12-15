@@ -864,9 +864,109 @@ fn declare_on_first_assign(program: &mut Program) {
     }
 }
 
-fn declare_in_block(stmts: &mut [Stmt], scopes: &mut Vec<HashSet<String>>) {
-    for stmt in stmts.iter_mut() {
+/// Names a block has assigned whenever control reaches its end, or `None` when control
+/// never reaches its end (the block always returns, raises, or leaves its loop).
+///
+/// Only assignments on every path count: those at the block's own level and those every
+/// branch of an `if`/`else` or `try`/`except` at that level makes. A loop body may not run,
+/// so it contributes nothing. A name the block declares itself with `let`/`var` stays its own.
+fn assigned_at_end(stmts: &[Stmt]) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let mut own = BTreeSet::new();
+    for stmt in stmts {
         match stmt {
+            Stmt::Assign { name, .. } => {
+                names.insert(name.clone());
+            }
+            Stmt::Let { name, .. } => {
+                own.insert(name.clone());
+            }
+            Stmt::Return { .. }
+            | Stmt::Raise { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. } => return None,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => match joined_names(then_body, else_body) {
+                Some(joined) => names.extend(joined),
+                None => return None,
+            },
+            Stmt::Try { body, handler, .. } => match joined_names(body, handler) {
+                Some(joined) => names.extend(joined),
+                None => return None,
+            },
+            _ => {}
+        }
+    }
+    Some(names.difference(&own).cloned().collect())
+}
+
+/// Names assigned after a two-way statement whichever way ran; `None` when neither way
+/// reaches the end.
+fn joined_names(first: &[Stmt], second: &[Stmt]) -> Option<BTreeSet<String>> {
+    match (assigned_at_end(first), assigned_at_end(second)) {
+        (Some(a), Some(b)) => Some(a.intersection(&b).cloned().collect()),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
+/// Declares, just before the two-way statement at `stmts[at]`, the names both of its ways
+/// assign and no enclosing scope has, so they stay visible after it:
+///
+/// ```text
+/// if n > 3: size = "big"
+/// else: size = "small"
+/// print(size)
+/// ```
+///
+/// Returns how many declarations were inserted.
+fn declare_joined(stmts: &mut Vec<Stmt>, at: usize, scopes: &mut [HashSet<String>]) -> usize {
+    let (joined, line) = match &stmts[at] {
+        Stmt::If {
+            then_body,
+            else_body,
+            line,
+            ..
+        } if !else_body.is_empty() => (joined_names(then_body, else_body), *line),
+        Stmt::Try {
+            body,
+            handler,
+            recover_only: false,
+            line,
+            ..
+        } => (joined_names(body, handler), *line),
+        _ => return 0,
+    };
+    let fresh: Vec<String> = joined
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| !scopes.iter().any(|s| s.contains(name.as_str())))
+        .collect();
+    for (k, name) in fresh.iter().enumerate() {
+        if let Some(scope) = scopes.last_mut() {
+            scope.insert(name.clone());
+        }
+        stmts.insert(
+            at + k,
+            Stmt::Let {
+                name: name.clone(),
+                ty: None,
+                value: Expr::UnitLit(line),
+                line,
+            },
+        );
+    }
+    fresh.len()
+}
+
+fn declare_in_block(stmts: &mut Vec<Stmt>, scopes: &mut Vec<HashSet<String>>) {
+    let mut at = 0;
+    while at < stmts.len() {
+        at += declare_joined(stmts, at, scopes);
+        match &mut stmts[at] {
             Stmt::Let { name, .. } => {
                 if let Some(scope) = scopes.last_mut() {
                     scope.insert(name.clone());
@@ -875,15 +975,16 @@ fn declare_in_block(stmts: &mut [Stmt], scopes: &mut Vec<HashSet<String>>) {
             Stmt::Assign { name, value, line } => {
                 if !scopes.iter().any(|s| s.contains(name.as_str())) {
                     let name = name.clone();
+                    let line = *line;
                     if let Some(scope) = scopes.last_mut() {
                         scope.insert(name.clone());
                     }
-                    let value = std::mem::replace(value, Expr::UnitLit(*line));
-                    *stmt = Stmt::Let {
+                    let value = std::mem::replace(value, Expr::UnitLit(line));
+                    stmts[at] = Stmt::Let {
                         name,
                         ty: None,
                         value,
-                        line: *line,
+                        line,
                     };
                 }
             }
@@ -923,6 +1024,7 @@ fn declare_in_block(stmts: &mut [Stmt], scopes: &mut Vec<HashSet<String>>) {
             }
             _ => {}
         }
+        at += 1;
     }
 }
 

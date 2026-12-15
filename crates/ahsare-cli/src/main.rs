@@ -8,16 +8,19 @@ mod rule;
 mod text_tests;
 mod verify;
 
-/// Stack for the CLI's work. The interpreter's evaluation-nesting limit (400) needs more than
-/// Windows' 1 MiB main-thread stack (and than 8 MiB in debug builds); this is only reserved
-/// address space, pages are committed as they are touched.
-const CLI_STACK_BYTES: usize = 256 * 1024 * 1024;
+/// Stack for the CLI's work: what the interpreter's limits need (see `ahsare_lang::stack`),
+/// far more than Windows' 1 MiB main-thread stack. This is only reserved address space, pages
+/// are committed as they are touched.
+const CLI_STACK_BYTES: usize = ahsare_lang::stack::PROFILE_STACK_BYTES;
 
 fn main() {
     let worker = std::thread::Builder::new()
         .name("main".into())
         .stack_size(CLI_STACK_BYTES)
-        .spawn(cli_main);
+        .spawn(|| {
+            ahsare_lang::stack::declare_stack(CLI_STACK_BYTES);
+            cli_main()
+        });
     match worker.map(|h| h.join()) {
         Ok(Ok(())) => {}
         // A panic was already reported by the panic hook; exit like a panicking main would.

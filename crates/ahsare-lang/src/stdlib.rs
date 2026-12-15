@@ -66,7 +66,7 @@ pub(crate) const PAIRS_FN: &str = "__pairs";
 pub(crate) const UNPACK_FN: &str = "__unpack";
 
 /// Largest list or string (in elements / characters) the library will build.
-pub(crate) const MAX_BUILT_LEN: usize = 10_000_000;
+pub(crate) use crate::limits::MAX_BUILT_LEN;
 
 /// Methods that change the list (or, for `remove`, the map) stored in a variable, field or
 /// element in place.

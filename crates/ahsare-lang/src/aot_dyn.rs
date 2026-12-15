@@ -100,6 +100,28 @@ struct Emitter<'p> {
     script_flags: HashMap<String, String>,
     /// Source line of the statement being validated or emitted (for diagnostics).
     cur_line: std::cell::Cell<usize>,
+    /// What each function does to its arguments (`effects.rs`).
+    effects: HashMap<String, std::sync::Arc<crate::effects::FnEffects>>,
+    /// Lent parameters of the function being emitted that its body also gives a new value:
+    /// name -> (pointer variable, the parameter it starts as, the function's own slot).
+    lent_rebinds: HashMap<String, (String, String, String)>,
+}
+
+/// One step from a variable to the place an argument names (`xs[i]`, `p.items`).
+enum LendStep {
+    Index(String),
+    Field(String),
+}
+
+/// A place argument of a call that lends it.
+struct Lend {
+    pos: usize,
+    root: String,
+    root_c: String,
+    steps: Vec<LendStep>,
+    value: String,
+    /// The temporaries the read of the value made, the value's own last.
+    temps: Vec<String>,
 }
 
 /// Emits a complete C99 translation unit for `program` (already checked).
@@ -141,6 +163,8 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         loop_stack: Vec::new(),
         script_flags: HashMap::new(),
         cur_line: std::cell::Cell::new(1),
+        effects: crate::effects::analyze(program),
+        lent_rebinds: HashMap::new(),
     };
     em.validate_program()?;
     em.collect_globals();
@@ -172,8 +196,12 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         let params = if f.params.is_empty() {
             "void".to_string()
         } else {
+            let lent = em.effects.get(&f.name).map(|e| e.lent.clone());
             (0..f.params.len())
-                .map(|i| format!("AV a{i}"))
+                .map(|i| match &lent {
+                    Some(lent) if lent[i] => format!("AV *a{i}"),
+                    _ => format!("AV a{i}"),
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -676,9 +704,40 @@ impl<'p> Emitter<'p> {
         }
         let lit = self.literal(&f.name);
         self.line(&format!("ahs_enter_call({lit}.u.s->data);"));
+        let effects = self.effects.get(&f.name).cloned();
+        self.lent_rebinds.clear();
         for (i, p) in f.params.iter().enumerate() {
-            let c = self.declare_local(&p.name);
-            self.line(&format!("{c} = ahs_retain(a{i});"));
+            let lent = effects.as_ref().is_some_and(|e| e.lent[i]);
+            if !lent {
+                let c = self.declare_local(&p.name);
+                self.line(&format!("{c} = ahs_retain(a{i});"));
+                continue;
+            }
+            // A lent parameter is the caller's place itself (see the runtime's notes).
+            let mut place = format!("a{i}");
+            if effects
+                .as_ref()
+                .is_some_and(|e| e.rebinds.contains(&p.name))
+            {
+                // Once the body gives the parameter a new value it goes on with a slot of
+                // its own, and the caller keeps what its place held at that moment.
+                let own = self.fresh("own");
+                self.line(&format!("AV {own} = ahs_unit();"));
+                self.root(&own);
+                place = self.fresh("lp");
+                self.line(&format!("AV *volatile {place} = a{i};"));
+                self.line(&format!("(void){place};"));
+                self.lent_rebinds.insert(
+                    p.name.clone(),
+                    (place.clone(), format!("a{i}"), own.clone()),
+                );
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.owned.push(own);
+                }
+            }
+            if let Some(frame) = self.frames.last_mut() {
+                frame.vars.insert(p.name.clone(), format!("(*{place})"));
+            }
         }
         self.emit_block_stmts(&f.body, true)?;
         self.pop_frame();
@@ -830,6 +889,9 @@ impl<'p> Emitter<'p> {
                 self.open();
                 let v = self.emit_expr(value)?;
                 let cname = self.lookup_bound(name)?;
+                if !crate::effects::is_method_store_back(name, value) {
+                    self.emit_detach(name, &cname);
+                }
                 self.line(&format!("ahs_store(&{cname}, {v});"));
                 self.close();
             }
@@ -839,6 +901,7 @@ impl<'p> Emitter<'p> {
                 self.open();
                 let v = self.emit_expr(value)?;
                 let cname = self.lookup_bound(name)?;
+                self.emit_detach(name, &cname);
                 let r = self.owned(&format!(
                     "ahs_arith('{}', {cname}, {v})",
                     compound_char(*op)
@@ -1309,6 +1372,141 @@ impl<'p> Emitter<'p> {
         Ok(format!("ahs_bool({res})"))
     }
 
+    /// Before a statement gives the variable `cname` of `name` a new value: a lent parameter
+    /// still standing for the caller's place moves to the function's own slot.
+    fn emit_detach(&mut self, name: &str, cname: &str) {
+        let Some((place, start, own)) = self.lent_rebinds.get(name).cloned() else {
+            return;
+        };
+        if cname != format!("(*{place})") {
+            return; // an inner `let` of the same name
+        }
+        self.line(&format!("if ({place} == {start}) {{"));
+        self.line(&format!("    ahs_store(&{own}, *{start});"));
+        self.line(&format!("    {place} = &{own};"));
+        self.line("}");
+    }
+
+    /// Reads a place argument as any expression is read, keeping what finds the place again.
+    fn emit_lent_read(
+        &mut self,
+        expr: &Expr,
+        steps: &mut Vec<LendStep>,
+        temps: &mut Vec<String>,
+    ) -> Result<(String, String, String), LangError> {
+        match expr {
+            Expr::Var(name, _) => {
+                let c = self.lookup_bound(name)?;
+                Ok((name.clone(), c.clone(), c))
+            }
+            Expr::Index { target, index, .. } => {
+                let (root, root_c, t) = self.emit_lent_read(target, steps, temps)?;
+                let i = self.emit_expr(index)?;
+                let v = self.owned(&format!("ahs_index({t}, {i})"));
+                steps.push(LendStep::Index(i));
+                temps.push(v.clone());
+                Ok((root, root_c, v))
+            }
+            Expr::FieldAccess { target, field, .. } => {
+                let (root, root_c, t) = self.emit_lent_read(target, steps, temps)?;
+                let f = self.literal(field);
+                let v = self.owned(&format!("ahs_field({t}, {f}.u.s->data)"));
+                steps.push(LendStep::Field(f));
+                temps.push(v.clone());
+                Ok((root, root_c, v))
+            }
+            _ => Err(LangError::RuntimeError(
+                "Target expression is not a mutable place".into(),
+            )),
+        }
+    }
+
+    /// Calls a function that changes values it is given (the interpreter's `eval_call_expr`
+    /// has the same steps in the same order).
+    fn emit_lending_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        effects: &crate::effects::FnEffects,
+    ) -> Result<String, LangError> {
+        let mut vals = Vec::with_capacity(args.len());
+        let mut lends: Vec<Lend> = Vec::new();
+        for (pos, arg) in args.iter().enumerate() {
+            let lent = effects.lent.get(pos).copied().unwrap_or(false);
+            if lent && is_place(arg) {
+                let (mut steps, mut temps) = (Vec::new(), Vec::new());
+                let (root, root_c, value) = self.emit_lent_read(arg, &mut steps, &mut temps)?;
+                lends.push(Lend {
+                    pos,
+                    root,
+                    root_c,
+                    steps,
+                    value,
+                    temps,
+                });
+                vals.push(String::new());
+                continue;
+            }
+            // A value of its own: nothing the call does to a lent place reaches it.
+            let v = self.emit_expr(arg)?;
+            let own = self.owned(&format!("ahs_retain({v})"));
+            vals.push(if lent { format!("&{own}") } else { own });
+        }
+        let mut after = Vec::new();
+        for lend in &lends {
+            let mut place = format!("&{}", lend.root_c);
+            for step in &lend.steps {
+                place = match step {
+                    LendStep::Index(i) => format!("ahs_lend_index({place}, {i})"),
+                    LendStep::Field(f) => format!("ahs_lend_field({place}, {f}.u.s->data)"),
+                };
+            }
+            let twice = lends.iter().filter(|l| l.root == lend.root).count() > 1;
+            let local = self.frames.iter().any(|f| f.vars.contains_key(&lend.root));
+            if !twice && (local || !effects.touches.contains(&lend.root)) {
+                // The function works on the caller's place; nothing else may hold on to
+                // the value meanwhile, or the first change would copy it.
+                let (last, earlier) = match lend.temps.split_last() {
+                    Some((last, earlier)) => (Some(last), earlier),
+                    None => (None, &lend.temps[..]),
+                };
+                for t in earlier {
+                    self.line(&format!("ahs_store(&{t}, ahs_unit());"));
+                }
+                let p = self.fresh("lp");
+                self.line(&format!("AV *{p} = {place};"));
+                if let Some(last) = last {
+                    self.line(&format!(
+                        "if ({p}) ahs_store(&{last}, ahs_unit()); else {p} = &{last};"
+                    ));
+                }
+                vals[lend.pos] = p;
+            } else {
+                let kept = self.owned(&format!("ahs_retain({})", lend.value));
+                let copy = self.owned(&format!("ahs_retain({})", lend.value));
+                // A variable is always a place; a longer path is asked.
+                let ok = if lend.steps.is_empty() {
+                    String::new()
+                } else {
+                    let ok = self.fresh("lo");
+                    self.line(&format!("bool {ok} = ({place}) != NULL;"));
+                    format!("{ok} && ")
+                };
+                let root = self.literal(&lend.root);
+                let callee = self.literal(name);
+                after.push(format!(
+                    "if ({ok}ahs_lend_changed({kept}, {copy})) ahs_lend_back({place}, {kept}, {copy}, {root}.u.s->data, {callee}.u.s->data);"
+                ));
+                vals[lend.pos] = format!("&{copy}");
+            }
+        }
+        let result = self.owned(&format!("{}({})", fn_ident(name), vals.join(", ")));
+        for line in after {
+            self.line(&line);
+        }
+        Ok(result)
+    }
+
     fn emit_args(&mut self, args: &[Expr]) -> Result<Vec<String>, LangError> {
         let mut vals = Vec::with_capacity(args.len());
         for a in args {
@@ -1333,6 +1531,11 @@ impl<'p> Emitter<'p> {
                 _ => return Err(self.unsupported("`__unpack` with a computed width")),
             };
             return Ok(self.owned(&format!("ahs_f_unpack({v}, {width}LL)")));
+        }
+        if is_user {
+            if let Some(effects) = self.effects.get(name).filter(|e| e.lends_any()).cloned() {
+                return self.emit_lending_call(name, args, &effects);
+            }
         }
         let vals = self.emit_args(args)?;
         let joined = vals.join(", ");

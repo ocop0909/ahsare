@@ -9,6 +9,7 @@ mod case_map;
 mod check_report;
 mod checker;
 mod desugar;
+mod effects;
 mod error;
 mod formatter;
 mod hints;
@@ -24,6 +25,7 @@ mod modules;
 pub mod packages;
 mod parser;
 mod run;
+pub mod stack;
 mod stdlib;
 mod tracer;
 mod ui;
@@ -83,3 +85,5 @@ mod v2_tests;
 
 #[cfg(test)]
 mod v4_tests;
+#[cfg(test)]
+mod v5_tests;

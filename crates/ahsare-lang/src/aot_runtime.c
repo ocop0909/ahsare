@@ -99,10 +99,10 @@ typedef struct AQty {
  * the fallbacks keep the runtime compilable on its own. */
 static int ahs_call_depth = 0;
 #ifndef AHS_MAX_CALL_DEPTH
-#define AHS_MAX_CALL_DEPTH 64
+#define AHS_MAX_CALL_DEPTH 1000
 #endif
 #ifndef AHS_MAX_LOOP_ITERATIONS
-#define AHS_MAX_LOOP_ITERATIONS 1000000
+#define AHS_MAX_LOOP_ITERATIONS 10000000
 #endif
 
 /* ---------------------------------------------------------------- errors & memory */
@@ -1462,6 +1462,66 @@ AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
     ahs_fail("Cannot index-assign into %s", ahs_type_name(*slot));
 }
 
+/* ---------------------------------------------------------------- lent arguments
+ *
+ * A function that changes a list, map or record it was given changes the caller's value
+ * (see effects.rs). Such a parameter is an `AV *`: the caller's own variable, element or
+ * field when the function cannot reach it in any other way, else a copy the caller checks
+ * and stores when the call returns. These helpers find the caller's place; they answer
+ * NULL, and never fail, for a value that is not a place of its own (a character of a
+ * String, a missing element). */
+
+AHS_FN AV *ahs_lend_index(AV *slot, AV i) {
+    size_t pos;
+    if (!slot) return NULL;
+    if (slot->tag == AT_LIST) {
+        int64_t len = (int64_t)slot->u.l->len, real;
+        if (i.tag != AT_INT) return NULL;
+        real = i.u.i < 0 ? len + i.u.i : i.u.i;
+        if (real < 0 || real >= len) return NULL;
+        ahs_own(slot);
+        return &slot->u.l->items[real];
+    }
+    if (slot->tag == AT_MAP) {
+        if (i.tag != AT_STR || !ahs_map_find(slot->u.m, i.u.s, &pos)) return NULL;
+        ahs_own(slot);
+        ahs_map_find(slot->u.m, i.u.s, &pos);
+        return &slot->u.m->vals[pos];
+    }
+    return NULL;
+}
+
+AHS_FN AV *ahs_lend_field(AV *slot, const char *field) {
+    size_t k;
+    if (!slot || slot->tag != AT_MODEL) return NULL;
+    for (k = 0; k < slot->u.d->n; k++)
+        if (!strcmp(slot->u.d->names[k], field)) {
+            ahs_own(slot);
+            return &slot->u.d->vals[k];
+        }
+    return NULL;
+}
+
+/* The very same list, map or record (a collection that has a second holder is copied
+ * before it is changed, so a kept holder shows whether a change happened). */
+static int ahs_same_collection(AV a, AV b) {
+    if (a.tag == AT_LIST || a.tag == AT_MAP || a.tag == AT_MODEL)
+        return a.tag == b.tag && a.u.rc == b.u.rc;
+    return a.tag == b.tag;
+}
+
+/* The function changed the copy it was given. */
+AHS_FN bool ahs_lend_changed(AV kept, AV back) { return !ahs_same_collection(back, kept); }
+
+/* Stores a changed copy in the caller's place, unless the call changed the place too. */
+AHS_FN void ahs_lend_back(AV *place, AV kept, AV back, const char *root, const char *fn) {
+    if (!place || !ahs_same_collection(*place, kept))
+        ahs_fail("`%s` was changed in two ways during the call of `%s` (through a parameter "
+                 "and by its own name, or through two parameters); change it in one way only",
+                 root, fn);
+    ahs_store(place, back);
+}
+
 /* ---------------------------------------------------------------- arithmetic */
 
 static AV ahs_repeat_str(AStr *s, AV n) {
@@ -1671,8 +1731,8 @@ AHS_FN int64_t ahs_range_bound(AV v) {
 AHS_FN AV ahs_range(AV a, AV b) {
     int64_t s = ahs_range_bound(a), e = ahs_range_bound(b), k;
     AV out;
-    if (e > s && (uint64_t)(e - s) > AHS_MAX_LOOP_ITERATIONS)
-        ahs_fail("Range size exceeds limit (%d)", AHS_MAX_LOOP_ITERATIONS);
+    if (e > s && (uint64_t)(e - s) > AHS_MAX_BUILT)
+        ahs_fail("Range size exceeds limit (%zu)", AHS_MAX_BUILT);
     out = ahs_list_new(e > s ? (size_t)(e - s) : 0);
     for (k = s; k < e; k++) ahs_list_push_move(out, ahs_int(k));
     return out;

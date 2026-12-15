@@ -25,6 +25,9 @@ use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
 struct ExecCtx<'a> {
     caps: CapabilityMask,
     fn_name: Option<&'a str>,
+    /// Lent parameters of the running function that its body also gives a new value
+    /// (see `effects.rs`); `None` in every function without one.
+    rebinds: Option<&'a HashSet<String>>,
 }
 
 impl<'a> ExecCtx<'a> {
@@ -32,6 +35,7 @@ impl<'a> ExecCtx<'a> {
         Self {
             caps: CapabilityMask(!0),
             fn_name: None,
+            rebinds: None,
         }
     }
 }
@@ -64,8 +68,12 @@ pub struct AhsareInterpreter {
     ui_actions: Vec<ButtonAction>,
     trace_events: Option<Vec<TraceEvent>>,
     eval_depth: usize,
+    /// Lowest native stack address this evaluation may reach (see [`crate::stack`]).
+    stack_floor: usize,
     /// The program's functions by name, shared so that a call does not copy the declaration.
     fn_table: HashMap<String, Arc<FnDecl>>,
+    /// What each function does to its arguments (`effects.rs`), by name.
+    fn_effects: HashMap<String, Arc<crate::effects::FnEffects>>,
     /// `false` until this interpreter has evaluated a `secret` expression or been handed a
     /// secret by its host. Until then no value can hold a secret, so the library skips the
     /// search for one inside each argument (which visits every element of a collection).
@@ -124,7 +132,9 @@ impl AhsareInterpreter {
             ui_actions: Vec::new(),
             trace_events: if enable_trace { Some(Vec::new()) } else { None },
             eval_depth: 0,
+            stack_floor: 0,
             fn_table: HashMap::new(),
+            fn_effects: HashMap::new(),
             secrets_seen: false,
         }
     }
@@ -209,6 +219,7 @@ impl AhsareInterpreter {
                 .entry(func.name.clone())
                 .or_insert_with(|| Arc::new(func.clone()));
         }
+        self.fn_effects = crate::effects::analyze(&program);
         std::mem::replace(&mut self.program, program)
     }
 
@@ -259,7 +270,7 @@ impl AhsareInterpreter {
         if !self.secrets_seen && args.iter().any(Value::contains_secret) {
             self.secrets_seen = true;
         }
-        self.eval_fn_depth(name, args, 0, ExecCtx::host())
+        self.eval_fn_depth(name, &mut args.to_vec(), 0, ExecCtx::host())
     }
 
     /// Evaluates all `view` / `ekran` declarations into a tree of [`UiNode`]s and records button actions.
@@ -357,10 +368,13 @@ impl AhsareInterpreter {
         self.trace_events.take().unwrap_or_default()
     }
 
+    /// Calls `name`. The argument values are moved into the call; when it ends, with a value
+    /// or an error, `args[i]` of every lent parameter (`effects.rs`) holds what the caller's
+    /// place gets back.
     fn eval_fn_depth(
         &mut self,
         name: &str,
-        args: &[Value],
+        args: &mut [Value],
         depth: usize,
         caller_ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
@@ -412,14 +426,19 @@ impl AhsareInterpreter {
             None
         };
 
+        let effects = self.fn_effects.get(name).filter(|e| e.lends_any()).cloned();
         let mut frame = HashMap::new();
-        for (p, arg) in func.params.iter().zip(args.iter()) {
-            frame.insert(p.name.clone(), arg.clone());
+        for (p, arg) in func.params.iter().zip(args.iter_mut()) {
+            frame.insert(p.name.clone(), std::mem::replace(arg, Value::Unit));
         }
         let mut scopes = vec![frame];
         let fn_ctx = ExecCtx {
             caps: func.capabilities,
             fn_name: Some(&func.name),
+            rebinds: effects
+                .as_deref()
+                .map(|e| &e.rebinds)
+                .filter(|r| !r.is_empty()),
         };
 
         let res = match self.exec_stmts(&func.body, &mut scopes, depth, fn_ctx) {
@@ -430,6 +449,18 @@ impl AhsareInterpreter {
             }
             Err(e) => Err(e),
         };
+
+        if let (Some(effects), Some(frame)) = (&effects, scopes.first_mut()) {
+            for (i, p) in func.params.iter().enumerate() {
+                if effects.lent[i] {
+                    // The value the parameter had when it was given a new one, else its last.
+                    let back = frame
+                        .remove(&detached_key(&p.name))
+                        .or_else(|| frame.remove(&p.name));
+                    args[i] = back.unwrap_or(Value::Unit);
+                }
+            }
+        }
 
         if let Some((idx, started)) = trace_slot {
             let elapsed_us = started.elapsed().as_micros() as u64;
@@ -687,6 +718,9 @@ impl AhsareInterpreter {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+                if scopes.len() == 1 {
+                    detach_lent(name, scopes, ctx);
+                }
                 if let Some(frame) = scopes.last_mut() {
                     frame.insert(name.clone(), val);
                 } else {
@@ -709,10 +743,14 @@ impl AhsareInterpreter {
                         && self.var_mut(name, scopes).is_some()
                     {
                         let rhs = self.eval_expr_ctx(right, scopes, depth, ctx)?;
+                        detach_lent(name, scopes, ctx);
                         return self.add_to_var(name, rhs, scopes);
                     }
                 }
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+                if !crate::effects::is_method_store_back(name, value) {
+                    detach_lent(name, scopes, ctx);
+                }
                 self.assign_var(name, val, scopes)?;
                 Ok(ControlFlow::Continue(None))
             }
@@ -720,6 +758,7 @@ impl AhsareInterpreter {
                 name, op, value, ..
             } => {
                 let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+                detach_lent(name, scopes, ctx);
                 if *op == CompoundOp::AddAssign {
                     return self.add_to_var(name, rhs, scopes);
                 }
@@ -1017,6 +1056,18 @@ impl AhsareInterpreter {
             return Err(LangError::RuntimeError(format!(
                 "Evaluation nesting too deep (limit is {MAX_EVAL_DEPTH})"
             )));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.eval_depth == 0 {
+                self.stack_floor = crate::stack::floor();
+            } else if crate::stack::here() < self.stack_floor {
+                return Err(LangError::RuntimeError(
+                    "Evaluation nesting too deep for this thread's stack (run the program with \
+                     the `ahsare` command, or see `ahsare_lang::stack`)"
+                        .into(),
+                ));
+            }
         }
         self.eval_depth += 1;
         Ok(())
@@ -1508,9 +1559,10 @@ impl AhsareInterpreter {
             depth,
             ctx,
         )?)?;
-        if e > s && (i128::from(e) - i128::from(s)) > MAX_LOOP_ITERATIONS as i128 {
+        if e > s && (i128::from(e) - i128::from(s)) > stdlib::MAX_BUILT_LEN as i128 {
             return Err(LangError::RuntimeError(format!(
-                "Range size exceeds limit ({MAX_LOOP_ITERATIONS})"
+                "Range size exceeds limit ({})",
+                stdlib::MAX_BUILT_LEN
             )));
         }
         let items = (s..e).map(Value::Int).collect();
@@ -1628,6 +1680,12 @@ impl AhsareInterpreter {
                 }
             }
         }
+        if is_user_fn && globals_override.is_none() && models_override.is_none() {
+            let effects = self.fn_effects.get(name).filter(|e| e.lends_any());
+            if let Some(effects) = effects.cloned() {
+                return self.eval_lending_call(name, args, &effects, scopes, depth, ctx);
+            }
+        }
         let mut eval_args = Vec::with_capacity(args.len());
         for arg in args {
             eval_args.push(self.eval_expr_inner(
@@ -1645,7 +1703,101 @@ impl AhsareInterpreter {
                 return Ok(res);
             }
         }
-        self.eval_fn_depth(name, &eval_args, depth + 1, ctx)
+        self.eval_fn_depth(name, &mut eval_args, depth + 1, ctx)
+    }
+
+    /// Calls a user function that changes values it is given (`effects.rs`): its place
+    /// arguments are lent to it. Kept out of [`Self::eval_call_expr`] so every other call
+    /// keeps its small native frame.
+    #[inline(never)]
+    fn eval_lending_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        effects: &crate::effects::FnEffects,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        depth: usize,
+        ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        // The caller's places lent to the function, by argument position.
+        let mut places: Vec<(usize, String, Vec<PlaceStep>)> = Vec::new();
+        let mut eval_args = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            let lent = effects.lent.get(i).copied().unwrap_or(false);
+            if lent && crate::effects::place_root(arg).is_some() {
+                // The index expressions of the place run once; its value is read as usual.
+                let (root, steps) = self.resolve_place(arg, scopes, depth, ctx)?;
+                let mut value = self.lookup_var(&root, scopes, None)?;
+                for step in &steps {
+                    value = match step {
+                        PlaceStep::Index(index) => eval_index(&value, index.clone())?,
+                        PlaceStep::Field(field) => field_of(&value, field)?,
+                    };
+                }
+                eval_args.push(value);
+                places.push((i, root, steps));
+                continue;
+            }
+            eval_args.push(self.eval_expr_ctx(arg, scopes, depth, ctx)?);
+        }
+        if !stdlib::is_stdlib_function(name) {
+            if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
+                return Ok(res);
+            }
+        }
+
+        // A place the function cannot reach in any other way is moved into the call, so the
+        // function changes it without a copy. One it can also reach (a script-level name it
+        // mentions, or a variable lent twice) keeps its value and gets the result afterwards.
+        let mut lent: Vec<(usize, String, Vec<PlaceStep>, Option<Value>)> = Vec::new();
+        let roots: Vec<String> = places.iter().map(|(_, root, _)| root.clone()).collect();
+        for (i, root, steps) in places {
+            let twice = roots.iter().filter(|r| **r == root).count() > 1;
+            let local = scopes.iter().any(|frame| frame.contains_key(&root));
+            let moved = !twice && (local || !effects.touches.contains(&root));
+            let ready = self.mutate_place(&root, &steps, scopes, false, |slot| {
+                if moved {
+                    *slot = Value::Unit;
+                }
+                Ok(())
+            });
+            // A value that is not a place of its own (a character of a String) is only given.
+            if ready.is_ok() {
+                let kept = (!moved).then(|| eval_args[i].clone());
+                lent.push((i, root, steps, kept));
+            }
+        }
+        let res = self.eval_fn_depth(name, &mut eval_args, depth + 1, ctx);
+        for (i, root, steps, kept) in lent {
+            let back = std::mem::replace(&mut eval_args[i], Value::Unit);
+            let Some(kept) = kept else {
+                // Moved in: the place gets its value back whatever happened in the call.
+                let stored = self.mutate_place(&root, &steps, scopes, false, |slot| {
+                    *slot = back;
+                    Ok(())
+                });
+                if res.is_ok() {
+                    stored?;
+                }
+                continue;
+            };
+            if res.is_err() || same_collection(&back, &kept) {
+                continue;
+            }
+            // The function changed its copy. The place takes it unless the call also changed
+            // the place itself, which would lose one of the two changes without a word.
+            let now = self.mutate_place(&root, &steps, scopes, false, |slot| Ok(slot.clone()));
+            if !now.is_ok_and(|now| same_collection(&now, &kept)) {
+                return Err(LangError::RuntimeError(format!(
+                    "`{root}` was changed in two ways during the call of `{name}` (through a parameter and by its own name, or through two parameters); change it in one way only"
+                )));
+            }
+            self.mutate_place(&root, &steps, scopes, false, |slot| {
+                *slot = back;
+                Ok(())
+            })?;
+        }
+        res
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1694,6 +1846,7 @@ impl AhsareInterpreter {
                 let default_ctx = ExecCtx {
                     caps: CapabilityMask::PURE,
                     fn_name: Some("<model default>"),
+                    rebinds: None,
                 };
                 let v = self.eval_expr_inner(
                     def_expr,
@@ -2175,6 +2328,42 @@ fn is_call_free(expr: &Expr) -> bool {
         | Expr::ListComp { .. }
         | Expr::Print { .. }
         | Expr::Secret { .. } => false,
+    }
+}
+
+/// `true` when `a` and `b` are the very same list, map or record (not merely equal ones): a
+/// collection someone else also holds is copied before it is changed, so a kept second
+/// holder shows whether a change happened.
+fn same_collection(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::List(x), Value::List(y)) => Arc::ptr_eq(x, y),
+        (Value::Map(x), Value::Map(y)) => Arc::ptr_eq(x, y),
+        (Value::Model { fields: x, .. }, Value::Model { fields: y, .. }) => Arc::ptr_eq(x, y),
+        // Any other value cannot be changed in place.
+        (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
+/// Frame key under which a lent parameter's value waits once the function gave the
+/// parameter a new one (no program name starts with this character).
+fn detached_key(param: &str) -> String {
+    format!("\u{1}{param}")
+}
+
+/// Before the running function gives its lent parameter `name` a new value: keeps the value
+/// the caller gets back, once (see `effects.rs`).
+fn detach_lent(name: &str, scopes: &mut [HashMap<String, Value>], ctx: ExecCtx<'_>) {
+    let Some(rebinds) = ctx.rebinds else { return };
+    if !rebinds.contains(name) || scopes[1..].iter().any(|f| f.contains_key(name)) {
+        return;
+    }
+    let key = detached_key(name);
+    if let Some(frame) = scopes.first_mut() {
+        if !frame.contains_key(&key) {
+            if let Some(value) = frame.get(name).cloned() {
+                frame.insert(key, value);
+            }
+        }
     }
 }
 

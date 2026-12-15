@@ -482,6 +482,23 @@ fn native_v4_programs_match_the_interpreter() {
 }
 
 #[test]
+fn native_v5_programs_match_the_interpreter() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for (src, expected) in crate::v5_tests::NATIVE_PROGRAMS {
+        let (ok, lines, stderr) = native_output(src);
+        assert!(ok && !stderr.contains("Sanitizer"), "{stderr}\n{src}");
+        assert_eq!(lines, *expected, "{src}");
+    }
+    for (src, root, callee) in crate::v5_tests::TWO_WAYS {
+        let (_, first) = native_result(src);
+        let message = crate::v5_tests::two_ways_message(root, callee);
+        assert_eq!(first, format!("error: {message}"), "{src}");
+    }
+}
+
+#[test]
 fn native_benchmark_tasks_match_expected_output() {
     if !native_toolchain_ready() {
         return;
@@ -619,8 +636,8 @@ fn resource_limits_match_the_interpreter_at_the_boundaries() {
     }
     for (src, err) in [
         (
-            "xs = 0..1000001\nprint(len(xs))\n",
-            "error: Range size exceeds limit (1000000)",
+            "xs = 0..10000001\nprint(len(xs))\n",
+            "error: Range size exceeds limit (10000000)",
         ),
         ("xs = [1] * 1000001\nys = [x for x in xs]\n", looped),
         ("xs = [1] * 1000001\nfor x in xs:\n    t = x\n", looped),
@@ -640,11 +657,11 @@ fn the_c_backends_compile_with_the_shared_limits() {
     let runtime = include_str!("aot_runtime.c");
     assert!(runtime.contains(&format!(
         "#define AHS_MAX_CALL_DEPTH {}",
-        crate::limits::MAX_CALL_DEPTH
+        crate::limits::NATIVE_PROFILE.0
     )));
     assert!(runtime.contains(&format!(
         "#define AHS_MAX_LOOP_ITERATIONS {}",
-        crate::limits::MAX_LOOP_ITERATIONS
+        crate::limits::NATIVE_PROFILE.1
     )));
 }
 

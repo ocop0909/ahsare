@@ -612,6 +612,12 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
     }
     // A name the program simply forgot keeps the general note.
     assert!(diagnostic("print(totl)\n").contains("= note: ensure the identifier is declared"));
+    // A name set in a block and read after it: the hint names the block's line.
+    let shown = diagnostic("x = 5\nif x > 3:\n    only = 1\nprint(only)\n");
+    assert!(
+        shown.contains("inside an indented block (line 3)"),
+        "{shown}"
+    );
     // The JSON report gives the same help.
     let report = crate::check_report("x = True\n", "main.ahs");
     assert_eq!(report["ok"], false);
