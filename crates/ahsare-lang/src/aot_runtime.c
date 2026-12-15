@@ -269,6 +269,13 @@ AHS_FN AHS_NORETURN void ahs_loop_limit(void) {
     ahs_fail("Loop iteration limit (%d) exceeded", AHS_MAX_LOOP_ITERATIONS);
 }
 
+/* A function used a script-level name before the statement binding it ran. A handler sees the
+   interpreter's message for a caught error, an uncaught one prints its diagnostic line. */
+AHS_FN AHS_NORETURN void ahs_unknown_symbol(const char *name) {
+    if (ahs_try_top) ahs_fail("Unknown symbol: %s", name);
+    ahs_fail("unknown symbol `%s`", name);
+}
+
 AHS_FN void ahs_enter_call(const char *name) {
     if (++ahs_call_depth > AHS_MAX_CALL_DEPTH)
         ahs_fail("Maximum call depth (%d) exceeded calling `%s`", AHS_MAX_CALL_DEPTH, name);

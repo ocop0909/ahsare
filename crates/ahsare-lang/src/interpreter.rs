@@ -55,6 +55,9 @@ enum ControlFlow {
 pub struct AhsareInterpreter {
     program: Program,
     vars: BTreeMap<String, Value>,
+    /// Names bound by the script's own statements outside any block. Functions read them
+    /// (and update them in place) after their locals and before the declared globals.
+    script: HashMap<String, Value>,
     tables: BTreeMap<String, Vec<Value>>,
     logs: Vec<String>,
     ui_actions: Vec<ButtonAction>,
@@ -104,6 +107,7 @@ impl AhsareInterpreter {
                 top_stmts: Vec::new(),
             },
             vars: BTreeMap::new(),
+            script: HashMap::new(),
             tables: BTreeMap::new(),
             logs: Vec::new(),
             ui_actions: Vec::new(),
@@ -146,7 +150,8 @@ impl AhsareInterpreter {
         interp.vars = init_vars;
 
         if !top_stmts.is_empty() {
-            let mut scopes = vec![HashMap::new()];
+            // No frame of its own: what the script binds outside a block goes to `script`.
+            let mut scopes = Vec::new();
             let _ = interp.exec_stmts(&top_stmts, &mut scopes, 0, host_ctx)?;
         }
 
@@ -653,7 +658,7 @@ impl AhsareInterpreter {
                 if let Some(frame) = scopes.last_mut() {
                     frame.insert(name.clone(), val);
                 } else {
-                    self.vars.insert(name.clone(), val);
+                    self.script.insert(name.clone(), val);
                 }
                 Ok(ControlFlow::Continue(None))
             }
@@ -1672,10 +1677,13 @@ impl AhsareInterpreter {
             }
             match found {
                 Some(slot) => slot,
-                None => self
-                    .vars
-                    .get_mut(root)
-                    .ok_or_else(|| LangError::UnknownSymbol(root.to_string()))?,
+                None => match self.script.get_mut(root) {
+                    Some(slot) => slot,
+                    None => self
+                        .vars
+                        .get_mut(root)
+                        .ok_or_else(|| LangError::UnknownSymbol(root.to_string()))?,
+                },
             }
         };
 
@@ -1841,6 +1849,11 @@ impl AhsareInterpreter {
                 return Ok(val.clone());
             }
         }
+        if globals_override.is_none() {
+            if let Some(val) = self.script.get(name) {
+                return Ok(val.clone());
+            }
+        }
         let globals = globals_override.unwrap_or(&self.vars);
         if let Some(val) = globals.get(name) {
             return Ok(val.clone());
@@ -1859,6 +1872,10 @@ impl AhsareInterpreter {
                 *slot = val;
                 return Ok(());
             }
+        }
+        if let Some(slot) = self.script.get_mut(name) {
+            *slot = val;
+            return Ok(());
         }
         if let Some(slot) = self.vars.get_mut(name) {
             *slot = val;

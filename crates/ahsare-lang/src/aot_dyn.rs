@@ -88,6 +88,10 @@ struct Emitter<'p> {
     /// Enclosing loops, innermost last: `(frames.len(), try_stack.len())` just outside the
     /// loop body, which is what `break` and `continue` unwind to.
     loop_stack: Vec<(usize, usize)>,
+    /// Names bound by the script's statements (not declared globals), with the C flag that
+    /// records whether the binding has run: a function reading one earlier fails as the
+    /// interpreter does.
+    script_flags: HashMap<String, String>,
     /// Source line of the statement being validated or emitted (for diagnostics).
     cur_line: std::cell::Cell<usize>,
 }
@@ -129,6 +133,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         fn_mark: String::new(),
         try_stack: Vec::new(),
         loop_stack: Vec::new(),
+        script_flags: HashMap::new(),
         cur_line: std::cell::Cell::new(1),
     };
     em.validate_program()?;
@@ -190,6 +195,11 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     global_names.sort();
     for g in global_names {
         let _ = writeln!(out, "static AV {g};");
+    }
+    let mut flags: Vec<&String> = em.script_flags.values().collect();
+    flags.sort();
+    for f in flags {
+        let _ = writeln!(out, "static bool {f};");
     }
     for (id, _) in &em.literals {
         let _ = writeln!(out, "static AV {id};");
@@ -478,9 +488,14 @@ impl<'p> Emitter<'p> {
             .iter()
             .map(|g| g.name.clone())
             .collect();
+        let declared: HashSet<&String> = self.program.globals.iter().map(|g| &g.name).collect();
         for stmt in &self.program.top_stmts {
             if let Stmt::Let { name, .. } = stmt {
                 names.push(name.clone());
+                if !declared.contains(name) {
+                    self.script_flags
+                        .insert(name.clone(), format!("gs_{}", c_safe(name)));
+                }
             }
         }
         for name in names {
@@ -585,6 +600,22 @@ impl<'p> Emitter<'p> {
             .get(name)
             .cloned()
             .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))
+    }
+
+    /// [`Self::lookup`] for a use of the variable. Inside a function a script-level name may
+    /// not be bound yet (the function was called above the statement that binds it), which
+    /// is the interpreter's `unknown symbol` error.
+    fn lookup_bound(&mut self, name: &str) -> Result<String, LangError> {
+        let local = self.frames.iter().any(|f| f.vars.contains_key(name));
+        if self.in_function && !local {
+            if let Some(flag) = self.script_flags.get(name).cloned() {
+                let lit = self.literal(name);
+                self.line(&format!(
+                    "if (!{flag}) ahs_unknown_symbol({lit}.u.s->data);"
+                ));
+            }
+        }
+        self.lookup(name)
     }
 
     fn push_frame(&mut self) {
@@ -769,6 +800,9 @@ impl<'p> Emitter<'p> {
                     let v = self.emit_expr(value)?;
                     self.line(&format!("ahs_store(&{cname}, {v});"));
                     self.close();
+                    if let Some(flag) = self.script_flags.get(name).cloned() {
+                        self.line(&format!("{flag} = true;"));
+                    }
                 } else {
                     // The value is computed before the new name becomes visible.
                     let next = self.next_id + 1;
@@ -787,18 +821,18 @@ impl<'p> Emitter<'p> {
                 }
             }
             Stmt::Assign { name, value, .. } => {
-                let cname = self.lookup(name)?;
                 self.open();
                 let v = self.emit_expr(value)?;
+                let cname = self.lookup_bound(name)?;
                 self.line(&format!("ahs_store(&{cname}, {v});"));
                 self.close();
             }
             Stmt::CompoundAssign {
                 name, op, value, ..
             } => {
-                let cname = self.lookup(name)?;
                 self.open();
                 let v = self.emit_expr(value)?;
+                let cname = self.lookup_bound(name)?;
                 let r = self.owned(&format!(
                     "ahs_arith('{}', {cname}, {v})",
                     compound_char(*op)
@@ -1056,7 +1090,7 @@ impl<'p> Emitter<'p> {
     /// Index expressions inside the place are evaluated first, innermost first.
     fn emit_place(&mut self, expr: &Expr) -> Result<String, LangError> {
         match expr {
-            Expr::Var(name, _) => Ok(format!("&{}", self.lookup(name)?)),
+            Expr::Var(name, _) => Ok(format!("&{}", self.lookup_bound(name)?)),
             Expr::Index { target, index, .. } => {
                 let inner = self.emit_place(target)?;
                 let i = self.emit_expr(index)?;
@@ -1117,7 +1151,7 @@ impl<'p> Emitter<'p> {
                 Ok(self.owned(&format!("ahs_sb_finish(&{sb})")))
             }
             Expr::Var(name, _) => {
-                let c = self.lookup(name)?;
+                let c = self.lookup_bound(name)?;
                 Ok(self.owned(&format!("ahs_retain({c})")))
             }
             Expr::Unary { op, expr, .. } => {

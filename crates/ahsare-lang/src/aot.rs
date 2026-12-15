@@ -559,6 +559,13 @@ fn validate_aot_subset(program: &Program) -> Result<(), LangError> {
             "AOT C99 does not yet support `model` / `yapı` struct declarations".into(),
         ));
     }
+    let script = crate::desugar::script_level_names(program);
+    if crate::desugar::functions_use_script_names(program, &script) {
+        return Err(LangError::RuntimeError(
+            "AOT C99 typed backend: a function uses a name bound by the script's statements"
+                .into(),
+        ));
+    }
     for g in &program.globals {
         validate_expr_subset(&g.init, user_fns)?;
     }

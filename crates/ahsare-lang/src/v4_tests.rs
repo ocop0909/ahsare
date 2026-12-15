@@ -106,7 +106,93 @@ için i içinde 0..10:
     toplam += i
 print(toplam)
 "#,
+    // Script-level names inside functions: read, updated in place, assigned when declared
+    // with `var`; a plain assignment in a function is a local; a name read before the
+    // statement binding it ran is an error `try` can catch.
+    r#"LIMIT = 10
+names = ["a"]
+print(LIMIT)
+var hits = 0
+step = 2
+fn over(x) = x > LIMIT
+fn add(n):
+    names.push(n)
+    hits = hits + 1
+fn bump():
+    step += 1
+    names[0] = "A"
+fn total_of(xs):
+    total = 0
+    for x in xs:
+        total += x
+    return total
+fn peek() = total
+fn early() = later + 1
+try:
+    print(early())
+except e:
+    print(e)
+add("b")
+bump()
+total = total_of([1, 2, 3])
+later = 5
+print(over(11), names, hits, step, total, peek(), early())
+fn main():
+    add("c")
+    print(names, hits, peek())
+"#,
+    "fn f():\n    return later\nprint(1)\nf()\nlater = 2\n",
 ];
+
+#[test]
+fn script_level_names_are_visible_in_functions() {
+    assert_eq!(
+        out(NATIVE_PROGRAMS[3]),
+        [
+            "10",
+            "Unknown symbol: later",
+            "true [\"A\", \"b\"] 1 3 6 6 6"
+        ]
+    );
+    assert!(err(NATIVE_PROGRAMS[4]).contains("later"));
+}
+
+#[test]
+fn an_update_that_would_only_make_a_local_is_rejected() {
+    let e = err("count = 0\nfn bump():\n    count = count + 1\nbump()\n");
+    assert!(e.contains("makes a new local variable"), "{e}");
+    assert!(e.contains("count += ..."), "{e}");
+    // With `var` the assignment updates the script's variable; a parameter or an earlier
+    // local of that name is an ordinary local.
+    assert_eq!(
+        out("print(0)\nvar count = 0\nfn bump():\n    count = count + 1\nbump()\nbump()\nprint(count)\n"),
+        ["0", "2"]
+    );
+    assert_eq!(
+        out("n = 5\nfn f(n):\n    n = n + 1\n    return n\nfn g():\n    n = 1\n    n = n + 1\n    return n\nprint(f(1), g(), n)\n"),
+        ["2 2 5"]
+    );
+}
+
+#[test]
+fn a_secret_bound_by_the_script_is_still_tracked_inside_functions() {
+    let e = err("k = secret(\"abc\")\nfn leak():\n    print(k)\nleak()\n");
+    assert!(e.to_lowercase().contains("secret"), "{e}");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn function_compilers_leave_script_level_names_to_the_other_engines() {
+    let src = "LIMIT = 10\nfn over(x):\n    return x > LIMIT\nprint(over(11))\n";
+    assert!(!crate::aot::typed_backend_accepts(src));
+    assert!(matches!(
+        crate::jit::jit_run(src, "t.ahs"),
+        Ok(crate::jit::JitOutcome::Unsupported(_))
+    ));
+    // A local or parameter of the same name does not count.
+    let src = "n = 10\nfn sq(n):\n    return n * n\nfn two():\n    let n = 2\n    return n\nprint(sq(n) + two())\n";
+    assert!(crate::aot::typed_backend_accepts(src));
+}
 
 #[test]
 fn native_programs_run_on_the_interpreter() {
