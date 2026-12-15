@@ -1,0 +1,4 @@
+run a, 3 left
+run x, 2 left
+run b, 1 left
+run d, 0 left

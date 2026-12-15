@@ -176,5 +176,7 @@ jobs:
         run: python scripts/test_token_bench.py
       - name: Run every solution, check formatting and the committed RESULTS.md
         run: python scripts/token_bench.py --check-format --check
+      - name: Before and after the 0.4 additions, outputs and the committed RESULTS.md
+        run: python scripts/v4_bench.py --check
       - name: Append token results to GitHub Step Summary
         run: cat bench/tokens/RESULTS.md >> "$GITHUB_STEP_SUMMARY"

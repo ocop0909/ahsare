@@ -109,6 +109,8 @@ The sessions surfaced these gaps. [AGENT_GUIDE.md](AGENT_GUIDE.md) now states th
 - **Loop limit.** One agent noted that a `for` loop stops at 100000 iterations, so a readings file longer than that fails. This is the documented limit of every engine.
 - **String sort order.** Three agents porting the JavaScript task could not tell how Ahsare sorts strings. Ahsare sorts by code point, as Python does. JavaScript sorts by UTF-16 unit, and the two differ outside the Basic Multilingual Plane.
 
+After this pilot the language changed ([DESIGN_V4.md](DESIGN_V4.md)): `break` and `continue` exist, and the loop limit is 1000000 iterations. The pilot has not been run again, so the numbers on this page describe the language as it was.
+
 ## Limits
 
 - **Ceiling.** All 48 sessions succeeded, so success rates tell the arms apart not at all. A real study needs harder tasks, longer programs and changes to larger existing code.

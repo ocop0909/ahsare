@@ -46,7 +46,7 @@ pub fn print_help() {
     );
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
-                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces"
+                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)"
     );
     println!(
         "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)"

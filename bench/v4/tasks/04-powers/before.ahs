@@ -1,0 +1,7 @@
+fn power(b, n):
+    r = b / b
+    repeat n: r = r * b
+    return r
+for n in [2,10,20]: "2^{n} = {power(2, n)}"
+v = 1000 * power(1.05,10)
+"{float(int(v * 100 + 0.5)) / 100}"

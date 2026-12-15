@@ -1,0 +1,7 @@
+hits = 0
+log = []
+fn visit(page):
+    hits += 1
+    log.push(page)
+for ["home", "docs", "home"]: visit(it)
+"{hits} visits, last {log[-1]}"

@@ -1,0 +1,107 @@
+# Ahsare Quick Reference
+
+Everything an agent needs to write a first correct Ahsare program, on one page. `ahsare guide` prints this file. The program below is run by the test suite and prints exactly the lines listed under `# output:`. The full rules are in [SPECIFICATION.md](SPECIFICATION.md); the workflow is in [AGENT_GUIDE.md](AGENT_GUIDE.md).
+
+```ahsare
+# Blocks are indented after `:` as in Python. `#` starts a comment.
+# A line that is only a value prints it; print(a, b) prints too.
+n = 17                          # assigning declares; names are block-scoped
+n / 5                           # Int / Int truncates toward zero
+float(n) / 5
+n % 5 == 2 and not n > 20       # and / or / not, true / false
+2 ** 10
+"n is {n}, twice is {n * 2}"    # strings interpolate, with no prefix
+
+half(x) = x / 2                 # one-line function
+fn sign(x):                     # a block function returns with `return`
+    if x < 0:
+        return -1
+    elif x == 0:
+        return 0
+    return 1
+"{half(9)} {sign(-3)} {9.half}"  # f(x) can be written x.f
+
+xs = [5, 3, 8]
+xs.push(1)                      # also insert(i, v), remove(v), pop(), pop(i), sort(), reverse()
+"{xs} {xs.len} {xs[0]} {xs[-1]} {xs[1..3]} {xs.sorted} {xs.sum} {max(xs)} {3 in xs}"
+[x * x for x in xs if x > 2]
+xs where it > 4                 # `it` is the element
+
+m = {"a": 1}                    # map keys are strings
+m["b"] = 2
+"{m} {m.keys} {m["z"] else 0} {m.contains("a")}"
+for key, value in m: "{key}={value}"
+
+total = 0
+for i in 0..10:                 # 0..10 excludes 10; `1 to 10` and 0..=10 include it
+    if i == 7: break
+    if i.odd: continue
+    total += i
+while total > 20: total -= 9
+total
+
+s = " Ada,Lovelace "
+"{s.trim.split(",")} {s.trim.upper} {s.contains("Love")} {"a-b".replace("-", "+")} {"abc"[0..2]}"
+"{int("42") + 1} {str(4) + "2"} {round(3.14159, 2)} {round(2.5)} {sqrt(16.0)} {abs(-3)}"
+
+"{10 / 0 else "no result"}"       # `a else b`: b when a fails
+try:
+    raise "bad input"           # an error is a message
+except e:
+    "caught: {e}"
+
+model Point(x, y)               # a record
+p = Point(3, 4)
+p.x = 10
+"{p.x + p.y} {type(p)} {type(1.5)} {type("a")}"
+# output:
+# 3
+# 3.4
+# true
+# 1024
+# n is 17, twice is 34
+# 4 -1 4
+# [5, 3, 8, 1] 4 5 1 [3, 8] [1, 3, 5, 8] 17 8 true
+# [25, 9, 64]
+# [5, 8]
+# {"a": 1, "b": 2} ["a", "b"] 0 true
+# a=1
+# b=2
+# 12
+# ["Ada", "Lovelace"] ADA,LOVELACE true a+b ab
+# 43 42 3.14 3 4 3
+# no result
+# caught: bad input
+# 14 Point Float String
+```
+
+## Coming from Python
+
+| Python | Ahsare |
+| --- | --- |
+| `def f(x):` | `fn f(x):`, or `f(x) = ...` on one line |
+| `True`, `False`, `None` | `true`, `false`; a missing value is an error, handled with `else` |
+| `f"{x}"` | `"{x}"` |
+| `7 // 2` | `7 / 2` (Int / Int truncates); `//` starts a comment, like `#` |
+| `len(xs)`, `xs.append(v)` | `xs.len`, `xs.push(v)` |
+| `range(n)`, `range(a, b)` | `0..n`, `a..b` |
+| `d.get(k, default)` | `d[k] else default` |
+| `x if c else y` | the same |
+| `lambda x: x * 2`, `map`, `filter` | `[x * 2 for x in xs]`, `xs where it > 0` |
+| `class P:` with fields | `model P(x, y)` and plain functions that take a `P` |
+| `try` / `except E as e` | `try:` / `except e:` (one kind of error, `e` is its message), or `value else fallback` |
+| `x: int = 3` | `let x: Int = 3` (`Int`, `Float`, `Bool`, `String`) |
+| `global count` | not needed: `count += 1` in a function updates the script's `count` |
+| `import m` | `import "m"` (a file path; see the specification) |
+
+Functions have no default arguments and are not values. A loop stops with an error after 1000000 iterations, and calls nest 64 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
+
+## Checking a program
+
+```text
+ahsare check file.ahs --json    # every error at once, with a `help` field for each
+ahsare run file.ahs             # an uncaught error names its line
+ahsare fmt file.ahs             # canonical layout
+```
+
+When a name or spelling from another language is used, the error says what Ahsare writes instead.

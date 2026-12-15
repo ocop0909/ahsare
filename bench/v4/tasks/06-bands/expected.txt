@@ -1,0 +1,3 @@
+-3.3: cold, about -3
+18.4: mild, about 18
+41.1: hot, about 41

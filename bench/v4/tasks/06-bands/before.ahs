@@ -1,0 +1,9 @@
+fn round1(t):
+    s = 1 if t >= 0 else -1
+    return s * float(int(t * s * 10 + 0.5)) / 10
+fn nearest(t):
+    s = 1 if t >= 0 else -1
+    return s * int(t * s + 0.5)
+for t in [-3.26,18.44,41.06]:
+    band = "cold" if t < 0 else "mild" if 0 <= t and t < 30 else "hot"
+    "{round1(t)}: {band}, about {nearest(t)}"

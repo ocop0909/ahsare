@@ -164,7 +164,42 @@ Ayse: 150
 speed: 12.5 Meter/Second
 ```
 
-The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose examples are run by the test suite, and the design and measurements in [docs/DESIGN_V2.md](docs/DESIGN_V2.md). The Python-style forms (`fn`, `print`, `let`, `if`/`elif`, comprehensions) still work, and Turkish keywords are first-class (`işlev`, `eğer`, `için`, `yaz`).
+Ordinary control flow and state read the way a Python-trained model writes them:
+
+```ahsare
+total = 0
+seen = []
+fn note(x):
+    seen.push(x)        # a function updates the script's variables: no `global`
+    total += x
+
+for i in 1..100:
+    if i % 2 == 0: continue
+    if i > 7: break
+    note(i)
+print(total, seen, 2 ** 10, 1 < total < 20, not 9 in seen)
+seen.insert(0, 0)
+seen.remove(5)
+print(seen, seen[0..2], round(2.5), round(3.14159, 2))
+```
+
+It prints `16 [1, 3, 5, 7] 1024 true true` and `[0, 1, 3, 7] [0, 1] 3 3.14`. A habit from another language gets the Ahsare spelling in the error, and an uncaught error names its line:
+
+```text
+error: Expected end of line, found Ident("area"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line
+  --> main.ahs:1
+   |
+ 1 | def area(w, h):
+   | ^^^
+error: unknown symbol `True`
+  --> main.ahs:1
+   |
+ 1 | x = True
+   | ^^^
+   = help: write `true` / `false` in lower case (`doğru` / `yanlış`)
+```
+
+The whole syntax on one page, as one program the test suite runs, is [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md) (`ahsare guide` prints it). The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose examples are run by the test suite, and the design and measurements in [docs/DESIGN_V2.md](docs/DESIGN_V2.md) and [docs/DESIGN_V4.md](docs/DESIGN_V4.md). The Python-style forms (`fn`, `print`, `let`, `if`/`elif`, comprehensions) still work, and Turkish keywords are first-class (`işlev`, `eğer`, `için`, `yaz`).
 
 ## What is in the box
 
@@ -191,6 +226,11 @@ The full rules are in [docs/SPECIFICATION.md](docs/SPECIFICATION.md), whose exam
   - Listelerde eleman bazında aritmetik, `csv` ve `a @ b` matris çarpımı var.
   - Kaydı güncelleyen metotlu `model`ler var.
   - Türkçe anahtar sözcükler tam desteklenir.
+  - Döngüden çıkış ve atlama (`kır` / `break`, `devam` / `continue`), boş blok (`geç` / `pass`), `**` üs alma, `a < b < c` zincirleme karşılaştırma, `*=`, `/=`, `%=`, `0..=n` ve `1e3` var.
+  - Fonksiyonlar betiğin değişkenlerini `global` yazmadan okur ve `sayac += 1` ile günceller.
+  - Listelerde `insert`, `remove`, `pop(i)`, `count` ve `xs[a..b]` dilimleri; `round`, `floor`, `ceil`, `sqrt`, `pow` var.
+  - Başka dillerden gelen alışkanlıklar (`def`, `True`, `None`, `xs.length`, `lambda`, `x++`) hata iletisinde Ahsare yazımıyla karşılanır; yakalanmayan hata satır numarasını söyler.
+  - Tek sayfalık başvuru: [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md) (`ahsare guide` yazdırır, testlerde çalıştırılır).
 - **Güvence:**
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
   - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, iç içe `it` ve yazım hatası uyarıları.
@@ -248,6 +288,7 @@ cargo build --release -p ahsare-cli
 | `ahsare build <file.ahs> -o <out>` | Compiles to a standalone native binary through C99 and `clang -O3 -g`. |
 | `ahsare fmt <file.ahs> [--write]` / `ahsare repl` / `ahsare trace <file.ahs>` | Canonical formatter, interactive REPL, and a run with a call tree and per-call timing. |
 | `ahsare profile` | Prints the execution limits every engine enforces. |
+| `ahsare guide` | Prints the one-page language reference ([docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md)): one runnable program and a Python-to-Ahsare table. |
 | `ahsare pkg init\|add\|tree\|lock` | Local path packages: an `ahsare.toml` manifest and an `ahsare.lock` with content hashes. |
 | `ahsare tokenize <tokenizer.json> "text"` | Encodes text with a Hugging Face `tokenizer.json` and shows the IDs, pieces and round trip. |
 | `ahsare kernel-check <file.ahs>` | Verifies symbolic shapes, lowers to the IR and prints a **per-backend support list** (reference / C99 / WGSL / CUDA), plus a heuristic token estimate, compared with PyTorch only when the kernel computes the reference FFN. |

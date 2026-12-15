@@ -29,6 +29,10 @@ mod tracer;
 mod ui;
 mod value;
 
+/// The one-page language reference `ahsare guide` prints (docs/QUICK_REFERENCE.md). Its
+/// program is run by the test suite and prints what the page says.
+pub const QUICK_REFERENCE: &str = include_str!("quick_reference.md");
+
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
 pub use aot::{compile_general_native, emit_general_c99, AotBuildReport, NativeBackend};
 pub use check_report::{
