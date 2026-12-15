@@ -1845,6 +1845,69 @@ AHS_FN AV ahs_f_gcd_lcm(AV a, AV b, int is_lcm) {
     return ahs_int((int64_t)r);
 }
 
+/* `round` (mode 0), `floor` (1) and `ceil` (2): the nearest whole number as an Int. */
+AHS_FN AV ahs_f_whole(AV v, int mode) {
+    const char *name = mode == 0 ? "round" : mode == 1 ? "floor" : "ceil";
+    double whole;
+    if (v.tag == AT_INT) return v;
+    if (v.tag != AT_FLOAT) ahs_fail("`%s` expects a number, found %s", name, ahs_type_name(v));
+    whole = mode == 0 ? round(v.u.f) : mode == 1 ? floor(v.u.f) : ceil(v.u.f);
+    if (!isfinite(whole) || whole < -9223372036854775808.0 || whole >= 9223372036854775808.0)
+        ahs_fail("`%s` result does not fit in Int", name);
+    return ahs_int((int64_t)whole);
+}
+
+/* `round(x, places)`: scale, round half away from zero, unscale; the same exact IEEE steps
+ * as the interpreter. */
+AHS_FN AV ahs_f_round_places(AV x, AV places) {
+    static const double pow10[16] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                     1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    volatile double scaled;
+    if (places.tag != AT_INT || places.u.i < 0 || places.u.i > 15)
+        ahs_fail("`round` places must be an Int from 0 to 15");
+    if (x.tag == AT_INT) return x;
+    if (x.tag != AT_FLOAT) ahs_fail("`round` expects a number, found %s", ahs_type_name(x));
+    scaled = x.u.f * pow10[places.u.i];
+    if (!isfinite(scaled)) return x;
+    return ahs_float(round(scaled) / pow10[places.u.i]);
+}
+
+AHS_FN AV ahs_f_sqrt(AV v) {
+    double x;
+    if (!ahs_is_num(v)) ahs_fail("`sqrt` expects a number, found %s", ahs_type_name(v));
+    x = ahs_num(v);
+    if (x < 0.0) ahs_fail("`sqrt` of a negative number");
+    return ahs_float(sqrt(x));
+}
+
+/* `base ** exponent`: exact for two Ints (by squaring, as the interpreter does), a Float
+ * otherwise. */
+AHS_FN AV ahs_f_pow(AV base, AV exponent) {
+    double b, e, result;
+    if (base.tag == AT_INT && exponent.tag == AT_INT) {
+        int64_t acc = 1, sq = base.u.i, n = exponent.u.i;
+        if (n < 0)
+            ahs_fail("`**` with two Ints needs an exponent of 0 or more; use a Float base for a "
+                     "negative power (`2.0 ** -1`)");
+        while (n > 0) {
+            if ((n & 1) && __builtin_mul_overflow(acc, sq, &acc)) ahs_fail("Integer overflow");
+            n >>= 1;
+            if (n > 0 && __builtin_mul_overflow(sq, sq, &sq)) ahs_fail("Integer overflow");
+        }
+        return ahs_int(acc);
+    }
+    if (!(base.tag == AT_INT || base.tag == AT_FLOAT) ||
+        !(exponent.tag == AT_INT || exponent.tag == AT_FLOAT))
+        ahs_fail("Cannot apply `**` to %s and %s", ahs_type_name(base), ahs_type_name(exponent));
+    b = base.tag == AT_INT ? (double)base.u.i : base.u.f;
+    e = exponent.tag == AT_INT ? (double)exponent.u.i : exponent.u.f;
+    if (b == 0.0 && e < 0.0) ahs_fail("Division by zero");
+    result = pow(b, e);
+    if (isnan(result))
+        ahs_fail("`**` has no real result for a negative base with a fractional exponent");
+    return ahs_float(result);
+}
+
 AHS_FN AV ahs_f_counts(AV v) {
     AV items = ahs_iter(v), out = ahs_map_new();
     size_t k, pos;

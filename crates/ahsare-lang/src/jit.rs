@@ -1058,10 +1058,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
                 if cur.ty != Ty::Int || rhs.ty != Ty::Int {
                     return unsup("compound assignment on a non-integer");
                 }
-                let bin = match op {
-                    CompoundOp::AddAssign => BinOp::Add,
-                    CompoundOp::SubAssign => BinOp::Sub,
-                };
+                let bin = op.bin_op();
                 let r = self.arith(bin, cur, rhs);
                 self.write_slot(slot, r.v);
             }

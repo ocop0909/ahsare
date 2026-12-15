@@ -793,7 +793,9 @@ fn block_uses_script_names(
                 index,
                 value,
                 ..
-            } => [target, index, value].iter().any(|e| expr(e, script, scopes)),
+            } => [target, index, value]
+                .iter()
+                .any(|e| expr(e, script, scopes)),
             Stmt::FieldAssign { target, value, .. } => {
                 expr(target, script, scopes) || expr(value, script, scopes)
             }

@@ -35,8 +35,26 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     "csv",
     "matmul",
     "type",
+    "round",
+    "floor",
+    "ceil",
+    "sqrt",
+    "pow",
     UNPACK_FN,
     PAIRS_FN,
+    POW_FN,
+];
+
+/// Internal name the parser gives `a ** b`, so a program's own `pow` never changes the
+/// operator.
+pub(crate) const POW_FN: &str = "__pow";
+
+/// Most decimal places `round(x, places)` accepts; a Float holds about 15 to 17 digits.
+pub(crate) const MAX_ROUND_PLACES: i64 = 15;
+
+/// `10 ** k` for every accepted number of places; each is an exact Float.
+const POWERS_OF_TEN: [f64; MAX_ROUND_PLACES as usize + 1] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
 ];
 
 /// Internal helper the parser wraps around the iterable of `for a, b in xs:`: a map becomes
@@ -330,6 +348,86 @@ fn parse_float(s: &str) -> Result<Value, LangError> {
     }
 }
 
+/// `round(x, places)`: `x` to that many decimal places, halves away from zero. The result
+/// is computed with exact IEEE steps (scale, round, unscale), so every engine and platform
+/// gives the same Float.
+fn round_places(x: &Value, places: &Value) -> Result<Value, LangError> {
+    let places = match places {
+        Value::Int(p) if (0..=MAX_ROUND_PLACES).contains(p) => *p,
+        _ => {
+            return Err(err(format!(
+                "`round` places must be an Int from 0 to {MAX_ROUND_PLACES}"
+            )))
+        }
+    };
+    match x {
+        Value::Int(n) => Ok(Value::Int(*n)),
+        Value::Float(f) => {
+            let scale = POWERS_OF_TEN[places as usize];
+            let scaled = f * scale;
+            if !scaled.is_finite() {
+                return Ok(Value::Float(*f));
+            }
+            Ok(Value::Float(scaled.round() / scale))
+        }
+        other => Err(err(format!(
+            "`round` expects a number, found {}",
+            type_name(other)
+        ))),
+    }
+}
+
+/// `base ** exponent`. Two Ints give an exact Int (or an overflow error); anything with a
+/// Float gives a Float.
+fn power(base: &Value, exponent: &Value) -> Result<Value, LangError> {
+    let (b, e) = match (base, exponent) {
+        (Value::Int(b), Value::Int(e)) => {
+            if *e < 0 {
+                return Err(err(
+                    "`**` with two Ints needs an exponent of 0 or more; use a Float base for a negative power (`2.0 ** -1`)",
+                ));
+            }
+            return int_power(*b, *e).map(Value::Int);
+        }
+        (Value::Int(b), Value::Float(e)) => (*b as f64, *e),
+        (Value::Float(b), Value::Int(e)) => (*b, *e as f64),
+        (Value::Float(b), Value::Float(e)) => (*b, *e),
+        (l, r) => {
+            return Err(err(format!(
+                "Cannot apply `**` to {} and {}",
+                type_name(l),
+                type_name(r)
+            )))
+        }
+    };
+    if b == 0.0 && e < 0.0 {
+        return Err(err("Division by zero"));
+    }
+    let result = b.powf(e);
+    if result.is_nan() {
+        return Err(err(
+            "`**` has no real result for a negative base with a fractional exponent",
+        ));
+    }
+    Ok(Value::Float(result))
+}
+
+/// Exact integer power by squaring; the C runtime runs the same steps.
+fn int_power(mut base: i64, mut exponent: i64) -> Result<i64, LangError> {
+    let overflow = || err("Integer overflow");
+    let mut result: i64 = 1;
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            result = result.checked_mul(base).ok_or_else(overflow)?;
+        }
+        exponent >>= 1;
+        if exponent > 0 {
+            base = base.checked_mul(base).ok_or_else(overflow)?;
+        }
+    }
+    Ok(result)
+}
+
 /// Calls a standard-library function; `Ok(None)` if `name` is not one of them.
 pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>, LangError> {
     if !is_stdlib_function(name) {
@@ -423,6 +521,51 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
         "str" => {
             expect_arity(name, args, 1)?;
             Value::Str(args[0].to_string())
+        }
+        "round" if args.len() == 2 => round_places(&args[0], &args[1])?,
+        "round" | "floor" | "ceil" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Int(n) => Value::Int(*n),
+                Value::Float(f) => {
+                    let whole = match name {
+                        "round" => f.round(),
+                        "floor" => f.floor(),
+                        _ => f.ceil(),
+                    };
+                    if !whole.is_finite() || whole < i64::MIN as f64 || whole >= i64::MAX as f64 {
+                        return Err(err(format!("`{name}` result does not fit in Int")));
+                    }
+                    Value::Int(whole as i64)
+                }
+                other => {
+                    return Err(err(format!(
+                        "`{name}` expects a number, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "sqrt" => {
+            expect_arity(name, args, 1)?;
+            let x = match &args[0] {
+                Value::Int(n) => *n as f64,
+                Value::Float(f) => *f,
+                other => {
+                    return Err(err(format!(
+                        "`sqrt` expects a number, found {}",
+                        type_name(other)
+                    )))
+                }
+            };
+            if x < 0.0 {
+                return Err(err("`sqrt` of a negative number"));
+            }
+            Value::Float(x.sqrt())
+        }
+        "pow" | POW_FN => {
+            expect_arity("pow", args, 2)?;
+            power(&args[0], &args[1])?
         }
         "gcd" | "lcm" => {
             expect_arity(name, args, 2)?;

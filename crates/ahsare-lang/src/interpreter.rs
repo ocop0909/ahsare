@@ -672,10 +672,7 @@ impl AhsareInterpreter {
             } => {
                 let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
                 let lhs = self.lookup_var(name, scopes, None)?;
-                let op_str = match op {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = op.bin_op().as_str();
                 let updated = eval_arith(op_str, lhs, rhs)?;
                 self.assign_var(name, updated, scopes)?;
                 Ok(ControlFlow::Continue(None))
@@ -784,10 +781,7 @@ impl AhsareInterpreter {
         let insert_if_missing = op.is_none();
         self.mutate_place(&root, &steps, scopes, insert_if_missing, |slot| {
             if let Some(cop) = op {
-                let op_str = match cop {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = cop.bin_op().as_str();
                 *slot = eval_arith(op_str, slot.clone(), rhs)?;
             } else {
                 *slot = rhs;
@@ -814,10 +808,7 @@ impl AhsareInterpreter {
         steps.push(PlaceStep::Field(field.to_string()));
         self.mutate_place(&root, &steps, scopes, false, |slot| {
             if let Some(cop) = op {
-                let op_str = match cop {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = cop.bin_op().as_str();
                 *slot = eval_arith(op_str, slot.clone(), rhs)?;
             } else {
                 *slot = rhs;

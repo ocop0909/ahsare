@@ -142,6 +142,86 @@ fn main():
     print(names, hits, peek())
 "#,
     "fn f():\n    return later\nprint(1)\nf()\nlater = 2\n",
+    // `*=`, `/=`, `%=` on names, elements, fields and every numeric / repeatable type.
+    r#"model Acc:
+    n: Int
+x = 6
+x *= 7
+x /= 4
+x %= 6
+f = 1.5
+f *= 4
+f /= 8
+f %= 0.5
+xs = [1, 2, 3]
+xs[1] *= 10
+xs[2] %= 2
+m = {"a": 9}
+m["a"] /= 2
+acc = Acc(5)
+acc.n *= acc.n
+s = "ab"
+s *= 3
+print(x, f, xs, m, acc.n, s)
+fn fact(n):
+    r = 1
+    for i in 1..=n: r *= i
+    r
+fact(10)
+try:
+    x /= 0
+except e:
+    e
+try:
+    x %= 0
+except e:
+    e
+"#,
+    // `**`, chained comparisons, exponent literals, inclusive ranges, math functions.
+    r#"print(2 ** 10, -2 ** 2, 2 ** 3 ** 2, (-2) ** 3, 0 ** 0, 7 ** 1)
+print(2.0 ** -1, 9 ** 0.5, 2 ** 0.5, 1.5 ** 2, pow(3, 4))
+print(1e3, 2.5E-3, 1_0e1, 6.02e23, 1e-7)
+print(round(2.5), round(-2.5), round(2.4), round(7), floor(-2.5), ceil(2.1), ceil(-0.5))
+print(round(3.14159, 2), round(2.675, 2), round(1234.5678, 0), round(5, 3), round(-0.125, 2))
+print(sqrt(16), sqrt(2), sqrt(0), 3.7.round(), 10.sqrt())
+x = 5
+xs = [3, 9]
+print(1 < x < 10, 1 < x <= 4, 0 <= x < 10 > 3, xs[0] < x < xs[1], 5 >= x >= 5 > 4)
+print(1 < 2 == true, not 1 < x < 3)
+total = 0
+for i in 1..=4: total += i
+print(total, [i for i in 0..=2])
+fn attempt(a, b):
+    try:
+        return a ** b
+    except e:
+        return e
+print(attempt(2, -1))
+print(attempt(2, 64))
+print(attempt(3, 39), attempt(3, 40))
+print(attempt(-8.0, 0.5))
+print(attempt(0.0, -1))
+print(attempt("a", 2))
+print(attempt(-1, 9223372036854775807), attempt(1, 9223372036854775807))
+fn safe(f):
+    try:
+        return round(f, 16)
+    except e:
+        return e
+safe(1.5)
+try:
+    sqrt(-1)
+except e:
+    e
+try:
+    floor(1e300)
+except e:
+    e
+try:
+    ceil("x")
+except e:
+    e
+"#,
 ];
 
 #[test]
@@ -228,4 +308,61 @@ fn a_loop_left_early_does_not_count_the_skipped_iterations() {
     // 100000 iterations is the limit; leaving at once never reaches it.
     let src = "var n = 0\nwhile true:\n    n += 1\n    if n == 3:\n        break\nfor i in 0..5000000:\n    if i == 2:\n        break\nprint(n)\n";
     assert_eq!(out(src), ["3"]);
+}
+
+#[test]
+fn compound_operators_cover_the_five_arithmetic_operators() {
+    assert_eq!(
+        out("x = 3\nx *= 4\nx\nx /= 5\nx\nx %= 2\nx\n"),
+        ["12", "2", "0"]
+    );
+    // The operator is one token: `x *= 2` never parses as `x * (= 2)`.
+    assert_eq!(out("raise = 2\nraise *= 3\nraise\n"), ["6"]);
+    assert!(err("y *= 2\n").contains("y"));
+}
+
+#[test]
+fn power_binds_tighter_than_a_sign_and_groups_right() {
+    assert_eq!(out("-2 ** 2\n2 ** -1.0\n2 * 3 ** 2\n"), ["-4", "0.5", "18"]);
+    // A program's own `pow` does not change the operator.
+    assert_eq!(out("fn pow(a, b) = 0\n2 ** 3\npow(2, 3)\n"), ["8", "0"]);
+    assert!(err("2 ** 64\n").contains("Integer overflow"));
+    assert!(err("2 ** -1\n").contains("2.0 ** -1"));
+}
+
+#[test]
+fn chained_comparisons_read_the_middle_value_once_in_the_source() {
+    assert_eq!(
+        out("a = 1\nb = 2\nc = 3\na < b < c\na < b > c\nc > b > a >= 1\n"),
+        ["true", "false", "true"]
+    );
+    // The first failing link short-circuits the rest.
+    assert_eq!(out("xs = [1]\n5 < 3 < xs[9]\n"), ["false"]);
+    // A call in the middle would run twice, so it is refused with the way out.
+    let e = err("fn f() = 2\n1 < f() < 3\n");
+    assert!(e.contains("store it in a variable first"), "{e}");
+    // Equality keeps its old meaning: it compares the result of the first comparison.
+    assert_eq!(out("1 < 2 == true\n"), ["true"]);
+}
+
+#[test]
+fn exponent_literals_are_floats_and_leave_names_alone() {
+    assert_eq!(
+        out("1e3\n1E3 + 1\n12e-1\ntype(1e0)\n"),
+        ["1000", "1001", "1.2", "Float"]
+    );
+    // `e` with no digit after it is not an exponent.
+    assert_eq!(out("e = 5\nx = 2\nx * e\n"), ["10"]);
+    assert!(err("1e999\n").contains("out of range"));
+}
+
+#[test]
+fn rounding_is_half_away_from_zero_and_whole_results_are_ints() {
+    assert_eq!(
+        out("round(0.5)\nround(-0.5)\nround(1.49)\ntype(round(2.0))\ntype(round(2.0, 1))\n"),
+        ["1", "-1", "1", "Int", "Float"]
+    );
+    assert_eq!(out("fn round(x) = 42\nround(1.2)\n"), ["42"]);
+    assert!(err("round(1.5, -1)\n").contains("0 to 15"));
+    assert!(err("round(1, 2, 3)\n").contains("argument"));
 }

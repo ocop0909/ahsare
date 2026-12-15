@@ -562,8 +562,7 @@ fn validate_aot_subset(program: &Program) -> Result<(), LangError> {
     let script = crate::desugar::script_level_names(program);
     if crate::desugar::functions_use_script_names(program, &script) {
         return Err(LangError::RuntimeError(
-            "AOT C99 typed backend: a function uses a name bound by the script's statements"
-                .into(),
+            "AOT C99 typed backend: a function uses a name bound by the script's statements".into(),
         ));
     }
     for g in &program.globals {
@@ -1143,13 +1142,15 @@ fn emit_stmts(
                     .unwrap_or_else(|| infer_expr_type(value, env, fn_sigs));
                 let val_c = emit_expr(value, vty, env, fn_sigs, helpers)?;
                 let cname = sanitize_var_ident(name);
-                let bin = match op {
-                    CompoundOp::AddAssign => BinOp::Add,
-                    CompoundOp::SubAssign => BinOp::Sub,
-                };
+                let bin = op.bin_op();
                 if vty == CType::F64 {
                     helpers.inexact = true;
-                    let _ = writeln!(out, "{pad}{cname} {}= {val_c};", bin.as_str());
+                    if bin == BinOp::Rem {
+                        helpers.fmod = true;
+                        let _ = writeln!(out, "{pad}{cname} = fmod({cname}, {val_c});");
+                    } else {
+                        let _ = writeln!(out, "{pad}{cname} {}= {val_c};", bin.as_str());
+                    }
                 } else {
                     helpers.checked_int = true;
                     let _ = writeln!(

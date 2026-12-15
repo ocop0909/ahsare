@@ -158,6 +158,12 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("float", 1, StaticType::Float, CapabilityMask::PURE);
     reg("str", 1, StaticType::Str, CapabilityMask::PURE);
     reg("gcd", 2, StaticType::Int, CapabilityMask::PURE);
+    reg("round", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg("floor", 1, StaticType::Int, CapabilityMask::PURE);
+    reg("ceil", 1, StaticType::Int, CapabilityMask::PURE);
+    reg("sqrt", 1, StaticType::Float, CapabilityMask::PURE);
+    reg("pow", 2, StaticType::Unknown, CapabilityMask::PURE);
+    reg(stdlib::POW_FN, 2, StaticType::Unknown, CapabilityMask::PURE);
     reg("lcm", 2, StaticType::Int, CapabilityMask::PURE);
     reg("counts", 1, StaticType::Map, CapabilityMask::PURE);
     reg("zip", 2, StaticType::Unknown, CapabilityMask::PURE);
@@ -666,10 +672,7 @@ impl<'a> Checker<'a> {
                     .lookup_var(name)
                     .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
                 let rhs_ty = self.check_expr(value)?;
-                let op_str = match op {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = op.bin_op().as_str();
                 let result_ty = check_binop_types(op_str, &lhs_ty, &rhs_ty)?;
                 self.set_var_type(name, result_ty)?;
                 Ok(None)
@@ -775,10 +778,7 @@ impl<'a> Checker<'a> {
                         StaticType::List(inner) => *inner,
                         _ => StaticType::Unknown,
                     };
-                    let op_str = match cop {
-                        CompoundOp::AddAssign => "+",
-                        CompoundOp::SubAssign => "-",
-                    };
+                    let op_str = cop.bin_op().as_str();
                     let _ = check_binop_types(op_str, &elem_ty, &vt)?;
                 }
                 Ok(None)
@@ -800,10 +800,7 @@ impl<'a> Checker<'a> {
                 if let StaticType::Model(model_name) = &tt {
                     let field_ty = self.lookup_model_field(model_name, field)?;
                     if let Some(cop) = op {
-                        let op_str = match cop {
-                            CompoundOp::AddAssign => "+",
-                            CompoundOp::SubAssign => "-",
-                        };
+                        let op_str = cop.bin_op().as_str();
                         let _ = check_binop_types(op_str, &field_ty, &vt)?;
                     } else {
                         check_declared_compat(&field_ty, &vt, "=")?;
@@ -1204,7 +1201,9 @@ impl<'a> Checker<'a> {
                     .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
                 let one_arg_extreme =
                     sig.builtin && matches!(name.as_str(), "min" | "max") && args.len() == 1;
-                if args.len() != sig.arity && !one_arg_extreme {
+                // `round(x)` and `round(x, places)`.
+                let round_places = sig.builtin && name == "round" && args.len() == 2;
+                if args.len() != sig.arity && !one_arg_extreme && !round_places {
                     return Err(LangError::RuntimeError(format!(
                         "Function `{name}` expects {} argument(s), got {}",
                         sig.arity,
@@ -1667,7 +1666,22 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
     }
     let first = arg_tys.first().cloned().unwrap_or(StaticType::Unknown);
     Ok(match name {
-        "len" | "int" | "gcd" | "lcm" => StaticType::Int,
+        "len" | "int" | "gcd" | "lcm" | "floor" | "ceil" => StaticType::Int,
+        "round" if arg_tys.len() == 1 => StaticType::Int,
+        "round" => match first {
+            StaticType::Int | StaticType::Float => first,
+            _ => StaticType::Unknown,
+        },
+        "sqrt" => StaticType::Float,
+        "pow" | stdlib::POW_FN => {
+            let second = arg_tys.get(1).cloned().unwrap_or(StaticType::Unknown);
+            match (&first, &second) {
+                (StaticType::Int, StaticType::Int) => StaticType::Int,
+                (StaticType::Float, StaticType::Int | StaticType::Float)
+                | (StaticType::Int, StaticType::Float) => StaticType::Float,
+                _ => StaticType::Unknown,
+            }
+        }
         "any" | "all" | "even" | "odd" => StaticType::Bool,
         "digits" => StaticType::List(Box::new(StaticType::Int)),
         "csv" => StaticType::List(Box::new(StaticType::Map)),

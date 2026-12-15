@@ -260,10 +260,28 @@ pub enum Stmt {
 }
 
 /// Compound assignment operators.
+// The shared `Assign` suffix is the public name of these variants since the first release.
+#[allow(clippy::enum_variant_names)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CompoundOp {
     AddAssign,
     SubAssign,
+    MulAssign,
+    DivAssign,
+    RemAssign,
+}
+
+impl CompoundOp {
+    /// The binary operator `x op= y` applies: `x = x op y`.
+    pub fn bin_op(self) -> BinOp {
+        match self {
+            CompoundOp::AddAssign => BinOp::Add,
+            CompoundOp::SubAssign => BinOp::Sub,
+            CompoundOp::MulAssign => BinOp::Mul,
+            CompoundOp::DivAssign => BinOp::Div,
+            CompoundOp::RemAssign => BinOp::Rem,
+        }
+    }
 }
 
 /// Unary operators.

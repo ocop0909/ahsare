@@ -427,6 +427,15 @@ fn continue_still_counts_towards_the_loop_limit() {
 }
 
 #[test]
+fn every_compound_operator_checks_like_its_binary_form() {
+    let src = "fn mix(n):\n    var r = 1\n    for i in 1..n:\n        r *= i\n        r %= 1000003\n    r /= 7\n    return r\n\nfn main():\n    print(mix(30))\n    var x = 9223372036854775807\n    x /= 2\n    x *= 3\n";
+    let run = assert_same(src);
+    assert!(error_text(&run).contains("Integer overflow"));
+    let by_zero = "fn main():\n    var x = 5\n    var z = 0\n    x %= z\n";
+    assert!(error_text(&assert_same(by_zero)).contains("Modulo by zero"));
+}
+
+#[test]
 fn function_with_many_arguments() {
     let src = "fn mix(a, b, c, d, e, f, g, h, i, j):\n    return a - b + c * d - e + f * g - h + i * j\n\nfn main():\n    print(mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))\n    print(mix(10, 9, 8, 7, 6, 5, 4, 3, 2, 1))\n    return mix(0, 0, 0, 0, 0, 0, 0, 0, 0, 1)\n";
     let run = assert_same(src);

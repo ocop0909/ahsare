@@ -28,6 +28,12 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("float", &[1]),
     ("str", &[1]),
     ("gcd", &[2]),
+    ("round", &[1, 2]),
+    ("floor", &[1]),
+    ("ceil", &[1]),
+    ("sqrt", &[1]),
+    ("pow", &[2]),
+    (stdlib::POW_FN, &[2]),
     ("lcm", &[2]),
     ("counts", &[1]),
     ("zip", &[2]),
@@ -1337,6 +1343,11 @@ impl<'p> Emitter<'p> {
             ("any", 1) => format!("ahs_f_any_all({joined}, 0)"),
             ("all", 1) => format!("ahs_f_any_all({joined}, 1)"),
             ("gcd", 2) => format!("ahs_f_gcd_lcm({joined}, 0)"),
+            ("round", 1) => format!("ahs_f_whole({joined}, 0)"),
+            ("floor", 1) => format!("ahs_f_whole({joined}, 1)"),
+            ("ceil", 1) => format!("ahs_f_whole({joined}, 2)"),
+            ("round", 2) => format!("ahs_f_round_places({joined})"),
+            ("pow" | stdlib::POW_FN, 2) => format!("ahs_f_pow({joined})"),
             ("lcm", 2) => format!("ahs_f_gcd_lcm({joined}, 1)"),
             ("min", 1) => format!("ahs_f_min_max1({joined}, 1)"),
             ("max", 1) => format!("ahs_f_min_max1({joined}, 0)"),
@@ -1537,6 +1548,9 @@ fn compound_char(op: CompoundOp) -> char {
     match op {
         CompoundOp::AddAssign => '+',
         CompoundOp::SubAssign => '-',
+        CompoundOp::MulAssign => '*',
+        CompoundOp::DivAssign => '/',
+        CompoundOp::RemAssign => '%',
     }
 }
 
