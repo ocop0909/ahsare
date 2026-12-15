@@ -18,8 +18,11 @@
 //!   JIT hands programs that could reach it back to the interpreter; the C backends have no
 //!   such limit, so deeply nested expressions are one documented difference.
 //! * **The browser build** runs on the stack the browser gives a page, which is smaller and
-//!   not ours to size: it uses [`MAX_CALL_DEPTH`] 200 and stops deeper recursion with the same
-//!   error message. That is the second documented difference.
+//!   not ours to size: it uses [`MAX_CALL_DEPTH`] 200 and [`MAX_EVAL_DEPTH`] 1000 and stops
+//!   deeper recursion with the same error messages. Measured in Node 22 (a 984 KiB stack, as
+//!   in Chrome): a block function with a loop, an `if` and a `try` around its recursive call
+//!   reaches about 2000 evaluations on a page's first run, so 1000 leaves half the stack.
+//!   That is the second documented difference.
 //!
 //! `ahsare profile` prints this profile; `ahsare check --json` reports it as `limits`.
 
@@ -41,7 +44,7 @@ pub const NATIVE_PROFILE: (usize, usize, usize) = (1000, 10_000_000, 20_000);
 const PROFILE: (usize, usize, usize) = NATIVE_PROFILE;
 /// The browser build (see the module text).
 #[cfg(all(not(test), target_arch = "wasm32"))]
-const PROFILE: (usize, usize, usize) = (200, 10_000_000, 2_400);
+const PROFILE: (usize, usize, usize) = (200, 10_000_000, 1_000);
 /// This crate's unit tests run programs up to each limit on every engine, in a debug build
 /// and on the 2 MiB stack of a test thread. They compile with a small profile so that stays
 /// quick; the code that enforces the limits is the same. The real numbers are tested from

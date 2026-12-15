@@ -1228,17 +1228,22 @@ static void ahs_check_orderable(const AV *items, size_t n, const char *what) {
     }
 }
 
-/* Stable merge sort with the total order. */
-static void ahs_merge_sort(AV *a, AV *tmp, size_t n) {
+/* Stable merge sort with the total order; `keyed` orders `[key, element]` pairs by their
+ * key alone. */
+static void ahs_merge_sort(AV *a, AV *tmp, size_t n, int keyed) {
     size_t mid, i, j, k;
     if (n < 2) return;
     mid = n / 2;
-    ahs_merge_sort(a, tmp, mid);
-    ahs_merge_sort(a + mid, tmp, n - mid);
+    ahs_merge_sort(a, tmp, mid, keyed);
+    ahs_merge_sort(a + mid, tmp, n - mid, keyed);
     i = 0;
     j = mid;
     k = 0;
-    while (i < mid && j < n) tmp[k++] = ahs_total_order(a[j], a[i]) < 0 ? a[j++] : a[i++];
+    while (i < mid && j < n) {
+        int c = keyed ? ahs_total_order(a[j].u.l->items[0], a[i].u.l->items[0])
+                      : ahs_total_order(a[j], a[i]);
+        tmp[k++] = c < 0 ? a[j++] : a[i++];
+    }
     while (i < mid) tmp[k++] = a[i++];
     while (j < n) tmp[k++] = a[j++];
     memcpy(a, tmp, sizeof(AV) * n);
@@ -1793,8 +1798,48 @@ AHS_FN AV ahs_f_sorted(AV v) {
     out = ahs_list_copy(items.u.l);
     ahs_release(items);
     tmp = (AV *)ahs_alloc(sizeof(AV) * (out.u.l->len ? out.u.l->len : 1));
-    ahs_merge_sort(out.u.l->items, tmp, out.u.l->len);
+    ahs_merge_sort(out.u.l->items, tmp, out.u.l->len, 0);
     free(tmp);
+    return out;
+}
+
+/* `xs by key`: `[key, element]` pairs in, the elements out in the order of their keys. */
+AHS_FN AV ahs_f_by(AV v) {
+    AV pairs = ahs_iter(v), sorted, out;
+    AV *keys, *tmp;
+    size_t k, n = pairs.u.l->len;
+    keys = (AV *)ahs_alloc(sizeof(AV) * (n ? n : 1));
+    for (k = 0; k < n; k++) {
+        AV pair = pairs.u.l->items[k];
+        if (pair.tag != AT_LIST || pair.u.l->len != 2) {
+            free(keys);
+            ahs_fail("`by` expects [key, element] pairs");
+        }
+        keys[k] = pair.u.l->items[0];
+    }
+    if (n && (ahs_rank(keys[0]) < 0)) {
+        AV first = keys[0];
+        free(keys);
+        ahs_fail("`by` cannot order %s and %s values", ahs_type_name(first), ahs_type_name(first));
+    }
+    for (k = 0; k < n; k++) {
+        if (ahs_rank(keys[k]) != ahs_rank(keys[0]) || ahs_unorderable(keys[k]) ||
+            (keys[0].tag == AT_QTY && !ahs_dim_eq(keys[0].u.q->dim, keys[k].u.q->dim))) {
+            AV first = keys[0], bad = keys[k];
+            free(keys);
+            ahs_fail("`by` cannot order %s and %s values", ahs_type_name(first), ahs_type_name(bad));
+        }
+    }
+    free(keys);
+    sorted = ahs_list_copy(pairs.u.l);
+    tmp = (AV *)ahs_alloc(sizeof(AV) * (n ? n : 1));
+    ahs_merge_sort(sorted.u.l->items, tmp, n, 1);
+    free(tmp);
+    out = ahs_list_new(n);
+    for (k = 0; k < n; k++) out.u.l->items[k] = ahs_retain(sorted.u.l->items[k].u.l->items[1]);
+    out.u.l->len = n;
+    ahs_release(sorted);
+    ahs_release(pairs);
     return out;
 }
 
@@ -1972,6 +2017,127 @@ AHS_FN AV ahs_f_round_places(AV x, AV places) {
     scaled = x.u.f * pow10[places.u.i];
     if (!isfinite(scaled)) return x;
     return ahs_float(round(scaled) / pow10[places.u.i]);
+}
+
+/* `fmt(value, format)` and "{value:format}". The format is read as `parse_format` in
+ * stdlib.rs reads it, and every message is the interpreter's. */
+static AHS_NORETURN void ahs_fmt_unknown(const char *spec) {
+    ahs_fail("Unknown format `%s`; write `.2f` (decimal places), `>8` `<8` `^8` (width, with "
+             "the side the value goes to), `05` (zeros in front), or a mix such as `>10.2f`",
+             spec);
+}
+
+static int ahs_fmt_is_align(char c) { return c == '<' || c == '>' || c == '^'; }
+
+/* The digits at s[*i..]: -1 when there are none, -2 when they say more than `limit`. */
+static long ahs_fmt_number(const char *s, size_t n, size_t *i, long limit) {
+    long v = 0;
+    size_t start = *i;
+    while (*i < n && s[*i] >= '0' && s[*i] <= '9') {
+        v = v * 10 + (s[*i] - '0');
+        if (v > limit) return -2;
+        (*i)++;
+    }
+    return *i > start ? v : -1;
+}
+
+AHS_FN AV ahs_f_fmt(AV v, AV spec) {
+    static const double pow10[16] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                     1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    const char *s, *fill = NULL;
+    size_t n, i = 0, k, first, fill_len = 0, len, pad, left;
+    char align = 0, kind = 0;
+    int zero = 0, numeric = v.tag == AT_INT || v.tag == AT_FLOAT;
+    long width, places = -1, p;
+    SB body = {NULL, 0, 0}, out = {NULL, 0, 0};
+    if (spec.tag != AT_STR)
+        ahs_fail("`fmt` expects the format as a String, found %s", ahs_type_name(spec));
+    s = spec.u.s->data;
+    n = spec.u.s->len;
+    first = n ? (size_t)utf8_len((unsigned char)s[0]) : 0;
+    if (first && first < n && ahs_fmt_is_align(s[first])) {
+        fill = s;
+        fill_len = first;
+        align = s[first];
+        i = first + 1;
+    } else if (n && ahs_fmt_is_align(s[0])) {
+        align = s[0];
+        i = 1;
+    }
+    if (i < n && s[i] == '0') {
+        zero = 1;
+        i++;
+    }
+    width = ahs_fmt_number(s, n, &i, 10000);
+    if (width == -2) ahs_fail("A format width is at most 10000");
+    if (width < 0) width = 0;
+    if (i < n && s[i] == '.') {
+        i++;
+        places = ahs_fmt_number(s, n, &i, 15);
+        if (places == -1) ahs_fmt_unknown(s);
+        if (places == -2) ahs_fail("A format has from 0 to 15 decimal places");
+    }
+    if (i < n && (s[i] == 'f' || s[i] == 'd' || s[i] == 's')) kind = s[i++];
+    if (i != n || (places >= 0 && kind != 'f')) ahs_fmt_unknown(s);
+    if ((zero || kind == 'f' || kind == 'd') && !numeric)
+        ahs_fail("Format `%s` is for a number, found %s", s, ahs_type_name(v));
+    if (kind == 'd' && v.tag == AT_FLOAT)
+        ahs_fail("Format `%s` is for an Int, found Float; use `.0f`", s);
+    p = places < 0 ? 6 : places;
+    if (kind == 'f' && v.tag == AT_INT) {
+        char tmp[32];
+        snprintf(tmp, sizeof tmp, "%lld", (long long)v.u.i);
+        sb_puts(&body, tmp);
+        if (p > 0) sb_putc(&body, '.');
+        for (k = 0; k < (size_t)p; k++) sb_putc(&body, '0');
+    } else if (kind == 'f') {
+        /* Rounded as `round(x, places)` rounds, printed as every Float prints, then filled
+         * up with zeros. */
+        double x = v.u.f;
+        if (isfinite(x)) {
+            volatile double scaled = x * pow10[p];
+            if (isfinite(scaled)) x = round(scaled) / pow10[p];
+        }
+        sb_put_float(&body, x);
+        if (isfinite(x)) {
+            char *dot = (char *)memchr(body.p, '.', body.len);
+            if (p == 0) {
+                if (dot) {
+                    body.len = (size_t)(dot - body.p);
+                    body.p[body.len] = '\0';
+                }
+            } else {
+                size_t fraction = dot ? body.len - (size_t)(dot - body.p) - 1 : 0;
+                if (!dot) sb_putc(&body, '.');
+                for (k = fraction; k < (size_t)p; k++) sb_putc(&body, '0');
+            }
+        }
+    } else {
+        sb_put_value(&body, v, 0);
+    }
+    len = body.p ? utf8_count(body.p, body.len) : 0;
+    if (len >= (size_t)width) return sb_finish(&body);
+    pad = (size_t)width - len;
+    if (!fill) {
+        fill = zero ? "0" : " ";
+        fill_len = 1;
+    }
+    if (!align && zero) {
+        /* Zeros go between the sign and the digits. */
+        size_t sign = body.p[0] == '-' ? 1 : 0;
+        sb_put(&out, body.p, sign);
+        for (k = 0; k < pad; k++) sb_put(&out, fill, fill_len);
+        sb_put(&out, body.p + sign, body.len - sign);
+    } else {
+        /* A number goes to the right, anything else to the left. */
+        char side = align ? align : (numeric ? '>' : '<');
+        left = side == '>' ? pad : side == '^' ? pad / 2 : 0;
+        for (k = 0; k < left; k++) sb_put(&out, fill, fill_len);
+        if (body.p) sb_put(&out, body.p, body.len);
+        for (k = left; k < pad; k++) sb_put(&out, fill, fill_len);
+    }
+    free(body.p);
+    return sb_finish(&out);
 }
 
 AHS_FN AV ahs_f_sqrt(AV v) {
@@ -3457,7 +3623,7 @@ AHS_FN AV ahs_mm_sort(AV *slot) {
     AV *tmp;
     ahs_check_orderable(l->items, l->len, "sort");
     tmp = (AV *)ahs_alloc(sizeof(AV) * (l->len ? l->len : 1));
-    ahs_merge_sort(l->items, tmp, l->len);
+    ahs_merge_sort(l->items, tmp, l->len, 0);
     free(tmp);
     return ahs_unit();
 }
@@ -3472,3 +3638,55 @@ AHS_FN AV ahs_mm_reverse(AV *slot) {
     }
     return ahs_unit();
 }
+
+/* ---------------------------------------------------------------- the program's stack */
+
+/* The program runs on a thread whose stack holds AHS_MAX_CALL_DEPTH nested calls of large
+ * functions; a main thread has 1 MiB on Windows and usually 8 MiB elsewhere. The size is
+ * address space, used only as far as the program nests. If no such thread can be made, the
+ * program runs on the main thread. */
+#define AHS_STACK_BYTES ((size_t)256 << 20)
+static int (*ahs_entry)(void);
+#ifdef _WIN32
+__declspec(dllimport) void *__stdcall CreateThread(void *, size_t,
+                                                   unsigned long(__stdcall *)(void *), void *,
+                                                   unsigned long, unsigned long *);
+__declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *, unsigned long);
+__declspec(dllimport) int __stdcall GetExitCodeThread(void *, unsigned long *);
+static unsigned long __stdcall ahs_thread(void *arg) {
+    (void)arg;
+    return (unsigned long)ahs_entry();
+}
+AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
+    void *thread;
+    unsigned long code = 1;
+    ahs_entry = entry;
+    /* 0x00010000: the size is the stack's reservation. */
+    thread = CreateThread(NULL, AHS_STACK_BYTES, ahs_thread, NULL, 0x00010000UL, NULL);
+    if (!thread) return entry();
+    WaitForSingleObject(thread, 0xFFFFFFFFUL);
+    GetExitCodeThread(thread, &code);
+    return (int)code;
+}
+#else
+#include <pthread.h>
+static void *ahs_thread(void *arg) {
+    (void)arg;
+    return (void *)(intptr_t)ahs_entry();
+}
+AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
+    pthread_attr_t attr;
+    pthread_t thread;
+    void *code = NULL;
+    ahs_entry = entry;
+    if (pthread_attr_init(&attr) != 0) return entry();
+    if (pthread_attr_setstacksize(&attr, AHS_STACK_BYTES) != 0 ||
+        pthread_create(&thread, &attr, ahs_thread, NULL) != 0) {
+        pthread_attr_destroy(&attr);
+        return entry();
+    }
+    pthread_attr_destroy(&attr);
+    pthread_join(thread, &code);
+    return (int)(intptr_t)code;
+}
+#endif

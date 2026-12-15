@@ -34,6 +34,9 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("sqrt", &[1]),
     ("pow", &[2]),
     (stdlib::POW_FN, &[2]),
+    ("fmt", &[2]),
+    (stdlib::BY_FN, &[1]),
+    (stdlib::FMT_FN, &[2]),
     ("lcm", &[2]),
     ("counts", &[1]),
     ("zip", &[2]),
@@ -241,7 +244,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     out.push_str(&fn_protos);
     out.push('\n');
     out.push_str(&fn_defs);
-    out.push_str("int main(void) {\n    ahs_start();\n");
+    out.push_str("static int ahs_program(void) {\n    ahs_start();\n");
     for (id, text) in &em.literals {
         let _ = writeln!(
             out,
@@ -253,6 +256,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     out.push_str(&main_body);
     out.push_str(&em.release_globals());
     out.push_str("    fflush(stdout);\n    return 0;\n}\n");
+    out.push_str("int main(void) { return ahs_run_on_big_stack(ahs_program); }\n");
     Ok(out)
 }
 
@@ -1401,7 +1405,9 @@ impl<'p> Emitter<'p> {
             }
             Expr::Index { target, index, .. } => {
                 let (root, root_c, t) = self.emit_lent_read(target, steps, temps)?;
+                // The index is kept as a value: a later argument may change the variable.
                 let i = self.emit_expr(index)?;
+                let i = self.owned(&format!("ahs_retain({i})"));
                 let v = self.owned(&format!("ahs_index({t}, {i})"));
                 steps.push(LendStep::Index(i));
                 temps.push(v.clone());
@@ -1482,16 +1488,17 @@ impl<'p> Emitter<'p> {
                 }
                 vals[lend.pos] = p;
             } else {
-                let kept = self.owned(&format!("ahs_retain({})", lend.value));
-                let copy = self.owned(&format!("ahs_retain({})", lend.value));
-                // A variable is always a place; a longer path is asked.
-                let ok = if lend.steps.is_empty() {
-                    String::new()
+                // A variable is always a place; a longer path is asked. The function gets
+                // what the place holds now, after every argument was evaluated.
+                let (ok, now) = if lend.steps.is_empty() {
+                    (String::new(), lend.value.clone())
                 } else {
-                    let ok = self.fresh("lo");
-                    self.line(&format!("bool {ok} = ({place}) != NULL;"));
-                    format!("{ok} && ")
+                    let q = self.fresh("lq");
+                    self.line(&format!("AV *{q} = {place};"));
+                    (format!("{q} && "), format!("({q} ? *{q} : {})", lend.value))
                 };
+                let kept = self.owned(&format!("ahs_retain({now})"));
+                let copy = self.owned(&format!("ahs_retain({now})"));
                 let root = self.literal(&lend.root);
                 let callee = self.literal(name);
                 after.push(format!(
@@ -1551,6 +1558,8 @@ impl<'p> Emitter<'p> {
             ("ceil", 1) => format!("ahs_f_whole({joined}, 2)"),
             ("round", 2) => format!("ahs_f_round_places({joined})"),
             ("pow" | stdlib::POW_FN, 2) => format!("ahs_f_pow({joined})"),
+            ("fmt" | stdlib::FMT_FN, 2) => format!("ahs_f_fmt({joined})"),
+            (stdlib::BY_FN, 1) => format!("ahs_f_by({joined})"),
             ("lcm", 2) => format!("ahs_f_gcd_lcm({joined}, 1)"),
             ("min", 1) => format!("ahs_f_min_max1({joined}, 1)"),
             ("max", 1) => format!("ahs_f_min_max1({joined}, 0)"),

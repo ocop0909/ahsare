@@ -569,7 +569,7 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
         ("x = 3\nprint(f\"{x}\")\n", "interpolates without a prefix"),
         ("print \"a\"\n", "`print` is a function"),
         ("fn f(a, b=2):\n    return a\n", "no default values"),
-        ("x = 5\nprint(\"{x:>4}\")\n", "format specs"),
+        ("x = 5\nprint(\"{x:,}\")\n", "write `.2f` (decimal places)"),
         ("for (i = 0; i < 3; i += 1):\n    i\n", "`for i in 0..n:`"),
         ("global x\n", "already sees the script's names"),
         ("xs = [1]\ndel xs[0]\n", "`xs.pop(i)`"),

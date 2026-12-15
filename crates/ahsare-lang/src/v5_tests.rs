@@ -232,7 +232,64 @@ for i in 0..3:
 "#,
         &["big neg zero pos 8 bad", "12 -1", "other", "one", "other"],
     ),
+    // Formats in a text (`{value:format}`, `fmt`) and `xs by key`.
+    (
+        r#"price = 3.14159
+n = 42
+name = "ada"
+print("[{price:.2f}] [{price:8.2f}] [{price:<8.1f}] [{n:05}] [{n:>6}] [{n:<6}] [{n:^7}] [{name:>6}] [{name:8}] [{name:*^9}]")
+print("[{-7:05}] [{2.5:.0f}] [{3:.2f}] [{1/3:.15f}] [{n:d}] [{0.1 + 0.2:.3f}] [{-0.004:.2f}] [{1e21:.1f}]")
+print("[{n * 2 + 1:>5}] [{[1, 2]:>8}] [{"çay":·<6}] [{true:>6}] [{n:}]")
+print(fmt(2.0 / 3, ".4f") + "|" + fmt("x", ">" + str(3)))
+model P(name, score)
+ps = [P("cem", 7), P("ada", 9), P("bob", 7), P("dan", 3)]
+for p in ps by -p_key(it):
+    print("{p.name:<5}{p.score:>3}")
+fn p_key(p):
+    return p.score
+print([p.name for p in ps by [it.score, it.name]])
+print([3, 1, 2] by -it, ["bb", "a", "ccc"] by it.len, reversed(["b", "c", "a"] by it))
+m = {"x": 3, "y": 1, "z": 2}
+print(m.keys by m[it], ps where it.score > 3 by it.name)
+"#,
+        &[
+            r#"[3.14] [    3.14] [3.1     ] [00042] [    42] [42    ] [  42   ] [   ada] [ada     ] [***ada***]"#,
+            r#"[-0007] [3] [3.00] [0.000000000000000] [42] [0.300] [-0.00] [1000000000000000000000.0]"#,
+            r#"[   85] [  [1, 2]] [çay···] [  true] [42]"#,
+            r#"0.6667|  x"#,
+            r#"ada    9"#,
+            r#"cem    7"#,
+            r#"bob    7"#,
+            r#"dan    3"#,
+            r#"["dan", "bob", "cem", "ada"]"#,
+            r#"[3, 2, 1] ["a", "bb", "ccc"] ["c", "b", "a"]"#,
+            r#"["y", "z", "x"] [P { name: "ada", score: 9 }, P { name: "bob", score: 7 }, P { name: "cem", score: 7 }]"#,
+        ],
+    ),
 ];
+
+/// The function gets what the place holds when the call starts, after every argument was
+/// evaluated; the place itself is found from the index values as they were read.
+#[test]
+fn a_later_argument_may_change_the_lent_variable_first() {
+    assert_eq!(run(LATER_ARGUMENT).unwrap(), LATER_ARGUMENT_LINES);
+}
+
+pub(crate) const LATER_ARGUMENT: &str = r#"items = [1]
+k = 0
+fn bump():
+    k += 1
+    items += [5]
+    return 0
+fn tag(xs, n):
+    xs.push(n)
+tag(items, bump())
+print(items)
+rows = [[0], [1], [2]]
+tag(rows[k], bump())
+print(rows, k)
+"#;
+pub(crate) const LATER_ARGUMENT_LINES: &[&str] = &["[1, 5, 0]", "[[0], [1, 0], [2]] 2"];
 
 /// One variable changed in two ways in one call: an error in every engine, never a silent
 /// loss of one of the changes. (program, the variable, the function)
@@ -295,4 +352,74 @@ fn a_name_set_on_one_way_only_stays_inside_its_block() {
     // A loop body may not run at all, so it adds no name.
     let e = run("for i in 0..2:\n    last = i\nprint(last)\n").unwrap_err();
     assert!(e.contains("Unknown symbol: last"), "{e}");
+}
+
+/// Formats and sort keys that cannot work, with the message every engine gives.
+pub(crate) const FORMAT_ERRORS: &[(&str, &str)] = &[
+    (
+        r#"print(fmt("ada", "05"))"#,
+        "Format `05` is for a number, found String",
+    ),
+    (
+        r#"print(fmt(1.5, "d"))"#,
+        "Format `d` is for an Int, found Float; use `.0f`",
+    ),
+    (
+        r#"w = "x8"
+print(fmt(3, w))"#,
+        "Unknown format `x8`; write `.2f` (decimal places), `>8` `<8` `^8` (width, with the side the value goes to), `05` (zeros in front), or a mix such as `>10.2f`",
+    ),
+    (r#"print(fmt(3, "20000"))"#, "A format width is at most 10000"),
+    (
+        r#"print(fmt(3.5, ".16f"))"#,
+        "A format has from 0 to 15 decimal places",
+    ),
+    (
+        r#"print([{"a": 1}, {"a": 2}] by it)"#,
+        "`by` cannot order Map and Map values",
+    ),
+    (
+        r#"print([1, "a"] by it)"#,
+        "`by` cannot order Int and String values",
+    ),
+];
+
+#[test]
+fn a_format_or_sort_key_that_cannot_work_is_an_error() {
+    for (src, message) in FORMAT_ERRORS {
+        let err = run(src).unwrap_err();
+        assert!(err.contains(message), "{src}\n{err}");
+    }
+}
+
+/// A format written inside a text is checked before the program runs.
+#[test]
+fn a_format_in_a_text_is_checked_when_the_program_is_read() {
+    for (src, part) in [
+        (r#"print("{3.5:.2}")"#, "Unknown format `.2`"),
+        (r#"print("{3:8x}")"#, "Unknown format `8x`"),
+        (
+            r#"print("{:>4}")"#,
+            "A format needs a value in front of the `:`",
+        ),
+    ] {
+        let err = run(&format!("x = 1\nprint(x)\nif x > 5:\n    {src}\n")).unwrap_err();
+        assert!(err.contains(part), "{src}\n{err}");
+    }
+    // A `:` inside brackets or quotes is not a format.
+    assert_eq!(
+        run(r#"m = {"a:b": 1}
+print("{m["a:b"]} {{"k": 2}["k"]} {[1, 2, 3][1..3]}")"#)
+        .unwrap(),
+        ["1 2 [2, 3]"]
+    );
+}
+
+/// A program's own `fmt` does not change formats inside a text.
+#[test]
+fn a_function_named_fmt_leaves_text_formats_alone() {
+    assert_eq!(
+        run("fn fmt(a, b):\n    return \"mine\"\nprint(\"{2.5:.2f}\", fmt(1, 2))\n").unwrap(),
+        ["2.50 mine"]
+    );
 }

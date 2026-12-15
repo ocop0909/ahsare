@@ -889,14 +889,8 @@ fn assigned_at_end(stmts: &[Stmt]) -> Option<BTreeSet<String>> {
                 then_body,
                 else_body,
                 ..
-            } => match joined_names(then_body, else_body) {
-                Some(joined) => names.extend(joined),
-                None => return None,
-            },
-            Stmt::Try { body, handler, .. } => match joined_names(body, handler) {
-                Some(joined) => names.extend(joined),
-                None => return None,
-            },
+            } => names.extend(joined_names(then_body, else_body)?),
+            Stmt::Try { body, handler, .. } => names.extend(joined_names(body, handler)?),
             _ => {}
         }
     }

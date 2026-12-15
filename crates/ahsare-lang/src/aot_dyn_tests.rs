@@ -116,7 +116,7 @@ fn platform_args(cmd: &mut Command) -> &mut Command {
         // and its maths functions need no separate library.
         cmd.arg("-D_CRT_SECURE_NO_WARNINGS")
     } else {
-        cmd.arg("-lm")
+        cmd.args(["-lm", "-pthread"])
     }
 }
 
@@ -490,6 +490,13 @@ fn native_v5_programs_match_the_interpreter() {
         let (ok, lines, stderr) = native_output(src);
         assert!(ok && !stderr.contains("Sanitizer"), "{stderr}\n{src}");
         assert_eq!(lines, *expected, "{src}");
+    }
+    let (ok, lines, stderr) = native_output(crate::v5_tests::LATER_ARGUMENT);
+    assert!(ok && !stderr.contains("Sanitizer"), "{stderr}");
+    assert_eq!(lines, crate::v5_tests::LATER_ARGUMENT_LINES);
+    for (src, message) in crate::v5_tests::FORMAT_ERRORS {
+        let (_, first) = native_result(src);
+        assert_eq!(first, format!("error: {message}"), "{src}");
     }
     for (src, root, callee) in crate::v5_tests::TWO_WAYS {
         let (_, first) = native_result(src);

@@ -11,6 +11,7 @@ float(n) / 5
 n % 5 == 2 and not n > 20       # and / or / not, true / false
 2 ** 10
 "n is {n}, twice is {n * 2}"    # strings interpolate, with no prefix
+"{3.14159:.2f}|{n:>5}|{n:05}|{"ab":<4}|"  # formats: decimal places, width and side, zeros
 
 half(x) = x / 2                 # one-line function
 fn sign(x):                     # a block function returns with `return`
@@ -26,6 +27,12 @@ xs.push(1)                      # also insert(i, v), remove(v), pop(), pop(i), s
 "{xs} {xs.len} {xs[0]} {xs[-1]} {xs[1..3]} {xs.sorted} {xs.sum} {max(xs)} {3 in xs}"
 [x * x for x in xs if x > 2]
 xs where it > 4                 # `it` is the element
+xs by -it                       # sorted by a key; two keys: `ps by [it.score, it.name]`
+fn push_twice(list, v):         # a function changes the list, map or record it is given
+    list.push(v)
+    list.push(v)
+push_twice(xs, 0)
+xs.len
 
 m = {"a": 1}                    # map keys are strings
 m["b"] = 2
@@ -38,7 +45,11 @@ for i in 0..10:                 # 0..10 excludes 10; `1 to 10` and 0..=10 includ
     if i.odd: continue
     total += i
 while total > 20: total -= 9
-total
+if total > 10:                  # a name set on both ways of if / else lives on after it
+    size = "big"
+else:
+    size = "small"
+"{total} {size}"
 
 s = " Ada,Lovelace "
 "{s.trim.split(",")} {s.trim.upper} {s.contains("Love")} {"a-b".replace("-", "+")} {"abc"[0..2]}"
@@ -63,14 +74,17 @@ d = json_decode('{"id": 7, "tags": ["a", "b"], "gone": null}')  # '...' has no {
 # true
 # 1024
 # n is 17, twice is 34
+# 3.14|   17|00017|ab  |
 # 4 -1 4
 # [5, 3, 8, 1] 4 5 1 [3, 8] [1, 3, 5, 8] 17 8 true
 # [25, 9, 64]
 # [5, 8]
+# [8, 5, 3, 1]
+# 6
 # {"a": 1, "b": 2} ["a", "b"] 0 true
 # a=1
 # b=2
-# 12
+# 12 big
 # ["Ada", "Lovelace"] ADA,LOVELACE true a+b ab
 # 43 42 3.14 3 4 3
 # no result
@@ -85,20 +99,22 @@ d = json_decode('{"id": 7, "tags": ["a", "b"], "gone": null}')  # '...' has no {
 | --- | --- |
 | `def f(x):` | `fn f(x):`, or `f(x) = ...` on one line |
 | `True`, `False`, `None` | `true`, `false`; a missing value is an error, handled with `else` |
-| `f"{x}"` | `"{x}"` |
+| `f"{x}"`, `f"{x:.2f}"`, `f"{s:>8}"` | `"{x}"`, `"{x:.2f}"`, `"{s:>8}"`; also `fmt(x, ".2f")` |
 | `7 // 2` | `7 / 2` (Int / Int truncates); `//` starts a comment, like `#` |
 | `len(xs)`, `xs.append(v)` | `xs.len`, `xs.push(v)` |
 | `range(n)`, `range(a, b)` | `0..n`, `a..b` |
 | `d.get(k, default)` | `d[k] else default` |
 | `x if c else y` | the same |
 | `lambda x: x * 2`, `map`, `filter` | `[x * 2 for x in xs]`, `xs where it > 0` |
+| `sorted(ps, key=lambda p: p.score)` | `ps by it.score`; largest first `ps by -it.score`; `reversed(ps by it.name)` |
+| `", ".join(names)` | `names.join(", ")` |
 | `class P:` with fields | `model P(x, y)` and plain functions that take a `P` |
 | `try` / `except E as e` | `try:` / `except e:` (one kind of error, `e` is its message), or `value else fallback` |
 | `x: int = 3` | `let x: Int = 3` (`Int`, `Float`, `Bool`, `String`) |
 | `global count` | not needed: `count += 1` in a function updates the script's `count` |
 | `import m` | `import "m"` (a file path; see the specification) |
 
-Functions have no default arguments and are not values. A loop stops with an error after 1000000 iterations, and calls nest 64 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
+Functions have no default arguments and are not values. A function that changes a list, map or record it was given (`xs.push(v)`, `m[k] = v`, `p.x = v`) changes the caller's; `b = a` and the loop variable of `for row in grid:` are values of their own, so change an element as `grid[i][j] = v`. A loop stops with an error after 10000000 iterations, and calls nest 1000 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
 
 ## Files and JSON
 

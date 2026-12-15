@@ -57,13 +57,13 @@ NEGATIVE = [
         "call-depth",
         "fn f(n):\n    return 1 + f(n + 1)\nfn main():\n    print(f(0))\n",
         b"",
-        "error: Maximum call depth (64) exceeded calling `f`",
+        "error: Maximum call depth (1000) exceeded calling `f`",
     ),
     (
         "loop-limit",
         "fn main():\n    var i = 0\n    while true:\n        i += 1\n",
         b"",
-        "error: Loop iteration limit (1000000) exceeded",
+        "error: Loop iteration limit (10000000) exceeded",
     ),
     (
         "else-keeps-overflow",

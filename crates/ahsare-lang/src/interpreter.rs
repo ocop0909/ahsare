@@ -1755,15 +1755,18 @@ impl AhsareInterpreter {
             let twice = roots.iter().filter(|r| **r == root).count() > 1;
             let local = scopes.iter().any(|frame| frame.contains_key(&root));
             let moved = !twice && (local || !effects.touches.contains(&root));
-            let ready = self.mutate_place(&root, &steps, scopes, false, |slot| {
-                if moved {
-                    *slot = Value::Unit;
-                }
-                Ok(())
+            // The function gets what the place holds now, after every argument was evaluated.
+            let held = self.mutate_place(&root, &steps, scopes, false, |slot| {
+                Ok(if moved {
+                    std::mem::replace(slot, Value::Unit)
+                } else {
+                    slot.clone()
+                })
             });
             // A value that is not a place of its own (a character of a String) is only given.
-            if ready.is_ok() {
-                let kept = (!moved).then(|| eval_args[i].clone());
+            if let Ok(held) = held {
+                let kept = (!moved).then(|| held.clone());
+                eval_args[i] = held;
                 lent.push((i, root, steps, kept));
             }
         }

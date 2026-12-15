@@ -164,6 +164,14 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("sqrt", 1, StaticType::Float, CapabilityMask::PURE);
     reg("pow", 2, StaticType::Unknown, CapabilityMask::PURE);
     reg(stdlib::POW_FN, 2, StaticType::Unknown, CapabilityMask::PURE);
+    reg("fmt", 2, StaticType::Str, CapabilityMask::PURE);
+    reg(
+        stdlib::BY_FN,
+        1,
+        StaticType::List(Box::new(StaticType::Unknown)),
+        CapabilityMask::PURE,
+    );
+    reg(stdlib::FMT_FN, 2, StaticType::Str, CapabilityMask::PURE);
     reg("lcm", 2, StaticType::Int, CapabilityMask::PURE);
     reg("counts", 1, StaticType::Map, CapabilityMask::PURE);
     reg("zip", 2, StaticType::Unknown, CapabilityMask::PURE);
@@ -1700,7 +1708,7 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
             StaticType::List(Box::new(StaticType::List(Box::new(StaticType::Unknown))))
         }
         "float" => StaticType::Float,
-        "str" | "type" => StaticType::Str,
+        "str" | "type" | "fmt" | stdlib::FMT_FN => StaticType::Str,
         "min" | "max" | "sum" => match first {
             StaticType::List(inner) => *inner,
             _ => StaticType::Unknown,

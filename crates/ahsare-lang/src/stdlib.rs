@@ -41,6 +41,9 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     "ceil",
     "sqrt",
     "pow",
+    "fmt",
+    FMT_FN,
+    BY_FN,
     UNPACK_FN,
     PAIRS_FN,
     POW_FN,
@@ -49,6 +52,197 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
 /// Internal name the parser gives `a ** b`, so a program's own `pow` never changes the
 /// operator.
 pub(crate) const POW_FN: &str = "__pow";
+
+/// Internal name the parser gives the format in `"{value:format}"`, so a program's own `fmt`
+/// never changes interpolation.
+pub(crate) const FMT_FN: &str = "__fmt";
+
+/// Internal name the parser gives `xs by key`: it gets `[key, element]` pairs and gives the
+/// elements back in the order of their keys (elements with equal keys keep their order).
+pub(crate) const BY_FN: &str = "__by";
+
+/// Widest field a format may ask for.
+pub(crate) const MAX_FORMAT_WIDTH: usize = 10_000;
+
+/// A parsed format: `[[fill]align][0][width][.places f][d|s]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FormatSpec {
+    fill: Option<char>,
+    align: Option<char>,
+    zero: bool,
+    width: usize,
+    places: Option<usize>,
+    kind: Option<char>,
+}
+
+/// The message for a format the language does not know. The C runtime prints the same text.
+pub(crate) fn unknown_format(spec: &str) -> String {
+    format!(
+        "Unknown format `{spec}`; write `.2f` (decimal places), `>8` `<8` `^8` (width, with the side the value goes to), `05` (zeros in front), or a mix such as `>10.2f`"
+    )
+}
+
+/// Reads a format, the part after `:` in `"{value:format}"` and the second argument of
+/// `fmt`.
+pub(crate) fn parse_format(spec: &str) -> Result<FormatSpec, String> {
+    let chars: Vec<char> = spec.chars().collect();
+    let is_align = |c: char| matches!(c, '<' | '>' | '^');
+    let mut out = FormatSpec {
+        fill: None,
+        align: None,
+        zero: false,
+        width: 0,
+        places: None,
+        kind: None,
+    };
+    let mut i = 0;
+    if chars.len() >= 2 && is_align(chars[1]) {
+        out.fill = Some(chars[0]);
+        out.align = Some(chars[1]);
+        i = 2;
+    } else if !chars.is_empty() && is_align(chars[0]) {
+        out.align = Some(chars[0]);
+        i = 1;
+    }
+    if chars.get(i) == Some(&'0') {
+        out.zero = true;
+        i += 1;
+    }
+    let number = |i: &mut usize, limit: usize| -> Option<Option<usize>> {
+        let start = *i;
+        let mut n = 0usize;
+        while let Some(d) = chars.get(*i).and_then(|c| c.to_digit(10)) {
+            n = n * 10 + d as usize;
+            if n > limit {
+                return None;
+            }
+            *i += 1;
+        }
+        Some((*i > start).then_some(n))
+    };
+    out.width = match number(&mut i, MAX_FORMAT_WIDTH) {
+        Some(width) => width.unwrap_or(0),
+        None => return Err(format!("A format width is at most {MAX_FORMAT_WIDTH}")),
+    };
+    if chars.get(i) == Some(&'.') {
+        i += 1;
+        out.places = match number(&mut i, MAX_ROUND_PLACES as usize) {
+            Some(Some(places)) => Some(places),
+            Some(None) => return Err(unknown_format(spec)),
+            None => {
+                return Err(format!(
+                    "A format has from 0 to {MAX_ROUND_PLACES} decimal places"
+                ))
+            }
+        };
+    }
+    if let Some(kind @ ('f' | 'd' | 's')) = chars.get(i).copied() {
+        out.kind = Some(kind);
+        i += 1;
+    }
+    if i != chars.len() || (out.places.is_some() && out.kind != Some('f')) {
+        return Err(unknown_format(spec));
+    }
+    Ok(out)
+}
+
+/// `x` with exactly `places` decimal places: rounded as `round(x, places)` rounds, printed as
+/// every Float prints, then filled up with zeros. Only steps both engines already share.
+fn fixed_places(x: f64, places: usize) -> String {
+    if !x.is_finite() {
+        return Value::Float(x).to_string();
+    }
+    let scale = POWERS_OF_TEN[places];
+    let scaled = x * scale;
+    let rounded = if scaled.is_finite() {
+        scaled.round() / scale
+    } else {
+        x
+    };
+    let text = Value::Float(rounded).to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    if places == 0 {
+        return whole.to_string();
+    }
+    let mut out = format!("{whole}.{fraction}");
+    for _ in fraction.len()..places {
+        out.push('0');
+    }
+    out
+}
+
+/// `fmt(value, format)` and `"{value:format}"`.
+pub(crate) fn format_value(value: &Value, spec: &str) -> Result<String, LangError> {
+    let parsed = parse_format(spec).map_err(err)?;
+    let numeric = matches!(value, Value::Int(_) | Value::Float(_));
+    let needs_number = parsed.zero || matches!(parsed.kind, Some('f' | 'd'));
+    if needs_number && !numeric {
+        return Err(err(format!(
+            "Format `{spec}` is for a number, found {}",
+            type_name(value)
+        )));
+    }
+    let body = match (parsed.kind, value) {
+        (Some('d'), Value::Float(_)) => {
+            return Err(err(format!(
+                "Format `{spec}` is for an Int, found Float; use `.0f`"
+            )))
+        }
+        (Some('f'), Value::Int(n)) => {
+            let places = parsed.places.unwrap_or(6);
+            let mut text = n.to_string();
+            if places > 0 {
+                text.push('.');
+                text.push_str(&"0".repeat(places));
+            }
+            text
+        }
+        (Some('f'), Value::Float(x)) => fixed_places(*x, parsed.places.unwrap_or(6)),
+        _ => value.to_observable_string("a format")?,
+    };
+    let len = body.chars().count();
+    if len >= parsed.width {
+        return Ok(body);
+    }
+    let pad = parsed.width - len;
+    let fill = parsed.fill.unwrap_or(if parsed.zero { '0' } else { ' ' });
+    let put = |out: &mut String, n: usize| out.extend(std::iter::repeat_n(fill, n));
+    let mut out = String::with_capacity(body.len() + pad);
+    match parsed.align {
+        None if parsed.zero => {
+            // Zeros go between the sign and the digits.
+            let digits = body.strip_prefix('-');
+            if digits.is_some() {
+                out.push('-');
+            }
+            put(&mut out, pad);
+            out.push_str(digits.unwrap_or(&body));
+        }
+        Some('<') => {
+            out.push_str(&body);
+            put(&mut out, pad);
+        }
+        Some('^') => {
+            put(&mut out, pad / 2);
+            out.push_str(&body);
+            put(&mut out, pad - pad / 2);
+        }
+        Some('>') => {
+            put(&mut out, pad);
+            out.push_str(&body);
+        }
+        // A number goes to the right, anything else to the left.
+        _ if numeric => {
+            put(&mut out, pad);
+            out.push_str(&body);
+        }
+        _ => {
+            out.push_str(&body);
+            put(&mut out, pad);
+        }
+    }
+    Ok(out)
+}
 
 /// Most decimal places `round(x, places)` accepts; a Float holds about 15 to 17 digits.
 pub(crate) const MAX_ROUND_PLACES: i64 = 15;
@@ -840,6 +1034,37 @@ pub(crate) fn call_function_checked(
         "pow" | POW_FN => {
             expect_arity("pow", args, 2)?;
             power(&args[0], &args[1])?
+        }
+        BY_FN => {
+            expect_arity("by", args, 1)?;
+            let pairs = iteration_items(args[0].clone())?;
+            let mut keys = Vec::with_capacity(pairs.len());
+            let mut items = Vec::with_capacity(pairs.len());
+            for pair in pairs {
+                match pair {
+                    Value::List(pair) if pair.len() == 2 => {
+                        keys.push(pair[0].clone());
+                        items.push(pair[1].clone());
+                    }
+                    _ => return Err(err("`by` expects [key, element] pairs")),
+                }
+            }
+            check_orderable(&keys, "by")?;
+            let mut order: Vec<usize> = (0..keys.len()).collect();
+            order.sort_by(|&a, &b| total_order(&keys[a], &keys[b]));
+            Value::list(order.into_iter().map(|i| items[i].clone()).collect())
+        }
+        "fmt" | FMT_FN => {
+            expect_arity("fmt", args, 2)?;
+            match &args[1] {
+                Value::Str(spec) => Value::Str(format_value(&args[0], spec)?),
+                other => {
+                    return Err(err(format!(
+                        "`fmt` expects the format as a String, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
         }
         "gcd" | "lcm" => {
             expect_arity(name, args, 2)?;

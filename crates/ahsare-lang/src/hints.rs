@@ -79,7 +79,7 @@ fn parse_hint(msg: &str, ks: &[&TokenKind]) -> Option<&'static str> {
             matches!(b, TokenKind::Gt)
         })
     {
-        return Some("Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` (the element is `it`) or a named function");
+        return Some("Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function");
     }
     if pair(&|a| matches!(a, TokenKind::Plus), &|b| {
         matches!(b, TokenKind::Plus)
@@ -131,11 +131,6 @@ fn parse_hint(msg: &str, ks: &[&TokenKind]) -> Option<&'static str> {
     }
     if msg.contains("top-level token Kw(Return)") {
         return Some("Hint: `return` belongs inside a function; a script ends at its last line");
-    }
-    if msg.contains("Colon in string interpolation") {
-        return Some(
-            "Hint: format specs such as `{x:.2f}` are not supported: round first, `{round(x, 2)}`",
-        );
     }
     if matches!(ks, [TokenKind::Ident(_), TokenKind::Colon, ..]) && msg.contains("found Colon") {
         return Some("Hint: annotate with `let x: Int = 3`; the types are `Int`, `Float`, `Bool` and `String`");

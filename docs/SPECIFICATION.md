@@ -12,7 +12,7 @@ Every block marked `ahsare` below is executed by the test `specification_example
 - Blocks are delimited by indentation after a `:` (like Python). A block may also be written on the same line: `if x > 0: print(x)`.
 - `#` starts a comment, and so does `//`. Because Python writes floor division as `//`, a `//` that directly follows a value and is followed only by a number (`n // 2`) is an error that points to `/`, and `check` warns about `total // count` (`comment_after_value`). Statements on one line can be separated by `;`.
 - Integer literals may use `_` separators (`1_000`). Float literals need digits on both sides of the point (`0.5`, not `.5`). A literal with an exponent is a Float: `1e3`, `2.5e-3`.
-- Strings use double quotes with the escapes `\n`, `\t`, `\r`, `\"`, `\\`, `\{` and `\}`. `{expr}` inside a string interpolates the expression; write `\{` for a literal brace. There is no `\u` escape: write the character itself.
+- Strings use double quotes with the escapes `\n`, `\t`, `\r`, `\"`, `\\`, `\{` and `\}`. `{expr}` inside a string interpolates the expression; write `\{` for a literal brace. `{expr:format}` also says how the value is written (`{price:.2f}`, `{name:>10}`; section 5). There is no `\u` escape: write the character itself.
 
 ```ahsare
 let ad = "Ayşe"
@@ -46,7 +46,7 @@ Keywords (English / Turkish):
 | `Float` | `3.14` | IEEE-754 double. |
 | `Bool` | `true`, `doğru` | |
 | `String` | `"metin"` | Immutable, UTF-8; `len` counts characters. |
-| `List` | `[1, 2, 3]` | Value semantics (copy on assignment). |
+| `List` | `[1, 2, 3]` | Value semantics (copy on assignment); a function changes the list it is given (section 4). |
 | `Map` | `{"a": 1}` | String keys, insertion-ordered. |
 | model | `Point(x: 1, y: 2)` or `Point(1, 2)` | User-declared record, value semantics. |
 | quantity | `5.0 Meter`, `20 USD` | Number with a physical/currency unit (section 6). |
@@ -72,6 +72,7 @@ Integer `/` truncates toward zero and `%` keeps the sign of the dividend. Divisi
 ## 3. Statements
 
 - `name = expr` declares `name` in the current block when no enclosing scope has it, and reassigns it otherwise. `let name = expr` / `var name = expr` declare explicitly (`var` documents intent). Several names can be bound at once: `a, b = 1, 2`.
+  - **Names set on every way:** a name that every way of an `if` ... `else` (or of a `try` ... `except`) assigns belongs to the block around the statement, so it can be read after it. A way that always leaves (`return`, `raise`, `break`, `continue`) does not count. A name set on one way only, or without an `else`, still ends with its block; the unknown-name error then says to give it a first value before the block. `let name` inside a way keeps the name in that way.
 - `name = expr`, `xs[i] = v`, `m["k"] = v`, `p.field = v`, and the compound forms `+=`, `-=`, `*=`, `/=`, `%=`.
 - `if cond:` / `elif cond:` / `else:`; `while cond:`; `for x in iterable:` over lists, strings (characters), maps (keys) and ranges.
   - **Ranges:** `a..b` excludes the end; `a..=b` and `a to b` (`a ila b`) include it.
@@ -206,6 +207,39 @@ print(total, seen, limit)
 # 7 [3, 4] 8
 ```
 
+**Arguments.** A function that changes a list, map or record it was given changes the caller's: `xs.push(v)`, `xs[i] = v`, `m[k] = v`, `p.field = v`, a block method, or passing the parameter on to a function that does one of these. The argument may be a variable, an element or a field (`fill(grid[0], 3)`, `stock(shop.bag, 1)`). Nothing else changed:
+
+- `b = a` still gives `b` a value of its own, and so does the loop variable of `for row in grid:` (write `grid[i][j] = v` to change an element);
+- a function that only reads its arguments, or gives its parameter a new value (`xs = []`, `xs += [1]`), leaves the caller's variable as it is. After such an assignment the parameter is the function's own name: the caller keeps what the variable held at that moment;
+- numbers, strings and Bools are never changed through a parameter.
+
+A parameter is not a second name of the variable: the function works on the value and the variable gets it back when the call ends, also when the call ends with an error. So one variable cannot be changed in two ways during one call. Passing the same variable for two parameters the function changes, or changing a script variable by its own name while it is also being changed as an argument, stops with ``error: `xs` was changed in two ways during the call of `f` ...``. The dynamic C runtime follows the same rules; the JIT and the typed C backend do not compile lists and leave these programs to the other two engines.
+
+```ahsare
+fn fill(xs, n):
+    for i in 0..n:
+        xs.push(i * i)
+
+fn mark(grid, r, c):
+    grid[r][c] = "x"
+
+fn count(seen, word):
+    seen[word] = (seen[word] else 0) + 1
+
+squares = []
+fill(squares, 4)
+grid = [[".", "."], [".", "."]]
+mark(grid, 1, 0)
+fill(grid[0], 1)
+seen = {}
+for w in ["a", "b", "a"]: count(seen, w)
+other = squares
+other.push(99)
+print(squares, grid, seen, other.len)
+# output:
+# [0, 1, 4, 9] [[".", ".", 0], ["x", "."]] {"a": 2, "b": 1} 5
+```
+
 ```ahsare-reject
 # semantic
 count = 0
@@ -294,6 +328,14 @@ Core: `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `len`, `sum`
 - `csv(text)` returns the rows after the header line, each as a map keyed by the header. Unquoted integer and decimal cells become numbers.
 - Strings in single quotes take neither escapes nor interpolation, which suits pasted JSON.
 - `xs where cond` (`olan`) keeps the elements for which `cond` holds, with the element bound to `it`.
+- `xs by key` (`göre`) gives the elements in the order of `key`, with the element bound to `it`: `people by it.age`, `words by -it.len`, `rows by [it.team, -it.score]` (lists order element by element). Elements with equal keys keep their order. Keys must be all numbers, all strings, all Bools or all lists of those. `reversed(xs by key)` gives the opposite order.
+- **Formats:** `"{value:format}"` and `fmt(value, format)` write a value in a set form. A format is `[[fill]side][0][width][.places f]`:
+  - `.2f` writes a number with exactly that many decimal places (0 to 15), rounded as `round(x, places)` rounds, so halves go away from zero (`{2.5:.0f}` is `3`); `f` alone means six places;
+  - a width fills the text up to that many characters; `<`, `>` and `^` put the value left, right or in the middle, and a character before the side is the filler (`{name:*^9}`). Without a side a number goes right and anything else left;
+  - `0` before the width fills a number with zeros after its sign (`{n:05}`);
+  - `d` asks for an Int and `s` changes nothing.
+
+  A format the language does not know is an error that lists these forms; inside a string it is found when the program is read. A program's own function named `fmt` does not change `{value:format}`. The output is the same on every engine and platform.
 File access (needs `uses FS`, section 8): `file_read`, `file_write`. In-memory tables: `table_insert`, `table_all`, `table_count` (process-local, no capability needed; there is no database).
 List methods: `push`/`append`, `pop`, `insert`, `remove`, `sort`, `reverse`, `len`, `contains`, `count`. Map methods: `keys`, `contains`, `remove`, `len`. String methods: `upper`, `lower`, `trim`, `split`, `contains`, `count`, `len`.
 
@@ -534,12 +576,12 @@ Imports work only for programs loaded from a file, not in the REPL.
 
 Every engine (interpreter, JIT, typed C backend, dynamic C runtime) enforces the same profile, with the same messages:
 
-- **Call depth:** at most 64 active frames, counting the root frame (the script, or the entry function). The next call fails with ``Maximum call depth (64) exceeded calling `f` ``.
-- **Loops:** one execution of a `while` or `for` loop runs its body at most 1000000 times; the next iteration fails with `Loop iteration limit (1000000) exceeded`. A comprehension over more elements fails the same way, and a range value `a..b` with more elements fails with `Range size exceeds limit (1000000)`.
-- **Expression nesting** (400 active evaluations) bounds the interpreter's stack; the JIT leaves programs that could reach it to the interpreter, and the C backends have no such limit.
+- **Call depth:** at most 1000 active frames, counting the root frame (the script, or the entry function). The next call fails with ``Maximum call depth (1000) exceeded calling `f` ``. The browser build stops at 200 frames with the same message, because a page cannot size its stack.
+- **Loops:** one execution of a `while` or `for` loop runs its body at most 10000000 times; the next iteration fails with `Loop iteration limit (10000000) exceeded`. A comprehension over more elements fails the same way, and a range value `a..b` with more elements fails with `Range size exceeds limit (10000000)`.
+- **Expression nesting** (20000 active evaluations; 1000 in the browser, where plain recursion reaches 200 calls and a function with nested blocks around its recursive call about 80) bounds the interpreter's stack. The `ahsare` command runs programs on a 256 MiB stack; a program embedded through the library on a smaller thread stops with an error before the thread's stack ends (`ahsare_lang::stack`); the JIT leaves programs that could reach it to the interpreter, and the C backends have no such limit.
 - `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell. `fmt` indents by four spaces and writes a comma directly before a number literal (`[5,2,9]`), leaving strings and comments unchanged.
 - `ahsare pkg init [dir]`, `pkg add <name> --path <dir> [--version V]`, `pkg tree`, `pkg lock` — package manifest, local dependencies, dependency tree, lock file (§10).
 
 ## 13. Not implemented
 
-A package registry (only local path dependencies exist), generics, closures/lambdas and functions as values, default and keyword arguments, user-defined methods, `finally`, format specifiers in interpolation, reading standard input, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).
+A package registry (only local path dependencies exist), generics, closures/lambdas and functions as values, default and keyword arguments, user-defined methods, `finally`, reading standard input, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).

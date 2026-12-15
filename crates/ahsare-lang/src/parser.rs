@@ -1674,11 +1674,18 @@ impl<'a> Parser<'a> {
             left
         };
         // `xs where cond` / `xs olan cond`: the elements for which `cond` holds, as `it`.
-        while matches!(self.peek_kind(), TokenKind::Ident(s) if s == "where" || s == "olan") {
+        // `xs by key` / `xs göre key`: the elements in the order of `key`, each as `it`.
+        while matches!(self.peek_kind(), TokenKind::Ident(s) if matches!(s.as_str(), "where" | "olan" | "by" | "göre"))
+        {
             let line = self.line();
+            let sorts = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "by" || s == "göre");
             self.bump_depth()?;
             self.advance();
             let cond = self.parse_or()?;
+            if sorts {
+                expr = Self::sorted_by(expr, cond, line);
+                continue;
+            }
             expr = Expr::ListComp {
                 item: Box::new(Expr::Var(IT.to_string(), line)),
                 vars: vec![IT.to_string()],
@@ -1688,6 +1695,24 @@ impl<'a> Parser<'a> {
             };
         }
         Ok(expr)
+    }
+
+    /// The elements of `list` in the order of `key`, where `key` names the element as `it`.
+    fn sorted_by(list: Expr, key: Expr, line: usize) -> Expr {
+        Expr::Call {
+            name: stdlib::BY_FN.to_string(),
+            args: vec![Expr::ListComp {
+                item: Box::new(Expr::ListLit(
+                    vec![key, Expr::Var(IT.to_string(), line)],
+                    line,
+                )),
+                vars: vec![IT.to_string()],
+                iter: Box::new(list),
+                cond: None,
+                line,
+            }],
+            line,
+        }
     }
 
     fn parse_or(&mut self) -> Result<Expr, LangError> {
@@ -2261,7 +2286,23 @@ impl<'a> Parser<'a> {
                             msg: "Empty `{}` interpolation in string".into(),
                         });
                     }
-                    let toks = lex_inline_expr(&src, expr_line)?;
+                    // `{value:format}`: the format becomes the second argument of a call.
+                    let (src, format) = split_format(&src);
+                    if let Some(format) = format {
+                        if src.trim().is_empty() {
+                            return Err(LangError::ParseError {
+                                line: expr_line,
+                                msg: "A format needs a value in front of the `:`".into(),
+                            });
+                        }
+                        crate::stdlib::parse_format(format).map_err(|msg| {
+                            LangError::ParseError {
+                                line: expr_line,
+                                msg,
+                            }
+                        })?;
+                    }
+                    let toks = lex_inline_expr(src, expr_line)?;
                     let mut sub_parser = Parser {
                         tokens: &toks,
                         pos: 0,
@@ -2288,12 +2329,48 @@ impl<'a> Parser<'a> {
                             ),
                         });
                     }
+                    let expr = match format {
+                        Some(format) => Expr::Call {
+                            name: crate::stdlib::FMT_FN.to_string(),
+                            args: vec![expr, Expr::StrLit(format.to_string(), expr_line)],
+                            line: expr_line,
+                        },
+                        None => expr,
+                    };
                     interp_parts.push(InterpPart::Expr(expr));
                 }
             }
         }
         Ok(Expr::StrInterp(interp_parts, line))
     }
+}
+
+/// Splits the text between `{` and `}` of an interpolation into the value and its format:
+/// the first `:` outside brackets and quotes starts the format (`{price:.2f}`).
+fn split_format(src: &str) -> (&str, Option<&str>) {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, c) in src.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => return (&src[..at], Some(&src[at + 1..])),
+            _ => {}
+        }
+    }
+    (src, None)
 }
 
 fn extract_literal_string(parts: &[StrPart], line: usize, ctx: &str) -> Result<String, LangError> {

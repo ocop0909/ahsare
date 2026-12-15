@@ -454,8 +454,9 @@ pub fn compile_general_native(
         .arg(&temp_c)
         .arg("-o")
         .arg(&resolved_out);
+    // `-pthread`: the dynamic runtime runs the program on a thread with a large stack.
     #[cfg(not(windows))]
-    cmd.arg("-lm");
+    cmd.args(["-lm", "-pthread"]);
 
     let output = cmd.output();
     let _ = std::fs::remove_dir_all(&temp_dir);
