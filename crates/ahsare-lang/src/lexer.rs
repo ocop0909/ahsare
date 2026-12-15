@@ -62,6 +62,11 @@ pub enum TokenKind {
     Percent,
     PlusEq,
     MinusEq,
+    StarEq,
+    /// `**`: power.
+    StarStar,
+    SlashEq,
+    PercentEq,
     Eq,
     EqEq,
     BangEq,
@@ -93,6 +98,17 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub line: usize,
+}
+
+/// Whether the text after a `//` reads as the rest of a Python floor division (`// 2`,
+/// `// 2)`, `// 10 + 1:`): a number, then only digits, brackets and operators. Such a
+/// "comment" after a value is a division written in another language, and silently dropping
+/// it would change the result.
+fn is_division_tail(rest: &str) -> bool {
+    rest.starts_with(|c: char| c.is_ascii_digit())
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || "_. )]:,+*%".contains(c))
 }
 
 /// Tokenizes Ahsare source code with Python-style indentation tracking.
@@ -185,6 +201,30 @@ fn lex_with_base_line(
 
             // Line comments
             if ch == '#' || (ch == '/' && pos + 1 < chars.len() && chars[pos + 1] == '/') {
+                if ch == '/' {
+                    let after_value = tokens.last().is_some_and(|t| {
+                        t.line == line_no
+                            && matches!(
+                                t.kind,
+                                TokenKind::Int(_)
+                                    | TokenKind::Float(_)
+                                    | TokenKind::Ident(_)
+                                    | TokenKind::RParen
+                                    | TokenKind::RBracket
+                            )
+                    });
+                    let rest: String = chars[pos + 2..].iter().collect();
+                    if after_value && is_division_tail(rest.trim()) {
+                        return Err(LangError::LexError {
+                            line: line_no,
+                            msg: format!(
+                                "`//` starts a comment, so `// {}` would be ignored. Integer \
+                                 division is `/` (`7 / 2` is `3`); start a comment with `#`",
+                                rest.trim()
+                            ),
+                        });
+                    }
+                }
                 break;
             }
 
@@ -310,25 +350,55 @@ fn lex_with_base_line(
                     }
                 }
                 '*' => {
-                    tokens.push(Token {
-                        kind: TokenKind::Star,
-                        line: line_no,
-                    });
-                    pos += 1;
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::StarEq,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else if pos + 1 < chars.len() && chars[pos + 1] == '*' {
+                        tokens.push(Token {
+                            kind: TokenKind::StarStar,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Star,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
                 }
                 '/' => {
-                    tokens.push(Token {
-                        kind: TokenKind::Slash,
-                        line: line_no,
-                    });
-                    pos += 1;
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::SlashEq,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Slash,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
                 }
                 '%' => {
-                    tokens.push(Token {
-                        kind: TokenKind::Percent,
-                        line: line_no,
-                    });
-                    pos += 1;
+                    if pos + 1 < chars.len() && chars[pos + 1] == '=' {
+                        tokens.push(Token {
+                            kind: TokenKind::PercentEq,
+                            line: line_no,
+                        });
+                        pos += 2;
+                    } else {
+                        tokens.push(Token {
+                            kind: TokenKind::Percent,
+                            line: line_no,
+                        });
+                        pos += 1;
+                    }
                 }
                 '@' => {
                     tokens.push(Token {
@@ -482,7 +552,11 @@ fn lex_with_base_line(
                 other => {
                     return Err(LangError::LexError {
                         line: line_no,
-                        msg: format!("Unexpected character `{other}`"),
+                        msg: if other == '?' {
+                            "Unexpected character `?`. Hint: a conditional value is `a if cond else b`".to_string()
+                        } else {
+                            format!("Unexpected character `{other}`")
+                        },
                     });
                 }
             }
@@ -567,6 +641,26 @@ fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, us
             pos += 1;
         } else {
             break;
+        }
+    }
+    // `1e3`, `2.5E-4`: an exponent makes the literal a float. It needs a digit after the
+    // `e` (and its sign), so a name that follows a number is still a name.
+    if pos < chars.len() && (chars[pos] == 'e' || chars[pos] == 'E') {
+        let signed = matches!(chars.get(pos + 1), Some('+' | '-'));
+        let digits = pos + 1 + usize::from(signed);
+        if chars.get(digits).is_some_and(char::is_ascii_digit) {
+            is_float = true;
+            raw.push('e');
+            if signed {
+                raw.push(chars[pos + 1]);
+            }
+            pos = digits;
+            while pos < chars.len() && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
+                if chars[pos] != '_' {
+                    raw.push(chars[pos]);
+                }
+                pos += 1;
+            }
         }
     }
 

@@ -650,7 +650,7 @@ fn else_decides_by_the_error_kind_not_its_text() {
     for text in [
         "too many",
         "Integer overflow",
-        "Loop iteration limit (100000) exceeded",
+        "Loop iteration limit (1000000) exceeded",
         "limit aşıldı: taşma",
         "file_read failed",
     ] {
@@ -682,11 +682,11 @@ fn unrecoverable_messages_are_matched_at_their_start() {
         "Integer overflow in `abs`",
         "Dimension exponent overflow (unit exponents must fit in -128..=127)",
         "Maximum call depth (64) exceeded calling `f`",
-        "Loop iteration limit (100000) exceeded",
+        "Loop iteration limit (1000000) exceeded",
         "Evaluation nesting too deep (limit is 400)",
         "Nesting too deep (limit is 64 levels)",
-        "Range size exceeds limit (100000)",
-        "List would exceed 10000000 elements",
+        "Range size exceeds limit (1000000)",
+        "List would exceed 100000000 elements",
         "String too long (9 bytes)",
         "JSON nesting too deep",
         "tensor_t158_bench output size overflow",

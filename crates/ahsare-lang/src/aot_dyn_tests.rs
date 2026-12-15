@@ -472,6 +472,16 @@ fn native_programs_match_the_interpreter() {
 }
 
 #[test]
+fn native_v4_programs_match_the_interpreter() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for src in crate::v4_tests::NATIVE_PROGRAMS {
+        assert_same(src);
+    }
+}
+
+#[test]
 fn native_benchmark_tasks_match_expected_output() {
     if !native_toolchain_ready() {
         return;
@@ -578,7 +588,7 @@ fn resource_limits_match_the_interpreter_at_the_boundaries() {
         return;
     }
     let depth = "error: Maximum call depth (64) exceeded calling `f`";
-    let looped = "error: Loop iteration limit (100000) exceeded";
+    let looped = "error: Loop iteration limit (1000000) exceeded";
     let rec = "fn f(n):\n    if n == 0:\n        return 0\n    return f(n - 1)\n";
     // The typed backend takes the integer programs, the dynamic runtime the ones with text.
     for tag in ["", "t = \"x\"\n"] {
@@ -593,7 +603,7 @@ fn resource_limits_match_the_interpreter_at_the_boundaries() {
                 assert_same(&src);
             }
         }
-        for (n, err) in [(99_999, ""), (100_000, ""), (100_001, looped)] {
+        for (n, err) in [(999_999, ""), (1_000_000, ""), (1_000_001, looped)] {
             for src in [
                 format!("{tag}var i = 0\nwhile i < {n}:\n    i += 1\nprint(i)\n"),
                 format!("{tag}var c = 0\nfor k in 0..{n}:\n    c += 1\nprint(c)\n"),
@@ -609,11 +619,11 @@ fn resource_limits_match_the_interpreter_at_the_boundaries() {
     }
     for (src, err) in [
         (
-            "xs = 0..100001\nprint(len(xs))\n",
-            "error: Range size exceeds limit (100000)",
+            "xs = 0..1000001\nprint(len(xs))\n",
+            "error: Range size exceeds limit (1000000)",
         ),
-        ("xs = [1] * 100001\nys = [x for x in xs]\n", looped),
-        ("xs = [1] * 100001\nfor x in xs:\n    t = x\n", looped),
+        ("xs = [1] * 1000001\nys = [x for x in xs]\n", looped),
+        ("xs = [1] * 1000001\nfor x in xs:\n    t = x\n", looped),
     ] {
         assert_eq!(native_result(src).1, err, "{src}");
         assert_same(src);

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 struct Reference {
     output: String,
     error: Option<LangError>,
+    error_line: Option<usize>,
     return_value: Option<String>,
 }
 
@@ -33,6 +34,7 @@ fn interpret_here(src: &str) -> Result<Reference, LangError> {
             return Ok(Reference {
                 output: printed.iter().map(|l| format!("{l}\n")).collect(),
                 error: Some(e),
+                error_line: crate::last_error_line(),
                 return_value: None,
             })
         }
@@ -63,6 +65,7 @@ fn interpret_here(src: &str) -> Result<Reference, LangError> {
     let return_value = (error.is_none() && ret != Value::Unit).then(|| ret.to_string());
     Ok(Reference {
         output: interp.logs().iter().map(|l| format!("{l}\n")).collect(),
+        error_line: error.as_ref().and_then(|_| crate::last_error_line()),
         error,
         return_value,
     })
@@ -83,6 +86,10 @@ fn assert_same(src: &str) -> JitRun {
     let run = executed(src);
     assert_eq!(run.output, reference.output, "stdout differs for:\n{src}");
     assert_eq!(run.error, reference.error, "error differs for:\n{src}");
+    assert_eq!(
+        run.error_line, reference.error_line,
+        "the line the error is reported at differs for:\n{src}"
+    );
     assert_eq!(
         run.return_value, reference.return_value,
         "return value differs for:\n{src}"
@@ -294,19 +301,19 @@ fn deep_but_allowed_recursion_with_output_between_calls() {
 
 #[test]
 fn loop_iteration_limit_counts_like_the_interpreter() {
-    // `while`: like `for`, 100000 body runs are fine and one more fails.
-    for (n, fails) in [(99_999, false), (100_000, false), (100_001, true)] {
+    // `while`: like `for`, 1000000 body runs are fine and one more fails.
+    for (n, fails) in [(999_999, false), (1_000_000, false), (1_000_001, true)] {
         let src = format!(
             "fn main():\n    var i = 0\n    while i < {n}:\n        i += 1\n    print(i)\n"
         );
         let run = assert_same(&src);
         assert_eq!(run.error.is_some(), fails, "while {n}");
         if fails {
-            assert_eq!(error_text(&run), "Loop iteration limit (100000) exceeded");
+            assert_eq!(error_text(&run), "Loop iteration limit (1000000) exceeded");
         }
     }
-    // `for` over a range: 100000 iterations are fine, one more is not.
-    for (n, fails) in [(100_000, false), (100_001, true)] {
+    // `for` over a range: 1000000 iterations are fine, one more is not.
+    for (n, fails) in [(1_000_000, false), (1_000_001, true)] {
         let src = format!(
             "fn main():\n    var s = 0\n    for i in 0..{n}:\n        s += 1\n    print(s)\n"
         );
@@ -409,6 +416,45 @@ fn nested_loops_and_early_return() {
 fn return_from_inside_while_and_if_chains() {
     let src = "fn classify(n):\n    var i = 0\n    while true:\n        if i * i > n:\n            return i - 1\n        elif i * i == n:\n            return i\n        i += 1\n    return -1\n\nfn main():\n    for n in 0..12:\n        print(n, classify(n))\n";
     assert_same(src);
+}
+
+#[test]
+fn break_and_continue_in_every_loop_kind() {
+    let src = "fn collatz(n):\n    var steps = 0\n    var x = n\n    while true:\n        if x == 1:\n            break\n        if x % 2 == 0:\n            x = x / 2\n            steps += 1\n            continue\n        x = 3 * x + 1\n        steps += 1\n    return steps\n\nfn odd_pairs(limit, stop):\n    var c = 0\n    for i in 0..limit:\n        if i >= stop:\n            break\n        if i % 2 == 0:\n            continue\n        for j in 0..i:\n            if j > 3:\n                break\n            c += 1\n    return c\n\nfn main():\n    print(collatz(27))\n    print(odd_pairs(100, 20))\n    repeat 4:\n        print(1)\n        break\n";
+    let run = assert_same(src);
+    assert_eq!(run.output, "111\n36\n1\n");
+}
+
+#[test]
+fn continue_still_counts_towards_the_loop_limit() {
+    // `continue` must not skip the iteration counter in any engine.
+    let src = "fn main():\n    var i = 0\n    while true:\n        i += 1\n        continue\n";
+    let run = assert_same(src);
+    assert!(error_text(&run).contains("Loop iteration limit"));
+}
+
+#[test]
+fn every_compound_operator_checks_like_its_binary_form() {
+    let src = "fn mix(n):\n    var r = 1\n    for i in 1..n:\n        r *= i\n        r %= 1000003\n    r /= 7\n    return r\n\nfn main():\n    print(mix(30))\n    var x = 9223372036854775807\n    x /= 2\n    x *= 3\n";
+    let run = assert_same(src);
+    assert!(error_text(&run).contains("Integer overflow"));
+    let by_zero = "fn main():\n    var x = 5\n    var z = 0\n    x %= z\n";
+    assert!(error_text(&assert_same(by_zero)).contains("Modulo by zero"));
+}
+
+#[test]
+fn the_word_not_covers_a_comparison_in_compiled_code() {
+    let run = assert_same(
+        "fn f(n):\n    if not n > 20 and not n == 3:\n        return 1\n    return 0\nprint(f(17), f(30), f(3))\n",
+    );
+    assert_eq!(run.output, "1 0 0\n");
+}
+
+#[test]
+fn pass_compiles_to_nothing() {
+    let src = "fn sign(n):\n    if n > 0:\n        pass\n    else:\n        return -1\n    return 1\n\nfn main():\n    for i in 0..3:\n        pass\n    print(sign(4), sign(-4))\n";
+    let run = assert_same(src);
+    assert_eq!(run.output, "1 -1\n");
 }
 
 #[test]
@@ -961,7 +1007,7 @@ fn resource_limits_match_the_interpreter_at_the_boundaries() {
         assert_same(&format!("{rec}print(f({n}))\n"));
         assert_same(&format!("{rec}fn main():\n    print(f({n}))\n"));
     }
-    for n in [99_999, 100_000, 100_001] {
+    for n in [999_999, 1_000_000, 1_000_001] {
         assert_same(&format!(
             "var i = 0\nwhile i < {n}:\n    i += 1\nprint(i)\n"
         ));

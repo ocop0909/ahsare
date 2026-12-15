@@ -248,6 +248,10 @@ fn cli_main() {
             println!("{}", ahsare_lang::limits::describe());
             Ok(())
         }
+        "guide" => {
+            print!("{}", ahsare_lang::QUICK_REFERENCE);
+            Ok(())
+        }
         "build" => {
             let mut file_path = None;
             let mut out_path = None;

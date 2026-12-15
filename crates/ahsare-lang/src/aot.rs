@@ -559,6 +559,12 @@ fn validate_aot_subset(program: &Program) -> Result<(), LangError> {
             "AOT C99 does not yet support `model` / `yapı` struct declarations".into(),
         ));
     }
+    let script = crate::desugar::script_level_names(program);
+    if crate::desugar::functions_use_script_names(program, &script) {
+        return Err(LangError::RuntimeError(
+            "AOT C99 typed backend: a function uses a name bound by the script's statements".into(),
+        ));
+    }
     for g in &program.globals {
         validate_expr_subset(&g.init, user_fns)?;
     }
@@ -615,6 +621,7 @@ fn validate_stmts_subset(stmts: &[Stmt], user_fns: &HashSet<&str>) -> Result<(),
                 }
             }
             Stmt::Expr { expr, .. } => validate_expr_subset(expr, user_fns)?,
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Try { .. } | Stmt::Raise { .. } => {
                 return Err(LangError::RuntimeError(
                     "AOT C99 does not yet support `try` / `raise` in the typed backend".into(),
@@ -881,7 +888,9 @@ fn infer_and_propagate_stmts(
             Stmt::IndexAssign { .. }
             | Stmt::FieldAssign { .. }
             | Stmt::Try { .. }
-            | Stmt::Raise { .. } => {}
+            | Stmt::Raise { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. } => {}
         }
     }
 }
@@ -1133,13 +1142,15 @@ fn emit_stmts(
                     .unwrap_or_else(|| infer_expr_type(value, env, fn_sigs));
                 let val_c = emit_expr(value, vty, env, fn_sigs, helpers)?;
                 let cname = sanitize_var_ident(name);
-                let bin = match op {
-                    CompoundOp::AddAssign => BinOp::Add,
-                    CompoundOp::SubAssign => BinOp::Sub,
-                };
+                let bin = op.bin_op();
                 if vty == CType::F64 {
                     helpers.inexact = true;
-                    let _ = writeln!(out, "{pad}{cname} {}= {val_c};", bin.as_str());
+                    if bin == BinOp::Rem {
+                        helpers.fmod = true;
+                        let _ = writeln!(out, "{pad}{cname} = fmod({cname}, {val_c});");
+                    } else {
+                        let _ = writeln!(out, "{pad}{cname} {}= {val_c};", bin.as_str());
+                    }
                 } else {
                     helpers.checked_int = true;
                     let _ = writeln!(
@@ -1300,6 +1311,12 @@ fn emit_stmts(
                         let _ = writeln!(out, "{pad}(void)({e});");
                     }
                 }
+            }
+            Stmt::Break { .. } => {
+                let _ = writeln!(out, "{pad}break;");
+            }
+            Stmt::Continue { .. } => {
+                let _ = writeln!(out, "{pad}continue;");
             }
             Stmt::IndexAssign { .. }
             | Stmt::FieldAssign { .. }
@@ -1829,7 +1846,10 @@ fn collect_used_vars_stmts(stmts: &[Stmt], used: &mut HashSet<String>) {
                 collect_used_vars_stmts(body, used);
                 collect_used_vars_stmts(handler, used);
             }
-            Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {}
+            Stmt::IndexAssign { .. }
+            | Stmt::FieldAssign { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. } => {}
         }
     }
 }

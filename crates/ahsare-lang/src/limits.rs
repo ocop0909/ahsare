@@ -7,7 +7,7 @@
 //!   fails with `Maximum call depth (64) exceeded calling `f``.
 //! * **Loops:** one execution of a `while` or `for` loop runs its body at most
 //!   [`MAX_LOOP_ITERATIONS`] times; the next iteration fails with
-//!   `Loop iteration limit (100000) exceeded`. A list comprehension over more elements and a
+//!   `Loop iteration limit (1000000) exceeded`. A list comprehension over more elements and a
 //!   range value `a..b` with more elements fail the same way (`Range size exceeds limit`).
 //! * **Expression nesting** ([`MAX_EVAL_DEPTH`]) bounds the interpreter's native stack. The
 //!   JIT hands programs that could reach it back to the interpreter; the C backends have no
@@ -18,7 +18,7 @@
 /// Maximum number of active call frames, the root frame included.
 pub const MAX_CALL_DEPTH: usize = 64;
 /// Maximum number of body executions of one loop execution.
-pub const MAX_LOOP_ITERATIONS: usize = 100_000;
+pub const MAX_LOOP_ITERATIONS: usize = 1_000_000;
 /// Maximum number of simultaneously active expression/statement evaluations in the
 /// interpreter (across nested calls).
 pub const MAX_EVAL_DEPTH: usize = 400;

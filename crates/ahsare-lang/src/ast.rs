@@ -253,13 +253,35 @@ pub enum Stmt {
     },
     /// `raise expr` / `fırlat expr`: stops with a runtime error whose message is `expr` as text.
     Raise { value: Expr, line: usize },
+    /// `break` / `kır`: leaves the innermost loop. The parser accepts it only inside a loop.
+    Break { line: usize },
+    /// `continue` / `devam`: starts the next iteration of the innermost loop.
+    Continue { line: usize },
 }
 
 /// Compound assignment operators.
+// The shared `Assign` suffix is the public name of these variants since the first release.
+#[allow(clippy::enum_variant_names)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CompoundOp {
     AddAssign,
     SubAssign,
+    MulAssign,
+    DivAssign,
+    RemAssign,
+}
+
+impl CompoundOp {
+    /// The binary operator `x op= y` applies: `x = x op y`.
+    pub fn bin_op(self) -> BinOp {
+        match self {
+            CompoundOp::AddAssign => BinOp::Add,
+            CompoundOp::SubAssign => BinOp::Sub,
+            CompoundOp::MulAssign => BinOp::Mul,
+            CompoundOp::DivAssign => BinOp::Div,
+            CompoundOp::RemAssign => BinOp::Rem,
+        }
+    }
 }
 
 /// Unary operators.
@@ -302,7 +324,9 @@ impl Stmt {
             | Stmt::Return { line, .. }
             | Stmt::Expr { line, .. }
             | Stmt::Try { line, .. }
-            | Stmt::Raise { line, .. } => *line,
+            | Stmt::Raise { line, .. }
+            | Stmt::Break { line }
+            | Stmt::Continue { line } => *line,
         }
     }
 }

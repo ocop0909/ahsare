@@ -35,8 +35,26 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     "csv",
     "matmul",
     "type",
+    "round",
+    "floor",
+    "ceil",
+    "sqrt",
+    "pow",
     UNPACK_FN,
     PAIRS_FN,
+    POW_FN,
+];
+
+/// Internal name the parser gives `a ** b`, so a program's own `pow` never changes the
+/// operator.
+pub(crate) const POW_FN: &str = "__pow";
+
+/// Most decimal places `round(x, places)` accepts; a Float holds about 15 to 17 digits.
+pub(crate) const MAX_ROUND_PLACES: i64 = 15;
+
+/// `10 ** k` for every accepted number of places; each is an exact Float.
+const POWERS_OF_TEN: [f64; MAX_ROUND_PLACES as usize + 1] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
 ];
 
 /// Internal helper the parser wraps around the iterable of `for a, b in xs:`: a map becomes
@@ -49,8 +67,11 @@ pub(crate) const UNPACK_FN: &str = "__unpack";
 /// Largest list or string (in elements / characters) the library will build.
 pub(crate) const MAX_BUILT_LEN: usize = 10_000_000;
 
-/// Methods that change the list stored in a variable, field or element in place.
-pub(crate) const MUTATING_LIST_METHODS: &[&str] = &["push", "append", "pop", "sort", "reverse"];
+/// Methods that change the list (or, for `remove`, the map) stored in a variable, field or
+/// element in place.
+pub(crate) const MUTATING_LIST_METHODS: &[&str] = &[
+    "push", "append", "pop", "sort", "reverse", "insert", "remove",
+];
 
 pub(crate) fn is_stdlib_function(name: &str) -> bool {
     STDLIB_FUNCTIONS.contains(&name)
@@ -330,6 +351,336 @@ fn parse_float(s: &str) -> Result<Value, LangError> {
     }
 }
 
+/// `round(x, places)`: `x` to that many decimal places, halves away from zero. The result
+/// is computed with exact IEEE steps (scale, round, unscale), so every engine and platform
+/// gives the same Float.
+fn round_places(x: &Value, places: &Value) -> Result<Value, LangError> {
+    let places = match places {
+        Value::Int(p) if (0..=MAX_ROUND_PLACES).contains(p) => *p,
+        _ => {
+            return Err(err(format!(
+                "`round` places must be an Int from 0 to {MAX_ROUND_PLACES}"
+            )))
+        }
+    };
+    match x {
+        Value::Int(n) => Ok(Value::Int(*n)),
+        Value::Float(f) => {
+            let scale = POWERS_OF_TEN[places as usize];
+            let scaled = f * scale;
+            if !scaled.is_finite() {
+                return Ok(Value::Float(*f));
+            }
+            Ok(Value::Float(scaled.round() / scale))
+        }
+        other => Err(err(format!(
+            "`round` expects a number, found {}",
+            type_name(other)
+        ))),
+    }
+}
+
+/// `base ** exponent`. Two Ints give an exact Int (or an overflow error); anything with a
+/// Float gives a Float.
+fn power(base: &Value, exponent: &Value) -> Result<Value, LangError> {
+    let (b, e) = match (base, exponent) {
+        (Value::Int(b), Value::Int(e)) => {
+            if *e < 0 {
+                return Err(err(
+                    "`**` with two Ints needs an exponent of 0 or more; use a Float base for a negative power (`2.0 ** -1`)",
+                ));
+            }
+            return int_power(*b, *e).map(Value::Int);
+        }
+        (Value::Int(b), Value::Float(e)) => (*b as f64, *e),
+        (Value::Float(b), Value::Int(e)) => (*b, *e as f64),
+        (Value::Float(b), Value::Float(e)) => (*b, *e),
+        (l, r) => {
+            return Err(err(format!(
+                "Cannot apply `**` to {} and {}",
+                type_name(l),
+                type_name(r)
+            )))
+        }
+    };
+    if b == 0.0 && e < 0.0 {
+        return Err(err("Division by zero"));
+    }
+    let result = float_power(b, e);
+    if result.is_nan() {
+        return Err(err(
+            "`**` has no real result for a negative base with a fractional exponent",
+        ));
+    }
+    Ok(Value::Float(result))
+}
+
+/// The largest Float below which every whole number is exact (2^53).
+const MAX_EXACT_WHOLE: f64 = 9_007_199_254_740_992.0;
+/// A whole-number power whose result lies in this range is computed in double-double
+/// arithmetic; outside it the splitting below could overflow or lose bits to underflow.
+const DD_POWER_RANGE: (f64, f64) = (1e-280, 1e280);
+
+/// `b ** e` for Floats, using only the IEEE operations every platform rounds the same way
+/// (`+ - * /`, `sqrt` and `floor`) in a fixed order, so every engine and platform gives the
+/// same bits; the C runtime (`aot_runtime.c`, `ahs_float_power`) runs the same steps. Whole
+/// exponents are repeated squaring, `0.5` / `-0.5` are `sqrt`, and every other exponent is
+/// `exp(e * ln(b))` in double-double arithmetic (`general_power`). The platform's `pow` is
+/// left only the cases IEEE 754 fixes exactly: a zero or infinite base, an infinite exponent.
+fn float_power(b: f64, e: f64) -> f64 {
+    if e == 0.0 {
+        return 1.0;
+    }
+    if b.is_nan() || e.is_nan() {
+        return f64::NAN;
+    }
+    let whole = e == e.trunc();
+    if whole && e.abs() <= MAX_EXACT_WHOLE {
+        return whole_power(b, e.abs() as u64, e < 0.0);
+    }
+    if e == 0.5 {
+        return if b == 0.0 { 0.0 } else { b.sqrt() };
+    }
+    if e == -0.5 {
+        return inverse_sqrt(b);
+    }
+    if b.is_finite() && e.is_finite() && b != 0.0 {
+        if b > 0.0 {
+            return general_power(b, e);
+        }
+        // A whole exponent this large is even, so the sign of the base drops out.
+        return if whole {
+            general_power(-b, e)
+        } else {
+            f64::NAN
+        };
+    }
+    b.powf(e)
+}
+
+/// `ln 2` as a double-double: the nearest Float and what it leaves out.
+const LN2: (f64, f64) = (std::f64::consts::LN_2, 2.319_046_813_846_299_6e-17);
+/// `1 / ln 2`, to pick the power of two nearest a result.
+const INV_LN2: f64 = std::f64::consts::LOG2_E;
+
+/// `b ** e` for a finite `b > 0` and a finite `e`, as `exp(e * ln(b))` with every step in
+/// double-double arithmetic. The roughly 100 bits carried leave the rounded result equal to
+/// the correctly rounded one in every case tried (see `v4_tests`).
+fn general_power(b: f64, e: f64) -> f64 {
+    let log = dd_ln(b);
+    // Far outside the range of a Float: decide before the product itself can overflow.
+    let rough = log.0 * e;
+    if rough > 710.0 {
+        return f64::INFINITY;
+    }
+    if rough < -746.0 {
+        return 0.0;
+    }
+    dd_exp(dd_mul(log, (e, 0.0)))
+}
+
+/// `ln(x)` for a finite `x > 0`: `x = m * 2^k` with `m` in `[sqrt(1/2), sqrt(2))`, then
+/// `ln(m) = 2 * atanh(z)` with `z = (m - 1) / (m + 1)`, summed as a fixed 23-term series.
+fn dd_ln(x: f64) -> (f64, f64) {
+    let (m, k) = split_exponent(x);
+    let z = dd_div((m - 1.0, 0.0), two_sum(m, 1.0));
+    let z2 = dd_mul(z, z);
+    let mut sum = dd_div((1.0, 0.0), (45.0, 0.0));
+    let mut odd = 43.0;
+    while odd >= 1.0 {
+        sum = dd_add(dd_mul(sum, z2), dd_div((1.0, 0.0), (odd, 0.0)));
+        odd -= 2.0;
+    }
+    let series = dd_mul(z, sum);
+    dd_add(
+        dd_mul(LN2, (k as f64, 0.0)),
+        (2.0 * series.0, 2.0 * series.1),
+    )
+}
+
+/// `e ** t` rounded to a Float: `t = n * ln 2 + r`, the Taylor series of `exp(r / 512)` to
+/// eleven terms, nine squarings, then an exact scaling by `2^n`.
+fn dd_exp(t: (f64, f64)) -> f64 {
+    let n = (t.0 * INV_LN2 + 0.5).floor();
+    let shift = dd_mul(LN2, (n, 0.0));
+    let r = dd_add(t, (-shift.0, -shift.1));
+    let r = (r.0 * 0.001_953_125, r.1 * 0.001_953_125);
+    let mut acc = (1.0, 0.0);
+    let mut term = 11.0;
+    while term >= 1.0 {
+        acc = dd_add((1.0, 0.0), dd_div(dd_mul(acc, r), (term, 0.0)));
+        term -= 1.0;
+    }
+    for _ in 0..9 {
+        acc = dd_mul(acc, acc);
+    }
+    scale_by_power_of_two(acc.0 + acc.1, n as i64)
+}
+
+/// `x = m * 2^k` with `m` in `[sqrt(1/2), sqrt(2))`, for a finite `x > 0`.
+fn split_exponent(x: f64) -> (f64, i64) {
+    let mut x = x;
+    let mut k = 0i64;
+    if (x.to_bits() >> 52) & 0x7ff == 0 {
+        // Subnormal: scale into the normal range first (an exact multiplication by 2^54).
+        x *= 18_014_398_509_481_984.0;
+        k = -54;
+    }
+    let bits = x.to_bits();
+    k += ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mut m = f64::from_bits((bits & !(0x7ff << 52)) | (1023 << 52));
+    if m >= std::f64::consts::SQRT_2 {
+        m *= 0.5;
+        k += 1;
+    }
+    (m, k)
+}
+
+/// `2^n` for `n` in `-1022..=1023`.
+fn power_of_two(n: i64) -> f64 {
+    f64::from_bits(((n + 1023) as u64) << 52)
+}
+
+/// `x * 2^n`, exact unless the result is subnormal or overflows (then rounded once).
+fn scale_by_power_of_two(x: f64, n: i64) -> f64 {
+    let mut x = x;
+    let mut n = n;
+    while n > 1000 {
+        x *= power_of_two(1000);
+        n -= 1000;
+    }
+    while n < -1000 {
+        x *= power_of_two(-1000);
+        n += 1000;
+    }
+    x * power_of_two(n)
+}
+
+/// `a + b` as a rounded sum and its exact rounding error.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+fn dd_add(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let (s, e) = two_sum(x.0, y.0);
+    let e = e + (x.1 + y.1);
+    let hi = s + e;
+    (hi, e - (hi - s))
+}
+
+fn dd_div(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let q1 = x.0 / y.0;
+    let p = dd_mul(y, (q1, 0.0));
+    let r = dd_add(x, (-p.0, -p.1));
+    let q2 = r.0 / y.0;
+    let hi = q1 + q2;
+    (hi, q2 - (hi - q1))
+}
+
+/// `1 / sqrt(b)`: one division, then one correction step from the residual `1 - b * y * y`
+/// computed in double-double, which removes the second rounding.
+fn inverse_sqrt(b: f64) -> f64 {
+    let y = 1.0 / b.sqrt();
+    if !(y.is_finite() && y > 0.0 && (1e-140..=1e140).contains(&y)) {
+        return y;
+    }
+    let (hi, lo) = dd_mul(two_prod(y, y), (b, 0.0));
+    let residual = (1.0 - hi) - lo;
+    y + 0.5 * y * residual
+}
+
+/// `b ** n` or `b ** -n` for a whole `n >= 1`: the correctly rounded result in practice
+/// (double-double squaring), or plain squaring when the result leaves `DD_POWER_RANGE`.
+fn whole_power(b: f64, n: u64, negative: bool) -> f64 {
+    let plain = plain_power(b, n);
+    if !(plain.abs() >= DD_POWER_RANGE.0 && plain.abs() <= DD_POWER_RANGE.1) {
+        return if negative {
+            plain_power(1.0 / b, n)
+        } else {
+            plain
+        };
+    }
+    let mut acc = (1.0, 0.0);
+    let mut square = (b, 0.0);
+    let mut left = n;
+    while left > 0 {
+        if left & 1 == 1 {
+            acc = dd_mul(acc, square);
+        }
+        left >>= 1;
+        if left > 0 {
+            square = dd_mul(square, square);
+        }
+    }
+    let (hi, lo) = acc;
+    if !negative {
+        return hi;
+    }
+    // 1 / (hi + lo): one division, then one correction step from the exact residual.
+    let q = 1.0 / hi;
+    let (p, err) = two_prod(q, hi);
+    let residual = ((1.0 - p) - err) - q * lo;
+    q + residual / hi
+}
+
+fn plain_power(b: f64, n: u64) -> f64 {
+    let mut acc = 1.0;
+    let mut square = b;
+    let mut left = n;
+    while left > 0 {
+        if left & 1 == 1 {
+            acc *= square;
+        }
+        left >>= 1;
+        if left > 0 {
+            square *= square;
+        }
+    }
+    acc
+}
+
+/// Dekker's split of a Float into two halves of at most 26 significant bits.
+fn dd_split(a: f64) -> (f64, f64) {
+    let c = 134_217_729.0 * a;
+    let hi = c - (c - a);
+    (hi, a - hi)
+}
+
+/// `a * b` as a rounded product and its exact rounding error.
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let (ah, al) = dd_split(a);
+    let (bh, bl) = dd_split(b);
+    let err = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    (p, err)
+}
+
+/// The product of two double-double numbers.
+fn dd_mul(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let (p, err) = two_prod(x.0, y.0);
+    let err = err + (x.0 * y.1 + x.1 * y.0);
+    let hi = p + err;
+    (hi, err - (hi - p))
+}
+
+/// Exact integer power by squaring; the C runtime runs the same steps.
+fn int_power(mut base: i64, mut exponent: i64) -> Result<i64, LangError> {
+    let overflow = || err("Integer overflow");
+    let mut result: i64 = 1;
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            result = result.checked_mul(base).ok_or_else(overflow)?;
+        }
+        exponent >>= 1;
+        if exponent > 0 {
+            base = base.checked_mul(base).ok_or_else(overflow)?;
+        }
+    }
+    Ok(result)
+}
+
 /// Calls a standard-library function; `Ok(None)` if `name` is not one of them.
 pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>, LangError> {
     if !is_stdlib_function(name) {
@@ -423,6 +774,51 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
         "str" => {
             expect_arity(name, args, 1)?;
             Value::Str(args[0].to_string())
+        }
+        "round" if args.len() == 2 => round_places(&args[0], &args[1])?,
+        "round" | "floor" | "ceil" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::Int(n) => Value::Int(*n),
+                Value::Float(f) => {
+                    let whole = match name {
+                        "round" => f.round(),
+                        "floor" => f.floor(),
+                        _ => f.ceil(),
+                    };
+                    if !whole.is_finite() || whole < i64::MIN as f64 || whole >= i64::MAX as f64 {
+                        return Err(err(format!("`{name}` result does not fit in Int")));
+                    }
+                    Value::Int(whole as i64)
+                }
+                other => {
+                    return Err(err(format!(
+                        "`{name}` expects a number, found {}",
+                        type_name(other)
+                    )))
+                }
+            }
+        }
+        "sqrt" => {
+            expect_arity(name, args, 1)?;
+            let x = match &args[0] {
+                Value::Int(n) => *n as f64,
+                Value::Float(f) => *f,
+                other => {
+                    return Err(err(format!(
+                        "`sqrt` expects a number, found {}",
+                        type_name(other)
+                    )))
+                }
+            };
+            if x < 0.0 {
+                return Err(err("`sqrt` of a negative number"));
+            }
+            Value::Float(x.sqrt())
+        }
+        "pow" | POW_FN => {
+            expect_arity("pow", args, 2)?;
+            power(&args[0], &args[1])?
         }
         "gcd" | "lcm" => {
             expect_arity(name, args, 2)?;
@@ -779,6 +1175,22 @@ pub(crate) fn call_method(
             reject_secrets(&what, &all)?;
             Value::Bool(items.iter().any(|item| loosely_equal(item, &args[0])))
         }
+        (Value::List(items), "count") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            let n = items
+                .iter()
+                .filter(|item| loosely_equal(item, &args[0]))
+                .count();
+            Value::Int(n as i64)
+        }
+        (Value::Str(s), "count") => {
+            // Occurrences that do not overlap, as in Python; the empty text fits between every
+            // two characters and at both ends.
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            Value::Int(s.matches(str_arg(&what, &args[0])?).count() as i64)
+        }
         (Value::List(items), "slice") => {
             arity(2)?;
             let bounds: Vec<&Value> = args.iter().collect();
@@ -974,6 +1386,9 @@ pub(crate) fn mutate_list(
     args: Vec<Value>,
 ) -> Result<Value, LangError> {
     let what = format!(".{method}()");
+    if method == "remove" {
+        return remove_from(slot, &what, &args);
+    }
     let items = match slot {
         Value::List(items) => items,
         Value::Secret(_) => {
@@ -1000,11 +1415,39 @@ pub(crate) fn mutate_list(
             items.extend(args);
             Ok(Value::Unit)
         }
+        "pop" if args.len() == 1 => {
+            // `xs.pop(i)`: removes and returns the element at `i` (`-1` is the last one).
+            let Value::Int(i) = &args[0] else {
+                return Err(err(format!(
+                    "List index must be an integer, found {}",
+                    type_name(&args[0])
+                )));
+            };
+            let pos = resolve_index(*i, items.len(), "List")?;
+            Ok(items.remove(pos))
+        }
         "pop" => {
             expect_arity(&what, &args, 0)?;
             items
                 .pop()
                 .ok_or_else(|| err("`.pop()` from an empty list"))
+        }
+        "insert" => {
+            // `xs.insert(i, v)`: `v` goes before position `i`. Like a slice bound, `i` counts
+            // from the end when negative and is clamped to the list, so it cannot fail.
+            expect_arity(&what, &args, 2)?;
+            let Value::Int(i) = &args[0] else {
+                return Err(err(format!(
+                    "`.insert()` position must be an integer, found {}",
+                    type_name(&args[0])
+                )));
+            };
+            check_len(items.len() + 1, &what)?;
+            let len = items.len() as i64;
+            let pos = if *i < 0 { len.saturating_add(*i) } else { *i }.clamp(0, len) as usize;
+            let mut args = args;
+            items.insert(pos, args.swap_remove(1));
+            Ok(Value::Unit)
         }
         "sort" => {
             expect_arity(&what, &args, 0)?;
@@ -1023,6 +1466,48 @@ pub(crate) fn mutate_list(
             Ok(Value::Unit)
         }
         _ => Err(err(format!("List has no method `{what}`"))),
+    }
+}
+
+/// `xs.remove(v)` takes the first element equal to `v` out of a list; `m.remove(k)` takes the
+/// key `k` out of a map. A value or key that is not there is a value error.
+fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, LangError> {
+    if matches!(slot, Value::Secret(_)) || args.iter().any(Value::contains_secret) {
+        return Err(LangError::SecretLeak(format!(
+            "Cannot call `{what}` with or on a secret value"
+        )));
+    }
+    match slot {
+        Value::Map(map) => {
+            expect_arity(what, args, 1)?;
+            let Value::Str(key) = &args[0] else {
+                return Err(err(format!(
+                    "Map key must be a String, found {}",
+                    type_name(&args[0])
+                )));
+            };
+            map.remove(key)
+                .map(|_| Value::Unit)
+                .ok_or_else(|| err(format!("Key `{key}` not found in map")))
+        }
+        Value::List(items) => {
+            expect_arity(what, args, 1)?;
+            if items.iter().any(Value::contains_secret) {
+                return Err(LangError::SecretLeak(
+                    "Cannot search a list that contains secret values".into(),
+                ));
+            }
+            let pos = items
+                .iter()
+                .position(|item| loosely_equal(item, &args[0]))
+                .ok_or_else(|| err("`.remove()`: value not found in list"))?;
+            items.remove(pos);
+            Ok(Value::Unit)
+        }
+        other => Err(err(format!(
+            "Method `{what}` needs a List or Map, found {}",
+            type_name(other)
+        ))),
     }
 }
 

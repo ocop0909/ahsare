@@ -269,6 +269,7 @@ const BUILTIN_METHODS: &[&str] = &[
     "find",
     "get",
     "index",
+    "insert",
     "items",
     "join",
     "keys",
@@ -277,6 +278,7 @@ const BUILTIN_METHODS: &[&str] = &[
     "lower",
     "pop",
     "push",
+    "remove",
     "repeat",
     "replace",
     "reverse",
@@ -481,6 +483,7 @@ pub(crate) fn walk_stmts(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 walk_stmts(body, f);
                 walk_stmts(handler, f);
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 }
@@ -648,7 +651,7 @@ fn lift_one(e: &mut Expr, caps: CapabilityMask, lifted: &mut Vec<FnDecl>, counte
 
 /// Adds to `out` the variables `e` reads that `bound` (the names of enclosing
 /// comprehensions) does not bind.
-fn collect_free_vars(e: &Expr, bound: &HashSet<String>, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_free_vars(e: &Expr, bound: &HashSet<String>, out: &mut BTreeSet<String>) {
     let mut go = |x: &Expr| collect_free_vars(x, bound, out);
     match e {
         Expr::Var(name, _) => {
@@ -725,11 +728,130 @@ fn collect_free_vars(e: &Expr, bound: &HashSet<String>, out: &mut BTreeSet<Strin
     }
 }
 
+/// Names the script's statements bind outside any block, other than the declared globals.
+pub(crate) fn script_level_names(program: &Program) -> HashSet<String> {
+    let declared: HashSet<&String> = program.globals.iter().map(|g| &g.name).collect();
+    program
+        .top_stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Let { name, .. } if !declared.contains(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `true` when a function reads or updates one of the `script` names (a name that is not one
+/// of its parameters or a local in scope at that point). The engines that compile functions
+/// on their own (JIT, typed C) leave such programs to the others.
+pub(crate) fn functions_use_script_names(program: &Program, script: &HashSet<String>) -> bool {
+    if script.is_empty() {
+        return false;
+    }
+    program.functions.iter().any(|f| {
+        let mut scopes = vec![f.params.iter().map(|p| p.name.clone()).collect()];
+        block_uses_script_names(&f.body, script, &mut scopes)
+    })
+}
+
+fn block_uses_script_names(
+    stmts: &[Stmt],
+    script: &HashSet<String>,
+    scopes: &mut Vec<HashSet<String>>,
+) -> bool {
+    fn free(name: &str, script: &HashSet<String>, scopes: &[HashSet<String>]) -> bool {
+        script.contains(name) && !scopes.iter().any(|s| s.contains(name))
+    }
+    fn expr(e: &Expr, script: &HashSet<String>, scopes: &[HashSet<String>]) -> bool {
+        let mut reads = BTreeSet::new();
+        collect_free_vars(e, &HashSet::new(), &mut reads);
+        reads.iter().any(|n| free(n, script, scopes))
+    }
+    fn nested(
+        body: &[Stmt],
+        bound: Option<&String>,
+        script: &HashSet<String>,
+        scopes: &mut Vec<HashSet<String>>,
+    ) -> bool {
+        scopes.push(bound.into_iter().cloned().collect());
+        let used = block_uses_script_names(body, script, scopes);
+        scopes.pop();
+        used
+    }
+    for stmt in stmts {
+        let used = match stmt {
+            Stmt::Let { name, value, .. } => {
+                let used = expr(value, script, scopes);
+                if let Some(scope) = scopes.last_mut() {
+                    scope.insert(name.clone());
+                }
+                used
+            }
+            Stmt::Assign { name, value, .. } | Stmt::CompoundAssign { name, value, .. } => {
+                expr(value, script, scopes) || free(name, script, scopes)
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => [target, index, value]
+                .iter()
+                .any(|e| expr(e, script, scopes)),
+            Stmt::FieldAssign { target, value, .. } => {
+                expr(target, script, scopes) || expr(value, script, scopes)
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                expr(cond, script, scopes)
+                    || nested(then_body, None, script, scopes)
+                    || nested(else_body, None, script, scopes)
+            }
+            Stmt::While { cond, body, .. } => {
+                expr(cond, script, scopes) || nested(body, None, script, scopes)
+            }
+            Stmt::For {
+                var, iter, body, ..
+            } => expr(iter, script, scopes) || nested(body, Some(var), script, scopes),
+            Stmt::Return { value, .. } => value.as_ref().is_some_and(|v| expr(v, script, scopes)),
+            Stmt::Expr { expr: e, .. } | Stmt::Raise { value: e, .. } => expr(e, script, scopes),
+            Stmt::Try {
+                body,
+                err_name,
+                handler,
+                ..
+            } => {
+                nested(body, None, script, scopes)
+                    || nested(handler, err_name.as_ref(), script, scopes)
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => false,
+        };
+        if used {
+            return true;
+        }
+    }
+    false
+}
+
 /// Turns `name = value` into a declaration when no enclosing scope declares `name`, so a
 /// first assignment introduces the variable (in the block where it happens).
+///
+/// For a function the enclosing scopes are its parameters and the names the script declares
+/// with `let` / `var` (wherever the declaration stands): assigning one of those inside a
+/// function updates it. A name the script merely assigns (`total = 0`) is readable inside
+/// functions, but `total = ...` there makes a local, as in Python.
 fn declare_on_first_assign(program: &mut Program) {
-    let globals: HashSet<String> = program.globals.iter().map(|g| g.name.clone()).collect();
+    let mut globals: HashSet<String> = program.globals.iter().map(|g| g.name.clone()).collect();
     let mut scopes = vec![globals.clone()];
+    // Still only the explicit declarations: plain assignments become `Let` just below.
+    globals.extend(program.top_stmts.iter().filter_map(|s| match s {
+        Stmt::Let { name, .. } => Some(name.clone()),
+        _ => None,
+    }));
     declare_in_block(&mut program.top_stmts, &mut scopes);
     for f in &mut program.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
@@ -1100,6 +1222,7 @@ fn collect_bound_names(stmts: &[Stmt], out: &mut HashSet<String>) {
                 in_expr(target, out);
                 in_expr(value, out);
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 }
@@ -1343,7 +1466,7 @@ fn own_exprs(s: &mut Stmt) -> Vec<&mut Expr> {
         Stmt::If { cond, .. } | Stmt::While { cond, .. } => vec![cond],
         Stmt::For { iter, .. } => vec![iter],
         Stmt::Return { value, .. } => value.iter_mut().collect(),
-        Stmt::Try { .. } => Vec::new(),
+        Stmt::Try { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => Vec::new(),
     }
 }
 

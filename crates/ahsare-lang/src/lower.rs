@@ -189,15 +189,7 @@ fn lower_stmts(
                 } else {
                     AstExpr::SyncRead { key: name.clone() }
                 };
-                let ast_op = match op {
-                    surf::CompoundOp::AddAssign => AstBinOp::Add,
-                    surf::CompoundOp::SubAssign => AstBinOp::Sub,
-                };
-                let combined = AstExpr::BinOp {
-                    op: ast_op,
-                    left: Box::new(lhs),
-                    right: Box::new(rhs),
-                };
+                let combined = lower_arith(op.bin_op(), lhs, rhs);
                 if lookup_debruijn(env, name).is_some() {
                     lowered.push(AstExpr::Let {
                         name: name.clone(),
@@ -276,6 +268,14 @@ fn lower_stmts(
                     args: vec![v],
                 });
             }
+            surf::Stmt::Break { .. } => lowered.push(AstExpr::Call {
+                target_hash: NodeHash::from_blake3(b"__break"),
+                args: Vec::new(),
+            }),
+            surf::Stmt::Continue { .. } => lowered.push(AstExpr::Call {
+                target_hash: NodeHash::from_blake3(b"__continue"),
+                args: Vec::new(),
+            }),
             surf::Stmt::IndexAssign {
                 target,
                 index,
@@ -376,43 +376,11 @@ fn lower_expr(
             let l = lower_expr(left, env, globals, fn_hashes);
             let r = lower_expr(right, env, globals, fn_hashes);
             match op {
-                surf::BinOp::Add => AstExpr::BinOp {
-                    op: AstBinOp::Add,
-                    left: Box::new(l),
-                    right: Box::new(r),
-                },
-                surf::BinOp::Sub => AstExpr::BinOp {
-                    op: AstBinOp::Sub,
-                    left: Box::new(l),
-                    right: Box::new(r),
-                },
-                surf::BinOp::Mul => AstExpr::BinOp {
-                    op: AstBinOp::Mul,
-                    left: Box::new(l),
-                    right: Box::new(r),
-                },
-                surf::BinOp::Div => AstExpr::BinOp {
-                    op: AstBinOp::Div,
-                    left: Box::new(l),
-                    right: Box::new(r),
-                },
-                surf::BinOp::Rem => {
-                    let q = AstExpr::BinOp {
-                        op: AstBinOp::Div,
-                        left: Box::new(l.clone()),
-                        right: Box::new(r.clone()),
-                    };
-                    let prod = AstExpr::BinOp {
-                        op: AstBinOp::Mul,
-                        left: Box::new(q),
-                        right: Box::new(r),
-                    };
-                    AstExpr::BinOp {
-                        op: AstBinOp::Sub,
-                        left: Box::new(l),
-                        right: Box::new(prod),
-                    }
-                }
+                surf::BinOp::Add
+                | surf::BinOp::Sub
+                | surf::BinOp::Mul
+                | surf::BinOp::Div
+                | surf::BinOp::Rem => lower_arith(*op, l, r),
                 surf::BinOp::Eq => AstExpr::BinOp {
                     op: AstBinOp::Eq,
                     left: Box::new(l),
@@ -705,6 +673,7 @@ fn erase_stmt_lines(stmt: &mut surf::Stmt) {
             *line = 0;
             erase_expr_lines(value);
         }
+        surf::Stmt::Break { line } | surf::Stmt::Continue { line } => *line = 0,
         surf::Stmt::For {
             iter, body, line, ..
         } => {
@@ -891,6 +860,26 @@ fn erase_expr_lines(expr: &mut surf::Expr) {
             for (_, value) in fields {
                 erase_expr_lines(value);
             }
+        }
+    }
+}
+
+/// Lowers `l op r` for the five arithmetic operators; `%` has no node of its own and
+/// becomes `l - (l / r) * r`.
+fn lower_arith(op: surf::BinOp, l: AstExpr, r: AstExpr) -> AstExpr {
+    let node = |op, left: AstExpr, right: AstExpr| AstExpr::BinOp {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    match op {
+        surf::BinOp::Add => node(AstBinOp::Add, l, r),
+        surf::BinOp::Sub => node(AstBinOp::Sub, l, r),
+        surf::BinOp::Mul => node(AstBinOp::Mul, l, r),
+        surf::BinOp::Div => node(AstBinOp::Div, l, r),
+        _ => {
+            let quotient = node(AstBinOp::Div, l.clone(), r.clone());
+            node(AstBinOp::Sub, l, node(AstBinOp::Mul, quotient, r))
         }
     }
 }

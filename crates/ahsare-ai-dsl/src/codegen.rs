@@ -1120,6 +1120,20 @@ fn resolve_platform_output_path(output_path: &Path) -> PathBuf {
     }
 }
 
+/// Flags that tune the generated C for the host CPU.
+///
+/// On CPUs that report AVX10.1 (Sapphire Rapids and later), clang 18 warns about
+/// `-march=native` itself (`invalid feature combination: +avx10.1-256`), and `-Werror` turned
+/// that into a failed build of every kernel on those machines. The warning is about the
+/// compiler's own flag expansion, not about the generated code, so it is switched off; the
+/// first flag keeps clang versions that do not know the warning quiet.
+#[cfg(not(windows))]
+pub(crate) const NATIVE_ARCH_FLAGS: [&str; 3] = [
+    "-march=native",
+    "-Wno-unknown-warning-option",
+    "-Wno-invalid-feature-combination",
+];
+
 fn run_clang(
     c_path: &Path,
     output_path: &Path,
@@ -1134,7 +1148,7 @@ fn run_clang(
 
     #[cfg(not(windows))]
     {
-        cmd.arg("-march=native");
+        cmd.args(NATIVE_ARCH_FLAGS);
     }
 
     cmd.arg("-Wall")

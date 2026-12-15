@@ -98,6 +98,8 @@ fn classify(err: &LangError) -> (&'static str, &'static str, Option<usize>) {
 
 fn diagnostic(err: &LangError, fallback_line: Option<usize>) -> Json {
     let (kind, help, line) = classify(err);
+    // A habit from another language gets the Ahsare spelling instead of the general advice.
+    let help = crate::hints::hint(err).unwrap_or(help);
     json!({
         "severity": "error",
         "kind": kind,
@@ -668,7 +670,10 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
                 })
                 .collect();
             // Warnings come from the syntax alone, so they are complete whenever parsing is.
-            for mut w in crate::lint::lint(&program) {
+            let mut warnings = crate::lint::lint(&program);
+            warnings.extend(crate::lint::lint_source(source));
+            warnings.sort_by_key(|w| w["line"].as_u64().unwrap_or(0));
+            for mut w in warnings {
                 let line = w["line"].as_u64().unwrap_or(0) as usize;
                 w["phase"] = json!("lint");
                 w["symbol"] = json!(symbol_at(&program, line));
@@ -899,7 +904,7 @@ mod tests {
         assert_eq!(r["native_build"]["supported"], true);
         assert_eq!(r["native_build"]["backend"], "runtime");
         assert_eq!(r["limits"]["call_depth"], 64);
-        assert_eq!(r["limits"]["loop_iterations"], 100_000);
+        assert_eq!(r["limits"]["loop_iterations"], 1_000_000);
     }
 
     #[test]

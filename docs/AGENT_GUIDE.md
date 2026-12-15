@@ -2,7 +2,7 @@
 
 > **Türkçe Özet:** Bu sayfa bir YZ ajanına bütün README yerine yüklenecek kısa kılavuzdur. Ortamına göre neyi teslim edebileceğini söyler: yalnız sohbet erişimi olan ajan kodu çalıştırmadığını belirtir, terminal erişimi olan ajan `ahsare verify` ile statik kontrolü, çalıştırmayı ve bağımsız beklenen çıktıyla karşılaştırmayı tek kayıtta yapar (çıkış kodu ile kaydın `ok` alanı hiç çelişmez), yalnız MCP erişimi olan ajan statik rapor alır ama programı çalıştıramaz. Python'dan ayrılan noktalar (değer satırının kendini yazması, sıfıra doğru kesen tamsayı bölmesi, `else` yedeğinin taşmayı yutmaması, blok kapsamlı adlar) ilk bölümdedir. Bu sayfadaki her Ahsare örneği testlerde çalıştırılır.
 
-Load this page, not the whole README: it is what a model needs to write, check and run Ahsare. The full language is in [SPECIFICATION.md](SPECIFICATION.md). Every `ahsare` example on this page is run by the test suite and prints what it says.
+Load this page, not the whole README: it is what a model needs to write, check and run Ahsare. The whole syntax on one page, as one runnable program, is [QUICK_REFERENCE.md](QUICK_REFERENCE.md) (`ahsare guide` prints it); the full language is in [SPECIFICATION.md](SPECIFICATION.md). Every `ahsare` example on this page is run by the test suite and prints what it says.
 
 ## 1. Where Ahsare differs from Python
 
@@ -27,10 +27,14 @@ double(21)
 
 - **A line that is a value prints it.** `7 / 2` on its own line prints `3`. A block function still needs `return` (or the one-line form `double(n) = n * 2`).
 - **Integer `/` truncates toward zero** and `%` keeps the sign of the dividend: `-5 / 2` is `-2`, while Python's `-5 // 2` is `-3`. Use `float(a) / b` for a fraction. When you port Python, check negative inputs.
-- **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (64 calls deep, 100000 iterations per loop) or a file error: those stop the program.
+- **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (64 calls deep, 1000000 iterations per loop) or a file error: those stop the program.
 - **Names are block-scoped.** A name first assigned inside an `if` or a loop does not exist after it; assign it before the block.
 - **Every function can be called with a dot** (`xs.sorted`, `a.gcd(b)`), and `xs.price.sum` reads a column.
-- **There is no `break` or `continue`.** Use a flag (`keep = true` … `if keep:`), or a `while` loop whose condition you clear.
+- **`break` and `continue` work as in Python**, in `for` and `while` loops, and `pass` is an empty block.
+- **A function reads and updates the script's variables without `global`.** `count += 1` or `seen.push(x)` inside a function changes the script's `count` or `seen`. A plain `count = 0` inside a function makes a local, so `count = count + 1` there is an error that tells you to write `count += 1`.
+- **`//` starts a comment, like `#`.** There is no floor-division operator: `7 / 2` is already `3`. `n // 2` is an error, and `check` warns about `total // count`.
+- **The word `not` covers a whole comparison**, as in Python: `not x in xs`, `not a == b`. The symbol `!` binds only to the value after it.
+- **Errors name the Ahsare spelling.** `def`, `True`, `None`, `len(xs)`, `xs.append(v)`, `else if` at the start of a line and the other common habits from Python, JavaScript and C each get a hint that says what to write instead, and an uncaught error names its line.
 - **Strings sort by code point**, as in Python. JavaScript's `.sort()` compares UTF-16 units, so outside the Basic Multilingual Plane the orders differ: `["😀", "～"].sorted` is `["～", "😀"]`, while JavaScript keeps `😀` first.
 - **`json_decode` is approximate for ids and counters.** An integer beyond the 64-bit `Int` becomes an approximate Float and a repeated key keeps its last value. `json_decode_exact` refuses both, and a number that would read as zero, naming the byte. Floats keep their type through `json_encode` and back in every engine.
 
@@ -45,6 +49,25 @@ print(json_decode_exact('{"id": 1, "id": 2}') else "refused")
 # 12345678901234567000
 # refused
 # refused
+```
+
+```ahsare
+total = 0
+seen = []
+fn note(x):
+    seen.push(x)
+    total += x
+for i in 1..100:
+    if i % 2 == 0: continue
+    if i > 7: break
+    note(i)
+print(total, seen, 2 ** 10, 1 < total < 20, not 9 in seen)
+seen.insert(0, 0)
+seen.remove(5)
+print(seen, seen.pop(0), seen[0..2], round(2.5), round(3.14159, 2))
+# output:
+# 16 [1, 3, 5, 7] 1024 true true
+# [0, 1, 3, 7] 0 [1, 3] 3 3.14
 ```
 
 ## 2. What you can deliver

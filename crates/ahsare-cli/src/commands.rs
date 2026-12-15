@@ -46,7 +46,7 @@ pub fn print_help() {
     );
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
-                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces"
+                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)"
     );
     println!(
         "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)"
@@ -355,7 +355,9 @@ pub fn cmd_run(file_path: &str, opts: RunOptions) -> Result<()> {
         println!("{log}");
     }
     if let Some(e) = &run.error {
-        return Err(CliError::Diagnostic(bundle.format_diagnostic(e)));
+        return Err(CliError::Diagnostic(
+            bundle.format_diagnostic_at(e, run.error_line),
+        ));
     }
     if opts.show_return && run.return_value != Value::Unit {
         println!(
@@ -384,7 +386,9 @@ pub fn cmd_run_jit(file_path: &str, opts: RunOptions) -> Result<()> {
 
         let bundle = load_program(file_path)?;
         match jit_run(bundle.source.as_str(), file_path) {
-            Err(e) => Err(CliError::Diagnostic(bundle.format_diagnostic(&e))),
+            Err(e) => Err(CliError::Diagnostic(
+                bundle.format_diagnostic_at(&e, ahsare_lang::last_error_line()),
+            )),
             Ok(JitOutcome::Unsupported(reason)) => {
                 eprintln!("{}", backend_line("interpreter", None, Some(&reason)));
                 if opts.require_jit {
@@ -410,7 +414,9 @@ pub fn cmd_run_jit(file_path: &str, opts: RunOptions) -> Result<()> {
                 stdout.write_all(run.output.as_bytes())?;
                 stdout.flush()?;
                 if let Some(e) = run.error {
-                    return Err(CliError::Diagnostic(bundle.format_diagnostic(&e)));
+                    return Err(CliError::Diagnostic(
+                        bundle.format_diagnostic_at(&e, run.error_line),
+                    ));
                 }
                 if let Some(value) = run.return_value.filter(|_| opts.show_return) {
                     println!("Return value: {value}");

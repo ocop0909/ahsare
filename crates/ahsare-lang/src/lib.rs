@@ -11,6 +11,7 @@ mod checker;
 mod desugar;
 mod error;
 mod formatter;
+mod hints;
 mod interpreter;
 #[cfg(feature = "jit")]
 mod jit;
@@ -28,6 +29,10 @@ mod tracer;
 mod ui;
 mod value;
 
+/// The one-page language reference `ahsare guide` prints (docs/QUICK_REFERENCE.md). Its
+/// program is run by the test suite and prints what the page says.
+pub const QUICK_REFERENCE: &str = include_str!("quick_reference.md");
+
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
 pub use aot::{compile_general_native, emit_general_c99, AotBuildReport, NativeBackend};
 pub use check_report::{
@@ -35,6 +40,12 @@ pub use check_report::{
     diff_reports, CheckOptions, CAPABILITIES_SCHEMA, CHECK_REPORT_VERSION, VERIFY_REPORT_VERSION,
 };
 pub use error::LangError;
+
+/// Source line of the statement the last failed check or run on this thread stopped at,
+/// when it is known (see [`ProgramRun::error_line`]).
+pub fn last_error_line() -> Option<usize> {
+    error::fault_line()
+}
 pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;
 #[cfg(feature = "jit")]
@@ -66,3 +77,6 @@ mod tests;
 
 #[cfg(test)]
 mod v2_tests;
+
+#[cfg(test)]
+mod v4_tests;

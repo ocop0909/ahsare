@@ -1,0 +1,10 @@
+xs = [3,9,14,20,27]
+target = 34
+pair = []
+for i in 0..xs.len:
+    for j in i + 1..xs.len:
+        if xs[i] + xs[j] == target:
+            pair = [xs[i], xs[j]]
+            break
+    if pair: break
+"pair: {pair}"

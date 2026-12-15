@@ -41,8 +41,13 @@ enum PlaceStep {
 }
 
 enum ControlFlow {
+    /// Carry on with the next statement (the value of the statement just run, if any).
     Continue(Option<Value>),
     Return(Value),
+    /// `break`: leave the innermost loop.
+    Break,
+    /// `continue`: start the innermost loop's next iteration.
+    Next,
 }
 
 /// Live state-preserving Ahsare interpreter supporting hot reload, interactive UI rendering,
@@ -50,6 +55,9 @@ enum ControlFlow {
 pub struct AhsareInterpreter {
     program: Program,
     vars: BTreeMap<String, Value>,
+    /// Names bound by the script's own statements outside any block. Functions read them
+    /// (and update them in place) after their locals and before the declared globals.
+    script: HashMap<String, Value>,
     tables: BTreeMap<String, Vec<Value>>,
     logs: Vec<String>,
     ui_actions: Vec<ButtonAction>,
@@ -77,10 +85,14 @@ impl AhsareInterpreter {
         src: &str,
         enable_trace: bool,
     ) -> Result<Self, (LangError, Vec<String>)> {
+        crate::error::clear_fault();
         let program = lex(src)
             .and_then(|tokens| parse(&tokens))
-            .and_then(|program| check_program(&program).map(|()| program))
             .map_err(|e| (e, Vec::new()))?;
+        if let Err(e) = check_program(&program) {
+            crate::error::note_fault(crate::checker::last_checked_line());
+            return Err((e, Vec::new()));
+        }
         let mut interp = Self::empty(enable_trace);
         match interp.start(program) {
             Ok(()) => Ok(interp),
@@ -99,6 +111,7 @@ impl AhsareInterpreter {
                 top_stmts: Vec::new(),
             },
             vars: BTreeMap::new(),
+            script: HashMap::new(),
             tables: BTreeMap::new(),
             logs: Vec::new(),
             ui_actions: Vec::new(),
@@ -122,8 +135,9 @@ impl AhsareInterpreter {
         let host_ctx = ExecCtx::host();
         for g in &globals {
             let mut empty_scopes = Vec::new();
-            let val =
-                interp.eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)?;
+            let val = interp
+                .eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)
+                .inspect_err(|_| crate::error::note_fault(g.line))?;
             interp.vars.insert(g.name.clone(), val);
         }
         let mut init_vars = std::mem::take(&mut interp.vars);
@@ -141,7 +155,8 @@ impl AhsareInterpreter {
         interp.vars = init_vars;
 
         if !top_stmts.is_empty() {
-            let mut scopes = vec![HashMap::new()];
+            // No frame of its own: what the script binds outside a block goes to `script`.
+            let mut scopes = Vec::new();
             let _ = interp.exec_stmts(&top_stmts, &mut scopes, 0, host_ctx)?;
         }
 
@@ -282,7 +297,7 @@ impl AhsareInterpreter {
         let val = match self.exec_stmts(&route_body, &mut scopes, 0, ExecCtx::host())? {
             ControlFlow::Return(v) => v,
             ControlFlow::Continue(Some(v)) => v,
-            ControlFlow::Continue(None) => Value::Unit,
+            ControlFlow::Continue(None) | ControlFlow::Break | ControlFlow::Next => Value::Unit,
         };
         val.to_observable_string("route response")
     }
@@ -388,7 +403,9 @@ impl AhsareInterpreter {
         let res = match self.exec_stmts(&func.body, &mut scopes, depth, fn_ctx) {
             Ok(ControlFlow::Return(v)) => Ok(v),
             Ok(ControlFlow::Continue(Some(v))) => Ok(v),
-            Ok(ControlFlow::Continue(None)) => Ok(Value::Unit),
+            Ok(ControlFlow::Continue(None) | ControlFlow::Break | ControlFlow::Next) => {
+                Ok(Value::Unit)
+            }
             Err(e) => Err(e),
         };
 
@@ -610,9 +627,14 @@ impl AhsareInterpreter {
     ) -> Result<ControlFlow, LangError> {
         let mut last_val = None;
         for stmt in stmts {
-            match self.exec_stmt(stmt, scopes, depth, ctx)? {
-                ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
-                ControlFlow::Continue(v) => last_val = v,
+            match self.exec_stmt(stmt, scopes, depth, ctx) {
+                Ok(ControlFlow::Continue(v)) => last_val = v,
+                Ok(jump) => return Ok(jump),
+                Err(e) => {
+                    // The innermost statement is the first to see the error.
+                    crate::error::note_fault(stmt.line());
+                    return Err(e);
+                }
             }
         }
         Ok(ControlFlow::Continue(last_val))
@@ -646,7 +668,7 @@ impl AhsareInterpreter {
                 if let Some(frame) = scopes.last_mut() {
                     frame.insert(name.clone(), val);
                 } else {
-                    self.vars.insert(name.clone(), val);
+                    self.script.insert(name.clone(), val);
                 }
                 Ok(ControlFlow::Continue(None))
             }
@@ -660,10 +682,7 @@ impl AhsareInterpreter {
             } => {
                 let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
                 let lhs = self.lookup_var(name, scopes, None)?;
-                let op_str = match op {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = op.bin_op().as_str();
                 let updated = eval_arith(op_str, lhs, rhs)?;
                 self.assign_var(name, updated, scopes)?;
                 Ok(ControlFlow::Continue(None))
@@ -716,6 +735,7 @@ impl AhsareInterpreter {
                             Some(m) if !*recover_only || err.is_recoverable() => m,
                             _ => return Err(err),
                         };
+                        crate::error::clear_fault();
                         // Output printed by the failed block before the error stays, as in
                         // Python; the block's local scopes are discarded.
                         let mut frame = HashMap::new();
@@ -733,6 +753,8 @@ impl AhsareInterpreter {
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
                 Err(LangError::Raised(format!("{val}")))
             }
+            Stmt::Break { .. } => Ok(ControlFlow::Break),
+            Stmt::Continue { .. } => Ok(ControlFlow::Next),
             Stmt::While { cond, body, .. } => self.exec_while_stmt(cond, body, scopes, depth, ctx),
             Stmt::For {
                 var, iter, body, ..
@@ -770,10 +792,7 @@ impl AhsareInterpreter {
         let insert_if_missing = op.is_none();
         self.mutate_place(&root, &steps, scopes, insert_if_missing, |slot| {
             if let Some(cop) = op {
-                let op_str = match cop {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = cop.bin_op().as_str();
                 *slot = eval_arith(op_str, slot.clone(), rhs)?;
             } else {
                 *slot = rhs;
@@ -800,10 +819,7 @@ impl AhsareInterpreter {
         steps.push(PlaceStep::Field(field.to_string()));
         self.mutate_place(&root, &steps, scopes, false, |slot| {
             if let Some(cop) = op {
-                let op_str = match cop {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = cop.bin_op().as_str();
                 *slot = eval_arith(op_str, slot.clone(), rhs)?;
             } else {
                 *slot = rhs;
@@ -839,8 +855,10 @@ impl AhsareInterpreter {
             scopes.push(HashMap::new());
             let cf = self.exec_stmts(body, scopes, depth, ctx)?;
             scopes.pop();
-            if let ControlFlow::Return(v) = cf {
-                return Ok(ControlFlow::Return(v));
+            match cf {
+                ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
+                ControlFlow::Break => break,
+                ControlFlow::Continue(_) | ControlFlow::Next => {}
             }
         }
         Ok(ControlFlow::Continue(None))
@@ -873,8 +891,10 @@ impl AhsareInterpreter {
                 scopes.push(frame);
                 let cf = self.exec_stmts(body, scopes, depth, ctx)?;
                 scopes.pop();
-                if let ControlFlow::Return(v) = cf {
-                    return Ok(ControlFlow::Return(v));
+                match cf {
+                    ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
+                    ControlFlow::Break => break,
+                    ControlFlow::Continue(_) | ControlFlow::Next => {}
                 }
                 curr += 1;
             }
@@ -894,8 +914,10 @@ impl AhsareInterpreter {
             scopes.push(frame);
             let cf = self.exec_stmts(body, scopes, depth, ctx)?;
             scopes.pop();
-            if let ControlFlow::Return(v) = cf {
-                return Ok(ControlFlow::Return(v));
+            match cf {
+                ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
+                ControlFlow::Break => break,
+                ControlFlow::Continue(_) | ControlFlow::Next => {}
             }
         }
         Ok(ControlFlow::Continue(None))
@@ -1657,10 +1679,13 @@ impl AhsareInterpreter {
             }
             match found {
                 Some(slot) => slot,
-                None => self
-                    .vars
-                    .get_mut(root)
-                    .ok_or_else(|| LangError::UnknownSymbol(root.to_string()))?,
+                None => match self.script.get_mut(root) {
+                    Some(slot) => slot,
+                    None => self
+                        .vars
+                        .get_mut(root)
+                        .ok_or_else(|| LangError::UnknownSymbol(root.to_string()))?,
+                },
             }
         };
 
@@ -1826,6 +1851,11 @@ impl AhsareInterpreter {
                 return Ok(val.clone());
             }
         }
+        if globals_override.is_none() {
+            if let Some(val) = self.script.get(name) {
+                return Ok(val.clone());
+            }
+        }
         let globals = globals_override.unwrap_or(&self.vars);
         if let Some(val) = globals.get(name) {
             return Ok(val.clone());
@@ -1844,6 +1874,10 @@ impl AhsareInterpreter {
                 *slot = val;
                 return Ok(());
             }
+        }
+        if let Some(slot) = self.script.get_mut(name) {
+            *slot = val;
+            return Ok(());
         }
         if let Some(slot) = self.vars.get_mut(name) {
             *slot = val;

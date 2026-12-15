@@ -10,8 +10,8 @@ Every block marked `ahsare` below is executed by the test `specification_example
 
 - Source is UTF-8. Identifiers start with a Unicode letter or `_` and continue with letters, digits or `_` (`toplam_fiyat`, `şehir`).
 - Blocks are delimited by indentation after a `:` (like Python). A block may also be written on the same line: `if x > 0: print(x)`.
-- `#` starts a comment. Statements on one line can be separated by `;`.
-- Integer literals may use `_` separators (`1_000`). Float literals need digits on both sides of the point (`0.5`, not `.5`). There are no exponent literals.
+- `#` starts a comment, and so does `//`. Because Python writes floor division as `//`, a `//` that directly follows a value and is followed only by a number (`n // 2`) is an error that points to `/`, and `check` warns about `total // count` (`comment_after_value`). Statements on one line can be separated by `;`.
+- Integer literals may use `_` separators (`1_000`). Float literals need digits on both sides of the point (`0.5`, not `.5`). A literal with an exponent is a Float: `1e3`, `2.5e-3`.
 - Strings use double quotes with the escapes `\n`, `\t`, `\r`, `\"`, `\\`, `\{` and `\}`. `{expr}` inside a string interpolates the expression; write `\{` for a literal brace. There is no `\u` escape: write the character itself.
 
 ```ahsare
@@ -36,7 +36,7 @@ Keywords (English / Turkish):
 | `print` / `println` | `yaz` | `sync` | `eşzamanlı` |
 | `view` / `route` | `ekran` / `rota` | | |
 
-`try`/`dene`, `except`/`yakala` and `raise`/`fırlat` are contextual: they act as keywords only in statement position (`try:`, `raise expr`), so existing programs that use them as names keep working.
+`try`/`dene`, `except`/`yakala` and `raise`/`fırlat` are contextual: they act as keywords only in statement position (`try:`, `raise expr`), so existing programs that use them as names keep working. So are `break`/`kır`, `continue`/`devam` and `pass`/`geç`, which are statements only when they stand alone.
 
 ## 2. Values and types
 
@@ -72,9 +72,11 @@ Integer `/` truncates toward zero and `%` keeps the sign of the dividend. Divisi
 ## 3. Statements
 
 - `name = expr` declares `name` in the current block when no enclosing scope has it, and reassigns it otherwise. `let name = expr` / `var name = expr` declare explicitly (`var` documents intent). Several names can be bound at once: `a, b = 1, 2`.
-- `name = expr`, `name += expr`, `name -= expr`, `xs[i] = v`, `m["k"] = v`, `p.field = v`.
+- `name = expr`, `xs[i] = v`, `m["k"] = v`, `p.field = v`, and the compound forms `+=`, `-=`, `*=`, `/=`, `%=`.
 - `if cond:` / `elif cond:` / `else:`; `while cond:`; `for x in iterable:` over lists, strings (characters), maps (keys) and ranges.
-  - **Ranges:** `a..b` excludes the end; `a to b` (`a ila b`) includes it.
+  - **Ranges:** `a..b` excludes the end; `a..=b` and `a to b` (`a ila b`) include it.
+  - **Leaving early:** `break` / `kır` ends the nearest loop and `continue` / `devam` starts its next iteration. Outside a loop they are a parse error. Iterations a loop never ran do not count toward the loop limit.
+  - **Empty blocks:** `pass` / `geç` alone on a line does nothing.
   - **Unpacking:** `for k, v in pairs:` unpacks two-element lists and walks a map as its `[key, value]` items.
   - **Nameless loops:** `for xs:` with no `name in` binds each element to `it`.
   - **Repetition:** `repeat n:` (`tekrarla n:`) runs its body `n` times.
@@ -86,6 +88,10 @@ Integer `/` truncates toward zero and `%` keeps the sign of the dividend. Divisi
   - a String, List or Map (true unless empty).
 
   Other values used as a condition are an error.
+- **Operators**, loosest first: `or`; `and`; the word `not`; the comparisons `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`; `+`, `-`; `*`, `/`, `%`, `@`; a sign or `!`; `**`.
+  - The word `not` covers the comparison after it: `not a == b` is `not (a == b)` and `not x in xs` is `x not in xs`. The symbol `!` binds only to the value after it.
+  - Ordering comparisons chain: `a < b <= c` is `a < b and b <= c`. The middle operand is read twice, so it may hold names, literals, fields, indexes and operators but no call; a call there is a parse error that says to store it first.
+  - `a ** b` is a power. It binds tighter than a sign on its left (`-2 ** 2` is `-4`) and groups to the right (`2 ** 3 ** 2` is `2 ** 9`). Two Ints give an exact Int, or the overflow error; a negative Int exponent is an error (write `2.0 ** -1`); a Float on either side gives a Float. That Float is the same on every engine and platform, for whole and fractional exponents alike (`x ** 1.5`), because it is computed only with operations IEEE 754 rounds exactly and never with the platform's `pow`. A negative Float base with a fractional exponent is an error.
 - **Fallback:** `a else b` is `a`, or `b` when evaluating `a` stops with a value error: division or modulo by zero, a missing key, an index out of range, a failed conversion or parse, or an error the program raises. Arithmetic overflow, the execution limits (call depth, loop iterations, sizes), running out of memory and failed file operations are not value errors: they propagate unchanged, so a default value never hides them, and an outer `else` does not recover them either. The decision follows the error's kind, never its text: an error raised with `raise` is always a value error, whatever its message says or whatever language it is written in, and data inside a runtime message (a key, a path) cannot change it. `try`/`except` still catches every catchable error; an error re-raised from an `except` handler is the program's own.
 - `print(a, b, ...)` / `yaz(...)` prints its arguments separated by spaces.
 - **A line that is a value shows it.** These print their value:
@@ -124,6 +130,23 @@ for k, v in {"b": 2, "a": 1}: "{k}={v}"
 ```
 
 ```ahsare
+found = -1
+for i in 0..=1000:
+    if i % 2 == 0: continue
+    if i * i > 200:
+        found = i
+        break
+n = 3
+n *= 4
+n %= 7
+print(found, n, 2 ** 10, -2 ** 2, 2 ** 3 ** 2, 2.0 ** -1, 1e3)
+print(1 < n <= 5, not n == 5, not n in [1, 2], !true or n != 5)
+# output:
+# 15 5 1024 -4 512 0.5 1000
+# true false true false
+```
+
+```ahsare
 fn classify(n):
     if n % 15 == 0:
         return "FizzBuzz"
@@ -158,6 +181,38 @@ yaz(topla([1, 2, 3, 4]))
 ## 4. Functions and models
 
 Functions are declared at top level with `fn name(params) -> ReturnType:`. Parameters may carry types; recursion is allowed (the interpreter limits nesting depth and reports a runtime error instead of overflowing the stack). If the program defines `main` or `ana`, `ahsare run` calls it after the top-level statements.
+
+**The script's names.** A function can read every name the script binds at its top level, whether the binding is written before or after the function. Inside a function:
+
+- `name += expr` (and `-=`, `*=`, `/=`, `%=`), `name[i] = v`, `name.field = v` and mutating methods such as `name.push(v)` update the script's variable;
+- a plain `name = expr` makes a local variable, unless the script declared the name with `let` or `var`, in which case it assigns the script's variable;
+- `count = count + 1`, where `count` is only the script's and was not declared with `let` or `var`, is a check error: it would read the script's value and then make a local. Write `count += 1`.
+
+A function that is called before the script reaches the binding it reads fails with the unknown-name error. The JIT and the typed C backend leave programs whose functions use script names to the interpreter and the dynamic C runtime.
+
+```ahsare
+total = 0
+seen = []
+var limit = 2
+fn add(n):
+    total += n
+    seen.push(n)
+    limit = limit * 2
+    scratch = n * 100
+add(3)
+add(4)
+print(total, seen, limit)
+# output:
+# 7 [3, 4] 8
+```
+
+```ahsare-reject
+# semantic
+count = 0
+fn bump():
+    count = count + 1
+bump()
+```
 
 `fn` may be left out: `square(n) = n * n` and `hanoi(n, a, b):` declare functions too (a call is never followed by `=`, `:` or `->`). `fn name(params) = expr` returns `expr`. A case list follows a trailing `=`: each line is `value if condition`, the first true line wins, and the last line, without `if`, is the default.
 
@@ -225,7 +280,7 @@ for [acc, Square(3)]: "{type(it)} {it.rich}"
 
 ## 5. Built-in functions and methods
 
-Core: `abs`, `min`, `max`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`, `json_decode_exact`, `even`, `odd`, `digits`, `type`, `csv`, `matmul` (also written `a @ b`).
+Core: `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`, `json_decode_exact`, `even`, `odd`, `digits`, `type`, `csv`, `matmul` (also written `a @ b`).
 
 **Paren-less calls:** `x.name` without parentheses calls a one-argument built-in (`xs.len`, `xs.sum`, `n.digits`, `n.even`) or a zero-argument method (`text.upper`, `text.lines`, `text.split`, `m.keys`). A model field of the same name takes precedence everywhere in the program.
 
@@ -240,7 +295,27 @@ Core: `abs`, `min`, `max`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `
 - Strings in single quotes take neither escapes nor interpolation, which suits pasted JSON.
 - `xs where cond` (`olan`) keeps the elements for which `cond` holds, with the element bound to `it`.
 File access (needs `uses FS`, section 8): `file_read`, `file_write`. In-memory tables: `table_insert`, `table_all`, `table_count` (process-local, no capability needed; there is no database).
-List methods: `push`/`append`, `pop`, `sort`, `reverse`, `len`, `contains`. Map methods: `keys`, `contains`, `len`. String methods: `upper`, `lower`, `trim`, `split`, `contains`, `len`.
+List methods: `push`/`append`, `pop`, `insert`, `remove`, `sort`, `reverse`, `len`, `contains`, `count`. Map methods: `keys`, `contains`, `remove`, `len`. String methods: `upper`, `lower`, `trim`, `split`, `contains`, `count`, `len`.
+
+- **Taking out and putting in:** `xs.pop()` removes and gives the last element and `xs.pop(i)` the one at index `i` (negative indexes count from the end). `xs.insert(i, v)` puts `v` before index `i`; a position past either end is moved to that end. `xs.remove(v)` removes the first element equal to `v` and `m.remove(key)` removes a key; a value or key that is not there is a value error, so `xs.remove(v) else 0` ignores it.
+- **Counting:** `xs.count(v)` is the number of elements equal to `v`; `text.count(part)` is the number of non-overlapping occurrences.
+- **Slices:** `xs[a..b]`, `xs[a..=b]` and `xs[a to b]` are the same slices as `xs[a:b]`, on lists and strings; `xs[a:]` and `xs[:b]` leave an end open.
+- **Numbers:** `round(x)` is the nearest Int, with halves away from zero (`round(2.5)` is `3`, `round(-2.5)` is `-3`); `round(x, places)` is a Float. `floor` and `ceil` give an Int. `sqrt` gives a Float and fails on a negative number. `pow(a, b)` is `a ** b`.
+
+```ahsare
+xs = [5, 6, 7, 8, 9]
+print(xs[1..3], xs[0..=1], xs.pop(0), xs.pop(), xs)
+xs.insert(0, 1)
+xs.remove(7)
+print(xs, xs.count(6), "abcabca".count("a"), xs.remove(42) else "absent")
+m = {"a": 1, "b": 2}
+m.remove("a")
+print(m, round(2.5), round(-2.5), round(3.14159, 2), floor(-1.5), ceil(1.2), sqrt(2.25), pow(2, 5))
+# output:
+# [6, 7] [5, 6] 5 9 [6, 7, 8]
+# [1, 6, 8] 1 3 absent
+# {"b": 2} 3 -3 3.14 -2 2 1.5 32
+```
 
 `upper`/`lower` use full Unicode case mapping (`"ışık".upper()` is `IŞIK`, `"ΟΣ".lower()` is `ος`). `int("12")` and `float("2.5")` parse the whole string and fail on anything else. `json_decode` accepts RFC 8259 JSON only.
 
@@ -420,7 +495,8 @@ Imports work only for programs loaded from a file, not in the REPL.
 
 ## 12. Tooling contract
 
-- `ahsare run file.ahs` — interpreter; supports everything in this document.
+- `ahsare run file.ahs` — interpreter; supports everything in this document. An uncaught error prints `error: message`, then `--> file:line` and the source line (the interpreter and the JIT; a native binary prints the `error:` line only), and a `= help:` line when the mistake has a known Ahsare spelling.
+- `ahsare guide` — prints the one-page reference, [QUICK_REFERENCE.md](QUICK_REFERENCE.md).
 - `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr. Every `--jit` run first prints one machine-readable stderr line, `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`; `--require-jit` fails instead of falling back. `--no-return-value` leaves out the `Return value: ...` line, so stdout is exactly the program's output.
 - `ahsare profile` — the execution limits every engine enforces (below).
 - `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
@@ -429,7 +505,8 @@ Imports work only for programs loaded from a file, not in the REPL.
   - each `id` names one instance: kind, file, symbol and message, not the line, so it survives code moving; the same diagnostic repeated in one symbol gets `-2`, `-3`, ... in line order. Paths enter the id relative to the entry file's directory, so `main.ahs`, `proj/main.ahs`, an absolute path and the MCP tool give the same ids;
   - up to three independent errors (`--max-errors N`); after an error the failing statement is set aside and the rest is checked. An error that only follows from it (a name it would have defined, used later in the same block) is counted in `suppressed`; the same name in another block or function is reported;
   - what was checked: `completed_phases`, `truncated` (more independent errors exist than were listed) and `complete` (every phase ran to the end and nothing was cut);
-  - warnings that never fail the check, reported with or without errors: `shadowed_it` (a nameless loop inside another one) and `unused_assignment` (a name assigned and never read while a name one edit away is read);
+  - warnings that never fail the check, reported with or without errors: `shadowed_it` (a nameless loop inside another one), `unused_assignment` (a name assigned and never read while a name one edit away is read) and `comment_after_value` (`total // count`, where `//` starts a comment and the division a Python reader sees is never done);
+  - `help` names the Ahsare spelling when the error comes from another language's habit: `def`, `class`, `elif` variants, `True`/`None`, `.length`, `.strip()` and other method names that differ, `lambda`, `x++`, default parameters, `import name`, lower-case type names and the like;
   - `declarations`, `limits` (the execution profile), `options` (`native`, `max_errors`), `report_id` (the identity of the findings: a hash of the version, file, phases and diagnostic ids, shared by two sources with the same diagnostics) and `source_id` (the identity of the source: a BLAKE3 hash of the entry file and every module it resolved, with paths relative to the entry directory; any edit, a comment included, changes it; `null` when an import could not be read);
   - `native_build` only with `--native`, because that analysis runs the code generators; a quick check generates no code;
   - `--since old.json` prints a `kind: "diff"` report against a full report of the same file and report version; a diff, another file's report, an older report or other JSON is refused with an error. It carries `previous_report_id`, `report_id`, `previous_source_id`, `source_id`, `source_changed`, `ok`, `executed`, `complete`, `truncated`, `completed_phases`, `counts`, `suppressed`, the `unchanged` count and five lists:
@@ -458,11 +535,11 @@ Imports work only for programs loaded from a file, not in the REPL.
 Every engine (interpreter, JIT, typed C backend, dynamic C runtime) enforces the same profile, with the same messages:
 
 - **Call depth:** at most 64 active frames, counting the root frame (the script, or the entry function). The next call fails with ``Maximum call depth (64) exceeded calling `f` ``.
-- **Loops:** one execution of a `while` or `for` loop runs its body at most 100000 times; the next iteration fails with `Loop iteration limit (100000) exceeded`. A comprehension over more elements fails the same way, and a range value `a..b` with more elements fails with `Range size exceeds limit (100000)`.
+- **Loops:** one execution of a `while` or `for` loop runs its body at most 1000000 times; the next iteration fails with `Loop iteration limit (1000000) exceeded`. A comprehension over more elements fails the same way, and a range value `a..b` with more elements fails with `Range size exceeds limit (1000000)`.
 - **Expression nesting** (400 active evaluations) bounds the interpreter's stack; the JIT leaves programs that could reach it to the interpreter, and the C backends have no such limit.
 - `ahsare fmt`, `ahsare trace`, `ahsare repl` — formatter, execution tracer, interactive shell. `fmt` indents by four spaces and writes a comma directly before a number literal (`[5,2,9]`), leaving strings and comments unchanged.
 - `ahsare pkg init [dir]`, `pkg add <name> --path <dir> [--version V]`, `pkg tree`, `pkg lock` — package manifest, local dependencies, dependency tree, lock file (§10).
 
 ## 13. Not implemented
 
-A package registry (only local path dependencies exist), generics, closures/lambdas, user-defined methods, `finally`, integer exponent operators, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).
+A package registry (only local path dependencies exist), generics, closures/lambdas and functions as values, default and keyword arguments, user-defined methods, `finally`, format specifiers in interpolation, reading standard input, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).

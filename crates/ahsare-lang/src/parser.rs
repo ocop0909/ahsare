@@ -16,10 +16,13 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         depth: 0,
         hidden: 0,
         no_show: 0,
+        loops: 0,
         methods: Vec::new(),
         last_fn_value: false,
     };
-    parser.parse_program()
+    parser
+        .parse_program()
+        .map_err(|e| crate::hints::explain_parse_error(e, tokens))
 }
 
 /// Maximum syntactic nesting (parenthesised/unary/postfix/binary expression depth plus nested
@@ -48,6 +51,8 @@ struct Parser<'a> {
     /// Above zero inside `route` and `view` bodies, whose trailing value is the response, so a
     /// value line is not shown there.
     no_show: usize,
+    /// Number of loops enclosing the statement being parsed (`break` / `continue` need one).
+    loops: usize,
     /// Methods declared inside `model` blocks, turned into functions once the file is parsed.
     methods: Vec<MethodDecl>,
     /// Whether the last `fn` parsed was `fn name(...) = value`.
@@ -741,6 +746,50 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A loop body: the only place `break` and `continue` are statements.
+    fn parse_loop_body(&mut self) -> Result<Vec<Stmt>, LangError> {
+        self.loops += 1;
+        let body = self.parse_stmt_block();
+        self.loops -= 1;
+        body
+    }
+
+    /// `break` / `kır` and `continue` / `devam` on a line of their own. Inside a loop they are
+    /// statements; outside, the English words are an error and the Turkish ones stay names.
+    fn parse_loop_jump(&mut self, line: usize) -> Result<Option<Stmt>, LangError> {
+        let TokenKind::Ident(word) = self.peek_kind() else {
+            return Ok(None);
+        };
+        let is_break = match word.as_str() {
+            "break" | "kır" => true,
+            "continue" | "devam" => false,
+            _ => return Ok(None),
+        };
+        if !matches!(
+            self.peek_n(1),
+            TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof | TokenKind::Semicolon
+        ) {
+            return Ok(None);
+        }
+        if self.loops == 0 {
+            if word == "break" || word == "continue" {
+                return Err(LangError::ParseError {
+                    line,
+                    msg: format!(
+                        "`{word}` is only allowed inside a `while`, `for` or `repeat` loop"
+                    ),
+                });
+            }
+            return Ok(None);
+        }
+        self.advance();
+        Ok(Some(if is_break {
+            Stmt::Break { line }
+        } else {
+            Stmt::Continue { line }
+        }))
+    }
+
     fn parse_stmt_block(&mut self) -> Result<Vec<Stmt>, LangError> {
         let base_depth = self.depth;
         self.bump_depth()?;
@@ -811,7 +860,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let cond = self.parse_expr()?;
                 self.expect_kind(&TokenKind::Colon, ":")?;
-                let body = self.parse_stmt_block()?;
+                let body = self.parse_loop_body()?;
                 Ok(Stmt::While { cond, body, line })
             }
             TokenKind::Kw(Keyword::For) => {
@@ -824,7 +873,7 @@ impl<'a> Parser<'a> {
                 };
                 let iter = self.parse_expr()?;
                 self.expect_kind(&TokenKind::Colon, ":")?;
-                let mut body = self.parse_stmt_block()?;
+                let mut body = self.parse_loop_body()?;
                 if names.len() == 1 {
                     let var = names.into_iter().next().unwrap_or_default();
                     return Ok(Stmt::For {
@@ -900,6 +949,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Eq
                     | TokenKind::PlusEq
                     | TokenKind::MinusEq
+                    | TokenKind::StarEq
+                    | TokenKind::SlashEq
+                    | TokenKind::PercentEq
                     | TokenKind::Dot
                     | TokenKind::LBracket
                     | TokenKind::LParen
@@ -917,7 +969,7 @@ impl<'a> Parser<'a> {
         self.advance();
         let count = self.parse_expr()?;
         self.expect_kind(&TokenKind::Colon, ":")?;
-        let body = self.parse_stmt_block()?;
+        let body = self.parse_loop_body()?;
         Ok(Stmt::For {
             var: self.fresh_hidden("repeat"),
             iter: Expr::Range {
@@ -932,6 +984,26 @@ impl<'a> Parser<'a> {
 
     fn parse_single_stmt(&mut self) -> Result<Vec<Stmt>, LangError> {
         let line = self.line();
+        if let Some(jump) = self.parse_loop_jump(line)? {
+            return Ok(vec![jump]);
+        }
+        // `pass` / `geç` alone on a line does nothing: the body of a block left empty on
+        // purpose. Anywhere else the words are ordinary names.
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "pass" || s == "geç")
+            && matches!(
+                self.peek_n(1),
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof | TokenKind::Semicolon
+            )
+        {
+            self.advance();
+            // An `if` that is never taken: a statement with no value in every engine.
+            return Ok(vec![Stmt::If {
+                cond: Expr::BoolLit(false, line),
+                then_body: Vec::new(),
+                else_body: Vec::new(),
+                line,
+            }]);
+        }
         // `raise expr` / `fırlat expr`; the word stays usable as a variable (`raise = 1`).
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "raise" || s == "fırlat")
             && !matches!(
@@ -939,6 +1011,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Eq
                     | TokenKind::PlusEq
                     | TokenKind::MinusEq
+                    | TokenKind::StarEq
+                    | TokenKind::SlashEq
+                    | TokenKind::PercentEq
                     | TokenKind::Dot
                     | TokenKind::LBracket
                     | TokenKind::Comma
@@ -1070,6 +1145,18 @@ impl<'a> Parser<'a> {
             TokenKind::MinusEq => {
                 self.advance();
                 Some(CompoundOp::SubAssign)
+            }
+            TokenKind::StarEq => {
+                self.advance();
+                Some(CompoundOp::MulAssign)
+            }
+            TokenKind::SlashEq => {
+                self.advance();
+                Some(CompoundOp::DivAssign)
+            }
+            TokenKind::PercentEq => {
+                self.advance();
+                Some(CompoundOp::RemAssign)
             }
             _ => {
                 // A line that is a value shows it; a call runs for its effect.
@@ -1250,7 +1337,12 @@ impl<'a> Parser<'a> {
 
         if !matches!(
             self.peek_n(1),
-            TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq
+            TokenKind::Eq
+                | TokenKind::PlusEq
+                | TokenKind::MinusEq
+                | TokenKind::StarEq
+                | TokenKind::SlashEq
+                | TokenKind::PercentEq
         ) {
             if let TokenKind::Ident(name) = self.peek_kind().clone() {
                 match name.as_str() {
@@ -1542,10 +1634,25 @@ impl<'a> Parser<'a> {
         let mut expr = if matches!(self.peek_kind(), TokenKind::DotDot) {
             let line = self.line();
             self.advance();
+            // `a..=b` includes `b`, like `a to b`.
+            let inclusive = matches!(self.peek_kind(), TokenKind::Eq);
+            if inclusive {
+                self.advance();
+            }
             let right = self.parse_or()?;
+            let end = if inclusive {
+                Expr::Binary {
+                    op: BinOp::Add,
+                    left: Box::new(right),
+                    right: Box::new(Expr::IntLit(1, line)),
+                    line,
+                }
+            } else {
+                right
+            };
             Expr::Range {
                 start: Box::new(left),
-                end: Box::new(right),
+                end: Box::new(end),
                 line,
             }
         } else if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "to" || s == "ila") {
@@ -1607,7 +1714,7 @@ impl<'a> Parser<'a> {
 
     fn parse_and(&mut self) -> Result<Expr, LangError> {
         let base_depth = self.depth;
-        let mut left = self.parse_cmp()?;
+        let mut left = self.parse_not()?;
         while matches!(
             self.peek_kind(),
             TokenKind::Kw(Keyword::And) | TokenKind::AmpAmp
@@ -1615,7 +1722,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump_depth()?;
             self.advance();
-            let right = self.parse_cmp()?;
+            let right = self.parse_not()?;
             left = Expr::Binary {
                 op: BinOp::And,
                 left: Box::new(left),
@@ -1627,9 +1734,31 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
+    /// The word `not` reads a whole comparison: `not a == b` is `not (a == b)` and
+    /// `not x in xs` is `not (x in xs)`, as in Python. The symbol `!` binds only to the value
+    /// after it (`!done == other`), and so does a `not` that is itself an operand (`a == not b`).
+    fn parse_not(&mut self) -> Result<Expr, LangError> {
+        if !matches!(self.peek_kind(), TokenKind::Kw(Keyword::Not)) {
+            return self.parse_cmp();
+        }
+        let line = self.line();
+        self.advance();
+        let base_depth = self.depth;
+        self.bump_depth()?;
+        let expr = self.parse_not()?;
+        self.depth = base_depth;
+        Ok(Expr::Unary {
+            op: UnaryOp::Not,
+            expr: Box::new(expr),
+            line,
+        })
+    }
+
     fn parse_cmp(&mut self) -> Result<Expr, LangError> {
         let base_depth = self.depth;
         let mut left = self.parse_add()?;
+        // The right operand of the ordering comparison just parsed, for `a < b < c`.
+        let mut chain: Option<Expr> = None;
         loop {
             let negated_in = matches!(self.peek_kind(), TokenKind::Kw(Keyword::Not))
                 && matches!(self.peek_n(1), TokenKind::Ident(s) if s == "in" || s == "içinde");
@@ -1658,6 +1787,7 @@ impl<'a> Parser<'a> {
                 } else {
                     contains
                 };
+                chain = None;
                 continue;
             }
             let op = match self.peek_kind() {
@@ -1673,6 +1803,33 @@ impl<'a> Parser<'a> {
             self.bump_depth()?;
             self.advance();
             let right = self.parse_add()?;
+            let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+            if let (Some(middle), true) = (chain.take(), ordering) {
+                // `a < b < c` is `a < b and b < c`. The middle value is written once but
+                // read twice, so it must be a value that costs nothing to read again.
+                if !is_plain_value(&middle) {
+                    return Err(LangError::ParseError {
+                        line,
+                        msg: "The middle of a chained comparison (`a < b < c`) is read twice: \
+                              store it in a variable first"
+                            .into(),
+                    });
+                }
+                left = Expr::Binary {
+                    op: BinOp::And,
+                    left: Box::new(left),
+                    right: Box::new(Expr::Binary {
+                        op,
+                        left: Box::new(middle),
+                        right: Box::new(right.clone()),
+                        line,
+                    }),
+                    line,
+                };
+                chain = Some(right);
+                continue;
+            }
+            chain = ordering.then(|| right.clone());
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -1773,8 +1930,28 @@ impl<'a> Parser<'a> {
                     line,
                 })
             }
-            _ => self.parse_postfix(),
+            _ => self.parse_power(),
         }
+    }
+
+    /// `a ** b`: power. It binds tighter than a sign on its left (`-2 ** 2` is `-4`), takes a
+    /// signed exponent (`2.0 ** -1`) and groups to the right (`2 ** 3 ** 2` is `2 ** 9`).
+    fn parse_power(&mut self) -> Result<Expr, LangError> {
+        let base = self.parse_postfix()?;
+        if !matches!(self.peek_kind(), TokenKind::StarStar) {
+            return Ok(base);
+        }
+        let line = self.line();
+        let base_depth = self.depth;
+        self.bump_depth()?;
+        self.advance();
+        let exponent = self.parse_unary()?;
+        self.depth = base_depth;
+        Ok(Expr::Call {
+            name: crate::stdlib::POW_FN.to_string(),
+            args: vec![base, exponent],
+            line,
+        })
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, LangError> {
@@ -1816,10 +1993,19 @@ impl<'a> Parser<'a> {
                             line,
                             msg: "Expected an index inside `[]`".into(),
                         })?;
-                        expr = Expr::Index {
-                            target: Box::new(expr),
-                            index: Box::new(index),
-                            line,
+                        expr = match index {
+                            // `xs[a..b]`, `xs[a..=b]`, `xs[a to b]`: a slice too.
+                            Expr::Range { start, end, .. } => Expr::MethodCall {
+                                target: Box::new(expr),
+                                method: "slice".to_string(),
+                                args: vec![*start, *end],
+                                line,
+                            },
+                            index => Expr::Index {
+                                target: Box::new(expr),
+                                index: Box::new(index),
+                                line,
+                            },
                         };
                     }
                 }
@@ -2082,6 +2268,7 @@ impl<'a> Parser<'a> {
                         depth: self.depth + INTERP_DEPTH_COST,
                         hidden: 0,
                         no_show: self.no_show,
+                        loops: 0,
                         methods: Vec::new(),
                         last_fn_value: false,
                     };
@@ -2139,5 +2326,23 @@ fn parse_capability(name: &str, line: usize) -> Result<CapabilityMask, LangError
             line,
             msg: format!("Unknown capability `{name}`"),
         }),
+    }
+}
+
+/// `true` for an expression that can be read twice with the same result and no effect:
+/// names, literals, and fields, elements and arithmetic of those.
+fn is_plain_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(..)
+        | Expr::IntLit(..)
+        | Expr::FloatLit(..)
+        | Expr::BoolLit(..)
+        | Expr::StrLit(..)
+        | Expr::UnitLit(..) => true,
+        Expr::Unary { expr, .. } => is_plain_value(expr),
+        Expr::Binary { left, right, .. } => is_plain_value(left) && is_plain_value(right),
+        Expr::Index { target, index, .. } => is_plain_value(target) && is_plain_value(index),
+        Expr::FieldAccess { target, .. } => is_plain_value(target),
+        _ => false,
     }
 }

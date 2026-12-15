@@ -1,0 +1,8 @@
+model Stats(hits, log)
+fn visit(s, page):
+    s.hits += 1
+    s.log.push(page)
+    return s
+var s = Stats(0, [])
+for ["home", "docs", "home"]: s = visit(s, it)
+"{s.hits} visits, last {s.log[-1]}"

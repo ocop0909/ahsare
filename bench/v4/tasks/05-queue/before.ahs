@@ -1,0 +1,7 @@
+queue = ["a", "b", "c", "d"]
+queue = [q for q in queue if q != "c"]
+queue = [queue[0], "x"] + queue[1:]
+while queue:
+    job = queue[0]
+    queue = queue[1:]
+    "run {job}, {queue.len} left"

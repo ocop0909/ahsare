@@ -1,0 +1,10 @@
+delay = 100
+tries = 0
+done = false
+while not done:
+    tries += 1
+    if tries % 4 == 0:
+        done = true
+    else:
+        delay = delay * 2
+"gave up after {tries} tries, last delay {delay} ms"

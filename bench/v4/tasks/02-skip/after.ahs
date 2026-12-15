@@ -1,0 +1,7 @@
+total = 0
+for line in ["12", "", "x", "30", "-5"]:
+    if not line: continue
+    n = int(line) else -1
+    if n < 0: continue
+    total += n
+"total: {total}"

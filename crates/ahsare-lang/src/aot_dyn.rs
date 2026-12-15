@@ -28,6 +28,12 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("float", &[1]),
     ("str", &[1]),
     ("gcd", &[2]),
+    ("round", &[1, 2]),
+    ("floor", &[1]),
+    ("ceil", &[1]),
+    ("sqrt", &[1]),
+    ("pow", &[2]),
+    (stdlib::POW_FN, &[2]),
     ("lcm", &[2]),
     ("counts", &[1]),
     ("zip", &[2]),
@@ -85,6 +91,13 @@ struct Emitter<'p> {
     fn_mark: String,
     /// `AhsTry` handlers enclosing the current statement in this function, outermost first.
     try_stack: Vec<String>,
+    /// Enclosing loops, innermost last: `(frames.len(), try_stack.len())` just outside the
+    /// loop body, which is what `break` and `continue` unwind to.
+    loop_stack: Vec<(usize, usize)>,
+    /// Names bound by the script's statements (not declared globals), with the C flag that
+    /// records whether the binding has run: a function reading one earlier fails as the
+    /// interpreter does.
+    script_flags: HashMap<String, String>,
     /// Source line of the statement being validated or emitted (for diagnostics).
     cur_line: std::cell::Cell<usize>,
 }
@@ -125,6 +138,8 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         rooting: program_uses_try(program),
         fn_mark: String::new(),
         try_stack: Vec::new(),
+        loop_stack: Vec::new(),
+        script_flags: HashMap::new(),
         cur_line: std::cell::Cell::new(1),
     };
     em.validate_program()?;
@@ -186,6 +201,11 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     global_names.sort();
     for g in global_names {
         let _ = writeln!(out, "static AV {g};");
+    }
+    let mut flags: Vec<&String> = em.script_flags.values().collect();
+    flags.sort();
+    for f in flags {
+        let _ = writeln!(out, "static bool {f};");
     }
     for (id, _) in &em.literals {
         let _ = writeln!(out, "static AV {id};");
@@ -352,6 +372,7 @@ impl<'p> Emitter<'p> {
                     self.validate_stmts(handler)?;
                 }
                 Stmt::Raise { value, .. } => self.validate_expr(value)?,
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
             }
         }
         Ok(())
@@ -473,9 +494,14 @@ impl<'p> Emitter<'p> {
             .iter()
             .map(|g| g.name.clone())
             .collect();
+        let declared: HashSet<&String> = self.program.globals.iter().map(|g| &g.name).collect();
         for stmt in &self.program.top_stmts {
             if let Stmt::Let { name, .. } = stmt {
                 names.push(name.clone());
+                if !declared.contains(name) {
+                    self.script_flags
+                        .insert(name.clone(), format!("gs_{}", c_safe(name)));
+                }
             }
         }
         for name in names {
@@ -580,6 +606,22 @@ impl<'p> Emitter<'p> {
             .get(name)
             .cloned()
             .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))
+    }
+
+    /// [`Self::lookup`] for a use of the variable. Inside a function a script-level name may
+    /// not be bound yet (the function was called above the statement that binds it), which
+    /// is the interpreter's `unknown symbol` error.
+    fn lookup_bound(&mut self, name: &str) -> Result<String, LangError> {
+        let local = self.frames.iter().any(|f| f.vars.contains_key(name));
+        if self.in_function && !local {
+            if let Some(flag) = self.script_flags.get(name).cloned() {
+                let lit = self.literal(name);
+                self.line(&format!(
+                    "if (!{flag}) ahs_unknown_symbol({lit}.u.s->data);"
+                ));
+            }
+        }
+        self.lookup(name)
     }
 
     fn push_frame(&mut self) {
@@ -764,6 +806,9 @@ impl<'p> Emitter<'p> {
                     let v = self.emit_expr(value)?;
                     self.line(&format!("ahs_store(&{cname}, {v});"));
                     self.close();
+                    if let Some(flag) = self.script_flags.get(name).cloned() {
+                        self.line(&format!("{flag} = true;"));
+                    }
                 } else {
                     // The value is computed before the new name becomes visible.
                     let next = self.next_id + 1;
@@ -782,18 +827,18 @@ impl<'p> Emitter<'p> {
                 }
             }
             Stmt::Assign { name, value, .. } => {
-                let cname = self.lookup(name)?;
                 self.open();
                 let v = self.emit_expr(value)?;
+                let cname = self.lookup_bound(name)?;
                 self.line(&format!("ahs_store(&{cname}, {v});"));
                 self.close();
             }
             Stmt::CompoundAssign {
                 name, op, value, ..
             } => {
-                let cname = self.lookup(name)?;
                 self.open();
                 let v = self.emit_expr(value)?;
+                let cname = self.lookup_bound(name)?;
                 let r = self.owned(&format!(
                     "ahs_arith('{}', {cname}, {v})",
                     compound_char(*op)
@@ -872,7 +917,11 @@ impl<'p> Emitter<'p> {
                 self.line(&format!(
                     "if (++{n} > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
                 ));
-                self.emit_frame_block(body, false)?;
+                self.loop_stack
+                    .push((self.frames.len(), self.try_stack.len()));
+                let r = self.emit_frame_block(body, false);
+                self.loop_stack.pop();
+                r?;
                 self.indent -= 1;
                 self.line("}");
                 self.indent -= 1;
@@ -935,6 +984,8 @@ impl<'p> Emitter<'p> {
                 self.line(&format!("ahs_raise({v});"));
                 self.close();
             }
+            Stmt::Break { .. } => self.emit_loop_jump("break")?,
+            Stmt::Continue { .. } => self.emit_loop_jump("continue")?,
             Stmt::Expr { expr, .. } => {
                 self.open();
                 let v = self.emit_expr(expr)?;
@@ -944,6 +995,29 @@ impl<'p> Emitter<'p> {
                 self.close();
             }
         }
+        Ok(())
+    }
+
+    /// `break;` / `continue;` after releasing what the abandoned part of the loop body owns:
+    /// the locals of every frame opened since the loop body began (innermost first, the order
+    /// the root stack expects) and any `try` handler entered inside the body.
+    fn emit_loop_jump(&mut self, keyword: &str) -> Result<(), LangError> {
+        let Some(&(frame_base, try_base)) = self.loop_stack.last() else {
+            return Err(LangError::RuntimeError(format!(
+                "`{keyword}` outside a loop"
+            )));
+        };
+        let owned: Vec<String> = self.frames[frame_base..]
+            .iter()
+            .flat_map(|f| f.owned.iter().cloned())
+            .collect();
+        for c in owned.iter().rev() {
+            self.release_slot(c);
+        }
+        if let Some(outer) = self.try_stack.get(try_base).cloned() {
+            self.line(&format!("ahs_try_top = {outer}.prev;"));
+        }
+        self.line(&format!("{keyword};"));
         Ok(())
     }
 
@@ -976,6 +1050,8 @@ impl<'p> Emitter<'p> {
             self.line(&format!(
                 "if ((uint64_t)({k} - {s}) >= AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
             ));
+            self.loop_stack
+                .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
             let c = self.declare_local(var);
             self.line(&format!("{c} = ahs_int({k});"));
@@ -998,11 +1074,15 @@ impl<'p> Emitter<'p> {
             self.line(&format!(
                 "if ({k} >= AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
             ));
+            self.loop_stack
+                .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
             let c = self.declare_local(var);
             self.line(&format!("{c} = ahs_retain({it}.u.l->items[{k}]);"));
         }
-        self.emit_block_stmts(body, false)?;
+        let r = self.emit_block_stmts(body, false);
+        self.loop_stack.pop();
+        r?;
         self.pop_frame();
         self.indent -= 1;
         self.line("}");
@@ -1016,7 +1096,7 @@ impl<'p> Emitter<'p> {
     /// Index expressions inside the place are evaluated first, innermost first.
     fn emit_place(&mut self, expr: &Expr) -> Result<String, LangError> {
         match expr {
-            Expr::Var(name, _) => Ok(format!("&{}", self.lookup(name)?)),
+            Expr::Var(name, _) => Ok(format!("&{}", self.lookup_bound(name)?)),
             Expr::Index { target, index, .. } => {
                 let inner = self.emit_place(target)?;
                 let i = self.emit_expr(index)?;
@@ -1077,7 +1157,7 @@ impl<'p> Emitter<'p> {
                 Ok(self.owned(&format!("ahs_sb_finish(&{sb})")))
             }
             Expr::Var(name, _) => {
-                let c = self.lookup(name)?;
+                let c = self.lookup_bound(name)?;
                 Ok(self.owned(&format!("ahs_retain({c})")))
             }
             Expr::Unary { op, expr, .. } => {
@@ -1263,6 +1343,11 @@ impl<'p> Emitter<'p> {
             ("any", 1) => format!("ahs_f_any_all({joined}, 0)"),
             ("all", 1) => format!("ahs_f_any_all({joined}, 1)"),
             ("gcd", 2) => format!("ahs_f_gcd_lcm({joined}, 0)"),
+            ("round", 1) => format!("ahs_f_whole({joined}, 0)"),
+            ("floor", 1) => format!("ahs_f_whole({joined}, 1)"),
+            ("ceil", 1) => format!("ahs_f_whole({joined}, 2)"),
+            ("round", 2) => format!("ahs_f_round_places({joined})"),
+            ("pow" | stdlib::POW_FN, 2) => format!("ahs_f_pow({joined})"),
             ("lcm", 2) => format!("ahs_f_gcd_lcm({joined}, 1)"),
             ("min", 1) => format!("ahs_f_min_max1({joined}, 1)"),
             ("max", 1) => format!("ahs_f_min_max1({joined}, 0)"),
@@ -1294,6 +1379,9 @@ impl<'p> Emitter<'p> {
             let call = match (method, vals.len()) {
                 ("push" | "append", 1) => format!("ahs_mm_push({slot}, {})", vals[0]),
                 ("pop", 0) => format!("ahs_mm_pop({slot})"),
+                ("pop", 1) => format!("ahs_mm_pop_at({slot}, {})", vals[0]),
+                ("insert", 2) => format!("ahs_mm_insert({slot}, {}, {})", vals[0], vals[1]),
+                ("remove", 1) => format!("ahs_mm_remove({slot}, {})", vals[0]),
                 ("sort", 0) => format!("ahs_mm_sort({slot})"),
                 ("reverse", 0) => format!("ahs_mm_reverse({slot})"),
                 _ => {
@@ -1318,7 +1406,11 @@ impl<'p> Emitter<'p> {
                 format!("ahs_m_{method}")
             }
             ("split", 0) => "ahs_m_split0".to_string(),
-            ("split" | "contains" | "index" | "binary_search" | "join" | "find" | "repeat", 1) => {
+            (
+                "split" | "contains" | "index" | "binary_search" | "join" | "find" | "repeat"
+                | "count",
+                1,
+            ) => {
                 format!("ahs_m_{method}")
             }
             ("starts_with" | "startswith", 1) => "ahs_m_starts_with".to_string(),
@@ -1463,6 +1555,9 @@ fn compound_char(op: CompoundOp) -> char {
     match op {
         CompoundOp::AddAssign => '+',
         CompoundOp::SubAssign => '-',
+        CompoundOp::MulAssign => '*',
+        CompoundOp::DivAssign => '/',
+        CompoundOp::RemAssign => '%',
     }
 }
 

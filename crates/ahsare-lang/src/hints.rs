@@ -1,0 +1,248 @@
+//! One-line suggestions for errors that usually come from another language's habits.
+//!
+//! A model that writes Ahsare has seen far more Python and JavaScript, so its first mistakes
+//! are predictable: `def`, `True`, `range(n)`, `xs.length`, `f"..."`. Each hint names the
+//! Ahsare spelling, so the next attempt is right and no documentation has to be loaded.
+//!
+//! - A syntax error carries its hint in the message ([`explain_parse_error`]).
+//! - An unknown name, a missing method and a few type errors get a `help` line in the
+//!   diagnostic and in the JSON check report ([`hint`]). Their messages stay as they are,
+//!   because every engine prints the same first line.
+
+use crate::error::LangError;
+use crate::lexer::{Keyword, Token, TokenKind};
+
+/// The hint for an error whose text is fixed by the engines, if it has one.
+pub(crate) fn hint(err: &LangError) -> Option<&'static str> {
+    match err {
+        LangError::UnknownSymbol(name) => symbol_hint(name),
+        LangError::RuntimeError(msg) => message_hint(msg),
+        _ => None,
+    }
+}
+
+/// Adds the hint for a syntax error to its message. `tokens` are the tokens of the program.
+pub(crate) fn explain_parse_error(err: LangError, tokens: &[Token]) -> LangError {
+    let LangError::ParseError { line, msg } = err else {
+        return err;
+    };
+    let on_line: Vec<&TokenKind> = tokens
+        .iter()
+        .filter(|t| t.line == line)
+        .map(|t| &t.kind)
+        .filter(|k| !matches!(k, TokenKind::Indent | TokenKind::Dedent))
+        .collect();
+    let msg = match parse_hint(&msg, &on_line) {
+        Some(h) => format!("{msg}. {h}"),
+        None => msg,
+    };
+    LangError::ParseError { line, msg }
+}
+
+fn parse_hint(msg: &str, ks: &[&TokenKind]) -> Option<&'static str> {
+    let word_at = |i: usize, words: &[&str]| matches!(ks.get(i), Some(TokenKind::Ident(s)) if words.contains(&s.as_str()));
+    let has_word = |word: &str| {
+        ks.iter()
+            .any(|k| matches!(k, TokenKind::Ident(s) if s == word))
+    };
+    let pair = |a: &dyn Fn(&TokenKind) -> bool, b: &dyn Fn(&TokenKind) -> bool| {
+        ks.windows(2).any(|w| a(w[0]) && b(w[1]))
+    };
+    let names_something = matches!(ks.get(1), Some(TokenKind::Ident(_)));
+    let starts_with = |k: Keyword| matches!(ks.first(), Some(TokenKind::Kw(f)) if *f == k);
+
+    if word_at(0, &["def", "function", "func", "fun"]) && names_something {
+        return Some("Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line");
+    }
+    if word_at(0, &["class", "struct", "record", "type"]) && names_something {
+        return Some("Hint: a record is declared with `model Name(field, field)`");
+    }
+    if word_at(0, &["import", "from", "using", "require", "include"]) && names_something {
+        return Some("Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import");
+    }
+    if word_at(0, &["switch", "match", "case"]) {
+        return Some("Hint: there is no `match`: use `if` / `elif` / `else`");
+    }
+    if word_at(0, &["global", "nonlocal"]) {
+        return Some("Hint: a function already sees the script's names; `total += x` updates one, and a name declared with `var` at the top can be assigned");
+    }
+    if word_at(0, &["del"]) {
+        return Some(
+            "Hint: remove with a method: `xs.pop(i)`, `xs.remove(value)`, `m.remove(key)`",
+        );
+    }
+    if word_at(0, &["assert"]) {
+        return Some("Hint: there is no `assert`: write `if not cond: raise \"message\"`");
+    }
+    if has_word("lambda")
+        || pair(&|a| matches!(a, TokenKind::Eq), &|b| {
+            matches!(b, TokenKind::Gt)
+        })
+    {
+        return Some("Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` (the element is `it`) or a named function");
+    }
+    if pair(&|a| matches!(a, TokenKind::Plus), &|b| {
+        matches!(b, TokenKind::Plus)
+    }) {
+        return Some("Hint: there is no `++`: write `x += 1`");
+    }
+    if matches!(
+        ks,
+        [.., TokenKind::Minus, TokenKind::Minus, TokenKind::Newline]
+    ) || matches!(ks, [.., TokenKind::Minus, TokenKind::Minus])
+    {
+        return Some("Hint: there is no `--`: write `x -= 1`");
+    }
+    if starts_with(Keyword::For) && matches!(ks.get(1), Some(TokenKind::LParen)) {
+        return Some(
+            "Hint: a counting loop is `for i in 0..n:` (the end is excluded) or `for i in 1 to n:`",
+        );
+    }
+    if starts_with(Keyword::Else) && matches!(ks.get(1), Some(TokenKind::Kw(Keyword::If))) {
+        return Some("Hint: write `elif cond:` instead of `else if`");
+    }
+    if starts_with(Keyword::Print) && msg.starts_with("Expected `(`") {
+        return Some(
+            "Hint: `print` is a function: `print(a, b)`; a line that is only a value prints it too",
+        );
+    }
+    if starts_with(Keyword::Fn) && msg.starts_with("Expected `)`, found Eq") {
+        return Some("Hint: parameters have no default values: pass every argument");
+    }
+    if msg.contains("found LBrace") && msg.starts_with("Expected `:`") {
+        return Some("Hint: a block starts with `:` and an indented body; there are no braces");
+    }
+    if msg.contains("found Ident(\"then\")") || msg.contains("found Ident(\"do\")") {
+        return Some("Hint: a block starts with `:` (`if cond:`) and an indented body");
+    }
+    if msg.contains("found Ident(\"as\")") && word_at(0, &["except", "yakala"]) {
+        return Some("Hint: write `except e:`; `e` is the error message as text, and there are no exception types");
+    }
+    if msg.contains("found Ident(\"is\")") {
+        return Some("Hint: compare with `==` and `!=`; there is no `is`");
+    }
+    if pair(
+        &|a| matches!(a, TokenKind::Ident(s) if s == "f" || s == "F"),
+        &|b| matches!(b, TokenKind::Str(_)),
+    ) {
+        return Some(
+            "Hint: a string interpolates without a prefix: `\"{name}\"`, not `f\"{name}\"`",
+        );
+    }
+    if msg.contains("top-level token Kw(Return)") {
+        return Some("Hint: `return` belongs inside a function; a script ends at its last line");
+    }
+    if msg.contains("Colon in string interpolation") {
+        return Some(
+            "Hint: format specs such as `{x:.2f}` are not supported: round first, `{round(x, 2)}`",
+        );
+    }
+    if matches!(ks, [TokenKind::Ident(_), TokenKind::Colon, ..]) && msg.contains("found Colon") {
+        return Some("Hint: annotate with `let x: Int = 3`; the types are `Int`, `Float`, `Bool` and `String`");
+    }
+    None
+}
+
+fn symbol_hint(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "True" | "False" | "TRUE" | "FALSE" => "write `true` / `false` in lower case (`doğru` / `yanlış`)",
+        "None" | "null" | "nil" | "undefined" | "NULL" => "there is no null value: give a fallback with `a else b`, or use a value such as `-1` or `\"\"`",
+        "range" | "xrange" => "write a range as `0..n` (the end is excluded) or `1 to n` (the end is included)",
+        "dict" | "list" | "tuple" | "Map" | "List" | "Array" => "write the literal: `[]` is an empty list and `{}` an empty map",
+        "set" | "Set" => "there are no sets: keep a list and test with `v in xs`, or use the keys of a map",
+        "math" | "Math" => "the math functions are built in: `sqrt(x)`, `floor(x)`, `ceil(x)`, `round(x, 2)`, `abs(x)`, `x ** y`",
+        "self" | "this" => "a method reads and updates its fields by their plain names",
+        "it" => "`it` is the current element inside `xs where cond` and inside a nameless loop `for xs:`",
+        "input" | "read_line" | "readline" | "stdin" | "sys" | "os" => "a program has no standard input: read a file with `file_read(path)` in a function declared `uses FS`",
+        "console" | "println" | "printf" | "puts" | "echo" | "printn" => "print with `print(a, b)`; a line that is only a value prints it too",
+        "format" | "sprintf" => "interpolate instead: `\"{name}: {round(value, 2)}\"`",
+        "string" | "String" | "toString" | "repr" => "`str(x)` turns a value into text, and `\"{x}\"` interpolates it",
+        "length" | "size" | "count" => "`len(x)` or `x.len` gives the number of elements; `x.count(v)` counts one value",
+        "map" | "filter" | "reduce" | "forEach" => "functions are not values: use `[f(x) for x in xs]`, `xs where cond` or `sum(xs)`",
+        "isinstance" | "typeof" => "`type(x)` gives the type name as text: `type(x) == \"Int\"`",
+        "ValueError" | "Exception" | "Error" | "KeyError" | "TypeError" | "RuntimeError" | "IndexError" => "there are no exception types: `raise \"message\"` raises, and `except e:` binds the message",
+        "elif" | "elsif" | "elseif" => "write `elif cond:` on the line after the `if` block, at the same indentation",
+        "append" | "push" => "append with the method: `xs.push(v)`",
+        "pass" | "geç" => "`pass` stands alone on its line; here it is used as a name",
+        _ => return None,
+    })
+}
+
+/// The hint for a type name borrowed from another language (`int`, `str`).
+pub(crate) fn type_hint(name: &str) -> &'static str {
+    match name {
+        "int" | "float" | "bool" | "str" | "string" | "Str" | "Integer" | "Boolean" | "Double"
+        | "list" | "dict" => ". Hint: type names are capitalised: `Int`, `Float`, `Bool`, `String`",
+        _ => "",
+    }
+}
+
+/// The name between the first pair of backticks after `prefix`, when `msg` starts with it.
+fn quoted_after<'a>(msg: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = msg.split_once(prefix)?.1;
+    rest.split_once('`').map(|(name, _)| name)
+}
+
+fn message_hint(msg: &str) -> Option<&'static str> {
+    if let Some(method) = quoted_after(msg, "has no method `.") {
+        return member_hint(method.trim_end_matches("()"));
+    }
+    if let Some(field) = quoted_after(msg, "Cannot access field `") {
+        return member_hint(field);
+    }
+    if msg.starts_with("Method `.get()` expects 2") {
+        return Some(
+            "`m.get(key, default)` takes the default too; `m[key] else default` does the same",
+        );
+    }
+    if msg == "Cannot apply `+` to String and Int"
+        || msg == "Cannot apply `+` to Int and String"
+        || msg == "Cannot apply `+` to String and Float"
+        || msg == "Cannot apply `+` to Float and String"
+    {
+        return Some("convert the number first, `str(n)`, or interpolate: `\"{text}{n}\"`");
+    }
+    None
+}
+
+/// A method or property name from another language, and its Ahsare spelling.
+fn member_hint(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "length" | "size" | "Length" => "use `len(x)` or `x.len`",
+        "strip" | "lstrip" | "rstrip" | "trimEnd" | "trimStart" => {
+            "`text.trim` removes the spaces at both ends"
+        }
+        "add" | "push_back" | "addLast" => "`xs.push(v)` appends a value",
+        "extend" | "concat" | "addAll" => "join two lists with `+`: `xs = xs + ys`",
+        "has" | "has_key" | "includes" | "include" | "containsKey" => {
+            "use `x.contains(v)` or `v in x`"
+        }
+        "toUpperCase" | "to_upper" | "upcase" | "toUpper" => "use `text.upper`",
+        "toLowerCase" | "to_lower" | "downcase" | "toLower" => "use `text.lower`",
+        "startsWith" => "use `text.starts_with(part)`",
+        "endsWith" => "use `text.ends_with(part)`",
+        "indexOf" | "index_of" => "`text.find(part)` and `xs.index(v)` give the position, or -1",
+        "substring" | "substr" => "slice with a range: `text[a..b]`",
+        "map" | "filter" | "reduce" | "forEach" | "each" => {
+            "functions are not values: use `[f(x) for x in xs]`, `xs where cond` or `for x in xs:`"
+        }
+        "toString" | "to_string" | "to_s" => "use `str(x)`, or interpolate with `\"{x}\"`",
+        "format" => "interpolate instead: `\"{name}: {value}\"`",
+        "splitlines" => "use `text.lines`",
+        "delete" | "del" | "erase" | "discard" | "unset" => {
+            "use `m.remove(key)` or `xs.remove(value)`"
+        }
+        "first" | "head" => "use `xs[0]`",
+        "last" => "use `xs[-1]`",
+        "isEmpty" | "is_empty" | "empty" => "an empty list, map or text is false: `if not xs:`",
+        "items" | "entries" => "`for key, value in m:` walks a map",
+        "sorted_by" | "sort_by" | "sortBy" => {
+            "`sorted` orders numbers, texts and lists of them: sort `[key, value]` pairs"
+        }
+        "isdigit" | "isnumeric" => {
+            "`int(text) else -1` converts, with a fallback when the text is not a number"
+        }
+        "title" | "capitalize" => "combine `text[0..1].upper` with `text[1:]`",
+        _ => return None,
+    })
+}

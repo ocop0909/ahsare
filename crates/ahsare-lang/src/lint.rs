@@ -8,6 +8,9 @@
 //!   edit away is read. Assigning declares a name on first use, so a misspelt assignment
 //!   (`totl = totl + x`) would otherwise silently create a new variable.
 
+//! * `comment_after_value`: `total // count`. `//` starts a comment, so the line is `total`
+//!   alone; in Python it would be a division. (`// 2`, with a number, is an error.)
+
 use crate::ast::{Expr, Program, Stmt};
 use crate::desugar::{walk_expr, walk_stmts};
 use crate::parser::IT;
@@ -266,6 +269,69 @@ fn one_edit_apart(a: &str, b: &str) -> bool {
     } else {
         rb[1..] == *ra
     }
+}
+
+/// Warnings that need the source text: a `//` comment that reads as the rest of a division
+/// (`total // count`, `len(xs) // n`). Ordered by line.
+pub(crate) fn lint_source(source: &str) -> Vec<Json> {
+    let mut out = Vec::new();
+    for (index, text) in source.lines().enumerate() {
+        let Some(at) = comment_start(text) else {
+            continue;
+        };
+        let before = text[..at].trim_end();
+        let rest = text[at + 2..].trim();
+        let after_value = before
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ')' || c == ']');
+        if after_value && is_operand(rest) {
+            out.push(json!({
+                "severity": "warning",
+                "kind": "comment_after_value",
+                "line": index + 1,
+                "message": format!("`//` starts a comment: `// {rest}` is ignored, not divided by"),
+                "help": "integer division is `/`; start the comment with `#` if it is one",
+            }));
+        }
+    }
+    out
+}
+
+/// Byte position of the `//` that starts a comment on this line, outside any string.
+fn comment_start(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match (quote, bytes[i]) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), c) if c == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(bytes[i]),
+            (None, b'#') => return None,
+            (None, b'/') if bytes.get(i + 1) == Some(&b'/') => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// One name, field or call with no spaces (`count`, `m.size`, `len(xs)`), closing brackets
+/// and a block colon allowed after it: what follows `//` in a division, rarely in a comment.
+fn is_operand(rest: &str) -> bool {
+    let body = rest.trim_end_matches([')', ']', ':', ',']);
+    let (name, call) = match body.split_once('(') {
+        Some((name, args)) => (name, Some(args)),
+        None => (body, None),
+    };
+    let named = name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    // An all-capitals word is a marker (`// TODO`), not a variable.
+    let marker = name.chars().all(|c| c.is_uppercase() || c == '_');
+    named && !marker && call.is_none_or(|args| !args.contains(' ') || args.contains(','))
 }
 
 #[cfg(test)]

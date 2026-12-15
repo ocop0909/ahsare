@@ -671,7 +671,7 @@ fn find_first_gt(nums, limit):
 
 fn huge_range():
     var c = 0
-    for i in 0..1000000:
+    for i in 0..2000000:
         c += 1
     return c
 "#;
@@ -1932,6 +1932,25 @@ fn specification_examples_run_as_documented() {
 fn agent_guide_examples_run_as_documented() {
     let (runs, _) = run_documented_examples(include_str!("../../../docs/AGENT_GUIDE.md"));
     assert!(runs >= 2, "runs={runs}");
+}
+
+/// The quick reference is what `ahsare guide` prints and what a model reads first: its program
+/// runs as written, the copy in docs/ is the same text, and the table's spellings are real.
+#[test]
+fn quick_reference_runs_as_documented() {
+    let page = crate::QUICK_REFERENCE;
+    assert_eq!(
+        page.replace("\r\n", "\n"),
+        include_str!("../../../docs/QUICK_REFERENCE.md").replace("\r\n", "\n"),
+        "docs/QUICK_REFERENCE.md and crates/ahsare-lang/src/quick_reference.md differ"
+    );
+    let (runs, _) = run_documented_examples(page);
+    assert_eq!(runs, 1);
+    let table = "xs = [1, -2, 3]\nd = {\"a\": 1}\nlet x: Int = 3\ncount = 0\n\
+                 fn bump():\n    count += 1\nbump()\n\
+                 print(7 / 2, d[\"k\"] else 0, \"big\" if x > 2 else \"small\", xs where it > 0, count)\n";
+    let interp = AhsareInterpreter::from_source(table).expect("table spellings run");
+    assert_eq!(interp.logs(), ["3 0 big [1, 3] 1"]);
 }
 
 /// Runs the `ahsare` and `ahsare-reject` blocks of a Markdown document; returns their counts.

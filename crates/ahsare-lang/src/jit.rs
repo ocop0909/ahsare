@@ -63,6 +63,10 @@ const MAX_LOOP_ITERATIONS: i64 = crate::limits::MAX_LOOP_ITERATIONS as i64;
 const MAX_EVAL_DEPTH: i64 = crate::limits::MAX_EVAL_DEPTH as i64;
 /// Error code used by generated code to abandon the run (see the module docs).
 const BAIL_CODE: u64 = u64::MAX;
+/// An error code holds the message number in its low half and the source line of the
+/// failing statement in its high half (0: not known yet).
+const LINE_SHIFT: u8 = 32;
+const MSG_MASK: u64 = (1 << LINE_SHIFT) - 1;
 
 /// Result of a completed JIT run.
 #[derive(Debug, Clone)]
@@ -73,6 +77,8 @@ pub struct JitRun {
     pub output: String,
     /// Runtime error that stopped the program, if any. `output` holds what was printed first.
     pub error: Option<LangError>,
+    /// Source line of the statement the error came from, as the interpreter reports it.
+    pub error_line: Option<usize>,
     /// Rendered non-Unit value returned by the entry function (`ahsare run` prints it as
     /// `Return value: ...`).
     pub return_value: Option<String>,
@@ -97,9 +103,11 @@ pub enum JitOutcome {
 /// Lexing, parsing and the static checks are the interpreter's own, so they fail with the same
 /// [`LangError`]. A program outside the JIT subset yields [`JitOutcome::Unsupported`].
 pub fn jit_run(source: &str, filename: &str) -> Result<JitOutcome, LangError> {
+    crate::error::clear_fault();
     let tokens = lex(source)?;
     let program = parse(&tokens)?;
-    check_program(&program)?;
+    check_program(&program)
+        .inspect_err(|_| crate::error::note_fault(crate::checker::last_checked_line()))?;
     let started = Instant::now();
     let compiled =
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&program))) {
@@ -521,6 +529,7 @@ impl<'p> Infer<'p> {
             Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {
                 return unsup("list, map or model mutation");
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => return Ok(()),
             Stmt::Try { .. } | Stmt::Raise { .. } => return unsup("`try` / `raise`"),
         }
         if last {
@@ -856,9 +865,14 @@ struct Gen<'a, 'p, 'f> {
     base: CValue,
     depth: CValue,
     fail_blocks: Vec<(u64, Block)>,
-    prop_block: Option<Block>,
+    /// Blocks that hand a callee's error to the caller, one per source line with a call.
+    prop_blocks: Vec<(usize, Block)>,
+    /// Source line of the statement being generated (0 before the first one).
+    line: usize,
     /// The current block already ends in a terminator.
     terminated: bool,
+    /// Enclosing loops, innermost last: the blocks `continue` and `break` jump to.
+    loops: Vec<(Block, Block)>,
 }
 
 impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
@@ -895,12 +909,13 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
     }
 
     fn prop_block(&mut self) -> Block {
-        if let Some(b) = self.prop_block {
+        let line = self.line;
+        if let Some(&(_, b)) = self.prop_blocks.iter().find(|(l, _)| *l == line) {
             return b;
         }
         let b = self.b.create_block();
         self.b.set_cold_block(b);
-        self.prop_block = Some(b);
+        self.prop_blocks.push((line, b));
         b
     }
 
@@ -913,8 +928,9 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         self.b.switch_to_block(ok);
     }
 
+    /// Stops with `text`, reported at the statement being generated.
     fn fail_if_msg(&mut self, fail_cond: CValue, text: &str) {
-        let msg = self.sh.msg(text);
+        let msg = self.sh.msg(text) | ((self.line as u64) << LINE_SHIFT);
         self.fail_if(fail_cond, msg);
     }
 
@@ -973,17 +989,24 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             let zero = self.iconst(0);
             self.b.ins().return_(&[zero]);
         }
-        let mut blocks = std::mem::take(&mut self.fail_blocks);
-        if let Some(p) = self.prop_block {
-            blocks.push((0, p));
-        }
-        for (msg, block) in blocks {
+        for (msg, block) in std::mem::take(&mut self.fail_blocks) {
             self.b.switch_to_block(block);
-            if msg != 0 {
-                let addr = self.iconst(self.sh.ctx_addr);
-                let code = self.iconst(msg as i64);
-                self.b.ins().store(MemFlags::trusted(), code, addr, 0);
-            }
+            let addr = self.iconst(self.sh.ctx_addr);
+            let code = self.iconst(msg as i64);
+            self.b.ins().store(MemFlags::trusted(), code, addr, 0);
+            let zero = self.iconst(0);
+            self.b.ins().return_(&[zero]);
+        }
+        for (line, block) in std::mem::take(&mut self.prop_blocks) {
+            // An error raised before the callee's first statement (the call-depth check)
+            // has no line yet: it belongs to the statement that made the call.
+            self.b.switch_to_block(block);
+            let addr = self.iconst(self.sh.ctx_addr);
+            let err = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
+            let known = self.b.ins().ushr_imm(err, i64::from(LINE_SHIFT));
+            let here = self.b.ins().bor_imm(err, (line as i64) << LINE_SHIFT);
+            let code = self.b.ins().select(known, err, here);
+            self.b.ins().store(MemFlags::trusted(), code, addr, 0);
             let zero = self.iconst(0);
             self.b.ins().return_(&[zero]);
         }
@@ -1017,7 +1040,11 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
 
     fn stmt(&mut self, s: &'p Stmt, last: bool) -> R<()> {
         self.enter();
+        // Code generated for a statement after its nested statements (a loop's step and
+        // limit check) belongs to the statement itself again.
+        let outer = std::mem::replace(&mut self.line, s.line());
         let r = self.stmt_inner(s, last);
+        self.line = outer;
         self.leave();
         r
     }
@@ -1055,10 +1082,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
                 if cur.ty != Ty::Int || rhs.ty != Ty::Int {
                     return unsup("compound assignment on a non-integer");
                 }
-                let bin = match op {
-                    CompoundOp::AddAssign => BinOp::Add,
-                    CompoundOp::SubAssign => BinOp::Sub,
-                };
+                let bin = op.bin_op();
                 let r = self.arith(bin, cur, rhs);
                 self.write_slot(slot, r.v);
             }
@@ -1098,6 +1122,18 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             }
             Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {
                 return unsup("list, map or model mutation")
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {
+                let Some(&(next, exit)) = self.loops.last() else {
+                    return unsup("`break` / `continue` outside a loop");
+                };
+                let target = if matches!(s, Stmt::Break { .. }) {
+                    exit
+                } else {
+                    next
+                };
+                self.b.ins().jump(target, &[]);
+                self.terminated = true;
             }
             Stmt::Try { .. } | Stmt::Raise { .. } => return unsup("`try` / `raise`"),
         }
@@ -1181,7 +1217,10 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         self.terminated = false;
         self.loop_limit_check(count);
         self.bump(count);
-        self.scoped(body, false, HashMap::new())?;
+        self.loops.push((header, exit));
+        let r = self.scoped(body, false, HashMap::new());
+        self.loops.pop();
+        r?;
         if !self.terminated {
             self.b.ins().jump(header, &[]);
         }
@@ -1224,11 +1263,18 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         self.b.def_var(loop_var, cur);
         let mut frame = HashMap::new();
         frame.insert(var.to_string(), Slot::Local(loop_var, Ty::Int));
-        self.scoped(body, false, frame)?;
+        // `continue` lands on the step, which is also where the body falls through to.
+        let step = self.b.create_block();
+        self.loops.push((step, exit));
+        let r = self.scoped(body, false, frame);
+        self.loops.pop();
+        r?;
         if !self.terminated {
-            self.bump(curr);
-            self.b.ins().jump(header, &[]);
+            self.b.ins().jump(step, &[]);
         }
+        self.b.switch_to_block(step);
+        self.bump(curr);
+        self.b.ins().jump(header, &[]);
         self.b.switch_to_block(exit);
         self.terminated = false;
         Ok(())
@@ -1880,8 +1926,10 @@ impl Compiled<'_> {
             base,
             depth,
             fail_blocks: Vec::new(),
-            prop_block: None,
+            prop_blocks: Vec::new(),
+            line: 0,
             terminated: false,
+            loops: Vec::new(),
         };
         let mf = match body {
             Body::Init => prog
@@ -1979,23 +2027,27 @@ impl Compiled<'_> {
                     .into(),
             );
         }
-        let error = match code {
+        let error = match code & MSG_MASK {
             0 => None,
-            code => {
+            msg => {
                 let msgs = self.sh.msgs.borrow();
-                let text = usize::try_from(code - 1)
+                let text = usize::try_from(msg - 1)
                     .ok()
                     .and_then(|i| msgs.get(i).cloned())
                     .unwrap_or_else(|| "internal JIT error".to_string());
                 Some(LangError::RuntimeError(text))
             }
         };
+        let error_line = usize::try_from(code >> LINE_SHIFT)
+            .ok()
+            .filter(|line| error.is_some() && *line > 0);
         // SAFETY: no generated code is running; `ctx` is live and not otherwise borrowed.
         let output = unsafe { String::from_utf8_lossy(&(*self.mem.ctx).out).into_owned() };
         JitOutcome::Executed(JitRun {
             filename: filename.to_string(),
             output,
             error,
+            error_line,
             return_value,
             compile_time,
             run_time,

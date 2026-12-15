@@ -158,6 +158,12 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("float", 1, StaticType::Float, CapabilityMask::PURE);
     reg("str", 1, StaticType::Str, CapabilityMask::PURE);
     reg("gcd", 2, StaticType::Int, CapabilityMask::PURE);
+    reg("round", 1, StaticType::Unknown, CapabilityMask::PURE);
+    reg("floor", 1, StaticType::Int, CapabilityMask::PURE);
+    reg("ceil", 1, StaticType::Int, CapabilityMask::PURE);
+    reg("sqrt", 1, StaticType::Float, CapabilityMask::PURE);
+    reg("pow", 2, StaticType::Unknown, CapabilityMask::PURE);
+    reg(stdlib::POW_FN, 2, StaticType::Unknown, CapabilityMask::PURE);
     reg("lcm", 2, StaticType::Int, CapabilityMask::PURE);
     reg("counts", 1, StaticType::Map, CapabilityMask::PURE);
     reg("zip", 2, StaticType::Unknown, CapabilityMask::PURE);
@@ -207,7 +213,10 @@ fn validate_type_ann(
     match ann {
         TypeAnn::Model(name) if !model_names.contains(name) => Err(LangError::ParseError {
             line,
-            msg: format!("Unknown type annotation `{name}`"),
+            msg: format!(
+                "Unknown type annotation `{name}`{}",
+                crate::hints::type_hint(name)
+            ),
         }),
         TypeAnn::Secret(inner) => validate_type_ann(inner, model_names, line),
         _ => Ok(()),
@@ -322,6 +331,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             caller_name: Some(format!("<model {}>", m.name)),
             caller_caps: CapabilityMask::PURE,
             declared_ret: None,
+            in_function: false,
         };
         for field in &m.fields {
             if fields.contains_key(&field.name) {
@@ -367,6 +377,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         caller_name: None,
         caller_caps: CapabilityMask(!0),
         declared_ret: None,
+        in_function: false,
     };
 
     for g in &program.globals {
@@ -397,9 +408,14 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             caller_name: None,
             caller_caps: CapabilityMask(!0),
             declared_ret: None,
+            in_function: false,
         };
         view_init_checker.collect_view_state_vars(&v.body)?;
     }
+
+    // Functions see the names the script binds outside any block (`LIMIT = 10` above or
+    // below them), as an outermost scope under their parameters.
+    let script = script_names(program, &fn_sigs, &models, &globals);
 
     // Check functions
     for f in &program.functions {
@@ -408,17 +424,18 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             fn_sigs: &fn_sigs,
             models: &models,
             globals: &mut globals,
-            scopes: vec![HashMap::new()],
+            scopes: vec![script.clone(), HashMap::new()],
             caller_name: Some(f.name.clone()),
             caller_caps: f.capabilities,
             declared_ret: f.return_type.as_ref().map(StaticType::from_ann),
+            in_function: true,
         };
         for p in &f.params {
             let p_ty =
                 p.ty.as_ref()
                     .map(StaticType::from_ann)
                     .unwrap_or(StaticType::Unknown);
-            checker.scopes[0].insert(p.name.clone(), p_ty);
+            checker.scopes[1].insert(p.name.clone(), p_ty);
         }
         checker.check_stmts(&f.body)?;
     }
@@ -434,6 +451,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             caller_name: None,
             caller_caps: CapabilityMask(!0),
             declared_ret: None,
+            in_function: false,
         };
         checker.check_ui_stmts(&v.body)?;
     }
@@ -449,6 +467,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             caller_name: None,
             caller_caps: CapabilityMask(!0),
             declared_ret: None,
+            in_function: false,
         };
         let last_ty = checker.check_stmts(&r.body)?;
         if let Some(ty) = last_ty {
@@ -471,6 +490,7 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             caller_name: None,
             caller_caps: CapabilityMask(!0),
             declared_ret: None,
+            in_function: false,
         };
         let _ = checker.check_stmts(&program.top_stmts)?;
     }
@@ -487,6 +507,55 @@ struct Checker<'a> {
     caller_caps: CapabilityMask,
     /// Declared (annotated) return type of the function being checked, if any.
     declared_ret: Option<StaticType>,
+    /// Checking a function body: `scopes[0]` then holds the script-level names.
+    in_function: bool,
+}
+
+/// Types of the names the script's own statements bind outside any block. They are what a
+/// function can read besides its parameters, locals and the declared globals.
+///
+/// The statements are checked on a scratch copy of the globals; a statement that fails stops
+/// the typing (the error itself is reported when the script is checked for real) and the
+/// names after it stay `Unknown`, which the run-time checks still cover.
+fn script_names(
+    program: &Program,
+    fn_sigs: &HashMap<String, FnSig>,
+    models: &HashMap<String, ModelSig>,
+    globals: &HashMap<String, StaticType>,
+) -> HashMap<String, StaticType> {
+    let mut names: HashMap<String, StaticType> = program
+        .top_stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Let { name, .. } => Some((name.clone(), StaticType::Unknown)),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() {
+        return names;
+    }
+    let mut scratch = globals.clone();
+    let mut checker = Checker {
+        fn_sigs,
+        models,
+        globals: &mut scratch,
+        scopes: vec![HashMap::new()],
+        caller_name: None,
+        caller_caps: CapabilityMask(!0),
+        declared_ret: None,
+        in_function: false,
+    };
+    for stmt in &program.top_stmts {
+        if checker.check_stmt(stmt).is_err() {
+            break;
+        }
+    }
+    for (name, ty) in checker.scopes.swap_remove(0) {
+        if let Some(slot) = names.get_mut(&name) {
+            *slot = ty;
+        }
+    }
+    names
 }
 
 impl<'a> Checker<'a> {
@@ -525,6 +594,27 @@ impl<'a> Checker<'a> {
         Err(LangError::UnknownSymbol(name.to_string()))
     }
 
+    /// Inside a function `count = count + 1` would read the script-level `count` and store
+    /// the result in a new local, leaving the script's variable untouched. That is never what
+    /// was meant, so it is an error that says how to write the update.
+    fn reject_shadowing_update(&self, name: &str, value: &Expr) -> Result<(), LangError> {
+        if !self.in_function
+            || self.scopes[1..].iter().any(|s| s.contains_key(name))
+            || !self.scopes[0].contains_key(name)
+        {
+            return Ok(());
+        }
+        let mut reads = std::collections::BTreeSet::new();
+        crate::desugar::collect_free_vars(value, &Default::default(), &mut reads);
+        if !reads.contains(name) {
+            return Ok(());
+        }
+        Err(LangError::RuntimeError(format!(
+            "`{name} = ...` inside a function makes a new local variable, but its value reads the script's `{name}`. \
+             To update the script's variable write `{name} += ...`, or declare it with `var {name} = ...` at script level"
+        )))
+    }
+
     fn check_stmts(&mut self, stmts: &[Stmt]) -> Result<Option<StaticType>, LangError> {
         let mut last_expr_ty = None;
         for stmt in stmts {
@@ -539,6 +629,7 @@ impl<'a> Checker<'a> {
             Stmt::Let {
                 name, ty, value, ..
             } => {
+                self.reject_shadowing_update(name, value)?;
                 let val_ty = self.check_expr(value)?;
                 let final_ty = match ty {
                     Some(ann) => {
@@ -584,10 +675,7 @@ impl<'a> Checker<'a> {
                     .lookup_var(name)
                     .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
                 let rhs_ty = self.check_expr(value)?;
-                let op_str = match op {
-                    CompoundOp::AddAssign => "+",
-                    CompoundOp::SubAssign => "-",
-                };
+                let op_str = op.bin_op().as_str();
                 let result_ty = check_binop_types(op_str, &lhs_ty, &rhs_ty)?;
                 self.set_var_type(name, result_ty)?;
                 Ok(None)
@@ -632,6 +720,7 @@ impl<'a> Checker<'a> {
                 self.scopes.pop();
                 Ok(None)
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => Ok(None),
             Stmt::Raise { value, .. } => {
                 let ty = self.check_expr(value)?;
                 if ty.contains_secret() {
@@ -692,10 +781,7 @@ impl<'a> Checker<'a> {
                         StaticType::List(inner) => *inner,
                         _ => StaticType::Unknown,
                     };
-                    let op_str = match cop {
-                        CompoundOp::AddAssign => "+",
-                        CompoundOp::SubAssign => "-",
-                    };
+                    let op_str = cop.bin_op().as_str();
                     let _ = check_binop_types(op_str, &elem_ty, &vt)?;
                 }
                 Ok(None)
@@ -717,10 +803,7 @@ impl<'a> Checker<'a> {
                 if let StaticType::Model(model_name) = &tt {
                     let field_ty = self.lookup_model_field(model_name, field)?;
                     if let Some(cop) = op {
-                        let op_str = match cop {
-                            CompoundOp::AddAssign => "+",
-                            CompoundOp::SubAssign => "-",
-                        };
+                        let op_str = cop.bin_op().as_str();
                         let _ = check_binop_types(op_str, &field_ty, &vt)?;
                     } else {
                         check_declared_compat(&field_ty, &vt, "=")?;
@@ -1121,7 +1204,9 @@ impl<'a> Checker<'a> {
                     .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
                 let one_arg_extreme =
                     sig.builtin && matches!(name.as_str(), "min" | "max") && args.len() == 1;
-                if args.len() != sig.arity && !one_arg_extreme {
+                // `round(x)` and `round(x, places)`.
+                let round_places = sig.builtin && name == "round" && args.len() == 2;
+                if args.len() != sig.arity && !one_arg_extreme && !round_places {
                     return Err(LangError::RuntimeError(format!(
                         "Function `{name}` expects {} argument(s), got {}",
                         sig.arity,
@@ -1584,7 +1669,22 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
     }
     let first = arg_tys.first().cloned().unwrap_or(StaticType::Unknown);
     Ok(match name {
-        "len" | "int" | "gcd" | "lcm" => StaticType::Int,
+        "len" | "int" | "gcd" | "lcm" | "floor" | "ceil" => StaticType::Int,
+        "round" if arg_tys.len() == 1 => StaticType::Int,
+        "round" => match first {
+            StaticType::Int | StaticType::Float => first,
+            _ => StaticType::Unknown,
+        },
+        "sqrt" => StaticType::Float,
+        "pow" | stdlib::POW_FN => {
+            let second = arg_tys.get(1).cloned().unwrap_or(StaticType::Unknown);
+            match (&first, &second) {
+                (StaticType::Int, StaticType::Int) => StaticType::Int,
+                (StaticType::Float, StaticType::Int | StaticType::Float)
+                | (StaticType::Int, StaticType::Float) => StaticType::Float,
+                _ => StaticType::Unknown,
+            }
+        }
         "any" | "all" | "even" | "odd" => StaticType::Bool,
         "digits" => StaticType::List(Box::new(StaticType::Int)),
         "csv" => StaticType::List(Box::new(StaticType::Map)),
@@ -1635,7 +1735,10 @@ fn stdlib_method_type(
         (T::Str, "lines") => (0, list_of(T::Str)),
         (T::List(t), "slice") => (2, T::List(t.clone())),
         (T::List(_), "append") => (1, T::Unit),
-        (T::List(t), "pop") => (0, (**t).clone()),
+        (T::List(t), "pop") => (arg_tys.len().min(1), (**t).clone()),
+        (T::List(_), "insert") => (2, T::Unit),
+        (T::List(_) | T::Map, "remove") => (1, T::Unit),
+        (T::List(_) | T::Str, "count") => (1, T::Int),
         (T::List(_), "sort" | "reverse") => (0, T::Unit),
         (T::Str, "chars") => (0, list_of(T::Str)),
         (T::Str, "split") if arg_tys.is_empty() => (0, list_of(T::Str)),
@@ -1654,7 +1757,10 @@ fn stdlib_method_type(
             "lines" => (0, list_of(T::Str)),
             "slice" => (2, T::Unknown),
             "append" => (1, T::Unit),
-            "pop" => (0, T::Unknown),
+            "pop" => (arg_tys.len().min(1), T::Unknown),
+            "insert" => (2, T::Unit),
+            "remove" => (1, T::Unit),
+            "count" => (1, T::Int),
             "sort" | "reverse" => (0, T::Unit),
             "chars" => (0, list_of(T::Str)),
             "split" if arg_tys.is_empty() => (0, list_of(T::Str)),
@@ -1675,7 +1781,7 @@ fn stdlib_method_type(
     // Structural list operations may move secret elements around; anything that compares,
     // renders or searches element values would reveal them. Only `append` may take a secret
     // argument (a secret slice bound or search key would leak through the result).
-    let structural = matches!(method, "append" | "pop" | "reverse" | "slice");
+    let structural = matches!(method, "append" | "pop" | "reverse" | "slice" | "insert");
     let secret_target = target.contains_secret() && !structural;
     let secret_arg = method != "append" && arg_tys.iter().any(T::contains_secret);
     if secret_target || secret_arg {
