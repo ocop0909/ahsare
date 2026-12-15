@@ -471,7 +471,7 @@ This is not a quality claim for real models.
 
 ## Try in 60 Seconds
 
-The installer supports **`linux-x86_64` and `macos-arm64`**; each release also has a Windows `.exe` to download by hand from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). Other platforms build from source.
+The installer supports **`linux-x86_64` and `macos-arm64`**; each release also has a Windows `.exe` to download by hand from [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). Other platforms build from source. The Linux binary needs glibc 2.17 or newer.
 
 Safer path (download, inspect, then run):
 ```bash

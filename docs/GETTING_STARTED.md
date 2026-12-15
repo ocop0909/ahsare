@@ -8,6 +8,8 @@
 
 Prebuilt binaries are published **only for linux-x86_64 and macos-arm64** on [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). On any other platform use Option 2.
 
+The Linux binary needs glibc 2.17 or newer. Before a release is published, the release workflow starts the file inside CentOS 7, AlmaLinux 8, Debian 11, Ubuntu 22.04 and Ubuntu 24.04. Distributions without glibc, such as Alpine, build from source. The Linux files of earlier releases needed glibc 2.43 and do not start on most systems.
+
 ### Linux / macOS (`bash`) - download, inspect, run
 ```bash
 curl -fsSLo install.sh https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh

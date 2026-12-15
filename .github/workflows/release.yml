@@ -61,7 +61,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.cli_bin }}" "dist/${{ matrix.cli_artifact }}"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # The binary built above asks for this runner's glibc and would not start on
+            # older distributions, so the published file is linked against an old glibc.
+            scripts/build_linux_release.sh "dist/${{ matrix.cli_artifact }}"
+          else
+            cp "target/${{ matrix.target }}/release/${{ matrix.cli_bin }}" "dist/${{ matrix.cli_artifact }}"
+          fi
           (
             cd dist
             case "${{ runner.os }}" in
@@ -88,6 +94,9 @@ jobs:
             exit 1
           fi
           echo "$line"
+      - name: Linux binary starts on older distributions
+        if: runner.os == 'Linux'
+        run: scripts/test_linux_release.sh "dist/${{ matrix.cli_artifact }}"
       - name: Release evidence report (Linux)
         if: runner.os == 'Linux'
         shell: bash
@@ -100,6 +109,7 @@ jobs:
             echo "- binary: \`$("dist/${{ matrix.cli_artifact }}" version | head -n 1)\`"
             echo "- rustc: \`$(rustc --version)\`"
             echo "- clang: \`$(clang --version | head -n 1)\`"
+            echo "- $(scripts/build_linux_release.sh --check "dist/${{ matrix.cli_artifact }}" | sed 's/^[^:]*: //')"
             echo "- Rust tests passed: $(grep -o '[0-9]* passed' "$RUNNER_TEMP/test-output.txt" | awk '{s+=$1} END {print s}')"
             echo "- Rust tests failed: $(grep -o '[0-9]* failed' "$RUNNER_TEMP/test-output.txt" | awk '{s+=$1} END {print s}')"
             echo "- Rust tests ignored: $(grep -o '[0-9]* ignored' "$RUNNER_TEMP/test-output.txt" | awk '{s+=$1} END {print s}')"
