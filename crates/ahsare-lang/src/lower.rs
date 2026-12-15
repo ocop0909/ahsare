@@ -276,6 +276,14 @@ fn lower_stmts(
                     args: vec![v],
                 });
             }
+            surf::Stmt::Break { .. } => lowered.push(AstExpr::Call {
+                target_hash: NodeHash::from_blake3(b"__break"),
+                args: Vec::new(),
+            }),
+            surf::Stmt::Continue { .. } => lowered.push(AstExpr::Call {
+                target_hash: NodeHash::from_blake3(b"__continue"),
+                args: Vec::new(),
+            }),
             surf::Stmt::IndexAssign {
                 target,
                 index,
@@ -705,6 +713,7 @@ fn erase_stmt_lines(stmt: &mut surf::Stmt) {
             *line = 0;
             erase_expr_lines(value);
         }
+        surf::Stmt::Break { line } | surf::Stmt::Continue { line } => *line = 0,
         surf::Stmt::For {
             iter, body, line, ..
         } => {

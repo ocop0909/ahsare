@@ -632,6 +632,7 @@ impl<'a> Checker<'a> {
                 self.scopes.pop();
                 Ok(None)
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => Ok(None),
             Stmt::Raise { value, .. } => {
                 let ty = self.check_expr(value)?;
                 if ty.contains_secret() {

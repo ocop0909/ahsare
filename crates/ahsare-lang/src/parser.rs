@@ -16,6 +16,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         depth: 0,
         hidden: 0,
         no_show: 0,
+        loops: 0,
         methods: Vec::new(),
         last_fn_value: false,
     };
@@ -48,6 +49,8 @@ struct Parser<'a> {
     /// Above zero inside `route` and `view` bodies, whose trailing value is the response, so a
     /// value line is not shown there.
     no_show: usize,
+    /// Number of loops enclosing the statement being parsed (`break` / `continue` need one).
+    loops: usize,
     /// Methods declared inside `model` blocks, turned into functions once the file is parsed.
     methods: Vec<MethodDecl>,
     /// Whether the last `fn` parsed was `fn name(...) = value`.
@@ -741,6 +744,48 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A loop body: the only place `break` and `continue` are statements.
+    fn parse_loop_body(&mut self) -> Result<Vec<Stmt>, LangError> {
+        self.loops += 1;
+        let body = self.parse_stmt_block();
+        self.loops -= 1;
+        body
+    }
+
+    /// `break` / `kır` and `continue` / `devam` on a line of their own. Inside a loop they are
+    /// statements; outside, the English words are an error and the Turkish ones stay names.
+    fn parse_loop_jump(&mut self, line: usize) -> Result<Option<Stmt>, LangError> {
+        let TokenKind::Ident(word) = self.peek_kind() else {
+            return Ok(None);
+        };
+        let is_break = match word.as_str() {
+            "break" | "kır" => true,
+            "continue" | "devam" => false,
+            _ => return Ok(None),
+        };
+        if !matches!(
+            self.peek_n(1),
+            TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof | TokenKind::Semicolon
+        ) {
+            return Ok(None);
+        }
+        if self.loops == 0 {
+            if word == "break" || word == "continue" {
+                return Err(LangError::ParseError {
+                    line,
+                    msg: format!("`{word}` is only allowed inside a `while`, `for` or `repeat` loop"),
+                });
+            }
+            return Ok(None);
+        }
+        self.advance();
+        Ok(Some(if is_break {
+            Stmt::Break { line }
+        } else {
+            Stmt::Continue { line }
+        }))
+    }
+
     fn parse_stmt_block(&mut self) -> Result<Vec<Stmt>, LangError> {
         let base_depth = self.depth;
         self.bump_depth()?;
@@ -811,7 +856,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let cond = self.parse_expr()?;
                 self.expect_kind(&TokenKind::Colon, ":")?;
-                let body = self.parse_stmt_block()?;
+                let body = self.parse_loop_body()?;
                 Ok(Stmt::While { cond, body, line })
             }
             TokenKind::Kw(Keyword::For) => {
@@ -824,7 +869,7 @@ impl<'a> Parser<'a> {
                 };
                 let iter = self.parse_expr()?;
                 self.expect_kind(&TokenKind::Colon, ":")?;
-                let mut body = self.parse_stmt_block()?;
+                let mut body = self.parse_loop_body()?;
                 if names.len() == 1 {
                     let var = names.into_iter().next().unwrap_or_default();
                     return Ok(Stmt::For {
@@ -917,7 +962,7 @@ impl<'a> Parser<'a> {
         self.advance();
         let count = self.parse_expr()?;
         self.expect_kind(&TokenKind::Colon, ":")?;
-        let body = self.parse_stmt_block()?;
+        let body = self.parse_loop_body()?;
         Ok(Stmt::For {
             var: self.fresh_hidden("repeat"),
             iter: Expr::Range {
@@ -932,6 +977,9 @@ impl<'a> Parser<'a> {
 
     fn parse_single_stmt(&mut self) -> Result<Vec<Stmt>, LangError> {
         let line = self.line();
+        if let Some(jump) = self.parse_loop_jump(line)? {
+            return Ok(vec![jump]);
+        }
         // `raise expr` / `fırlat expr`; the word stays usable as a variable (`raise = 1`).
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "raise" || s == "fırlat")
             && !matches!(
@@ -2082,6 +2130,7 @@ impl<'a> Parser<'a> {
                         depth: self.depth + INTERP_DEPTH_COST,
                         hidden: 0,
                         no_show: self.no_show,
+                        loops: 0,
                         methods: Vec::new(),
                         last_fn_value: false,
                     };

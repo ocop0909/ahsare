@@ -66,3 +66,6 @@ mod tests;
 
 #[cfg(test)]
 mod v2_tests;
+
+#[cfg(test)]
+mod v4_tests;

@@ -85,6 +85,9 @@ struct Emitter<'p> {
     fn_mark: String,
     /// `AhsTry` handlers enclosing the current statement in this function, outermost first.
     try_stack: Vec<String>,
+    /// Enclosing loops, innermost last: `(frames.len(), try_stack.len())` just outside the
+    /// loop body, which is what `break` and `continue` unwind to.
+    loop_stack: Vec<(usize, usize)>,
     /// Source line of the statement being validated or emitted (for diagnostics).
     cur_line: std::cell::Cell<usize>,
 }
@@ -125,6 +128,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         rooting: program_uses_try(program),
         fn_mark: String::new(),
         try_stack: Vec::new(),
+        loop_stack: Vec::new(),
         cur_line: std::cell::Cell::new(1),
     };
     em.validate_program()?;
@@ -352,6 +356,7 @@ impl<'p> Emitter<'p> {
                     self.validate_stmts(handler)?;
                 }
                 Stmt::Raise { value, .. } => self.validate_expr(value)?,
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
             }
         }
         Ok(())
@@ -872,7 +877,11 @@ impl<'p> Emitter<'p> {
                 self.line(&format!(
                     "if (++{n} > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
                 ));
-                self.emit_frame_block(body, false)?;
+                self.loop_stack
+                    .push((self.frames.len(), self.try_stack.len()));
+                let r = self.emit_frame_block(body, false);
+                self.loop_stack.pop();
+                r?;
                 self.indent -= 1;
                 self.line("}");
                 self.indent -= 1;
@@ -935,6 +944,8 @@ impl<'p> Emitter<'p> {
                 self.line(&format!("ahs_raise({v});"));
                 self.close();
             }
+            Stmt::Break { .. } => self.emit_loop_jump("break")?,
+            Stmt::Continue { .. } => self.emit_loop_jump("continue")?,
             Stmt::Expr { expr, .. } => {
                 self.open();
                 let v = self.emit_expr(expr)?;
@@ -944,6 +955,29 @@ impl<'p> Emitter<'p> {
                 self.close();
             }
         }
+        Ok(())
+    }
+
+    /// `break;` / `continue;` after releasing what the abandoned part of the loop body owns:
+    /// the locals of every frame opened since the loop body began (innermost first, the order
+    /// the root stack expects) and any `try` handler entered inside the body.
+    fn emit_loop_jump(&mut self, keyword: &str) -> Result<(), LangError> {
+        let Some(&(frame_base, try_base)) = self.loop_stack.last() else {
+            return Err(LangError::RuntimeError(format!(
+                "`{keyword}` outside a loop"
+            )));
+        };
+        let owned: Vec<String> = self.frames[frame_base..]
+            .iter()
+            .flat_map(|f| f.owned.iter().cloned())
+            .collect();
+        for c in owned.iter().rev() {
+            self.release_slot(c);
+        }
+        if let Some(outer) = self.try_stack.get(try_base).cloned() {
+            self.line(&format!("ahs_try_top = {outer}.prev;"));
+        }
+        self.line(&format!("{keyword};"));
         Ok(())
     }
 
@@ -976,6 +1010,8 @@ impl<'p> Emitter<'p> {
             self.line(&format!(
                 "if ((uint64_t)({k} - {s}) >= AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
             ));
+            self.loop_stack
+                .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
             let c = self.declare_local(var);
             self.line(&format!("{c} = ahs_int({k});"));
@@ -998,11 +1034,15 @@ impl<'p> Emitter<'p> {
             self.line(&format!(
                 "if ({k} >= AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
             ));
+            self.loop_stack
+                .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
             let c = self.declare_local(var);
             self.line(&format!("{c} = ahs_retain({it}.u.l->items[{k}]);"));
         }
-        self.emit_block_stmts(body, false)?;
+        let r = self.emit_block_stmts(body, false);
+        self.loop_stack.pop();
+        r?;
         self.pop_frame();
         self.indent -= 1;
         self.line("}");

@@ -615,6 +615,7 @@ fn validate_stmts_subset(stmts: &[Stmt], user_fns: &HashSet<&str>) -> Result<(),
                 }
             }
             Stmt::Expr { expr, .. } => validate_expr_subset(expr, user_fns)?,
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Try { .. } | Stmt::Raise { .. } => {
                 return Err(LangError::RuntimeError(
                     "AOT C99 does not yet support `try` / `raise` in the typed backend".into(),
@@ -881,7 +882,9 @@ fn infer_and_propagate_stmts(
             Stmt::IndexAssign { .. }
             | Stmt::FieldAssign { .. }
             | Stmt::Try { .. }
-            | Stmt::Raise { .. } => {}
+            | Stmt::Raise { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. } => {}
         }
     }
 }
@@ -1300,6 +1303,12 @@ fn emit_stmts(
                         let _ = writeln!(out, "{pad}(void)({e});");
                     }
                 }
+            }
+            Stmt::Break { .. } => {
+                let _ = writeln!(out, "{pad}break;");
+            }
+            Stmt::Continue { .. } => {
+                let _ = writeln!(out, "{pad}continue;");
             }
             Stmt::IndexAssign { .. }
             | Stmt::FieldAssign { .. }
@@ -1829,7 +1838,10 @@ fn collect_used_vars_stmts(stmts: &[Stmt], used: &mut HashSet<String>) {
                 collect_used_vars_stmts(body, used);
                 collect_used_vars_stmts(handler, used);
             }
-            Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {}
+            Stmt::IndexAssign { .. }
+            | Stmt::FieldAssign { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. } => {}
         }
     }
 }

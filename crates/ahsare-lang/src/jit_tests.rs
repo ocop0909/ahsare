@@ -412,6 +412,21 @@ fn return_from_inside_while_and_if_chains() {
 }
 
 #[test]
+fn break_and_continue_in_every_loop_kind() {
+    let src = "fn collatz(n):\n    var steps = 0\n    var x = n\n    while true:\n        if x == 1:\n            break\n        if x % 2 == 0:\n            x = x / 2\n            steps += 1\n            continue\n        x = 3 * x + 1\n        steps += 1\n    return steps\n\nfn odd_pairs(limit, stop):\n    var c = 0\n    for i in 0..limit:\n        if i >= stop:\n            break\n        if i % 2 == 0:\n            continue\n        for j in 0..i:\n            if j > 3:\n                break\n            c += 1\n    return c\n\nfn main():\n    print(collatz(27))\n    print(odd_pairs(100, 20))\n    repeat 4:\n        print(1)\n        break\n";
+    let run = assert_same(src);
+    assert_eq!(run.output, "111\n36\n1\n");
+}
+
+#[test]
+fn continue_still_counts_towards_the_loop_limit() {
+    // `continue` must not skip the iteration counter in any engine.
+    let src = "fn main():\n    var i = 0\n    while true:\n        i += 1\n        continue\n";
+    let run = assert_same(src);
+    assert!(error_text(&run).contains("Loop iteration limit"));
+}
+
+#[test]
 fn function_with_many_arguments() {
     let src = "fn mix(a, b, c, d, e, f, g, h, i, j):\n    return a - b + c * d - e + f * g - h + i * j\n\nfn main():\n    print(mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))\n    print(mix(10, 9, 8, 7, 6, 5, 4, 3, 2, 1))\n    return mix(0, 0, 0, 0, 0, 0, 0, 0, 0, 1)\n";
     let run = assert_same(src);

@@ -41,8 +41,13 @@ enum PlaceStep {
 }
 
 enum ControlFlow {
+    /// Carry on with the next statement (the value of the statement just run, if any).
     Continue(Option<Value>),
     Return(Value),
+    /// `break`: leave the innermost loop.
+    Break,
+    /// `continue`: start the innermost loop's next iteration.
+    Next,
 }
 
 /// Live state-preserving Ahsare interpreter supporting hot reload, interactive UI rendering,
@@ -282,7 +287,7 @@ impl AhsareInterpreter {
         let val = match self.exec_stmts(&route_body, &mut scopes, 0, ExecCtx::host())? {
             ControlFlow::Return(v) => v,
             ControlFlow::Continue(Some(v)) => v,
-            ControlFlow::Continue(None) => Value::Unit,
+            ControlFlow::Continue(None) | ControlFlow::Break | ControlFlow::Next => Value::Unit,
         };
         val.to_observable_string("route response")
     }
@@ -388,7 +393,9 @@ impl AhsareInterpreter {
         let res = match self.exec_stmts(&func.body, &mut scopes, depth, fn_ctx) {
             Ok(ControlFlow::Return(v)) => Ok(v),
             Ok(ControlFlow::Continue(Some(v))) => Ok(v),
-            Ok(ControlFlow::Continue(None)) => Ok(Value::Unit),
+            Ok(ControlFlow::Continue(None) | ControlFlow::Break | ControlFlow::Next) => {
+                Ok(Value::Unit)
+            }
             Err(e) => Err(e),
         };
 
@@ -611,8 +618,8 @@ impl AhsareInterpreter {
         let mut last_val = None;
         for stmt in stmts {
             match self.exec_stmt(stmt, scopes, depth, ctx)? {
-                ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
                 ControlFlow::Continue(v) => last_val = v,
+                jump => return Ok(jump),
             }
         }
         Ok(ControlFlow::Continue(last_val))
@@ -733,6 +740,8 @@ impl AhsareInterpreter {
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
                 Err(LangError::Raised(format!("{val}")))
             }
+            Stmt::Break { .. } => Ok(ControlFlow::Break),
+            Stmt::Continue { .. } => Ok(ControlFlow::Next),
             Stmt::While { cond, body, .. } => self.exec_while_stmt(cond, body, scopes, depth, ctx),
             Stmt::For {
                 var, iter, body, ..
@@ -839,8 +848,10 @@ impl AhsareInterpreter {
             scopes.push(HashMap::new());
             let cf = self.exec_stmts(body, scopes, depth, ctx)?;
             scopes.pop();
-            if let ControlFlow::Return(v) = cf {
-                return Ok(ControlFlow::Return(v));
+            match cf {
+                ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
+                ControlFlow::Break => break,
+                ControlFlow::Continue(_) | ControlFlow::Next => {}
             }
         }
         Ok(ControlFlow::Continue(None))
@@ -873,8 +884,10 @@ impl AhsareInterpreter {
                 scopes.push(frame);
                 let cf = self.exec_stmts(body, scopes, depth, ctx)?;
                 scopes.pop();
-                if let ControlFlow::Return(v) = cf {
-                    return Ok(ControlFlow::Return(v));
+                match cf {
+                    ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
+                    ControlFlow::Break => break,
+                    ControlFlow::Continue(_) | ControlFlow::Next => {}
                 }
                 curr += 1;
             }
@@ -894,8 +907,10 @@ impl AhsareInterpreter {
             scopes.push(frame);
             let cf = self.exec_stmts(body, scopes, depth, ctx)?;
             scopes.pop();
-            if let ControlFlow::Return(v) = cf {
-                return Ok(ControlFlow::Return(v));
+            match cf {
+                ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
+                ControlFlow::Break => break,
+                ControlFlow::Continue(_) | ControlFlow::Next => {}
             }
         }
         Ok(ControlFlow::Continue(None))

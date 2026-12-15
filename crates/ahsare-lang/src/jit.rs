@@ -521,6 +521,7 @@ impl<'p> Infer<'p> {
             Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {
                 return unsup("list, map or model mutation");
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => return Ok(()),
             Stmt::Try { .. } | Stmt::Raise { .. } => return unsup("`try` / `raise`"),
         }
         if last {
@@ -859,6 +860,8 @@ struct Gen<'a, 'p, 'f> {
     prop_block: Option<Block>,
     /// The current block already ends in a terminator.
     terminated: bool,
+    /// Enclosing loops, innermost last: the blocks `continue` and `break` jump to.
+    loops: Vec<(Block, Block)>,
 }
 
 impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
@@ -1099,6 +1102,18 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => {
                 return unsup("list, map or model mutation")
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {
+                let Some(&(next, exit)) = self.loops.last() else {
+                    return unsup("`break` / `continue` outside a loop");
+                };
+                let target = if matches!(s, Stmt::Break { .. }) {
+                    exit
+                } else {
+                    next
+                };
+                self.b.ins().jump(target, &[]);
+                self.terminated = true;
+            }
             Stmt::Try { .. } | Stmt::Raise { .. } => return unsup("`try` / `raise`"),
         }
         Ok(())
@@ -1181,7 +1196,10 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         self.terminated = false;
         self.loop_limit_check(count);
         self.bump(count);
-        self.scoped(body, false, HashMap::new())?;
+        self.loops.push((header, exit));
+        let r = self.scoped(body, false, HashMap::new());
+        self.loops.pop();
+        r?;
         if !self.terminated {
             self.b.ins().jump(header, &[]);
         }
@@ -1224,11 +1242,18 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         self.b.def_var(loop_var, cur);
         let mut frame = HashMap::new();
         frame.insert(var.to_string(), Slot::Local(loop_var, Ty::Int));
-        self.scoped(body, false, frame)?;
+        // `continue` lands on the step, which is also where the body falls through to.
+        let step = self.b.create_block();
+        self.loops.push((step, exit));
+        let r = self.scoped(body, false, frame);
+        self.loops.pop();
+        r?;
         if !self.terminated {
-            self.bump(curr);
-            self.b.ins().jump(header, &[]);
+            self.b.ins().jump(step, &[]);
         }
+        self.b.switch_to_block(step);
+        self.bump(curr);
+        self.b.ins().jump(header, &[]);
         self.b.switch_to_block(exit);
         self.terminated = false;
         Ok(())
@@ -1882,6 +1907,7 @@ impl Compiled<'_> {
             fail_blocks: Vec::new(),
             prop_block: None,
             terminated: false,
+            loops: Vec::new(),
         };
         let mf = match body {
             Body::Init => prog

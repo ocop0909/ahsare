@@ -472,6 +472,16 @@ fn native_programs_match_the_interpreter() {
 }
 
 #[test]
+fn native_v4_programs_match_the_interpreter() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for src in crate::v4_tests::NATIVE_PROGRAMS {
+        assert_same(src);
+    }
+}
+
+#[test]
 fn native_benchmark_tasks_match_expected_output() {
     if !native_toolchain_ready() {
         return;

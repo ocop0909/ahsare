@@ -481,6 +481,7 @@ pub(crate) fn walk_stmts(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 walk_stmts(body, f);
                 walk_stmts(handler, f);
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 }
@@ -1100,6 +1101,7 @@ fn collect_bound_names(stmts: &[Stmt], out: &mut HashSet<String>) {
                 in_expr(target, out);
                 in_expr(value, out);
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 }
@@ -1343,7 +1345,7 @@ fn own_exprs(s: &mut Stmt) -> Vec<&mut Expr> {
         Stmt::If { cond, .. } | Stmt::While { cond, .. } => vec![cond],
         Stmt::For { iter, .. } => vec![iter],
         Stmt::Return { value, .. } => value.iter_mut().collect(),
-        Stmt::Try { .. } => Vec::new(),
+        Stmt::Try { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => Vec::new(),
     }
 }
 

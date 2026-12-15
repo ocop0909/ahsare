@@ -253,6 +253,10 @@ pub enum Stmt {
     },
     /// `raise expr` / `fırlat expr`: stops with a runtime error whose message is `expr` as text.
     Raise { value: Expr, line: usize },
+    /// `break` / `kır`: leaves the innermost loop. The parser accepts it only inside a loop.
+    Break { line: usize },
+    /// `continue` / `devam`: starts the next iteration of the innermost loop.
+    Continue { line: usize },
 }
 
 /// Compound assignment operators.
@@ -302,7 +306,9 @@ impl Stmt {
             | Stmt::Return { line, .. }
             | Stmt::Expr { line, .. }
             | Stmt::Try { line, .. }
-            | Stmt::Raise { line, .. } => *line,
+            | Stmt::Raise { line, .. }
+            | Stmt::Break { line }
+            | Stmt::Continue { line } => *line,
         }
     }
 }
