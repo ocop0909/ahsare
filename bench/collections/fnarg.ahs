@@ -1,0 +1,7 @@
+fn total(xs, i):
+    return xs[i] + xs.len
+xs = [i for i in 0..20000]
+s = 0
+for i in 0..20000:
+    s += total(xs, i)
+print(s)

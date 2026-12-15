@@ -70,6 +70,9 @@ mod fuzz_tests;
 mod jit_tests;
 
 #[cfg(test)]
+mod sharing_tests;
+
+#[cfg(test)]
 mod stdlib_tests;
 
 #[cfg(test)]

@@ -1,0 +1,7 @@
+fn add(xs, v):
+    xs.push(v)
+    return xs
+xs = []
+for i in 0..20000:
+    xs = add(xs, i)
+print(xs.len)

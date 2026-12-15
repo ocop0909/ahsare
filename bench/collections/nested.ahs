@@ -1,0 +1,7 @@
+rows = []
+for i in 0..5000:
+    rows.push({"id": i, "tags": ["a", "b"], "score": i % 7})
+s = 0
+for i in 0..rows.len:
+    s += rows[i]["score"] + rows[i]["tags"].len
+print(s)

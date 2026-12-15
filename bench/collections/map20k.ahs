@@ -1,0 +1,5 @@
+m = {}
+for i in 0..20000:
+    k = "k{i}"
+    m[k] = (m[k] else 0) + 1
+m.keys.len

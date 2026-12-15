@@ -348,7 +348,7 @@ impl Parser<'_> {
                 if self.at() == Some(b'}') {
                     self.k += 1;
                     self.depth -= 1;
-                    return Ok(Value::Map(map));
+                    return Ok(Value::map(map));
                 }
                 loop {
                     self.ws();
@@ -380,7 +380,7 @@ impl Parser<'_> {
                     }
                 }
                 self.depth -= 1;
-                Ok(Value::Map(map))
+                Ok(Value::map(map))
             }
             b'[' => {
                 let mut items = Vec::new();
@@ -389,7 +389,7 @@ impl Parser<'_> {
                 if self.at() == Some(b']') {
                     self.k += 1;
                     self.depth -= 1;
-                    return Ok(Value::List(items));
+                    return Ok(Value::list(items));
                 }
                 loop {
                     items.push(self.value()?);
@@ -404,7 +404,7 @@ impl Parser<'_> {
                     }
                 }
                 self.depth -= 1;
-                Ok(Value::List(items))
+                Ok(Value::list(items))
             }
             b'"' => {
                 self.depth -= 1;

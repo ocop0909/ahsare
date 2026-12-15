@@ -1,0 +1,7 @@
+m = {}
+for i in 0..20000:
+    m["k{i}"] = i
+s = 0
+for i in 0..20000:
+    s += m["k{i}"]
+print(s)

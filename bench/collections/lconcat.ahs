@@ -1,0 +1,4 @@
+xs = []
+for i in 0..20000:
+    xs = xs + [i]
+print(xs.len)

@@ -268,7 +268,7 @@ fn library_rejects_secrets_statically() {
     .unwrap();
     assert_eq!(
         interp.get_var("keys"),
-        Some(&Value::List(vec![secret(Value::Int(2))]))
+        Some(&Value::list(vec![secret(Value::Int(2))]))
     );
 }
 
@@ -301,7 +301,7 @@ fn at(s, i):
     return s[i]
 "#;
     let mut interp = AhsareInterpreter::from_source(src).unwrap();
-    let secret_list = Value::List(vec![Value::Int(1), secret(Value::Int(2))]);
+    let secret_list = Value::list(vec![Value::Int(1), secret(Value::Int(2))]);
     let calls: Vec<(&str, Vec<Value>)> = vec![
         ("size", vec![secret_list.clone()]),
         ("order", vec![secret_list.clone()]),
@@ -310,15 +310,15 @@ fn at(s, i):
         ("has", vec![secret_list.clone(), Value::Int(2)]),
         (
             "has",
-            vec![Value::List(vec![Value::Int(1)]), secret(Value::Int(1))],
+            vec![Value::list(vec![Value::Int(1)]), secret(Value::Int(1))],
         ),
         ("sort_in_place", vec![secret_list.clone()]),
         ("chars", vec![secret(Value::Str("abc".into()))]),
-        ("picky", vec![Value::List(vec![secret(Value::Bool(true))])]),
+        ("picky", vec![Value::list(vec![secret(Value::Bool(true))])]),
         ("top", vec![secret_list.clone()]),
         (
             "cut",
-            vec![Value::List(vec![Value::Int(1)]), secret(Value::Int(0))],
+            vec![Value::list(vec![Value::Int(1)]), secret(Value::Int(0))],
         ),
         ("at", vec![Value::Str("abc".into()), secret(Value::Int(0))]),
     ];
@@ -433,10 +433,10 @@ fn multiple_bindings_keep_secret_taint() {
     let out = interp
         .eval_fn(
             "swap",
-            &[Value::List(vec![secret(Value::Int(1)), Value::Int(2)])],
+            &[Value::list(vec![secret(Value::Int(1)), Value::Int(2)])],
         )
         .unwrap();
-    assert_eq!(out, Value::List(vec![Value::Int(2), secret(Value::Int(1))]));
+    assert_eq!(out, Value::list(vec![Value::Int(2), secret(Value::Int(1))]));
 }
 
 #[test]
