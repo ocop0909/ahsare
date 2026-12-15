@@ -54,6 +54,9 @@ model Point(x, y)               # a record
 p = Point(3, 4)
 p.x = 10
 "{p.x + p.y} {type(p)} {type(1.5)} {type("a")}"
+
+d = json_decode('{"id": 7, "tags": ["a", "b"], "gone": null}')  # '...' has no {..} and no escapes
+"{d["id"] + 1} {d["tags"].len} {d["gone"] == ()} {json_encode(d["tags"])}"  # JSON null is ()
 # output:
 # 3
 # 3.4
@@ -73,6 +76,7 @@ p.x = 10
 # no result
 # caught: bad input
 # 14 Point Float String
+# 8 2 true ["a","b"]
 ```
 
 ## Coming from Python
@@ -95,6 +99,15 @@ p.x = 10
 | `import m` | `import "m"` (a file path; see the specification) |
 
 Functions have no default arguments and are not values. A loop stops with an error after 1000000 iterations, and calls nest 64 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
+
+## Files and JSON
+
+- `file_read("name")` gives a file's text and `file_write("name", text)` writes one. `text.lines` gives the lines; `line.split` splits on whitespace and `line.split(",")` on a separator.
+- A function that reads or writes a file says so, and so does every function that calls it: `fn load(name) uses FS:`. Code outside functions needs nothing.
+- A missing file is caught by `try:` / `except e:`, not by `else`.
+- `json_decode(text)` gives lists, maps, Int, Float, String and Bool; `json_encode(v)` writes JSON on one line.
+- A missing map key is an error: test with `m.contains("k")` or write `m["k"] else default`.
+- `print(a, b)` puts a space between values. An uncaught `raise "message"` prints `error: message` and exits with status 1.
 
 ## Checking a program
 

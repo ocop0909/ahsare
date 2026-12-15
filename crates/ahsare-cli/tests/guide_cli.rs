@@ -44,3 +44,21 @@ fn the_guide_program_prints_what_the_guide_says() {
     assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The guide says an uncaught `raise "message"` prints `error: message` and exits with status 1.
+#[test]
+fn an_uncaught_raise_ends_the_run_as_the_guide_says() {
+    let dir = std::env::temp_dir().join(format!("ahsare_guide_raise_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("raise.ahs");
+    std::fs::write(&file, "print(1, \"a\")\nraise \"late event\"\n").unwrap();
+    let run = ahsare(&["run", "--no-return-value", file.to_str().unwrap()]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        "1 a\n"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.starts_with("error: late event"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
