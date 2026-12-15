@@ -1714,7 +1714,7 @@ impl<'a> Parser<'a> {
 
     fn parse_and(&mut self) -> Result<Expr, LangError> {
         let base_depth = self.depth;
-        let mut left = self.parse_cmp()?;
+        let mut left = self.parse_not()?;
         while matches!(
             self.peek_kind(),
             TokenKind::Kw(Keyword::And) | TokenKind::AmpAmp
@@ -1722,7 +1722,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump_depth()?;
             self.advance();
-            let right = self.parse_cmp()?;
+            let right = self.parse_not()?;
             left = Expr::Binary {
                 op: BinOp::And,
                 left: Box::new(left),
@@ -1732,6 +1732,26 @@ impl<'a> Parser<'a> {
         }
         self.depth = base_depth;
         Ok(left)
+    }
+
+    /// The word `not` reads a whole comparison: `not a == b` is `not (a == b)` and
+    /// `not x in xs` is `not (x in xs)`, as in Python. The symbol `!` binds only to the value
+    /// after it (`!done == other`), and so does a `not` that is itself an operand (`a == not b`).
+    fn parse_not(&mut self) -> Result<Expr, LangError> {
+        if !matches!(self.peek_kind(), TokenKind::Kw(Keyword::Not)) {
+            return self.parse_cmp();
+        }
+        let line = self.line();
+        self.advance();
+        let base_depth = self.depth;
+        self.bump_depth()?;
+        let expr = self.parse_not()?;
+        self.depth = base_depth;
+        Ok(Expr::Unary {
+            op: UnaryOp::Not,
+            expr: Box::new(expr),
+            line,
+        })
     }
 
     fn parse_cmp(&mut self) -> Result<Expr, LangError> {

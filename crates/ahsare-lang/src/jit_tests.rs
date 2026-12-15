@@ -443,6 +443,14 @@ fn every_compound_operator_checks_like_its_binary_form() {
 }
 
 #[test]
+fn the_word_not_covers_a_comparison_in_compiled_code() {
+    let run = assert_same(
+        "fn f(n):\n    if not n > 20 and not n == 3:\n        return 1\n    return 0\nprint(f(17), f(30), f(3))\n",
+    );
+    assert_eq!(run.output, "1 0 0\n");
+}
+
+#[test]
 fn pass_compiles_to_nothing() {
     let src = "fn sign(n):\n    if n > 0:\n        pass\n    else:\n        return -1\n    return 1\n\nfn main():\n    for i in 0..3:\n        pass\n    print(sign(4), sign(-4))\n";
     let run = assert_same(src);

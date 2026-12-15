@@ -629,3 +629,23 @@ fn a_floor_division_from_python_is_not_read_as_a_comment() {
         .collect();
     assert_eq!(warned, [(3, "comment_after_value")]);
 }
+
+#[test]
+fn the_word_not_covers_a_whole_comparison() {
+    let src = "n = 17\nxs = [1, 2, 3]\ndone = false\n\
+               print(not n > 20, not n == 17, not n in xs, not 2 in xs)\n\
+               print(not done and n > 3, not not done, n > 3 and not n > 20)\n\
+               print([x for x in xs if not x % 2 == 0])\n\
+               print(!done == true, true == not done, not done == false)\n";
+    assert_eq!(
+        out(src),
+        [
+            "true false true false",
+            "true false true",
+            "[1, 3]",
+            "true true false"
+        ]
+    );
+    // `!` still binds to the one value after it, so this compares a Bool with an Int.
+    assert!(err("n = 17\nprint(!n > 20)\n").contains("Cannot"));
+}
