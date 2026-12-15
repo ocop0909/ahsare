@@ -1732,7 +1732,10 @@ fn stdlib_method_type(
         (T::Str, "lines") => (0, list_of(T::Str)),
         (T::List(t), "slice") => (2, T::List(t.clone())),
         (T::List(_), "append") => (1, T::Unit),
-        (T::List(t), "pop") => (0, (**t).clone()),
+        (T::List(t), "pop") => (arg_tys.len().min(1), (**t).clone()),
+        (T::List(_), "insert") => (2, T::Unit),
+        (T::List(_) | T::Map, "remove") => (1, T::Unit),
+        (T::List(_) | T::Str, "count") => (1, T::Int),
         (T::List(_), "sort" | "reverse") => (0, T::Unit),
         (T::Str, "chars") => (0, list_of(T::Str)),
         (T::Str, "split") if arg_tys.is_empty() => (0, list_of(T::Str)),
@@ -1751,7 +1754,10 @@ fn stdlib_method_type(
             "lines" => (0, list_of(T::Str)),
             "slice" => (2, T::Unknown),
             "append" => (1, T::Unit),
-            "pop" => (0, T::Unknown),
+            "pop" => (arg_tys.len().min(1), T::Unknown),
+            "insert" => (2, T::Unit),
+            "remove" => (1, T::Unit),
+            "count" => (1, T::Int),
             "sort" | "reverse" => (0, T::Unit),
             "chars" => (0, list_of(T::Str)),
             "split" if arg_tys.is_empty() => (0, list_of(T::Str)),
@@ -1772,7 +1778,7 @@ fn stdlib_method_type(
     // Structural list operations may move secret elements around; anything that compares,
     // renders or searches element values would reveal them. Only `append` may take a secret
     // argument (a secret slice bound or search key would leak through the result).
-    let structural = matches!(method, "append" | "pop" | "reverse" | "slice");
+    let structural = matches!(method, "append" | "pop" | "reverse" | "slice" | "insert");
     let secret_target = target.contains_secret() && !structural;
     let secret_arg = method != "append" && arg_tys.iter().any(T::contains_secret);
     if secret_target || secret_arg {

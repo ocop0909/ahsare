@@ -1379,6 +1379,9 @@ impl<'p> Emitter<'p> {
             let call = match (method, vals.len()) {
                 ("push" | "append", 1) => format!("ahs_mm_push({slot}, {})", vals[0]),
                 ("pop", 0) => format!("ahs_mm_pop({slot})"),
+                ("pop", 1) => format!("ahs_mm_pop_at({slot}, {})", vals[0]),
+                ("insert", 2) => format!("ahs_mm_insert({slot}, {}, {})", vals[0], vals[1]),
+                ("remove", 1) => format!("ahs_mm_remove({slot}, {})", vals[0]),
                 ("sort", 0) => format!("ahs_mm_sort({slot})"),
                 ("reverse", 0) => format!("ahs_mm_reverse({slot})"),
                 _ => {
@@ -1403,7 +1406,11 @@ impl<'p> Emitter<'p> {
                 format!("ahs_m_{method}")
             }
             ("split", 0) => "ahs_m_split0".to_string(),
-            ("split" | "contains" | "index" | "binary_search" | "join" | "find" | "repeat", 1) => {
+            (
+                "split" | "contains" | "index" | "binary_search" | "join" | "find" | "repeat"
+                | "count",
+                1,
+            ) => {
                 format!("ahs_m_{method}")
             }
             ("starts_with" | "startswith", 1) => "ahs_m_starts_with".to_string(),

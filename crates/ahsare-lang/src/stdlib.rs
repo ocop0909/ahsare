@@ -67,8 +67,11 @@ pub(crate) const UNPACK_FN: &str = "__unpack";
 /// Largest list or string (in elements / characters) the library will build.
 pub(crate) const MAX_BUILT_LEN: usize = 10_000_000;
 
-/// Methods that change the list stored in a variable, field or element in place.
-pub(crate) const MUTATING_LIST_METHODS: &[&str] = &["push", "append", "pop", "sort", "reverse"];
+/// Methods that change the list (or, for `remove`, the map) stored in a variable, field or
+/// element in place.
+pub(crate) const MUTATING_LIST_METHODS: &[&str] = &[
+    "push", "append", "pop", "sort", "reverse", "insert", "remove",
+];
 
 pub(crate) fn is_stdlib_function(name: &str) -> bool {
     STDLIB_FUNCTIONS.contains(&name)
@@ -922,6 +925,22 @@ pub(crate) fn call_method(
             reject_secrets(&what, &all)?;
             Value::Bool(items.iter().any(|item| loosely_equal(item, &args[0])))
         }
+        (Value::List(items), "count") => {
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            let n = items
+                .iter()
+                .filter(|item| loosely_equal(item, &args[0]))
+                .count();
+            Value::Int(n as i64)
+        }
+        (Value::Str(s), "count") => {
+            // Occurrences that do not overlap, as in Python; the empty text fits between every
+            // two characters and at both ends.
+            arity(1)?;
+            reject_secrets(&what, &all)?;
+            Value::Int(s.matches(str_arg(&what, &args[0])?).count() as i64)
+        }
         (Value::List(items), "slice") => {
             arity(2)?;
             let bounds: Vec<&Value> = args.iter().collect();
@@ -1117,6 +1136,9 @@ pub(crate) fn mutate_list(
     args: Vec<Value>,
 ) -> Result<Value, LangError> {
     let what = format!(".{method}()");
+    if method == "remove" {
+        return remove_from(slot, &what, &args);
+    }
     let items = match slot {
         Value::List(items) => items,
         Value::Secret(_) => {
@@ -1143,11 +1165,39 @@ pub(crate) fn mutate_list(
             items.extend(args);
             Ok(Value::Unit)
         }
+        "pop" if args.len() == 1 => {
+            // `xs.pop(i)`: removes and returns the element at `i` (`-1` is the last one).
+            let Value::Int(i) = &args[0] else {
+                return Err(err(format!(
+                    "List index must be an integer, found {}",
+                    type_name(&args[0])
+                )));
+            };
+            let pos = resolve_index(*i, items.len(), "List")?;
+            Ok(items.remove(pos))
+        }
         "pop" => {
             expect_arity(&what, &args, 0)?;
             items
                 .pop()
                 .ok_or_else(|| err("`.pop()` from an empty list"))
+        }
+        "insert" => {
+            // `xs.insert(i, v)`: `v` goes before position `i`. Like a slice bound, `i` counts
+            // from the end when negative and is clamped to the list, so it cannot fail.
+            expect_arity(&what, &args, 2)?;
+            let Value::Int(i) = &args[0] else {
+                return Err(err(format!(
+                    "`.insert()` position must be an integer, found {}",
+                    type_name(&args[0])
+                )));
+            };
+            check_len(items.len() + 1, &what)?;
+            let len = items.len() as i64;
+            let pos = if *i < 0 { len.saturating_add(*i) } else { *i }.clamp(0, len) as usize;
+            let mut args = args;
+            items.insert(pos, args.swap_remove(1));
+            Ok(Value::Unit)
         }
         "sort" => {
             expect_arity(&what, &args, 0)?;
@@ -1166,6 +1216,48 @@ pub(crate) fn mutate_list(
             Ok(Value::Unit)
         }
         _ => Err(err(format!("List has no method `{what}`"))),
+    }
+}
+
+/// `xs.remove(v)` takes the first element equal to `v` out of a list; `m.remove(k)` takes the
+/// key `k` out of a map. A value or key that is not there is a value error.
+fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, LangError> {
+    if matches!(slot, Value::Secret(_)) || args.iter().any(Value::contains_secret) {
+        return Err(LangError::SecretLeak(format!(
+            "Cannot call `{what}` with or on a secret value"
+        )));
+    }
+    match slot {
+        Value::Map(map) => {
+            expect_arity(what, args, 1)?;
+            let Value::Str(key) = &args[0] else {
+                return Err(err(format!(
+                    "Map key must be a String, found {}",
+                    type_name(&args[0])
+                )));
+            };
+            map.remove(key)
+                .map(|_| Value::Unit)
+                .ok_or_else(|| err(format!("Key `{key}` not found in map")))
+        }
+        Value::List(items) => {
+            expect_arity(what, args, 1)?;
+            if items.iter().any(Value::contains_secret) {
+                return Err(LangError::SecretLeak(
+                    "Cannot search a list that contains secret values".into(),
+                ));
+            }
+            let pos = items
+                .iter()
+                .position(|item| loosely_equal(item, &args[0]))
+                .ok_or_else(|| err("`.remove()`: value not found in list"))?;
+            items.remove(pos);
+            Ok(Value::Unit)
+        }
+        other => Err(err(format!(
+            "Method `{what}` needs a List or Map, found {}",
+            type_name(other)
+        ))),
     }
 }
 

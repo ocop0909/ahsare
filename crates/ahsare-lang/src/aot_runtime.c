@@ -2811,6 +2811,28 @@ AHS_FN AV ahs_m_index(AV t, AV x) {
     return ahs_int(-1);
 }
 
+AHS_FN AV ahs_m_count(AV t, AV x) {
+    int64_t n = 0;
+    if (t.tag == AT_LIST) {
+        size_t k;
+        for (k = 0; k < t.u.l->len; k++)
+            if (ahs_loose_eq(t.u.l->items[k], x)) n++;
+        return ahs_int(n);
+    }
+    if (t.tag == AT_STR) {
+        /* Occurrences that do not overlap; the empty text fits around every character. */
+        AStr *needle = ahs_need_str(x, ".count()");
+        const char *p = t.u.s->data, *end = p + t.u.s->len, *hit;
+        if (!needle->len) return ahs_int((int64_t)utf8_count(p, t.u.s->len) + 1);
+        while ((hit = ahs_memmem(p, (size_t)(end - p), needle->data, needle->len)) != NULL) {
+            n++;
+            p = hit + needle->len;
+        }
+        return ahs_int(n);
+    }
+    ahs_no_method(t, "count");
+}
+
 AHS_FN AV ahs_m_binary_search(AV t, AV x) {
     AList *l;
     size_t lo, hi, k;
@@ -3032,6 +3054,65 @@ AHS_FN AV ahs_mm_pop(AV *slot) {
     AList *l = ahs_mut_list(slot, "pop");
     if (!l->len) ahs_fail("`.pop()` from an empty list");
     return l->items[--l->len];
+}
+
+/* `xs.pop(i)`: removes and returns the element at `i` (`-1` is the last one). */
+AHS_FN AV ahs_mm_pop_at(AV *slot, AV i) {
+    AList *l = ahs_mut_list(slot, "pop");
+    size_t pos = ahs_resolve_index(i, l->len, "List");
+    AV out = l->items[pos];
+    memmove(l->items + pos, l->items + pos + 1, sizeof(AV) * (l->len - pos - 1));
+    l->len--;
+    return out;
+}
+
+/* `xs.insert(i, v)`: `v` goes before position `i`, which is clamped to the list. */
+AHS_FN AV ahs_mm_insert(AV *slot, AV i, AV x) {
+    AList *l = ahs_mut_list(slot, "insert");
+    int64_t len = (int64_t)l->len, pos;
+    AV moved;
+    if (i.tag != AT_INT)
+        ahs_fail("`.insert()` position must be an integer, found %s", ahs_type_name(i));
+    pos = i.u.i < 0 ? (i.u.i < -len ? 0 : len + i.u.i) : (i.u.i > len ? len : i.u.i);
+    ahs_list_push_move(*slot, ahs_retain(x));
+    l = slot->u.l;
+    moved = l->items[len];
+    memmove(l->items + pos + 1, l->items + pos, sizeof(AV) * (size_t)(len - pos));
+    l->items[pos] = moved;
+    return ahs_unit();
+}
+
+/* `xs.remove(v)` drops the first element equal to `v`; `m.remove(k)` drops the key `k`. */
+AHS_FN AV ahs_mm_remove(AV *slot, AV x) {
+    size_t k, pos;
+    if (slot->tag == AT_MAP) {
+        AV key = ahs_key(x);
+        AMap *m;
+        if (!ahs_map_find(slot->u.m, key.u.s, &pos))
+            ahs_fail("Key `%s` not found in map", key.u.s->data);
+        ahs_own(slot);
+        m = slot->u.m;
+        ahs_release(m->keys[pos]);
+        ahs_release(m->vals[pos]);
+        memmove(m->keys + pos, m->keys + pos + 1, sizeof(AV) * (m->len - pos - 1));
+        memmove(m->vals + pos, m->vals + pos + 1, sizeof(AV) * (m->len - pos - 1));
+        m->len--;
+        return ahs_unit();
+    }
+    if (slot->tag != AT_LIST)
+        ahs_fail("Method `.remove()` needs a List or Map, found %s", ahs_type_name(*slot));
+    for (k = 0; k < slot->u.l->len; k++)
+        if (ahs_loose_eq(slot->u.l->items[k], x)) break;
+    if (k == slot->u.l->len) ahs_fail("`.remove()`: value not found in list");
+    {
+        AList *l;
+        ahs_own(slot);
+        l = slot->u.l;
+        ahs_release(l->items[k]);
+        memmove(l->items + k, l->items + k + 1, sizeof(AV) * (l->len - k - 1));
+        l->len--;
+    }
+    return ahs_unit();
 }
 
 AHS_FN AV ahs_mm_sort(AV *slot) {

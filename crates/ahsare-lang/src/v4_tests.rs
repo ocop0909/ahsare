@@ -222,6 +222,37 @@ try:
 except e:
     e
 "#,
+    // Range slices, `pop(i)`, `insert`, `remove` on lists and maps, `count`.
+    r#"xs = [5, 6, 7, 8, 9]
+print(xs[1..3], xs[0..=1], xs[2 to 3], "merhaba"[0..3])
+print(xs.pop(0), xs.pop(-1), xs)
+xs.insert(0, 1)
+xs.insert(99, 2)
+xs.insert(-1, 3)
+print(xs)
+xs.remove(7)
+print(xs, xs.count(6), [1, 2, 2, "2"].count(2), "abcabca".count("a"), "aaa".count("aa"), "ağ".count(""))
+m = {"b": 2, "a": 1, "c": 3}
+m.remove("b")
+print(m, m.len)
+print(xs.remove(42) else "yok")
+print(m.remove("z") else "anahtar yok")
+print(xs.pop(10) else "sınır dışı")
+model Box(items, tags)
+b = Box([1, 2, 3], {"x": 1})
+b.items.remove(2)
+b.items.insert(1, 9)
+b.tags.remove("x")
+print(b.items, b.tags)
+ys = xs
+ys.remove(6)
+print(xs, ys)
+fn drop(q):
+    q.pop(0)
+    return q
+print(drop([1, 2, 3]))
+xs.count(1)
+"#,
 ];
 
 #[test]
@@ -413,4 +444,24 @@ fn an_uncaught_error_names_the_line_it_came_from() {
         bundle.format_diagnostic_at(&error, None),
         bundle.format_diagnostic(&error)
     );
+}
+
+#[test]
+fn lists_and_maps_take_values_out_and_put_them_in() {
+    let lines = out(NATIVE_PROGRAMS[NATIVE_PROGRAMS.len() - 1]);
+    assert_eq!(lines[0], "[6, 7] [5, 6] [7, 8] mer");
+    assert_eq!(lines[1], "5 9 [6, 7, 8]");
+    assert_eq!(lines[2], "[1, 6, 7, 8, 3, 2]");
+    assert_eq!(lines[3], "[1, 6, 8, 3, 2] 1 2 3 1 3");
+    assert_eq!(lines[4], "{\"a\": 1, \"c\": 3} 2");
+    assert_eq!(lines[5..8], ["yok", "anahtar yok", "sınır dışı"]);
+    // A copy is its own list: removing from `ys` leaves `xs` alone.
+    assert_eq!(lines[9], "[1, 6, 8, 3, 2] [1, 8, 3, 2]");
+    // The checker knows which types have the methods.
+    assert!(err("t = \"x\"\nt.remove(\"x\")\n").contains("String has no method `.remove()`"));
+    assert!(err("xs = [1]\nxs.insert(1)\n").contains("expects 2 argument(s)"));
+    assert!(err("xs = [1]\nxs.pop(\"a\")\n").contains("List index must be an integer"));
+    assert!(err("m = {\"a\": 1}\nm.remove(1)\n").contains("Map key must be a String"));
+    // A removed value is not printed; a count is.
+    assert_eq!(out("xs = [1, 1]\nxs.remove(1)\nxs.count(1)\n"), ["1"]);
 }

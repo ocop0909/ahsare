@@ -1954,10 +1954,19 @@ impl<'a> Parser<'a> {
                             line,
                             msg: "Expected an index inside `[]`".into(),
                         })?;
-                        expr = Expr::Index {
-                            target: Box::new(expr),
-                            index: Box::new(index),
-                            line,
+                        expr = match index {
+                            // `xs[a..b]`, `xs[a..=b]`, `xs[a to b]`: a slice too.
+                            Expr::Range { start, end, .. } => Expr::MethodCall {
+                                target: Box::new(expr),
+                                method: "slice".to_string(),
+                                args: vec![*start, *end],
+                                line,
+                            },
+                            index => Expr::Index {
+                                target: Box::new(expr),
+                                index: Box::new(index),
+                                line,
+                            },
                         };
                     }
                 }
