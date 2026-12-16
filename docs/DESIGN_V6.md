@@ -72,7 +72,7 @@ Nothing that a program can see: the same output, the same errors, the same limit
 
 ## Not done
 
-- **Names resolved before the program runs.** The interpreter still finds a name by comparing text each time it is read, and still passes eight values down through every step. Giving each name a numbered place once, before running (or compiling the tree to a short instruction list), is what would bring loops to Python's speed or past it. It replaces the evaluator rather than tuning it, and the rule that all engines print the same would have to be proved again for it. It is the next real step for speed and was too large to land safely in this round.
+- **Names resolved before the program runs.** (Done in the seventh round, [DESIGN_V7.md](DESIGN_V7.md).) The interpreter still finds a name by comparing text each time it is read, and still passes eight values down through every step. Giving each name a numbered place once, before running (or compiling the tree to a short instruction list), is what would bring loops to Python's speed or past it. It replaces the evaluator rather than tuning it, and the rule that all engines print the same would have to be proved again for it. It is the next real step for speed and was too large to land safely in this round.
 - **A record's model name is copied when the record is copied.** Sharing it would help `records`-style programs, but it changes a public type of the library.
 - **Calls** still copy their arguments' values into a new list of names; a cheaper call needs the first item above.
 - `xs = add(xs, v)` still copies once per call, as before.

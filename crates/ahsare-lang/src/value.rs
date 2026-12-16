@@ -596,8 +596,9 @@ pub(crate) fn number_op(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
     }
 }
 
-#[inline]
-fn int_op(op: BinOp, a: i64, b: i64) -> Option<Value> {
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn int_op(op: BinOp, a: i64, b: i64) -> Option<Value> {
     Some(match op {
         BinOp::Add => Value::Int(a.checked_add(b)?),
         BinOp::Sub => Value::Int(a.checked_sub(b)?),
@@ -632,8 +633,46 @@ fn float_op(op: BinOp, l: f64, r: f64) -> Option<Value> {
     })
 }
 
+/// `a op b` for a comparison of two Ints; `None` for every other operator.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn int_cmp(op: BinOp, a: i64, b: i64) -> Option<bool> {
+    Some(match op {
+        BinOp::Eq => a == b,
+        BinOp::Ne => a != b,
+        BinOp::Lt => a < b,
+        BinOp::Le => a <= b,
+        BinOp::Gt => a > b,
+        BinOp::Ge => a >= b,
+        _ => return None,
+    })
+}
+
+/// Whether `value` owns nothing: a number, a Bool or Unit.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn is_plain(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Unit
+    )
+}
+
+/// `*slot = value`. A slot that holds a number, a Bool or Unit is overwritten without a call
+/// to free what it held, since it holds nothing to free.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn put(slot: &mut Value, value: Value) {
+    if is_plain(slot) {
+        std::mem::forget(std::mem::replace(slot, value));
+    } else {
+        *slot = value;
+    }
+}
+
 /// [`Value::as_bool`] of a value the caller is done with.
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn truth(value: Value) -> Result<bool, LangError> {
     match value {
         Value::Bool(b) => Ok(b),
@@ -643,7 +682,8 @@ pub(crate) fn truth(value: Value) -> Result<bool, LangError> {
 }
 
 /// A copy of `value`; a number or Bool is copied without a call.
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_of(value: &Value) -> Value {
     match value {
         Value::Int(n) => Value::Int(*n),
