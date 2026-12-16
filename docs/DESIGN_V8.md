@@ -143,7 +143,7 @@ Nothing else in the public interface changed: `AhsareInterpreter`, `eval_fn`, `l
 ## Not done
 
 - **Text has no length limit**, as in the seventh round: `s += s` doubles a text until memory runs out. A cap would change the language and was not asked for.
-- **`print`, method calls (`xs.push(v)`, `s.split(" ")`), comprehensions and the other lending calls** are still run by the tree walker from inside the list. A loop made mostly of those gains less.
+- **`print`, method calls (`xs.push(v)`, `s.split(" ")`), comprehensions and the other lending calls** (method calls were made lighter and list-building with a literal item quicker in the ninth round, [DESIGN_V9.md](DESIGN_V9.md)) are still run by the tree walker from inside the list. A loop made mostly of those gains less.
 - **The count-in-a-map instruction matches one written shape.** `m[k] += 1` on a key that is known to be there never needed it; a count written another way (through a helper, or with `m.get`) takes the general path.
 - **Maps keep their sorted layout** (`BTreeMap`), which is what fixes the order a map prints in.
 - **Declared globals** keep their map behind the table, and built-ins are still found by name inside the standard library.
