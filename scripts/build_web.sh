@@ -8,7 +8,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/target/web"
-# The interpreter nests deeply (call depth 64, expression depth 400): 32 MiB of stack, where
+# The interpreter nests deeply (call depth 200, expression depth 1000 in this build): 32 MiB of stack, where
 # WebAssembly's default is 1 MiB.
 RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-zstack-size=33554432" \
   cargo build --release -p ahsare-web --target wasm32-unknown-unknown \

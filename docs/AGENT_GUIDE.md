@@ -27,8 +27,10 @@ double(21)
 
 - **A line that is a value prints it.** `7 / 2` on its own line prints `3`. A block function still needs `return` (or the one-line form `double(n) = n * 2`).
 - **Integer `/` truncates toward zero** and `%` keeps the sign of the dividend: `-5 / 2` is `-2`, while Python's `-5 // 2` is `-3`. Use `float(a) / b` for a fraction. When you port Python, check negative inputs.
-- **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (64 calls deep, 1000000 iterations per loop) or a file error: those stop the program.
-- **Names are block-scoped.** A name first assigned inside an `if` or a loop does not exist after it; assign it before the block.
+- **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (1000 calls deep, 10000000 iterations per loop) or a file error: those stop the program.
+- **Names are block-scoped.** A name first assigned inside a loop, or on one way of an `if` only, does not exist after it; assign it before the block. A name that both ways of an `if` ... `else` assign can be read after it.
+- **A function changes the list, map or record it is given** (`xs.push(v)`, `grid[r][c] = v`, `seen[k] = v`), as in Python. `b = a` and the loop variable of `for row in grid:` are values of their own.
+- **Formats and sort keys:** `"{price:.2f}"`, `"{name:<10}{n:>5}"`, `"{id:05}"`; `people by it.age`, `rows by [it.team, -it.score]`.
 - **Every function can be called with a dot** (`xs.sorted`, `a.gcd(b)`), and `xs.price.sum` reads a column.
 - **`break` and `continue` work as in Python**, in `for` and `while` loops, and `pass` is an empty block.
 - **A function reads and updates the script's variables without `global`.** `count += 1` or `seen.push(x)` inside a function changes the script's `count` or `seen`. A plain `count = 0` inside a function makes a local, so `count = count + 1` there is an error that tells you to write `count += 1`.

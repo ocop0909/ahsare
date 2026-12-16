@@ -170,10 +170,12 @@ fn unsupported_program_falls_back_with_one_line() {
 
 #[test]
 fn evaluation_nesting_overrun_falls_back_and_reports_the_interpreter_error() {
-    let open = "(0 + ".repeat(7);
-    let close = ")".repeat(7);
+    // 900 calls of about 33 nested evaluations each pass the limit of 20000 before the call
+    // depth limit of 1000 is reached.
+    let open = "(0 + ".repeat(30);
+    let close = ")".repeat(30);
     let src = format!(
-        "fn f(n):\n    if n == 0:\n        return 0\n    return 1 + {open}f(n - 1){close}\n\nfn main():\n    print(f(50))\n"
+        "fn f(n):\n    if n == 0:\n        return 0\n    return 1 + {open}f(n - 1){close}\n\nfn main():\n    print(f(900))\n"
     );
     let path = scratch("nesting.ahs", &src);
     let (plain, jit) = compare(&path);

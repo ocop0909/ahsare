@@ -1,0 +1,10 @@
+# 990 nested calls that each change the list they are given: the nesting `ahsare run` and a
+# compiled program (`ahsare build`) both have to hold on every platform.
+fn walk(xs, n):
+    if n == 0:
+        return xs.len
+    xs.push(n)
+    return walk(xs, n - 1) + 1
+
+seen = []
+print(walk(seen, 990), seen.len)

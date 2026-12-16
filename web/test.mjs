@@ -124,6 +124,8 @@ const programs = [
   'print("ışık İstanbul ß".upper(), "ÇĞÖ".lower())\n',
   'down(n) = 0 if n == 0 else 1 + down(n - 1)\nprint(down(60))\n',
   'down(n) = 0 if n == 0 else 1 + down(n - 1)\nprint(down(100))\n',
+  'down(n) = 0 if n == 0 else 1 + down(n - 1)\nprint(down(190))\n',
+  'fn fill(xs, n):\n    for i in 0..n: xs.push(i * i)\nys = []\nfill(ys, 5)\nprint(ys, "{2.0 / 3:.3f}|{7:05}|{"ab":>4}|", ys by -it)\n',
   `print(${"(".repeat(390)}1${")".repeat(390)})\n`,
   `print(${"(".repeat(1000)}1${")".repeat(1000)})\n`,
   'var xs = []\nfor i in 0..100000: xs.append(i)\nprint(len(xs))\n',
@@ -182,6 +184,24 @@ if (/https?:\/\/|\bimport\s*\{|<script[^>]+src=|<link[^>]+href=/.test(page)) {
   fail("ahsare.html", "the single-file page must not load anything");
 }
 if (!existsSync(join(webDir, "index.html"))) fail("index.html", "missing");
+
+// 8. The browser build's own limits. A page cannot size its stack, so this build stops at 200
+// calls and 1000 nested evaluations (the desktop: 1000 and 20000). Deep recursion must end
+// with the limit's error, never with the host's stack overflow, and the module works on.
+{
+  const fresh = await loadAhsare(wasmBytes);
+  const nested = (n) => `fn walk(n):\n    if n > 0:\n        for i in 0..1:\n            if i == 0:\n                while true:\n                    try:\n                        return 1 + (0 + (0 + (0 + (0 + walk(n - 1)))))\n                    except e:\n                        raise e\n    return 0\nprint(walk(${n}))\n`;
+  for (const [source, ok, text] of [
+    [nested(190), false, "Evaluation nesting too deep (limit is 1000)"],
+    [nested(60), true, "60\n"],
+    ['down(n) = 0 if n == 0 else 1 + down(n - 1)\nprint(down(250))\n', false, "Maximum call depth (200) exceeded calling `down`"],
+    ['print(1 + 1)\n', true, "2\n"],
+  ]) {
+    checks += 1;
+    const r = fresh.run(source);
+    if (r.ok !== ok || !(ok ? r.stdout === text : r.error.includes(text))) fail("browser limits", `${JSON.stringify(r)}\n${source}`);
+  }
+}
 
 rmSync(scratch, { recursive: true, force: true });
 console.log(`${checks} checks, ${failures} failures (${tasks.length} tasks, ${floats.length} floats, ${docs.length} JSON documents, ${ruleCases} rule cases)`);

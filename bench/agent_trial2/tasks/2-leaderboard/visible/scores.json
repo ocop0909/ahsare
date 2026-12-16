@@ -1,0 +1,4 @@
+[{"name": "Ada", "team": "red", "points": [10, 5, 5, 10]},
+ {"name": "bo", "team": "blue", "points": [20, 10]},
+ {"name": "cy", "team": "red", "points": [0, 30, 0, 0]},
+ {"name": "Dmitri", "team": "blue", "points": [-4]}]

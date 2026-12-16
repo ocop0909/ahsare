@@ -1,0 +1,74 @@
+{
+ "cases": [
+  {
+   "name": "given",
+   "files": {
+    "scores.json": "[{\"name\": \"Ada\", \"team\": \"red\", \"points\": [10, 5, 5, 10]},\n {\"name\": \"bo\", \"team\": \"blue\", \"points\": [20, 10]},\n {\"name\": \"cy\", \"team\": \"red\", \"points\": [0, 30, 0, 0]},\n {\"name\": \"Dmitri\", \"team\": \"blue\", \"points\": [-4]}]\n"
+   },
+   "stdout": "1. bo     30 15.00\n2. Ada    30 7.50\n2. cy     30 7.50\n4. Dmitri -4 -4.00\n\nred: 60 (2)\nblue: 26 (2)\n"
+  },
+  {
+   "name": "empty",
+   "files": {
+    "scores.json": "[]\n"
+   },
+   "stdout": "\n"
+  },
+  {
+   "name": "one",
+   "files": {
+    "scores.json": "[{\"name\": \"solo\", \"team\": \"t\", \"points\": [7]}]\n"
+   },
+   "stdout": "1. solo 7 7.00\n\nt: 7 (1)\n"
+  },
+  {
+   "name": "ties skip ranks",
+   "files": {
+    "scores.json": "[{\"name\": \"a\", \"team\": \"t\", \"points\": [5, 5]}, {\"name\": \"b\", \"team\": \"t\", \"points\": [10]}, {\"name\": \"c\", \"team\": \"u\", \"points\": [10]}, {\"name\": \"d\", \"team\": \"u\", \"points\": [4, 6]}, {\"name\": \"e\", \"team\": \"v\", \"points\": [1]}]\n"
+   },
+   "stdout": "1. b 10 10.00\n1. c 10 10.00\n3. a 10 5.00\n3. d 10 5.00\n5. e  1 1.00\n\nt: 20 (2)\nu: 20 (2)\nv: 1 (1)\n"
+  },
+  {
+   "name": "name order",
+   "files": {
+    "scores.json": "[{\"name\": \"amy\", \"team\": \"t\", \"points\": [3]}, {\"name\": \"Zed\", \"team\": \"t\", \"points\": [3]}, {\"name\": \"Amy\", \"team\": \"u\", \"points\": [3]}, {\"name\": \"zed\", \"team\": \"u\", \"points\": [3]}, {\"name\": \"_x\", \"team\": \"u\", \"points\": [3]}]\n"
+   },
+   "stdout": "1. Amy 3 3.00\n1. Zed 3 3.00\n1. _x  3 3.00\n1. amy 3 3.00\n1. zed 3 3.00\n\nu: 9 (3)\nt: 6 (2)\n"
+  },
+  {
+   "name": "negative totals",
+   "files": {
+    "scores.json": "[{\"name\": \"lo\", \"team\": \"a\", \"points\": [-100, -50]}, {\"name\": \"mid\", \"team\": \"b\", \"points\": [-1]}, {\"name\": \"zero\", \"team\": \"b\", \"points\": [0, 0, 0, 0]}, {\"name\": \"hi\", \"team\": \"a\", \"points\": [7, -2, 0, 0, 0]}]\n"
+   },
+   "stdout": "1. hi      5 1.00\n2. zero    0 0.00\n3. mid    -1 -1.00\n4. lo   -150 -75.00\n\nb: -1 (2)\na: -145 (2)\n"
+  },
+  {
+   "name": "fractions",
+   "files": {
+    "scores.json": "[{\"name\": \"q\", \"team\": \"a\", \"points\": [1, 0, 0, 0]}, {\"name\": \"r\", \"team\": \"a\", \"points\": [1, 0, 0, 0, 0]}, {\"name\": \"s\", \"team\": \"b\", \"points\": [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]}, {\"name\": \"t\", \"team\": \"b\", \"points\": [-1, 0, 0, 0]}, {\"name\": \"u\", \"team\": \"c\", \"points\": [-3, 0, 0, 0, 0, 0, 0, 0, 0, 0]}, {\"name\": \"v\", \"team\": \"c\", \"points\": [1, 2]}]\n"
+   },
+   "stdout": "1. v  3 1.50\n2. q  1 0.25\n3. r  1 0.20\n4. s  1 0.10\n5. t -1 -0.25\n6. u -3 -0.30\n\na: 2 (2)\nb: 0 (2)\nc: 0 (2)\n"
+  },
+  {
+   "name": "ten or more",
+   "files": {
+    "scores.json": "[{\"name\": \"Ada\", \"team\": \"team0\", \"points\": [100]}, {\"name\": \"bo\", \"team\": \"team1\", \"points\": [100]}, {\"name\": \"cy\", \"team\": \"team2\", \"points\": [93]}, {\"name\": \"Dmitri\", \"team\": \"team0\", \"points\": [93]}, {\"name\": \"Eve\", \"team\": \"team1\", \"points\": [86]}, {\"name\": \"fay\", \"team\": \"team2\", \"points\": [86]}, {\"name\": \"Gus\", \"team\": \"team0\", \"points\": [79]}, {\"name\": \"hal\", \"team\": \"team1\", \"points\": [79]}, {\"name\": \"Ines\", \"team\": \"team2\", \"points\": [72]}, {\"name\": \"jo\", \"team\": \"team0\", \"points\": [72]}, {\"name\": \"Kim\", \"team\": \"team1\", \"points\": [65]}, {\"name\": \"lu\", \"team\": \"team2\", \"points\": [65]}, {\"name\": \"Zed\", \"team\": \"team0\", \"points\": [58]}, {\"name\": \"amy\", \"team\": \"team1\", \"points\": [58]}, {\"name\": \"Bartholomew\", \"team\": \"team2\", \"points\": [51]}, {\"name\": \"x\", \"team\": \"team0\", \"points\": [51]}]\n"
+   },
+   "stdout": " 1. Ada         100 100.00\n 1. bo          100 100.00\n 3. Dmitri       93 93.00\n 3. cy           93 93.00\n 5. Eve          86 86.00\n 5. fay          86 86.00\n 7. Gus          79 79.00\n 7. hal          79 79.00\n 9. Ines         72 72.00\n 9. jo           72 72.00\n11. Kim          65 65.00\n11. lu           65 65.00\n13. Zed          58 58.00\n13. amy          58 58.00\n15. Bartholomew  51 51.00\n15. x            51 51.00\n\nteam0: 453 (6)\nteam1: 388 (5)\nteam2: 367 (5)\n"
+  },
+  {
+   "name": "team ties",
+   "files": {
+    "scores.json": "[{\"name\": \"a\", \"team\": \"zeta\", \"points\": [5]}, {\"name\": \"b\", \"team\": \"Alpha\", \"points\": [5]}, {\"name\": \"c\", \"team\": \"beta\", \"points\": [2, 3]}, {\"name\": \"d\", \"team\": \"beta\", \"points\": [0]}, {\"name\": \"e\", \"team\": \"omega\", \"points\": [-5]}, {\"name\": \"f\", \"team\": \"omega\", \"points\": [5]}]\n"
+   },
+   "stdout": "1. a  5 5.00\n1. b  5 5.00\n1. f  5 5.00\n4. c  5 2.50\n5. d  0 0.00\n6. e -5 -5.00\n\nAlpha: 5 (1)\nbeta: 5 (2)\nzeta: 5 (1)\nomega: 0 (2)\n"
+  },
+  {
+   "name": "many",
+   "files": {
+    "scores.json": "[{\"name\": \"P0\", \"team\": \"red\", \"points\": [0, -5, 0, 25, 0, -5, 20, 20, 0, 0]}, {\"name\": \"p01\", \"team\": \"Green\", \"points\": [25, -5, 5, -5, 25, -5, 20, -5, -5, 20]}, {\"name\": \"p02\", \"team\": \"Green\", \"points\": [-5, -5]}, {\"name\": \"P3\", \"team\": \"Green\", \"points\": [5]}, {\"name\": \"p04\", \"team\": \"blue\", \"points\": [0]}, {\"name\": \"p05\", \"team\": \"x\", \"points\": [0, 20]}, {\"name\": \"P6\", \"team\": \"blue\", \"points\": [0, 20, 25, 0, -5, 10, 25, -5, 20, -5]}, {\"name\": \"p07\", \"team\": \"Green\", \"points\": [10, 10, -5, 10, -5]}, {\"name\": \"p08\", \"team\": \"Green\", \"points\": [20, 5]}, {\"name\": \"P9\", \"team\": \"Green\", \"points\": [10, -5]}, {\"name\": \"p10\", \"team\": \"red\", \"points\": [-5, -5, 20, 25, 5, -5, 5, 5, 5, 20]}, {\"name\": \"p11\", \"team\": \"x\", \"points\": [10, 0, 25, 5, 25]}, {\"name\": \"P12\", \"team\": \"x\", \"points\": [10, 25, 5, 0, 10, 10, 20, 5, 25, 10]}, {\"name\": \"p13\", \"team\": \"blue\", \"points\": [0, 5, 10, 20, 0]}, {\"name\": \"p14\", \"team\": \"red\", \"points\": [25, 20, -5, 0]}, {\"name\": \"P15\", \"team\": \"red\", \"points\": [25, 20, 25, 25, 10]}, {\"name\": \"p16\", \"team\": \"x\", \"points\": [5, -5]}, {\"name\": \"p17\", \"team\": \"blue\", \"points\": [5, 0, 10, 5, 0, 20, -5, 5, 10, -5]}, {\"name\": \"P18\", \"team\": \"blue\", \"points\": [5, 20, -5, 20, 20, 25, -5, 10, 25, 10]}, {\"name\": \"p19\", \"team\": \"x\", \"points\": [20, -5, -5, -5, -5, 0, 10, 10, 0, -5]}, {\"name\": \"p20\", \"team\": \"x\", \"points\": [5, 10, -5, 5, 5]}, {\"name\": \"P21\", \"team\": \"red\", \"points\": [20]}, {\"name\": \"p22\", \"team\": \"red\", \"points\": [10, 25, -5, 20, -5]}, {\"name\": \"p23\", \"team\": \"Green\", \"points\": [0, 5, 0, 25]}, {\"name\": \"P24\", \"team\": \"Green\", \"points\": [5, 0, 0, 5]}, {\"name\": \"p25\", \"team\": \"red\", \"points\": [20, 20, 25, 0, 10, 25, 20, 0, 10, 5]}, {\"name\": \"p26\", \"team\": \"red\", \"points\": [5]}, {\"name\": \"P27\", \"team\": \"red\", \"points\": [5]}, {\"name\": \"p28\", \"team\": \"x\", \"points\": [-5]}, {\"name\": \"p29\", \"team\": \"red\", \"points\": [0, 0, 20, -5, 20]}, {\"name\": \"P30\", \"team\": \"Green\", \"points\": [5, -5]}, {\"name\": \"p31\", \"team\": \"x\", \"points\": [-5, 0, -5, 0, -5, 10, 5, 20, 25, 10]}, {\"name\": \"p32\", \"team\": \"Green\", \"points\": [10]}, {\"name\": \"P33\", \"team\": \"x\", \"points\": [0]}, {\"name\": \"p34\", \"team\": \"Green\", \"points\": [5, 10, 10, 25, 25]}, {\"name\": \"p35\", \"team\": \"x\", \"points\": [0, 20, 0, 20, 25, 0, 20, 10, -5, 5]}, {\"name\": \"P36\", \"team\": \"red\", \"points\": [25]}, {\"name\": \"p37\", \"team\": \"red\", \"points\": [10, 5, -5, -5, 25, 25, -5, 0, 0, 10]}, {\"name\": \"p38\", \"team\": \"red\", \"points\": [5, 25, 5, 10, 5, 0, -5, 10, -5, -5]}, {\"name\": \"P39\", \"team\": \"blue\", \"points\": [20, 5]}]\n"
+   },
+   "stdout": " 1. p25 135 13.50\n 2. P18 125 12.50\n 3. P12 120 12.00\n 4. P15 105 21.00\n 5. p35  95 9.50\n 6. P6   85 8.50\n 7. p34  75 15.00\n 8. p01  70 7.00\n 8. p10  70 7.00\n10. p11  65 13.00\n11. p37  60 6.00\n12. P0   55 5.50\n12. p31  55 5.50\n14. p22  45 9.00\n15. p17  45 4.50\n15. p38  45 4.50\n17. p14  40 10.00\n18. p13  35 7.00\n18. p29  35 7.00\n20. p23  30 7.50\n21. P36  25 25.00\n22. P39  25 12.50\n22. p08  25 12.50\n24. P21  20 20.00\n25. p05  20 10.00\n26. p07  20 4.00\n26. p20  20 4.00\n28. p19  15 1.50\n29. p32  10 10.00\n30. P24  10 2.50\n31. P27   5 5.00\n31. P3    5 5.00\n31. p26   5 5.00\n34. P9    5 2.50\n35. P30   0 0.00\n35. P33   0 0.00\n35. p04   0 0.00\n35. p16   0 0.00\n39. p28  -5 -5.00\n40. p02 -10 -5.00\n\nred: 645 (13)\nx: 385 (10)\nblue: 315 (6)\nGreen: 240 (11)\n"
+  }
+ ]
+}

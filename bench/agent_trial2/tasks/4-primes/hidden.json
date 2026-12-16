@@ -1,0 +1,95 @@
+{
+ "cases": [
+  {
+   "name": "N=100",
+   "files": {
+    "limit.txt": "100\n"
+   },
+   "stdout": "primes=25\nlargest=97\ntwins=8\ngap=8 after 89\n"
+  },
+  {
+   "name": "N=0",
+   "files": {
+    "limit.txt": "0\n"
+   },
+   "stdout": "primes=0\n"
+  },
+  {
+   "name": "N=1",
+   "files": {
+    "limit.txt": "1\n"
+   },
+   "stdout": "primes=0\n"
+  },
+  {
+   "name": "N=2",
+   "files": {
+    "limit.txt": "2\n"
+   },
+   "stdout": "primes=1\nlargest=2\ntwins=0\n"
+  },
+  {
+   "name": "N=3",
+   "files": {
+    "limit.txt": "3\n"
+   },
+   "stdout": "primes=2\nlargest=3\ntwins=0\ngap=1 after 2\n"
+  },
+  {
+   "name": "N=4",
+   "files": {
+    "limit.txt": "4\n"
+   },
+   "stdout": "primes=2\nlargest=3\ntwins=0\ngap=1 after 2\n"
+  },
+  {
+   "name": "N=10",
+   "files": {
+    "limit.txt": "10\n"
+   },
+   "stdout": "primes=4\nlargest=7\ntwins=2\ngap=2 after 3\n"
+  },
+  {
+   "name": "N=97",
+   "files": {
+    "limit.txt": "97\n"
+   },
+   "stdout": "primes=25\nlargest=97\ntwins=8\ngap=8 after 89\n"
+  },
+  {
+   "name": "N=1000",
+   "files": {
+    "limit.txt": "1000\n"
+   },
+   "stdout": "primes=168\nlargest=997\ntwins=35\ngap=20 after 887\n"
+  },
+  {
+   "name": "N=65536",
+   "files": {
+    "limit.txt": "65536\n"
+   },
+   "stdout": "primes=6542\nlargest=65521\ntwins=860\ngap=72 after 31397\n"
+  },
+  {
+   "name": "N=1000000",
+   "files": {
+    "limit.txt": "1000000\n"
+   },
+   "stdout": "primes=78498\nlargest=999983\ntwins=8169\ngap=114 after 492113\n"
+  },
+  {
+   "name": "N=2999999",
+   "files": {
+    "limit.txt": "2999999\n"
+   },
+   "stdout": "primes=216816\nlargest=2999999\ntwins=20932\ngap=148 after 2010733\n"
+  },
+  {
+   "name": "N=3000000",
+   "files": {
+    "limit.txt": "3000000\n"
+   },
+   "stdout": "primes=216816\nlargest=2999999\ntwins=20932\ngap=148 after 2010733\n"
+  }
+ ]
+}

@@ -152,9 +152,14 @@ impl LangError {
                 Some(help) => format!(
                     "error: unknown symbol `{sym}`\n  --> {filename}\n   = help: {help}"
                 ),
-                None => format!(
-                    "error: unknown symbol `{sym}`\n  --> {filename}\n   = note: ensure the identifier is declared before use"
-                ),
+                None => match set_in_inner_block(source, sym) {
+                    Some(line) => format!(
+                        "error: unknown symbol `{sym}`\n  --> {filename}\n   = help: `{sym}` gets its value inside an indented block (line {line}) and a name set there ends with that block; give `{sym}` a first value before the block"
+                    ),
+                    None => format!(
+                        "error: unknown symbol `{sym}`\n  --> {filename}\n   = note: ensure the identifier is declared before use"
+                    ),
+                },
             },
             LangError::RuntimeError(msg) | LangError::Raised(msg) => {
                 match crate::hints::hint(self) {
@@ -164,6 +169,18 @@ impl LangError {
             }
         }
     }
+}
+
+/// First line that assigns `name` inside an indented block, for the hint of an unknown name:
+/// the usual cause is a value set in an `if` or loop body and read after it.
+fn set_in_inner_block(source: &str, name: &str) -> Option<usize> {
+    source.lines().enumerate().find_map(|(at, text)| {
+        let rest = text.trim_start().strip_prefix(name)?;
+        let indented = text.starts_with([' ', '\t']);
+        let rest = rest.trim_start();
+        let assigns = rest.starts_with('=') && !rest.starts_with("==");
+        (indented && assigns).then_some(at + 1)
+    })
 }
 
 thread_local! {

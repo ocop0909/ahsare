@@ -20,7 +20,10 @@ fn interpret(src: &str) -> Result<Reference, LangError> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(512 << 20)
-            .spawn_scoped(scope, || interpret_here(src))
+            .spawn_scoped(scope, || {
+                crate::stack::declare_stack(512 << 20);
+                interpret_here(src)
+            })
             .expect("spawn interpreter thread")
             .join()
             .expect("interpreter thread")

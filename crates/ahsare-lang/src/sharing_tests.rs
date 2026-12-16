@@ -3,7 +3,8 @@
 //! its own copy, the secret rules still hold, and the shortcuts for `+=`, `x = x + y` and
 //! indexing give the same results and the same errors as the plain path.
 //!
-//! The expected lines were taken from the interpreter as it was before the change.
+//! The expected lines were taken from the interpreter as it was before the change. One line
+//! changed since: a function that changes a list it is given changes the caller's list (v5).
 
 use super::*;
 
@@ -21,7 +22,8 @@ fn err(src: &str) -> String {
     }
 }
 
-/// Assignment, function arguments, rows taken out of a grid and nested maps.
+/// Assignment, rows taken out of a grid and nested maps; a function's own changes reach
+/// the caller's variable and no other name.
 #[test]
 fn a_copy_never_sees_changes_made_through_another_name() {
     let src = r#"var a = [1, 2, 3]
@@ -54,7 +56,7 @@ print(grid, copy)
         &[
             "[1, 2, 3] [9, 2, 3, 4]",
             "{\"k\": [1, 2]} {\"k\": [1, 2, 3], \"new\": 1}",
-            "[1, 2, 3] [-1, 2, 3, 99]",
+            "[-1, 2, 3, 99] [-1, 2, 3, 99]",
             "[[0, 0], [0, 7]] [5, 0]",
             "[[0, 0], [0, 7]] [[1, 0], [0, 7]]",
         ]
