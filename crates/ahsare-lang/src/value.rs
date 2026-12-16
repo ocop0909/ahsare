@@ -4,6 +4,7 @@ use crate::LangError;
 use ahsare_ast::DimVec;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 /// Runtime value in the Ahsare interpreter.
 #[derive(Clone, PartialEq, Debug)]
@@ -28,21 +29,40 @@ pub enum Value {
         label: String,
     },
     /// Ordered heterogeneous list `[a, b, c]`.
-    List(Vec<Value>),
-    /// Ordered key-value map `{"a": 1}`.
-    Map(BTreeMap<String, Value>),
+    ///
+    /// The items are shared: cloning a list copies a pointer, and the items are copied only
+    /// when a shared list is changed ([`Arc::make_mut`]). Programs still see value semantics.
+    List(Arc<Vec<Value>>),
+    /// Ordered key-value map `{"a": 1}`. Shared and copied on write like [`Value::List`].
+    Map(Arc<BTreeMap<String, Value>>),
     /// Instance of a user-defined `model` / `yapı` struct.
     Model {
         /// Model type name.
         name: String,
-        /// Field values keyed by field name.
-        fields: BTreeMap<String, Value>,
+        /// Field values keyed by field name. Shared and copied on write like [`Value::List`].
+        fields: Arc<BTreeMap<String, Value>>,
     },
     /// Secret-tainted value that cannot be logged, interpolated, or exposed externally.
     Secret(Box<Value>),
 }
 
+/// Takes the contents out of a shared collection, copying them only when another value still
+/// shares them.
+pub(crate) fn unshare<T: Clone>(shared: Arc<T>) -> T {
+    Arc::try_unwrap(shared).unwrap_or_else(|still_shared| (*still_shared).clone())
+}
+
 impl Value {
+    /// Builds a [`Value::List`] from its items.
+    pub fn list(items: Vec<Value>) -> Self {
+        Value::List(Arc::new(items))
+    }
+
+    /// Builds a [`Value::Map`] from its entries.
+    pub fn map(entries: BTreeMap<String, Value>) -> Self {
+        Value::Map(Arc::new(entries))
+    }
+
     /// Returns `true` if the value is directly wrapped in [`Value::Secret`].
     pub fn is_secret(&self) -> bool {
         matches!(self, Value::Secret(_))
@@ -300,7 +320,10 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
 
     match (op, left, right) {
         // String concatenation for `+`
-        ("+", Value::Str(l), Value::Str(r)) => Ok(Value::Str(format!("{l}{r}"))),
+        ("+", Value::Str(mut l), Value::Str(r)) => {
+            l.push_str(&r);
+            Ok(Value::Str(l))
+        }
 
         // Int x Int
         ("+", Value::Int(l), Value::Int(r)) => l

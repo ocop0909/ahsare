@@ -682,7 +682,7 @@ fn huge_range():
         interp
             .eval_fn(
                 "liste_topla",
-                &[Value::List(vec![
+                &[Value::list(vec![
                     Value::Int(3),
                     Value::Int(7),
                     Value::Int(10)
@@ -696,7 +696,7 @@ fn huge_range():
             .eval_fn(
                 "find_first_gt",
                 &[
-                    Value::List(vec![Value::Int(2), Value::Int(9), Value::Int(15)]),
+                    Value::list(vec![Value::Int(2), Value::Int(9), Value::Int(15)]),
                     Value::Int(5)
                 ]
             )
@@ -738,7 +738,7 @@ fn roundtrip():
             assert_eq!(m.get("ratio"), Some(&Value::Float(1.5)));
             assert_eq!(
                 m.get("items"),
-                Some(&Value::List(vec![
+                Some(&Value::list(vec![
                     Value::Int(1),
                     Value::Str("two".into()),
                     Value::Bool(false)
@@ -924,7 +924,7 @@ fn show(p):
     fields.insert("pin".to_string(), Value::Secret(Box::new(Value::Int(1234))));
     let m = Value::Model {
         name: "Creds".to_string(),
-        fields,
+        fields: fields.into(),
     };
     assert_eq!(m.to_string(), "Creds { pin: <secret> }");
     assert!(matches!(
@@ -1951,6 +1951,60 @@ fn quick_reference_runs_as_documented() {
                  print(7 / 2, d[\"k\"] else 0, \"big\" if x > 2 else \"small\", xs where it > 0, count)\n";
     let interp = AhsareInterpreter::from_source(table).expect("table spellings run");
     assert_eq!(interp.logs(), ["3 0 big [1, 3] 1"]);
+}
+
+/// The "Files and JSON" list on the quick reference page, claim by claim.
+#[test]
+fn quick_reference_file_and_json_lines_hold() {
+    let dir = std::env::temp_dir().join(format!("ahsare_quick_ref_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("rows.txt").to_str().unwrap().replace('\\', "/");
+    let missing = dir.join("none.txt").to_str().unwrap().replace('\\', "/");
+    let src = format!(
+        r#"fn load(name) uses FS:
+    return file_read(name)
+fn total(name) uses FS:
+    var sum = 0
+    for line in load(name).lines:
+        sum += int(line.split(",")[1])
+    return sum
+print(file_write("{file}", "a,1\nb,2\n"))
+text = file_read("{file}")
+print(text.lines, "x  y z".split, total("{file}"))
+try:
+    file_read("{missing}")
+except e:
+    print("no file")
+m = json_decode('{{"n": [1, 2.5, "s", true, null]}}')
+print(type(m), [type(v) for v in m["n"]])
+print(json_encode(m), m.contains("k"), m["k"] else 0)
+"#
+    );
+    let interp = AhsareInterpreter::from_source(&src).expect("file and JSON lines run");
+    assert_eq!(
+        interp.logs(),
+        [
+            "true",
+            r#"["a,1", "b,2"] ["x", "y", "z"] 3"#,
+            "no file",
+            r#"Map ["Int", "Float", "String", "Bool", "Unit"]"#,
+            r#"{"n":[1,2.5,"s",true,null]} false 0"#,
+        ]
+    );
+    // `else` does not catch a missing file, and a caller must also say `uses FS`.
+    let with_else = format!("x = file_read(\"{missing}\") else \"\"\n");
+    assert!(stops_with(&with_else).contains("file_read failed"));
+    let no_fs = "fn load(name) uses FS:\n    return file_read(name)\nfn first(name):\n    return load(name)\nfirst(\"x\")\n";
+    assert!(stops_with(no_fs).contains("FS"));
+    assert!(stops_with("m = {\"a\": 1}\nm[\"k\"]\n").contains("not found"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn stops_with(src: &str) -> String {
+    match AhsareInterpreter::from_source(src) {
+        Ok(interp) => panic!("expected an error, got output {:?}\n{src}", interp.logs()),
+        Err(e) => e.to_string(),
+    }
 }
 
 /// Runs the `ahsare` and `ahsare-reject` blocks of a Markdown document; returns their counts.

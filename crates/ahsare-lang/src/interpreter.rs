@@ -8,11 +8,12 @@ use crate::parser::parse;
 use crate::stdlib;
 use crate::tracer::{format_trace_value, TraceEvent, MAX_TRACE_EVENTS};
 use crate::ui::UiNode;
-use crate::value::{eval_arith, eval_cmp, eval_neg, eval_not, Value};
+use crate::value::{eval_arith, eval_cmp, eval_neg, eval_not, unshare, Value};
 use crate::LangError;
 use ahsare_ast::{AstModule, CapabilityMask, NodeHash};
 use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 // The shared execution profile (see `limits.rs`). The expression-nesting limit bounds native
@@ -63,6 +64,12 @@ pub struct AhsareInterpreter {
     ui_actions: Vec<ButtonAction>,
     trace_events: Option<Vec<TraceEvent>>,
     eval_depth: usize,
+    /// The program's functions by name, shared so that a call does not copy the declaration.
+    fn_table: HashMap<String, Arc<FnDecl>>,
+    /// `false` until this interpreter has evaluated a `secret` expression or been handed a
+    /// secret by its host. Until then no value can hold a secret, so the library skips the
+    /// search for one inside each argument (which visits every element of a collection).
+    secrets_seen: bool,
 }
 
 impl AhsareInterpreter {
@@ -117,6 +124,8 @@ impl AhsareInterpreter {
             ui_actions: Vec::new(),
             trace_events: if enable_trace { Some(Vec::new()) } else { None },
             eval_depth: 0,
+            fn_table: HashMap::new(),
+            secrets_seen: false,
         }
     }
 
@@ -130,7 +139,7 @@ impl AhsareInterpreter {
         let views = program.views.clone();
         let models = program.models.clone();
         let top_stmts = program.top_stmts.clone();
-        interp.program = program;
+        interp.install_program(program);
 
         let host_ctx = ExecCtx::host();
         for g in &globals {
@@ -175,7 +184,7 @@ impl AhsareInterpreter {
         let globals = new_program.globals.clone();
         let views = new_program.views.clone();
         let models = new_program.models.clone();
-        let old_program = std::mem::replace(&mut self.program, new_program);
+        let old_program = self.install_program(new_program);
         let old_vars = std::mem::take(&mut self.vars);
 
         match self.init_reloaded_state(&globals, &views, &models, &old_vars) {
@@ -184,11 +193,23 @@ impl AhsareInterpreter {
                 Ok(())
             }
             Err(e) => {
-                self.program = old_program;
+                self.install_program(old_program);
                 self.vars = old_vars;
                 Err(e)
             }
         }
+    }
+
+    /// Makes `program` the running program and returns the one it replaces.
+    fn install_program(&mut self, program: Program) -> Program {
+        self.fn_table.clear();
+        for func in &program.functions {
+            // As with a linear search, the first declaration of a name is the one called.
+            self.fn_table
+                .entry(func.name.clone())
+                .or_insert_with(|| Arc::new(func.clone()));
+        }
+        std::mem::replace(&mut self.program, program)
     }
 
     /// Builds `self.vars` for a hot-reloaded program: live values are kept for globals that
@@ -235,6 +256,9 @@ impl AhsareInterpreter {
 
     /// Invokes a top-level Ahsare function by name with the supplied arguments.
     pub fn eval_fn(&mut self, name: &str, args: &[Value]) -> Result<Value, LangError> {
+        if !self.secrets_seen && args.iter().any(Value::contains_secret) {
+            self.secrets_seen = true;
+        }
         self.eval_fn_depth(name, args, 0, ExecCtx::host())
     }
 
@@ -318,7 +342,7 @@ impl AhsareInterpreter {
     }
 
     pub(crate) fn has_fn(&self, name: &str) -> bool {
-        self.program.functions.iter().any(|f| f.name == name)
+        self.fn_table.contains_key(name)
     }
 
     pub(crate) fn first_fn_name(&self) -> Option<&str> {
@@ -347,10 +371,8 @@ impl AhsareInterpreter {
         }
 
         let func = self
-            .program
-            .functions
-            .iter()
-            .find(|f| f.name == name)
+            .fn_table
+            .get(name)
             .cloned()
             .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))?;
 
@@ -673,6 +695,23 @@ impl AhsareInterpreter {
                 Ok(ControlFlow::Continue(None))
             }
             Stmt::Assign { name, value, .. } => {
+                // `s = s + more` grows `s` in place when evaluating `more` cannot touch `s`
+                // (it calls nothing), instead of copying `s` on every pass of a loop.
+                if let Expr::Binary {
+                    op: BinOp::Add,
+                    left,
+                    right,
+                    ..
+                } = value
+                {
+                    if matches!(left.as_ref(), Expr::Var(l, _) if l == name)
+                        && is_call_free(right)
+                        && self.var_mut(name, scopes).is_some()
+                    {
+                        let rhs = self.eval_expr_ctx(right, scopes, depth, ctx)?;
+                        return self.add_to_var(name, rhs, scopes);
+                    }
+                }
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
                 self.assign_var(name, val, scopes)?;
                 Ok(ControlFlow::Continue(None))
@@ -681,6 +720,9 @@ impl AhsareInterpreter {
                 name, op, value, ..
             } => {
                 let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+                if *op == CompoundOp::AddAssign {
+                    return self.add_to_var(name, rhs, scopes);
+                }
                 let lhs = self.lookup_var(name, scopes, None)?;
                 let op_str = op.bin_op().as_str();
                 let updated = eval_arith(op_str, lhs, rhs)?;
@@ -792,6 +834,9 @@ impl AhsareInterpreter {
         let insert_if_missing = op.is_none();
         self.mutate_place(&root, &steps, scopes, insert_if_missing, |slot| {
             if let Some(cop) = op {
+                if cop == CompoundOp::AddAssign && append_in_place(slot, &rhs) {
+                    return Ok(());
+                }
                 let op_str = cop.bin_op().as_str();
                 *slot = eval_arith(op_str, slot.clone(), rhs)?;
             } else {
@@ -819,6 +864,9 @@ impl AhsareInterpreter {
         steps.push(PlaceStep::Field(field.to_string()));
         self.mutate_place(&root, &steps, scopes, false, |slot| {
             if let Some(cop) = op {
+                if cop == CompoundOp::AddAssign && append_in_place(slot, &rhs) {
+                    return Ok(());
+                }
                 let op_str = cop.bin_op().as_str();
                 *slot = eval_arith(op_str, slot.clone(), rhs)?;
             } else {
@@ -902,15 +950,21 @@ impl AhsareInterpreter {
         }
 
         let iter_val = self.eval_expr_ctx(iter, scopes, depth, ctx)?;
-        let items = stdlib::iteration_items(iter_val)?;
-        for (iterations, item) in items.into_iter().enumerate() {
+        // A list is walked in place: the loop holds the items as they were when it started,
+        // and a body that changes the list gets its own copy (so the loop still visits the
+        // original items, as before).
+        let items = match iter_val {
+            Value::List(items) => items,
+            other => Arc::new(stdlib::iteration_items(other)?),
+        };
+        for (iterations, item) in items.iter().enumerate() {
             if iterations >= MAX_LOOP_ITERATIONS {
                 return Err(LangError::RuntimeError(format!(
                     "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
                 )));
             }
             let mut frame = HashMap::new();
-            frame.insert(var.to_string(), item);
+            frame.insert(var.to_string(), item.clone());
             scopes.push(frame);
             let cf = self.exec_stmts(body, scopes, depth, ctx)?;
             scopes.pop();
@@ -1029,6 +1083,7 @@ impl AhsareInterpreter {
                     depth,
                     ctx,
                 )?;
+                self.secrets_seen = true;
                 if inner.is_secret() {
                     Ok(inner)
                 } else {
@@ -1101,6 +1156,25 @@ impl AhsareInterpreter {
                 ctx,
             ),
             Expr::Index { target, index, .. } => {
+                // `name[index]` reads the element where it is stored when evaluating the index
+                // cannot change `name` (it calls nothing); a String is then not copied.
+                if let Expr::Var(name, _) = target.as_ref() {
+                    if is_call_free(index) && self.var_ref(name, scopes, globals_override).is_some()
+                    {
+                        let idx = self.eval_expr_inner(
+                            index,
+                            scopes,
+                            globals_override,
+                            models_override,
+                            depth,
+                            ctx,
+                        )?;
+                        return match self.var_ref(name, scopes, globals_override) {
+                            Some(tgt) => eval_index(tgt, idx),
+                            None => Err(LangError::UnknownSymbol(name.clone())),
+                        };
+                    }
+                }
                 let tgt = self.eval_expr_inner(
                     target,
                     scopes,
@@ -1117,7 +1191,7 @@ impl AhsareInterpreter {
                     depth,
                     ctx,
                 )?;
-                eval_index(tgt, idx)
+                eval_index(&tgt, idx)
             }
             Expr::FieldAccess { target, field, .. } => {
                 let tgt = self.eval_expr_inner(
@@ -1128,7 +1202,7 @@ impl AhsareInterpreter {
                     depth,
                     ctx,
                 )?;
-                field_of(tgt, field)
+                field_of(&tgt, field)
             }
             Expr::MethodCall {
                 target,
@@ -1294,7 +1368,7 @@ impl AhsareInterpreter {
                 ctx,
             )?);
         }
-        Ok(Value::List(out))
+        Ok(Value::list(out))
     }
 
     #[inline(never)]
@@ -1331,7 +1405,7 @@ impl AhsareInterpreter {
                 let width = Value::Int(parts.vars.len() as i64);
                 let unpacked = stdlib::call_function(stdlib::UNPACK_FN, &[element, width])?;
                 if let Some(Value::List(values)) = unpacked {
-                    for (name, value) in parts.vars.iter().zip(values) {
+                    for (name, value) in parts.vars.iter().zip(unshare(values)) {
                         frame.insert(name.clone(), value);
                     }
                 }
@@ -1368,7 +1442,7 @@ impl AhsareInterpreter {
                 out.push(value);
             }
         }
-        Ok(Value::List(out))
+        Ok(Value::list(out))
     }
 
     #[inline(never)]
@@ -1403,7 +1477,7 @@ impl AhsareInterpreter {
             )?;
             map.insert(k, v);
         }
-        Ok(Value::Map(map))
+        Ok(Value::map(map))
     }
 
     #[inline(never)]
@@ -1440,7 +1514,7 @@ impl AhsareInterpreter {
             )));
         }
         let items = (s..e).map(Value::Int).collect();
-        Ok(Value::List(items))
+        Ok(Value::list(items))
     }
 
     #[inline(never)]
@@ -1521,7 +1595,8 @@ impl AhsareInterpreter {
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
         let models = models_override.unwrap_or(&self.program.models);
-        let model_order = if self.program.functions.iter().any(|f| f.name == name) {
+        let is_user_fn = self.fn_table.contains_key(name);
+        let model_order = if is_user_fn || models.is_empty() {
             None
         } else {
             models
@@ -1541,6 +1616,18 @@ impl AhsareInterpreter {
                 ctx,
             );
         }
+        // `len(name)` / `name.len` on a stored collection or String: no copy of the value, and
+        // no search for secrets inside it while none exists.
+        if name == "len" && !is_user_fn && !self.secrets_seen {
+            if let [Expr::Var(var, _)] = args {
+                match self.var_ref(var, scopes, globals_override) {
+                    Some(Value::List(items)) => return Ok(Value::Int(items.len() as i64)),
+                    Some(Value::Map(map)) => return Ok(Value::Int(map.len() as i64)),
+                    Some(Value::Str(s)) => return Ok(Value::Int(stdlib::char_len(s) as i64)),
+                    _ => {}
+                }
+            }
+        }
         let mut eval_args = Vec::with_capacity(args.len());
         for arg in args {
             eval_args.push(self.eval_expr_inner(
@@ -1552,8 +1639,7 @@ impl AhsareInterpreter {
                 ctx,
             )?);
         }
-        let user_shadows_stdlib = stdlib::is_stdlib_function(name)
-            && self.program.functions.iter().any(|f| f.name == name);
+        let user_shadows_stdlib = is_user_fn && stdlib::is_stdlib_function(name);
         if !user_shadows_stdlib {
             if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
                 return Ok(res);
@@ -1628,7 +1714,7 @@ impl AhsareInterpreter {
 
         Ok(Value::Model {
             name: model.name,
-            fields,
+            fields: Arc::new(fields),
         })
     }
 
@@ -1696,16 +1782,27 @@ impl AhsareInterpreter {
                     Value::List(items) => {
                         let i = extract_list_index(idx_val)?;
                         let pos = stdlib::resolve_index(i, items.len(), "List")?;
-                        curr = &mut items[pos];
+                        // Copies the items only when another value still shares them.
+                        curr = &mut Arc::make_mut(items)[pos];
                     }
                     Value::Map(map) => {
-                        let key = extract_map_key_ref(idx_val)?;
+                        let key = extract_map_key_str(idx_val)?;
                         if is_last && insert_last_map_key {
-                            curr = map.entry(key).or_insert(Value::Unit);
+                            let map = Arc::make_mut(map);
+                            // An existing key keeps its allocation; only a new key is copied.
+                            if !map.contains_key(key) {
+                                map.insert(key.to_string(), Value::Unit);
+                            }
+                            curr = map.get_mut(key).expect("key was just ensured");
                         } else {
-                            curr = map.get_mut(&key).ok_or_else(|| {
-                                LangError::RuntimeError(format!("Key `{key}` not found in map"))
-                            })?;
+                            if !map.contains_key(key) {
+                                return Err(LangError::RuntimeError(format!(
+                                    "Key `{key}` not found in map"
+                                )));
+                            }
+                            curr = Arc::make_mut(map)
+                                .get_mut(key)
+                                .expect("key was just checked");
                         }
                     }
                     Value::Secret(_) => {
@@ -1723,11 +1820,14 @@ impl AhsareInterpreter {
                 PlaceStep::Field(field_name) => match curr {
                     Value::Model { name, fields } => {
                         let m_name = name.clone();
-                        curr = fields.get_mut(field_name).ok_or_else(|| {
-                            LangError::RuntimeError(format!(
+                        if !fields.contains_key(field_name) {
+                            return Err(LangError::RuntimeError(format!(
                                 "Model `{m_name}` has no field `{field_name}`"
-                            ))
-                        })?;
+                            )));
+                        }
+                        curr = Arc::make_mut(fields)
+                            .get_mut(field_name)
+                            .expect("field was just checked");
                     }
                     Value::Secret(_) => {
                         return Err(LangError::SecretLeak(
@@ -1809,7 +1909,7 @@ impl AhsareInterpreter {
                 check_arity(1)?;
                 let table_name = extract_str_arg(&args[0], "table_all")?;
                 let rows = self.tables.get(table_name).cloned().unwrap_or_default();
-                Ok(Some(Value::List(rows)))
+                Ok(Some(Value::list(rows)))
             }
             "table_count" => {
                 check_arity(1)?;
@@ -1836,7 +1936,7 @@ impl AhsareInterpreter {
                 })?;
                 Ok(Some(Value::Bool(true)))
             }
-            _ => stdlib::call_function(name, args),
+            _ => stdlib::call_function_checked(name, args, self.secrets_seen),
         }
     }
 
@@ -1861,6 +1961,59 @@ impl AhsareInterpreter {
             return Ok(val.clone());
         }
         Err(LangError::UnknownSymbol(name.to_string()))
+    }
+
+    /// The stored value of a variable, found in the same order as [`Self::lookup_var`].
+    fn var_ref<'v>(
+        &'v self,
+        name: &str,
+        scopes: &'v [HashMap<String, Value>],
+        globals_override: Option<&'v BTreeMap<String, Value>>,
+    ) -> Option<&'v Value> {
+        for frame in scopes.iter().rev() {
+            if let Some(val) = frame.get(name) {
+                return Some(val);
+            }
+        }
+        if globals_override.is_none() {
+            if let Some(val) = self.script.get(name) {
+                return Some(val);
+            }
+        }
+        globals_override.unwrap_or(&self.vars).get(name)
+    }
+
+    /// The slot [`Self::assign_var`] would write to.
+    fn var_mut<'v>(
+        &'v mut self,
+        name: &str,
+        scopes: &'v mut [HashMap<String, Value>],
+    ) -> Option<&'v mut Value> {
+        for frame in scopes.iter_mut().rev() {
+            if let Some(slot) = frame.get_mut(name) {
+                return Some(slot);
+            }
+        }
+        if let Some(slot) = self.script.get_mut(name) {
+            return Some(slot);
+        }
+        self.vars.get_mut(name)
+    }
+
+    /// `name += rhs`: a String or List grows in place; anything else is `name = name + rhs`.
+    fn add_to_var(
+        &mut self,
+        name: &str,
+        rhs: Value,
+        scopes: &mut [HashMap<String, Value>],
+    ) -> Result<ControlFlow, LangError> {
+        let slot = self
+            .var_mut(name, scopes)
+            .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))?;
+        if !append_in_place(slot, &rhs) {
+            *slot = eval_arith("+", slot.clone(), rhs)?;
+        }
+        Ok(ControlFlow::Continue(None))
     }
 
     fn assign_var(
@@ -1927,8 +2080,13 @@ fn extract_map_key(val: Value) -> Result<String, LangError> {
 }
 
 fn extract_map_key_ref(val: &Value) -> Result<String, LangError> {
+    extract_map_key_str(val).map(str::to_string)
+}
+
+/// The key a value names, without copying it.
+fn extract_map_key_str(val: &Value) -> Result<&str, LangError> {
     match val {
-        Value::Str(s) => Ok(s.clone()),
+        Value::Str(s) => Ok(s.as_str()),
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot use secret value as map key".into(),
         )),
@@ -1962,7 +2120,65 @@ fn enforce_fs_cap(ctx: ExecCtx<'_>) -> Result<(), LangError> {
     Ok(())
 }
 
-fn eval_index(target: Value, index: Value) -> Result<Value, LangError> {
+/// `left += right` done inside `left` when both are Strings or both are Lists, with the result
+/// `left + right` would give. `false` (and `left` untouched) for every other pair, and for a
+/// list that would pass the length limit, which the caller's `+` then reports.
+fn append_in_place(left: &mut Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Str(l), Value::Str(r)) => {
+            l.push_str(r);
+            true
+        }
+        (Value::List(l), Value::List(r))
+            if l.len().saturating_add(r.len()) <= stdlib::MAX_BUILT_LEN =>
+        {
+            Arc::make_mut(l).extend(r.iter().cloned());
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `true` when evaluating `expr` runs no function, method, model initializer, comprehension,
+/// `print` or `secret`, so that it cannot change any variable.
+fn is_call_free(expr: &Expr) -> bool {
+    match expr {
+        Expr::IntLit(..)
+        | Expr::FloatLit(..)
+        | Expr::BoolLit(..)
+        | Expr::StrLit(..)
+        | Expr::UnitLit(..)
+        | Expr::QtyLit { .. }
+        | Expr::Var(..) => true,
+        Expr::StrInterp(parts, _) => parts.iter().all(|part| match part {
+            InterpPart::Lit(_) => true,
+            InterpPart::Expr(inner) => is_call_free(inner),
+        }),
+        Expr::Unary { expr, .. } => is_call_free(expr),
+        Expr::Binary { left, right, .. } => is_call_free(left) && is_call_free(right),
+        Expr::ListLit(items, _) => items.iter().all(is_call_free),
+        Expr::MapLit(entries, _) => entries
+            .iter()
+            .all(|(k, v)| is_call_free(k) && is_call_free(v)),
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => is_call_free(cond) && is_call_free(then_expr) && is_call_free(else_expr),
+        Expr::Range { start, end, .. } => is_call_free(start) && is_call_free(end),
+        Expr::Index { target, index, .. } => is_call_free(target) && is_call_free(index),
+        Expr::FieldAccess { target, .. } => is_call_free(target),
+        Expr::Call { .. }
+        | Expr::MethodCall { .. }
+        | Expr::ModelInit { .. }
+        | Expr::ListComp { .. }
+        | Expr::Print { .. }
+        | Expr::Secret { .. } => false,
+    }
+}
+
+fn eval_index(target: &Value, index: Value) -> Result<Value, LangError> {
     match target {
         Value::List(items) => {
             let i = extract_list_index(&index)?;
@@ -1971,6 +2187,11 @@ fn eval_index(target: Value, index: Value) -> Result<Value, LangError> {
         }
         Value::Str(s) => {
             let i = extract_list_index(&index)?;
+            if s.is_ascii() {
+                // One byte per character: no walk over the text.
+                let pos = stdlib::resolve_index(i, s.len(), "String")?;
+                return Ok(Value::Str(char::from(s.as_bytes()[pos]).to_string()));
+            }
             let len = s.chars().count();
             let pos = stdlib::resolve_index(i, len, "String")?;
             Ok(Value::Str(
@@ -1988,7 +2209,7 @@ fn eval_index(target: Value, index: Value) -> Result<Value, LangError> {
         )),
         other => Err(LangError::RuntimeError(format!(
             "Cannot index into {}",
-            crate::stdlib::type_name(&other)
+            crate::stdlib::type_name(other)
         ))),
     }
 }
@@ -2028,7 +2249,7 @@ fn eval_method_call(target: Value, method: &str, args: Vec<Value>) -> Result<Val
             }
             "keys" => {
                 check_arity(0)?;
-                Ok(Value::List(map.into_keys().map(Value::Str).collect()))
+                Ok(Value::list(map.keys().cloned().map(Value::Str).collect()))
             }
             "contains" => {
                 check_arity(1)?;
@@ -2066,7 +2287,7 @@ fn eval_method_call(target: Value, method: &str, args: Vec<Value>) -> Result<Val
                 } else {
                     s.split(sep).map(|p| Value::Str(p.to_string())).collect()
                 };
-                Ok(Value::List(parts))
+                Ok(Value::list(parts))
             }
             "contains" => {
                 check_arity(1)?;
@@ -2148,21 +2369,21 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
         }
         Value::List(items) => {
             let mut arr = Vec::with_capacity(items.len());
-            for item in items {
+            for item in items.iter() {
                 arr.push(value_to_json(item)?);
             }
             Ok(serde_json::Value::Array(arr))
         }
         Value::Map(map) => {
             let mut obj = serde_json::Map::new();
-            for (k, v) in map {
+            for (k, v) in map.iter() {
                 obj.insert(k.clone(), value_to_json(v)?);
             }
             Ok(serde_json::Value::Object(obj))
         }
         Value::Model { fields, .. } => {
             let mut obj = serde_json::Map::new();
-            for (k, v) in fields {
+            for (k, v) in fields.iter() {
                 obj.insert(k.clone(), value_to_json(v)?);
             }
             Ok(serde_json::Value::Object(obj))
@@ -2268,7 +2489,7 @@ fn eval_tensor_t158_bench(
         Value::Str(active_simd_backend().to_string()),
     );
 
-    Ok(Value::Map(result))
+    Ok(Value::map(result))
 }
 
 /// The pieces of a `[item for vars in iter if cond]` comprehension.
@@ -2281,25 +2502,26 @@ struct ListCompParts<'e> {
 
 /// `true` for expressions `resolve_place` can turn into a mutable location.
 /// `value.field`: a model field, a map key, or on a list the field of every element.
-fn field_of(value: Value, field: &str) -> Result<Value, LangError> {
+fn field_of(value: &Value, field: &str) -> Result<Value, LangError> {
     match value {
-        Value::Model { name, mut fields } => fields.remove(field).ok_or_else(|| {
+        Value::Model { name, fields } => fields.get(field).cloned().ok_or_else(|| {
             LangError::RuntimeError(format!("Model `{name}` has no field `{field}`"))
         }),
-        Value::Map(mut map) => map
-            .remove(field)
+        Value::Map(map) => map
+            .get(field)
+            .cloned()
             .ok_or_else(|| LangError::RuntimeError(format!("Key `{field}` not found in map"))),
         Value::List(items) => items
-            .into_iter()
+            .iter()
             .map(|item| field_of(item, field))
             .collect::<Result<Vec<_>, _>>()
-            .map(Value::List),
+            .map(Value::list),
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot access field on a secret value".into(),
         )),
         other => Err(LangError::RuntimeError(format!(
             "Cannot access field `{field}` on {}",
-            crate::stdlib::type_name(&other)
+            crate::stdlib::type_name(other)
         ))),
     }
 }

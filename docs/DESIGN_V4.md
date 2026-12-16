@@ -103,6 +103,24 @@ How to read them:
 - A value followed by `//` and only a number (`x // 2`) is now an error. As a comment it was legal before.
 - Programs that relied on the loop limit of 100000 to stop now run ten times longer before they stop.
 
+## Shared collections
+
+Added after 0.4.0-alpha.6. It changes how fast programs run, not what they print.
+
+**What was slow.** A list or a map was copied in full every time a program read its variable. `m[k]`, `xs[i]`, `xs.len`, `m[k] else 0` and passing a collection to a function each copied the whole collection, so a loop over n items did n * n work. Counting 20000 keys in a map took 76 seconds. Every built-in also searched all of its arguments for secrets on every call, which made `len(xs)` as slow as a copy.
+
+**What changed.** Lists, maps and model fields are shared inside the interpreter, and a copy is made only when a holder that is not the only one changes the value. A program cannot tell: `b = a` followed by `b.push(1)` still leaves `a` alone, and a function still cannot change its caller's list. Reads of `xs[i]` and `m[k]` look at the variable in place. `x += y` and `x = x + y` on a list or a string add to it in place when nobody else holds it. Built-ins skip the search for secrets until the program has made a secret or the host has passed one in; from then on every call is checked as before. Functions are found by name in a table, and indexing an ASCII string does not walk the text.
+
+**Measured.** [bench/collections](../bench/collections/README.md) has the programs and the table: the map loop went from 76 s to 0.06 s, a 300 x 300 grid from 153 s to 0.08 s. On loops of this kind the interpreter is now two to four times slower than CPython, where it was thousands of times slower.
+
+**Not fixed.** `xs = add(xs, v)`, where the function changes the list it was given and returns it, still copies the list once per call. Indexing a string that holds non-ASCII letters still walks the text to the position.
+
+**For Rust hosts.** `Value::List`, `Value::Map` and the fields of `Value::Model` now hold an `Arc`. `Value::list(vec)` and `Value::map(map)` build them.
+
+**Tests.** `sharing_tests.rs` holds the cases that would show a shared value leaking between names, the secret rules, and a size test that fails if a read copies the collection again.
+
+The quick reference gained two JSON lines in its program and a short "Files and JSON" list (4060 to 5034 characters), because sessions without those lines spent most of their extra steps finding them out. `quick_reference_file_and_json_lines_hold` tests each line of the list.
+
 ## Open decisions
 
 - **Turkish words.** `kır`, `devam` and `geç` were chosen for `break`, `continue` and `pass`.

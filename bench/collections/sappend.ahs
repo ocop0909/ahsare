@@ -1,0 +1,4 @@
+s = ""
+for i in 0..100000:
+    s += "ab"
+print(s.len)

@@ -1,0 +1,11 @@
+model Bag:
+    items: List = []
+    n: Int = 0
+b = Bag()
+for i in 0..20000:
+    b.items.push(i)
+    b.n += 1
+s = 0
+for i in 0..20000:
+    s += b.items[i]
+print(s, b.n)

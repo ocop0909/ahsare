@@ -8,8 +8,9 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use crate::value::{eval_arith, eval_cmp, Value};
+use crate::value::{eval_arith, eval_cmp, unshare, Value};
 use crate::LangError;
 
 /// Standard-library function names. Unlike the core built-ins, a program may define its own
@@ -104,6 +105,15 @@ fn expect_arity(what: &str, args: &[Value], expected: usize) -> Result<(), LangE
     Ok(())
 }
 
+/// The number of characters in `s`; an all-ASCII text is not walked character by character.
+pub(crate) fn char_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
+}
+
 fn check_len(len: usize, what: &str) -> Result<(), LangError> {
     if len > MAX_BUILT_LEN {
         return Err(err(format!(
@@ -173,9 +183,9 @@ fn slice_bounds(start: &Value, end: &Value, len: usize) -> Result<(usize, usize)
 /// string or the keys of a map (in sorted order).
 pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
     match v {
-        Value::List(items) => Ok(items),
+        Value::List(items) => Ok(unshare(items)),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
-        Value::Map(map) => Ok(map.into_keys().map(Value::Str).collect()),
+        Value::Map(map) => Ok(map.keys().cloned().map(Value::Str).collect()),
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot iterate over a secret value".into(),
         )),
@@ -683,12 +693,23 @@ fn int_power(mut base: i64, mut exponent: i64) -> Result<i64, LangError> {
 
 /// Calls a standard-library function; `Ok(None)` if `name` is not one of them.
 pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>, LangError> {
+    call_function_checked(name, args, true)
+}
+
+/// [`call_function`] for a caller that knows whether any value can hold a secret yet. With
+/// `may_hold_secrets` false the arguments are not searched for one: the search visits every
+/// element of a collection, which would make `len(xs)` cost as much as reading all of `xs`.
+pub(crate) fn call_function_checked(
+    name: &str,
+    args: &[Value],
+    may_hold_secrets: bool,
+) -> Result<Option<Value>, LangError> {
     if !is_stdlib_function(name) {
         return Ok(None);
     }
-    let all: Vec<&Value> = args.iter().collect();
     // Unpacking only checks the list's length; secret elements pass through still sealed.
-    if name != UNPACK_FN {
+    if may_hold_secrets && name != UNPACK_FN {
+        let all: Vec<&Value> = args.iter().collect();
         reject_secrets(name, &all)?;
     }
     let value = match name {
@@ -696,7 +717,7 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
             expect_arity(name, args, 1)?;
             match &args[0] {
                 Value::List(items) => Value::Int(items.len() as i64),
-                Value::Str(s) => Value::Int(s.chars().count() as i64),
+                Value::Str(s) => Value::Int(char_len(s) as i64),
                 Value::Map(map) => Value::Int(map.len() as i64),
                 other => return Err(err(format!("`len` of a {} value", type_name(other)))),
             }
@@ -706,7 +727,7 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
             match &args[0] {
                 Value::List(items) => {
                     let mut total = Value::Int(0);
-                    for item in items {
+                    for item in items.iter() {
                         total = eval_arith("+", total, item.clone())?;
                     }
                     total
@@ -721,12 +742,12 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
         }
         "sorted" => {
             expect_arity(name, args, 1)?;
-            Value::List(sorted_values(iteration_items(args[0].clone())?, name)?)
+            Value::list(sorted_values(iteration_items(args[0].clone())?, name)?)
         }
         "reversed" => {
             expect_arity(name, args, 1)?;
             match &args[0] {
-                Value::List(items) => Value::List(items.iter().rev().cloned().collect()),
+                Value::List(items) => Value::list(items.iter().rev().cloned().collect()),
                 Value::Str(s) => Value::Str(s.chars().rev().collect()),
                 other => {
                     return Err(err(format!(
@@ -855,7 +876,7 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
         "digits" => {
             expect_arity(name, args, 1)?;
             match &args[0] {
-                Value::Int(n) => Value::List(
+                Value::Int(n) => Value::list(
                     n.unsigned_abs()
                         .to_string()
                         .bytes()
@@ -896,9 +917,9 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
         PAIRS_FN => {
             expect_arity(name, args, 1)?;
             match &args[0] {
-                Value::Map(map) => Value::List(
+                Value::Map(map) => Value::list(
                     map.iter()
-                        .map(|(k, v)| Value::List(vec![Value::Str(k.clone()), v.clone()]))
+                        .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
                         .collect(),
                 ),
                 other => other.clone(),
@@ -917,26 +938,26 @@ pub(crate) fn call_function(name: &str, args: &[Value]) -> Result<Option<Value>,
                     *n += 1;
                 }
             }
-            Value::Map(out)
+            Value::map(out)
         }
         "zip" => {
             expect_arity(name, args, 2)?;
             let left = iteration_items(args[0].clone())?;
             let right = iteration_items(args[1].clone())?;
-            Value::List(
+            Value::list(
                 left.into_iter()
                     .zip(right)
-                    .map(|(l, r)| Value::List(vec![l, r]))
+                    .map(|(l, r)| Value::list(vec![l, r]))
                     .collect(),
             )
         }
         "enumerate" => {
             expect_arity(name, args, 1)?;
-            Value::List(
+            Value::list(
                 iteration_items(args[0].clone())?
                     .into_iter()
                     .enumerate()
-                    .map(|(i, v)| Value::List(vec![Value::Int(i as i64), v]))
+                    .map(|(i, v)| Value::list(vec![Value::Int(i as i64), v]))
                     .collect(),
             )
         }
@@ -1068,7 +1089,7 @@ fn parse_csv(text: &str) -> Result<Value, LangError> {
         .enumerate()
         .filter(|(_, l)| !l.is_empty());
     let Some((_, header_line)) = lines.next() else {
-        return Ok(Value::List(Vec::new()));
+        return Ok(Value::list(Vec::new()));
     };
     let header: Vec<String> = csv_split(header_line, 1)?
         .into_iter()
@@ -1095,10 +1116,10 @@ fn parse_csv(text: &str) -> Result<Value, LangError> {
             .cloned()
             .zip(cells.iter().map(|(c, q)| csv_cell(c, *q)))
             .collect();
-        rows.push(Value::Map(row));
+        rows.push(Value::map(row));
         check_len(rows.len(), "csv")?;
     }
-    Ok(Value::List(rows))
+    Ok(Value::list(rows))
 }
 
 /// `a @ b` / `matmul(a, b)`: product of two matrices given as lists of equal-length rows.
@@ -1150,9 +1171,9 @@ fn matmul(a: &Value, b: &Value) -> Result<Value, LangError> {
             }
             cells.push(acc);
         }
-        out.push(Value::List(cells));
+        out.push(Value::list(cells));
     }
-    Ok(Value::List(out))
+    Ok(Value::list(out))
 }
 
 pub(crate) fn call_method(
@@ -1196,12 +1217,12 @@ pub(crate) fn call_method(
             let bounds: Vec<&Value> = args.iter().collect();
             reject_secrets(&what, &bounds)?;
             let (s, e) = slice_bounds(&args[0], &args[1], items.len())?;
-            Value::List(items[s..e].to_vec())
+            Value::list(items[s..e].to_vec())
         }
         (Value::List(items), "binary_search") => {
             arity(1)?;
             reject_secrets(&what, &all)?;
-            let mut probe = items.clone();
+            let mut probe = items.to_vec();
             probe.push(args[0].clone());
             check_orderable(&probe, &what)?;
             let found = items.binary_search_by(|item| total_order(item, &args[0]));
@@ -1215,13 +1236,13 @@ pub(crate) fn call_method(
         }
         (Value::Str(s), "lines") => {
             arity(0)?;
-            Value::List(s.lines().map(|l| Value::Str(l.to_string())).collect())
+            Value::list(s.lines().map(|l| Value::Str(l.to_string())).collect())
         }
         (Value::Str(s), "chars") => {
             arity(0)?;
-            Value::List(s.chars().map(|c| Value::Str(c.to_string())).collect())
+            Value::list(s.chars().map(|c| Value::Str(c.to_string())).collect())
         }
-        (Value::Str(s), "split") if args.is_empty() => Value::List(
+        (Value::Str(s), "split") if args.is_empty() => Value::list(
             s.split_whitespace()
                 .map(|p| Value::Str(p.to_string()))
                 .collect(),
@@ -1284,13 +1305,13 @@ pub(crate) fn call_method(
         }
         (Value::Map(map), "values") => {
             arity(0)?;
-            Value::List(map.values().cloned().collect())
+            Value::list(map.values().cloned().collect())
         }
         (Value::Map(map), "items") => {
             arity(0)?;
-            Value::List(
+            Value::list(
                 map.iter()
-                    .map(|(k, v)| Value::List(vec![Value::Str(k.clone()), v.clone()]))
+                    .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
                     .collect(),
             )
         }
@@ -1351,13 +1372,13 @@ pub(crate) fn sequence_arith(
             for _ in 0..count {
                 out.extend(items.iter().cloned());
             }
-            Ok(Value::List(out))
+            Ok(Value::list(out))
         })()),
         ("+", Value::List(l), Value::List(r)) => Some((|| {
             check_len(l.len().saturating_add(r.len()), "+")?;
-            let mut out = l.clone();
+            let mut out = l.to_vec();
             out.extend(r.iter().cloned());
-            Ok(Value::List(out))
+            Ok(Value::list(out))
         })()),
         // Elementwise: `[1, 2] * [3, 4]` is `[3, 8]` (`+` on lists stays concatenation).
         ("-" | "*" | "/" | "%", Value::List(l), Value::List(r)) => Some((|| {
@@ -1369,10 +1390,10 @@ pub(crate) fn sequence_arith(
                 )));
             }
             l.iter()
-                .zip(r)
+                .zip(r.iter())
                 .map(|(a, b)| crate::value::eval_arith(op, a.clone(), b.clone()))
                 .collect::<Result<Vec<_>, _>>()
-                .map(Value::List)
+                .map(Value::list)
         })()),
         _ => None,
     }
@@ -1390,7 +1411,7 @@ pub(crate) fn mutate_list(
         return remove_from(slot, &what, &args);
     }
     let items = match slot {
-        Value::List(items) => items,
+        Value::List(items) => Arc::make_mut(items),
         Value::Secret(_) => {
             return Err(LangError::SecretLeak(format!(
                 "Cannot call `{what}` on a secret value"
@@ -1486,7 +1507,8 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
                     type_name(&args[0])
                 )));
             };
-            map.remove(key)
+            Arc::make_mut(map)
+                .remove(key)
                 .map(|_| Value::Unit)
                 .ok_or_else(|| err(format!("Key `{key}` not found in map")))
         }
@@ -1501,7 +1523,7 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
                 .iter()
                 .position(|item| loosely_equal(item, &args[0]))
                 .ok_or_else(|| err("`.remove()`: value not found in list"))?;
-            items.remove(pos);
+            Arc::make_mut(items).remove(pos);
             Ok(Value::Unit)
         }
         other => Err(err(format!(

@@ -1,0 +1,9 @@
+m = {}
+n = 0
+for i in 0..20000:
+    k = "k{i % 5000}"
+    if m.contains(k):
+        n += 1
+    else:
+        m[k] = i
+print(n, m.len)
