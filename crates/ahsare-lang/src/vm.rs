@@ -39,8 +39,8 @@ use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
 use crate::resolve::*;
 use crate::stdlib;
 use crate::value::{
-    copy_of, eval_neg, eval_not, int_op, number_cmp, number_op, number_plain, number_to,
-    plain_of, put, put_plain, truth, Value,
+    copy_of, eval_neg, eval_not, int_cmp, int_op, int_plain, number_cmp, number_op,
+    number_plain, number_to, plain_of, put, put_plain, truth, Value,
 };
 use crate::LangError;
 use std::sync::Arc;
@@ -217,6 +217,32 @@ enum Op {
     /// Jumps when `a op b` does not hold.
     JmpCmpNot {
         op: BinOp,
+        a: Src,
+        b: Src,
+        to: u32,
+    },
+    /// `dst = a op k`: `a` is a place or a temporary and `b` the whole-number literal `k`.
+    /// Anything but a whole number in `a`, and a result that is not a number, goes the way
+    /// of [`Op::Bin`].
+    BinK {
+        op: BinOp,
+        dst: u16,
+        a: Src,
+        b: Src,
+        k: i32,
+    },
+    /// [`Op::JmpCmp`] with a comparison whose right side `b` is the whole-number literal `k`.
+    JmpCmpK {
+        op: BinOp,
+        k: i16,
+        a: Src,
+        b: Src,
+        to: u32,
+    },
+    /// [`Op::JmpCmpNot`] with a comparison whose right side `b` is the literal `k`.
+    JmpCmpNotK {
+        op: BinOp,
+        k: i16,
         a: Src,
         b: Src,
         to: u32,
@@ -1542,6 +1568,35 @@ impl<'c> Builder<'c> {
                 }
             }
         }
+        // A whole-number literal on the right of a place is carried in the instruction.
+        for at in 0..self.ops.len() {
+            let lit = |a: Src, b: Src| match self.consts.get(b.at()) {
+                Some(Value::Int(k)) if b.kind() == CONST && a.kind() <= TEMP => Some(*k),
+                _ => None,
+            };
+            let cmp = |op: BinOp| int_cmp(op, 0, 0).is_some();
+            match self.ops[at] {
+                Op::Bin { op, dst, a, b } => {
+                    let k = lit(a, b).and_then(|k| i32::try_from(k).ok());
+                    if let (Some(k), Ok(dst)) = (k, u16::try_from(dst)) {
+                        if !matches!(op, BinOp::And | BinOp::Or) {
+                            self.ops[at] = Op::BinK { op, dst, a, b, k };
+                        }
+                    }
+                }
+                Op::JmpCmp { op, a, b, to } if cmp(op) => {
+                    if let Some(k) = lit(a, b).and_then(|k| i16::try_from(k).ok()) {
+                        self.ops[at] = Op::JmpCmpK { op, k, a, b, to };
+                    }
+                }
+                Op::JmpCmpNot { op, a, b, to } if cmp(op) => {
+                    if let Some(k) = lit(a, b).and_then(|k| i16::try_from(k).ok()) {
+                        self.ops[at] = Op::JmpCmpNotK { op, k, a, b, to };
+                    }
+                }
+                _ => {}
+            }
+        }
         for handler in &mut self.handlers {
             handler.target = at(handler.target);
         }
@@ -1917,6 +1972,82 @@ impl AhsareInterpreter {
                         }
                         let val = tri!(self.vm_bin(op, a, b, slots, consts));
                         put(&mut slots[dst as usize], val);
+                    }
+                    Op::BinK { op, dst, a, b, k } => {
+                        if let Value::Int(l) = slots[a.at()] {
+                            if let Some(val) = int_plain(op, l, k as i64) {
+                                release_plain(slots, a);
+                                put_plain(&mut slots[dst as usize], val);
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        if let (Some(l), Some(r)) = (
+                            peek(&self.script, slots, consts, a),
+                            peek(&self.script, slots, consts, b),
+                        ) {
+                            if let Some(val) = number_plain(op, l, r) {
+                                release_plain(slots, a);
+                                release_plain(slots, b);
+                                put_plain(&mut slots[dst as usize], val);
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::JmpCmpK { op, k, a, b, to } => {
+                        let holds = 'holds: {
+                            if let Value::Int(l) = slots[a.at()] {
+                                if let Some(holds) = int_cmp(op, l, k as i64) {
+                                    release_plain(slots, a);
+                                    break 'holds holds;
+                                }
+                            }
+                            if let (Some(l), Some(r)) = (
+                                peek(&self.script, slots, consts, a),
+                                peek(&self.script, slots, consts, b),
+                            ) {
+                                if let Some(holds) = number_cmp(op, l, r) {
+                                    release_plain(slots, a);
+                                    release_plain(slots, b);
+                                    break 'holds holds;
+                                }
+                            }
+                            let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                            tri!(truth(val))
+                        };
+                        if holds {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JmpCmpNotK { op, k, a, b, to } => {
+                        let holds = 'holds: {
+                            if let Value::Int(l) = slots[a.at()] {
+                                if let Some(holds) = int_cmp(op, l, k as i64) {
+                                    release_plain(slots, a);
+                                    break 'holds holds;
+                                }
+                            }
+                            if let (Some(l), Some(r)) = (
+                                peek(&self.script, slots, consts, a),
+                                peek(&self.script, slots, consts, b),
+                            ) {
+                                if let Some(holds) = number_cmp(op, l, r) {
+                                    release_plain(slots, a);
+                                    release_plain(slots, b);
+                                    break 'holds holds;
+                                }
+                            }
+                            let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                            tri!(truth(val))
+                        };
+                        if !holds {
+                            pc = to as usize;
+                            continue;
+                        }
                     }
                     Op::JmpCmpNot { op, a, b, to } => {
                         let holds = 'holds: {

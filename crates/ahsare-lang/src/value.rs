@@ -881,7 +881,7 @@ pub(crate) fn number_plain(op: BinOp, l: &Value, r: &Value) -> Option<Plain> {
 /// [`int_op`] with the answer outside a [`Value`].
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn int_plain(op: BinOp, a: i64, b: i64) -> Option<Plain> {
+pub(crate) fn int_plain(op: BinOp, a: i64, b: i64) -> Option<Plain> {
     Some(match op {
         BinOp::Add => Plain::I(a.checked_add(b)?),
         BinOp::Sub => Plain::I(a.checked_sub(b)?),
