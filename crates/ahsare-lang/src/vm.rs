@@ -39,8 +39,8 @@ use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
 use crate::resolve::*;
 use crate::stdlib;
 use crate::value::{
-    copy_of, eval_neg, eval_not, int_cmp, int_op, int_plain, number_cmp, number_op,
-    number_plain, number_to, plain_of, put, put_plain, truth, Value,
+    copy_of, eval_neg, eval_not, int_cmp, int_op, int_plain, number_cmp, number_op, number_plain,
+    number_to, plain_of, put, put_plain, truth, Value,
 };
 use crate::LangError;
 use std::sync::Arc;
@@ -136,7 +136,11 @@ fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
         (QUICK_ABS, Value::Float(f)) => Value::Float(f.abs()),
         (QUICK_MIN | QUICK_MAX, Value::Int(a)) => match slots.get(base + 1)? {
             // `a` when it is the smaller for `min`, or not the smaller for `max`.
-            Value::Int(b) => Value::Int(if (a < b) == (quick == QUICK_MIN) { *a } else { *b }),
+            Value::Int(b) => Value::Int(if (a < b) == (quick == QUICK_MIN) {
+                *a
+            } else {
+                *b
+            }),
             _ => return None,
         },
         _ => return None,
@@ -328,6 +332,18 @@ enum Op {
     AddG {
         id: u32,
         src: Src,
+    },
+    /// [`Op::AddTo`] whose `src` is the whole-number literal `k`.
+    AddToK {
+        dst: u32,
+        src: Src,
+        k: i32,
+    },
+    /// [`Op::AddG`] whose `src` is the whole-number literal `k`.
+    AddGK {
+        id: u32,
+        src: Src,
+        k: i32,
     },
     ArithG {
         op: BinOp,
@@ -1037,8 +1053,11 @@ impl<'c> Builder<'c> {
                     let t = self.alloc();
                     self.into(arg, n1, t);
                 }
-                self.bcalls
-                    .push((c.name.clone(), c.args.len() as u32, quick_of(&c.name, c.args.len())));
+                self.bcalls.push((
+                    c.name.clone(),
+                    c.args.len() as u32,
+                    quick_of(&c.name, c.args.len()),
+                ));
                 let x = (self.bcalls.len() - 1) as u32;
                 self.emit(Op::CallB { x, base, dst });
             }
@@ -1570,10 +1589,11 @@ impl<'c> Builder<'c> {
         }
         // A whole-number literal on the right of a place is carried in the instruction.
         for at in 0..self.ops.len() {
-            let lit = |a: Src, b: Src| match self.consts.get(b.at()) {
-                Some(Value::Int(k)) if b.kind() == CONST && a.kind() <= TEMP => Some(*k),
+            let int = |b: Src| match self.consts.get(b.at()) {
+                Some(Value::Int(k)) if b.kind() == CONST => Some(*k),
                 _ => None,
             };
+            let lit = |a: Src, b: Src| int(b).filter(|_| a.kind() <= TEMP);
             let cmp = |op: BinOp| int_cmp(op, 0, 0).is_some();
             match self.ops[at] {
                 Op::Bin { op, dst, a, b } => {
@@ -1582,6 +1602,16 @@ impl<'c> Builder<'c> {
                         if !matches!(op, BinOp::And | BinOp::Or) {
                             self.ops[at] = Op::BinK { op, dst, a, b, k };
                         }
+                    }
+                }
+                Op::AddTo { dst, src } => {
+                    if let Some(k) = int(src).and_then(|k| i32::try_from(k).ok()) {
+                        self.ops[at] = Op::AddToK { dst, src, k };
+                    }
+                }
+                Op::AddG { id, src } => {
+                    if let Some(k) = int(src).and_then(|k| i32::try_from(k).ok()) {
+                        self.ops[at] = Op::AddGK { id, src, k };
                     }
                 }
                 Op::JmpCmp { op, a, b, to } if cmp(op) => {
@@ -1947,7 +1977,8 @@ impl AhsareInterpreter {
                 }
                 match ops[pc] {
                     Op::Load { dst, src } => {
-                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of)
+                        {
                             release_plain(slots, src);
                             put_plain(&mut slots[dst as usize], val);
                             pc += 1;
@@ -2521,6 +2552,42 @@ impl AhsareInterpreter {
                         let rhs = tri!(self.take(slots, consts, src));
                         tri!(add_to(&mut slots[dst as usize], rhs));
                     }
+                    Op::AddToK { dst, src, k } => {
+                        if let Value::Int(n) = &mut slots[dst as usize] {
+                            if let Some(sum) = n.checked_add(k as i64) {
+                                *n = sum;
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        if let Some(r) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if number_to(&mut slots[dst as usize], BinOp::Add, r) {
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        let rhs = tri!(self.take(slots, consts, src));
+                        tri!(add_to(&mut slots[dst as usize], rhs));
+                    }
+                    Op::AddGK { id, src, k } => {
+                        if let Some(Some(Value::Int(n))) = self.script.get_mut(id as usize) {
+                            if let Some(sum) = n.checked_add(k as i64) {
+                                *n = sum;
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        if let Some(r) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if let Some(Some(x)) = self.script.get_mut(id as usize) {
+                                if number_to(x, BinOp::Add, r) {
+                                    pc += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        let rhs = tri!(self.take(slots, consts, src));
+                        tri!(add_to(tri!(self.global_mut(id)), rhs));
+                    }
                     Op::ArithTo { op, dst, src } => {
                         if let Some(r) = peek(&self.script, slots, consts, src).and_then(plain_of) {
                             if number_to(&mut slots[dst as usize], op, r) {
@@ -2560,7 +2627,8 @@ impl AhsareInterpreter {
                         tri!(op_to(tri!(self.global_mut(id)), op, rhs));
                     }
                     Op::SetG { id, src } => {
-                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of)
+                        {
                             if let Some(Some(slot)) = self.script.get_mut(id as usize) {
                                 put_plain(slot, val);
                                 release_plain(slots, src);
@@ -2572,7 +2640,8 @@ impl AhsareInterpreter {
                         *tri!(self.global_mut(id)) = val;
                     }
                     Op::LetG { id, src } => {
-                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of)
+                        {
                             if let Some(Some(slot)) = self.script.get_mut(id as usize) {
                                 put_plain(slot, val);
                                 release_plain(slots, src);
@@ -2603,7 +2672,9 @@ impl AhsareInterpreter {
                             peek(&self.script, slots, consts, val).and_then(plain_of),
                             int_of(&self.script, slots, consts, idx),
                         ) {
-                            (None, Some(rhs), Some(n)) => usize::try_from(n).ok().map(|at| (rhs, at)),
+                            (None, Some(rhs), Some(n)) => {
+                                usize::try_from(n).ok().map(|at| (rhs, at))
+                            }
                             _ => None,
                         };
                         if let Some((rhs, at)) = found {
