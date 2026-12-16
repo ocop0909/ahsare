@@ -1218,12 +1218,32 @@ impl AhsareInterpreter {
         act: &mut Act<'_>,
         n1: usize,
     ) -> Result<Value, LangError> {
+        // A stored target, with no argument or one that is stored too, is read where it is:
+        // nothing is copied for the call. Reading a stored value changes nothing, so the
+        // order the two are read in cannot be told apart.
+        if n1 < MAX_EVAL_DEPTH {
+            if let Some(target) = self.peek(&m.target, act.slots) {
+                match &*m.args {
+                    [] => return eval_method_call(target, &m.method, &[]),
+                    [arg] => {
+                        if let Some(arg) = self.peek(arg, act.slots) {
+                            return eval_method_call(
+                                target,
+                                &m.method,
+                                std::slice::from_ref(arg),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let target = self.eval(&m.target, act, n1)?;
         let mut args = Vec::with_capacity(m.args.len());
         for arg in m.args.iter() {
             args.push(self.eval(arg, act, n1)?);
         }
-        eval_method_call(target, &m.method, args)
+        eval_method_call(&target, &m.method, &args)
     }
 
     #[inline(never)]

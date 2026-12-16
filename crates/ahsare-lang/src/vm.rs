@@ -38,7 +38,10 @@ use crate::interpreter::{
 use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
 use crate::resolve::*;
 use crate::stdlib;
-use crate::value::{copy_of, eval_neg, eval_not, int_cmp, int_op, number_op, put, truth, Value};
+use crate::value::{
+    copy_of, eval_neg, eval_not, int_op, number_cmp, number_op, number_plain, number_to,
+    plain_of, put, put_plain, truth, Value,
+};
 use crate::LangError;
 use std::sync::Arc;
 
@@ -82,6 +85,65 @@ impl Src {
 #[inline(always)]
 fn position(i: i64, len: usize) -> Option<usize> {
     usize::try_from(i).ok().filter(|at| *at < len)
+}
+
+/// The built-ins [`quick_call`] answers for plain arguments, without the search by name.
+const QUICK_NONE: u8 = 0;
+const QUICK_INT: u8 = 1;
+const QUICK_FLOAT: u8 = 2;
+const QUICK_STR: u8 = 3;
+const QUICK_LEN: u8 = 4;
+const QUICK_ABS: u8 = 5;
+const QUICK_MIN: u8 = 6;
+const QUICK_MAX: u8 = 7;
+
+fn quick_of(name: &str, argc: usize) -> u8 {
+    match (name, argc) {
+        ("int", 1) => QUICK_INT,
+        ("float", 1) => QUICK_FLOAT,
+        ("str", 1) => QUICK_STR,
+        ("len", 1) => QUICK_LEN,
+        ("abs", 1) => QUICK_ABS,
+        ("min", 2) => QUICK_MIN,
+        ("max", 2) => QUICK_MAX,
+        _ => QUICK_NONE,
+    }
+}
+
+/// The built-in `quick` names, called with the arguments at `base..`, when they are plain
+/// values the call cannot fail on: what [`AhsareInterpreter::try_eval_builtin`] answers
+/// for them. The arguments are emptied. `None` leaves every other call, untouched, to the
+/// search by name.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
+    if quick == QUICK_NONE {
+        return None;
+    }
+    let val = match (quick, slots.get(base)?) {
+        (QUICK_INT, Value::Int(n)) => Value::Int(*n),
+        (QUICK_INT, Value::Str(text)) => stdlib::parse_int(text).ok()?,
+        (QUICK_FLOAT, Value::Int(n)) => Value::Float(*n as f64),
+        (QUICK_FLOAT, Value::Float(f)) => Value::Float(*f),
+        (QUICK_FLOAT, Value::Str(text)) => stdlib::parse_float(text).ok()?,
+        (QUICK_STR, val @ (Value::Int(_) | Value::Str(_) | Value::Bool(_))) => {
+            Value::Str(val.to_string())
+        }
+        (QUICK_LEN, Value::List(items)) => Value::Int(items.len() as i64),
+        (QUICK_LEN, Value::Str(text)) => Value::Int(stdlib::char_len(text) as i64),
+        (QUICK_LEN, Value::Map(map)) => Value::Int(map.len() as i64),
+        (QUICK_ABS, Value::Int(n)) => Value::Int(n.checked_abs()?),
+        (QUICK_ABS, Value::Float(f)) => Value::Float(f.abs()),
+        (QUICK_MIN | QUICK_MAX, Value::Int(a)) => match slots.get(base + 1)? {
+            // `a` when it is the smaller for `min`, or not the smaller for `max`.
+            Value::Int(b) => Value::Int(if (a < b) == (quick == QUICK_MIN) { *a } else { *b }),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let argc = if quick >= QUICK_MIN { 2 } else { 1 };
+    clear(slots, base as Slot, (base + argc) as Slot);
+    Some(val)
 }
 
 /// How a list ends without a value.
@@ -278,6 +340,15 @@ enum Op {
     LoopPass {
         t: u32,
     },
+    /// The test at the end of a `while` body: when `a op b` holds, a pass is counted in `t`
+    /// as [`Op::LoopPass`] counts it, and the body at `to` runs again.
+    LoopCmp {
+        op: BinOp,
+        t: u16,
+        a: Src,
+        b: Src,
+        to: u32,
+    },
     /// Starts `for var in items`: the temporaries at `base` hold the items and the position.
     ForInPrep {
         base: u32,
@@ -286,6 +357,13 @@ enum Op {
         base: u32,
         var: u32,
         exit: u32,
+    },
+    /// The end of a `for var in items` body: the next item, if there is one, and the body
+    /// at `body` again.
+    ForInMore {
+        base: u32,
+        var: u32,
+        body: u32,
     },
     Clear {
         lo: u32,
@@ -360,7 +438,7 @@ pub(crate) struct VmCode {
     /// Expressions left to `eval.rs`, each with its nesting level in the body.
     exs: Box<[(Ex, u32)]>,
     sts: Box<[(St, u32)]>,
-    bcalls: Box<[(Box<str>, u32)]>,
+    bcalls: Box<[(Box<str>, u32, u8)]>,
     lends: Box<[Lend]>,
     bumps: Box<[Bump]>,
     pairs: Box<[[Src; 3]]>,
@@ -397,7 +475,7 @@ struct Builder<'c> {
     consts: Vec<Value>,
     exs: Vec<(Ex, u32)>,
     sts: Vec<(St, u32)>,
-    bcalls: Vec<(Box<str>, u32)>,
+    bcalls: Vec<(Box<str>, u32, u8)>,
     lends: Vec<Lend>,
     bumps: Vec<Bump>,
     pairs: Vec<[Src; 3]>,
@@ -933,7 +1011,8 @@ impl<'c> Builder<'c> {
                     let t = self.alloc();
                     self.into(arg, n1, t);
                 }
-                self.bcalls.push((c.name.clone(), c.args.len() as u32));
+                self.bcalls
+                    .push((c.name.clone(), c.args.len() as u32, quick_of(&c.name, c.args.len())));
                 let x = (self.bcalls.len() - 1) as u32;
                 self.emit(Op::CallB { x, base, dst });
             }
@@ -1235,11 +1314,13 @@ impl<'c> Builder<'c> {
                     dst: passes,
                     src: zero,
                 });
-                self.place(head);
+                // The condition is built twice, before the loop and at the end of the body:
+                // a pass is the body and one test, with no jump back to a test at the top.
                 self.jump(cond, n1, false, exit);
+                self.place(head);
                 self.emit(Op::LoopPass { t: passes });
                 self.loop_body(body, n1, brk, next);
-                self.emit(Op::Jmp { to: head });
+                self.jump(cond, n1, true, head);
                 self.place(brk);
                 self.clear(body.lo, body.hi);
                 self.place(exit);
@@ -1287,14 +1368,18 @@ impl<'c> Builder<'c> {
                 self.alloc();
                 self.into(&f.iter, n1, base);
                 self.emit(Op::ForInPrep { base });
-                self.place(head);
                 self.emit(Op::ForInNext {
                     base,
                     var: f.var,
                     exit,
                 });
+                self.place(head);
                 self.loop_body(&f.body, n1, brk, next);
-                self.emit(Op::Jmp { to: head });
+                self.emit(Op::ForInMore {
+                    base,
+                    var: f.var,
+                    body: head,
+                });
                 self.place(brk);
                 self.clear(f.body.lo, f.body.hi);
                 self.place(exit);
@@ -1437,8 +1522,24 @@ impl<'c> Builder<'c> {
                 | Op::MapBump { to, .. }
                 | Op::Index2 { to, .. } => *to = at(*to),
                 Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } => *exit = at(*exit),
-                Op::ForNext { body, .. } => *body = at(*body),
+                Op::ForNext { body, .. } | Op::ForInMore { body, .. } => *body = at(*body),
                 _ => {}
+            }
+        }
+        // A test that jumps back to the count of a pass makes the count itself.
+        for at in 0..self.ops.len() {
+            if let Op::JmpCmp { op, a, b, to } = self.ops[at] {
+                if let Some(Op::LoopPass { t }) = self.ops.get(to as usize) {
+                    if let Ok(t) = u16::try_from(*t) {
+                        self.ops[at] = Op::LoopCmp {
+                            op,
+                            t,
+                            a,
+                            b,
+                            to: to + 1,
+                        };
+                    }
+                }
             }
         }
         for handler in &mut self.handlers {
@@ -1580,6 +1681,13 @@ fn release_plain(slots: &mut [Value], s: Src) {
     if s.kind() == TEMP {
         std::mem::forget(std::mem::replace(&mut slots[s.at()], Value::Unit));
     }
+}
+
+/// `*slot = n` for a place only the loop itself writes: it holds a count, nothing to free.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn set_int(slot: &mut Value, n: i64) {
+    std::mem::forget(std::mem::replace(slot, Value::Int(n)));
 }
 
 #[cfg_attr(debug_assertions, inline)]
@@ -1761,20 +1869,48 @@ impl AhsareInterpreter {
                         continue;
                     }};
                 }
+                // A number or a Bool goes back to a caller in this loop outside its `Value`.
+                macro_rules! leave_plain {
+                    ($src:expr, $hi:expr) => {{
+                        if self.vm_frames.len() != entry {
+                            if let Some(val) =
+                                peek(&self.script, slots, consts, $src).and_then(plain_of)
+                            {
+                                release_plain(slots, $src);
+                                clear(slots, vc.nslots, $hi);
+                                let (fr, stored) = pop!();
+                                if let Err(err) = stored {
+                                    pc = fr.pc as usize;
+                                    break 'run err;
+                                }
+                                put_plain(&mut slots[fr.dst as usize], val);
+                                pc = fr.pc as usize + 1;
+                                continue;
+                            }
+                        }
+                    }};
+                }
                 match ops[pc] {
                     Op::Load { dst, src } => {
+                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            release_plain(slots, src);
+                            put_plain(&mut slots[dst as usize], val);
+                            pc += 1;
+                            continue;
+                        }
                         let val = tri!(self.take(slots, consts, src));
                         put(&mut slots[dst as usize], val);
                     }
                     Op::Bin { op, dst, a, b } => {
-                        if let (Some(x), Some(y)) = (
-                            int_of(&self.script, slots, consts, a),
-                            int_of(&self.script, slots, consts, b),
+                        // Two numbers, read where they are.
+                        if let (Some(l), Some(r)) = (
+                            peek(&self.script, slots, consts, a),
+                            peek(&self.script, slots, consts, b),
                         ) {
-                            if let Some(val) = int_op(op, x, y) {
+                            if let Some(val) = number_plain(op, l, r) {
                                 release_plain(slots, a);
                                 release_plain(slots, b);
-                                put(&mut slots[dst as usize], val);
+                                put_plain(&mut slots[dst as usize], val);
                                 pc += 1;
                                 continue;
                             }
@@ -1784,11 +1920,11 @@ impl AhsareInterpreter {
                     }
                     Op::JmpCmpNot { op, a, b, to } => {
                         let holds = 'holds: {
-                            if let (Some(x), Some(y)) = (
-                                int_of(&self.script, slots, consts, a),
-                                int_of(&self.script, slots, consts, b),
+                            if let (Some(l), Some(r)) = (
+                                peek(&self.script, slots, consts, a),
+                                peek(&self.script, slots, consts, b),
                             ) {
-                                if let Some(holds) = int_cmp(op, x, y) {
+                                if let Some(holds) = number_cmp(op, l, r) {
                                     release_plain(slots, a);
                                     release_plain(slots, b);
                                     break 'holds holds;
@@ -1804,11 +1940,11 @@ impl AhsareInterpreter {
                     }
                     Op::JmpCmp { op, a, b, to } => {
                         let holds = 'holds: {
-                            if let (Some(x), Some(y)) = (
-                                int_of(&self.script, slots, consts, a),
-                                int_of(&self.script, slots, consts, b),
+                            if let (Some(l), Some(r)) = (
+                                peek(&self.script, slots, consts, a),
+                                peek(&self.script, slots, consts, b),
                             ) {
-                                if let Some(holds) = int_cmp(op, x, y) {
+                                if let Some(holds) = number_cmp(op, l, r) {
                                     release_plain(slots, a);
                                     release_plain(slots, b);
                                     break 'holds holds;
@@ -1822,20 +1958,65 @@ impl AhsareInterpreter {
                             continue;
                         }
                     }
+                    Op::LoopCmp { op, t, a, b, to } => {
+                        let holds = 'holds: {
+                            if let (Some(l), Some(r)) = (
+                                peek(&self.script, slots, consts, a),
+                                peek(&self.script, slots, consts, b),
+                            ) {
+                                if let Some(holds) = number_cmp(op, l, r) {
+                                    release_plain(slots, a);
+                                    release_plain(slots, b);
+                                    break 'holds holds;
+                                }
+                            }
+                            let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                            tri!(truth(val))
+                        };
+                        if holds {
+                            let passes = int_at(slots, t as usize);
+                            if passes as usize >= MAX_LOOP_ITERATIONS {
+                                tri!(Err(loop_limit()));
+                            }
+                            set_int(&mut slots[t as usize], passes + 1);
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
                     Op::Jmp { to } => {
                         pc = to as usize;
                         continue;
                     }
                     Op::JmpIf { a, to } => {
-                        let val = tri!(self.take(slots, consts, a));
-                        if tri!(truth(val)) {
+                        let holds = match peek(&self.script, slots, consts, a) {
+                            Some(Value::Bool(holds)) => {
+                                let holds = *holds;
+                                release_plain(slots, a);
+                                holds
+                            }
+                            _ => {
+                                let val = tri!(self.take(slots, consts, a));
+                                tri!(truth(val))
+                            }
+                        };
+                        if holds {
                             pc = to as usize;
                             continue;
                         }
                     }
                     Op::JmpIfNot { a, to } => {
-                        let val = tri!(self.take(slots, consts, a));
-                        if !tri!(truth(val)) {
+                        let holds = match peek(&self.script, slots, consts, a) {
+                            Some(Value::Bool(holds)) => {
+                                let holds = *holds;
+                                release_plain(slots, a);
+                                holds
+                            }
+                            _ => {
+                                let val = tri!(self.take(slots, consts, a));
+                                tri!(truth(val))
+                            }
+                        };
+                        if !holds {
                             pc = to as usize;
                             continue;
                         }
@@ -2026,11 +2207,13 @@ impl AhsareInterpreter {
                         }
                     }
                     Op::Ret { src, hi } => {
+                        leave_plain!(src, hi);
                         let val = tri!(self.take(slots, consts, src));
                         clear(slots, vc.nslots, hi);
                         leave!(val, Flow::Ret);
                     }
                     Op::RetVal { src, hi } => {
+                        leave_plain!(src, hi);
                         let val = tri!(self.take(slots, consts, src));
                         clear(slots, vc.nslots, hi);
                         leave!(val, Flow::Val);
@@ -2056,8 +2239,8 @@ impl AhsareInterpreter {
                             if passes as usize >= MAX_LOOP_ITERATIONS {
                                 tri!(Err(loop_limit()));
                             }
-                            slots[b] = Value::Int(next);
-                            slots[b + 2] = Value::Int(passes + 1);
+                            set_int(&mut slots[b], next);
+                            set_int(&mut slots[b + 2], passes + 1);
                             put(&mut slots[var as usize], Value::Int(next));
                             pc = body as usize;
                             continue;
@@ -2068,7 +2251,7 @@ impl AhsareInterpreter {
                         if passes as usize >= MAX_LOOP_ITERATIONS {
                             tri!(Err(loop_limit()));
                         }
-                        slots[t as usize] = Value::Int(passes + 1);
+                        set_int(&mut slots[t as usize], passes + 1);
                     }
                     Op::ForInPrep { base } => {
                         let b = base as usize;
@@ -2082,19 +2265,48 @@ impl AhsareInterpreter {
                     Op::ForInNext { base, var, exit } => {
                         let b = base as usize;
                         let at = int_at(slots, b + 1) as usize;
-                        let item = match &slots[b] {
-                            Value::List(items) => items.get(at).map(copy_of),
+                        let found = match &slots[b] {
+                            Value::List(items) => items.get(at),
                             _ => None,
                         };
-                        let Some(item) = item else {
+                        let Some(found) = found else {
                             pc = exit as usize;
                             continue;
                         };
                         if at >= MAX_LOOP_ITERATIONS {
                             break 'run loop_limit();
                         }
-                        slots[b + 1] = Value::Int(at as i64 + 1);
-                        put(&mut slots[var as usize], item);
+                        match plain_of(found) {
+                            Some(item) => put_plain(&mut slots[var as usize], item),
+                            None => {
+                                let item = found.clone();
+                                put(&mut slots[var as usize], item);
+                            }
+                        }
+                        set_int(&mut slots[b + 1], at as i64 + 1);
+                    }
+                    Op::ForInMore { base, var, body } => {
+                        let b = base as usize;
+                        let at = int_at(slots, b + 1) as usize;
+                        let found = match &slots[b] {
+                            Value::List(items) => items.get(at),
+                            _ => None,
+                        };
+                        if let Some(found) = found {
+                            if at >= MAX_LOOP_ITERATIONS {
+                                break 'run loop_limit();
+                            }
+                            match plain_of(found) {
+                                Some(item) => put_plain(&mut slots[var as usize], item),
+                                None => {
+                                    let item = found.clone();
+                                    put(&mut slots[var as usize], item);
+                                }
+                            }
+                            set_int(&mut slots[b + 1], at as i64 + 1);
+                            pc = body as usize;
+                            continue;
+                        }
                     }
                     Op::Index2 { dst, x, to } => {
                         let [a, i, k] = vc.pairs[x as usize];
@@ -2106,37 +2318,40 @@ impl AhsareInterpreter {
                             (Some(Value::List(rows)), Some(i), Some(k)) => {
                                 match position(i, rows.len()).map(|at| &rows[at]) {
                                     Some(Value::List(row)) => {
-                                        position(k, row.len()).map(|at| copy_of(&row[at]))
+                                        position(k, row.len()).map(|at| &row[at])
                                     }
                                     _ => None,
                                 }
                             }
                             _ => None,
                         };
-                        if let Some(val) = found {
-                            put(&mut slots[dst as usize], val);
+                        if let Some(found) = found {
+                            match plain_of(found) {
+                                Some(val) => put_plain(&mut slots[dst as usize], val),
+                                None => {
+                                    let val = found.clone();
+                                    put(&mut slots[dst as usize], val);
+                                }
+                            }
                             pc = to as usize;
                             continue;
                         }
                     }
                     Op::Index { dst, a, i } => {
-                        // An Int of a list, by a position the list has.
-                        let int = match (
+                        // A number or a Bool of a list, by a position the list has.
+                        let item = match (
                             peek(&self.script, slots, consts, a),
                             int_of(&self.script, slots, consts, i),
                         ) {
                             (Some(Value::List(items)), Some(n)) => {
-                                match position(n, items.len()).map(|at| &items[at]) {
-                                    Some(Value::Int(item)) => Some(*item),
-                                    _ => None,
-                                }
+                                position(n, items.len()).and_then(|at| plain_of(&items[at]))
                             }
                             _ => None,
                         };
-                        if let Some(item) = int {
+                        if let Some(item) = item {
                             release(slots, a);
                             release_plain(slots, i);
-                            put(&mut slots[dst as usize], Value::Int(item));
+                            put_plain(&mut slots[dst as usize], item);
                             pc += 1;
                             continue;
                         }
@@ -2148,8 +2363,13 @@ impl AhsareInterpreter {
                         if a.kind() == LOCAL {
                             if let Value::Model(record) = &slots[a.at()] {
                                 if let Some(val) = record.get(field) {
-                                    let val = copy_of(val);
-                                    put(&mut slots[dst as usize], val);
+                                    match plain_of(val) {
+                                        Some(val) => put_plain(&mut slots[dst as usize], val),
+                                        None => {
+                                            let val = val.clone();
+                                            put(&mut slots[dst as usize], val);
+                                        }
+                                    }
                                     pc += 1;
                                     continue;
                                 }
@@ -2159,19 +2379,33 @@ impl AhsareInterpreter {
                         put(&mut slots[dst as usize], val);
                     }
                     Op::AddTo { dst, src } => {
+                        // A number added to a number, where it stands.
+                        if let Some(r) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if number_to(&mut slots[dst as usize], BinOp::Add, r) {
+                                release_plain(slots, src);
+                                pc += 1;
+                                continue;
+                            }
+                        }
                         let rhs = tri!(self.take(slots, consts, src));
                         tri!(add_to(&mut slots[dst as usize], rhs));
                     }
                     Op::ArithTo { op, dst, src } => {
+                        if let Some(r) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if number_to(&mut slots[dst as usize], op, r) {
+                                release_plain(slots, src);
+                                pc += 1;
+                                continue;
+                            }
+                        }
                         let rhs = tri!(self.take(slots, consts, src));
                         tri!(op_to(&mut slots[dst as usize], op, rhs));
                     }
                     Op::AddG { id, src } => {
-                        // An Int added to an Int the script holds.
-                        if let Some(b) = int_of(&self.script, slots, consts, src) {
-                            if let Some(Some(Value::Int(x))) = self.script.get_mut(id as usize) {
-                                if let Some(sum) = x.checked_add(b) {
-                                    *x = sum;
+                        // A number added to a number the script holds.
+                        if let Some(r) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if let Some(Some(x)) = self.script.get_mut(id as usize) {
+                                if number_to(x, BinOp::Add, r) {
                                     release_plain(slots, src);
                                     pc += 1;
                                     continue;
@@ -2182,14 +2416,39 @@ impl AhsareInterpreter {
                         tri!(add_to(tri!(self.global_mut(id)), rhs));
                     }
                     Op::ArithG { op, id, src } => {
+                        if let Some(r) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if let Some(Some(x)) = self.script.get_mut(id as usize) {
+                                if number_to(x, op, r) {
+                                    release_plain(slots, src);
+                                    pc += 1;
+                                    continue;
+                                }
+                            }
+                        }
                         let rhs = tri!(self.take(slots, consts, src));
                         tri!(op_to(tri!(self.global_mut(id)), op, rhs));
                     }
                     Op::SetG { id, src } => {
+                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if let Some(Some(slot)) = self.script.get_mut(id as usize) {
+                                put_plain(slot, val);
+                                release_plain(slots, src);
+                                pc += 1;
+                                continue;
+                            }
+                        }
                         let val = tri!(self.take(slots, consts, src));
                         *tri!(self.global_mut(id)) = val;
                     }
                     Op::LetG { id, src } => {
+                        if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of) {
+                            if let Some(Some(slot)) = self.script.get_mut(id as usize) {
+                                put_plain(slot, val);
+                                release_plain(slots, src);
+                                pc += 1;
+                                continue;
+                            }
+                        }
                         let val = tri!(self.take(slots, consts, src));
                         if let Some(slot) = self.script.get_mut(id as usize) {
                             *slot = Some(val);
@@ -2207,6 +2466,34 @@ impl AhsareInterpreter {
                         }
                     }
                     Op::IndexSet { root, val, idx, op } => {
+                        // A number or a Bool for an item of a list, by a position it has.
+                        let found = match (
+                            op,
+                            peek(&self.script, slots, consts, val).and_then(plain_of),
+                            int_of(&self.script, slots, consts, idx),
+                        ) {
+                            (None, Some(rhs), Some(n)) => usize::try_from(n).ok().map(|at| (rhs, at)),
+                            _ => None,
+                        };
+                        if let Some((rhs, at)) = found {
+                            let target = if root.kind() == GLOBAL {
+                                match self.script.get_mut(root.at()) {
+                                    Some(Some(target)) => Some(target),
+                                    _ => None,
+                                }
+                            } else {
+                                slots.get_mut(root.at())
+                            };
+                            if let Some(Value::List(items)) = target {
+                                if at < items.len() {
+                                    put_plain(&mut Arc::make_mut(items)[at], rhs);
+                                    release_plain(slots, val);
+                                    release_plain(slots, idx);
+                                    pc += 1;
+                                    continue;
+                                }
+                            }
+                        }
                         tri!(self.vm_index_set(root, val, idx, op, &mut sub!(), consts));
                     }
                     Op::FieldSet {
@@ -2215,8 +2502,32 @@ impl AhsareInterpreter {
                         name,
                         op,
                     } => {
-                        let rhs = tri!(self.take(slots, consts, val));
                         let field = &vc.fields[name as usize];
+                        // A number or a Bool for a field of a record in a place of the body.
+                        if root.kind() == LOCAL {
+                            if let Some(rhs) =
+                                peek(&self.script, slots, consts, val).and_then(plain_of)
+                            {
+                                if let Value::Model(record) = &mut slots[root.at()] {
+                                    if let Some(at) = record.shape().find(field) {
+                                        let slot = &mut record.values_mut()[at];
+                                        let stored = match op {
+                                            None => {
+                                                put_plain(slot, rhs);
+                                                true
+                                            }
+                                            Some(cop) => number_to(slot, cop.bin_op(), rhs),
+                                        };
+                                        if stored {
+                                            release_plain(slots, val);
+                                            pc += 1;
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let rhs = tri!(self.take(slots, consts, val));
                         if root.kind() == LOCAL {
                             if let Value::Model(record) = &mut slots[root.at()] {
                                 if let Some(at) = record.shape().find(field) {
@@ -2253,15 +2564,18 @@ impl AhsareInterpreter {
                     }
                     Op::Clear { lo, hi } => clear(slots, lo, hi),
                     Op::CallB { x, base, dst } => {
-                        let (name, argc) = &vc.bcalls[x as usize];
-                        let val = tri!(self.vm_builtin(
-                            name,
-                            base as usize,
-                            *argc as usize,
-                            slots,
-                            info,
-                            depth
-                        ));
+                        let (name, argc, quick) = &vc.bcalls[x as usize];
+                        let val = match quick_call(*quick, slots, base as usize) {
+                            Some(val) => val,
+                            None => tri!(self.vm_builtin(
+                                name,
+                                base as usize,
+                                *argc as usize,
+                                slots,
+                                info,
+                                depth
+                            )),
+                        };
                         put(&mut slots[dst as usize], val);
                     }
                     Op::DepthChk { f } => {

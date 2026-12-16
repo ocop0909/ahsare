@@ -276,6 +276,47 @@ pub(crate) fn is_mutating_list_method(name: &str) -> bool {
     MUTATING_LIST_METHODS.contains(&name)
 }
 
+/// `.method()`, as the messages name a method. A name of ordinary length is written without
+/// a request for memory: a method call builds this whether or not a message is needed.
+struct MethodLabel {
+    buf: [u8; 40],
+    len: usize,
+    long: Option<String>,
+}
+
+impl MethodLabel {
+    fn new(method: &str) -> Self {
+        let mut label = MethodLabel {
+            buf: [0; 40],
+            len: 0,
+            long: None,
+        };
+        let n = method.len();
+        if n + 3 <= label.buf.len() {
+            label.buf[0] = b'.';
+            label.buf[1..=n].copy_from_slice(method.as_bytes());
+            label.buf[n + 1] = b'(';
+            label.buf[n + 2] = b')';
+            label.len = n + 3;
+        } else {
+            label.long = Some(format!(".{method}()"));
+        }
+        label
+    }
+}
+
+impl std::ops::Deref for MethodLabel {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match &self.long {
+            Some(long) => long,
+            // A whole name between one-byte marks: always text.
+            None => std::str::from_utf8(&self.buf[..self.len]).unwrap_or(".()"),
+        }
+    }
+}
+
 fn err(msg: impl Into<String>) -> LangError {
     LangError::RuntimeError(msg.into())
 }
@@ -540,14 +581,14 @@ pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangErro
     Ok(best.clone())
 }
 
-fn parse_int(s: &str) -> Result<Value, LangError> {
+pub(crate) fn parse_int(s: &str) -> Result<Value, LangError> {
     let t = s.trim();
     t.parse::<i64>()
         .map(Value::Int)
         .map_err(|_| err(format!("Cannot convert {s:?} to Int")))
 }
 
-fn parse_float(s: &str) -> Result<Value, LangError> {
+pub(crate) fn parse_float(s: &str) -> Result<Value, LangError> {
     let t = s.trim();
     match t.parse::<f64>() {
         Ok(f) if f.is_finite() => Ok(Value::Float(f)),
@@ -1406,24 +1447,35 @@ pub(crate) fn call_method(
     method: &str,
     args: &[Value],
 ) -> Result<Option<Value>, LangError> {
-    let what = format!(".{method}()");
-    let arity = |n: usize| expect_arity(&what, args, n);
-    let mut all: Vec<&Value> = vec![target];
-    all.extend(args.iter());
+    let label = MethodLabel::new(method);
+    let what: &str = &label;
+    let arity = |n: usize| expect_arity(what, args, n);
+    // The target and the arguments: on the stack for the few a method takes.
+    let mut few = [target; 4];
+    let many: Vec<&Value>;
+    let all: &[&Value] = if args.len() < few.len() {
+        for (slot, arg) in few[1..].iter_mut().zip(args) {
+            *slot = arg;
+        }
+        &few[..=args.len()]
+    } else {
+        many = std::iter::once(target).chain(args).collect();
+        &many
+    };
     let value = match (target, method) {
         (Value::List(items), "join") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
-            Value::Str(render_join(items, str_arg(&what, &args[0])?)?)
+            reject_secrets(what, all)?;
+            Value::Str(render_join(items, str_arg(what, &args[0])?)?)
         }
         (Value::List(items), "contains") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
+            reject_secrets(what, all)?;
             Value::Bool(items.iter().any(|item| loosely_equal(item, &args[0])))
         }
         (Value::List(items), "count") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
+            reject_secrets(what, all)?;
             let n = items
                 .iter()
                 .filter(|item| loosely_equal(item, &args[0]))
@@ -1434,28 +1486,28 @@ pub(crate) fn call_method(
             // Occurrences that do not overlap, as in Python; the empty text fits between every
             // two characters and at both ends.
             arity(1)?;
-            reject_secrets(&what, &all)?;
-            Value::Int(s.matches(str_arg(&what, &args[0])?).count() as i64)
+            reject_secrets(what, all)?;
+            Value::Int(s.matches(str_arg(what, &args[0])?).count() as i64)
         }
         (Value::List(items), "slice") => {
             arity(2)?;
             let bounds: Vec<&Value> = args.iter().collect();
-            reject_secrets(&what, &bounds)?;
+            reject_secrets(what, &bounds)?;
             let (s, e) = slice_bounds(&args[0], &args[1], items.len())?;
             Value::list(items[s..e].to_vec())
         }
         (Value::List(items), "binary_search") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
+            reject_secrets(what, all)?;
             let mut probe = items.to_vec();
             probe.push(args[0].clone());
-            check_orderable(&probe, &what)?;
+            check_orderable(&probe, what)?;
             let found = items.binary_search_by(|item| total_order(item, &args[0]));
             Value::Int(found.map_or(-1, |p| p as i64))
         }
         (Value::List(items), "index") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
+            reject_secrets(what, all)?;
             let pos = items.iter().position(|item| loosely_equal(item, &args[0]));
             Value::Int(pos.map_or(-1, |p| p as i64))
         }
@@ -1474,30 +1526,30 @@ pub(crate) fn call_method(
         ),
         (Value::Str(s), "replace") => {
             arity(2)?;
-            reject_secrets(&what, &all)?;
-            let from = str_arg(&what, &args[0])?;
-            let to = str_arg(&what, &args[1])?;
+            reject_secrets(what, all)?;
+            let from = str_arg(what, &args[0])?;
+            let to = str_arg(what, &args[1])?;
             if from.is_empty() {
                 return Err(err("`.replace()` needs a non-empty pattern"));
             }
             let out = s.replace(from, to);
-            check_len(out.chars().count(), &what)?;
+            check_len(out.chars().count(), what)?;
             Value::Str(out)
         }
         (Value::Str(s), "starts_with" | "startswith") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
-            Value::Bool(s.starts_with(str_arg(&what, &args[0])?))
+            reject_secrets(what, all)?;
+            Value::Bool(s.starts_with(str_arg(what, &args[0])?))
         }
         (Value::Str(s), "ends_with" | "endswith") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
-            Value::Bool(s.ends_with(str_arg(&what, &args[0])?))
+            reject_secrets(what, all)?;
+            Value::Bool(s.ends_with(str_arg(what, &args[0])?))
         }
         (Value::Str(s), "find") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
-            let needle = str_arg(&what, &args[0])?;
+            reject_secrets(what, all)?;
+            let needle = str_arg(what, &args[0])?;
             match s.find(needle) {
                 Some(byte_pos) => Value::Int(s[..byte_pos].chars().count() as i64),
                 None => Value::Int(-1),
@@ -1505,7 +1557,7 @@ pub(crate) fn call_method(
         }
         (Value::Str(sep), "join") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
+            reject_secrets(what, all)?;
             match &args[0] {
                 Value::List(items) => Value::Str(render_join(items, sep)?),
                 other => {
@@ -1518,14 +1570,14 @@ pub(crate) fn call_method(
         }
         (Value::Str(s), "slice") => {
             arity(2)?;
-            reject_secrets(&what, &all)?;
+            reject_secrets(what, all)?;
             let chars: Vec<char> = s.chars().collect();
             let (a, b) = slice_bounds(&args[0], &args[1], chars.len())?;
             Value::Str(chars[a..b].iter().collect())
         }
         (Value::Str(s), "repeat") => {
             arity(1)?;
-            reject_secrets(&what, &all)?;
+            reject_secrets(what, all)?;
             repeat_str(s, &args[0])?
         }
         (Value::Map(map), "values") => {
@@ -1631,9 +1683,10 @@ pub(crate) fn mutate_list(
     method: &str,
     args: Vec<Value>,
 ) -> Result<Value, LangError> {
-    let what = format!(".{method}()");
+    let label = MethodLabel::new(method);
+    let what: &str = &label;
     if method == "remove" {
-        return remove_from(slot, &what, &args);
+        return remove_from(slot, what, &args);
     }
     let items = match slot {
         Value::List(items) => Arc::make_mut(items),
@@ -1656,8 +1709,8 @@ pub(crate) fn mutate_list(
     };
     match method {
         "push" | "append" => {
-            expect_arity(&what, &args, 1)?;
-            check_len(items.len() + 1, &what)?;
+            expect_arity(what, &args, 1)?;
+            check_len(items.len() + 1, what)?;
             items.extend(args);
             Ok(Value::Unit)
         }
@@ -1673,7 +1726,7 @@ pub(crate) fn mutate_list(
             Ok(items.remove(pos))
         }
         "pop" => {
-            expect_arity(&what, &args, 0)?;
+            expect_arity(what, &args, 0)?;
             items
                 .pop()
                 .ok_or_else(|| err("`.pop()` from an empty list"))
@@ -1681,14 +1734,14 @@ pub(crate) fn mutate_list(
         "insert" => {
             // `xs.insert(i, v)`: `v` goes before position `i`. Like a slice bound, `i` counts
             // from the end when negative and is clamped to the list, so it cannot fail.
-            expect_arity(&what, &args, 2)?;
+            expect_arity(what, &args, 2)?;
             let Value::Int(i) = &args[0] else {
                 return Err(err(format!(
                     "`.insert()` position must be an integer, found {}",
                     type_name(&args[0])
                 )));
             };
-            check_len(items.len() + 1, &what)?;
+            check_len(items.len() + 1, what)?;
             let len = items.len() as i64;
             let pos = if *i < 0 { len.saturating_add(*i) } else { *i }.clamp(0, len) as usize;
             let mut args = args;
@@ -1696,7 +1749,7 @@ pub(crate) fn mutate_list(
             Ok(Value::Unit)
         }
         "sort" => {
-            expect_arity(&what, &args, 0)?;
+            expect_arity(what, &args, 0)?;
             if items.iter().any(Value::contains_secret) {
                 return Err(LangError::SecretLeak(
                     "Cannot sort a list that contains secret values".into(),
@@ -1707,7 +1760,7 @@ pub(crate) fn mutate_list(
             Ok(Value::Unit)
         }
         "reverse" => {
-            expect_arity(&what, &args, 0)?;
+            expect_arity(what, &args, 0)?;
             items.reverse();
             Ok(Value::Unit)
         }

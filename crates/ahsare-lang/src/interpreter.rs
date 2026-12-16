@@ -827,9 +827,9 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
 }
 
 pub(crate) fn eval_method_call(
-    target: Value,
+    target: &Value,
     method: &str,
-    args: Vec<Value>,
+    args: &[Value],
 ) -> Result<Value, LangError> {
     let check_arity = |expected: usize| -> Result<(), LangError> {
         if args.len() != expected {
@@ -842,7 +842,7 @@ pub(crate) fn eval_method_call(
         }
     };
 
-    if let Some(result) = stdlib::call_method(&target, method, &args)? {
+    if let Some(result) = stdlib::call_method(target, method, args)? {
         return Ok(result);
     }
     match target {
@@ -883,11 +883,11 @@ pub(crate) fn eval_method_call(
             }
             "upper" => {
                 check_arity(0)?;
-                Ok(Value::Str(crate::case_map::upper(&s)))
+                Ok(Value::Str(crate::case_map::upper(s)))
             }
             "lower" => {
                 check_arity(0)?;
-                Ok(Value::Str(crate::case_map::lower(&s)))
+                Ok(Value::Str(crate::case_map::lower(s)))
             }
             "trim" => {
                 check_arity(0)?;
@@ -919,7 +919,7 @@ pub(crate) fn eval_method_call(
         },
         other => Err(LangError::RuntimeError(format!(
             "Type {} has no method `.{method}()`",
-            crate::stdlib::type_name(&other)
+            crate::stdlib::type_name(other)
         ))),
     }
 }

@@ -722,13 +722,21 @@ fn eval_float_arith(op: &str, l: f64, r: f64) -> Result<Value, LangError> {
 /// `l op r` for two plain numbers when the operation succeeds. `None` leaves every other
 /// pair of values, `and` / `or`, and every failing operation (overflow, division by zero) to
 /// [`eval_arith`] and [`eval_cmp`]; for the pairs it does answer, the answer is theirs.
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn number_op(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
-    match (l, r) {
-        (Value::Int(a), Value::Int(b)) => int_op(op, *a, *b),
-        (Value::Float(a), Value::Float(b)) => float_op(op, *a, *b),
-        (Value::Int(a), Value::Float(b)) => float_op(op, *a as f64, *b),
-        (Value::Float(a), Value::Int(b)) => float_op(op, *a, *b as f64),
+    // One value at a time: a pair of them is matched through a table.
+    match l {
+        Value::Int(a) => match r {
+            Value::Int(b) => int_op(op, *a, *b),
+            Value::Float(b) => float_op(op, *a as f64, *b),
+            _ => None,
+        },
+        Value::Float(a) => match r {
+            Value::Float(b) => float_op(op, *a, *b),
+            Value::Int(b) => float_op(op, *a, *b as f64),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -783,6 +791,154 @@ pub(crate) fn int_cmp(op: BinOp, a: i64, b: i64) -> Option<bool> {
         BinOp::Ge => a >= b,
         _ => return None,
     })
+}
+
+/// Whether `l op r` holds for two numbers and a comparison: what [`number_op`] answers,
+/// without the value around it.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn number_cmp(op: BinOp, l: &Value, r: &Value) -> Option<bool> {
+    match l {
+        Value::Int(a) => match r {
+            Value::Int(b) => int_cmp(op, *a, *b),
+            Value::Float(b) => float_cmp(op, *a as f64, *b),
+            _ => None,
+        },
+        Value::Float(a) => match r {
+            Value::Float(b) => float_cmp(op, *a, *b),
+            Value::Int(b) => float_cmp(op, *a, *b as f64),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[inline]
+fn float_cmp(op: BinOp, l: f64, r: f64) -> Option<bool> {
+    Some(match op {
+        BinOp::Eq => l == r,
+        BinOp::Ne => l != r,
+        BinOp::Lt => l < r,
+        BinOp::Le => l <= r,
+        BinOp::Gt => l > r,
+        BinOp::Ge => l >= r,
+        _ => return None,
+    })
+}
+
+/// A number or a Bool outside its [`Value`]. The instruction loop carries these between a
+/// read and a store: a whole `Value` built in one place and copied to another is written
+/// in small pieces and read back in large ones, which the processor waits on.
+#[derive(Clone, Copy)]
+pub(crate) enum Plain {
+    I(i64),
+    F(f64),
+    B(bool),
+}
+
+/// The number or Bool `value` is.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn plain_of(value: &Value) -> Option<Plain> {
+    match value {
+        Value::Int(n) => Some(Plain::I(*n)),
+        Value::Float(f) => Some(Plain::F(*f)),
+        Value::Bool(b) => Some(Plain::B(*b)),
+        _ => None,
+    }
+}
+
+/// `*slot = plain`, as [`put`] stores it.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn put_plain(slot: &mut Value, plain: Plain) {
+    match plain {
+        Plain::I(n) => put(slot, Value::Int(n)),
+        Plain::F(f) => put(slot, Value::Float(f)),
+        Plain::B(b) => put(slot, Value::Bool(b)),
+    }
+}
+
+/// [`number_op`] with the answer outside a [`Value`].
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn number_plain(op: BinOp, l: &Value, r: &Value) -> Option<Plain> {
+    match l {
+        Value::Int(a) => match r {
+            Value::Int(b) => int_plain(op, *a, *b),
+            Value::Float(b) => float_plain(op, *a as f64, *b),
+            _ => None,
+        },
+        Value::Float(a) => match r {
+            Value::Float(b) => float_plain(op, *a, *b),
+            Value::Int(b) => float_plain(op, *a, *b as f64),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// [`int_op`] with the answer outside a [`Value`].
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn int_plain(op: BinOp, a: i64, b: i64) -> Option<Plain> {
+    Some(match op {
+        BinOp::Add => Plain::I(a.checked_add(b)?),
+        BinOp::Sub => Plain::I(a.checked_sub(b)?),
+        BinOp::Mul => Plain::I(a.checked_mul(b)?),
+        BinOp::Div if b != 0 => Plain::I(a.checked_div(b)?),
+        BinOp::Rem if b != 0 => Plain::I(a.checked_rem(b)?),
+        BinOp::Eq => Plain::B(a == b),
+        BinOp::Ne => Plain::B(a != b),
+        BinOp::Lt => Plain::B(a < b),
+        BinOp::Le => Plain::B(a <= b),
+        BinOp::Gt => Plain::B(a > b),
+        BinOp::Ge => Plain::B(a >= b),
+        BinOp::Div | BinOp::Rem | BinOp::And | BinOp::Or => return None,
+    })
+}
+
+/// [`float_op`] with the answer outside a [`Value`].
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn float_plain(op: BinOp, l: f64, r: f64) -> Option<Plain> {
+    Some(match op {
+        BinOp::Add => Plain::F(l + r),
+        BinOp::Sub => Plain::F(l - r),
+        BinOp::Mul => Plain::F(l * r),
+        BinOp::Div if r != 0.0 => Plain::F(l / r),
+        BinOp::Rem if r != 0.0 => Plain::F(l % r),
+        BinOp::Eq => Plain::B(l == r),
+        BinOp::Ne => Plain::B(l != r),
+        BinOp::Lt => Plain::B(l < r),
+        BinOp::Le => Plain::B(l <= r),
+        BinOp::Gt => Plain::B(l > r),
+        BinOp::Ge => Plain::B(l >= r),
+        BinOp::Div | BinOp::Rem | BinOp::And | BinOp::Or => return None,
+    })
+}
+
+/// `*slot op= r` for two numbers, where it stands, when [`number_op`] has an answer for
+/// them; `false` leaves the slot as it was.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn number_to(slot: &mut Value, op: BinOp, r: Plain) -> bool {
+    match (&mut *slot, r) {
+        (Value::Int(x), Plain::I(y)) => match int_plain(op, *x, y) {
+            Some(Plain::I(n)) => *x = n,
+            _ => return false,
+        },
+        (Value::Float(x), Plain::F(y)) => match float_plain(op, *x, y) {
+            Some(Plain::F(f)) => *x = f,
+            _ => return false,
+        },
+        (Value::Float(x), Plain::I(y)) => match float_plain(op, *x, y as f64) {
+            Some(Plain::F(f)) => *x = f,
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 
 /// Whether `value` owns nothing: a number, a Bool or Unit.
