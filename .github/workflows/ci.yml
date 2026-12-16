@@ -137,6 +137,8 @@ jobs:
           cargo build --release -p ahsare-cli
           python3 scripts/native_equivalence.py --report native-equivalence.md
           cat native-equivalence.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Loop programs print what their Python twins print
+        run: python3 bench/loops/time.py --check target/release/ahsare
       - uses: actions/upload-artifact@v4
         with:
           name: native-equivalence-report

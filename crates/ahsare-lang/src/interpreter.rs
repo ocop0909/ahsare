@@ -5,14 +5,17 @@ use crate::checker::check_program;
 use crate::lexer::lex;
 use crate::lower::{lower_to_binary_ast, program_semantic_hash};
 use crate::parser::parse;
+use crate::scopes::{NameMap, Scopes};
 use crate::stdlib;
 use crate::tracer::{format_trace_value, TraceEvent, MAX_TRACE_EVENTS};
 use crate::ui::UiNode;
-use crate::value::{eval_arith, eval_cmp, eval_neg, eval_not, unshare, Value};
+use crate::value::{
+    copy_of, eval_arith, eval_cmp, eval_neg, eval_not, number_op, truth, unshare, Value,
+};
 use crate::LangError;
 use ahsare_ast::{AstModule, CapabilityMask, NodeHash};
 use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -40,9 +43,55 @@ impl<'a> ExecCtx<'a> {
     }
 }
 
-enum PlaceStep {
+enum PlaceStep<'a> {
     Index(Value),
-    Field(String),
+    Field(&'a str),
+}
+
+/// The argument values of one call. Up to [`ArgBuf::INLINE`] of them need no allocation.
+struct ArgBuf {
+    inline: [Value; ArgBuf::INLINE],
+    len: usize,
+    rest: Vec<Value>,
+}
+
+impl ArgBuf {
+    const INLINE: usize = 3;
+
+    fn for_len(len: usize) -> Self {
+        Self {
+            inline: [Value::Unit, Value::Unit, Value::Unit],
+            len: 0,
+            rest: if len > Self::INLINE {
+                Vec::with_capacity(len)
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// Adds a value; a call given more values than announced keeps them all.
+    fn push(&mut self, value: Value) {
+        if self.rest.capacity() == 0 && self.len < Self::INLINE {
+            self.inline[self.len] = value;
+            self.len += 1;
+        } else {
+            if self.rest.is_empty() {
+                for slot in &mut self.inline[..self.len] {
+                    self.rest.push(std::mem::replace(slot, Value::Unit));
+                }
+            }
+            self.rest.push(value);
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Value] {
+        if self.rest.is_empty() {
+            &mut self.inline[..self.len]
+        } else {
+            &mut self.rest
+        }
+    }
 }
 
 enum ControlFlow {
@@ -57,12 +106,25 @@ enum ControlFlow {
 
 /// Live state-preserving Ahsare interpreter supporting hot reload, interactive UI rendering,
 /// route dispatch, and `.ahsr` binary AST lowering.
+/// A function of the running program as a call sees it.
+#[derive(Clone)]
+struct FnEntry {
+    /// Shared, so that a call does not copy the declaration.
+    decl: Arc<FnDecl>,
+    /// What the function does to its arguments (`effects.rs`); set only when it changes a
+    /// value it is given.
+    effects: Option<Arc<crate::effects::FnEffects>>,
+    /// The name is also a function built into the interpreter (and not a library function
+    /// the program may redefine): a call tries the built-in first.
+    builtin_first: bool,
+}
+
 pub struct AhsareInterpreter {
     program: Program,
     vars: BTreeMap<String, Value>,
     /// Names bound by the script's own statements outside any block. Functions read them
     /// (and update them in place) after their locals and before the declared globals.
-    script: HashMap<String, Value>,
+    script: NameMap<Value>,
     tables: BTreeMap<String, Vec<Value>>,
     logs: Vec<String>,
     ui_actions: Vec<ButtonAction>,
@@ -72,10 +134,10 @@ pub struct AhsareInterpreter {
     /// browser build cannot measure its stack and never reads it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     stack_floor: usize,
-    /// The program's functions by name, shared so that a call does not copy the declaration.
-    fn_table: HashMap<String, Arc<FnDecl>>,
-    /// What each function does to its arguments (`effects.rs`), by name.
-    fn_effects: HashMap<String, Arc<crate::effects::FnEffects>>,
+    /// The program's functions by name, with what a call needs to know about each.
+    fn_table: NameMap<FnEntry>,
+    /// The program's models by name.
+    model_table: NameMap<Arc<ModelDecl>>,
     /// `false` until this interpreter has evaluated a `secret` expression or been handed a
     /// secret by its host. Until then no value can hold a secret, so the library skips the
     /// search for one inside each argument (which visits every element of a collection).
@@ -128,15 +190,15 @@ impl AhsareInterpreter {
                 top_stmts: Vec::new(),
             },
             vars: BTreeMap::new(),
-            script: HashMap::new(),
+            script: NameMap::default(),
             tables: BTreeMap::new(),
             logs: Vec::new(),
             ui_actions: Vec::new(),
             trace_events: if enable_trace { Some(Vec::new()) } else { None },
             eval_depth: 0,
             stack_floor: 0,
-            fn_table: HashMap::new(),
-            fn_effects: HashMap::new(),
+            fn_table: NameMap::default(),
+            model_table: NameMap::default(),
             secrets_seen: false,
         }
     }
@@ -155,7 +217,7 @@ impl AhsareInterpreter {
 
         let host_ctx = ExecCtx::host();
         for g in &globals {
-            let mut empty_scopes = Vec::new();
+            let mut empty_scopes = Scopes::new();
             let val = interp
                 .eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)
                 .inspect_err(|_| crate::error::note_fault(g.line))?;
@@ -163,7 +225,7 @@ impl AhsareInterpreter {
         }
         let mut init_vars = std::mem::take(&mut interp.vars);
         for v in &views {
-            let mut view_scopes = vec![HashMap::new()];
+            let mut view_scopes = Scopes::with_frame();
             interp.init_view_state_vars(
                 &v.body,
                 &mut view_scopes,
@@ -177,7 +239,7 @@ impl AhsareInterpreter {
 
         if !top_stmts.is_empty() {
             // No frame of its own: what the script binds outside a block goes to `script`.
-            let mut scopes = Vec::new();
+            let mut scopes = Scopes::new();
             let _ = interp.exec_stmts(&top_stmts, &mut scopes, 0, host_ctx)?;
         }
 
@@ -214,14 +276,25 @@ impl AhsareInterpreter {
 
     /// Makes `program` the running program and returns the one it replaces.
     fn install_program(&mut self, program: Program) -> Program {
+        let effects = crate::effects::analyze(&program);
         self.fn_table.clear();
         for func in &program.functions {
             // As with a linear search, the first declaration of a name is the one called.
             self.fn_table
                 .entry(func.name.clone())
-                .or_insert_with(|| Arc::new(func.clone()));
+                .or_insert_with(|| FnEntry {
+                    decl: Arc::new(func.clone()),
+                    effects: effects.get(&func.name).filter(|e| e.lends_any()).cloned(),
+                    builtin_first: is_interp_builtin(&func.name)
+                        && !stdlib::is_stdlib_function(&func.name),
+                });
         }
-        self.fn_effects = crate::effects::analyze(&program);
+        self.model_table.clear();
+        for model in &program.models {
+            self.model_table
+                .entry(model.name.clone())
+                .or_insert_with(|| Arc::new(model.clone()));
+        }
         std::mem::replace(&mut self.program, program)
     }
 
@@ -239,7 +312,7 @@ impl AhsareInterpreter {
             let val = match old_vars.get(&g.name) {
                 Some(live_val) => live_val.clone(),
                 None => {
-                    let mut empty_scopes = Vec::new();
+                    let mut empty_scopes = Scopes::new();
                     self.eval_expr_inner(&g.init, &mut empty_scopes, None, None, 0, host_ctx)?
                 }
             };
@@ -250,7 +323,7 @@ impl AhsareInterpreter {
         let mut next_vars = std::mem::replace(&mut self.vars, old_vars.clone());
         let mut result = Ok(());
         for v in views {
-            let mut view_scopes = vec![HashMap::new()];
+            let mut view_scopes = Scopes::with_frame();
             result = self.init_view_state_vars(
                 &v.body,
                 &mut view_scopes,
@@ -281,7 +354,7 @@ impl AhsareInterpreter {
         let views = self.program.views.clone();
         let mut out = Vec::new();
         for view in &views {
-            let mut scopes = vec![HashMap::new()];
+            let mut scopes = Scopes::with_frame();
             let mut nodes = self.render_ui_stmts(&view.body, &mut scopes)?;
             out.append(&mut nodes);
         }
@@ -299,7 +372,7 @@ impl AhsareInterpreter {
             .cloned()
             .ok_or_else(|| LangError::UnknownSymbol(format!("UI action id {action_id}")))?;
         let ButtonAction::Stmts(stmts) = action;
-        let mut scopes = vec![HashMap::new()];
+        let mut scopes = Scopes::with_frame();
         let _ = self.exec_stmts(&stmts, &mut scopes, 0, ExecCtx::host())?;
         Ok(())
     }
@@ -330,7 +403,7 @@ impl AhsareInterpreter {
             .map(|r| r.body.clone())
             .ok_or_else(|| LangError::UnknownSymbol(format!("Route {method_upper} {path}")))?;
 
-        let mut scopes = vec![HashMap::new()];
+        let mut scopes = Scopes::with_frame();
         let val = match self.exec_stmts(&route_body, &mut scopes, 0, ExecCtx::host())? {
             ControlFlow::Return(v) => v,
             ControlFlow::Continue(Some(v)) => v,
@@ -385,12 +458,36 @@ impl AhsareInterpreter {
                 "Maximum call depth ({MAX_CALL_DEPTH}) exceeded calling `{name}`"
             )));
         }
-
-        let func = self
+        let entry = self
             .fn_table
             .get(name)
             .cloned()
             .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))?;
+        self.run_fn(
+            &entry.decl,
+            entry.effects.as_deref(),
+            args,
+            depth,
+            caller_ctx,
+        )
+    }
+
+    /// Runs the body of `func` (see [`Self::eval_fn_depth`]); `effects` is set when the
+    /// function changes a value it is given.
+    fn run_fn(
+        &mut self,
+        func: &FnDecl,
+        effects: Option<&crate::effects::FnEffects>,
+        args: &mut [Value],
+        depth: usize,
+        caller_ctx: ExecCtx<'_>,
+    ) -> Result<Value, LangError> {
+        let name = func.name.as_str();
+        if depth >= MAX_CALL_DEPTH {
+            return Err(LangError::RuntimeError(format!(
+                "Maximum call depth ({MAX_CALL_DEPTH}) exceeded calling `{name}`"
+            )));
+        }
 
         if let Some(caller_name) = caller_ctx.fn_name {
             let missing = func.capabilities.missing_from(caller_ctx.caps);
@@ -428,19 +525,14 @@ impl AhsareInterpreter {
             None
         };
 
-        let effects = self.fn_effects.get(name).filter(|e| e.lends_any()).cloned();
-        let mut frame = HashMap::new();
+        let mut scopes = Scopes::for_call(func.params.len());
         for (p, arg) in func.params.iter().zip(args.iter_mut()) {
-            frame.insert(p.name.clone(), std::mem::replace(arg, Value::Unit));
+            scopes.bind(&p.name, std::mem::replace(arg, Value::Unit));
         }
-        let mut scopes = vec![frame];
         let fn_ctx = ExecCtx {
             caps: func.capabilities,
             fn_name: Some(&func.name),
-            rebinds: effects
-                .as_deref()
-                .map(|e| &e.rebinds)
-                .filter(|r| !r.is_empty()),
+            rebinds: effects.map(|e| &e.rebinds).filter(|r| !r.is_empty()),
         };
 
         let res = match self.exec_stmts(&func.body, &mut scopes, depth, fn_ctx) {
@@ -452,14 +544,11 @@ impl AhsareInterpreter {
             Err(e) => Err(e),
         };
 
-        if let (Some(effects), Some(frame)) = (&effects, scopes.first_mut()) {
+        if let Some(effects) = effects {
             for (i, p) in func.params.iter().enumerate() {
                 if effects.lent[i] {
                     // The value the parameter had when it was given a new one, else its last.
-                    let back = frame
-                        .remove(&detached_key(&p.name))
-                        .or_else(|| frame.remove(&p.name));
-                    args[i] = back.unwrap_or(Value::Unit);
+                    args[i] = scopes.take_lent(&p.name).unwrap_or(Value::Unit);
                 }
             }
         }
@@ -480,10 +569,10 @@ impl AhsareInterpreter {
         res
     }
 
-    fn render_ui_stmts(
+    fn render_ui_stmts<'a>(
         &mut self,
-        stmts: &[UiStmt],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        stmts: &'a [UiStmt],
+        scopes: &mut Scopes<'a>,
     ) -> Result<Vec<UiNode>, LangError> {
         let mut nodes = Vec::new();
         for stmt in stmts {
@@ -546,9 +635,9 @@ impl AhsareInterpreter {
                     });
                 }
                 UiStmt::Container { kind, children, .. } => {
-                    scopes.push(HashMap::new());
+                    scopes.push_frame();
                     let rendered_children = self.render_ui_stmts(children, scopes)?;
-                    scopes.pop();
+                    scopes.pop_frame();
                     nodes.push(UiNode::Container {
                         kind: kind.clone(),
                         children: rendered_children,
@@ -561,18 +650,18 @@ impl AhsareInterpreter {
                     ..
                 } => {
                     let c = self.eval_expr(cond, scopes, 0)?.as_bool()?;
-                    scopes.push(HashMap::new());
+                    scopes.push_frame();
                     let mut branch_nodes = if c {
                         self.render_ui_stmts(then_body, scopes)?
                     } else {
                         self.render_ui_stmts(else_body, scopes)?
                     };
-                    scopes.pop();
+                    scopes.pop_frame();
                     nodes.append(&mut branch_nodes);
                 }
                 UiStmt::Stmt(s) => {
                     if let Stmt::Assign { name, value, .. } = s {
-                        let in_local = scopes.iter().any(|f| f.contains_key(name));
+                        let in_local = scopes.contains(name);
                         if !in_local {
                             if !self.vars.contains_key(name) {
                                 let val = self.eval_expr(value, scopes, 0)?;
@@ -588,10 +677,10 @@ impl AhsareInterpreter {
         Ok(nodes)
     }
 
-    fn init_view_state_vars(
+    fn init_view_state_vars<'a>(
         &mut self,
-        stmts: &[UiStmt],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        stmts: &'a [UiStmt],
+        scopes: &mut Scopes<'a>,
         target_vars: &mut BTreeMap<String, Value>,
         use_live_vars: bool,
         models: &[ModelDecl],
@@ -608,12 +697,10 @@ impl AhsareInterpreter {
                         0,
                         ctx,
                     )?;
-                    if let Some(frame) = scopes.last_mut() {
-                        frame.insert(name.clone(), val);
-                    }
+                    scopes.bind(name, val);
                 }
                 UiStmt::Stmt(Stmt::Assign { name, value, .. }) => {
-                    let in_local = scopes.iter().any(|s| s.contains_key(name));
+                    let in_local = scopes.contains(name);
                     if !in_local && !target_vars.contains_key(name) {
                         if use_live_vars {
                             if let Some(live_val) = self.vars.get(name).cloned() {
@@ -633,7 +720,7 @@ impl AhsareInterpreter {
                     }
                 }
                 UiStmt::Container { children, .. } => {
-                    scopes.push(HashMap::new());
+                    scopes.push_frame();
                     let res = self.init_view_state_vars(
                         children,
                         scopes,
@@ -642,7 +729,7 @@ impl AhsareInterpreter {
                         models,
                         ctx,
                     );
-                    scopes.pop();
+                    scopes.pop_frame();
                     res?;
                 }
                 UiStmt::If {
@@ -654,7 +741,7 @@ impl AhsareInterpreter {
                     let c = self
                         .eval_expr_inner(cond, scopes, Some(target_vars), Some(models), 0, ctx)?
                         .as_bool()?;
-                    scopes.push(HashMap::new());
+                    scopes.push_frame();
                     let branch = if c { then_body } else { else_body };
                     let res = self.init_view_state_vars(
                         branch,
@@ -664,7 +751,7 @@ impl AhsareInterpreter {
                         models,
                         ctx,
                     );
-                    scopes.pop();
+                    scopes.pop_frame();
                     res?;
                 }
                 _ => {}
@@ -673,10 +760,10 @@ impl AhsareInterpreter {
         Ok(())
     }
 
-    fn exec_stmts(
+    fn exec_stmts<'a>(
         &mut self,
-        stmts: &[Stmt],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        stmts: &'a [Stmt],
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
@@ -696,10 +783,10 @@ impl AhsareInterpreter {
     }
 
     #[inline(never)]
-    fn exec_stmt(
+    fn exec_stmt<'a>(
         &mut self,
-        stmt: &Stmt,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        stmt: &'a Stmt,
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
@@ -710,21 +797,21 @@ impl AhsareInterpreter {
     }
 
     #[inline(never)]
-    fn exec_stmt_node(
+    fn exec_stmt_node<'a>(
         &mut self,
-        stmt: &Stmt,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        stmt: &'a Stmt,
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 let val = self.eval_expr_ctx(value, scopes, depth, ctx)?;
-                if scopes.len() == 1 {
+                if scopes.depth() == 1 {
                     detach_lent(name, scopes, ctx);
                 }
-                if let Some(frame) = scopes.last_mut() {
-                    frame.insert(name.clone(), val);
+                if scopes.depth() > 0 {
+                    scopes.bind(name, val);
                 } else {
                     self.script.insert(name.clone(), val);
                 }
@@ -764,6 +851,12 @@ impl AhsareInterpreter {
                 if *op == CompoundOp::AddAssign {
                     return self.add_to_var(name, rhs, scopes);
                 }
+                if let Some(slot) = self.var_mut(name, scopes) {
+                    if let Some(updated) = number_op(op.bin_op(), slot, &rhs) {
+                        *slot = updated;
+                        return Ok(ControlFlow::Continue(None));
+                    }
+                }
                 let lhs = self.lookup_var(name, scopes, None)?;
                 let op_str = op.bin_op().as_str();
                 let updated = eval_arith(op_str, lhs, rhs)?;
@@ -790,14 +883,14 @@ impl AhsareInterpreter {
                 else_body,
                 ..
             } => {
-                let c = self.eval_expr_ctx(cond, scopes, depth, ctx)?.as_bool()?;
-                scopes.push(HashMap::new());
+                let c = truth(self.eval_expr_ctx(cond, scopes, depth, ctx)?)?;
+                scopes.push_frame();
                 let res = if c {
                     self.exec_stmts(then_body, scopes, depth, ctx)?
                 } else {
                     self.exec_stmts(else_body, scopes, depth, ctx)?
                 };
-                scopes.pop();
+                scopes.pop_frame();
                 Ok(res)
             }
             Stmt::Try {
@@ -807,8 +900,8 @@ impl AhsareInterpreter {
                 recover_only,
                 ..
             } => {
-                let saved_scopes = scopes.len();
-                scopes.push(HashMap::new());
+                let saved_scopes = scopes.depth();
+                scopes.push_frame();
                 let res = self.exec_stmts(body, scopes, depth, ctx);
                 scopes.truncate(saved_scopes);
                 match res {
@@ -821,11 +914,10 @@ impl AhsareInterpreter {
                         crate::error::clear_fault();
                         // Output printed by the failed block before the error stays, as in
                         // Python; the block's local scopes are discarded.
-                        let mut frame = HashMap::new();
+                        scopes.push_frame();
                         if let Some(name) = err_name {
-                            frame.insert(name.clone(), Value::Str(message));
+                            scopes.bind(name, Value::Str(message));
                         }
-                        scopes.push(frame);
                         let res = self.exec_stmts(handler, scopes, depth, ctx);
                         scopes.truncate(saved_scopes);
                         res
@@ -858,78 +950,76 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn exec_index_assign(
+    fn exec_index_assign<'a>(
         &mut self,
-        target: &Expr,
-        index: &Expr,
+        target: &'a Expr,
+        index: &'a Expr,
         op: Option<CompoundOp>,
-        value: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        value: &'a Expr,
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
         let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
         let idx_val = self.eval_expr_ctx(index, scopes, depth, ctx)?;
+        let insert_if_missing = op.is_none();
+        if let Expr::Var(root, _) = target {
+            // `name[index] = value`: the one step needs no list of its own.
+            let steps = [PlaceStep::Index(idx_val)];
+            self.mutate_place(root, &steps, scopes, insert_if_missing, |slot| {
+                store_in_slot(slot, op, rhs)
+            })?;
+            return Ok(ControlFlow::Continue(None));
+        }
         let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
         steps.push(PlaceStep::Index(idx_val));
-        let insert_if_missing = op.is_none();
-        self.mutate_place(&root, &steps, scopes, insert_if_missing, |slot| {
-            if let Some(cop) = op {
-                if cop == CompoundOp::AddAssign && append_in_place(slot, &rhs) {
-                    return Ok(());
-                }
-                let op_str = cop.bin_op().as_str();
-                *slot = eval_arith(op_str, slot.clone(), rhs)?;
-            } else {
-                *slot = rhs;
-            }
-            Ok(())
+        self.mutate_place(root, &steps, scopes, insert_if_missing, |slot| {
+            store_in_slot(slot, op, rhs)
         })?;
         Ok(ControlFlow::Continue(None))
     }
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn exec_field_assign(
+    fn exec_field_assign<'a>(
         &mut self,
-        target: &Expr,
-        field: &str,
+        target: &'a Expr,
+        field: &'a str,
         op: Option<CompoundOp>,
-        value: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        value: &'a Expr,
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
         let rhs = self.eval_expr_ctx(value, scopes, depth, ctx)?;
+        if let Expr::Var(root, _) = target {
+            // `name.field = value`: the one step needs no list of its own.
+            let steps = [PlaceStep::Field(field)];
+            self.mutate_place(root, &steps, scopes, false, |slot| {
+                store_in_slot(slot, op, rhs)
+            })?;
+            return Ok(ControlFlow::Continue(None));
+        }
         let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
-        steps.push(PlaceStep::Field(field.to_string()));
-        self.mutate_place(&root, &steps, scopes, false, |slot| {
-            if let Some(cop) = op {
-                if cop == CompoundOp::AddAssign && append_in_place(slot, &rhs) {
-                    return Ok(());
-                }
-                let op_str = cop.bin_op().as_str();
-                *slot = eval_arith(op_str, slot.clone(), rhs)?;
-            } else {
-                *slot = rhs;
-            }
-            Ok(())
+        steps.push(PlaceStep::Field(field));
+        self.mutate_place(root, &steps, scopes, false, |slot| {
+            store_in_slot(slot, op, rhs)
         })?;
         Ok(ControlFlow::Continue(None))
     }
 
     #[inline(never)]
-    fn exec_while_stmt(
+    fn exec_while_stmt<'a>(
         &mut self,
-        cond: &Expr,
-        body: &[Stmt],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        cond: &'a Expr,
+        body: &'a [Stmt],
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
         let mut iterations = 0usize;
         loop {
-            let c = self.eval_expr_ctx(cond, scopes, depth, ctx)?.as_bool()?;
+            let c = truth(self.eval_expr_ctx(cond, scopes, depth, ctx)?)?;
             if !c {
                 break;
             }
@@ -941,9 +1031,9 @@ impl AhsareInterpreter {
                 )));
             }
             iterations += 1;
-            scopes.push(HashMap::new());
+            scopes.push_frame();
             let cf = self.exec_stmts(body, scopes, depth, ctx)?;
-            scopes.pop();
+            scopes.pop_frame();
             match cf {
                 ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
                 ControlFlow::Break => break,
@@ -954,12 +1044,12 @@ impl AhsareInterpreter {
     }
 
     #[inline(never)]
-    fn exec_for_stmt(
+    fn exec_for_stmt<'a>(
         &mut self,
-        var: &str,
-        iter: &Expr,
-        body: &[Stmt],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        var: &'a str,
+        iter: &'a Expr,
+        body: &'a [Stmt],
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<ControlFlow, LangError> {
@@ -975,11 +1065,10 @@ impl AhsareInterpreter {
                     )));
                 }
                 iterations += 1;
-                let mut frame = HashMap::new();
-                frame.insert(var.to_string(), Value::Int(curr));
-                scopes.push(frame);
+                scopes.push_frame();
+                scopes.bind(var, Value::Int(curr));
                 let cf = self.exec_stmts(body, scopes, depth, ctx)?;
-                scopes.pop();
+                scopes.pop_frame();
                 match cf {
                     ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
                     ControlFlow::Break => break,
@@ -1004,11 +1093,10 @@ impl AhsareInterpreter {
                     "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
                 )));
             }
-            let mut frame = HashMap::new();
-            frame.insert(var.to_string(), item.clone());
-            scopes.push(frame);
+            scopes.push_frame();
+            scopes.bind(var, item.clone());
             let cf = self.exec_stmts(body, scopes, depth, ctx)?;
-            scopes.pop();
+            scopes.pop_frame();
             match cf {
                 ControlFlow::Return(v) => return Ok(ControlFlow::Return(v)),
                 ControlFlow::Break => break,
@@ -1018,34 +1106,44 @@ impl AhsareInterpreter {
         Ok(ControlFlow::Continue(None))
     }
 
-    fn eval_expr(
+    fn eval_expr<'a>(
         &mut self,
-        expr: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &'a Expr,
+        scopes: &mut Scopes<'a>,
         depth: usize,
     ) -> Result<Value, LangError> {
         self.eval_expr_inner(expr, scopes, None, None, depth, ExecCtx::host())
     }
 
-    fn eval_expr_ctx(
+    fn eval_expr_ctx<'a>(
         &mut self,
-        expr: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &'a Expr,
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
         self.eval_expr_inner(expr, scopes, None, None, depth, ctx)
     }
 
-    fn eval_expr_inner(
+    fn eval_expr_inner<'a>(
         &mut self,
-        expr: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &'a Expr,
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
+        // A number or a name is read on the spot. It is charged the nesting level it stands
+        // at (so the limit fails where it always did) but needs no stack check of its own.
+        if self.eval_depth < MAX_EVAL_DEPTH {
+            match expr {
+                Expr::IntLit(n, _) => return Ok(Value::Int(*n)),
+                Expr::FloatLit(f, _) => return Ok(Value::Float(*f)),
+                Expr::Var(name, _) => return self.lookup_var(name, scopes, globals_override),
+                _ => {}
+            }
+        }
         self.enter_eval()?;
         let res = self.eval_expr_node(expr, scopes, globals_override, models_override, depth, ctx);
         self.eval_depth -= 1;
@@ -1053,32 +1151,27 @@ impl AhsareInterpreter {
     }
 
     /// Charges one level of evaluation nesting; fails once [`MAX_EVAL_DEPTH`] is exceeded.
+    #[inline(always)]
     fn enter_eval(&mut self) -> Result<(), LangError> {
         if self.eval_depth >= MAX_EVAL_DEPTH {
-            return Err(LangError::RuntimeError(format!(
-                "Evaluation nesting too deep (limit is {MAX_EVAL_DEPTH})"
-            )));
+            return Err(nesting_error());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.eval_depth == 0 {
                 self.stack_floor = crate::stack::floor();
-            } else if crate::stack::here() < self.stack_floor {
-                return Err(LangError::RuntimeError(
-                    "Evaluation nesting too deep for this thread's stack (run the program with \
-                     the `ahsare` command, or see `ahsare_lang::stack`)"
-                        .into(),
-                ));
+            } else if crate::stack::here_inline() < self.stack_floor {
+                return Err(stack_error());
             }
         }
         self.eval_depth += 1;
         Ok(())
     }
 
-    fn eval_expr_node(
+    fn eval_expr_node<'a>(
         &mut self,
-        expr: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &'a Expr,
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1247,6 +1340,15 @@ impl AhsareInterpreter {
                 eval_index(&tgt, idx)
             }
             Expr::FieldAccess { target, field, .. } => {
+                // `name.field` is read where `name` is stored: a record is not copied to
+                // read one field of it.
+                if let Expr::Var(name, _) = target.as_ref() {
+                    if self.eval_depth < MAX_EVAL_DEPTH {
+                        if let Some(tgt) = self.var_ref(name, scopes, globals_override) {
+                            return field_of(tgt, field);
+                        }
+                    }
+                }
                 let tgt = self.eval_expr_inner(
                     target,
                     scopes,
@@ -1272,15 +1374,21 @@ impl AhsareInterpreter {
                 depth,
                 ctx,
             ),
-            Expr::ModelInit { name, fields, .. } => self.eval_model_init(
-                name,
-                fields,
-                scopes,
-                globals_override,
-                models_override,
-                depth,
-                ctx,
-            ),
+            Expr::ModelInit { name, fields, .. } => {
+                let model = self
+                    .find_model(name, models_override)
+                    .ok_or_else(|| LangError::UnknownSymbol(name.clone()))?;
+                let mut named = fields.iter().map(|(field, value)| (field.as_str(), value));
+                self.eval_model_init(
+                    &model,
+                    &mut named,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                )
+            }
             Expr::Call { name, args, .. } => self.eval_call_expr(
                 name,
                 args,
@@ -1295,10 +1403,10 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_str_interp(
+    fn eval_str_interp<'a>(
         &mut self,
-        parts: &[InterpPart],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        parts: &'a [InterpPart],
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1327,12 +1435,12 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_binary_expr(
+    fn eval_binary_expr<'a>(
         &mut self,
         op: BinOp,
-        left: &Expr,
-        right: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        left: &'a Expr,
+        right: &'a Expr,
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1367,6 +1475,9 @@ impl AhsareInterpreter {
             self.eval_expr_inner(left, scopes, globals_override, models_override, depth, ctx)?;
         let r =
             self.eval_expr_inner(right, scopes, globals_override, models_override, depth, ctx)?;
+        if let Some(value) = number_op(op, &l, &r) {
+            return Ok(value);
+        }
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 eval_arith(op.as_str(), l, r)
@@ -1380,10 +1491,10 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_print_expr(
+    fn eval_print_expr<'a>(
         &mut self,
-        args: &[Expr],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        args: &'a [Expr],
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1401,10 +1512,10 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_list_lit(
+    fn eval_list_lit<'a>(
         &mut self,
-        items: &[Expr],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        items: &'a [Expr],
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1426,10 +1537,10 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_list_comp(
+    fn eval_list_comp<'a>(
         &mut self,
-        parts: ListCompParts<'_>,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        parts: ListCompParts<'a>,
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1451,19 +1562,19 @@ impl AhsareInterpreter {
         }
         let mut out = Vec::new();
         for element in elements {
-            let mut frame = HashMap::new();
             if parts.vars.len() == 1 {
-                frame.insert(parts.vars[0].clone(), element);
+                scopes.push_frame();
+                scopes.bind(&parts.vars[0], element);
             } else {
                 let width = Value::Int(parts.vars.len() as i64);
                 let unpacked = stdlib::call_function(stdlib::UNPACK_FN, &[element, width])?;
+                scopes.push_frame();
                 if let Some(Value::List(values)) = unpacked {
                     for (name, value) in parts.vars.iter().zip(unshare(values)) {
-                        frame.insert(name.clone(), value);
+                        scopes.bind(name, value);
                     }
                 }
             }
-            scopes.push(frame);
             let result = (|| {
                 if let Some(cond) = parts.cond {
                     let keep = self
@@ -1490,7 +1601,7 @@ impl AhsareInterpreter {
                 )
                 .map(Some)
             })();
-            scopes.pop();
+            scopes.pop_frame();
             if let Some(value) = result? {
                 out.push(value);
             }
@@ -1500,10 +1611,10 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_map_lit(
+    fn eval_map_lit<'a>(
         &mut self,
-        entries: &[(Expr, Expr)],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        entries: &'a [(Expr, Expr)],
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1535,11 +1646,11 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_range_expr(
+    fn eval_range_expr<'a>(
         &mut self,
-        start: &Expr,
-        end: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        start: &'a Expr,
+        end: &'a Expr,
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1573,12 +1684,12 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_method_expr(
+    fn eval_method_expr<'a>(
         &mut self,
-        target: &Expr,
+        target: &'a Expr,
         method: &str,
-        args: &[Expr],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        args: &'a [Expr],
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
@@ -1598,7 +1709,7 @@ impl AhsareInterpreter {
             }
             if is_place_expr(target) {
                 let (root, steps) = self.resolve_place(target, scopes, depth, ctx)?;
-                return self.mutate_place(&root, &steps, scopes, false, |slot| {
+                return self.mutate_place(root, &steps, scopes, false, |slot| {
                     stdlib::mutate_list(slot, method, eval_args)
                 });
             }
@@ -1638,41 +1749,35 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn eval_call_expr(
+    fn eval_call_expr<'a>(
         &mut self,
         name: &str,
-        args: &[Expr],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        args: &'a [Expr],
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
-        let models = models_override.unwrap_or(&self.program.models);
-        let is_user_fn = self.fn_table.contains_key(name);
-        let model_order = if is_user_fn || models.is_empty() {
-            None
-        } else {
-            models
-                .iter()
-                .find(|m| m.name == name)
-                .map(|m| m.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>())
-        };
-        if let Some(order) = model_order {
-            let named = crate::checker::positional_fields(name, &order, args)?;
-            return self.eval_model_init(
-                name,
-                &named,
-                scopes,
-                globals_override,
-                models_override,
-                depth,
-                ctx,
-            );
+        let entry = self.fn_table.get(name).cloned();
+        if entry.is_none() {
+            if let Some(model) = self.find_model(name, models_override) {
+                crate::checker::check_positional_count(name, model.fields.len(), args.len())?;
+                let mut named = model.fields.iter().map(|f| f.name.as_str()).zip(args);
+                return self.eval_model_init(
+                    &model,
+                    &mut named,
+                    scopes,
+                    globals_override,
+                    models_override,
+                    depth,
+                    ctx,
+                );
+            }
         }
         // `len(name)` / `name.len` on a stored collection or String: no copy of the value, and
         // no search for secrets inside it while none exists.
-        if name == "len" && !is_user_fn && !self.secrets_seen {
+        if name == "len" && entry.is_none() && !self.secrets_seen {
             if let [Expr::Var(var, _)] = args {
                 match self.var_ref(var, scopes, globals_override) {
                     Some(Value::List(items)) => return Ok(Value::Int(items.len() as i64)),
@@ -1682,13 +1787,12 @@ impl AhsareInterpreter {
                 }
             }
         }
-        if is_user_fn && globals_override.is_none() && models_override.is_none() {
-            let effects = self.fn_effects.get(name).filter(|e| e.lends_any());
-            if let Some(effects) = effects.cloned() {
-                return self.eval_lending_call(name, args, &effects, scopes, depth, ctx);
+        if let Some(entry) = &entry {
+            if entry.effects.is_some() && globals_override.is_none() && models_override.is_none() {
+                return self.eval_lending_call(entry, args, scopes, depth, ctx);
             }
         }
-        let mut eval_args = Vec::with_capacity(args.len());
+        let mut eval_args = ArgBuf::for_len(args.len());
         for arg in args {
             eval_args.push(self.eval_expr_inner(
                 arg,
@@ -1699,50 +1803,99 @@ impl AhsareInterpreter {
                 ctx,
             )?);
         }
-        let user_shadows_stdlib = is_user_fn && stdlib::is_stdlib_function(name);
-        if !user_shadows_stdlib {
-            if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
+        let eval_args = eval_args.as_mut_slice();
+        // A program's own function is called directly unless a built-in of the interpreter
+        // has its name; every other name is a built-in, a library function or unknown.
+        let Some(entry) = entry else {
+            if let Some(res) = self.try_eval_builtin(name, eval_args, ctx)? {
+                return Ok(res);
+            }
+            return self.eval_fn_depth(name, eval_args, depth + 1, ctx);
+        };
+        if entry.builtin_first {
+            if let Some(res) = self.try_eval_builtin(name, eval_args, ctx)? {
                 return Ok(res);
             }
         }
-        self.eval_fn_depth(name, &mut eval_args, depth + 1, ctx)
+        self.run_fn(
+            &entry.decl,
+            entry.effects.as_deref(),
+            eval_args,
+            depth + 1,
+            ctx,
+        )
+    }
+
+    /// The model called `name`: of the running program, or of `models_override` when a
+    /// program that is not installed yet is being initialized.
+    fn find_model(
+        &self,
+        name: &str,
+        models_override: Option<&[ModelDecl]>,
+    ) -> Option<Arc<ModelDecl>> {
+        match models_override {
+            Some(models) => models
+                .iter()
+                .find(|m| m.name == name)
+                .map(|m| Arc::new(m.clone())),
+            None if self.model_table.is_empty() => None,
+            None => self.model_table.get(name).cloned(),
+        }
     }
 
     /// Calls a user function that changes values it is given (`effects.rs`): its place
     /// arguments are lent to it. Kept out of [`Self::eval_call_expr`] so every other call
     /// keeps its small native frame.
     #[inline(never)]
-    fn eval_lending_call(
+    fn eval_lending_call<'a>(
         &mut self,
-        name: &str,
-        args: &[Expr],
-        effects: &crate::effects::FnEffects,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        entry: &FnEntry,
+        args: &'a [Expr],
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
+        let name = entry.decl.name.as_str();
+        let Some(effects) = entry.effects.as_deref() else {
+            return Err(LangError::UnknownSymbol(name.to_string()));
+        };
         // The caller's places lent to the function, by argument position.
-        let mut places: Vec<(usize, String, Vec<PlaceStep>)> = Vec::new();
+        let mut places: Vec<(usize, &'a str, Vec<PlaceStep<'a>>)> = Vec::new();
         let mut eval_args = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             let lent = effects.lent.get(i).copied().unwrap_or(false);
             if lent && crate::effects::place_root(arg).is_some() {
                 // The index expressions of the place run once; its value is read as usual.
                 let (root, steps) = self.resolve_place(arg, scopes, depth, ctx)?;
-                let mut value = self.lookup_var(&root, scopes, None)?;
-                for step in &steps {
-                    value = match step {
-                        PlaceStep::Index(index) => eval_index(&value, index.clone())?,
-                        PlaceStep::Field(field) => field_of(&value, field)?,
-                    };
-                }
+                let value = {
+                    // Walked where it is stored: only the value at the end is copied.
+                    let mut at = self
+                        .var_ref(root, scopes, None)
+                        .ok_or_else(|| LangError::UnknownSymbol(root.to_string()))?;
+                    let mut done = 0;
+                    while let Some(next) = steps.get(done).and_then(|step| stored_step(at, step)) {
+                        at = next;
+                        done += 1;
+                    }
+                    if done == steps.len() {
+                        at.clone()
+                    } else {
+                        // A step that makes a value of its own (a character of a String, a
+                        // field of every item of a list) or fails.
+                        let mut value = read_step(at, &steps[done])?;
+                        for step in &steps[done + 1..] {
+                            value = read_step(&value, step)?;
+                        }
+                        value
+                    }
+                };
                 eval_args.push(value);
                 places.push((i, root, steps));
                 continue;
             }
             eval_args.push(self.eval_expr_ctx(arg, scopes, depth, ctx)?);
         }
-        if !stdlib::is_stdlib_function(name) {
+        if entry.builtin_first {
             if let Some(res) = self.try_eval_builtin(name, &eval_args, ctx)? {
                 return Ok(res);
             }
@@ -1751,14 +1904,15 @@ impl AhsareInterpreter {
         // A place the function cannot reach in any other way is moved into the call, so the
         // function changes it without a copy. One it can also reach (a script-level name it
         // mentions, or a variable lent twice) keeps its value and gets the result afterwards.
-        let mut lent: Vec<(usize, String, Vec<PlaceStep>, Option<Value>)> = Vec::new();
-        let roots: Vec<String> = places.iter().map(|(_, root, _)| root.clone()).collect();
-        for (i, root, steps) in places {
-            let twice = roots.iter().filter(|r| **r == root).count() > 1;
-            let local = scopes.iter().any(|frame| frame.contains_key(&root));
-            let moved = !twice && (local || !effects.touches.contains(&root));
+        let mut lent: Vec<(usize, &'a str, Vec<PlaceStep<'a>>, Option<Value>)> =
+            Vec::with_capacity(places.len());
+        for k in 0..places.len() {
+            let (i, root) = (places[k].0, places[k].1);
+            let twice = places.iter().filter(|place| place.1 == root).count() > 1;
+            let local = scopes.contains(root);
+            let moved = !twice && (local || !effects.touches.contains(root));
             // The function gets what the place holds now, after every argument was evaluated.
-            let held = self.mutate_place(&root, &steps, scopes, false, |slot| {
+            let held = self.mutate_place(root, &places[k].2, scopes, false, |slot| {
                 Ok(if moved {
                     std::mem::replace(slot, Value::Unit)
                 } else {
@@ -1769,15 +1923,15 @@ impl AhsareInterpreter {
             if let Ok(held) = held {
                 let kept = (!moved).then(|| held.clone());
                 eval_args[i] = held;
-                lent.push((i, root, steps, kept));
+                lent.push((i, root, std::mem::take(&mut places[k].2), kept));
             }
         }
-        let res = self.eval_fn_depth(name, &mut eval_args, depth + 1, ctx);
+        let res = self.run_fn(&entry.decl, Some(effects), &mut eval_args, depth + 1, ctx);
         for (i, root, steps, kept) in lent {
             let back = std::mem::replace(&mut eval_args[i], Value::Unit);
             let Some(kept) = kept else {
                 // Moved in: the place gets its value back whatever happened in the call.
-                let stored = self.mutate_place(&root, &steps, scopes, false, |slot| {
+                let stored = self.mutate_place(root, &steps, scopes, false, |slot| {
                     *slot = back;
                     Ok(())
                 });
@@ -1791,13 +1945,13 @@ impl AhsareInterpreter {
             }
             // The function changed its copy. The place takes it unless the call also changed
             // the place itself, which would lose one of the two changes without a word.
-            let now = self.mutate_place(&root, &steps, scopes, false, |slot| Ok(slot.clone()));
+            let now = self.mutate_place(root, &steps, scopes, false, |slot| Ok(slot.clone()));
             if !now.is_ok_and(|now| same_collection(&now, &kept)) {
                 return Err(LangError::RuntimeError(format!(
                     "`{root}` was changed in two ways during the call of `{name}` (through a parameter and by its own name, or through two parameters); change it in one way only"
                 )));
             }
-            self.mutate_place(&root, &steps, scopes, false, |slot| {
+            self.mutate_place(root, &steps, scopes, false, |slot| {
                 *slot = back;
                 Ok(())
             })?;
@@ -1805,48 +1959,45 @@ impl AhsareInterpreter {
         res
     }
 
+    /// Builds a record of `model` from the fields given by name; the rest take their
+    /// defaults.
     #[allow(clippy::too_many_arguments)]
-    fn eval_model_init(
+    fn eval_model_init<'a>(
         &mut self,
-        name: &str,
-        provided: &[(String, Expr)],
-        scopes: &mut Vec<HashMap<String, Value>>,
+        model: &ModelDecl,
+        provided: &mut dyn Iterator<Item = (&str, &'a Expr)>,
+        scopes: &mut Scopes<'a>,
         globals_override: Option<&BTreeMap<String, Value>>,
         models_override: Option<&[ModelDecl]>,
         depth: usize,
         ctx: ExecCtx<'_>,
     ) -> Result<Value, LangError> {
-        let model = models_override
-            .unwrap_or(&self.program.models)
-            .iter()
-            .find(|m| m.name == name)
-            .cloned()
-            .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))?;
-
-        let valid_names: HashSet<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
-        let mut provided_vals = BTreeMap::new();
+        let name = model.name.as_str();
+        // By position of the declared field; a model has few fields, so the search is short.
+        let mut provided_vals: Vec<Option<Value>> = Vec::new();
+        provided_vals.resize_with(model.fields.len(), || None);
         for (fname, fexpr) in provided {
-            if !valid_names.contains(fname.as_str()) {
+            let Some(pos) = model.fields.iter().position(|f| f.name == fname) else {
                 return Err(LangError::RuntimeError(format!(
                     "Unknown field `{fname}` on model `{name}`"
                 )));
-            }
-            if provided_vals.contains_key(fname) {
+            };
+            if provided_vals[pos].is_some() {
                 return Err(LangError::RuntimeError(format!(
                     "Duplicate field `{fname}` in `{name}` instantiation"
                 )));
             }
             let val =
                 self.eval_expr_inner(fexpr, scopes, globals_override, models_override, depth, ctx)?;
-            provided_vals.insert(fname.clone(), val);
+            provided_vals[pos] = Some(val);
         }
 
         let mut fields = BTreeMap::new();
-        for fdecl in &model.fields {
-            if let Some(v) = provided_vals.remove(&fdecl.name) {
+        for (fdecl, given) in model.fields.iter().zip(provided_vals) {
+            if let Some(v) = given {
                 fields.insert(fdecl.name.clone(), v);
             } else if let Some(def_expr) = &fdecl.default {
-                let mut empty_scopes = Vec::new();
+                let mut empty_scopes = Scopes::new();
                 // Defaults are pure: they never inherit the host's all-capabilities context.
                 let default_ctx = ExecCtx {
                     caps: CapabilityMask::PURE,
@@ -1871,20 +2022,20 @@ impl AhsareInterpreter {
         }
 
         Ok(Value::Model {
-            name: model.name,
+            name: model.name.clone(),
             fields: Arc::new(fields),
         })
     }
 
-    fn resolve_place(
+    fn resolve_place<'a>(
         &mut self,
-        expr: &Expr,
-        scopes: &mut Vec<HashMap<String, Value>>,
+        expr: &'a Expr,
+        scopes: &mut Scopes<'a>,
         depth: usize,
         ctx: ExecCtx<'_>,
-    ) -> Result<(String, Vec<PlaceStep>), LangError> {
+    ) -> Result<(&'a str, Vec<PlaceStep<'a>>), LangError> {
         match expr {
-            Expr::Var(name, _) => Ok((name.clone(), Vec::new())),
+            Expr::Var(name, _) => Ok((name.as_str(), Vec::new())),
             Expr::Index { target, index, .. } => {
                 let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
                 let idx_val = self.eval_expr_ctx(index, scopes, depth, ctx)?;
@@ -1893,7 +2044,7 @@ impl AhsareInterpreter {
             }
             Expr::FieldAccess { target, field, .. } => {
                 let (root, mut steps) = self.resolve_place(target, scopes, depth, ctx)?;
-                steps.push(PlaceStep::Field(field.clone()));
+                steps.push(PlaceStep::Field(field));
                 Ok((root, steps))
             }
             _ => Err(LangError::RuntimeError(
@@ -1905,8 +2056,8 @@ impl AhsareInterpreter {
     fn mutate_place<F, R>(
         &mut self,
         root: &str,
-        steps: &[PlaceStep],
-        scopes: &mut [HashMap<String, Value>],
+        steps: &[PlaceStep<'_>],
+        scopes: &mut Scopes<'_>,
         insert_last_map_key: bool,
         f: F,
     ) -> Result<R, LangError>
@@ -1914,14 +2065,7 @@ impl AhsareInterpreter {
         F: FnOnce(&mut Value) -> Result<R, LangError>,
     {
         let mut curr: &mut Value = {
-            let mut found = None;
-            for frame in scopes.iter_mut().rev() {
-                if let Some(slot) = frame.get_mut(root) {
-                    found = Some(slot);
-                    break;
-                }
-            }
-            match found {
+            match scopes.get_mut(root) {
                 Some(slot) => slot,
                 None => match self.script.get_mut(root) {
                     Some(slot) => slot,
@@ -1977,14 +2121,13 @@ impl AhsareInterpreter {
                 },
                 PlaceStep::Field(field_name) => match curr {
                     Value::Model { name, fields } => {
-                        let m_name = name.clone();
-                        if !fields.contains_key(field_name) {
+                        if !fields.contains_key(*field_name) {
                             return Err(LangError::RuntimeError(format!(
-                                "Model `{m_name}` has no field `{field_name}`"
+                                "Model `{name}` has no field `{field_name}`"
                             )));
                         }
                         curr = Arc::make_mut(fields)
-                            .get_mut(field_name)
+                            .get_mut(*field_name)
                             .expect("field was just checked");
                     }
                     Value::Secret(_) => {
@@ -2005,6 +2148,8 @@ impl AhsareInterpreter {
         f(curr)
     }
 
+    /// Runs `name` when it is a function built into the interpreter or the library. The names
+    /// handled here are those of [`is_interp_builtin`].
     fn try_eval_builtin(
         &mut self,
         name: &str,
@@ -2101,17 +2246,15 @@ impl AhsareInterpreter {
     fn lookup_var(
         &self,
         name: &str,
-        scopes: &[HashMap<String, Value>],
+        scopes: &Scopes<'_>,
         globals_override: Option<&BTreeMap<String, Value>>,
     ) -> Result<Value, LangError> {
-        for frame in scopes.iter().rev() {
-            if let Some(val) = frame.get(name) {
-                return Ok(val.clone());
-            }
+        if let Some(val) = scopes.get(name) {
+            return Ok(copy_of(val));
         }
         if globals_override.is_none() {
             if let Some(val) = self.script.get(name) {
-                return Ok(val.clone());
+                return Ok(copy_of(val));
             }
         }
         let globals = globals_override.unwrap_or(&self.vars);
@@ -2125,13 +2268,11 @@ impl AhsareInterpreter {
     fn var_ref<'v>(
         &'v self,
         name: &str,
-        scopes: &'v [HashMap<String, Value>],
+        scopes: &'v Scopes<'_>,
         globals_override: Option<&'v BTreeMap<String, Value>>,
     ) -> Option<&'v Value> {
-        for frame in scopes.iter().rev() {
-            if let Some(val) = frame.get(name) {
-                return Some(val);
-            }
+        if let Some(val) = scopes.get(name) {
+            return Some(val);
         }
         if globals_override.is_none() {
             if let Some(val) = self.script.get(name) {
@@ -2142,15 +2283,9 @@ impl AhsareInterpreter {
     }
 
     /// The slot [`Self::assign_var`] would write to.
-    fn var_mut<'v>(
-        &'v mut self,
-        name: &str,
-        scopes: &'v mut [HashMap<String, Value>],
-    ) -> Option<&'v mut Value> {
-        for frame in scopes.iter_mut().rev() {
-            if let Some(slot) = frame.get_mut(name) {
-                return Some(slot);
-            }
+    fn var_mut<'v>(&'v mut self, name: &str, scopes: &'v mut Scopes<'_>) -> Option<&'v mut Value> {
+        if let Some(slot) = scopes.get_mut(name) {
+            return Some(slot);
         }
         if let Some(slot) = self.script.get_mut(name) {
             return Some(slot);
@@ -2163,12 +2298,14 @@ impl AhsareInterpreter {
         &mut self,
         name: &str,
         rhs: Value,
-        scopes: &mut [HashMap<String, Value>],
+        scopes: &mut Scopes<'_>,
     ) -> Result<ControlFlow, LangError> {
         let slot = self
             .var_mut(name, scopes)
             .ok_or_else(|| LangError::UnknownSymbol(name.to_string()))?;
-        if !append_in_place(slot, &rhs) {
+        if let Some(sum) = number_op(BinOp::Add, slot, &rhs) {
+            *slot = sum;
+        } else if !append_in_place(slot, &rhs) {
             *slot = eval_arith("+", slot.clone(), rhs)?;
         }
         Ok(ControlFlow::Continue(None))
@@ -2178,13 +2315,11 @@ impl AhsareInterpreter {
         &mut self,
         name: &str,
         val: Value,
-        scopes: &mut [HashMap<String, Value>],
+        scopes: &mut Scopes<'_>,
     ) -> Result<(), LangError> {
-        for frame in scopes.iter_mut().rev() {
-            if let Some(slot) = frame.get_mut(name) {
-                *slot = val;
-                return Ok(());
-            }
+        if let Some(slot) = scopes.get_mut(name) {
+            *slot = val;
+            return Ok(());
         }
         if let Some(slot) = self.script.get_mut(name) {
             *slot = val;
@@ -2196,6 +2331,44 @@ impl AhsareInterpreter {
         }
         Err(LangError::UnknownSymbol(name.to_string()))
     }
+}
+
+#[cold]
+#[inline(never)]
+fn nesting_error() -> LangError {
+    LangError::RuntimeError(format!(
+        "Evaluation nesting too deep (limit is {MAX_EVAL_DEPTH})"
+    ))
+}
+
+#[cold]
+#[inline(never)]
+#[cfg(not(target_arch = "wasm32"))]
+fn stack_error() -> LangError {
+    LangError::RuntimeError(
+        "Evaluation nesting too deep for this thread's stack (run the program with the \
+         `ahsare` command, or see `ahsare_lang::stack`)"
+            .into(),
+    )
+}
+
+/// The functions [`AhsareInterpreter::try_eval_builtin`] runs itself, before the library.
+fn is_interp_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "abs"
+            | "min"
+            | "max"
+            | "json_encode"
+            | "json_decode"
+            | "json_decode_exact"
+            | "tensor_t158_bench"
+            | "table_insert"
+            | "table_all"
+            | "table_count"
+            | "file_read"
+            | "file_write"
+    )
 }
 
 fn extract_range_bound(val: &Value) -> Result<i64, LangError> {
@@ -2278,6 +2451,46 @@ fn enforce_fs_cap(ctx: ExecCtx<'_>) -> Result<(), LangError> {
     Ok(())
 }
 
+/// The value one step into `value`, as reading `value[index]` or `value.field` gives it.
+fn read_step(value: &Value, step: &PlaceStep<'_>) -> Result<Value, LangError> {
+    match step {
+        PlaceStep::Index(index) => eval_index(value, index.clone()),
+        PlaceStep::Field(field) => field_of(value, field),
+    }
+}
+
+/// Where [`read_step`] would copy an element stored inside `value`: that element. `None`
+/// for every other step, a failing one included.
+fn stored_step<'v>(value: &'v Value, step: &PlaceStep<'_>) -> Option<&'v Value> {
+    match (step, value) {
+        (PlaceStep::Index(Value::Int(i)), Value::List(items)) => {
+            let pos = stdlib::resolve_index(*i, items.len(), "List").ok()?;
+            items.get(pos)
+        }
+        (PlaceStep::Index(Value::Str(key)), Value::Map(map)) => map.get(key),
+        (PlaceStep::Field(field), Value::Model { fields, .. }) => fields.get(*field),
+        (PlaceStep::Field(field), Value::Map(map)) => map.get(*field),
+        _ => None,
+    }
+}
+
+/// `slot = rhs`, or `slot op= rhs` when `op` is given.
+fn store_in_slot(slot: &mut Value, op: Option<CompoundOp>, rhs: Value) -> Result<(), LangError> {
+    let Some(cop) = op else {
+        *slot = rhs;
+        return Ok(());
+    };
+    if let Some(updated) = number_op(cop.bin_op(), slot, &rhs) {
+        *slot = updated;
+        return Ok(());
+    }
+    if cop == CompoundOp::AddAssign && append_in_place(slot, &rhs) {
+        return Ok(());
+    }
+    *slot = eval_arith(cop.bin_op().as_str(), slot.clone(), rhs)?;
+    Ok(())
+}
+
 /// `left += right` done inside `left` when both are Strings or both are Lists, with the result
 /// `left + right` would give. `false` (and `left` untouched) for every other pair, and for a
 /// list that would pass the length limit, which the caller's `+` then reports.
@@ -2349,27 +2562,14 @@ fn same_collection(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Frame key under which a lent parameter's value waits once the function gave the
-/// parameter a new one (no program name starts with this character).
-fn detached_key(param: &str) -> String {
-    format!("\u{1}{param}")
-}
-
 /// Before the running function gives its lent parameter `name` a new value: keeps the value
 /// the caller gets back, once (see `effects.rs`).
-fn detach_lent(name: &str, scopes: &mut [HashMap<String, Value>], ctx: ExecCtx<'_>) {
+fn detach_lent<'a>(name: &'a str, scopes: &mut Scopes<'a>, ctx: ExecCtx<'_>) {
     let Some(rebinds) = ctx.rebinds else { return };
-    if !rebinds.contains(name) || scopes[1..].iter().any(|f| f.contains_key(name)) {
+    if !rebinds.contains(name) || scopes.bound_above_first(name) {
         return;
     }
-    let key = detached_key(name);
-    if let Some(frame) = scopes.first_mut() {
-        if !frame.contains_key(&key) {
-            if let Some(value) = frame.get(name).cloned() {
-                frame.insert(key, value);
-            }
-        }
-    }
+    scopes.detach(name);
 }
 
 fn eval_index(target: &Value, index: Value) -> Result<Value, LangError> {

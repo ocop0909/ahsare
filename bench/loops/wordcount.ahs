@@ -1,0 +1,10 @@
+# Strings and a map: 500000 words counted by key, then the keys in order.
+counts = {}
+for i in 0..500000:
+    key = "w{(i * 31) % 997}"
+    counts[key] = (counts[key] else 0) + 1
+top = 0
+for key, value in counts:
+    if value > top:
+        top = value
+print(counts.len, top, counts["w0"])

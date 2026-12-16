@@ -1,0 +1,6 @@
+# Integer arithmetic in two nested loops, 4000000 passes of the inner body.
+total = 0
+for i in 0..2000:
+    for j in 0..2000:
+        total += (i * j + 7) % 13
+print(total)

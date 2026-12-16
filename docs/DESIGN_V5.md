@@ -129,7 +129,7 @@ Before, every call copied the list, so the time grew with the square of its leng
 - `scripts/native_equivalence.py` on the release build: 38 programs matched, among them the call-depth and loop-limit cases at the real limits.
 - The browser build: `web/test.mjs`, 147 checks, with new cases for its own limits. The first run of a page was also checked in separate Node processes with the usual stack, half of it and a quarter of it: an error every time, never a failed module.
 - A compiled program with a heavy recursive function 490 calls deep ran with a 256 KiB main-thread stack.
-- **Not verified:** macOS and Windows. The repository's automatic tests run on pull requests, and none was opened for this branch. The Windows part of the large-stack thread for compiled programs (three Win32 calls, declared by hand to keep `windows.h` out) has never been compiled.
+- **macOS and Windows:** not run while this was a branch; the automatic tests then ran on Linux, macOS and Windows for the pull request that merged it (all ten checks passed, 238 or 239 language tests on each system), which also compiled and ran the Windows part of the large-stack thread for the first time. One fix was needed, in the browser build: a field that build does not read.
 - **Not measured:** more than one session per task. Six sessions per arm show direction, not a precise size.
 
 ## What changed for existing programs
@@ -149,4 +149,4 @@ Before, every call copied the list, so the time grew with the square of its leng
 
 ## Not done
 
-Function values and lambdas, default and keyword arguments, reading standard input, Int keys in maps, and `match`. Loops are still two to four times slower than Python's on large inputs ([bench/collections](../bench/collections/README.md)).
+Function values and lambdas, default and keyword arguments, reading standard input, Int keys in maps, and `match`. Loops were two to four times slower than Python's on large inputs ([bench/collections](../bench/collections/README.md)); the sixth round ([DESIGN_V6.md](DESIGN_V6.md)) measures that on eleven programs and narrows it.
