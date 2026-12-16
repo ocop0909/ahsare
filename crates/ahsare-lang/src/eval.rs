@@ -16,8 +16,8 @@
 use crate::ast::BinOp;
 use crate::interpreter::{
     append_in_place, catchable_message, eval_index, eval_method_call, extract_list_index,
-    extract_map_key, extract_map_key_str, extract_range_bound, field_of, nesting_error, read_step,
-    same_collection, store_in_slot, stored_step, AhsareInterpreter, ArgBuf, PlaceStep,
+    extract_map_key, extract_map_key_str, extract_range_bound, field_of, nesting_error, no_field,
+    read_step, same_collection, store_in_slot, stored_step, AhsareInterpreter, ArgBuf, PlaceStep,
 };
 use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
 use crate::resolve::*;
@@ -26,7 +26,7 @@ use crate::tracer::{format_trace_value, TraceEvent, MAX_TRACE_EVENTS};
 use crate::ui::UiNode;
 use crate::value::{
     copy_of, eval_arith, eval_cmp, eval_neg, eval_not, int_cmp, int_op, number_op, put, truth,
-    unshare, Value,
+    unshare, Record, Value,
 };
 use crate::LangError;
 use std::collections::BTreeMap;
@@ -80,7 +80,7 @@ macro_rules! check_stack {
 
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn clear(slots: &mut [Value], lo: Slot, hi: Slot) {
+pub(crate) fn clear(slots: &mut [Value], lo: Slot, hi: Slot) {
     for slot in &mut slots[lo as usize..hi as usize] {
         put(slot, Value::Unit);
     }
@@ -88,7 +88,7 @@ fn clear(slots: &mut [Value], lo: Slot, hi: Slot) {
 
 #[cold]
 #[inline(never)]
-fn loop_limit() -> LangError {
+pub(crate) fn loop_limit() -> LangError {
     LangError::RuntimeError(format!(
         "Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"
     ))
@@ -96,7 +96,7 @@ fn loop_limit() -> LangError {
 
 #[cold]
 #[inline(never)]
-fn depth_error(name: &str) -> LangError {
+pub(crate) fn depth_error(name: &str) -> LangError {
     LangError::RuntimeError(format!(
         "Maximum call depth ({MAX_CALL_DEPTH}) exceeded calling `{name}`"
     ))
@@ -108,7 +108,7 @@ fn not_a_place() -> LangError {
 }
 
 #[inline(never)]
-fn bin_general(op: BinOp, l: Value, r: Value) -> Result<Value, LangError> {
+pub(crate) fn bin_general(op: BinOp, l: Value, r: Value) -> Result<Value, LangError> {
     match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
             eval_arith(op.as_str(), l, r)
@@ -120,7 +120,7 @@ fn bin_general(op: BinOp, l: Value, r: Value) -> Result<Value, LangError> {
 /// `slot += rhs`: a String or List grows in place; anything else is `slot = slot + rhs`.
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn add_to(slot: &mut Value, rhs: Value) -> Result<(), LangError> {
+pub(crate) fn add_to(slot: &mut Value, rhs: Value) -> Result<(), LangError> {
     if let (Value::Int(a), Value::Int(b)) = (&*slot, &rhs) {
         if let Some(sum) = a.checked_add(*b) {
             std::mem::forget(rhs);
@@ -143,7 +143,7 @@ fn add_to_general(slot: &mut Value, rhs: Value) -> Result<(), LangError> {
 
 /// `slot op= rhs` for the other operators.
 #[inline]
-fn op_to(slot: &mut Value, op: BinOp, rhs: Value) -> Result<(), LangError> {
+pub(crate) fn op_to(slot: &mut Value, op: BinOp, rhs: Value) -> Result<(), LangError> {
     match number_op(op, slot, &rhs) {
         Some(updated) => *slot = updated,
         None => *slot = eval_arith(op.as_str(), slot.clone(), rhs)?,
@@ -153,7 +153,7 @@ fn op_to(slot: &mut Value, op: BinOp, rhs: Value) -> Result<(), LangError> {
 
 /// The place `steps` lead to from `curr`. A collection another value still shares is copied
 /// on the way, so the change stays with this holder.
-fn walk_place<'v>(
+pub(crate) fn walk_place<'v>(
     mut curr: &'v mut Value,
     steps: &[PlaceStep<'_>],
     insert_last_map_key: bool,
@@ -200,15 +200,11 @@ fn walk_place<'v>(
                 }
             },
             PlaceStep::Field(field_name) => match curr {
-                Value::Model { name, fields } => {
-                    if !fields.contains_key(*field_name) {
-                        return Err(LangError::RuntimeError(format!(
-                            "Model `{name}` has no field `{field_name}`"
-                        )));
-                    }
-                    curr = Arc::make_mut(fields)
-                        .get_mut(*field_name)
-                        .expect("field was just checked");
+                Value::Model(record) => {
+                    let Some(at) = record.shape().find(field_name) else {
+                        return Err(no_field(record.name(), field_name));
+                    };
+                    curr = &mut record.values_mut()[at];
                 }
                 Value::Secret(_) => {
                     return Err(LangError::SecretLeak(
@@ -311,7 +307,7 @@ impl AhsareInterpreter {
     /// A script-level name the script has bound, else the declared global of that name.
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn read_global(&self, id: u32) -> Result<Value, LangError> {
+    pub(crate) fn read_global(&self, id: u32) -> Result<Value, LangError> {
         if let Some(Some(val)) = self.script.get(id as usize) {
             return Ok(copy_of(val));
         }
@@ -329,7 +325,7 @@ impl AhsareInterpreter {
 
     /// The stored value of a variable.
     #[inline]
-    fn var_ref<'v>(&'v self, var: VarRef, slots: &'v [Value]) -> Option<&'v Value> {
+    pub(crate) fn var_ref<'v>(&'v self, var: VarRef, slots: &'v [Value]) -> Option<&'v Value> {
         match var {
             VarRef::Local(slot) => Some(&slots[slot as usize]),
             VarRef::Global(id) => match self.script.get(id as usize) {
@@ -405,7 +401,7 @@ impl AhsareInterpreter {
 
     #[cold]
     #[inline(never)]
-    fn unknown(&self, var: VarRef) -> LangError {
+    pub(crate) fn unknown(&self, var: VarRef) -> LangError {
         match var {
             VarRef::Global(id) | VarRef::Ovr(id) => {
                 LangError::UnknownSymbol(self.names.name(id).to_string())
@@ -416,7 +412,7 @@ impl AhsareInterpreter {
 
     /// Where a store into a script-level name or declared global goes.
     #[inline]
-    fn global_mut(&mut self, id: u32) -> Result<&mut Value, LangError> {
+    pub(crate) fn global_mut(&mut self, id: u32) -> Result<&mut Value, LangError> {
         let Self {
             script,
             vars,
@@ -434,7 +430,7 @@ impl AhsareInterpreter {
     }
 
     /// Runs `f` on the place `steps` lead to from `root`.
-    fn mutate_place<F, R>(
+    pub(crate) fn mutate_place<F, R>(
         &mut self,
         root: VarRef,
         steps: &[PlaceStep<'_>],
@@ -654,6 +650,28 @@ impl AhsareInterpreter {
         let insert_if_missing = op.is_none();
         let root = s.place.root.ok_or_else(not_a_place)?;
         if s.place.steps.is_empty() {
+            self.index_store(root, op, rhs, idx_val, act)?;
+            return Ok(Flow::Go);
+        }
+        let mut steps = self.place_steps(&s.place, 1, act, n1)?;
+        steps.push(PlaceStep::Index(idx_val));
+        self.mutate_place(root, &steps, act, insert_if_missing, |slot| {
+            store_in_slot(slot, op, rhs)
+        })?;
+        Ok(Flow::Go)
+    }
+
+    /// `name[index] = value`, or `name[index] op= value` when `op` is given.
+    pub(crate) fn index_store(
+        &mut self,
+        root: VarRef,
+        op: Option<crate::ast::CompoundOp>,
+        rhs: Value,
+        idx_val: Value,
+        act: &mut Act<'_>,
+    ) -> Result<(), LangError> {
+        let insert_if_missing = op.is_none();
+        {
             if op.is_none() {
                 // `name[index] = value` on a list, at a position inside it.
                 let target = match root {
@@ -671,7 +689,7 @@ impl AhsareInterpreter {
                                 put(&mut Arc::make_mut(items)[i], rhs);
                                 // An Int owns nothing.
                                 std::mem::forget(idx_val);
-                                return Ok(Flow::Go);
+                                return Ok(());
                             }
                         }
                     }
@@ -687,7 +705,7 @@ impl AhsareInterpreter {
                                 map.insert(key, rhs);
                             }
                         }
-                        return Ok(Flow::Go);
+                        return Ok(());
                     }
                     _ => {}
                 }
@@ -696,15 +714,8 @@ impl AhsareInterpreter {
             let steps = [PlaceStep::Index(idx_val)];
             self.mutate_place(root, &steps, act, insert_if_missing, |slot| {
                 store_in_slot(slot, op, rhs)
-            })?;
-            return Ok(Flow::Go);
+            })
         }
-        let mut steps = self.place_steps(&s.place, 1, act, n1)?;
-        steps.push(PlaceStep::Index(idx_val));
-        self.mutate_place(root, &steps, act, insert_if_missing, |slot| {
-            store_in_slot(slot, op, rhs)
-        })?;
-        Ok(Flow::Go)
     }
 
     #[inline(never)]
@@ -1293,30 +1304,34 @@ impl AhsareInterpreter {
                 }
             }
         }
-        let mut fields = BTreeMap::new();
-        for (field, given) in model.fields.iter().zip(provided) {
+        for (at, field) in model.fields.iter().enumerate() {
+            if provided[at].is_some() {
+                continue;
+            }
             let default = if m.ovr {
                 &field.default_ovr
             } else {
                 &field.default
             };
-            let val = if let Some(val) = given {
-                val
-            } else if let Some(default) = default {
-                // Defaults are pure, and see no name of the code that builds the record.
-                self.eval_in_frame(default, &code.model_default, act, n1)?
-            } else {
+            let Some(default) = default else {
                 return Err(LangError::RuntimeError(format!(
                     "Missing required field `{}` for model `{name}`",
                     field.name
                 )));
             };
-            fields.insert(field.name.clone(), val);
+            // Defaults are pure, and see no name of the code that builds the record.
+            provided[at] = Some(self.eval_in_frame(default, &code.model_default, act, n1)?);
         }
-        Ok(Value::Model {
-            name: model.name.clone(),
-            fields: Arc::new(fields),
-        })
+        // The values in the order of the field names.
+        let values: Arc<[Value]> = model
+            .order
+            .iter()
+            .map(|at| provided[*at as usize].take().unwrap_or(Value::Unit))
+            .collect();
+        Ok(Value::Model(Record::from_parts(
+            model.shape.clone(),
+            values,
+        )))
     }
 
     /// Evaluates an expression that has a frame of its own, on top of the running frame.
@@ -1388,7 +1403,7 @@ impl AhsareInterpreter {
                 info: &fc.info,
                 depth,
             };
-            match self.exec_stmts(&fc.body, &mut callee, n1) {
+            match self.run_body(fc, &mut callee, n1) {
                 Ok(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
                 Ok(_) => Ok(Value::Unit),
                 Err(e) => Err(e),
@@ -1397,6 +1412,30 @@ impl AhsareInterpreter {
         clear(&mut act.slots[base..], 0, fc.nslots as Slot);
         act.top = base;
         res
+    }
+
+    /// Runs the body of `fc` in the frame `callee` holds: as an instruction list when the
+    /// body has one and nothing stands in its way, else statement by statement. The
+    /// instruction list asks no question about nesting, so it runs only where no node it
+    /// covers can reach the limit; it needs room for its working values after the frame;
+    /// and traced calls go the long way.
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn run_body(
+        &mut self,
+        fc: &FnCode,
+        callee: &mut Act<'_>,
+        nest: usize,
+    ) -> Result<Flow, LangError> {
+        if let Some(vc) = &fc.vm {
+            if self.trace_events.is_none()
+                && nest + vc.dmax < MAX_EVAL_DEPTH
+                && callee.slots.len() >= vc.frame
+            {
+                return self.vm_run(vc, callee, nest);
+            }
+        }
+        self.exec_stmts(&fc.body, callee, nest)
     }
 
     /// [`Self::call_fn`] when calls are traced or the value stack is full.
@@ -1507,7 +1546,7 @@ impl AhsareInterpreter {
             info: &fc.info,
             depth,
         };
-        let res = match self.exec_stmts(&fc.body, &mut callee, nest) {
+        let res = match self.run_body(fc, &mut callee, nest) {
             Ok(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
             Ok(_) => Ok(Value::Unit),
             Err(e) => Err(e),
@@ -1571,7 +1610,6 @@ impl AhsareInterpreter {
     ) -> Result<Value, LangError> {
         let code = act.code;
         let fc = &code.fns[c.f as usize];
-        let name = &*fc.name;
         // The caller's places lent to the function, by argument position.
         let mut places: Few<LentPlace<'_>> = Few::new();
         let mut args = ArgBuf::for_len(c.args.len());
@@ -1610,8 +1648,59 @@ impl AhsareInterpreter {
             args.push(value);
             places.push((i, root, root_name, moved, steps));
         }
-        let args = args.as_mut_slice();
-        if c.builtin_first {
+        self.lend_finish(
+            fc,
+            c.builtin_first,
+            places,
+            args.as_mut_slice(),
+            unread,
+            act,
+            n1,
+        )
+    }
+
+    /// A lending call of `fc` whose arguments are evaluated: the last one, still empty, is
+    /// the place `root[index]`, which moves into the call.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lend_moved_index(
+        &mut self,
+        fc: &FnCode,
+        root: VarRef,
+        root_name: &str,
+        index: Value,
+        args: &mut [Value],
+        act: &mut Act<'_>,
+        n1: usize,
+    ) -> Result<Value, LangError> {
+        let steps = Steps::One([PlaceStep::Index(index)]);
+        let at = self
+            .var_ref(root, act.slots)
+            .ok_or_else(|| LangError::UnknownSymbol(root_name.to_string()))?;
+        let unread = stored_place(at, &steps).1 == steps.len();
+        let last = args.len() - 1;
+        if !unread {
+            args[last] = read_place(at, &steps)?;
+        }
+        let mut places: Few<LentPlace<'_>> = Few::new();
+        places.push((last, root, root_name, true, steps));
+        self.lend_finish(fc, false, places, args, unread, act, n1)
+    }
+
+    /// The call itself, once the arguments of a lending call are evaluated: the places
+    /// give their values, the function runs, the places take the values back.
+    #[allow(clippy::too_many_arguments)]
+    fn lend_finish(
+        &mut self,
+        fc: &FnCode,
+        builtin_first: bool,
+        places: Few<LentPlace<'_>>,
+        args: &mut [Value],
+        unread: bool,
+        act: &mut Act<'_>,
+        n1: usize,
+    ) -> Result<Value, LangError> {
+        let name = &*fc.name;
+        if builtin_first {
             if let Some(res) = self.try_eval_builtin(name, args, act.info)? {
                 return Ok(res);
             }

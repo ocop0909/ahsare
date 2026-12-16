@@ -327,7 +327,7 @@ pub(crate) fn type_name(v: &Value) -> &'static str {
         Value::Qty { .. } => "Quantity",
         Value::List(_) => "List",
         Value::Map(_) => "Map",
-        Value::Model { .. } => "Model",
+        Value::Model(_) => "Model",
         Value::Secret(_) => "secret",
     }
 }
@@ -1135,7 +1135,7 @@ pub(crate) fn call_function_checked(
         "type" => {
             expect_arity(name, args, 1)?;
             match &args[0] {
-                Value::Model { name, .. } => Value::Str(name.clone()),
+                Value::Model(record) => Value::Str(record.name().to_string()),
                 other => Value::Str(type_name(other).to_string()),
             }
         }

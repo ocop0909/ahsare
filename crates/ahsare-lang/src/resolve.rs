@@ -29,7 +29,7 @@ use crate::ast::*;
 use crate::effects::{self, FnEffects};
 use crate::scopes::NameMap;
 use crate::stdlib;
-use crate::value::Value;
+use crate::value::{Shape, Value};
 use ahsare_ast::CapabilityMask;
 use std::sync::Arc;
 
@@ -76,6 +76,7 @@ pub(crate) enum VarRef {
     Ovr(u32),
 }
 
+#[derive(Clone)]
 pub(crate) enum Ex {
     /// A literal.
     Const(Value),
@@ -102,9 +103,9 @@ pub(crate) enum Ex {
     Index(Box<[Ex; 2]>),
     /// `name[index]` where evaluating the index cannot change `name`: read in place.
     IndexVar(VarRef, Box<Ex>),
-    Field(Box<Ex>, Box<str>),
+    Field(Box<Ex>, Arc<str>),
     /// `name.field`: read in place.
-    FieldVar(VarRef, Box<str>),
+    FieldVar(VarRef, Arc<str>),
     Method(Box<MethodEx>),
     MutMethod(Box<MutMethodEx>),
     Model(Box<ModelEx>),
@@ -116,11 +117,13 @@ pub(crate) enum Ex {
     CallAny(Box<CallAny>),
 }
 
+#[derive(Clone)]
 pub(crate) enum IPart {
     Lit(Box<str>),
     Ex(Ex),
 }
 
+#[derive(Clone)]
 pub(crate) struct CompEx {
     pub(crate) iter: Ex,
     pub(crate) vars: Box<[Slot]>,
@@ -131,6 +134,7 @@ pub(crate) struct CompEx {
     pub(crate) hi: Slot,
 }
 
+#[derive(Clone)]
 pub(crate) struct MethodEx {
     pub(crate) target: Ex,
     pub(crate) method: Box<str>,
@@ -139,6 +143,7 @@ pub(crate) struct MethodEx {
 
 /// A method that changes its target (`xs.push(v)`): on a place, in place; on any other
 /// value, on a temporary.
+#[derive(Clone)]
 pub(crate) struct MutMethodEx {
     pub(crate) place: Option<Place>,
     pub(crate) temp: Option<Ex>,
@@ -147,17 +152,20 @@ pub(crate) struct MutMethodEx {
 }
 
 /// A variable, or a field or element reached from one.
+#[derive(Clone)]
 pub(crate) struct Place {
     /// `None` when the expression does not start at a variable.
     pub(crate) root: Option<VarRef>,
     pub(crate) steps: Box<[StepEx]>,
 }
 
+#[derive(Clone)]
 pub(crate) enum StepEx {
     Index(Ex),
-    Field(Box<str>),
+    Field(Arc<str>),
 }
 
+#[derive(Clone)]
 pub(crate) enum Prov {
     /// The position of the declared field the value is for.
     At(u32),
@@ -165,6 +173,7 @@ pub(crate) enum Prov {
     Duplicate(Box<str>),
 }
 
+#[derive(Clone)]
 pub(crate) struct ModelEx {
     pub(crate) model: u32,
     /// For `Model(a, b)`: how many values were written.
@@ -176,6 +185,7 @@ pub(crate) struct ModelEx {
 
 /// A call of a program function that needs no check at run time but the call depth: the
 /// arguments go straight into the new frame.
+#[derive(Clone)]
 pub(crate) struct CallFn {
     pub(crate) f: u32,
     pub(crate) args: Box<[Ex]>,
@@ -183,6 +193,7 @@ pub(crate) struct CallFn {
 
 /// Any other call: a built-in or library function, an unknown name, or a program function
 /// whose call can fail a check or must try a built-in first.
+#[derive(Clone)]
 pub(crate) struct CallAny {
     pub(crate) name: Box<str>,
     pub(crate) f: Option<u32>,
@@ -191,12 +202,14 @@ pub(crate) struct CallAny {
 }
 
 /// A call of a function that changes values it is given (`effects.rs`).
+#[derive(Clone)]
 pub(crate) struct CallLend {
     pub(crate) f: u32,
     pub(crate) builtin_first: bool,
     pub(crate) args: Box<[LendArg]>,
 }
 
+#[derive(Clone)]
 pub(crate) enum LendArg {
     Value(Ex),
     Place {
@@ -210,12 +223,14 @@ pub(crate) enum LendArg {
 }
 
 /// The statements of one block and the places the block binds, emptied when it ends.
+#[derive(Clone)]
 pub(crate) struct Block {
     pub(crate) stmts: Box<[St]>,
     pub(crate) lo: Slot,
     pub(crate) hi: Slot,
 }
 
+#[derive(Clone)]
 pub(crate) struct St {
     pub(crate) line: u32,
     pub(crate) kind: StKind,
@@ -230,6 +245,7 @@ pub(crate) enum StoreMode {
     Op(BinOp),
 }
 
+#[derive(Clone)]
 pub(crate) enum StKind {
     /// `let name = value` or `name = value` on a local.
     Set(Slot, Ex),
@@ -261,6 +277,7 @@ pub(crate) enum StKind {
     ExprTail(Ex),
 }
 
+#[derive(Clone)]
 pub(crate) struct LentStore {
     pub(crate) slot: Slot,
     /// Set once the caller's value is kept.
@@ -270,6 +287,7 @@ pub(crate) struct LentStore {
     pub(crate) value: Ex,
 }
 
+#[derive(Clone)]
 pub(crate) struct AddGlobal {
     pub(crate) id: u32,
     pub(crate) rhs: Ex,
@@ -278,6 +296,7 @@ pub(crate) struct AddGlobal {
     pub(crate) general: Option<Ex>,
 }
 
+#[derive(Clone)]
 pub(crate) struct IndexSet {
     pub(crate) place: Place,
     pub(crate) index: Ex,
@@ -285,13 +304,15 @@ pub(crate) struct IndexSet {
     pub(crate) value: Ex,
 }
 
+#[derive(Clone)]
 pub(crate) struct FieldSet {
     pub(crate) place: Place,
-    pub(crate) field: Box<str>,
+    pub(crate) field: Arc<str>,
     pub(crate) op: Option<CompoundOp>,
     pub(crate) value: Ex,
 }
 
+#[derive(Clone)]
 pub(crate) struct TrySt {
     pub(crate) body: Block,
     /// End of the places the body and the blocks inside it use: emptied when it fails.
@@ -301,6 +322,7 @@ pub(crate) struct TrySt {
     pub(crate) recover_only: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct ForRange {
     pub(crate) var: Slot,
     pub(crate) start: Ex,
@@ -308,6 +330,7 @@ pub(crate) struct ForRange {
     pub(crate) body: Block,
 }
 
+#[derive(Clone)]
 pub(crate) struct ForIn {
     pub(crate) var: Slot,
     pub(crate) iter: Ex,
@@ -335,12 +358,16 @@ pub(crate) struct FnCode {
     pub(crate) info: UnitInfo,
     /// The lent parameters, when the function changes a value it is given.
     pub(crate) lent: Option<Box<[LentParam]>>,
+    /// The body as an instruction list (`vm.rs`), when it has one.
+    pub(crate) vm: Option<crate::vm::VmCode>,
 }
 
 /// Statements with a frame of their own: the script, a route, a button's action.
 pub(crate) struct Unit {
     pub(crate) block: Block,
     pub(crate) nslots: usize,
+    /// The statements as an instruction list (`vm.rs`), when they have one.
+    pub(crate) vm: Option<crate::vm::VmCode>,
 }
 
 /// An expression with a frame of its own: a global's initial value, a field's default.
@@ -365,6 +392,11 @@ pub(crate) struct FieldCode {
 pub(crate) struct ModelCode {
     pub(crate) name: String,
     pub(crate) fields: Vec<FieldCode>,
+    /// What every record of the model shares: its name and its field names in their order.
+    pub(crate) shape: Arc<Shape>,
+    /// Per field of the shape: the declared field whose value it takes (the last one of a
+    /// name, as a later field of the same name replaced an earlier one).
+    pub(crate) order: Box<[u32]>,
 }
 
 pub(crate) struct RouteCode {
@@ -477,6 +509,7 @@ impl Compiled {
                     hi: 0,
                 },
                 nslots: 0,
+                vm: None,
             },
             host: UnitInfo {
                 caps: CapabilityMask(!0),
@@ -581,6 +614,9 @@ struct Resolver<'p, 'n> {
     /// Per lent parameter the body gives a new value: its place, and the two places that keep
     /// the caller's value.
     dets: Vec<(Slot, Slot, Slot)>,
+    /// Every field name the program writes, kept once: a record finds a field by the very
+    /// text its model declared (`Shape::find`).
+    field_names: NameMap<Arc<str>>,
 }
 
 /// The functions [`crate::interpreter`] runs itself, before the library.
@@ -644,6 +680,7 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
         caps: host,
         in_fn: false,
         dets: Vec::new(),
+        field_names: NameMap::default(),
     };
     let fns = fn_decls
         .iter()
@@ -652,23 +689,38 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
         .collect();
     let models = model_decls
         .iter()
-        .map(|model| ModelCode {
-            name: model.name.clone(),
-            fields: model
+        .map(|model| {
+            let names: Vec<Arc<str>> = model
                 .fields
                 .iter()
-                .map(|field| FieldCode {
-                    name: field.name.clone(),
-                    default: field
-                        .default
-                        .as_ref()
-                        .map(|d| r.ex_unit(d, false, CapabilityMask::PURE, true)),
-                    default_ovr: field
-                        .default
-                        .as_ref()
-                        .map(|d| r.ex_unit(d, true, CapabilityMask::PURE, true)),
-                })
-                .collect(),
+                .map(|field| r.field_name(&field.name))
+                .collect();
+            let shape = Shape::new(&model.name, names.clone());
+            let order = shape
+                .fields
+                .iter()
+                .map(|name| names.iter().rposition(|n| n == name).unwrap_or(0) as u32)
+                .collect();
+            ModelCode {
+                name: model.name.clone(),
+                shape,
+                order,
+                fields: model
+                    .fields
+                    .iter()
+                    .map(|field| FieldCode {
+                        name: field.name.clone(),
+                        default: field
+                            .default
+                            .as_ref()
+                            .map(|d| r.ex_unit(d, false, CapabilityMask::PURE, true)),
+                        default_ovr: field
+                            .default
+                            .as_ref()
+                            .map(|d| r.ex_unit(d, true, CapabilityMask::PURE, true)),
+                    })
+                    .collect(),
+            }
         })
         .collect();
     let globals = program
@@ -720,6 +772,7 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
             hi: 0,
         },
         nslots: r.scope.max as usize,
+        vm: None,
     };
 
     let mut compiled = Compiled::empty();
@@ -730,6 +783,7 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
     compiled.views = views;
     compiled.routes = routes;
     compiled.top = top;
+    crate::vm::compile_all(&mut compiled);
     compiled
 }
 
@@ -758,6 +812,7 @@ impl<'p> Resolver<'p, '_> {
         Unit {
             block,
             nslots: self.scope.max as usize,
+            vm: None,
         }
     }
 
@@ -796,6 +851,7 @@ impl<'p> Resolver<'p, '_> {
                 fn_name: Some(func.name.as_str().into()),
             },
             lent,
+            vm: None,
         }
     }
 
@@ -957,7 +1013,7 @@ impl<'p> Resolver<'p, '_> {
                 let place = self.place(target);
                 StKind::FieldSet(Box::new(FieldSet {
                     place,
-                    field: field.as_str().into(),
+                    field: self.field_name(field),
                     op: *op,
                     value,
                 }))
@@ -1079,7 +1135,7 @@ impl<'p> Resolver<'p, '_> {
             }
             Expr::FieldAccess { target, field, .. } => {
                 let root = self.place_steps(target, steps)?;
-                steps.push(StepEx::Field(field.as_str().into()));
+                steps.push(StepEx::Field(self.field_name(field)));
                 Some(root)
             }
             _ => None,
@@ -1094,6 +1150,16 @@ impl<'p> Resolver<'p, '_> {
         let a = self.expr(a);
         let b = self.expr(b);
         Box::new([a, b])
+    }
+
+    /// The one kept text of the field name `name`.
+    fn field_name(&mut self, name: &str) -> Arc<str> {
+        if let Some(kept) = self.field_names.get(name) {
+            return kept.clone();
+        }
+        let kept: Arc<str> = Arc::from(name);
+        self.field_names.insert(name.to_string(), kept.clone());
+        kept
     }
 
     fn expr(&mut self, expr: &'p Expr) -> Ex {
@@ -1200,9 +1266,9 @@ impl<'p> Resolver<'p, '_> {
             }
             Expr::FieldAccess { target, field, .. } => {
                 if let Expr::Var(name, _) = target.as_ref() {
-                    return Ex::FieldVar(self.var(name), field.as_str().into());
+                    return Ex::FieldVar(self.var(name), self.field_name(field));
                 }
-                Ex::Field(Box::new(self.expr(target)), field.as_str().into())
+                Ex::Field(Box::new(self.expr(target)), self.field_name(field))
             }
             Expr::MethodCall {
                 target,
@@ -1379,7 +1445,11 @@ impl<'p> Resolver<'p, '_> {
         let block = self.block(stmts, false);
         let nslots = self.scope.max as usize;
         self.scope = scope;
-        Unit { block, nslots }
+        Unit {
+            block,
+            nslots,
+            vm: None,
+        }
     }
 
     fn ui_block(&mut self, stmts: &'p [UiStmt]) -> UiBlock {

@@ -33,6 +33,7 @@ mod stdlib;
 mod tracer;
 mod ui;
 mod value;
+mod vm;
 
 /// The one-page language reference `ahsare guide` prints (docs/QUICK_REFERENCE.md). Its
 /// program is run by the test suite and prints what the page says.
@@ -60,7 +61,7 @@ pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODUL
 pub use run::{run_source, ProgramRun};
 pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
-pub use value::Value;
+pub use value::{Record, Value};
 
 #[cfg(test)]
 mod aot_dyn_tests;
