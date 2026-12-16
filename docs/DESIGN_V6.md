@@ -4,7 +4,7 @@
 > - On bir döngü ağırlıklı programda süre 1,35 ile 2,3 kat arasında kısaldı (beşer koşunun ortancası, aynı makine).
 > - Python hâlâ önde: aynı programlarda 1,6 ile 6,6 kat (önce 2,4 ile 13,7 kattı). En zayıf nokta fonksiyon çağrısı.
 > - Bu bir sıçrama değil, kalan farkın yarıya yakınının kapanması. Gerçek sıçrama için adların çalışmadan önce çözülmesi gerekir; o iş yapılmadı ve aşağıda "Not done" başlığında duruyor.
-> - Eski ve yeni yorumlayıcı 4000 rastgele programda aynı çıktıyı, aynı hata iletisini ve aynı çıkış kodunu verdi.
+> - Eski ve yeni yorumlayıcı, 4000 rastgele programın biten 3978'inde aynı çıktıyı, aynı hata iletisini ve aynı çıkış kodunu verdi; kalan 22'si iki sürümde de bitmiyor (belleği tüketiyor).
 
 ## Why
 
@@ -62,7 +62,7 @@ Two attempts were measured and dropped because they did not help: a marker entry
 - `cargo test -p ahsare-lang` with clang required: 246 passed, 0 failed (the 239 of the fifth round and 7 for the name list).
 - `scripts/native_equivalence.py` on the release build: no mismatch between the interpreter and compiled programs.
 - The browser build under `-D warnings` and `web/test.mjs`: 147 checks.
-- **Old against new, random programs.** A generator wrote 4000 programs that lean on what was rewritten: names and shadowing, blocks, calls that change what they are given (also through `grid[i]` and `ps[i]`, and with a parameter given a new value), records, lists, maps, loops with `break` and `continue`, compound assignment, index and field writes, `try` / `except`, `else` fallbacks, overflow, division by zero, missing keys, wrong field names, and runaway recursion. The release build of main and of this change ran each one; standard output, the error text and the exit status were compared. All 4000 were the same: about 1180 ran to the end and the rest stopped with the same error at the same line. Programs that ran long or out of memory were run again with a longer limit and compared the same way.
+- **Old against new, random programs.** A generator wrote 4000 programs that lean on what was rewritten: names and shadowing, blocks, calls that change what they are given (also through `grid[i]` and `ps[i]`, and with a parameter given a new value), records, lists, maps, loops with `break` and `continue`, compound assignment, index and field writes, `try` / `except`, `else` fallbacks, overflow, division by zero, missing keys, wrong field names, and runaway recursion. The release build of main and of this change ran each one; standard output, the error text and the exit status were compared. 3978 of them finish, and all 3978 were the same: about 1180 ran to the end and the rest stopped with the same error at the same line. The other 22 never finish on either build (they grow a value without bound until memory runs out); run alone, both builds printed nothing and died the same way, out of memory or still running after 150 seconds. Peak memory of the two builds was also compared, on the eleven loop programs and 250 further random programs: the same.
 - Every `.ahs` file in the repository (80) and ten hand-written cases at the limits (loop limit, call depth, nesting, two names for one list): the same output from both builds.
 - The automatic tests on Linux, macOS and Windows ran on the pull request that merged this.
 
