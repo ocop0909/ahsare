@@ -68,7 +68,9 @@ pub struct AhsareInterpreter {
     ui_actions: Vec<ButtonAction>,
     trace_events: Option<Vec<TraceEvent>>,
     eval_depth: usize,
-    /// Lowest native stack address this evaluation may reach (see [`crate::stack`]).
+    /// Lowest native stack address this evaluation may reach (see [`crate::stack`]). The
+    /// browser build cannot measure its stack and never reads it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     stack_floor: usize,
     /// The program's functions by name, shared so that a call does not copy the declaration.
     fn_table: HashMap<String, Arc<FnDecl>>,

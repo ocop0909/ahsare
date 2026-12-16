@@ -49,6 +49,7 @@ pub fn declare_stack(bytes: usize) {
 }
 
 /// The floor for an evaluation that starts at the caller's frame.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn floor() -> usize {
     let declared = FLOOR.with(Cell::get);
     if declared != 0 {
