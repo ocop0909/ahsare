@@ -105,7 +105,7 @@ How to read them:
 
 ## Shared collections
 
-Added after 0.4.0-alpha.6. It changes how fast programs run, not what they print.
+Added after 0.4.0-alpha.6 and first released in 0.4.0-alpha.7. It changes how fast programs run, not what they print.
 
 **What was slow.** A list or a map was copied in full every time a program read its variable. `m[k]`, `xs[i]`, `xs.len`, `m[k] else 0` and passing a collection to a function each copied the whole collection, so a loop over n items did n * n work. Counting 20000 keys in a map took 76 seconds. Every built-in also searched all of its arguments for secrets on every call, which made `len(xs)` as slow as a copy.
 
