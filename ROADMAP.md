@@ -1,6 +1,6 @@
-# Ahsare Roadmap (`0.4.0-alpha.7` → `1.0`)
+# Ahsare Roadmap (`0.4.0-alpha.8` → `1.0`)
 
-> **Türkçe Özet:** `0.4.0-alpha.7` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT yalnız tamsayı/mantıksal programları kapsar; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
+> **Türkçe Özet:** `0.4.0-alpha.8` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; JIT yalnız tamsayı/mantıksal programları kapsar; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---
 
@@ -42,8 +42,8 @@
 - **Backend breadth:** `f32`, `sp24` and low-rank weights, and more than 2 projections, in the C99/WGSL/CUDA generators.
 - **Token target:** reached. The syntax in [docs/DESIGN_V2.md](docs/DESIGN_V2.md) measures 0.69x Python's tokens on the 28 tasks, and Ahsare is shorter in all of them. On eight further tasks that need the additions in [docs/DESIGN_V4.md](docs/DESIGN_V4.md) (early loop exit, list editing, powers, rounding), Ahsare went from 1.29x to 0.89x Python's tokens. Next, measure on larger programs written by LLMs, not only on small tasks.
 
-## 4. Next Milestones (`0.4.0-alpha.7` → `1.0`, tentative)
-- **`0.4.0` (in progress; current alpha `0.4.0-alpha.7`):**
+## 4. Next Milestones (`0.4.0-alpha.8` → `1.0`, tentative)
+- **`0.4.0` (in progress; current alpha `0.4.0-alpha.8`):**
   - Load BitNet-trained ternary checkpoints, where 1.58-bit keeps quality. 4/8-bit group weights are already done; see the README.
   - Multi-threaded inference.
   - Measure peak RSS at 7B.

@@ -9,6 +9,8 @@
 > - Derlenmiş programlar büyük bir yığında çalışır; tarayıcı sürümü derin özyinelemede çökmez, hata verir.
 > - Ölçüm aşağıda, "Measurements" başlığında.
 
+First released in 0.4.0-alpha.8.
+
 ## Why
 
 The fourth round ([DESIGN_V4.md](DESIGN_V4.md)) added the forms a model writes from habit. The question of this round was narrower: with those forms in place, where does a model that writes Ahsare still lose time?

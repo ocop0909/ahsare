@@ -6,6 +6,8 @@
 > - Bu bir sıçrama değil, kalan farkın yarıya yakınının kapanması. Gerçek sıçrama için adların çalışmadan önce çözülmesi gerekir; o iş yapılmadı ve aşağıda "Not done" başlığında duruyor.
 > - Eski ve yeni yorumlayıcı, 4000 rastgele programın biten 3978'inde aynı çıktıyı, aynı hata iletisini ve aynı çıkış kodunu verdi; kalan 22'si iki sürümde de bitmiyor (belleği tüketiyor).
 
+First released in 0.4.0-alpha.8.
+
 ## Why
 
 After the fourth and fifth rounds a loop no longer copies its list, and the limits allow ten million iterations. What was left is the plain cost of each step. A sieve to three million took several seconds, and [DESIGN_V5.md](DESIGN_V5.md) listed loop speed first among the things not done.
