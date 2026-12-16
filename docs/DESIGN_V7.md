@@ -7,6 +7,8 @@
 > - Eski ve yeni yorumlayıcı 4000 rastgele programda, sınırları zorlayan 24.432 programda ve depodaki 80 programda aynı çıktıyı, aynı hata iletisini ve aynı çıkış kodunu verdi. Tarayıcı sürümü de eskisiyle aynı sonucu veriyor.
 > - Yapılmayanlar aşağıda "Not done" başlığında: `+` ile büyüyen metnin uzunluk sınırı yok (4000 rastgele programdan bitmeyenlerin nedeni), kayıtların iç düzeni ve komut listesine derleme.
 
+First released in 0.4.0-alpha.8.
+
 ## Why
 
 The sixth round ([DESIGN_V6.md](DESIGN_V6.md)) made every loop program 1.35 to 2.3 times faster and left all eleven slower than CPython, 1.6 to 6.6 times. It named the reason under "Not done": the interpreter still found a name by its text every time the name was read, and a call still built a list of names. This round does that work.

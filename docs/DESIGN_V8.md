@@ -8,6 +8,8 @@
 > - Kütüphaneyi Rust'tan kullananlar için bir değişiklik var: `Value::Model` artık bir `Record` taşıyor (aşağıda "For Rust hosts").
 > - Yapılmayanlar "Not done" başlığında: metnin uzunluk sınırı yine yok; `print`, metot çağrıları ve liste kurma ifadeleri hâlâ eski yoldan çalışıyor.
 
+First released in 0.4.0-alpha.8.
+
 ## Why
 
 The seventh round ([DESIGN_V7.md](DESIGN_V7.md)) brought seven of the eleven loop programs to CPython's time or below and left four slower: `fib` (1.5 times), `records` (2.2 times), `wordcount` (1.3 times) and `strings` (1.1 times). It named two changes under "Not done" that it had left out, the layout of records and an instruction list. This round makes both.
