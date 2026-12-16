@@ -1,5 +1,6 @@
 //! Runtime values, dimensional algebra, and secret-taint propagation for Ahsare.
 
+use crate::ast::BinOp;
 use crate::LangError;
 use ahsare_ast::DimVec;
 use std::collections::BTreeMap;
@@ -578,6 +579,77 @@ fn eval_float_arith(op: &str, l: f64, r: f64) -> Result<Value, LangError> {
             }
         }
         _ => unreachable!(),
+    }
+}
+
+/// `l op r` for two plain numbers when the operation succeeds. `None` leaves every other
+/// pair of values, `and` / `or`, and every failing operation (overflow, division by zero) to
+/// [`eval_arith`] and [`eval_cmp`]; for the pairs it does answer, the answer is theirs.
+#[inline]
+pub(crate) fn number_op(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
+    match (l, r) {
+        (Value::Int(a), Value::Int(b)) => int_op(op, *a, *b),
+        (Value::Float(a), Value::Float(b)) => float_op(op, *a, *b),
+        (Value::Int(a), Value::Float(b)) => float_op(op, *a as f64, *b),
+        (Value::Float(a), Value::Int(b)) => float_op(op, *a, *b as f64),
+        _ => None,
+    }
+}
+
+#[inline]
+fn int_op(op: BinOp, a: i64, b: i64) -> Option<Value> {
+    Some(match op {
+        BinOp::Add => Value::Int(a.checked_add(b)?),
+        BinOp::Sub => Value::Int(a.checked_sub(b)?),
+        BinOp::Mul => Value::Int(a.checked_mul(b)?),
+        BinOp::Div if b != 0 => Value::Int(a.checked_div(b)?),
+        BinOp::Rem if b != 0 => Value::Int(a.checked_rem(b)?),
+        BinOp::Eq => Value::Bool(a == b),
+        BinOp::Ne => Value::Bool(a != b),
+        BinOp::Lt => Value::Bool(a < b),
+        BinOp::Le => Value::Bool(a <= b),
+        BinOp::Gt => Value::Bool(a > b),
+        BinOp::Ge => Value::Bool(a >= b),
+        BinOp::Div | BinOp::Rem | BinOp::And | BinOp::Or => return None,
+    })
+}
+
+#[inline]
+fn float_op(op: BinOp, l: f64, r: f64) -> Option<Value> {
+    Some(match op {
+        BinOp::Add => Value::Float(l + r),
+        BinOp::Sub => Value::Float(l - r),
+        BinOp::Mul => Value::Float(l * r),
+        BinOp::Div if r != 0.0 => Value::Float(l / r),
+        BinOp::Rem if r != 0.0 => Value::Float(l % r),
+        BinOp::Eq => Value::Bool(l == r),
+        BinOp::Ne => Value::Bool(l != r),
+        BinOp::Lt => Value::Bool(l < r),
+        BinOp::Le => Value::Bool(l <= r),
+        BinOp::Gt => Value::Bool(l > r),
+        BinOp::Ge => Value::Bool(l >= r),
+        BinOp::Div | BinOp::Rem | BinOp::And | BinOp::Or => return None,
+    })
+}
+
+/// [`Value::as_bool`] of a value the caller is done with.
+#[inline]
+pub(crate) fn truth(value: Value) -> Result<bool, LangError> {
+    match value {
+        Value::Bool(b) => Ok(b),
+        Value::Int(n) => Ok(n != 0),
+        other => other.as_bool(),
+    }
+}
+
+/// A copy of `value`; a number or Bool is copied without a call.
+#[inline]
+pub(crate) fn copy_of(value: &Value) -> Value {
+    match value {
+        Value::Int(n) => Value::Int(*n),
+        Value::Float(f) => Value::Float(*f),
+        Value::Bool(b) => Value::Bool(*b),
+        other => other.clone(),
     }
 }
 

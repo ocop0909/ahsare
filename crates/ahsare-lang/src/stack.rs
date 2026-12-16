@@ -42,6 +42,15 @@ pub(crate) fn here() -> usize {
     std::hint::black_box(&marker) as *const u8 as usize
 }
 
+/// [`here`] for a caller that asks on every evaluation step: compiled into the caller, it
+/// gives an address inside the caller's own frame.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+pub(crate) fn here_inline() -> usize {
+    let marker = 0u8;
+    std::hint::black_box(&marker) as *const u8 as usize
+}
+
 /// Declares that the current thread has `bytes` of stack below the caller's frame.
 pub fn declare_stack(bytes: usize) {
     let floor = here().saturating_sub(bytes.saturating_sub(RESERVE_BYTES));

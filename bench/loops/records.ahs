@@ -1,0 +1,14 @@
+# Records in a list: 2000 particles moved 300 times through a helper that changes them.
+model P(x, v)
+fn move(p):
+    p.x += p.v
+    if p.x > 1000 or p.x < 0:
+        p.v = -p.v
+ps = [P(i % 1000, i % 7 - 3) for i in 0..2000]
+for t in 0..300:
+    for i in 0..ps.len:
+        move(ps[i])
+total = 0
+for p in ps:
+    total += p.x
+print(total)

@@ -1807,12 +1807,20 @@ pub(crate) fn positional_fields(
     order: &[String],
     args: &[Expr],
 ) -> Result<Vec<(String, Expr)>, LangError> {
-    if args.len() > order.len() {
+    check_positional_count(model, order.len(), args.len())?;
+    Ok(order.iter().cloned().zip(args.iter().cloned()).collect())
+}
+
+/// A model takes at most as many positional values as it has fields.
+pub(crate) fn check_positional_count(
+    model: &str,
+    fields: usize,
+    given: usize,
+) -> Result<(), LangError> {
+    if given > fields {
         return Err(LangError::RuntimeError(format!(
-            "Model `{model}` has {} field(s), got {} positional value(s)",
-            order.len(),
-            args.len()
+            "Model `{model}` has {fields} field(s), got {given} positional value(s)"
         )));
     }
-    Ok(order.iter().cloned().zip(args.iter().cloned()).collect())
+    Ok(())
 }

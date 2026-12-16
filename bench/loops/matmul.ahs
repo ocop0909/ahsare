@@ -1,0 +1,15 @@
+# Lists of lists: the product of two 120 x 120 matrices, 1728000 inner passes.
+n = 120
+a = [[(i * j) % 7 for j in 0..n] for i in 0..n]
+b = [[(i + j) % 5 for j in 0..n] for i in 0..n]
+c = [[0 for j in 0..n] for i in 0..n]
+for i in 0..n:
+    for j in 0..n:
+        s = 0
+        for k in 0..n:
+            s += a[i][k] * b[k][j]
+        c[i][j] = s
+trace = 0
+for i in 0..n:
+    trace += c[i][i]
+print(trace)

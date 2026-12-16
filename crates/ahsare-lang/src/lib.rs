@@ -25,6 +25,7 @@ mod modules;
 pub mod packages;
 mod parser;
 mod run;
+mod scopes;
 pub mod stack;
 mod stdlib;
 mod tracer;

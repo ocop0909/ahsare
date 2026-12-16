@@ -1,0 +1,10 @@
+# Text work: 200000 lines built, split and summed.
+total = 0
+longest = 0
+for i in 0..200000:
+    line = "{i},{i * 2},{i % 7}"
+    parts = line.split(",")
+    total += int(parts[1]) + int(parts[2])
+    if line.len > longest:
+        longest = line.len
+print(total, longest)
