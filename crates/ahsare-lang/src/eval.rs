@@ -1141,7 +1141,20 @@ impl AhsareInterpreter {
         if elements.len() > MAX_LOOP_ITERATIONS {
             return Err(loop_limit());
         }
-        let mut out = Vec::new();
+        // A literal for every element needs the count alone: reading a literal cannot fail
+        // below the limit on nesting, and the places are empty after the last element.
+        if let (Ex::Const(item), None, [_]) = (&c.item, &c.cond, c.vars.as_ref()) {
+            if n1 < MAX_EVAL_DEPTH {
+                if !elements.is_empty() {
+                    clear(act.slots, c.lo, c.hi);
+                }
+                return Ok(Value::list(vec![item.clone(); elements.len()]));
+            }
+        }
+        let mut out = match c.cond {
+            Some(_) => Vec::new(),
+            None => Vec::with_capacity(elements.len()),
+        };
         for element in elements {
             if let [var] = c.vars.as_ref() {
                 put(&mut act.slots[*var as usize], element);
@@ -1218,12 +1231,28 @@ impl AhsareInterpreter {
         act: &mut Act<'_>,
         n1: usize,
     ) -> Result<Value, LangError> {
+        // A stored target, with no argument or one that is stored too, is read where it is:
+        // nothing is copied for the call. Reading a stored value changes nothing, so the
+        // order the two are read in cannot be told apart.
+        if n1 < MAX_EVAL_DEPTH {
+            if let Some(target) = self.peek(&m.target, act.slots) {
+                match &*m.args {
+                    [] => return eval_method_call(target, &m.method, &[]),
+                    [arg] => {
+                        if let Some(arg) = self.peek(arg, act.slots) {
+                            return eval_method_call(target, &m.method, std::slice::from_ref(arg));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let target = self.eval(&m.target, act, n1)?;
         let mut args = Vec::with_capacity(m.args.len());
         for arg in m.args.iter() {
             args.push(self.eval(arg, act, n1)?);
         }
-        eval_method_call(target, &m.method, args)
+        eval_method_call(&target, &m.method, &args)
     }
 
     #[inline(never)]
