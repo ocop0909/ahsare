@@ -108,7 +108,7 @@ Nothing that a program can see: the same output, the same errors, the same limit
 ## Not done
 
 - **Text has no length limit.** A list or a map stops at ten million items, but `s += s` doubles a text until memory runs out, and the process dies without an Ahsare error. A cap would be a change to the language (a program that builds a very large text would now stop with an error), so it was left out.
-- **The layout of values.** A record still carries its model's name and keeps its fields in a sorted map; fields at numbered positions and a shared name would help `records`-style programs most. That changes a public type of the library.
-- **An instruction list.** Compiling the resolved tree further would remove the remaining cost of walking it, which is what is left on `fib`. See "The design" above for why it was not done in the same step.
+- **The layout of values.** (Records: done in the eighth round, [DESIGN_V8.md](DESIGN_V8.md).) A record still carries its model's name and keeps its fields in a sorted map; fields at numbered positions and a shared name would help `records`-style programs most. That changes a public type of the library.
+- **An instruction list.** (Done in the eighth round, [DESIGN_V8.md](DESIGN_V8.md).) Compiling the resolved tree further would remove the remaining cost of walking it, which is what is left on `fib`. See "The design" above for why it was not done in the same step.
 - **Declared globals** keep their map behind the table, and built-ins are still found by name inside the standard library.
 - `xs = add(xs, v)` still copies once per call, as before.

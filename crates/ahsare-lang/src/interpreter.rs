@@ -14,7 +14,7 @@ use crate::resolve::{Compiled, ExUnit, Names, Unit, UnitInfo, ViewCode};
 use crate::stdlib;
 use crate::tracer::TraceEvent;
 use crate::ui::UiNode;
-use crate::value::{eval_arith, eval_cmp, number_op, Value};
+use crate::value::{copy_of, eval_arith, eval_cmp, number_op, Value};
 use crate::LangError;
 use ahsare_ast::{AstModule, CapabilityMask, NodeHash};
 use ahsare_matrix::{active_simd_backend, BitMat158, DenseMatF32};
@@ -110,6 +110,8 @@ pub struct AhsareInterpreter {
     /// secret by its host. Until then no value can hold a secret, so the library skips the
     /// search for one inside each argument (which visits every element of a collection).
     pub(crate) secrets_seen: bool,
+    /// The calls the instruction lists are in the middle of (see [`crate::vm`]).
+    pub(crate) vm_frames: Vec<crate::vm::VmFrame>,
 }
 
 /// Makes room for a host's frame of `nslots` values at the start of the value stack.
@@ -182,6 +184,7 @@ impl AhsareInterpreter {
             trace_events: if enable_trace { Some(Vec::new()) } else { None },
             stack_floor: 0,
             secrets_seen: false,
+            vm_frames: Vec::new(),
         }
     }
 
@@ -234,7 +237,16 @@ impl AhsareInterpreter {
             info: &code.host,
             depth: 0,
         };
-        let res = self.exec_stmts(&unit.block.stmts, &mut act, 0);
+        let res = match &unit.vm {
+            Some(vc)
+                if self.trace_events.is_none()
+                    && vc.dmax < MAX_EVAL_DEPTH
+                    && act.slots.len() >= vc.frame =>
+            {
+                self.vm_run(vc, &mut act, 0)
+            }
+            _ => self.exec_stmts(&unit.block.stmts, &mut act, 0),
+        };
         clear_frame(stack, unit.nslots);
         res
     }
@@ -719,7 +731,7 @@ pub(crate) fn stored_step<'v>(value: &'v Value, step: &PlaceStep<'_>) -> Option<
             items.get(pos)
         }
         (PlaceStep::Index(Value::Str(key)), Value::Map(map)) => map.get(key),
-        (PlaceStep::Field(field), Value::Model { fields, .. }) => fields.get(*field),
+        (PlaceStep::Field(field), Value::Model(record)) => record.get(field),
         (PlaceStep::Field(field), Value::Map(map)) => map.get(*field),
         _ => None,
     }
@@ -772,7 +784,7 @@ pub(crate) fn same_collection(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::List(x), Value::List(y)) => Arc::ptr_eq(x, y),
         (Value::Map(x), Value::Map(y)) => Arc::ptr_eq(x, y),
-        (Value::Model { fields: x, .. }, Value::Model { fields: y, .. }) => Arc::ptr_eq(x, y),
+        (Value::Model(x), Value::Model(y)) => x.same(y),
         // Any other value cannot be changed in place.
         (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
     }
@@ -888,6 +900,9 @@ pub(crate) fn eval_method_call(
                     s.split_whitespace()
                         .map(|p| Value::Str(p.to_string()))
                         .collect()
+                } else if let (Some(one), 1) = (sep.chars().next(), sep.chars().count()) {
+                    // One character is found faster than a text of one character.
+                    s.split(one).map(|p| Value::Str(p.to_string())).collect()
                 } else {
                     s.split(sep).map(|p| Value::Str(p.to_string())).collect()
                 };
@@ -985,10 +1000,10 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
             }
             Ok(serde_json::Value::Object(obj))
         }
-        Value::Model { fields, .. } => {
+        Value::Model(record) => {
             let mut obj = serde_json::Map::new();
-            for (k, v) in fields.iter() {
-                obj.insert(k.clone(), value_to_json(v)?);
+            for (k, v) in record.fields() {
+                obj.insert(k.to_string(), value_to_json(v)?);
             }
             Ok(serde_json::Value::Object(obj))
         }
@@ -1099,9 +1114,10 @@ fn eval_tensor_t158_bench(
 /// `value.field`: a model field, a map key, or on a list the field of every element.
 pub(crate) fn field_of(value: &Value, field: &str) -> Result<Value, LangError> {
     match value {
-        Value::Model { name, fields } => fields.get(field).cloned().ok_or_else(|| {
-            LangError::RuntimeError(format!("Model `{name}` has no field `{field}`"))
-        }),
+        Value::Model(record) => match record.get(field) {
+            Some(val) => Ok(copy_of(val)),
+            None => Err(no_field(record.name(), field)),
+        },
         Value::Map(map) => map
             .get(field)
             .cloned()
@@ -1119,6 +1135,12 @@ pub(crate) fn field_of(value: &Value, field: &str) -> Result<Value, LangError> {
             crate::stdlib::type_name(other)
         ))),
     }
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn no_field(model: &str, field: &str) -> LangError {
+    LangError::RuntimeError(format!("Model `{model}` has no field `{field}`"))
 }
 
 /// Message a `try` / `dene` handler receives for `err`, or `None` when the error must not be

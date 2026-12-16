@@ -1,0 +1,2684 @@
+//! Function bodies and loops as instruction lists.
+//!
+//! `resolve.rs` leaves a tree, and `eval.rs` walks it: one Rust call per node, each with its
+//! own checks and its own `Result` to hand back. For the bodies that take the time (calls,
+//! loops, arithmetic, reads and writes of elements and fields) this module flattens the
+//! tree once more, into a list of small instructions that one loop runs.
+//!
+//! The frame is the one `eval.rs` uses: the function's places first. The values an
+//! expression is working on ("temporaries") come right after them, at places chosen when
+//! the list is built, so the arguments of a call are already where the called function's
+//! frame starts.
+//!
+//! What a program can observe stays as `eval.rs` defines it:
+//!
+//! * A node the list has no instruction for (a method call, `print`, a comprehension, a
+//!   lending call other than the one shape below, ...) is handed to `eval.rs` as it is, at
+//!   its nesting level.
+//! * A few shapes that loop programs are made of have an instruction of their own, which
+//!   answers the plain case and leaves every other case to the general instructions that
+//!   follow it: a call that lends one item of a list (`f(v, xs[i])`), a count kept in a map
+//!   (`m[k] = (m[k] else 0) + 1`), a text with holes, and `a[i][k]`.
+//! * The list asks no question about the nesting limit. Each list knows the deepest level
+//!   any of its own nodes stands at ([`VmCode::dmax`]); it runs only when that level is
+//!   below the limit, and `eval.rs` walks the body otherwise and stops at the exact node.
+//! * Operands are read in the order the tree walk reads them. A name is read late, where
+//!   it is stored, only when nothing evaluated in between can change it.
+//! * An error is noted with the line of the innermost statement around the instruction
+//!   that raised it, as the tree walk notes it.
+//! * A temporary that has been read is `Unit` again at once, so everything beyond the
+//!   running frames is `Unit`, which `eval.rs` relies on.
+
+use crate::ast::{BinOp, CompoundOp};
+use crate::eval::{add_to, bin_general, clear, depth_error, loop_limit, op_to, Act, Flow};
+use crate::interpreter::{
+    catchable_message, eval_index, extract_range_bound, field_of, nesting_error, store_in_slot,
+    AhsareInterpreter, PlaceStep,
+};
+use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
+use crate::resolve::*;
+use crate::stdlib;
+use crate::value::{copy_of, eval_neg, eval_not, int_cmp, int_op, number_op, put, truth, Value};
+use crate::LangError;
+use std::sync::Arc;
+
+/// Where an instruction reads a value: a place of the frame (copied), a temporary (taken:
+/// it is `Unit` afterwards), a literal, or a script-level name or declared global.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Src(u32);
+
+const LOCAL: u32 = 0;
+const TEMP: u32 = 1;
+const CONST: u32 = 2;
+const GLOBAL: u32 = 3;
+const KIND_SHIFT: u32 = 30;
+const AT_MASK: u32 = (1 << KIND_SHIFT) - 1;
+
+impl Src {
+    fn local(slot: u32) -> Src {
+        Src(slot | LOCAL << KIND_SHIFT)
+    }
+    fn temp(slot: u32) -> Src {
+        Src(slot | TEMP << KIND_SHIFT)
+    }
+    fn konst(at: u32) -> Src {
+        Src(at | CONST << KIND_SHIFT)
+    }
+    fn global(id: u32) -> Src {
+        Src(id | GLOBAL << KIND_SHIFT)
+    }
+    #[inline(always)]
+    fn kind(self) -> u32 {
+        self.0 >> KIND_SHIFT
+    }
+    #[inline(always)]
+    fn at(self) -> usize {
+        (self.0 & AT_MASK) as usize
+    }
+}
+
+/// The position `i` in a list of `len` items, if it has one. An Int is never cut down to a
+/// position: the browser build has 32-bit positions, where 2^62 would become 0.
+#[inline(always)]
+fn position(i: i64, len: usize) -> Option<usize> {
+    usize::try_from(i).ok().filter(|at| *at < len)
+}
+
+/// How a list ends without a value.
+const OUT_END: u8 = 0;
+const OUT_BREAK: u8 = 1;
+const OUT_NEXT: u8 = 2;
+
+#[derive(Clone, Copy)]
+enum Op {
+    /// `dst = src`.
+    Load {
+        dst: u32,
+        src: Src,
+    },
+    /// A store into a script-level name or declared global that must exist.
+    SetG {
+        id: u32,
+        src: Src,
+    },
+    /// `let` outside every block of the script.
+    LetG {
+        id: u32,
+        src: Src,
+    },
+    /// Fails when the name `id` stands for nothing.
+    ChkG {
+        id: u32,
+    },
+    /// Jumps when the name `id` can be stored into.
+    JmpHasG {
+        id: u32,
+        to: u32,
+    },
+    Bin {
+        op: BinOp,
+        dst: u32,
+        a: Src,
+        b: Src,
+    },
+    Neg {
+        dst: u32,
+        a: Src,
+    },
+    Not {
+        dst: u32,
+        a: Src,
+    },
+    /// `dst = Bool(a)`: the result of `and` / `or`.
+    Truth {
+        dst: u32,
+        a: Src,
+    },
+    Jmp {
+        to: u32,
+    },
+    JmpIf {
+        a: Src,
+        to: u32,
+    },
+    JmpIfNot {
+        a: Src,
+        to: u32,
+    },
+    /// Jumps when `a op b` holds.
+    JmpCmp {
+        op: BinOp,
+        a: Src,
+        b: Src,
+        to: u32,
+    },
+    /// Jumps when `a op b` does not hold.
+    JmpCmpNot {
+        op: BinOp,
+        a: Src,
+        b: Src,
+        to: u32,
+    },
+    /// Calls the function `f`; its arguments stand at `base..`, and they and its
+    /// statements stand `rel` levels below the body's.
+    Call {
+        rel: u16,
+        f: u32,
+        base: u32,
+        dst: u32,
+    },
+    /// Calls the function `lends[x]` names; its arguments stand at `base..`, the last one
+    /// still empty: the place the entry names moves into it, and back after the call.
+    CallMove {
+        x: u32,
+        base: u32,
+        dst: u32,
+    },
+    /// `dst = a[i][k]` for the names and literals `pairs[x]` holds, when `a` is a list of
+    /// lists and both positions are in it: done in one step, and the body goes on at `to`.
+    /// In every other case nothing happens and the instructions that follow read it.
+    Index2 {
+        dst: u32,
+        x: u32,
+        to: u32,
+    },
+    /// `m[k] = (m[k] else d) + n` for a map `m` that has an Int under the key `k`, as
+    /// `bumps[x]` describes it: done in one step, and the body goes on at `to`. In every
+    /// other case nothing happens and the instructions that follow do the statement.
+    MapBump {
+        x: u32,
+        to: u32,
+    },
+    /// `dst` becomes a new text that starts with `lits[lit]`, with room for `cap` bytes.
+    StrNew {
+        dst: u32,
+        lit: u32,
+        cap: u32,
+    },
+    /// The text in `t` grows by `src`, written as a text with holes writes it, and then
+    /// by `lits[lit]`.
+    StrAdd {
+        t: u32,
+        src: Src,
+        lit: u32,
+    },
+    /// Calls the built-in `bcalls[x]` names; its arguments stand at `base..`.
+    CallB {
+        x: u32,
+        base: u32,
+        dst: u32,
+    },
+    /// Fails when one more call would pass the limit on call depth.
+    DepthChk {
+        f: u32,
+    },
+    Index {
+        dst: u32,
+        a: Src,
+        i: Src,
+    },
+    Field {
+        dst: u32,
+        a: Src,
+        name: u32,
+    },
+    /// `len(name)`; `exs[x]` is the whole node for the cases the shortcut does not cover.
+    Len {
+        dst: u32,
+        a: Src,
+        x: u32,
+    },
+    AddTo {
+        dst: u32,
+        src: Src,
+    },
+    ArithTo {
+        op: BinOp,
+        dst: u32,
+        src: Src,
+    },
+    AddG {
+        id: u32,
+        src: Src,
+    },
+    ArithG {
+        op: BinOp,
+        id: u32,
+        src: Src,
+    },
+    IndexSet {
+        root: Src,
+        val: Src,
+        idx: Src,
+        op: Option<CompoundOp>,
+    },
+    FieldSet {
+        root: Src,
+        val: Src,
+        name: u32,
+        op: Option<CompoundOp>,
+    },
+    /// Fails unless the temporary `t` holds a range bound.
+    RangeChk {
+        t: u32,
+    },
+    /// Starts `for var in a..b`: the temporaries at `base` hold the current value, the end
+    /// and the passes made.
+    ForLoop {
+        base: u32,
+        var: u32,
+        exit: u32,
+    },
+    ForNext {
+        base: u32,
+        var: u32,
+        body: u32,
+    },
+    /// Counts a pass of a `while`.
+    LoopPass {
+        t: u32,
+    },
+    /// Starts `for var in items`: the temporaries at `base` hold the items and the position.
+    ForInPrep {
+        base: u32,
+    },
+    ForInNext {
+        base: u32,
+        var: u32,
+        exit: u32,
+    },
+    Clear {
+        lo: u32,
+        hi: u32,
+    },
+    /// Ends the body with `return`; the temporaries below `hi` are emptied.
+    Ret {
+        src: Src,
+        hi: u32,
+    },
+    /// Ends the body with the value of its last expression.
+    RetVal {
+        src: Src,
+        hi: u32,
+    },
+    Out {
+        kind: u8,
+    },
+    /// `dst =` the expression `exs[x]`, evaluated by `eval.rs`.
+    Tree {
+        dst: u32,
+        x: u32,
+    },
+    /// The statement `sts[x]`, run by `eval.rs`.
+    TreeSt {
+        x: u32,
+    },
+}
+
+const _: () = assert!(std::mem::size_of::<Op>() == 16);
+
+/// A `try` whose body is the instructions `start..end`.
+struct Handler {
+    start: u32,
+    end: u32,
+    target: u32,
+    /// The first temporary the body may have left a value in.
+    tmp: u32,
+    /// The places the body and the blocks inside it bind.
+    lo: Slot,
+    hi: Slot,
+    err: Option<Slot>,
+    recover_only: bool,
+}
+
+/// A call that takes the item `root[idx]` of a list for its last parameter and gives it back.
+struct Lend {
+    f: u32,
+    /// As in [`Op::Call`].
+    rel: u16,
+    argc: u32,
+    root: VarRef,
+    name: Box<str>,
+    /// The index: a literal, a name of the body or a temporary that lives through the call.
+    idx: Src,
+}
+
+/// What [`Op::MapBump`] works on.
+struct Bump {
+    root: Src,
+    key: Src,
+    op: BinOp,
+    rhs: i64,
+}
+
+/// One body as an instruction list.
+pub(crate) struct VmCode {
+    ops: Box<[Op]>,
+    /// Per instruction: the line of the innermost statement around it, 0 for none.
+    lines: Box<[u32]>,
+    consts: Box<[Value]>,
+    /// Expressions left to `eval.rs`, each with its nesting level in the body.
+    exs: Box<[(Ex, u32)]>,
+    sts: Box<[(St, u32)]>,
+    bcalls: Box<[(Box<str>, u32)]>,
+    lends: Box<[Lend]>,
+    bumps: Box<[Bump]>,
+    pairs: Box<[[Src; 3]]>,
+    lits: Box<[Box<str>]>,
+    fields: Box<[Arc<str>]>,
+    handlers: Box<[Handler]>,
+    nslots: Slot,
+    /// The frame and the temporaries.
+    pub(crate) frame: usize,
+    /// The deepest nesting level, counted from the body's statements, of any node the list
+    /// covers itself.
+    pub(crate) dmax: usize,
+}
+
+// ----- building -----------------------------------------------------------------------------
+
+/// A node deeper than this below its body is left to `eval.rs`, so building a list never
+/// needs a deep native stack.
+const DEPTH_CAP: usize = 120;
+
+type Label = u32;
+
+struct Loop {
+    brk: Label,
+    next: Label,
+    /// The blocks open when the loop's body began, the body's own included.
+    mark: usize,
+}
+
+struct Builder<'c> {
+    fns: &'c [FnCode],
+    ops: Vec<Op>,
+    lines: Vec<u32>,
+    consts: Vec<Value>,
+    exs: Vec<(Ex, u32)>,
+    sts: Vec<(St, u32)>,
+    bcalls: Vec<(Box<str>, u32)>,
+    lends: Vec<Lend>,
+    bumps: Vec<Bump>,
+    pairs: Vec<[Src; 3]>,
+    lits: Vec<Box<str>>,
+    fields: Vec<Arc<str>>,
+    handlers: Vec<Handler>,
+    labels: Vec<u32>,
+    nslots: u32,
+    top: u32,
+    max_top: u32,
+    dmax: usize,
+    line: u32,
+    /// The body holds a call that changes a place it is given: a name read before such a
+    /// call is copied at once.
+    lendy: bool,
+    blocks: Vec<(Slot, Slot)>,
+    loops: Vec<Loop>,
+    /// Instructions that are worth a list.
+    native: usize,
+    fail: bool,
+    /// While the body of an `else` function is built into its caller: what stands for each
+    /// of its parameters.
+    map: Option<Vec<Src>>,
+}
+
+fn trivial(e: &Ex) -> bool {
+    matches!(e, Ex::Const(_) | Ex::Local(_) | Ex::Global(_))
+}
+
+/// Whether the statements hold a call that can change a place of the frame.
+fn lendy_sts(stmts: &[St]) -> bool {
+    stmts.iter().any(|st| match &st.kind {
+        StKind::Set(_, e)
+        | StKind::AddLocal(_, e)
+        | StKind::OpLocal(_, _, e)
+        | StKind::LetScript(_, e)
+        | StKind::AssignGlobal(_, e)
+        | StKind::OpGlobal(_, _, e)
+        | StKind::Raise(e)
+        | StKind::Expr(e)
+        | StKind::ExprTail(e) => lendy(e),
+        StKind::LentStore(s) => lendy(&s.value),
+        StKind::AddGlobal(a) => lendy(&a.rhs) || a.general.as_ref().is_some_and(lendy),
+        StKind::IndexSet(s) => lendy(&s.value) || lendy(&s.index) || lendy_place(&s.place),
+        StKind::FieldSet(s) => lendy(&s.value) || lendy_place(&s.place),
+        StKind::If(c, a, b) => lendy(c) || lendy_sts(&a.stmts) || lendy_sts(&b.stmts),
+        StKind::Try(t) => lendy_sts(&t.body.stmts) || lendy_sts(&t.handler.stmts),
+        StKind::While(c, body) => lendy(c) || lendy_sts(&body.stmts),
+        StKind::ForRange(f) => lendy(&f.start) || lendy(&f.end) || lendy_sts(&f.body.stmts),
+        StKind::ForIn(f) => lendy(&f.iter) || lendy_sts(&f.body.stmts),
+        StKind::Return(e) => e.as_ref().is_some_and(lendy),
+        StKind::Break | StKind::Continue => false,
+    })
+}
+
+fn lendy_place(place: &Place) -> bool {
+    place.steps.iter().any(|step| match step {
+        StepEx::Index(e) => lendy(e),
+        StepEx::Field(_) => false,
+    })
+}
+
+fn lendy(e: &Ex) -> bool {
+    match e {
+        Ex::Const(_) | Ex::Local(_) | Ex::Global(_) | Ex::Ovr(_) | Ex::Unknown(_) => false,
+        Ex::FieldVar(..) | Ex::Len(..) => false,
+        Ex::Interp(parts) => parts.iter().any(|part| match part {
+            IPart::Lit(_) => false,
+            IPart::Ex(e) => lendy(e),
+        }),
+        Ex::Neg(e) | Ex::Not(e) | Ex::Secret(e) | Ex::IndexVar(_, e) | Ex::Field(e, _) => lendy(e),
+        Ex::Bin(_, pair) => lendy(&pair[0]) || lendy(&pair[1]),
+        Ex::And(pair) | Ex::Or(pair) | Ex::Range(pair) | Ex::Index(pair) => {
+            lendy(&pair[0]) || lendy(&pair[1])
+        }
+        Ex::Print(items) | Ex::List(items) => items.iter().any(lendy),
+        Ex::Cond(parts) => parts.iter().any(lendy),
+        Ex::Comp(c) => lendy(&c.iter) || c.cond.as_ref().is_some_and(lendy) || lendy(&c.item),
+        Ex::Map(entries) => entries.iter().any(|(k, v)| lendy(k) || lendy(v)),
+        Ex::Method(m) => lendy(&m.target) || m.args.iter().any(lendy),
+        Ex::Model(m) => m.provided.iter().any(|(_, e)| lendy(e)),
+        Ex::CallFn(c) => c.args.iter().any(lendy),
+        Ex::CallAny(c) => c.args.iter().any(lendy),
+        Ex::MutMethod(_) | Ex::CallLend(_) => true,
+    }
+}
+
+/// The two expressions of a function `x else y` was lowered to (`desugar.rs`), when both
+/// can be built into the caller: `try: return x` / `except: return y`, nothing else.
+fn else_parts(fc: &FnCode) -> Option<(&St, &St, &Ex, &St, &Ex)> {
+    if fc.lent.is_some() || fc.nslots != fc.nparams {
+        return None;
+    }
+    let [st] = &*fc.body else { return None };
+    let StKind::Try(t) = &st.kind else {
+        return None;
+    };
+    if !t.recover_only || t.err.is_some() {
+        return None;
+    }
+    let ([body], [handler]) = (&*t.body.stmts, &*t.handler.stmts) else {
+        return None;
+    };
+    let x = match &body.kind {
+        StKind::Return(Some(x)) | StKind::ExprTail(x) => x,
+        _ => return None,
+    };
+    let y = match &handler.kind {
+        StKind::Return(Some(y)) | StKind::ExprTail(y) => y,
+        _ => return None,
+    };
+    (inlinable(x, 0) && inlinable(y, 0)).then_some((st, body, x, handler, y))
+}
+
+/// Whether the list has an instruction for every node of `e`, none of them a call.
+fn inlinable(e: &Ex, depth: usize) -> bool {
+    if depth > 24 {
+        return false;
+    }
+    let d = depth + 1;
+    match e {
+        Ex::Const(_) | Ex::Local(_) | Ex::Global(_) => true,
+        Ex::FieldVar(var, _) => !matches!(var, VarRef::Ovr(_)),
+        Ex::Neg(e) | Ex::Not(e) | Ex::Field(e, _) => inlinable(e, d),
+        Ex::IndexVar(var, e) => !matches!(var, VarRef::Ovr(_)) && inlinable(e, d),
+        Ex::Bin(_, pair) => inlinable(&pair[0], d) && inlinable(&pair[1], d),
+        Ex::And(pair) | Ex::Or(pair) | Ex::Index(pair) => {
+            inlinable(&pair[0], d) && inlinable(&pair[1], d)
+        }
+        Ex::Cond(parts) => parts.iter().all(|e| inlinable(e, d)),
+        _ => false,
+    }
+}
+
+/// The call `c` when all it lends is the item `root[index]` of a list, moved into the last
+/// parameter of a function that takes nothing else by place: the root, its name, the index.
+fn moved_item<'e>(c: &'e CallLend, fc: &FnCode) -> Option<(VarRef, &'e str, &'e Ex)> {
+    if c.builtin_first || c.args.len() != fc.nparams {
+        return None;
+    }
+    let (last, values) = c.args.split_last()?;
+    if !values.iter().all(|arg| matches!(arg, LendArg::Value(_))) {
+        return None;
+    }
+    let LendArg::Place {
+        place,
+        name,
+        moved: true,
+    } = last
+    else {
+        return None;
+    };
+    let root = match place.root {
+        Some(root @ (VarRef::Local(_) | VarRef::Global(_))) => root,
+        _ => return None,
+    };
+    let [StepEx::Index(index)] = &*place.steps else {
+        return None;
+    };
+    match fc.lent.as_deref() {
+        Some([param]) if param.index as usize + 1 == c.args.len() => Some((root, name, index)),
+        _ => None,
+    }
+}
+
+impl<'c> Builder<'c> {
+    fn new(fns: &'c [FnCode], nslots: usize, stmts: &[St]) -> Self {
+        Builder {
+            fns,
+            ops: Vec::new(),
+            lines: Vec::new(),
+            consts: Vec::new(),
+            exs: Vec::new(),
+            sts: Vec::new(),
+            bcalls: Vec::new(),
+            lends: Vec::new(),
+            bumps: Vec::new(),
+            pairs: Vec::new(),
+            lits: Vec::new(),
+            fields: Vec::new(),
+            handlers: Vec::new(),
+            labels: Vec::new(),
+            nslots: nslots as u32,
+            top: nslots as u32,
+            max_top: nslots as u32,
+            dmax: 0,
+            line: 0,
+            lendy: lendy_sts(stmts),
+            blocks: Vec::new(),
+            loops: Vec::new(),
+            native: 0,
+            fail: false,
+            map: None,
+        }
+    }
+
+    fn emit(&mut self, op: Op) {
+        self.ops.push(op);
+        self.lines.push(self.line);
+    }
+
+    fn pc(&self) -> u32 {
+        self.ops.len() as u32
+    }
+
+    fn label(&mut self) -> Label {
+        self.labels.push(u32::MAX);
+        (self.labels.len() - 1) as Label
+    }
+
+    fn place(&mut self, label: Label) {
+        self.labels[label as usize] = self.pc();
+    }
+
+    fn alloc(&mut self) -> u32 {
+        let t = self.top;
+        self.top += 1;
+        self.max_top = self.max_top.max(self.top);
+        t
+    }
+
+    fn note(&mut self, lvl: usize) {
+        self.dmax = self.dmax.max(lvl);
+    }
+
+    fn konst(&mut self, val: &Value) -> Src {
+        self.consts.push(val.clone());
+        Src::konst((self.consts.len() - 1) as u32)
+    }
+
+    fn local(&self, slot: Slot) -> Src {
+        match &self.map {
+            Some(map) => map[slot as usize],
+            None => Src::local(slot),
+        }
+    }
+
+    fn field(&mut self, name: &Arc<str>) -> u32 {
+        if let Some(at) = self.fields.iter().position(|f| Arc::ptr_eq(f, name)) {
+            return at as u32;
+        }
+        self.fields.push(name.clone());
+        (self.fields.len() - 1) as u32
+    }
+
+    fn clear(&mut self, lo: Slot, hi: Slot) {
+        if hi > lo {
+            self.emit(Op::Clear { lo, hi });
+        }
+    }
+
+    /// A literal or a name, read where it is.
+    fn leaf(&mut self, e: &Ex) -> Option<Src> {
+        match e {
+            Ex::Const(val) => Some(self.konst(val)),
+            Ex::Local(slot) => Some(self.local(*slot)),
+            Ex::Global(id) => Some(Src::global(*id)),
+            _ => None,
+        }
+    }
+
+    /// The operand `e`, a node at level `lvl`, when something is evaluated after it and
+    /// before the instruction that reads it. `later_trivial`: that something is a literal
+    /// or a name.
+    fn first(&mut self, e: &Ex, lvl: usize, later_trivial: bool) -> Src {
+        let direct = match e {
+            Ex::Const(_) => true,
+            Ex::Local(_) => !self.lendy || later_trivial,
+            Ex::Global(_) => later_trivial,
+            _ => false,
+        };
+        if direct {
+            self.note(lvl);
+            if let Some(src) = self.leaf(e) {
+                return src;
+            }
+        }
+        let t = self.alloc();
+        self.into(e, lvl, t);
+        Src::temp(t)
+    }
+
+    /// The operand `e` when the instruction that reads it comes right after it.
+    fn last(&mut self, e: &Ex, lvl: usize) -> Src {
+        if let Some(src) = self.leaf(e) {
+            self.note(lvl);
+            return src;
+        }
+        let t = self.alloc();
+        self.into(e, lvl, t);
+        Src::temp(t)
+    }
+
+    fn tree(&mut self, e: &Ex, lvl: usize, dst: u32) {
+        if self.map.is_some() {
+            // Never reached: `inlinable` admits no such node.
+            self.fail = true;
+        }
+        self.exs.push((e.clone(), lvl as u32));
+        let x = (self.exs.len() - 1) as u32;
+        self.emit(Op::Tree { dst, x });
+    }
+
+    /// Builds `dst = e` for the node `e` at level `lvl`. `dst` is written by the last
+    /// instruction only.
+    fn into(&mut self, e: &Ex, lvl: usize, dst: u32) {
+        if lvl > DEPTH_CAP {
+            return self.tree(e, lvl, dst);
+        }
+        self.note(lvl);
+        let n1 = lvl + 1;
+        let mark = self.top;
+        match e {
+            Ex::Const(_) | Ex::Local(_) | Ex::Global(_) => {
+                if let Some(src) = self.leaf(e) {
+                    self.emit(Op::Load { dst, src });
+                }
+            }
+            Ex::Bin(op, pair) => {
+                let a = self.first(&pair[0], n1, trivial(&pair[1]));
+                let b = self.last(&pair[1], n1);
+                self.emit(Op::Bin { op: *op, dst, a, b });
+                self.native += 1;
+            }
+            Ex::Neg(inner) => {
+                let a = self.last(inner, n1);
+                self.emit(Op::Neg { dst, a });
+            }
+            Ex::Not(inner) => {
+                let a = self.last(inner, n1);
+                self.emit(Op::Not { dst, a });
+            }
+            Ex::And(pair) | Ex::Or(pair) => {
+                // `and` gives false as soon as its left side is false, `or` true as soon
+                // as its left side is true; else the right side decides.
+                let short = matches!(e, Ex::Or(_));
+                let (decided, end) = (self.label(), self.label());
+                self.jump(&pair[0], n1, short, decided);
+                let b = self.last(&pair[1], n1);
+                self.emit(Op::Truth { dst, a: b });
+                self.emit(Op::Jmp { to: end });
+                self.place(decided);
+                let src = self.konst(&Value::Bool(short));
+                self.emit(Op::Load { dst, src });
+                self.place(end);
+            }
+            Ex::Cond(parts) => {
+                let (other, end) = (self.label(), self.label());
+                self.jump(&parts[0], n1, false, other);
+                self.into(&parts[1], n1, dst);
+                self.emit(Op::Jmp { to: end });
+                self.place(other);
+                self.into(&parts[2], n1, dst);
+                self.place(end);
+            }
+            Ex::Index(pair) => {
+                // An item of a list in a list is read without a copy of the inner list.
+                let done = self.label();
+                if let (Ex::IndexVar(var, inner), None) = (&pair[0], &self.map) {
+                    let a = match *var {
+                        VarRef::Local(slot) => Some(Src::local(slot)),
+                        VarRef::Global(id) => Some(Src::global(id)),
+                        VarRef::Ovr(_) => None,
+                    };
+                    if let (Some(a), true, true) = (a, trivial(inner), trivial(&pair[1])) {
+                        if let (Some(i), Some(k)) = (self.leaf(inner), self.leaf(&pair[1])) {
+                            self.pairs.push([a, i, k]);
+                            let x = (self.pairs.len() - 1) as u32;
+                            self.emit(Op::Index2 { dst, x, to: done });
+                        }
+                    }
+                }
+                let a = self.first(&pair[0], n1, trivial(&pair[1]));
+                let i = self.last(&pair[1], n1);
+                self.emit(Op::Index { dst, a, i });
+                self.place(done);
+                self.native += 1;
+            }
+            Ex::IndexVar(var, index) => {
+                let a = match *var {
+                    VarRef::Local(slot) => self.local(slot),
+                    VarRef::Global(id) => {
+                        if !trivial(index) {
+                            // A name that stands for nothing fails before its index runs.
+                            self.emit(Op::ChkG { id });
+                        }
+                        Src::global(id)
+                    }
+                    VarRef::Ovr(_) => return self.tree(e, lvl, dst),
+                };
+                self.note(n1);
+                let i = self.last(index, n1);
+                self.emit(Op::Index { dst, a, i });
+                self.native += 1;
+            }
+            Ex::Field(target, name) => {
+                let a = self.last(target, n1);
+                let name = self.field(name);
+                self.emit(Op::Field { dst, a, name });
+                self.native += 1;
+            }
+            Ex::FieldVar(var, name) => {
+                let a = match *var {
+                    VarRef::Local(slot) => self.local(slot),
+                    VarRef::Global(id) => Src::global(id),
+                    VarRef::Ovr(_) => return self.tree(e, lvl, dst),
+                };
+                self.note(n1);
+                let name = self.field(name);
+                self.emit(Op::Field { dst, a, name });
+                self.native += 1;
+            }
+            Ex::Len(var, _) if self.map.is_none() => {
+                let a = match *var {
+                    VarRef::Local(slot) => Src::local(slot),
+                    VarRef::Global(id) => Src::global(id),
+                    VarRef::Ovr(_) => return self.tree(e, lvl, dst),
+                };
+                self.note(n1);
+                self.exs.push((e.clone(), lvl as u32));
+                let x = (self.exs.len() - 1) as u32;
+                self.emit(Op::Len { dst, a, x });
+            }
+            Ex::CallFn(c) if self.map.is_none() => {
+                let fns = self.fns;
+                let fc = &fns[c.f as usize];
+                if c.args.len() != fc.nparams {
+                    return self.tree(e, lvl, dst);
+                }
+                if let Some(parts) = else_parts(fc) {
+                    return self.else_call(c, fc, parts, lvl, dst);
+                }
+                let base = self.top;
+                for arg in c.args.iter() {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                }
+                // A function without parameters still starts its frame at `base`.
+                self.max_top = self.max_top.max(base + 1);
+                self.emit(Op::Call {
+                    rel: n1 as u16,
+                    f: c.f,
+                    base,
+                    dst,
+                });
+                self.native += 1;
+            }
+            Ex::Interp(parts) if self.map.is_none() => {
+                let t = self.alloc();
+                let cap: usize = parts
+                    .iter()
+                    .map(|part| match part {
+                        IPart::Lit(text) => text.len(),
+                        IPart::Ex(_) => 12,
+                    })
+                    .sum();
+                let mut parts = parts.iter().peekable();
+                let lit =
+                    |b: &mut Self, parts: &mut std::iter::Peekable<std::slice::Iter<'_, IPart>>| {
+                        // The literal pieces up to the next hole, as one.
+                        let mut text = String::new();
+                        while let Some(IPart::Lit(piece)) = parts.peek() {
+                            text.push_str(piece);
+                            parts.next();
+                        }
+                        b.lits.push(text.into());
+                        (b.lits.len() - 1) as u32
+                    };
+                let head = lit(self, &mut parts);
+                self.emit(Op::StrNew {
+                    dst: t,
+                    lit: head,
+                    cap: cap.min(1 << 16) as u32,
+                });
+                while let Some(part) = parts.next() {
+                    if let IPart::Ex(inner) = part {
+                        let src = self.last(inner, n1);
+                        let tail = lit(self, &mut parts);
+                        self.emit(Op::StrAdd { t, src, lit: tail });
+                        // The hole's own temporaries are free again.
+                        self.top = t + 1;
+                    }
+                }
+                self.emit(Op::Load {
+                    dst,
+                    src: Src::temp(t),
+                });
+                self.native += 1;
+            }
+            Ex::CallLend(c) if self.map.is_none() => {
+                let fns = self.fns;
+                let fc = &fns[c.f as usize];
+                let Some((root, name, index)) = moved_item(c, fc) else {
+                    return self.tree(e, lvl, dst);
+                };
+                // The index outlives the call, so it stands below the called frame.
+                let ti = self.alloc();
+                let base = self.top;
+                for arg in c.args.iter() {
+                    let t = self.alloc();
+                    if let LendArg::Value(value) = arg {
+                        self.into(value, n1, t);
+                    }
+                }
+                let idx = match index {
+                    Ex::Const(_) | Ex::Local(_) => {
+                        self.note(n1);
+                        match self.leaf(index) {
+                            Some(src) => src,
+                            None => return self.tree(e, lvl, dst),
+                        }
+                    }
+                    _ => {
+                        self.into(index, n1, ti);
+                        Src::temp(ti)
+                    }
+                };
+                self.lends.push(Lend {
+                    f: c.f,
+                    rel: n1 as u16,
+                    argc: c.args.len() as u32,
+                    root,
+                    name: name.into(),
+                    idx,
+                });
+                let x = (self.lends.len() - 1) as u32;
+                self.emit(Op::CallMove { x, base, dst });
+                self.native += 1;
+            }
+            Ex::CallAny(c) if self.map.is_none() && c.f.is_none() => {
+                let base = self.top;
+                for arg in c.args.iter() {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                }
+                self.bcalls.push((c.name.clone(), c.args.len() as u32));
+                let x = (self.bcalls.len() - 1) as u32;
+                self.emit(Op::CallB { x, base, dst });
+            }
+            _ => return self.tree(e, lvl, dst),
+        }
+        self.top = mark;
+    }
+
+    /// The statement `s`, a store under `root`, when it is `m[k] = (m[k] else d) op n` with
+    /// names for `m` and `k` and an Int literal `n`.
+    fn bump(&mut self, s: &IndexSet, root: Src) -> Option<Bump> {
+        if s.op.is_some() || self.map.is_some() {
+            return None;
+        }
+        let key = match &s.index {
+            Ex::Local(slot) => Src::local(*slot),
+            Ex::Global(id) => Src::global(*id),
+            _ => return None,
+        };
+        let Ex::Bin(op, pair) = &s.value else {
+            return None;
+        };
+        let (Ex::CallFn(c), Ex::Const(Value::Int(rhs))) = (&pair[0], &pair[1]) else {
+            return None;
+        };
+        let fc = &self.fns[c.f as usize];
+        if c.args.len() != fc.nparams {
+            return None;
+        }
+        let (_, _, x, _, _) = else_parts(fc)?;
+        // What a name of the `else` function stands for in the calling body.
+        let outer = |e: &Ex| match e {
+            Ex::Local(param) => match c.args.get(*param as usize)? {
+                Ex::Local(slot) => Some(Src::local(*slot)),
+                Ex::Global(id) => Some(Src::global(*id)),
+                _ => None,
+            },
+            Ex::Global(id) => Some(Src::global(*id)),
+            _ => None,
+        };
+        let (map, index) = match x {
+            Ex::Index(pair) => (outer(&pair[0])?, outer(&pair[1])?),
+            Ex::IndexVar(VarRef::Local(param), index) => {
+                (outer(&Ex::Local(*param))?, outer(index)?)
+            }
+            Ex::IndexVar(VarRef::Global(id), index) => (Src::global(*id), outer(index)?),
+            _ => return None,
+        };
+        (map == root && index == key).then_some(Bump {
+            root,
+            key,
+            op: *op,
+            rhs: *rhs,
+        })
+    }
+
+    /// `x else y`: the function it was lowered to, built into the caller. The arguments are
+    /// evaluated as for the call; `x` runs as the body of a `try`, `y` as its handler.
+    fn else_call(
+        &mut self,
+        c: &CallFn,
+        fc: &FnCode,
+        (try_st, body_st, x, handler_st, y): (&St, &St, &Ex, &St, &Ex),
+        lvl: usize,
+        dst: u32,
+    ) {
+        let n1 = lvl + 1;
+        let mark = self.top;
+        let mut map = Vec::with_capacity(c.args.len());
+        for (i, arg) in c.args.iter().enumerate() {
+            let later_trivial = c.args[i + 1..].iter().all(trivial);
+            let src = match arg {
+                Ex::Const(val) => self.konst(val),
+                // Read where it is: nothing in `x` or `y` can change a name.
+                Ex::Local(slot) if !self.lendy || later_trivial => Src::local(*slot),
+                Ex::Global(id) if later_trivial => {
+                    self.emit(Op::ChkG { id: *id });
+                    Src::global(*id)
+                }
+                _ => {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                    // The copy is read as a place: as often as the function reads it.
+                    Src::local(t)
+                }
+            };
+            self.note(n1);
+            map.push(src);
+        }
+        let held = self.top;
+        self.emit(Op::DepthChk { f: c.f });
+        // The function's statement stands at `n1`, its `try` body and handler one level
+        // down, their expressions one more.
+        self.note(n1 + 1);
+        let (saved_line, handler, end) = (self.line, self.label(), self.label());
+        let line_of = |st: &St, or: u32| if st.line != 0 { st.line } else { or };
+        let try_line = line_of(try_st, saved_line);
+        self.map = Some(map);
+        self.line = line_of(body_st, try_line);
+        let start = self.pc();
+        self.into(x, n1 + 2, dst);
+        let stop = self.pc();
+        self.line = saved_line;
+        self.emit(Op::Jmp { to: end });
+        self.place(handler);
+        self.line = line_of(handler_st, try_line);
+        self.into(y, n1 + 2, dst);
+        self.line = saved_line;
+        self.place(end);
+        self.map = None;
+        self.clear(mark, held);
+        self.handlers.push(Handler {
+            start,
+            end: stop,
+            target: handler,
+            tmp: held,
+            lo: 0,
+            hi: 0,
+            err: None,
+            recover_only: true,
+        });
+        self.native += 1;
+        self.top = mark;
+        let _ = fc;
+    }
+
+    /// Builds a jump to `target` taken when the condition `e`, a node at level `lvl`, is
+    /// `sense`.
+    fn jump(&mut self, e: &Ex, lvl: usize, sense: bool, target: Label) {
+        self.note(lvl);
+        let n1 = lvl + 1;
+        let mark = self.top;
+        match e {
+            _ if lvl > DEPTH_CAP => {
+                let a = self.last(e, lvl);
+                self.jump_on(a, sense, target);
+            }
+            Ex::Bin(op, pair) => {
+                let a = self.first(&pair[0], n1, trivial(&pair[1]));
+                let b = self.last(&pair[1], n1);
+                let (op, to) = (*op, target);
+                self.emit(if sense {
+                    Op::JmpCmp { op, a, b, to }
+                } else {
+                    Op::JmpCmpNot { op, a, b, to }
+                });
+                self.native += 1;
+            }
+            Ex::And(pair) | Ex::Or(pair) => {
+                // The sense that decides the whole condition at its left side.
+                let short = matches!(e, Ex::Or(_));
+                if sense == short {
+                    self.jump(&pair[0], n1, sense, target);
+                    self.jump(&pair[1], n1, sense, target);
+                } else {
+                    let skip = self.label();
+                    self.jump(&pair[0], n1, short, skip);
+                    self.jump(&pair[1], n1, sense, target);
+                    self.place(skip);
+                }
+            }
+            _ => {
+                let a = self.last(e, lvl);
+                self.jump_on(a, sense, target);
+            }
+        }
+        self.top = mark;
+    }
+
+    fn jump_on(&mut self, a: Src, sense: bool, to: Label) {
+        self.emit(if sense {
+            Op::JmpIf { a, to }
+        } else {
+            Op::JmpIfNot { a, to }
+        });
+        self.native += 1;
+    }
+
+    fn block(&mut self, block: &Block, lvl: usize) {
+        self.blocks.push((block.lo, block.hi));
+        self.stmts(&block.stmts, lvl);
+        self.blocks.pop();
+        self.clear(block.lo, block.hi);
+    }
+
+    fn stmts(&mut self, stmts: &[St], lvl: usize) {
+        for st in stmts {
+            self.stmt(st, lvl);
+        }
+    }
+
+    fn tree_st(&mut self, st: &St, lvl: usize) {
+        self.sts.push((st.clone(), lvl as u32));
+        let x = (self.sts.len() - 1) as u32;
+        self.emit(Op::TreeSt { x });
+    }
+
+    /// Leaves the blocks opened since the innermost loop's body began.
+    fn leave_blocks(&mut self, mark: usize) {
+        for at in (mark..self.blocks.len()).rev() {
+            let (lo, hi) = self.blocks[at];
+            self.clear(lo, hi);
+        }
+    }
+
+    /// The end of a loop: `next` is where `continue` lands, `brk` where `break` does.
+    fn loop_body(&mut self, body: &Block, lvl: usize, brk: Label, next: Label) {
+        self.blocks.push((body.lo, body.hi));
+        self.loops.push(Loop {
+            brk,
+            next,
+            mark: self.blocks.len(),
+        });
+        self.stmts(&body.stmts, lvl);
+        self.loops.pop();
+        self.blocks.pop();
+        self.place(next);
+        self.clear(body.lo, body.hi);
+    }
+
+    fn stmt(&mut self, st: &St, lvl: usize) {
+        if lvl > DEPTH_CAP {
+            // Statements nested this deep may leave a loop of the list from inside
+            // `eval.rs`; such a body is walked as a whole.
+            self.fail = true;
+            return;
+        }
+        self.note(lvl);
+        let saved_line = self.line;
+        if st.line != 0 {
+            self.line = st.line;
+        }
+        let n1 = lvl + 1;
+        let mark = self.top;
+        match &st.kind {
+            StKind::Set(slot, value) => self.into(value, n1, *slot),
+            StKind::AddLocal(slot, value) => {
+                let src = self.last(value, n1);
+                self.emit(Op::AddTo { dst: *slot, src });
+                self.native += 1;
+            }
+            StKind::OpLocal(slot, op, value) => {
+                let src = self.last(value, n1);
+                self.emit(Op::ArithTo {
+                    op: *op,
+                    dst: *slot,
+                    src,
+                });
+                self.native += 1;
+            }
+            StKind::If(cond, then_body, else_body) => {
+                let (other, end) = (self.label(), self.label());
+                self.jump(cond, n1, false, other);
+                self.block(then_body, n1);
+                if else_body.stmts.is_empty() && else_body.hi <= else_body.lo {
+                    self.place(other);
+                } else {
+                    self.emit(Op::Jmp { to: end });
+                    self.place(other);
+                    self.block(else_body, n1);
+                }
+                self.place(end);
+            }
+            StKind::Expr(expr) => {
+                let t = self.alloc();
+                self.into(expr, n1, t);
+                self.emit(Op::Clear { lo: t, hi: t + 1 });
+            }
+            StKind::ExprTail(expr) => {
+                let src = self.last(expr, n1);
+                self.emit(Op::RetVal { src, hi: mark });
+            }
+            StKind::Return(value) => {
+                let src = match value {
+                    Some(expr) => self.last(expr, n1),
+                    None => self.konst(&Value::Unit),
+                };
+                self.emit(Op::Ret { src, hi: mark });
+            }
+            StKind::Break | StKind::Continue => {
+                let is_break = matches!(st.kind, StKind::Break);
+                match self.loops.last() {
+                    Some(lp) => {
+                        let (to, mark) = (if is_break { lp.brk } else { lp.next }, lp.mark);
+                        self.leave_blocks(mark);
+                        self.emit(Op::Jmp { to });
+                    }
+                    None => self.emit(Op::Out {
+                        kind: if is_break { OUT_BREAK } else { OUT_NEXT },
+                    }),
+                }
+            }
+            StKind::While(cond, body) => {
+                let (head, brk, next, exit) =
+                    (self.label(), self.label(), self.label(), self.label());
+                let passes = self.alloc();
+                let zero = self.konst(&Value::Int(0));
+                self.emit(Op::Load {
+                    dst: passes,
+                    src: zero,
+                });
+                self.place(head);
+                self.jump(cond, n1, false, exit);
+                self.emit(Op::LoopPass { t: passes });
+                self.loop_body(body, n1, brk, next);
+                self.emit(Op::Jmp { to: head });
+                self.place(brk);
+                self.clear(body.lo, body.hi);
+                self.place(exit);
+                self.emit(Op::Clear {
+                    lo: passes,
+                    hi: passes + 1,
+                });
+                self.native += 1;
+            }
+            StKind::ForRange(f) => {
+                let (body, brk, next, exit) =
+                    (self.label(), self.label(), self.label(), self.label());
+                let base = self.alloc();
+                self.alloc();
+                self.alloc();
+                self.into(&f.start, n1, base);
+                self.emit(Op::RangeChk { t: base });
+                self.into(&f.end, n1, base + 1);
+                self.emit(Op::RangeChk { t: base + 1 });
+                self.emit(Op::ForLoop {
+                    base,
+                    var: f.var,
+                    exit,
+                });
+                self.place(body);
+                self.loop_body(&f.body, n1, brk, next);
+                self.emit(Op::ForNext {
+                    base,
+                    var: f.var,
+                    body,
+                });
+                self.place(brk);
+                self.clear(f.body.lo, f.body.hi);
+                self.place(exit);
+                self.emit(Op::Clear {
+                    lo: base,
+                    hi: base + 3,
+                });
+                self.native += 1;
+            }
+            StKind::ForIn(f) => {
+                let (head, brk, next, exit) =
+                    (self.label(), self.label(), self.label(), self.label());
+                let base = self.alloc();
+                self.alloc();
+                self.into(&f.iter, n1, base);
+                self.emit(Op::ForInPrep { base });
+                self.place(head);
+                self.emit(Op::ForInNext {
+                    base,
+                    var: f.var,
+                    exit,
+                });
+                self.loop_body(&f.body, n1, brk, next);
+                self.emit(Op::Jmp { to: head });
+                self.place(brk);
+                self.clear(f.body.lo, f.body.hi);
+                self.place(exit);
+                self.emit(Op::Clear {
+                    lo: base,
+                    hi: base + 2,
+                });
+                self.native += 1;
+            }
+            StKind::IndexSet(s) if s.place.steps.is_empty() => {
+                let root = match s.place.root {
+                    Some(VarRef::Local(slot)) => Src::local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => {
+                        self.tree_st(st, lvl);
+                        self.line = saved_line;
+                        return;
+                    }
+                };
+                let bump = self.bump(s, root);
+                let done = self.label();
+                if let Some(bump) = bump {
+                    self.bumps.push(bump);
+                    let x = (self.bumps.len() - 1) as u32;
+                    self.emit(Op::MapBump { x, to: done });
+                }
+                let val = self.first(&s.value, n1, trivial(&s.index));
+                let idx = self.last(&s.index, n1);
+                self.emit(Op::IndexSet {
+                    root,
+                    val,
+                    idx,
+                    op: s.op,
+                });
+                self.place(done);
+                self.native += 1;
+            }
+            StKind::FieldSet(s) if s.place.steps.is_empty() => {
+                let root = match s.place.root {
+                    Some(VarRef::Local(slot)) => Src::local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => {
+                        self.tree_st(st, lvl);
+                        self.line = saved_line;
+                        return;
+                    }
+                };
+                let val = self.last(&s.value, n1);
+                let name = self.field(&s.field);
+                self.emit(Op::FieldSet {
+                    root,
+                    val,
+                    name,
+                    op: s.op,
+                });
+                self.native += 1;
+            }
+            StKind::Try(t) => {
+                let (handler, end) = (self.label(), self.label());
+                let start = self.pc();
+                self.blocks.push((t.body.lo, t.body_hi));
+                self.stmts(&t.body.stmts, n1);
+                self.blocks.pop();
+                let stop = self.pc();
+                self.clear(t.body.lo, t.body_hi);
+                self.emit(Op::Jmp { to: end });
+                self.place(handler);
+                self.block(&t.handler, n1);
+                self.place(end);
+                self.handlers.push(Handler {
+                    start,
+                    end: stop,
+                    target: handler,
+                    tmp: mark,
+                    lo: t.body.lo,
+                    hi: t.body_hi,
+                    err: t.err,
+                    recover_only: t.recover_only,
+                });
+            }
+            StKind::LetScript(id, value) => {
+                let src = self.last(value, n1);
+                self.emit(Op::LetG { id: *id, src });
+            }
+            StKind::AssignGlobal(id, value) => {
+                let src = self.last(value, n1);
+                self.emit(Op::SetG { id: *id, src });
+            }
+            StKind::AddGlobal(a) => {
+                let (found, end) = (self.label(), self.label());
+                if a.general.is_some() {
+                    // `name = name + more` on a name that does not exist: `eval.rs` knows
+                    // how that fails.
+                    self.emit(Op::JmpHasG {
+                        id: a.id,
+                        to: found,
+                    });
+                    self.tree_st(st, lvl);
+                    self.emit(Op::Jmp { to: end });
+                }
+                self.place(found);
+                let src = self.last(&a.rhs, n1);
+                self.emit(Op::AddG { id: a.id, src });
+                self.place(end);
+                self.native += 1;
+            }
+            StKind::OpGlobal(id, op, value) => {
+                let src = self.last(value, n1);
+                self.emit(Op::ArithG {
+                    op: *op,
+                    id: *id,
+                    src,
+                });
+                self.native += 1;
+            }
+            StKind::IndexSet(_) | StKind::FieldSet(_) | StKind::Raise(_) | StKind::LentStore(_) => {
+                self.tree_st(st, lvl)
+            }
+        }
+        self.top = mark;
+        self.line = saved_line;
+    }
+
+    fn finish(mut self) -> Option<VmCode> {
+        self.emit(Op::Out { kind: OUT_END });
+        // Places are numbered below 2^30, and a frame must fit the value stack.
+        if self.fail || self.native == 0 || self.max_top >= 1 << 20 {
+            return None;
+        }
+        let labels = &self.labels;
+        let at = |label: u32| labels[label as usize];
+        for op in &mut self.ops {
+            match op {
+                Op::Jmp { to }
+                | Op::JmpIf { to, .. }
+                | Op::JmpIfNot { to, .. }
+                | Op::JmpCmp { to, .. }
+                | Op::JmpCmpNot { to, .. }
+                | Op::JmpHasG { to, .. }
+                | Op::MapBump { to, .. }
+                | Op::Index2 { to, .. } => *to = at(*to),
+                Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } => *exit = at(*exit),
+                Op::ForNext { body, .. } => *body = at(*body),
+                _ => {}
+            }
+        }
+        for handler in &mut self.handlers {
+            handler.target = at(handler.target);
+        }
+        Some(VmCode {
+            ops: self.ops.into(),
+            lines: self.lines.into(),
+            consts: self.consts.into(),
+            exs: self.exs.into(),
+            sts: self.sts.into(),
+            bcalls: self.bcalls.into(),
+            lends: self.lends.into(),
+            bumps: self.bumps.into(),
+            pairs: self.pairs.into(),
+            lits: self.lits.into(),
+            fields: self.fields.into(),
+            handlers: self.handlers.into(),
+            nslots: self.nslots,
+            frame: self.max_top as usize,
+            dmax: self.dmax + 1,
+        })
+    }
+}
+
+fn build(fns: &[FnCode], nslots: usize, stmts: &[St]) -> Option<VmCode> {
+    let mut b = Builder::new(fns, nslots, stmts);
+    b.stmts(stmts, 0);
+    b.finish()
+}
+
+/// Gives every function body, the script and every route its instruction list.
+pub(crate) fn compile_all(code: &mut Compiled) {
+    let lists: Vec<Option<VmCode>> = code
+        .fns
+        .iter()
+        .map(|fc| build(&code.fns, fc.nslots, &fc.body))
+        .collect();
+    let top = build(&code.fns, code.top.nslots, &code.top.block.stmts);
+    let routes: Vec<Option<VmCode>> = code
+        .routes
+        .iter()
+        .map(|route| build(&code.fns, route.unit.nslots, &route.unit.block.stmts))
+        .collect();
+    for (fc, list) in code.fns.iter_mut().zip(lists) {
+        fc.vm = list;
+    }
+    code.top.vm = top;
+    for (route, list) in code.routes.iter_mut().zip(routes) {
+        route.unit.vm = list;
+    }
+}
+
+// ----- running ------------------------------------------------------------------------------
+
+/// A call the list is in the middle of: what the calling body goes on with. A call from
+/// one list into another needs no native call: the loop that runs the lists keeps these.
+#[derive(Clone, Copy)]
+pub(crate) struct VmFrame {
+    /// The calling function, [`ROOT`] for the body the run began with.
+    caller: u32,
+    /// The calling instruction.
+    pc: u32,
+    dst: u32,
+    /// Where the calling body's frame starts.
+    fb: u32,
+    nest: u32,
+    /// The entry of the caller's `lends` the call was made for, [`NO_LEND`] for a plain call.
+    lend: u32,
+}
+
+const ROOT: u32 = u32::MAX;
+const NO_LEND: u32 = u32::MAX;
+
+/// The value a literal, a place or a temporary holds, read where it is.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn held<'v>(slots: &'v [Value], consts: &'v [Value], s: Src) -> &'v Value {
+    if s.kind() == CONST {
+        &consts[s.at()]
+    } else {
+        &slots[s.at()]
+    }
+}
+
+/// As [`held`], and a script-level name the script has bound.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn peek<'v>(
+    script: &'v [Option<Value>],
+    slots: &'v [Value],
+    consts: &'v [Value],
+    s: Src,
+) -> Option<&'v Value> {
+    match s.kind() {
+        CONST => Some(&consts[s.at()]),
+        GLOBAL => match script.get(s.at()) {
+            Some(Some(val)) => Some(val),
+            _ => None,
+        },
+        _ => Some(&slots[s.at()]),
+    }
+}
+
+/// The Int an operand holds.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn int_of(script: &[Option<Value>], slots: &[Value], consts: &[Value], s: Src) -> Option<i64> {
+    match peek(script, slots, consts, s) {
+        Some(Value::Int(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Reads an operand that is no script-level name: a temporary is `Unit` afterwards.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn take_held(slots: &mut [Value], consts: &[Value], s: Src) -> Value {
+    match s.kind() {
+        TEMP => std::mem::replace(&mut slots[s.at()], Value::Unit),
+        CONST => copy_of(&consts[s.at()]),
+        _ => copy_of(&slots[s.at()]),
+    }
+}
+
+/// Empties a temporary that was read where it is.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn release(slots: &mut [Value], s: Src) {
+    if s.kind() == TEMP {
+        put(&mut slots[s.at()], Value::Unit);
+    }
+}
+
+/// [`release`] of a temporary that holds a number: nothing to give back.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn release_plain(slots: &mut [Value], s: Src) {
+    if s.kind() == TEMP {
+        std::mem::forget(std::mem::replace(&mut slots[s.at()], Value::Unit));
+    }
+}
+
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn int_at(slots: &[Value], at: usize) -> i64 {
+    match &slots[at] {
+        Value::Int(n) => *n,
+        _ => 0,
+    }
+}
+
+/// What the lent parameter of the function `fc`, whose frame is `slots`, gives back: the
+/// value it had when it was given a new one, else its last.
+fn lent_back(fc: Option<&FnCode>, slots: &mut [Value]) -> Value {
+    let Some(param) = fc
+        .and_then(|fc| fc.lent.as_deref())
+        .and_then(|lent| lent.first())
+    else {
+        return Value::Unit;
+    };
+    let from = match param.det {
+        Some((flag, kept)) if matches!(slots[flag as usize], Value::Bool(true)) => kept,
+        _ => param.index,
+    };
+    std::mem::replace(&mut slots[from as usize], Value::Unit)
+}
+
+/// Appends `n` as `Display` writes it.
+fn push_int(out: &mut String, n: i64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    let mut rest = n.unsigned_abs();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        out.push('-');
+    }
+    for digit in &digits[at..] {
+        out.push(*digit as char);
+    }
+}
+
+fn var_of(root: Src) -> VarRef {
+    if root.kind() == GLOBAL {
+        VarRef::Global(root.at() as u32)
+    } else {
+        VarRef::Local(root.at() as Slot)
+    }
+}
+
+impl AhsareInterpreter {
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn take(&self, slots: &mut [Value], consts: &[Value], s: Src) -> Result<Value, LangError> {
+        if s.kind() == GLOBAL {
+            return self.read_global(s.at() as u32);
+        }
+        Ok(take_held(slots, consts, s))
+    }
+
+    /// Runs the instruction list `root` in the frame `act` holds; `root_nest` is the
+    /// nesting level of the body's statements. The caller has made sure the list may run
+    /// here.
+    ///
+    /// A call of a function that has a list of its own, and may run it, goes on in this
+    /// same loop: the called frame starts at the arguments, and [`VmFrame`] remembers where
+    /// the caller goes on. So a call costs no native stack; any other call is made the way
+    /// `eval.rs` makes it.
+    pub(crate) fn vm_run(
+        &mut self,
+        root: &VmCode,
+        act: &mut Act<'_>,
+        root_nest: usize,
+    ) -> Result<Flow, LangError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if crate::stack::here_inline() < self.stack_floor {
+                crate::error::note_fault(root.lines[0] as usize);
+                return Err(crate::interpreter::stack_error());
+            }
+        }
+        let code = act.code;
+        let root_info = act.info;
+        // The calls this run is in the middle of start here.
+        let entry = self.vm_frames.len();
+        // The running body: its function, list, frame and levels.
+        let mut cur = ROOT;
+        let mut vc = root;
+        let mut info = root_info;
+        let mut depth = act.depth;
+        let mut nest = root_nest;
+        let mut fb = 0usize;
+        let mut slots: &mut [Value] = &mut act.slots[..];
+        let mut ops = &*vc.ops;
+        let mut consts = &*vc.consts;
+        let mut pc = 0usize;
+        // Goes back to the calling body: the called frame's places are emptied.
+        macro_rules! pop {
+            () => {{
+                let fr = match self.vm_frames.pop() {
+                    Some(fr) => fr,
+                    // A frame is popped only where one was pushed.
+                    None => return Err(nesting_error()),
+                };
+                // The item a lending call took goes back to its place, whatever happened.
+                let back = if fr.lend == NO_LEND {
+                    None
+                } else {
+                    Some(lent_back(code.fns.get(cur as usize), slots))
+                };
+                if let Some(fc) = code.fns.get(cur as usize) {
+                    clear(slots, 0, fc.nslots as Slot);
+                }
+                cur = fr.caller;
+                (vc, info) = match code.fns.get(cur as usize) {
+                    Some(fc) => match &fc.vm {
+                        Some(list) => (list, &fc.info),
+                        None => (root, root_info),
+                    },
+                    None => (root, root_info),
+                };
+                fb = fr.fb as usize;
+                nest = fr.nest as usize;
+                depth -= 1;
+                slots = &mut act.slots[fb..];
+                ops = &*vc.ops;
+                consts = &*vc.consts;
+                let stored = match back {
+                    Some(back) => {
+                        self.vm_give_back(&vc.lends[fr.lend as usize], back, slots, consts)
+                    }
+                    None => Ok(()),
+                };
+                (fr, stored)
+            }};
+        }
+        loop {
+            let err: LangError = 'run: loop {
+                macro_rules! tri {
+                    ($e:expr) => {
+                        match $e {
+                            Ok(val) => val,
+                            Err(err) => break 'run err,
+                        }
+                    };
+                }
+                // What `eval.rs` runs for this body builds its frames after the temporaries.
+                macro_rules! sub {
+                    () => {
+                        Act {
+                            slots: &mut *slots,
+                            top: vc.frame,
+                            code,
+                            info,
+                            depth,
+                        }
+                    };
+                }
+                // The body ends with a value: the run does, or the caller goes on.
+                macro_rules! leave {
+                    ($val:expr, $flow:expr) => {{
+                        let val = $val;
+                        if self.vm_frames.len() == entry {
+                            return Ok($flow(val));
+                        }
+                        let (fr, stored) = pop!();
+                        if let Err(err) = stored {
+                            pc = fr.pc as usize;
+                            break 'run err;
+                        }
+                        put(&mut slots[fr.dst as usize], val);
+                        pc = fr.pc as usize + 1;
+                        continue;
+                    }};
+                }
+                match ops[pc] {
+                    Op::Load { dst, src } => {
+                        let val = tri!(self.take(slots, consts, src));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::Bin { op, dst, a, b } => {
+                        if let (Some(x), Some(y)) = (
+                            int_of(&self.script, slots, consts, a),
+                            int_of(&self.script, slots, consts, b),
+                        ) {
+                            if let Some(val) = int_op(op, x, y) {
+                                release_plain(slots, a);
+                                release_plain(slots, b);
+                                put(&mut slots[dst as usize], val);
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::JmpCmpNot { op, a, b, to } => {
+                        let holds = 'holds: {
+                            if let (Some(x), Some(y)) = (
+                                int_of(&self.script, slots, consts, a),
+                                int_of(&self.script, slots, consts, b),
+                            ) {
+                                if let Some(holds) = int_cmp(op, x, y) {
+                                    release_plain(slots, a);
+                                    release_plain(slots, b);
+                                    break 'holds holds;
+                                }
+                            }
+                            let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                            tri!(truth(val))
+                        };
+                        if !holds {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JmpCmp { op, a, b, to } => {
+                        let holds = 'holds: {
+                            if let (Some(x), Some(y)) = (
+                                int_of(&self.script, slots, consts, a),
+                                int_of(&self.script, slots, consts, b),
+                            ) {
+                                if let Some(holds) = int_cmp(op, x, y) {
+                                    release_plain(slots, a);
+                                    release_plain(slots, b);
+                                    break 'holds holds;
+                                }
+                            }
+                            let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                            tri!(truth(val))
+                        };
+                        if holds {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::Jmp { to } => {
+                        pc = to as usize;
+                        continue;
+                    }
+                    Op::JmpIf { a, to } => {
+                        let val = tri!(self.take(slots, consts, a));
+                        if tri!(truth(val)) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JmpIfNot { a, to } => {
+                        let val = tri!(self.take(slots, consts, a));
+                        if !tri!(truth(val)) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::Call { rel, f, base, dst } => {
+                        let fc = &code.fns[f as usize];
+                        let n1 = nest + rel as usize;
+                        match &fc.vm {
+                            Some(list)
+                                if self.trace_events.is_none()
+                                    && depth + 1 < MAX_CALL_DEPTH
+                                    && n1 + list.dmax < MAX_EVAL_DEPTH
+                                    && slots.len() - base as usize >= list.frame =>
+                            {
+                                self.vm_frames.push(VmFrame {
+                                    caller: cur,
+                                    pc: pc as u32,
+                                    dst,
+                                    fb: fb as u32,
+                                    nest: nest as u32,
+                                    lend: NO_LEND,
+                                });
+                                cur = f;
+                                vc = list;
+                                info = &fc.info;
+                                depth += 1;
+                                nest = n1;
+                                fb += base as usize;
+                                slots = &mut act.slots[fb..];
+                                ops = &*vc.ops;
+                                consts = &*vc.consts;
+                                pc = 0;
+                                continue;
+                            }
+                            _ => {
+                                let val = tri!(self.vm_call(fc, &mut sub!(), base as usize, n1));
+                                put(&mut slots[dst as usize], val);
+                            }
+                        }
+                    }
+                    Op::MapBump { x, to } => {
+                        let bump = &vc.bumps[x as usize];
+                        let at = bump.root.at();
+                        let place = if depth + 1 >= MAX_CALL_DEPTH {
+                            None
+                        } else if bump.root.kind() == GLOBAL {
+                            self.script.get_mut(at).and_then(|slot| slot.as_mut())
+                        } else {
+                            slots.get_mut(at)
+                        };
+                        if let Some(place @ Value::Map(_)) = place {
+                            // The map leaves its place while the key is read from another.
+                            let mut target = std::mem::replace(place, Value::Unit);
+                            let mut done = false;
+                            if let (Value::Map(map), Some(Value::Str(key))) =
+                                (&mut target, peek(&self.script, slots, consts, bump.key))
+                            {
+                                let held =
+                                    Arc::get_mut(map).and_then(|map| map.get_mut(key.as_str()));
+                                if let Some(Value::Int(n)) = held {
+                                    if let Some(Value::Int(sum)) = int_op(bump.op, *n, bump.rhs) {
+                                        *n = sum;
+                                        done = true;
+                                    }
+                                }
+                            }
+                            if bump.root.kind() == GLOBAL {
+                                if let Some(Some(place)) = self.script.get_mut(at) {
+                                    *place = target;
+                                }
+                            } else {
+                                slots[at] = target;
+                            }
+                            if done {
+                                pc = to as usize;
+                                continue;
+                            }
+                        }
+                    }
+                    Op::StrNew { dst, lit, cap } => {
+                        let mut out = String::with_capacity(cap as usize);
+                        out.push_str(&vc.lits[lit as usize]);
+                        put(&mut slots[dst as usize], Value::Str(out));
+                    }
+                    Op::StrAdd { t, src, lit } => {
+                        let mut out = match std::mem::replace(&mut slots[t as usize], Value::Unit) {
+                            Value::Str(out) => out,
+                            _ => String::new(),
+                        };
+                        match peek(&self.script, slots, consts, src) {
+                            Some(Value::Int(n)) => push_int(&mut out, *n),
+                            Some(Value::Str(text)) => out.push_str(text),
+                            Some(val) => out
+                                .push_str(&tri!(val.to_observable_string("string interpolation"))),
+                            None => {
+                                let val = tri!(self.take(slots, consts, src));
+                                out.push_str(&tri!(
+                                    val.to_observable_string("string interpolation")
+                                ));
+                            }
+                        }
+                        release(slots, src);
+                        out.push_str(&vc.lits[lit as usize]);
+                        slots[t as usize] = Value::Str(out);
+                    }
+                    Op::CallMove { x, base, dst } => {
+                        let lend = &vc.lends[x as usize];
+                        let fc = &code.fns[lend.f as usize];
+                        let n1 = nest + lend.rel as usize;
+                        let b = base as usize;
+                        let last = b + lend.argc as usize - 1;
+                        // The plain case, an item of a list by a position it has, goes on in
+                        // this loop; `eval.rs` makes every other call.
+                        let list = match &fc.vm {
+                            Some(list)
+                                if self.trace_events.is_none()
+                                    && depth + 1 < MAX_CALL_DEPTH
+                                    && n1 + list.dmax < MAX_EVAL_DEPTH
+                                    && slots.len() - b >= list.frame
+                                    && (info.fn_name.is_none()
+                                        || fc.info.caps.missing_from(info.caps).is_pure()) =>
+                            {
+                                Some(list)
+                            }
+                            _ => None,
+                        };
+                        let item = match (list, int_of(&self.script, slots, consts, lend.idx)) {
+                            (Some(_), Some(i)) if i >= 0 => {
+                                let target = match lend.root {
+                                    VarRef::Local(slot) => Some(&mut slots[slot as usize]),
+                                    VarRef::Global(id) => self.global_mut(id).ok(),
+                                    VarRef::Ovr(_) => None,
+                                };
+                                match target {
+                                    Some(Value::List(items)) => {
+                                        position(i, items.len()).map(|at| {
+                                            std::mem::replace(
+                                                &mut Arc::make_mut(items)[at],
+                                                Value::Unit,
+                                            )
+                                        })
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        match (list, item) {
+                            (Some(list), Some(item)) => {
+                                put(&mut slots[last], item);
+                                self.vm_frames.push(VmFrame {
+                                    caller: cur,
+                                    pc: pc as u32,
+                                    dst,
+                                    fb: fb as u32,
+                                    nest: nest as u32,
+                                    lend: x,
+                                });
+                                cur = lend.f;
+                                vc = list;
+                                info = &fc.info;
+                                depth += 1;
+                                nest = n1;
+                                fb += b;
+                                slots = &mut act.slots[fb..];
+                                ops = &*vc.ops;
+                                consts = &*vc.consts;
+                                pc = 0;
+                                continue;
+                            }
+                            _ => {
+                                let index = tri!(self.take(slots, consts, lend.idx));
+                                let mut args: Vec<Value> = slots[b..=last]
+                                    .iter_mut()
+                                    .map(|slot| std::mem::replace(slot, Value::Unit))
+                                    .collect();
+                                let val = tri!(self.lend_moved_index(
+                                    fc,
+                                    lend.root,
+                                    &lend.name,
+                                    index,
+                                    &mut args,
+                                    &mut sub!(),
+                                    n1
+                                ));
+                                put(&mut slots[dst as usize], val);
+                            }
+                        }
+                    }
+                    Op::Ret { src, hi } => {
+                        let val = tri!(self.take(slots, consts, src));
+                        clear(slots, vc.nslots, hi);
+                        leave!(val, Flow::Ret);
+                    }
+                    Op::RetVal { src, hi } => {
+                        let val = tri!(self.take(slots, consts, src));
+                        clear(slots, vc.nslots, hi);
+                        leave!(val, Flow::Val);
+                    }
+                    Op::ForLoop { base, var, exit } => {
+                        let b = base as usize;
+                        let (curr, end) = (int_at(slots, b), int_at(slots, b + 1));
+                        if curr >= end {
+                            pc = exit as usize;
+                            continue;
+                        }
+                        if MAX_LOOP_ITERATIONS == 0 {
+                            tri!(Err(loop_limit()));
+                        }
+                        put(&mut slots[b + 2], Value::Int(1));
+                        put(&mut slots[var as usize], Value::Int(curr));
+                    }
+                    Op::ForNext { base, var, body } => {
+                        let b = base as usize;
+                        let next = int_at(slots, b) + 1;
+                        if next < int_at(slots, b + 1) {
+                            let passes = int_at(slots, b + 2);
+                            if passes as usize >= MAX_LOOP_ITERATIONS {
+                                tri!(Err(loop_limit()));
+                            }
+                            slots[b] = Value::Int(next);
+                            slots[b + 2] = Value::Int(passes + 1);
+                            put(&mut slots[var as usize], Value::Int(next));
+                            pc = body as usize;
+                            continue;
+                        }
+                    }
+                    Op::LoopPass { t } => {
+                        let passes = int_at(slots, t as usize);
+                        if passes as usize >= MAX_LOOP_ITERATIONS {
+                            tri!(Err(loop_limit()));
+                        }
+                        slots[t as usize] = Value::Int(passes + 1);
+                    }
+                    Op::ForInPrep { base } => {
+                        let b = base as usize;
+                        let items = match std::mem::replace(&mut slots[b], Value::Unit) {
+                            Value::List(items) => items,
+                            other => Arc::new(tri!(stdlib::iteration_items(other))),
+                        };
+                        slots[b] = Value::List(items);
+                        put(&mut slots[b + 1], Value::Int(0));
+                    }
+                    Op::ForInNext { base, var, exit } => {
+                        let b = base as usize;
+                        let at = int_at(slots, b + 1) as usize;
+                        let item = match &slots[b] {
+                            Value::List(items) => items.get(at).map(copy_of),
+                            _ => None,
+                        };
+                        let Some(item) = item else {
+                            pc = exit as usize;
+                            continue;
+                        };
+                        if at >= MAX_LOOP_ITERATIONS {
+                            break 'run loop_limit();
+                        }
+                        slots[b + 1] = Value::Int(at as i64 + 1);
+                        put(&mut slots[var as usize], item);
+                    }
+                    Op::Index2 { dst, x, to } => {
+                        let [a, i, k] = vc.pairs[x as usize];
+                        let found = match (
+                            peek(&self.script, slots, consts, a),
+                            int_of(&self.script, slots, consts, i),
+                            int_of(&self.script, slots, consts, k),
+                        ) {
+                            (Some(Value::List(rows)), Some(i), Some(k)) => {
+                                match position(i, rows.len()).map(|at| &rows[at]) {
+                                    Some(Value::List(row)) => {
+                                        position(k, row.len()).map(|at| copy_of(&row[at]))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(val) = found {
+                            put(&mut slots[dst as usize], val);
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::Index { dst, a, i } => {
+                        // An Int of a list, by a position the list has.
+                        let int = match (
+                            peek(&self.script, slots, consts, a),
+                            int_of(&self.script, slots, consts, i),
+                        ) {
+                            (Some(Value::List(items)), Some(n)) => {
+                                match position(n, items.len()).map(|at| &items[at]) {
+                                    Some(Value::Int(item)) => Some(*item),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(item) = int {
+                            release(slots, a);
+                            release_plain(slots, i);
+                            put(&mut slots[dst as usize], Value::Int(item));
+                            pc += 1;
+                            continue;
+                        }
+                        let val = tri!(self.vm_index(a, i, slots, consts));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::Field { dst, a, name } => {
+                        let field = &vc.fields[name as usize];
+                        if a.kind() == LOCAL {
+                            if let Value::Model(record) = &slots[a.at()] {
+                                if let Some(val) = record.get(field) {
+                                    let val = copy_of(val);
+                                    put(&mut slots[dst as usize], val);
+                                    pc += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        let val = tri!(self.vm_field(a, field, slots, consts));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::AddTo { dst, src } => {
+                        let rhs = tri!(self.take(slots, consts, src));
+                        tri!(add_to(&mut slots[dst as usize], rhs));
+                    }
+                    Op::ArithTo { op, dst, src } => {
+                        let rhs = tri!(self.take(slots, consts, src));
+                        tri!(op_to(&mut slots[dst as usize], op, rhs));
+                    }
+                    Op::AddG { id, src } => {
+                        // An Int added to an Int the script holds.
+                        if let Some(b) = int_of(&self.script, slots, consts, src) {
+                            if let Some(Some(Value::Int(x))) = self.script.get_mut(id as usize) {
+                                if let Some(sum) = x.checked_add(b) {
+                                    *x = sum;
+                                    release_plain(slots, src);
+                                    pc += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        let rhs = tri!(self.take(slots, consts, src));
+                        tri!(add_to(tri!(self.global_mut(id)), rhs));
+                    }
+                    Op::ArithG { op, id, src } => {
+                        let rhs = tri!(self.take(slots, consts, src));
+                        tri!(op_to(tri!(self.global_mut(id)), op, rhs));
+                    }
+                    Op::SetG { id, src } => {
+                        let val = tri!(self.take(slots, consts, src));
+                        *tri!(self.global_mut(id)) = val;
+                    }
+                    Op::LetG { id, src } => {
+                        let val = tri!(self.take(slots, consts, src));
+                        if let Some(slot) = self.script.get_mut(id as usize) {
+                            *slot = Some(val);
+                        }
+                    }
+                    Op::ChkG { id } => {
+                        if self.var_ref(VarRef::Global(id), slots).is_none() {
+                            tri!(Err(self.unknown(VarRef::Global(id))));
+                        }
+                    }
+                    Op::JmpHasG { id, to } => {
+                        if self.global_mut(id).is_ok() {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::IndexSet { root, val, idx, op } => {
+                        tri!(self.vm_index_set(root, val, idx, op, &mut sub!(), consts));
+                    }
+                    Op::FieldSet {
+                        root,
+                        val,
+                        name,
+                        op,
+                    } => {
+                        let rhs = tri!(self.take(slots, consts, val));
+                        let field = &vc.fields[name as usize];
+                        if root.kind() == LOCAL {
+                            if let Value::Model(record) = &mut slots[root.at()] {
+                                if let Some(at) = record.shape().find(field) {
+                                    tri!(store_in_slot(&mut record.values_mut()[at], op, rhs));
+                                    pc += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        let steps = [PlaceStep::Field(field)];
+                        tri!(
+                            self.mutate_place(var_of(root), &steps, &mut sub!(), false, |slot| {
+                                store_in_slot(slot, op, rhs)
+                            })
+                        );
+                    }
+                    Op::Neg { dst, a } => {
+                        let val = tri!(self.take(slots, consts, a));
+                        let val = tri!(eval_neg(val));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::Not { dst, a } => {
+                        let val = tri!(self.take(slots, consts, a));
+                        let val = tri!(eval_not(val));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::Truth { dst, a } => {
+                        let val = tri!(self.take(slots, consts, a));
+                        let val = Value::Bool(tri!(truth(val)));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::RangeChk { t } => {
+                        tri!(extract_range_bound(&slots[t as usize]));
+                    }
+                    Op::Clear { lo, hi } => clear(slots, lo, hi),
+                    Op::CallB { x, base, dst } => {
+                        let (name, argc) = &vc.bcalls[x as usize];
+                        let val = tri!(self.vm_builtin(
+                            name,
+                            base as usize,
+                            *argc as usize,
+                            slots,
+                            info,
+                            depth
+                        ));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::DepthChk { f } => {
+                        if depth + 1 >= MAX_CALL_DEPTH {
+                            tri!(Err(depth_error(&code.fns[f as usize].name)));
+                        }
+                    }
+                    Op::Len { dst, a, x } => {
+                        let (ex, rel) = &vc.exs[x as usize];
+                        let val = tri!(self.vm_len(a, ex, &mut sub!(), nest + *rel as usize));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::Tree { dst, x } => {
+                        let (ex, rel) = &vc.exs[x as usize];
+                        let val = tri!(self.eval(ex, &mut sub!(), nest + *rel as usize));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::TreeSt { x } => {
+                        let (st, rel) = &vc.sts[x as usize];
+                        match tri!(self.exec_stmt(st, &mut sub!(), nest + *rel as usize)) {
+                            Flow::Go => {}
+                            flow => {
+                                clear(slots, vc.nslots, vc.frame as Slot);
+                                if self.vm_frames.len() == entry {
+                                    return Ok(flow);
+                                }
+                                let val = match flow {
+                                    Flow::Ret(val) | Flow::Val(val) => val,
+                                    _ => Value::Unit,
+                                };
+                                let (fr, stored) = pop!();
+                                if let Err(err) = stored {
+                                    pc = fr.pc as usize;
+                                    break 'run err;
+                                }
+                                put(&mut slots[fr.dst as usize], val);
+                                pc = fr.pc as usize + 1;
+                                continue;
+                            }
+                        }
+                    }
+                    Op::Out { kind } => {
+                        if self.vm_frames.len() == entry {
+                            return Ok(match kind {
+                                OUT_BREAK => Flow::Break,
+                                OUT_NEXT => Flow::Next,
+                                _ => Flow::Go,
+                            });
+                        }
+                        let (fr, stored) = pop!();
+                        if let Err(err) = stored {
+                            pc = fr.pc as usize;
+                            break 'run err;
+                        }
+                        put(&mut slots[fr.dst as usize], Value::Unit);
+                        pc = fr.pc as usize + 1;
+                        continue;
+                    }
+                }
+                pc += 1;
+            };
+            // The instruction at `pc` failed: a `try` of the running body goes on, or the
+            // error goes to the calling body, at its call.
+            loop {
+                if let Some(target) = self.vm_handler(vc, slots, pc, &err) {
+                    pc = target;
+                    break;
+                }
+                clear(slots, vc.nslots, vc.frame as Slot);
+                // The innermost statement is the first to see the error.
+                crate::error::note_fault(vc.lines[pc] as usize);
+                if self.vm_frames.len() == entry {
+                    return Err(err);
+                }
+                let (fr, _) = pop!();
+                pc = fr.pc as usize;
+            }
+        }
+    }
+
+    /// The item a lending call took is stored where it was taken from; `slots` is the
+    /// calling frame.
+    fn vm_give_back(
+        &mut self,
+        lend: &Lend,
+        back: Value,
+        slots: &mut [Value],
+        consts: &[Value],
+    ) -> Result<(), LangError> {
+        let i = int_of(&self.script, slots, consts, lend.idx).unwrap_or(0);
+        release_plain(slots, lend.idx);
+        let target = match lend.root {
+            VarRef::Local(slot) => &mut slots[slot as usize],
+            VarRef::Global(id) | VarRef::Ovr(id) => self.global_mut(id)?,
+        };
+        let at = match &*target {
+            Value::List(items) => position(i, items.len()),
+            _ => None,
+        };
+        match (target, at) {
+            (Value::List(items), Some(at)) => {
+                Arc::make_mut(items)[at] = back;
+                Ok(())
+            }
+            // The call changed what the name holds: the store fails as it does in `eval.rs`.
+            (target, _) => {
+                let steps = [PlaceStep::Index(Value::Int(i))];
+                *crate::eval::walk_place(target, &steps, false)? = back;
+                Ok(())
+            }
+        }
+    }
+
+    /// The `try` of the body `vc` that catches the error the instruction at `pc` raised:
+    /// where the body goes on.
+    #[inline(never)]
+    fn vm_handler(
+        &mut self,
+        vc: &VmCode,
+        slots: &mut [Value],
+        pc: usize,
+        err: &LangError,
+    ) -> Option<usize> {
+        for h in vc.handlers.iter() {
+            if (h.start as usize) > pc || pc >= h.end as usize {
+                continue;
+            }
+            // Whatever the block and the blocks inside it bound is gone, however it ended.
+            clear(slots, h.tmp, vc.frame as Slot);
+            clear(slots, h.lo, h.hi);
+            let message = match catchable_message(err) {
+                Some(m) if !h.recover_only || err.is_recoverable() => m,
+                _ => continue,
+            };
+            crate::error::clear_fault();
+            if let Some(slot) = h.err {
+                slots[slot as usize] = Value::Str(message);
+            }
+            return Some(h.target as usize);
+        }
+        None
+    }
+
+    /// `a op b` when the operands are not two Ints the operator has an answer for.
+    #[inline(never)]
+    fn vm_bin(
+        &mut self,
+        op: BinOp,
+        a: Src,
+        b: Src,
+        slots: &mut [Value],
+        consts: &[Value],
+    ) -> Result<Value, LangError> {
+        let l = self.take(slots, consts, a)?;
+        let r = self.take(slots, consts, b)?;
+        if let (Value::Int(x), Value::Int(y)) = (&l, &r) {
+            if let Some(val) = int_op(op, *x, *y) {
+                return Ok(val);
+            }
+        }
+        match number_op(op, &l, &r) {
+            Some(val) => {
+                // Two numbers own nothing.
+                std::mem::forget(l);
+                std::mem::forget(r);
+                Ok(val)
+            }
+            None => bin_general(op, l, r),
+        }
+    }
+
+    /// Calls `fc`, whose arguments stand at `base..` of the frame `act` holds, the way
+    /// `eval.rs` does: for a call the loop cannot go on with itself. The body's statements
+    /// stand at nesting level `n1`.
+    #[inline(never)]
+    fn vm_call(
+        &mut self,
+        fc: &FnCode,
+        act: &mut Act<'_>,
+        base: usize,
+        n1: usize,
+    ) -> Result<Value, LangError> {
+        if self.trace_events.is_some() || act.slots.len() - base < fc.nslots {
+            let mut args: Vec<Value> = act.slots[base..base + fc.nparams]
+                .iter_mut()
+                .map(|slot| std::mem::replace(slot, Value::Unit))
+                .collect();
+            let top = act.top;
+            act.top = base;
+            let res = self.run_fn(fc, &mut args, act.depth + 1, act, n1);
+            act.top = top;
+            return res;
+        }
+        let depth = act.depth + 1;
+        let res = if depth >= MAX_CALL_DEPTH {
+            Err(depth_error(&fc.name))
+        } else {
+            let mut callee = Act {
+                slots: &mut act.slots[base..],
+                top: fc.nslots,
+                code: act.code,
+                info: &fc.info,
+                depth,
+            };
+            match self.run_body(fc, &mut callee, n1) {
+                Ok(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
+                Ok(_) => Ok(Value::Unit),
+                Err(e) => Err(e),
+            }
+        };
+        clear(&mut act.slots[base..], 0, fc.nslots as Slot);
+        res
+    }
+
+    #[inline(never)]
+    fn vm_builtin(
+        &mut self,
+        name: &str,
+        base: usize,
+        argc: usize,
+        slots: &mut [Value],
+        info: &UnitInfo,
+        depth: usize,
+    ) -> Result<Value, LangError> {
+        let res = self.try_eval_builtin(name, &slots[base..base + argc], info);
+        clear(slots, base as Slot, (base + argc) as Slot);
+        if let Some(val) = res? {
+            return Ok(val);
+        }
+        if depth + 1 >= MAX_CALL_DEPTH {
+            return Err(depth_error(name));
+        }
+        Err(LangError::UnknownSymbol(name.to_string()))
+    }
+
+    #[inline(never)]
+    fn vm_len(
+        &mut self,
+        a: Src,
+        general: &Ex,
+        act: &mut Act<'_>,
+        nest: usize,
+    ) -> Result<Value, LangError> {
+        if !self.secrets_seen {
+            match self.var_ref(var_of(a), act.slots) {
+                Some(Value::List(items)) => return Ok(Value::Int(items.len() as i64)),
+                Some(Value::Map(map)) => return Ok(Value::Int(map.len() as i64)),
+                Some(Value::Str(s)) => return Ok(Value::Int(stdlib::char_len(s) as i64)),
+                _ => {}
+            }
+        }
+        self.eval(general, act, nest)
+    }
+
+    /// `a[i]`: an element of a stored list or map is copied from where it is.
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn vm_index(
+        &mut self,
+        a: Src,
+        i: Src,
+        slots: &mut [Value],
+        consts: &[Value],
+    ) -> Result<Value, LangError> {
+        let found = match (
+            peek(&self.script, slots, consts, a),
+            peek(&self.script, slots, consts, i),
+        ) {
+            (Some(Value::List(items)), Some(Value::Int(n))) => usize::try_from(*n)
+                .ok()
+                .and_then(|n| items.get(n))
+                .map(copy_of),
+            (Some(Value::Map(map)), Some(Value::Str(key))) => map.get(key.as_str()).map(copy_of),
+            _ => None,
+        };
+        if let Some(val) = found {
+            release(slots, a);
+            release(slots, i);
+            return Ok(val);
+        }
+        self.vm_index_slow(a, i, slots, consts)
+    }
+
+    #[inline(never)]
+    fn vm_index_slow(
+        &mut self,
+        a: Src,
+        i: Src,
+        slots: &mut [Value],
+        consts: &[Value],
+    ) -> Result<Value, LangError> {
+        match a.kind() {
+            GLOBAL => {
+                let var = VarRef::Global(a.at() as u32);
+                if self.var_ref(var, slots).is_none() {
+                    return Err(self.unknown(var));
+                }
+                let idx = self.take(slots, consts, i)?;
+                match self.var_ref(var, slots) {
+                    Some(target) => eval_index(target, idx),
+                    None => Err(self.unknown(var)),
+                }
+            }
+            TEMP => {
+                let target = std::mem::replace(&mut slots[a.at()], Value::Unit);
+                let idx = self.take(slots, consts, i)?;
+                eval_index(&target, idx)
+            }
+            _ => {
+                let idx = self.take(slots, consts, i)?;
+                eval_index(held(slots, consts, a), idx)
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn vm_field(
+        &mut self,
+        a: Src,
+        field: &str,
+        slots: &mut [Value],
+        consts: &[Value],
+    ) -> Result<Value, LangError> {
+        match a.kind() {
+            GLOBAL => {
+                let var = VarRef::Global(a.at() as u32);
+                match self.var_ref(var, slots) {
+                    Some(target) => field_of(target, field),
+                    None => Err(self.unknown(var)),
+                }
+            }
+            TEMP => {
+                let target = std::mem::replace(&mut slots[a.at()], Value::Unit);
+                field_of(&target, field)
+            }
+            _ => field_of(held(slots, consts, a), field),
+        }
+    }
+
+    /// `root[idx] = val`, or `root[idx] op= val`.
+    #[inline(never)]
+    fn vm_index_set(
+        &mut self,
+        root: Src,
+        val: Src,
+        idx: Src,
+        op: Option<CompoundOp>,
+        act: &mut Act<'_>,
+        consts: &[Value],
+    ) -> Result<(), LangError> {
+        let mut rhs = self.take(act.slots, consts, val)?;
+        if op.is_none() && idx.kind() != GLOBAL {
+            // A position inside a list, or a key of a map: stored without a copy of the
+            // index. A key the map has keeps its place; a new one is added.
+            if root.kind() == GLOBAL {
+                if let Some(Some(target)) = self.script.get_mut(root.at()) {
+                    match (target, held(act.slots, consts, idx)) {
+                        (Value::List(items), Value::Int(i)) => {
+                            if let Some(i) = usize::try_from(*i).ok().filter(|i| *i < items.len()) {
+                                put(&mut Arc::make_mut(items)[i], rhs);
+                                release(act.slots, idx);
+                                return Ok(());
+                            }
+                        }
+                        (Value::Map(map), Value::Str(key)) => {
+                            let map = Arc::make_mut(map);
+                            match map.get_mut(key.as_str()) {
+                                Some(slot) => *slot = rhs,
+                                None => {
+                                    map.insert(key.clone(), rhs);
+                                }
+                            }
+                            release(act.slots, idx);
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                let at = root.at();
+                let i = match held(act.slots, consts, idx) {
+                    Value::Int(i) => usize::try_from(*i).ok(),
+                    _ => None,
+                };
+                let is_key = matches!(held(act.slots, consts, idx), Value::Str(_));
+                match &mut act.slots[at] {
+                    Value::List(items) => {
+                        if let Some(i) = i.filter(|i| *i < items.len()) {
+                            put(&mut Arc::make_mut(items)[i], rhs);
+                            release(act.slots, idx);
+                            return Ok(());
+                        }
+                    }
+                    Value::Map(_) if is_key => {
+                        // The map leaves its place while the key is read from another.
+                        let mut target = std::mem::replace(&mut act.slots[at], Value::Unit);
+                        if let (Value::Map(map), Value::Str(key)) =
+                            (&mut target, held(act.slots, consts, idx))
+                        {
+                            let map = Arc::make_mut(map);
+                            let rhs = std::mem::replace(&mut rhs, Value::Unit);
+                            match map.get_mut(key.as_str()) {
+                                Some(slot) => *slot = rhs,
+                                None => {
+                                    map.insert(key.clone(), rhs);
+                                }
+                            }
+                        }
+                        act.slots[at] = target;
+                        release(act.slots, idx);
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let idx_val = self.take(act.slots, consts, idx)?;
+        self.index_store(var_of(root), op, rhs, idx_val, act)
+    }
+}

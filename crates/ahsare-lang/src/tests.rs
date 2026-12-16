@@ -527,8 +527,8 @@ ekran TaskView():
     let mut interp = AhsareInterpreter::from_source(src).unwrap();
     let t = interp.eval_fn("update_task", &[]).unwrap();
     match &t {
-        Value::Model { name, fields } => {
-            assert_eq!(name, "Task");
+        Value::Model(fields) => {
+            assert_eq!(fields.name(), "Task");
             assert_eq!(fields.get("title"), Some(&Value::Str("Test".into())));
             assert_eq!(fields.get("done"), Some(&Value::Bool(false)));
             assert_eq!(
@@ -922,10 +922,7 @@ fn show(p):
     // Display formatting masks nested secrets instead of exposing inner text
     let mut fields = std::collections::BTreeMap::new();
     fields.insert("pin".to_string(), Value::Secret(Box::new(Value::Int(1234))));
-    let m = Value::Model {
-        name: "Creds".to_string(),
-        fields: fields.into(),
-    };
+    let m = Value::Model(crate::value::Record::new("Creds", fields));
     assert_eq!(m.to_string(), "Creds { pin: <secret> }");
     assert!(matches!(
         m.to_observable_string("test"),
@@ -1998,6 +1995,92 @@ print(json_encode(m), m.contains("k"), m["k"] else 0)
     assert!(stops_with(no_fs).contains("FS"));
     assert!(stops_with("m = {\"a\": 1}\nm[\"k\"]\n").contains("not found"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The shapes with an instruction of their own (a lent list item, a count kept in a map, a
+/// text with holes, `a[i][k]`, record fields) and the cases each leaves to the general code:
+/// an index out of range or negative, a missing key, a shared map, an overflow, a Float.
+#[test]
+fn instruction_list_shortcuts_keep_the_general_results() {
+    let src = r#"model P(x, y)
+fn setx(v, r):
+    r.x = v
+    return v
+fn grow(v, r):
+    r.push(v)
+    return r.len
+fn count(words):
+    m = {}
+    for w in words:
+        m[w] = (m[w] else 0) + 1
+    return m
+fn main_():
+    ps = [P(1, 2), P(3, 4)]
+    a = setx(7, ps[0])
+    b = "none"
+    try:
+        b = setx(8, ps[5])
+    except e:
+        b = e
+    ls = [[1], [2]]
+    c = grow(5, ls[1])
+    g = [[1, 2], [3, 4]]
+    d = g[1][0]
+    i = 0 - 1
+    h = "none"
+    try:
+        h = g[i][i]
+    except e:
+        h = e
+    f = "none"
+    try:
+        f = g[0][9]
+    except e:
+        f = e
+    m = count(["a", "b", "a"])
+    big = {"k": 9223372036854775807}
+    k = "k"
+    o = "none"
+    try:
+        big[k] = (big[k] else 0) + 1
+    except e:
+        o = e
+    fl = {"k": 1.5}
+    fl[k] = (fl[k] else 0) + 1
+    t = "x{a}-{d}:{1.5}{true}{ps[0]}{ls}!"
+    print(a, b, c, d)
+    print(h)
+    print(f)
+    print(m, o, fl)
+    print(t)
+    print(ps, ls, big)
+main_()
+qs = [P(1, 2)]
+n = setx(5, qs[0])
+tally = {"a": 1}
+key = "a"
+miss = "z"
+shared = tally
+tally[key] = (tally[key] else 0) + 1
+tally[miss] = (tally[miss] else 10) + 1
+grid = [[n, 2]]
+cell = grid[0][0]
+line = "{n}/{cell}/{tally}/{shared}/{qs}"
+print(line)
+"#;
+    let interp = AhsareInterpreter::from_source(src).unwrap();
+    assert_eq!(
+        interp.logs(),
+        [
+            r#"7 List index 5 out of bounds (len=2) 2 3"#,
+            r#"4"#,
+            r#"List index 9 out of bounds (len=2)"#,
+            r#"{"a": 2, "b": 1} Integer overflow {"k": 2.5}"#,
+            r#"x7-3:1.5trueP { x: 7, y: 2 }[[1], [2, 5]]!"#,
+            r#"[P { x: 7, y: 2 }, P { x: 3, y: 4 }] [[1], [2, 5]] {"k": 9223372036854775807}"#,
+            r#"5/5/{"a": 2, "z": 11}/{"a": 1}/[P { x: 5, y: 2 }]"#,
+        ]
+    );
 }
 
 fn stops_with(src: &str) -> String {

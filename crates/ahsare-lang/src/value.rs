@@ -37,14 +37,151 @@ pub enum Value {
     /// Ordered key-value map `{"a": 1}`. Shared and copied on write like [`Value::List`].
     Map(Arc<BTreeMap<String, Value>>),
     /// Instance of a user-defined `model` / `yapı` struct.
-    Model {
-        /// Model type name.
-        name: String,
-        /// Field values keyed by field name. Shared and copied on write like [`Value::List`].
-        fields: Arc<BTreeMap<String, Value>>,
-    },
+    Model(Record),
     /// Secret-tainted value that cannot be logged, interpolated, or exposed externally.
     Secret(Box<Value>),
+}
+
+/// The model name and the field names of a record, in the order of the names. Every record
+/// one `model` declaration builds shares one of these.
+#[derive(Debug)]
+pub(crate) struct Shape {
+    pub(crate) name: Box<str>,
+    /// Sorted, without repeats.
+    pub(crate) fields: Box<[Arc<str>]>,
+}
+
+impl Shape {
+    /// A shape for `name` with `fields`, which are put in order here.
+    pub(crate) fn new(name: &str, mut fields: Vec<Arc<str>>) -> Arc<Shape> {
+        fields.sort();
+        fields.dedup();
+        Arc::new(Shape {
+            name: name.into(),
+            fields: fields.into(),
+        })
+    }
+
+    /// The position of the field `field`.
+    #[inline]
+    pub(crate) fn find(&self, field: &str) -> Option<usize> {
+        // A program's field names are kept once (`resolve.rs`), so the name asked for is
+        // nearly always the very text a field of the shape holds.
+        for (i, own) in self.fields.iter().enumerate() {
+            if std::ptr::eq(own.as_ptr(), field.as_ptr()) && own.len() == field.len() {
+                return Some(i);
+            }
+        }
+        self.find_by_text(field)
+    }
+
+    #[inline(never)]
+    fn find_by_text(&self, field: &str) -> Option<usize> {
+        self.fields.iter().position(|own| &**own == field)
+    }
+}
+
+/// An instance of a `model`: the model's name and one value per field.
+///
+/// The field values are kept by position, in the order of the field names; the names are
+/// held once for all records of a model. The values are shared and copied on write like the
+/// items of a [`Value::List`].
+#[derive(Clone, Debug)]
+pub struct Record {
+    shape: Arc<Shape>,
+    values: Arc<[Value]>,
+}
+
+impl Record {
+    /// Builds a record of the model `name` from its field values.
+    pub fn new(name: &str, fields: BTreeMap<String, Value>) -> Self {
+        let mut names = Vec::with_capacity(fields.len());
+        let mut values = Vec::with_capacity(fields.len());
+        for (field, value) in fields {
+            names.push(Arc::from(field));
+            values.push(value);
+        }
+        Record {
+            shape: Shape::new(name, names),
+            values: values.into(),
+        }
+    }
+
+    /// A record of `shape` holding `values`, one per field of the shape and in its order.
+    pub(crate) fn from_parts(shape: Arc<Shape>, values: Arc<[Value]>) -> Self {
+        debug_assert_eq!(shape.fields.len(), values.len());
+        Record { shape, values }
+    }
+
+    /// The name of the model.
+    pub fn name(&self) -> &str {
+        &self.shape.name
+    }
+
+    /// How many fields the record has.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// `true` for a record of a model without fields.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// The value of the field `field`.
+    #[inline]
+    pub fn get(&self, field: &str) -> Option<&Value> {
+        self.shape.find(field).map(|at| &self.values[at])
+    }
+
+    /// The value of the field `field`, to change it. A record another value still shares is
+    /// copied first, so the change stays with this holder.
+    #[inline]
+    pub fn get_mut(&mut self, field: &str) -> Option<&mut Value> {
+        let at = self.shape.find(field)?;
+        Some(&mut self.values_mut()[at])
+    }
+
+    /// The fields and their values, in the order of the field names.
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.shape
+            .fields
+            .iter()
+            .map(|name| &**name)
+            .zip(self.values.iter())
+    }
+
+    /// The field values, in the order of the field names.
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    #[inline]
+    pub(crate) fn shape(&self) -> &Arc<Shape> {
+        &self.shape
+    }
+
+    /// The field values, unshared.
+    #[inline]
+    pub(crate) fn values_mut(&mut self) -> &mut [Value] {
+        if Arc::get_mut(&mut self.values).is_none() {
+            self.values = self.values.iter().cloned().collect();
+        }
+        Arc::get_mut(&mut self.values).expect("the values were just unshared")
+    }
+
+    /// `true` when both are the very same record, not merely equal ones.
+    pub(crate) fn same(&self, other: &Record) -> bool {
+        Arc::ptr_eq(&self.values, &other.values)
+    }
+}
+
+impl PartialEq for Record {
+    fn eq(&self, other: &Record) -> bool {
+        (Arc::ptr_eq(&self.shape, &other.shape)
+            || (self.shape.name == other.shape.name && self.shape.fields == other.shape.fields))
+            && self.values == other.values
+    }
 }
 
 /// Takes the contents out of a shared collection, copying them only when another value still
@@ -75,7 +212,7 @@ impl Value {
             Value::Secret(_) => true,
             Value::List(items) => items.iter().any(|v| v.contains_secret()),
             Value::Map(map) => map.values().any(|v| v.contains_secret()),
-            Value::Model { fields, .. } => fields.values().any(|v| v.contains_secret()),
+            Value::Model(record) => record.values().iter().any(|v| v.contains_secret()),
             _ => false,
         }
     }
@@ -186,9 +323,9 @@ impl fmt::Display for Value {
                 }
                 f.write_str("}")
             }
-            Value::Model { name, fields } => {
-                write!(f, "{name} {{")?;
-                for (i, (k, v)) in fields.iter().enumerate() {
+            Value::Model(record) => {
+                write!(f, "{} {{", record.name())?;
+                for (i, (k, v)) in record.fields().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
                     } else {
@@ -197,7 +334,7 @@ impl fmt::Display for Value {
                     write!(f, "{k}: ")?;
                     fmt_nested_value(v, f)?;
                 }
-                if !fields.is_empty() {
+                if !record.is_empty() {
                     f.write_str(" ")?;
                 }
                 f.write_str("}")

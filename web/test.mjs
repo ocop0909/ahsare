@@ -203,6 +203,15 @@ if (!existsSync(join(webDir, "index.html"))) fail("index.html", "missing");
   }
 }
 
+// 9. An index too large for a 32-bit position is out of range here as on the desktop; it is
+// never cut down to a small one (2^62 and 2^32 would both become 0).
+for (const big of ["4611686018427387904", "4294967296", "4294967297"]) {
+  const src = `model P(x)\nfn setx(v, r):\n    r.x = v\n    return v\nfn main_(n):\n    xs = [5, 6]\n    g = [[1, 2], [3, 4]]\n    ps = [P(1), P(2)]\n    a = (xs[n] else 8)\n    b = (g[n][0] else 8)\n    c = (g[0][n] else 8)\n    d = (setx(9, ps[n]) else 8)\n    print(a, b, c, d, ps)\nmain_(${big})\nys = [5, 6]\nh = [[1, 2]]\nn = ${big}\ne = (ys[n] else 8)\nf = (h[0][n] else 8)\nprint(e, f)\n`;
+  const web = same(`wide index ${big}`, src, ahsare);
+  checks += 1;
+  if (!web.ok || web.stdout !== "8 8 8 8 [P { x: 1 }, P { x: 2 }]\n8 8\n") fail(`wide index ${big}`, JSON.stringify(web));
+}
+
 rmSync(scratch, { recursive: true, force: true });
 console.log(`${checks} checks, ${failures} failures (${tasks.length} tasks, ${floats.length} floats, ${docs.length} JSON documents, ${ruleCases} rule cases)`);
 process.exit(failures ? 1 : 0);
