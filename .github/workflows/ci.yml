@@ -139,7 +139,7 @@ jobs:
           cat native-equivalence.md >> "$GITHUB_STEP_SUMMARY"
       - name: Loop programs print what their Python twins print
         run: python3 bench/loops/time.py --check target/release/ahsare
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: native-equivalence-report
           path: native-equivalence.md
@@ -171,7 +171,7 @@ jobs:
         run: python3 scripts/native_equivalence.py --ahsare dist/ahsare-linux-x86_64 --report native-equivalence.md
       - name: Start the binary inside older distributions
         run: scripts/test_linux_release.sh dist/ahsare-linux-x86_64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ahsare-linux-x86_64
           path: dist/ahsare-linux-x86_64
