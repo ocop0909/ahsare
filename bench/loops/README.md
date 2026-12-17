@@ -27,23 +27,43 @@ Read plainly: every program got faster, by 1.13 to 2.4 times, and none got slowe
 
 ## From 0.4.0-alpha.7 to 0.4.0-alpha.8
 
-The tables of the rounds each compare one step with the step before it, on different machines. This one compares two releases on one machine: the published `0.4.0-alpha.7` Linux file (`ahsare 0.4.0-alpha.7 (commit ce81fc010fed)`, downloaded from its release page, checksum verified) against a release build of main at `cda66ac`, which has the interpreter of `0.4.0-alpha.8`, and CPython 3.13. Median wall time of fifteen runs (three passes of five), one after another on one Linux x86-64 machine with 4 cores. Every single time is in [alpha7-to-alpha8.json](alpha7-to-alpha8.json).
+The tables of the rounds each compare one step with the step before it, on different machines, and all of them measure builds made on the measuring machine. This one compares the two files people download: the published `0.4.0-alpha.7` Linux file (`ahsare 0.4.0-alpha.7 (commit ce81fc010fed)`) against the published `0.4.0-alpha.8` Linux file (`ahsare 0.4.0-alpha.8 (commit d785646c3a06)`), both downloaded from their release pages with their checksums verified, and CPython 3.13.18. Median wall time of fifteen runs (three passes of five), one after another on one Linux x86-64 machine with 4 cores. Every single time is in [alpha7-to-alpha8-published.json](alpha7-to-alpha8-published.json).
 
 | Program | 0.4.0-alpha.7 | 0.4.0-alpha.8 | Python | Speed-up | 0.4.0-alpha.8 / Python |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `bubble` | 1.63 s | 0.15 s | 0.32 s | 10.9x | 0.5x |
-| `calls` | 0.87 s | 0.11 s | 0.19 s | 7.9x | 0.6x |
-| `collatz` | 3.84 s | 0.55 s | 1.46 s | 6.9x | 0.4x |
-| `fib` | 1.50 s | 0.11 s | 0.12 s | 13.4x | 1.0x |
-| `mandel` | 0.73 s | 0.21 s | 0.21 s | 3.4x | 1.0x |
-| `matmul` | 1.14 s | 0.12 s | 0.21 s | 9.6x | 0.6x |
-| `strings` | 0.31 s | 0.14 s | 0.14 s | 2.2x | 1.0x |
-| `sumloop` | 1.21 s | 0.20 s | 0.44 s | 6.0x | 0.5x |
-| `wordcount` | 0.75 s | 0.10 s | 0.14 s | 7.5x | 0.7x |
+| `bubble` | 1.52 s | 0.14 s | 0.28 s | 10.6x | 0.5x |
+| `calls` | 0.78 s | 0.11 s | 0.17 s | 6.8x | 0.7x |
+| `collatz` | 3.47 s | 0.53 s | 1.25 s | 6.6x | 0.4x |
+| `fib` | 1.16 s | 0.11 s | 0.10 s | 10.8x | 1.1x |
+| `mandel` | 0.64 s | 0.26 s | 0.19 s | 2.5x | 1.4x |
+| `matmul` | 0.99 s | 0.11 s | 0.19 s | 9.0x | 0.6x |
+| `strings` | 0.28 s | 0.12 s | 0.13 s | 2.3x | 1.0x |
+| `sumloop` | 1.04 s | 0.17 s | 0.39 s | 6.1x | 0.4x |
+| `wordcount` | 0.65 s | 0.10 s | 0.12 s | 6.8x | 0.8x |
 
 How to read it:
 
 - **Nine programs, not eleven.** `records` and `sieve` do not run on `0.4.0-alpha.7` as they are written: `records` changes a record through a helper, which changed a copy there, and `sieve` builds three million elements, over the old limit of one million. They were left out instead of being rewritten.
-- **The two builds are not built the same way.** The `0.4.0-alpha.7` file is the published one, linked for glibc 2.17; the other is a plain `cargo build --release` on the measuring machine. Both are optimised builds of the same crates, and the published `0.4.0-alpha.8` file was not measured here.
-- **The machine was shared.** Medians moved by up to a half between passes; read the last column to one place.
+- **The machine was shared.** Medians moved by up to a quarter between passes; read the last column to one place.
 
+### The published file against a build made on the measuring machine
+
+The first version of this section, and of the release notes, compared the published `0.4.0-alpha.7` file with a plain `cargo build --release` of main at `cda66ac`, which has the interpreter of `0.4.0-alpha.8`. That build showed `mandel` at Python's time; the published file does not. The runs of that first version are in [alpha7-to-alpha8.json](alpha7-to-alpha8.json). The table below times the two builds of the same interpreter side by side, the same way (fifteen runs, every time in [alpha8-own-build-vs-published.json](alpha8-own-build-vs-published.json)).
+
+| Program | Own build | Published file | Python | Published / own | Published / Python |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `bubble` | 138 ms | 142 ms | 285 ms | 1.02x | 0.50x |
+| `calls` | 102 ms | 116 ms | 175 ms | 1.14x | 0.66x |
+| `collatz` | 498 ms | 525 ms | 1240 ms | 1.05x | 0.42x |
+| `fib` | 104 ms | 109 ms | 103 ms | 1.05x | 1.05x |
+| `mandel` | 186 ms | 257 ms | 190 ms | 1.38x | 1.35x |
+| `matmul` | 112 ms | 111 ms | 198 ms | 0.99x | 0.56x |
+| `records` | 78 ms | 84 ms | 84 ms | 1.08x | 1.00x |
+| `sieve` | 740 ms | 853 ms | 756 ms | 1.15x | 1.13x |
+| `strings` | 123 ms | 122 ms | 132 ms | 1.00x | 0.93x |
+| `sumloop` | 172 ms | 169 ms | 383 ms | 0.98x | 0.44x |
+| `wordcount` | 91 ms | 96 ms | 122 ms | 1.06x | 0.79x |
+
+- **Three programs are slower in the published file:** `mandel` 1.38 times, `sieve` 1.15 times, `calls` 1.14 times. The rest are within 8%.
+- **The reason is not known.** The published file is built by `scripts/build_linux_release.sh` with cargo-zigbuild against glibc 2.17 and with the compiler of the release job (rustc 1.100.1); the own build is plain `cargo build --release` with rustc 1.97.0. Which of the differences costs the time has not been measured.
+- **What follows for the tables above.** Every table of a round in this file and in the design notes measures own builds. The speed-ups between two own builds stand; a number against Python should be measured on the published file, or on a build made the same way, before it is quoted for a release.
