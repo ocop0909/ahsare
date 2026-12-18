@@ -31,7 +31,7 @@ cranelift-codegen = "=0.116.1"
 cranelift-frontend = "=0.116.1"
 cranelift-jit = "=0.116.1"
 cranelift-module = "=0.116.1"
-cranelift-native = "=0.116.1"
+cranelift-native = "=0.138.1"
 ahsare-ast = { path = "crates/ahsare-ast" }
 ahsare-lang = { path = "crates/ahsare-lang" }
 ahsare-matrix = { path = "crates/ahsare-matrix" }
