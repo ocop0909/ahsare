@@ -8,7 +8,7 @@
 > - **`ahsare test`.** Ayrı test dosyası yazmadan: örnek satırlarını çalıştırır, sonra koşulu olan her işlev için koşulu bozan girdiyi arar ve bulduğunu yapıştırılabilir bir çağrı olarak yazar: `ortanca([])`. Aynı tohum aynı çağrıları yapar.
 > - **Eski programlar değişmedi.** Beş yeni kelime ayrılmış kelime değil; ad olarak kullanan programlar aynı çalışır. Yeni kelimeleri ad olarak kullanan 7.440 program eski ve yeni sürümde karşılaştırıldı.
 > - Bu fikirlerin hiçbiri tek başına yeni değil (Eiffel, D, Dafny; Python'da Hypothesis). Yeni olan, ek kütüphane ve ayrı dosya olmadan dilin ve komutlarının içinde, yapay zekânın okuyacağı iletilerle bir arada durmaları.
-> - Ölçüm aşağıda, "Measurements" başlığında.
+> - **Ölçüm (dürüstçe).** On iki yapay zekâ oturumuyla denendi: koşul satırı olan ve olmayan kolun ikisi de bütün görevleri doğru çözdü, adım sayısı aynı kaldı. Yani bu deneme koşul satırlarının yapay zekâyı daha doğru yaptığını göstermedi. Gösterdiği: `ahsare test` üç hatalı programın üçünde hatalı işlevi ilk çalıştırmada adıyla buldu; diğer kol aynı hatayı Python'da ikiz program yazıp karşılaştırarak buldu. Ayrıntı "Measurements" başlığında.
 
 Not released yet: in `main` after 0.4.0-alpha.8.
 
@@ -204,6 +204,30 @@ A line is an ordinary condition evaluated on every call. Median of 15 runs, ms:
 | `mean` of 200 items with `requires len(xs) > 0` and `ensures result >= min(xs) and result <= max(xs)`, 30,000 calls | 83 | 81 | 223 |
 
 So about 75 ns for the two lines of a three-line function, and a guarantee that walks the list costs what walking the list costs. A function called millions of times in a loop is where `--no-contracts` matters; a program that reads a file and prints a report does not notice.
+
+### Trial with model sessions
+
+Does any of this help a model get a program right? Twelve fresh sessions of one model, six tasks, two arms. Arm B: the build of `main` before this change with its documents. Arm A: this build with its documents and one sentence saying that contract lines and `ahsare test` exist. Each session got the one-page reference, at most 40 tool calls, and was scored on hidden input files it never saw (12 to 14 per task).
+
+- Three tasks to write from a description (time windows with negative times, merging ranges, wrapping text).
+- Three tasks to repair: a program of 60 to 80 lines with one planted fault that the example in the task does not show (a percentile rank that is one too high when it divides evenly, a binary search that cannot return the end of the list, `%` on a negative count of minutes). In arm A the program carries the contract lines an author would have written; in arm B the same program without them.
+
+| | passed every hidden case | tool calls (mean) | tokens (mean) |
+| --- | --- | --- | --- |
+| write, arm B | 3 of 3 | 6.0 | 157,049 |
+| write, arm A | 3 of 3 | 7.7 | 160,455 |
+| repair, arm B | 3 of 3 | 7.3 | 158,097 |
+| repair, arm A | 3 of 3 | 7.0 | 160,429 |
+
+**The trial shows no difference in outcome and none in effort.** Every session delivered a correct program in both arms. What it does show:
+
+- In all three repair tasks of arm A the first `ahsare test` run named the faulty function with an input of one or two values (`percentile([0], 100)`, `lower_bound([0], 1)`, `wrap(-1)`), at the second or third command of the session.
+- The sessions of arm B found the same three faults without it: each wrote a Python twin of the task and compared hundreds of random inputs. A capable model with Python at hand already has a way to find such faults; the contract lines replaced that way, they did not beat it.
+- Of the three write sessions of arm A, one used contract lines on its own (a `requires`, an `ensures` and four `example` lines on its floor-division helper; they passed first time). The other two wrote a program without functions and said the lines had nothing to hold on to.
+- A cost showed. In the binary-search task the lines `requires xs == xs.sorted` and `ensures len(xs where it < v) == result` walk the whole list on every call, which turns a search of 17 steps into 50,000: with the fault repaired, the program no longer finished the largest hidden input in time. The session noticed, kept the cheap lines and removed the walking ones. A guarantee that costs more than the function is for `ahsare test`, not for every run; the documents now say so.
+- With three sessions per cell and a model that solves all of these tasks, the trial could only have shown a large effect. It says nothing about models that are weaker, programs that are larger, or work without a second language to test against.
+
+Tasks, briefs, programs, logs and scores: the measurement folder of this round (`trial/`).
 
 ## Not done
 

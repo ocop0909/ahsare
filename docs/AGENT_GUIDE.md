@@ -161,6 +161,7 @@ ahsare test main.ahs            # or --json: one record, exit 0 exactly when not
 - `Requirement not met` names the function, the condition and the values, and marks the **call**: fix the caller. `Guarantee broken` marks the `return`: fix the function. Neither is taken by `try` or `else`, so do not try to handle them.
 - `ahsare test` evaluates every `example` line and then calls each function that has contract lines with made-up input its `requires` lines allow. A failure is printed as a call you can paste (`average([])`) with the error it gives. When the input is one the function should never get, add the `requires` line that says so; when it is fair input, fix the body.
 - Give parameters a type (`xs: List`, `n: Int`, `s: String`): untyped parameters are only tested when the program itself calls the function with literals. Functions with `uses`, and functions that take a record, are skipped, and the report says so.
+- A line is evaluated on every call. `requires xs == xs.sorted` or `ensures len(xs where it < v) == result` walks the whole list each time; on a function that is called in a loop over large input this decides the running time (a binary search becomes a linear one). Keep such lines while you test, then drop them or run with `--no-contracts`; keep the cheap ones (`result >= 0 and result <= len(xs)`).
 - "300 calls, no counterexample" is evidence, not proof. It does not replace the expected output of the task: use `ahsare verify` for that.
 
 ## 4. Engines
