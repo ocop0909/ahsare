@@ -172,6 +172,18 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         CapabilityMask::PURE,
     );
     reg(stdlib::FMT_FN, 2, StaticType::Str, CapabilityMask::PURE);
+    reg(
+        stdlib::CONTRACT_FN,
+        4,
+        StaticType::Unknown,
+        CapabilityMask::PURE,
+    );
+    reg(
+        stdlib::FUEL_FN,
+        0,
+        StaticType::Unknown,
+        CapabilityMask::PURE,
+    );
     reg("lcm", 2, StaticType::Int, CapabilityMask::PURE);
     reg("counts", 1, StaticType::Map, CapabilityMask::PURE);
     reg("zip", 2, StaticType::Unknown, CapabilityMask::PURE);
@@ -503,6 +515,12 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
         let _ = checker.check_stmts(&program.top_stmts)?;
     }
 
+    // A call whose arguments are all written out can be held against the callee's
+    // `requires` lines now, before anything runs.
+    if let Some((line, err)) = crate::contracts::literal_call_fault(program) {
+        note_line(line);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -1669,6 +1687,10 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
             return Err(LangError::SecretLeak("Cannot unpack a secret value".into()));
         }
         return Ok(first);
+    }
+    if name == stdlib::CONTRACT_FN {
+        // The message shows a secret as `<secret>`, so nothing leaks.
+        return Ok(StaticType::Unknown);
     }
     if arg_tys.iter().any(StaticType::contains_secret) {
         return Err(LangError::SecretLeak(format!(

@@ -2675,6 +2675,40 @@ AHS_FN AV ahs_f_enumerate(AV a) {
     return out;
 }
 
+/* A broken contract line (`requires` / `ensures`): the head of the message, then the names
+   the condition reads with their values, each cut to 60 characters as `stdlib::brief` does.
+   No handler takes it (`error::contract_message`). */
+AHS_FN AV ahs_f_contract(AV head, AV line, AV names, AV values) {
+    SB b = {NULL, 0, 0};
+    size_t k;
+    (void)line;
+    sb_put_value(&b, head, 0);
+    if (names.tag == AT_LIST && values.tag == AT_LIST) {
+        for (k = 0; k < names.u.l->len && k < values.u.l->len; k++) {
+            SB v = {NULL, 0, 0};
+            size_t i, chars = 0, cut = 0;
+            sb_puts(&b, k == 0 ? "; here " : ", ");
+            sb_put_value(&b, names.u.l->items[k], 0);
+            sb_puts(&b, " = ");
+            sb_put_value(&v, values.u.l->items[k], 1);
+            for (i = 0; i < v.len; i++) {
+                if (((unsigned char)v.p[i] & 0xC0) == 0x80) continue;
+                if (chars == 57) cut = i;
+                chars++;
+            }
+            if (chars > 60) {
+                sb_put(&b, v.p, cut);
+                sb_puts(&b, "...");
+            } else {
+                sb_put(&b, v.p, v.len);
+            }
+            free(v.p);
+        }
+    }
+    sb_putc(&b, '\0');
+    ahs_fatal(b.p);
+}
+
 AHS_FN AV ahs_f_any_all(AV a, int is_all) {
     AV items = ahs_iter(a);
     size_t k;

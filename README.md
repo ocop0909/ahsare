@@ -88,6 +88,21 @@ acc.withdraw(500)
   - capabilities (`uses FS`).
 
   `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare verify` checks a program, runs its cases each in a fresh directory and returns one JSON record whose `ok` always agrees with the exit code. `ahsare rule dedup` turns examples and a few decisions into a verified deduplication program. `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients. The interpreter and checker also run in a browser as an import-free WebAssembly module (`scripts/build_web.sh`), tested offline against the desktop build.
+- **A function says what it needs, and the language looks for the input that breaks it.** Contract lines stand at the head of a function, with no library and no test file ([docs/DESIGN_V10.md](docs/DESIGN_V10.md); in `main`, after 0.4.0-alpha.8):
+
+  ```text
+  fn median(xs: List) -> Float:
+      ensures result >= min(xs) and result <= max(xs)
+      example median([3, 1, 2]) == 2.0
+      s = sorted(xs)
+      ...
+  ```
+
+  - `requires` is the caller's duty and `ensures` the function's. A broken line stops the program and names the function, the condition and the values: ``Requirement not met: `withdraw` requires amount <= balance (line 3); here amount = 500, balance = 120``. `try` does not swallow it.
+  - `ahsare check` refuses a call with written-out arguments that breaks a `requires` line before anything runs.
+  - `ahsare test file.ahs` evaluates the `example` lines, then calls every function with made-up input and prints the one that breaks it as a call to paste: `median([])`. The same seed makes the same calls.
+
+  None of these ideas is new (Eiffel, Dafny, property-based testing). Here they are part of the language and its commands, on every engine, with messages written for the model that has to fix the code.
 - **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 1000, 10000000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (20000). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
 
@@ -232,6 +247,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
   - Başka dillerden gelen alışkanlıklar (`def`, `True`, `None`, `xs.length`, `lambda`, `x++`) hata iletisinde Ahsare yazımıyla karşılanır; yakalanmayan hata satır numarasını söyler.
   - Tek sayfalık başvuru: [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md) (`ahsare guide` yazdırır, testlerde çalıştırılır).
 - **Güvence:**
+  - Koşul satırları (ana kodda, 0.4.0-alpha.8'den sonra): işlevin başına `gerektirir` (çağıranın borcu) ve `sağlar` (işlevin borcu) yazılır; tutmayan satır programı durdurur ve işlevi, koşulu, değerleri söyler; `dene` bunu yutmaz. `ahsare test` ayrı test dosyası olmadan `örnek` satırlarını çalıştırır ve bir işlevi bozan girdiyi arayıp yapıştırılabilir bir çağrı olarak yazar (`ortanca([])`). Ayrıntı: [docs/DESIGN_V10.md](docs/DESIGN_V10.md).
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
   - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, iç içe `it` ve yazım hatası uyarıları.
   - `--since` yalnız `--save-report` ile saklanan tam raporla karşılaştırır; fark raporu, başka dosyanın raporu ya da eski sürüm reddedilir. Yeniden denetlenmeyen hata "kapandı" sayılmaz.
@@ -283,6 +299,7 @@ cargo build --release -p ahsare-cli
 | :--- | :--- |
 | `ahsare run [--jit\|--require-jit] [--no-return-value] <file.ahs>` | Runs a program on the interpreter, or on the Cranelift JIT with `--jit` (see below). `--no-return-value` leaves out the `Return value: ...` line. |
 | `ahsare check <file.ahs> [--json] [--native] [--max-errors N] [--since old.json] [--save-report new.json]` | Checks types, units, secrets and capabilities without running the program (see below). |
+| `ahsare test <file.ahs> [--json] [--seed N] [--calls N] [--steps N]` | Evaluates the `example` lines of a program and looks for an input that breaks a function's `ensures` line or stops it, among inputs its `requires` lines allow; prints the smallest one found as a call. Exit 0 only when nothing failed. `run` and `build` take `--no-contracts` to leave the contract lines out. |
 | `ahsare verify <file.ahs> --cases cases.json [--engine interpreter\|native] [--timeout-ms N] [--since old.json] [--save-report new.json]` | Checks, then runs every case in a fresh directory under a time limit and compares stdout, stderr and exit code; one JSON record, exit 0 only when every case passed. |
 | `ahsare rule dedup <examples.json> [--decision d.json] [--emit DIR]` | A deduplication rule from examples and decisions: the candidate rules the examples allow, the shortest input that settles each open decision, and from a decision the program, its `verify` cases and an explanation (see below). |
 | `ahsare build <file.ahs> -o <out>` | Compiles to a standalone native binary through C99 and `clang -O3 -g`. |

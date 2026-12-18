@@ -17,6 +17,49 @@ pub struct Program {
     pub routes: Vec<RouteDecl>,
     /// Optional top-level imperative statements executed when no explicit `main()` is invoked.
     pub top_stmts: Vec<Stmt>,
+    /// The contract lines of the functions that have any, as the program wrote them.
+    pub contracts: Vec<FnContract>,
+    /// The `example` lines, each evaluated by a generated function.
+    pub examples: Vec<ExampleDecl>,
+}
+
+/// One `requires` / `ensures` line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContractLine {
+    /// The condition, as the passes left it (in an `ensures` line `result` and `old(..)` are
+    /// still as written).
+    pub cond: Expr,
+    /// The condition as the program wrote it.
+    pub text: String,
+    /// Source line of the contract line.
+    pub line: usize,
+}
+
+/// The contract lines of one function.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnContract {
+    /// The function that carries the lines.
+    pub fn_name: String,
+    /// Its `requires` / `gerektirir` lines, in source order.
+    pub requires: Vec<ContractLine>,
+    /// Its `ensures` / `sağlar` lines, in source order.
+    pub ensures: Vec<ContractLine>,
+}
+
+/// One `example` / `örnek` line. Its function takes no arguments and returns `[holds]`, or
+/// `[holds, left, right]` when the line compares two values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExampleDecl {
+    /// The generated function that evaluates the line.
+    pub fn_name: String,
+    /// The line as the program wrote it, without the word `example`.
+    pub text: String,
+    /// Source line of the example.
+    pub line: usize,
+    /// The comparison of a line that compares two values.
+    pub op: Option<BinOp>,
+    /// The function whose head holds the line, if it is not at the top level.
+    pub of: Option<String>,
 }
 
 /// Field declaration inside a `model` / `yapı` block.

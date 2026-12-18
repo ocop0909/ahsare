@@ -138,13 +138,39 @@ cmp expected.txt actual.txt
 
 `ahsare rule dedup examples.json` takes a few examples of a repeated-event rule (`{"operation": "deduplicate", "key": "event_id", "clock": "event_time_ms", "window_ms": 100, "examples": [{"input": [0, 40, 160], "output": [0, 160]}]}`, where `40` is an event of key `a` and `"B@40"` one of key `B`). It answers with one question per decision the examples leave open, each a short input and what every choice outputs, and a `draft_decision`. Put the user's answers in the draft (`boundary`, `anchor`, `scope`, `late_event`) and run `--decision decision.json --emit rule`: `rule/dedup.ahs`, `rule/cases.json` and `rule/EXPLANATION.md` come from that one decision, and `ahsare verify rule/dedup.ahs --cases rule/cases.json` must pass. Never fill a decision the user did not make: leave it `"unresolved"`.
 
+### Contract lines and `ahsare test`
+
+State what each function needs and gives back at its head; then the language checks your program for you, also on input you did not think of:
+
+```ahsare
+fn average(xs: List) -> Float:
+    requires len(xs) > 0
+    ensures result >= min(xs) and result <= max(xs)
+    example average([1, 2, 6]) == 3.0
+    return float(xs.sum) / len(xs)
+
+average([2, 4])
+# output:
+# 3
+```
+
+```bash
+ahsare test main.ahs            # or --json: one record, exit 0 exactly when nothing failed
+```
+
+- `Requirement not met` names the function, the condition and the values, and marks the **call**: fix the caller. `Guarantee broken` marks the `return`: fix the function. Neither is taken by `try` or `else`, so do not try to handle them.
+- `ahsare test` evaluates every `example` line and then calls each function that has contract lines with made-up input its `requires` lines allow. A failure is printed as a call you can paste (`average([])`) with the error it gives. When the input is one the function should never get, add the `requires` line that says so; when it is fair input, fix the body.
+- Give parameters a type (`xs: List`, `n: Int`, `s: String`): untyped parameters are only tested when the program itself calls the function with literals. Functions with `uses`, and functions that take a record, are skipped, and the report says so.
+- A line is evaluated on every call. `requires xs == xs.sorted` or `ensures len(xs where it < v) == result` walks the whole list each time; on a function that is called in a loop over large input this decides the running time (a binary search becomes a linear one). Keep such lines while you test, then drop them or run with `--no-contracts`; keep the cheap ones (`result >= 0 and result <= len(xs)`).
+- "300 calls, no counterexample" is evidence, not proof. It does not replace the expected output of the task: use `ahsare verify` for that.
+
 ## 4. Engines
 
 - `ahsare run` (interpreter) runs every program.
 - `ahsare run --jit` compiles integer and boolean programs and falls back to the interpreter for the rest; `--require-jit` fails instead.
 - `ahsare build main.ahs -o app` needs `clang`. It does not support secrets, file and table built-ins, tensors, `view` or `route`.
 
-All engines print the same output and stop at the same limits with the same messages. A browser build runs the interpreter and the checker as WebAssembly (`scripts/build_web.sh`); it has no files, imports or native builds.
+All engines print the same output and stop at the same limits with the same messages. A program with contract lines runs on the interpreter (also under `--jit`) and builds through the dynamic C runtime, with the same contract messages. A browser build runs the interpreter and the checker as WebAssembly (`scripts/build_web.sh`); it has no files, imports or native builds.
 
 ## 5. MCP
 

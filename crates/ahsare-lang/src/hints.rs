@@ -72,7 +72,20 @@ fn parse_hint(msg: &str, ks: &[&TokenKind]) -> Option<&'static str> {
         );
     }
     if word_at(0, &["assert"]) {
-        return Some("Hint: there is no `assert`: write `if not cond: raise \"message\"`");
+        return Some("Hint: there is no `assert`: state it as a contract line at the top of the function (`requires cond` for what the caller owes, `ensures cond` for what the function promises), or write `if not cond: raise \"message\"`");
+    }
+    if word_at(
+        0,
+        &[
+            "requires",
+            "gerektirir",
+            "ensures",
+            "sağlar",
+            "example",
+            "örnek",
+        ],
+    ) {
+        return Some("Hint: `requires`, `ensures` and `example` lines stand at the top of a block function's body, before its first statement, one condition per line");
     }
     if has_word("lambda")
         || pair(&|a| matches!(a, TokenKind::Eq), &|b| {
@@ -159,6 +172,9 @@ fn symbol_hint(name: &str) -> Option<&'static str> {
         "elif" | "elsif" | "elseif" => "write `elif cond:` on the line after the `if` block, at the same indentation",
         "append" | "push" => "append with the method: `xs.push(v)`",
         "pass" | "geç" => "`pass` stands alone on its line; here it is used as a name",
+        "result" | "sonuç" => "`result` is the returned value inside an `ensures` line; elsewhere it is an ordinary name that must be assigned first",
+        "old" | "eski" => "`old(x)` is the value `x` had when the function was entered; it is known only inside an `ensures` line",
+        "requires" | "gerektirir" | "ensures" | "sağlar" | "example" | "örnek" => "a contract line stands at the top of a function body: `requires cond`, `ensures cond`, `example f(1) == 2`",
         _ => return None,
     })
 }
@@ -179,6 +195,12 @@ fn quoted_after<'a>(msg: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 fn message_hint(msg: &str) -> Option<&'static str> {
+    if msg.starts_with(crate::error::REQUIRES_FAILED) {
+        return Some("the call on the marked line passes a value the function does not accept: fix the call, or test the value before it. No `try` and no `else` takes this error");
+    }
+    if msg.starts_with(crate::error::ENSURES_FAILED) {
+        return Some("the function returned something its own `ensures` line rules out: the fault is in its body (the marked line is where it returned), not in the caller");
+    }
     if let Some(method) = quoted_after(msg, "has no method `.") {
         return member_hint(method.trim_end_matches("()"));
     }

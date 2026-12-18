@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXAMPLES = ["word_freq.ahs", "finance_units.ahs", "fib_native.ahs"]
+EXAMPLES = ["word_freq.ahs", "finance_units.ahs", "fib_native.ahs", "contracts.ahs"]
 RUN_TIMEOUT = 120
 BUILD_TIMEOUT = 600
 

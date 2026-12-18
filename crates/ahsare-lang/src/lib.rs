@@ -8,6 +8,7 @@ mod ast;
 mod case_map;
 mod check_report;
 mod checker;
+mod contracts;
 mod desugar;
 mod effects;
 mod error;
@@ -45,6 +46,11 @@ pub use check_report::{
     capabilities, check_report, check_report_file, check_report_file_with, check_report_with,
     diff_reports, CheckOptions, CAPABILITIES_SCHEMA, CHECK_REPORT_VERSION, VERIFY_REPORT_VERSION,
 };
+pub use contracts::{
+    test_source, Counterexample, ExampleResult, FunctionResult, TestOptions, TestReport,
+    TEST_REPORT_VERSION,
+};
+pub use desugar::set_contracts_checked;
 pub use error::LangError;
 
 /// Source line of the statement the last failed check or run on this thread stopped at,
@@ -87,6 +93,8 @@ mod tests;
 #[cfg(test)]
 mod v2_tests;
 
+#[cfg(test)]
+mod v10_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

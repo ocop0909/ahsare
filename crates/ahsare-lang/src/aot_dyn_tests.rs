@@ -506,6 +506,23 @@ fn native_v5_programs_match_the_interpreter() {
 }
 
 #[test]
+fn native_v10_programs_match_the_interpreter() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for (src, expected) in crate::v10_tests::NATIVE_PROGRAMS {
+        let (ok, lines, stderr) = native_output(src);
+        assert!(ok && !stderr.contains("Sanitizer"), "{stderr}\n{src}");
+        assert_eq!(lines, *expected, "{src}");
+    }
+    for (src, printed, message) in crate::v10_tests::NATIVE_ERRORS {
+        let (lines, first) = native_result(src);
+        assert_eq!(lines, *printed, "{src}");
+        assert_eq!(first, format!("error: {message}"), "{src}");
+    }
+}
+
+#[test]
 fn native_benchmark_tasks_match_expected_output() {
     if !native_toolchain_ready() {
         return;

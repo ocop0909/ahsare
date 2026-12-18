@@ -89,9 +89,34 @@ pub(crate) const UNRECOVERABLE_PREFIXES: &[&str] = &[
 pub(crate) const UNRECOVERABLE_AFTER_NAME: &[&str] =
     &[" overflowed Int", " would build", " result too long"];
 
+/// How the message of a broken contract line starts: a `requires` / `gerektirir` line the
+/// caller did not meet, an `ensures` / `sağlar` line the function itself broke. Such an error
+/// is a fault in the program, so neither `a else b` nor `try` takes it: it always reaches
+/// whoever runs the program. An error the program raises itself (`raise`) is a
+/// [`LangError::Raised`] and is never one of these, whatever its text says.
+pub(crate) const REQUIRES_FAILED: &str = "Requirement not met";
+/// See [`REQUIRES_FAILED`].
+pub(crate) const ENSURES_FAILED: &str = "Guarantee broken";
+
+/// How the error starts that stops one call made by `ahsare test` when it has run its step
+/// budget. Like a broken contract line, no handler in the program takes it.
+pub(crate) const TEST_BUDGET: &str = "Test step budget exceeded";
+
+/// Whether a message produced by the runtime itself reports a broken contract line (or the
+/// end of a test call's step budget): an error no `a else b` and no `try` takes.
+#[cold]
+#[inline(never)]
+pub(crate) fn contract_message(msg: &str) -> bool {
+    msg.starts_with(REQUIRES_FAILED)
+        || msg.starts_with(ENSURES_FAILED)
+        || msg.starts_with(TEST_BUDGET)
+}
+
 /// Whether a message produced by the runtime itself names an unrecoverable error.
+#[cold]
+#[inline(never)]
 pub(crate) fn unrecoverable_message(msg: &str) -> bool {
-    if UNRECOVERABLE_PREFIXES.iter().any(|p| msg.starts_with(p)) {
+    if UNRECOVERABLE_PREFIXES.iter().any(|p| msg.starts_with(p)) || contract_message(msg) {
         return true;
     }
     let Some(rest) = msg.strip_prefix('`') else {
@@ -109,7 +134,8 @@ impl LangError {
     /// Whether `a else b` turns this error into `b`. Errors the program raises are always
     /// recoverable, whatever their text says; the runtime's own errors are recoverable unless
     /// they are overflow, a limit, out of memory or a file error. Errors `try` cannot catch
-    /// (secret leaks, capability violations, parse errors) are never recoverable.
+    /// (secret leaks, capability violations, parse errors, broken contract lines) are never
+    /// recoverable.
     pub fn is_recoverable(&self) -> bool {
         match self {
             LangError::Raised(_)
@@ -188,25 +214,46 @@ thread_local! {
     /// (0: none). The innermost statement sets it and a handler that catches the error clears
     /// it, so after a failed run it names the line the uncaught error came from.
     static FAULT_LINE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Line of the `requires` line that just failed (0: none). The statements on that line are
+    /// the check itself, inside the called function; the fault is the caller's, so the first
+    /// statement on another line (the call) becomes the origin.
+    static CALLER_FAULT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Records `line` as the origin of the error being raised, unless one is recorded already.
+#[cold]
+#[inline(never)]
 pub(crate) fn note_fault(line: usize) {
     FAULT_LINE.with(|l| {
-        if l.get() == 0 {
+        if l.get() == 0 && CALLER_FAULT.with(std::cell::Cell::get) != line {
             l.set(line);
         }
     });
 }
 
-/// Forgets the recorded origin: the error was handled, or a new run starts.
-pub(crate) fn clear_fault() {
+/// A `requires` line on `line` failed: the origin of the error is the statement that made
+/// the call, not the line of the requirement.
+#[cold]
+#[inline(never)]
+pub(crate) fn blame_caller(line: usize) {
     FAULT_LINE.with(|l| l.set(0));
+    CALLER_FAULT.with(|l| l.set(line));
 }
 
-/// The recorded origin of the last uncaught error on this thread, if any.
+/// Forgets the recorded origin: the error was handled, or a new run starts.
+#[cold]
+#[inline(never)]
+pub(crate) fn clear_fault() {
+    FAULT_LINE.with(|l| l.set(0));
+    CALLER_FAULT.with(|l| l.set(0));
+}
+
+/// The recorded origin of the last uncaught error on this thread, if any. A requirement that
+/// failed in a function the host called itself has no calling statement: its own line stands.
 pub(crate) fn fault_line() -> Option<usize> {
-    Some(FAULT_LINE.with(std::cell::Cell::get)).filter(|l| *l > 0)
+    Some(FAULT_LINE.with(std::cell::Cell::get))
+        .filter(|l| *l > 0)
+        .or_else(|| Some(CALLER_FAULT.with(std::cell::Cell::get)).filter(|l| *l > 0))
 }
 
 /// The source excerpt lines of a diagnostic: the `-->` location and the marked line.

@@ -36,7 +36,7 @@ Keywords (English / Turkish):
 | `print` / `println` | `yaz` | `sync` | `eşzamanlı` |
 | `view` / `route` | `ekran` / `rota` | | |
 
-`try`/`dene`, `except`/`yakala` and `raise`/`fırlat` are contextual: they act as keywords only in statement position (`try:`, `raise expr`), so existing programs that use them as names keep working. So are `break`/`kır`, `continue`/`devam` and `pass`/`geç`, which are statements only when they stand alone.
+`try`/`dene`, `except`/`yakala` and `raise`/`fırlat` are contextual: they act as keywords only in statement position (`try:`, `raise expr`), so existing programs that use them as names keep working. So are `break`/`kır`, `continue`/`devam` and `pass`/`geç`, which are statements only when they stand alone, and the contract words of section 4: `requires`/`gerektirir`, `ensures`/`sağlar` and `example`/`örnek` at the head of a function, `result`/`sonuç` and `old`/`eski` inside an `ensures` line.
 
 ## 2. Values and types
 
@@ -312,6 +312,61 @@ for [acc, Square(3)]: "{type(it)} {it.rich}"
 # Square false
 ```
 
+### Contract lines
+
+A block function may start with lines that say what it needs and what it gives back. They stand at the head of the body, before its first statement, one condition per line:
+
+- `requires cond` / `gerektirir cond`: must hold when the function is called. It reads the parameters and the script's names.
+- `ensures cond` / `sağlar cond`: must hold when the function returns, on every way out. `result` / `sonuç` is the returned value; `old(expr)` / `eski(expr)` is the value `expr` had when the function was entered (for a list, map or record the function changes).
+- `example cond` / `örnek cond`: a call of the function with its expected answer. A normal run does not evaluate it; `ahsare test` does (§12). An `example` line may also stand at the top level of a file.
+
+```ahsare
+fn withdraw(balance: Int, amount: Int) -> Int:
+    requires amount > 0
+    requires amount <= balance
+    ensures result == balance - amount
+    example withdraw(100, 30) == 70
+    return balance - amount
+
+fn add_all(xs, extra):
+    ensures len(xs) == old(len(xs)) + len(extra)
+    for v in extra:
+        xs.push(v)
+
+print(withdraw(120, 20))
+items = [1]
+add_all(items, [2, 3])
+print(items)
+# output:
+# 100
+# [1, 2, 3]
+```
+
+A line that does not hold stops the program with a runtime error that names the function, the line as written, where it is written and the values it read:
+
+```text
+error: Requirement not met: `withdraw` requires amount <= balance (line 3); here amount = 500, balance = 120
+  --> bank.ahs:12
+```
+
+- `Requirement not met` is the caller's fault: the diagnostic points at the line of the call. `Guarantee broken` is the function's own fault: the diagnostic points at the `return` it left through.
+- Neither `try` nor `a else b` takes these errors: a broken contract is a mistake in the program, not a condition to recover from. (A function that wants to refuse bad input in a way the caller can handle uses `raise`.)
+- A call whose arguments are all written out as literals is checked before the program runs, when the function has no `uses` clause and its `requires` lines read only its parameters and call only built-in functions. `ahsare check` and `ahsare run` report it at the line of the call and nothing is executed:
+
+```ahsare-reject
+# contract
+fn withdraw(balance: Int, amount: Int) -> Int:
+    requires amount <= balance
+    return balance - amount
+
+print("start")
+print(withdraw(120, 500))
+```
+
+- The conditions are ordinary expressions and are evaluated on every call, so they cost what they compute: `requires len(xs) > 0` is cheap, `ensures result == sorted(xs)` sorts on every call. `ahsare run --no-contracts` and `ahsare build --no-contracts` leave every contract line out.
+- A method of a model may carry `requires` and `ensures` lines (`self.field` in them reads the record). One-line functions (`f(x) = ...`) have no head and take none.
+- The five words are not reserved. `requires`, `ensures` and `example` start a contract line only at the head of a function (or, for `example`, at the top level), and only when a condition follows the word; `requires = 3`, `example[0]`, `example in xs` and `print(result)` mean what they meant before. In a program that declares a function or a model named `requires`, `ensures` or `example`, that word is never a contract word. `result` and `old(...)` have their meaning only inside an `ensures` line; a parameter named `result` is hidden there. When the condition itself starts with a name that is also a word operator (`by`, `to`, `in`, `where`) followed by a value, write it in parentheses: `requires (by in [1, 2])`.
+
 ## 5. Built-in functions and methods
 
 Core: `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`, `json_decode_exact`, `even`, `odd`, `digits`, `type`, `csv`, `matmul` (also written `a @ b`).
@@ -488,6 +543,8 @@ for s in ["42", "-3", "abc"]:
 
 There is no exception type hierarchy and no `finally`. A runtime error inside a function called from the `try` body is caught too, and every value created up to the error is released (native binaries unwind with `setjmp`/`longjmp` and a root stack of live values; the sanitizer tests check that nothing leaks). `raise [1, 2]` is read as indexing a variable named `raise`; write `raise ([1, 2])` to raise a list literal.
 
+A broken contract line (§4, `Requirement not met` and `Guarantee broken`) is not taken by `try` or by `else`, like the limit errors.
+
 ## 10. Modules
 
 `import "path"` / `al "path"` at column 0 loads another file. The path is relative to the importing file; `.ahs` is added when it has no extension. An imported module may contain only `fn` and `model` declarations (plus its own imports); each file is loaded once however often it is imported, so cycles are harmless. Errors in a module are reported with that module's file and line, by `run`, `build`, `check` and `check --json` alike.
@@ -539,10 +596,19 @@ Imports work only for programs loaded from a file, not in the REPL.
 ## 12. Tooling contract
 
 - `ahsare run file.ahs` — interpreter; supports everything in this document. An uncaught error prints `error: message`, then `--> file:line` and the source line (the interpreter and the JIT; a native binary prints the `error:` line only), and a `= help:` line when the mistake has a known Ahsare spelling.
+- `ahsare run --no-contracts file.ahs` — the same without the contract lines of §4 (`ahsare build --no-contracts` for a native binary).
+- `ahsare test file.ahs [--json] [--seed N] [--calls N] [--steps N]` — checks the contract lines of a program by calling its functions; exit status 0 exactly when nothing failed.
+  - The program is started without output: its top-level statements run once, its entry function (`main`) is not called.
+  - Every `example` line is evaluated. One that does not hold is reported with both sides of its comparison (`left`, `right`), or with the error that stopped it.
+  - For every function with a `requires` or `ensures` line (methods excepted) the command looks for a **counterexample**: an input that meets every `requires` line and still breaks an `ensures` line (`kind: "guarantee"`), breaks a `requires` line of a function it calls (`"requirement"`) or stops with a runtime error (`"error"`). Input is made up from the parameter types (`Int`, `Float`, `Bool`, `String`, `List`, `Map`) and from the literal arguments the program itself passes to the function: edge values first (0, 1, -1, the empty text, the empty list, a list with one element, with a repeat, in falling order), then random ones from a fixed seed. An input that does not meet the `requires` lines is not called and is counted. A found input is cut down to a smaller one that still fails, and printed as a call that can be pasted into the program: `median([])`.
+  - A function's own `raise` is an answer, not a failure. A call stopped by the step budget (`--steps`, 200000 function entries and loop passes by default) or by a limit of the language is too large for a test call and is left out; a function none of whose calls came to an end is reported as failed.
+  - A function is skipped, with the reason, when it has a `uses` clause (the test never touches files), when a parameter is a record, a quantity or a secret, when a parameter has no type and no call in the program shows one, or when no made-up input met its `requires` lines.
+  - The same seed makes the same calls (`--seed`, 1 by default; `--calls`, 300 per function by default). No counterexample after those calls is evidence, not proof.
+  - `--json` prints one record (`kind: "test"`, `test_report_version` 1): `ok`, `seed`, the counts `failed`, `passed`, `skipped`, `examples[]` (`line`, `text`, `function`, `ok`, `left`, `right`, `error`) and `functions[]` (`name`, `line`, `status` of `ok`, `failed` or `skipped`, `calls`, `inputs_not_meeting_requires`, `raised`, `too_large_to_finish`, `counterexample` with `call`, `kind`, `message`, `line` and `note`, and `reason` when skipped); `file` on a line that belongs to an imported file.
 - `ahsare guide` — prints the one-page reference, [QUICK_REFERENCE.md](QUICK_REFERENCE.md).
 - `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr. Every `--jit` run first prints one machine-readable stderr line, `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`; `--require-jit` fails instead of falling back. `--no-return-value` leaves out the `Return value: ...` line, so stdout is exactly the program's output.
 - `ahsare profile` — the execution limits every engine enforces (below).
-- `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others use a small reference-counted C runtime. Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
+- `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others, and every program with contract lines, use a small reference-counted C runtime (`--jit` leaves a program with contract lines to the interpreter). Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
 - `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 6, `kind: "snapshot"`) for editors and AI agents:
   - `ok`, `counts` (`errors`, `warnings`), and `diagnostics[]` with `id`, `severity` (`error` or `warning`), `phase` (`parse`, `check` or `lint`), `symbol` (the enclosing function, `route <path>` or `<top>`), `kind`, `line`, `message` and `help`;
   - each `id` names one instance: kind, file, symbol and message, not the line, so it survives code moving; the same diagnostic repeated in one symbol gets `-2`, `-3`, ... in line order. Paths enter the id relative to the entry file's directory, so `main.ahs`, `proj/main.ahs`, an absolute path and the MCP tool give the same ids;
@@ -550,7 +616,7 @@ Imports work only for programs loaded from a file, not in the REPL.
   - what was checked: `completed_phases`, `truncated` (more independent errors exist than were listed) and `complete` (every phase ran to the end and nothing was cut);
   - warnings that never fail the check, reported with or without errors: `shadowed_it` (a nameless loop inside another one), `unused_assignment` (a name assigned and never read while a name one edit away is read) and `comment_after_value` (`total // count`, where `//` starts a comment and the division a Python reader sees is never done);
   - `help` names the Ahsare spelling when the error comes from another language's habit: `def`, `class`, `elif` variants, `True`/`None`, `.length`, `.strip()` and other method names that differ, `lambda`, `x++`, default parameters, `import name`, lower-case type names and the like;
-  - `declarations`, `limits` (the execution profile), `options` (`native`, `max_errors`), `report_id` (the identity of the findings: a hash of the version, file, phases and diagnostic ids, shared by two sources with the same diagnostics) and `source_id` (the identity of the source: a BLAKE3 hash of the entry file and every module it resolved, with paths relative to the entry directory; any edit, a comment included, changes it; `null` when an import could not be read);
+  - `declarations` (a function with contract lines lists them as written under `requires`, `ensures` and `examples`), `limits` (the execution profile), `options` (`native`, `max_errors`), `report_id` (the identity of the findings: a hash of the version, file, phases and diagnostic ids, shared by two sources with the same diagnostics) and `source_id` (the identity of the source: a BLAKE3 hash of the entry file and every module it resolved, with paths relative to the entry directory; any edit, a comment included, changes it; `null` when an import could not be read);
   - `native_build` only with `--native`, because that analysis runs the code generators; a quick check generates no code;
   - `--since old.json` prints a `kind: "diff"` report against a full report of the same file and report version; a diff, another file's report, an older report or other JSON is refused with an error. It carries `previous_report_id`, `report_id`, `previous_source_id`, `source_id`, `source_changed`, `ok`, `executed`, `complete`, `truncated`, `completed_phases`, `counts`, `suppressed`, the `unchanged` count and five lists:
     - `new`: diagnostics the old report did not have although it had checked that phase completely;
@@ -585,4 +651,4 @@ Every engine (interpreter, JIT, typed C backend, dynamic C runtime) enforces the
 
 ## 13. Not implemented
 
-A package registry (only local path dependencies exist), generics, closures/lambdas and functions as values, default and keyword arguments, user-defined methods, `finally`, reading standard input, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).
+A package registry (only local path dependencies exist), generics, closures/lambdas and functions as values, default and keyword arguments, user-defined methods, `finally`, contract lines on a whole model (invariants) and made-up records as `ahsare test` input, proofs of contract lines (they are checked by running), reading standard input, a standard I/O library beyond the built-ins above, concurrency, and everything in [VISION.md](VISION.md).

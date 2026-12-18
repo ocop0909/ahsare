@@ -1,8 +1,11 @@
 //! Indentation- and colon-driven recursive-descent parser for bilingual Ahsare.
 
 use crate::ast::*;
-use crate::desugar::{MethodDecl, SHOW_MARK};
-use crate::lexer::{lex_inline_expr, Keyword, StrPart, Token, TokenKind};
+use crate::desugar::{MethodDecl, ENSURES_MARK, REQUIRES_MARK, SHOW_MARK};
+use crate::lexer::{
+    lex_inline_expr, Keyword, StrPart, Token, TokenKind, ENSURES_WORDS, EXAMPLE_WORDS,
+    REQUIRES_WORDS,
+};
 use crate::stdlib;
 use crate::value::resolve_unit_name;
 use crate::LangError;
@@ -19,6 +22,11 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         loops: 0,
         methods: Vec::new(),
         last_fn_value: false,
+        fn_head: false,
+        fn_name: None,
+        plain_words: declared_contract_words(tokens),
+        examples: Vec::new(),
+        example_fns: Vec::new(),
     };
     parser
         .parse_program()
@@ -57,6 +65,123 @@ struct Parser<'a> {
     methods: Vec<MethodDecl>,
     /// Whether the last `fn` parsed was `fn name(...) = value`.
     last_fn_value: bool,
+    /// Whether the line being parsed is in the head of a function body, where contract lines
+    /// stand: no statement of the body has been parsed yet.
+    fn_head: bool,
+    /// The function whose body is being parsed.
+    fn_name: Option<String>,
+    /// Contract words the program declares as functions of its own: they stay ordinary names.
+    plain_words: Vec<String>,
+    /// The `example` lines met so far and the functions that evaluate them.
+    examples: Vec<ExampleDecl>,
+    example_fns: Vec<FnDecl>,
+}
+
+/// The kinds of contract line.
+#[derive(Clone, Copy, PartialEq)]
+enum ContractKind {
+    Requires,
+    Ensures,
+    Example,
+}
+
+/// Contract words (`requires`, `ensures`, `example` and their Turkish forms) that the program
+/// declares as functions (`fn example(x):`, `example(x) = ...`, a method) or as a model: there the word
+/// keeps its old meaning everywhere, so no program written before contract lines changes.
+fn declared_contract_words(tokens: &[Token]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        let TokenKind::Ident(word) = &t.kind else {
+            continue;
+        };
+        let is_word = REQUIRES_WORDS
+            .iter()
+            .chain(&ENSURES_WORDS)
+            .chain(&EXAMPLE_WORDS)
+            .any(|w| w == word);
+        if !is_word {
+            continue;
+        }
+        // A model of that name: `requires(1, 2)` builds a record there.
+        let after_model = i > 0 && matches!(tokens[i - 1].kind, TokenKind::Kw(Keyword::Model));
+        if after_model {
+            if !found.contains(word) {
+                found.push(word.clone());
+            }
+            continue;
+        }
+        if !matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::LParen)) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut j = i + 1;
+        let closed = loop {
+            match tokens.get(j).map(|t| &t.kind) {
+                Some(TokenKind::LParen | TokenKind::LBracket) => depth += 1,
+                Some(TokenKind::RParen | TokenKind::RBracket) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break true;
+                    }
+                }
+                Some(TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent)
+                | Some(TokenKind::Eof)
+                | None => break false,
+                _ => {}
+            }
+            j += 1;
+        };
+        let declares = closed
+            && matches!(
+                tokens.get(j + 1).map(|t| &t.kind),
+                Some(
+                    TokenKind::Eq
+                        | TokenKind::Colon
+                        | TokenKind::Arrow
+                        | TokenKind::Kw(Keyword::Uses)
+                )
+            );
+        if declares && !found.contains(word) {
+            found.push(word.clone());
+        }
+    }
+    found
+}
+
+/// The condition of a contract line as the program wrote it: the source lines `from..=to`
+/// without the leading word and without a comment at the end.
+fn contract_text(from: usize, to: usize, words: &[&str]) -> Option<String> {
+    let source = crate::lexer::last_source();
+    let mut text = String::new();
+    for line in source
+        .lines()
+        .skip(from.checked_sub(1)?)
+        .take(to.saturating_sub(from) + 1)
+    {
+        let mut quote = None;
+        let mut end = line.len();
+        let mut prev = ' ';
+        for (i, c) in line.char_indices() {
+            match quote {
+                Some(q) if c == q && prev != '\\' => quote = None,
+                Some(_) => {}
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None if c == '#' || (c == '/' && line[i..].starts_with("//")) => {
+                    end = i;
+                    break;
+                }
+                None => {}
+            }
+            prev = c;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(line[..end].trim());
+    }
+    let rest = words.iter().find_map(|w| text.strip_prefix(w))?;
+    rest.starts_with([' ', '(', '\t'])
+        .then(|| rest.trim().to_string())
 }
 
 /// Right-hand side of a multiple binding `a, b = ...`.
@@ -235,6 +360,11 @@ impl<'a> Parser<'a> {
                 TokenKind::Ident(_) if self.looks_like_fn_head() => {
                     functions.push(self.parse_fn_decl()?);
                 }
+                // `example f(2) == 4` at the top level: checked by `ahsare test`, never run
+                // by the program, so it is not one of the script's statements.
+                TokenKind::Ident(_) if self.contract_word() == Some(ContractKind::Example) => {
+                    self.parse_contract_line(ContractKind::Example)?;
+                }
                 TokenKind::Kw(Keyword::View) => {
                     views.push(self.parse_view_decl()?);
                 }
@@ -275,6 +405,8 @@ impl<'a> Parser<'a> {
             self.skip_newlines();
         }
 
+        // After the program's own functions: the first function stays the first.
+        functions.append(&mut self.example_fns);
         let mut program = Program {
             models,
             globals,
@@ -282,6 +414,8 @@ impl<'a> Parser<'a> {
             views,
             routes,
             top_stmts,
+            contracts: Vec::new(),
+            examples: std::mem::take(&mut self.examples),
         };
         crate::desugar::run(&mut program, std::mem::take(&mut self.methods))?;
         Ok(program)
@@ -618,7 +752,14 @@ impl<'a> Parser<'a> {
             }]
         } else {
             self.expect_kind(&TokenKind::Colon, ":")?;
-            self.parse_stmt_block()?
+            self.fn_head = true;
+            self.fn_name = Some(name.clone());
+            let body = self.parse_stmt_block();
+            self.fn_head = false;
+            self.fn_name = None;
+            let body = body?;
+            self.check_contract_lines(&name, &params, &body)?;
+            body
         };
 
         Ok(FnDecl {
@@ -629,6 +770,222 @@ impl<'a> Parser<'a> {
             body,
             line,
         })
+    }
+
+    /// The contract word the line starts with, if it is a contract line: the word, then the
+    /// start of a condition. Followed by anything else (`requires = 3`, `example[0]`,
+    /// `ensures + 1`) the word is the ordinary name it always was, and so it is everywhere
+    /// in a program that declares a function of that name.
+    fn contract_word(&self) -> Option<ContractKind> {
+        let TokenKind::Ident(word) = self.peek_kind() else {
+            return None;
+        };
+        let kind = if REQUIRES_WORDS.contains(&word.as_str()) {
+            ContractKind::Requires
+        } else if ENSURES_WORDS.contains(&word.as_str()) {
+            ContractKind::Ensures
+        } else if EXAMPLE_WORDS.contains(&word.as_str()) {
+            ContractKind::Example
+        } else {
+            return None;
+        };
+        if self.plain_words.contains(word) {
+            return None;
+        }
+        // A word operator after the name, with something to work on after it
+        // (`requires in xs`, `example not in xs`, `ensures by key`), is the expression it
+        // always was. With nothing to work on (`requires by > 0`) it is a name in a condition.
+        let word_operator = |kind: &TokenKind| {
+            matches!(kind, TokenKind::Ident(s) if matches!(
+                s.as_str(),
+                "in" | "içinde" | "to" | "ila" | "where" | "olan" | "by" | "göre"
+            ))
+        };
+        let operand = |kind: &TokenKind| {
+            matches!(
+                kind,
+                TokenKind::Ident(_)
+                    | TokenKind::Int(_)
+                    | TokenKind::Float(_)
+                    | TokenKind::Str(_)
+                    | TokenKind::LParen
+                    | TokenKind::LBracket
+                    | TokenKind::LBrace
+                    | TokenKind::Minus
+                    | TokenKind::Bang
+                    | TokenKind::Kw(Keyword::Not | Keyword::True | Keyword::False)
+            )
+        };
+        let negated = usize::from(matches!(self.peek_n(1), TokenKind::Kw(Keyword::Not)));
+        if word_operator(self.peek_n(1 + negated)) && operand(self.peek_n(2 + negated)) {
+            return None;
+        }
+        matches!(
+            self.peek_n(1),
+            TokenKind::Ident(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Str(_)
+                | TokenKind::LParen
+                | TokenKind::Bang
+                | TokenKind::Kw(Keyword::Not | Keyword::True | Keyword::False)
+        )
+        .then_some(kind)
+    }
+
+    /// `requires cond`, `ensures cond` or `example cond` on a line of its own. A requirement
+    /// or guarantee stays in the body as a marker call the last pass of `desugar` weaves in;
+    /// an example becomes a function of its own and leaves nothing behind.
+    fn parse_contract_line(&mut self, kind: ContractKind) -> Result<Vec<Stmt>, LangError> {
+        let line = self.line();
+        self.advance();
+        let cond = self.parse_expr()?;
+        let last = self.tokens[self.pos.saturating_sub(1)].line;
+        self.consume_newline_or_eof()?;
+        let words: &[&str] = match kind {
+            ContractKind::Requires => &REQUIRES_WORDS,
+            ContractKind::Ensures => &ENSURES_WORDS,
+            ContractKind::Example => &EXAMPLE_WORDS,
+        };
+        let text = contract_text(line, last, words)
+            .unwrap_or_else(|| format!("the condition on line {line}"));
+        let mark = match kind {
+            ContractKind::Requires => REQUIRES_MARK,
+            ContractKind::Ensures => ENSURES_MARK,
+            ContractKind::Example => {
+                self.add_example(cond, text, line);
+                return Ok(Vec::new());
+            }
+        };
+        Ok(vec![Stmt::Expr {
+            expr: Expr::Call {
+                name: mark.to_string(),
+                args: vec![cond, Expr::StrLit(text, line)],
+                line,
+            },
+            line,
+        }])
+    }
+
+    /// The function that evaluates an `example` line: `[holds]`, or `[holds, left, right]`
+    /// when the line compares two values, so a failure can show both.
+    fn add_example(&mut self, cond: Expr, text: String, line: usize) {
+        let fn_name = format!(
+            "{}{}",
+            crate::desugar::EXAMPLE_FN_PREFIX,
+            self.examples.len() + 1
+        );
+        let (op, body) = match cond {
+            Expr::Binary {
+                op: op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                left,
+                right,
+                ..
+            } => {
+                let (l, r) = ("__example_left".to_string(), "__example_right".to_string());
+                let side = |name: &String, value: Expr| Stmt::Let {
+                    name: name.clone(),
+                    ty: None,
+                    value,
+                    line,
+                };
+                let holds = Expr::Binary {
+                    op,
+                    left: Box::new(Expr::Var(l.clone(), line)),
+                    right: Box::new(Expr::Var(r.clone(), line)),
+                    line,
+                };
+                let all = Expr::ListLit(
+                    vec![
+                        holds,
+                        Expr::Var(l.clone(), line),
+                        Expr::Var(r.clone(), line),
+                    ],
+                    line,
+                );
+                (
+                    Some(op),
+                    vec![
+                        side(&l, *left),
+                        side(&r, *right),
+                        Stmt::Return {
+                            value: Some(all),
+                            line,
+                        },
+                    ],
+                )
+            }
+            other => (
+                None,
+                vec![Stmt::Return {
+                    value: Some(Expr::ListLit(vec![other], line)),
+                    line,
+                }],
+            ),
+        };
+        self.example_fns.push(FnDecl {
+            name: fn_name.clone(),
+            params: Vec::new(),
+            return_type: None,
+            // An example may call whatever the program's functions may.
+            capabilities: CapabilityMask(!0),
+            body,
+            line,
+        });
+        self.examples.push(ExampleDecl {
+            fn_name,
+            text,
+            line,
+            op,
+            of: self.fn_name.clone(),
+        });
+    }
+
+    /// What the parser can tell about the contract lines of one function.
+    fn check_contract_lines(
+        &self,
+        name: &str,
+        params: &[ParamDecl],
+        body: &[Stmt],
+    ) -> Result<(), LangError> {
+        let mark_of = |s: &Stmt| match s {
+            Stmt::Expr {
+                expr: Expr::Call { name, .. },
+                line,
+            } if name == REQUIRES_MARK || name == ENSURES_MARK => {
+                Some((name == ENSURES_MARK, *line))
+            }
+            _ => None,
+        };
+        let Some((_, first)) = body.iter().find_map(mark_of) else {
+            return Ok(());
+        };
+        if body.iter().all(|s| mark_of(s).is_some()) {
+            return Err(LangError::ParseError {
+                line: first,
+                msg: format!(
+                    "`{name}` has contract lines and no body: write the statements of the \
+                     function under them"
+                ),
+            });
+        }
+        let ensures = body.iter().filter_map(mark_of).find(|(e, _)| *e);
+        if let Some((_, line)) = ensures {
+            if let Some(p) = params
+                .iter()
+                .find(|p| p.name == "result" || p.name == "sonuç")
+            {
+                return Err(LangError::ParseError {
+                    line,
+                    msg: format!(
+                        "In an `ensures` / `sağlar` line `{0}` is the value `{name}` returns; \
+                         give the parameter `{0}` another name",
+                        p.name
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Body of `fn f(x) = ...`: one expression on the same line, or an indented case list
@@ -817,6 +1174,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt_line(&mut self) -> Result<Vec<Stmt>, LangError> {
+        if self.fn_head {
+            if let Some(kind) = self.contract_word() {
+                return self.parse_contract_line(kind);
+            }
+            self.fn_head = false;
+        }
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "try" || s == "dene")
             && matches!(self.peek_n(1), TokenKind::Colon)
         {
@@ -2316,6 +2679,11 @@ impl<'a> Parser<'a> {
                         loops: 0,
                         methods: Vec::new(),
                         last_fn_value: false,
+                        fn_head: false,
+                        fn_name: None,
+                        plain_words: Vec::new(),
+                        examples: Vec::new(),
+                        example_fns: Vec::new(),
                     };
                     if sub_parser.depth >= MAX_NESTING_DEPTH {
                         return Err(LangError::ParseError {
@@ -2370,6 +2738,11 @@ impl<'a> Parser<'a> {
             loops: 0,
             methods: Vec::new(),
             last_fn_value: false,
+            fn_head: false,
+            fn_name: None,
+            plain_words: Vec::new(),
+            examples: Vec::new(),
+            example_fns: Vec::new(),
         };
         if sub_parser.depth >= MAX_NESTING_DEPTH {
             return Err(LangError::ParseError {

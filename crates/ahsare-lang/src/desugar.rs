@@ -36,7 +36,512 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     lift_fallbacks(program);
     resolve_properties(program);
     resolve_shows(program, &value_dispatchers);
+    weave_contracts(program);
+    if STEPS_COUNTED.with(std::cell::Cell::get) {
+        count_steps(program);
+    }
     Ok(())
+}
+
+/// Name of the marker call the parser leaves for a `requires` / `gerektirir` line
+/// (`Call{REQUIRES_MARK, [condition, text]}`, a statement at the top of a function body);
+/// [`weave_contracts`] turns it into the check.
+pub(crate) const REQUIRES_MARK: &str = "__requires";
+/// The same for an `ensures` / `sağlar` line.
+pub(crate) const ENSURES_MARK: &str = "__ensures";
+/// Prefix of the functions that evaluate `example` lines.
+pub(crate) const EXAMPLE_FN_PREFIX: &str = "__example_";
+/// Prefix of the function that tells whether arguments meet every `requires` line of a
+/// function (`__pre_f(args)`); `ahsare test` asks it before it calls `f` with made-up input.
+pub(crate) const PRE_FN_PREFIX: &str = "__pre_";
+/// Most names a contract message shows with their values.
+const CONTRACT_NAMES_SHOWN: usize = 6;
+
+thread_local! {
+    /// Whether contract lines are left out of the programs parsed on this thread
+    /// (`ahsare run --no-contracts`).
+    static CONTRACTS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Chooses whether the programs parsed on this thread from now on check their contract
+/// lines (they do unless this is called with `false`).
+pub fn set_contracts_checked(checked: bool) {
+    CONTRACTS_OFF.with(|off| off.set(!checked));
+}
+
+thread_local! {
+    /// Whether the programs parsed on this thread count their steps (`ahsare test`).
+    static STEPS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Chooses whether the programs parsed on this thread from now on take one step from the
+/// budget of [`stdlib::FUEL_FN`] at every function entry and loop pass.
+pub(crate) fn set_steps_counted(counted: bool) {
+    STEPS_COUNTED.with(|c| c.set(counted));
+}
+
+/// Whether the compiler made this function: the program did not write it, so it is never the
+/// entry function and no report lists it.
+pub(crate) fn generated_fn(name: &str) -> bool {
+    name.starts_with(EXAMPLE_FN_PREFIX) || name.starts_with(PRE_FN_PREFIX)
+}
+
+/// Whether a function is a method or a lifted `else` branch: neither is called by name.
+pub(crate) fn hidden_fn(name: &str) -> bool {
+    name.starts_with("__m_") || name.starts_with(FALLBACK_FN_PREFIX)
+}
+
+/// The checks of a function's `requires` lines, as statements for the top of its body.
+/// `blamed` is false where there is no caller to point at.
+pub(crate) fn requires_checks(contract: &FnContract, shown_name: &str, blamed: bool) -> Vec<Stmt> {
+    contract
+        .requires
+        .iter()
+        .map(|r| {
+            let head = format!(
+                "{}: `{shown_name}` requires {} (line {})",
+                crate::error::REQUIRES_FAILED,
+                r.text,
+                r.line
+            );
+            let shown = names_read(&r.cond, &r.text)
+                .into_iter()
+                .map(|n| (n.clone(), Expr::Var(n, r.line)))
+                .collect();
+            let blame = if blamed { r.line } else { 0 };
+            contract_check(r.cond.clone(), head, blame, shown, r.line)
+        })
+        .collect()
+}
+
+/// Weaves the step counter of `ahsare test` into every function and loop body.
+fn count_steps(program: &mut Program) {
+    let step = |line: usize| Stmt::Expr {
+        expr: Expr::Call {
+            name: stdlib::FUEL_FN.to_string(),
+            args: Vec::new(),
+            line,
+        },
+        line,
+    };
+    walk_program_stmts(program, &mut |s| {
+        if let Stmt::While { body, line, .. } | Stmt::For { body, line, .. } = s {
+            body.insert(0, step(*line));
+        }
+    });
+    for f in &mut program.functions {
+        f.body.insert(0, step(f.line));
+    }
+}
+
+/// A function as a message names it: a method is `Model.method`.
+fn shown_fn_name(name: &str, models: &[ModelDecl]) -> String {
+    if let Some(rest) = name.strip_prefix("__m_") {
+        for m in models {
+            if let Some(method) = rest
+                .strip_prefix(m.name.as_str())
+                .and_then(|r| r.strip_prefix('_'))
+            {
+                return format!("{}.{method}", m.name);
+            }
+        }
+    }
+    name.to_string()
+}
+
+/// The names `cond` reads, in the order `text` mentions them.
+fn names_read(cond: &Expr, text: &str) -> Vec<String> {
+    let mut free = BTreeSet::new();
+    collect_free_vars(cond, &HashSet::new(), &mut free);
+    let mut names: Vec<String> = free.into_iter().collect();
+    names.sort_by_key(|n| text.find(n.as_str()).unwrap_or(usize::MAX));
+    names.truncate(CONTRACT_NAMES_SHOWN);
+    names
+}
+
+/// `if not cond: __contract(head, line, [names], [values])`.
+fn contract_check(
+    cond: Expr,
+    head: String,
+    blame: usize,
+    shown: Vec<(String, Expr)>,
+    line: usize,
+) -> Stmt {
+    let (names, values): (Vec<Expr>, Vec<Expr>) = shown
+        .into_iter()
+        .map(|(n, v)| (Expr::StrLit(n, line), v))
+        .unzip();
+    Stmt::If {
+        cond: Expr::Unary {
+            op: UnaryOp::Not,
+            expr: Box::new(cond),
+            line,
+        },
+        then_body: vec![Stmt::Expr {
+            expr: Expr::Call {
+                name: stdlib::CONTRACT_FN.to_string(),
+                args: vec![
+                    Expr::StrLit(head, line),
+                    Expr::IntLit(blame as i64, line),
+                    Expr::ListLit(names, line),
+                    Expr::ListLit(values, line),
+                ],
+                line,
+            },
+            line,
+        }],
+        else_body: Vec::new(),
+        line,
+    }
+}
+
+/// The text inside the `n`-th `old(` / `eski(` of an `ensures` line, with the call around it.
+fn old_text(text: &str, n: usize) -> Option<String> {
+    let mut starts: Vec<usize> = Vec::new();
+    for word in ["old(", "eski("] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(word) {
+            let at = from + at;
+            let alone = text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if alone {
+                starts.push(at);
+            }
+            from = at + word.len();
+        }
+    }
+    starts.sort_unstable();
+    let at = *starts.get(n)?;
+    let mut depth = 0usize;
+    for (i, c) in text[at..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(text[at..at + i + 1].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// One `ensures` line, ready to be checked wherever the function ends.
+struct Guarantee {
+    /// The condition; it reads the returned value as [`RESULT_SLOT`] and entry values as
+    /// hidden names.
+    cond: Expr,
+    head: String,
+    /// What the message shows: the name as written, and the hidden name that holds it.
+    shown: Vec<(String, String)>,
+}
+
+/// Stands for the returned value in a prepared guarantee, until an exit names its own.
+const RESULT_SLOT: &str = "__result";
+
+struct Exits<'a> {
+    guarantees: &'a [Guarantee],
+    count: usize,
+    fn_line: usize,
+}
+
+impl Exits<'_> {
+    /// The statements of one way out: the value is kept, every guarantee is checked, and the
+    /// function ends as it did (`ends` builds the last statement from the kept value).
+    fn leave(
+        &mut self,
+        value: Option<Expr>,
+        line: usize,
+        ends: Option<fn(Expr, usize) -> Stmt>,
+    ) -> Vec<Stmt> {
+        self.count += 1;
+        let slot = format!("{RESULT_SLOT}_{}", self.count);
+        let mut out = vec![Stmt::Let {
+            name: slot.clone(),
+            ty: None,
+            value: value.unwrap_or(Expr::UnitLit(line)),
+            line,
+        }];
+        for g in self.guarantees {
+            let mut cond = g.cond.clone();
+            walk_expr(&mut cond, &mut |e| {
+                if matches!(e, Expr::Var(n, _) if n == RESULT_SLOT) {
+                    *e = Expr::Var(slot.clone(), line);
+                }
+            });
+            let shown = g
+                .shown
+                .iter()
+                .map(|(name, hidden)| {
+                    let hidden = if hidden == RESULT_SLOT { &slot } else { hidden };
+                    (name.clone(), Expr::Var(hidden.clone(), line))
+                })
+                .collect();
+            out.push(contract_check(cond, g.head.clone(), 0, shown, line));
+        }
+        if let Some(ends) = ends {
+            out.push(ends(Expr::Var(slot, line), line));
+        }
+        out
+    }
+
+    /// Weaves the guarantees into every way out of `stmts`. `tail`: the block ends the
+    /// function, so its last expression is the returned value and running off its end
+    /// returns nothing.
+    fn weave(&mut self, stmts: &mut Vec<Stmt>, tail: bool) {
+        let mut i = 0;
+        while i < stmts.len() {
+            let last = i + 1 == stmts.len();
+            let replaced = match &mut stmts[i] {
+                Stmt::Return { value, line } => {
+                    let line = *line;
+                    Some(match value.take() {
+                        Some(v) => self.leave(
+                            Some(v),
+                            line,
+                            Some(|v, line| Stmt::Return {
+                                value: Some(v),
+                                line,
+                            }),
+                        ),
+                        None => self.leave(
+                            None,
+                            line,
+                            Some(|_, line| Stmt::Return { value: None, line }),
+                        ),
+                    })
+                }
+                Stmt::Expr { expr, line }
+                    if tail && last && !matches!(expr, Expr::Print { .. }) =>
+                {
+                    let line = *line;
+                    let value = std::mem::replace(expr, Expr::UnitLit(line));
+                    Some(self.leave(
+                        Some(value),
+                        line,
+                        Some(|v, line| Stmt::Expr { expr: v, line }),
+                    ))
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.weave(then_body, tail && last);
+                    self.weave(else_body, tail && last);
+                    None
+                }
+                Stmt::Try { body, handler, .. } => {
+                    self.weave(body, tail && last);
+                    self.weave(handler, tail && last);
+                    None
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    self.weave(body, false);
+                    None
+                }
+                _ => None,
+            };
+            match replaced {
+                Some(new) => {
+                    let n = new.len();
+                    stmts.splice(i..=i, new);
+                    i += n;
+                }
+                None => i += 1,
+            }
+        }
+        if !tail {
+            return;
+        }
+        // Running off the end of the block returns nothing.
+        let ended = match stmts.last() {
+            Some(Stmt::Return { .. } | Stmt::Raise { .. } | Stmt::If { .. } | Stmt::Try { .. }) => {
+                true
+            }
+            Some(Stmt::Expr {
+                expr: Expr::Var(name, _),
+                ..
+            }) => name.starts_with(RESULT_SLOT),
+            _ => false,
+        };
+        if !ended {
+            let line = stmts.last().map_or(self.fn_line, Stmt::line);
+            let checks = self.leave(None, line, None);
+            stmts.extend(checks);
+        }
+    }
+}
+
+/// Turns the contract lines of every function into checks: a `requires` line is tested when
+/// the function is entered, an `ensures` line wherever it ends (`result` is the value it
+/// returns, `old(x)` the value `x` had on entry). A failed check calls
+/// [`stdlib::CONTRACT_FN`], whose error no handler takes. With checks switched off the lines
+/// are dropped. Either way the lines are recorded in [`Program::contracts`].
+fn weave_contracts(program: &mut Program) {
+    let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
+    let mut contracts = Vec::new();
+    let mut pre_fns = Vec::new();
+    for f in &mut program.functions {
+        let marked = |s: &Stmt| {
+            matches!(s, Stmt::Expr { expr: Expr::Call { name, .. }, .. }
+                if name == REQUIRES_MARK || name == ENSURES_MARK)
+        };
+        if !f.body.iter().any(marked) {
+            continue;
+        }
+        let mut contract = FnContract {
+            fn_name: f.name.clone(),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+        };
+        let mut body = Vec::with_capacity(f.body.len());
+        for s in std::mem::take(&mut f.body) {
+            match s {
+                Stmt::Expr {
+                    expr: Expr::Call { name, mut args, .. },
+                    line,
+                } if name == REQUIRES_MARK || name == ENSURES_MARK => {
+                    let text = match args.pop() {
+                        Some(Expr::StrLit(text, _)) => text,
+                        _ => String::new(),
+                    };
+                    let cond = args.pop().unwrap_or(Expr::BoolLit(true, line));
+                    let entry = ContractLine { cond, text, line };
+                    if name == REQUIRES_MARK {
+                        contract.requires.push(entry);
+                    } else {
+                        contract.ensures.push(entry);
+                    }
+                }
+                other => body.push(other),
+            }
+        }
+        f.body = body;
+        if !checked {
+            contracts.push(contract);
+            continue;
+        }
+        let shown_name = shown_fn_name(&f.name, &program.models);
+        let mut entry: Vec<Stmt> = requires_checks(&contract, &shown_name, true);
+        let mut guarantees = Vec::new();
+        let mut olds = 0usize;
+        for g in &contract.ensures {
+            let mut cond = g.cond.clone();
+            let mut hidden_names: Vec<(String, String)> = Vec::new();
+            let mut result_word = None;
+            let mut seen_here = 0usize;
+            walk_expr(&mut cond, &mut |e| match e {
+                Expr::Call { name, args, line }
+                    if (name == "old" || name == "eski") && args.len() == 1 =>
+                {
+                    let line = *line;
+                    olds += 1;
+                    let hidden = format!("__old_{olds}");
+                    let value = args.pop().unwrap_or(Expr::UnitLit(line));
+                    let label =
+                        old_text(&g.text, seen_here).unwrap_or_else(|| "old(..)".to_string());
+                    seen_here += 1;
+                    entry.push(Stmt::Let {
+                        name: hidden.clone(),
+                        ty: None,
+                        value,
+                        line: g.line,
+                    });
+                    hidden_names.push((hidden.clone(), label));
+                    *e = Expr::Var(hidden, line);
+                }
+                Expr::Var(name, _) if name == "result" || name == "sonuç" => {
+                    result_word = Some(name.clone());
+                    *name = RESULT_SLOT.to_string();
+                }
+                _ => {}
+            });
+            if let Some(word) = result_word {
+                hidden_names.push((RESULT_SLOT.to_string(), word));
+            }
+            // What the message shows, in the order the line mentions it.
+            let mut free = BTreeSet::new();
+            collect_free_vars(&cond, &HashSet::new(), &mut free);
+            let mut shown: Vec<(String, String)> = free
+                .into_iter()
+                .map(|hidden| {
+                    let name = hidden_names
+                        .iter()
+                        .find(|(h, _)| *h == hidden)
+                        .map_or_else(|| hidden.clone(), |(_, label)| label.clone());
+                    (name, hidden)
+                })
+                .collect();
+            shown.sort_by_key(|(name, _)| g.text.find(name.as_str()).unwrap_or(usize::MAX));
+            shown.truncate(CONTRACT_NAMES_SHOWN);
+            guarantees.push(Guarantee {
+                cond,
+                head: format!(
+                    "{}: `{shown_name}` ensures {} (line {})",
+                    crate::error::ENSURES_FAILED,
+                    g.text,
+                    g.line
+                ),
+                shown,
+            });
+        }
+        if !guarantees.is_empty() {
+            Exits {
+                guarantees: &guarantees,
+                count: 0,
+                fn_line: f.line,
+            }
+            .weave(&mut f.body, true);
+        }
+        entry.append(&mut f.body);
+        f.body = entry;
+        if !contract.requires.is_empty() && !hidden_fn(&f.name) {
+            let line = f.line;
+            let mut pre_body: Vec<Stmt> = contract
+                .requires
+                .iter()
+                .map(|r| Stmt::If {
+                    cond: Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(r.cond.clone()),
+                        line: r.line,
+                    },
+                    then_body: vec![Stmt::Return {
+                        value: Some(Expr::BoolLit(false, r.line)),
+                        line: r.line,
+                    }],
+                    else_body: Vec::new(),
+                    line: r.line,
+                })
+                .collect();
+            pre_body.push(Stmt::Return {
+                value: Some(Expr::BoolLit(true, line)),
+                line,
+            });
+            pre_fns.push(FnDecl {
+                name: format!("{PRE_FN_PREFIX}{}", f.name),
+                params: f.params.clone(),
+                return_type: None,
+                capabilities: f.capabilities,
+                body: pre_body,
+                line,
+            });
+        }
+        contracts.push(contract);
+    }
+    program.functions.extend(pre_fns);
+    program.contracts = contracts;
+    if !checked {
+        // `example` lines are for `ahsare test`; with the checks off nothing is left of them.
+        program
+            .functions
+            .retain(|f| !f.name.starts_with(EXAMPLE_FN_PREFIX));
+    }
 }
 
 /// Built-in functions whose result a call line shows (pure library functions). Effects are not
@@ -371,7 +876,7 @@ fn resolve_properties(program: &mut Program) {
 }
 
 /// Applies `f` to every expression of the program, children before parents.
-fn walk_program_exprs(program: &mut Program, f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn walk_program_exprs(program: &mut Program, f: &mut dyn FnMut(&mut Expr)) {
     for m in &mut program.models {
         for field in &mut m.fields {
             if let Some(d) = &mut field.default {
