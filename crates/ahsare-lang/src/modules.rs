@@ -1004,9 +1004,36 @@ impl SourceBundle {
         format!("{head}\n{location}{tail}")
     }
 
+    /// The message of a broken contract line names that line (`... (line N); here ...`):
+    /// in a program with imports `N` becomes the line in its own file.
+    fn contract_line(&self, msg: &str) -> String {
+        let bare = msg.strip_prefix("Runtime error: ").unwrap_or(msg);
+        if self.segments.len() == 1 || !crate::error::contract_message(bare) {
+            return msg.to_string();
+        }
+        let head_len = msg.find("; here").unwrap_or(msg.len());
+        let Some(at) = msg[..head_len].rfind(" (line ") else {
+            return msg.to_string();
+        };
+        let digits = &msg[at + 7..head_len];
+        let Some(n) = digits
+            .strip_suffix(')')
+            .and_then(|d| d.parse::<usize>().ok())
+        else {
+            return msg.to_string();
+        };
+        let (file, local) = self.locate(n);
+        let place = if file == self.entry() {
+            format!("line {local}")
+        } else {
+            format!("{file}:{local}")
+        };
+        format!("{} ({place}){}", &msg[..at], &msg[head_len..])
+    }
+
     /// Rewrites a leading `line N:` of a message to `file:line:` when `N` is in a module.
     pub fn relocate_message(&self, msg: &str) -> String {
-        let msg = self.demangle(msg);
+        let msg = self.contract_line(&self.demangle(msg));
         let msg = msg.as_str();
         let Some(rest) = msg.strip_prefix("line ") else {
             return msg.to_string();

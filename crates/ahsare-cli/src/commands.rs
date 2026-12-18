@@ -42,14 +42,17 @@ pub fn print_help() {
     println!("Usage:");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
     println!(
-        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
+        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           --no-contracts: leave the `requires` / `ensures` lines unchecked.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
     );
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
                                            --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)"
     );
     println!(
-        "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)"
+        "  ahsare test <file.ahs> [--json] [--seed N] [--calls N]\n                                           Run the `example` lines, then look for input that breaks a\n                                           function with `requires` / `ensures` lines (a counterexample)"
+    );
+    println!(
+        "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)\n                                           (--no-contracts: without the contract checks)"
     );
     println!(
         "  ahsare trace <file.ahs>                  Execute with call-tree & microsecond profiling"
@@ -161,14 +164,59 @@ fn format_opt_metric(val: Option<f64>) -> String {
 pub fn cmd_check(file_path: &str) -> Result<()> {
     let bundle = load_program(file_path)?;
     let source = bundle.source.as_str();
-    let interp = AhsareInterpreter::from_source(source)
-        .map_err(|e| CliError::Diagnostic(bundle.format_diagnostic(&e)))?;
+    let interp = AhsareInterpreter::from_source(source).map_err(|e| {
+        // A broken contract line is the one checker error whose message does not carry its
+        // line; every other diagnostic of this command stays as it was.
+        let line = match &e {
+            ahsare_lang::LangError::RuntimeError(m) if m.starts_with("Requirement not met") => {
+                ahsare_lang::last_error_line()
+            }
+            _ => None,
+        };
+        CliError::Diagnostic(bundle.format_diagnostic_at(&e, line))
+    })?;
     let sem_hex = interp.semantic_hash().to_hex();
     let module = interp.lower_to_binary_ast("check_mod");
 
     println!("Check passed for '{file_path}'");
     println!("  Semantic Hash: 0x{sem_hex}");
     println!("  Functions: {}", module.functions.len());
+    Ok(())
+}
+
+/// `ahsare test`: runs the program's `example` lines and looks for a counterexample of every
+/// function with `requires` or `ensures` lines (see [`ahsare_lang::test_source`]). The report
+/// goes to stdout; the exit status is 1 when something failed or the program did not start.
+pub fn cmd_test(file_path: &str, opts: &ahsare_lang::TestOptions, json: bool) -> Result<()> {
+    let bundle = load_program(file_path)?;
+    let mut report = ahsare_lang::test_source(&bundle.source, opts);
+    report.relocate(&bundle);
+    if json {
+        let mut out = report.to_json();
+        out["file"] = serde_json::json!(file_path);
+        if let Some((e, line)) = &report.error {
+            let (file, local) = line.map_or((bundle.entry(), 0), |l| bundle.locate(l));
+            out["error"] = serde_json::json!({
+                "message": bundle.format_diagnostic_at(e, *line).lines().next().unwrap_or_default(),
+                "file": file,
+                "line": local,
+            });
+        }
+        let text = serde_json::to_string_pretty(&out)
+            .map_err(|e| CliError::InvalidArgs(format!("cannot encode the test report: {e}")))?;
+        println!("{text}");
+        if !report.ok() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if let Some((e, line)) = &report.error {
+        return Err(CliError::Diagnostic(bundle.format_diagnostic_at(e, *line)));
+    }
+    print!("{}", report.to_text());
+    if !report.ok() {
+        std::process::exit(1);
+    }
     Ok(())
 }
 

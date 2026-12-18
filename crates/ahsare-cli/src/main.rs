@@ -68,6 +68,7 @@ fn cli_main() {
                         require_jit = true;
                     }
                     "--no-return-value" => show_return = false,
+                    "--no-contracts" => ahsare_lang::set_contracts_checked(false),
                     other if file.is_none() => file = Some(other),
                     other => {
                         eprintln!("Error: Unexpected argument '{other}' for 'run'");
@@ -270,6 +271,10 @@ fn cli_main() {
                             std::process::exit(1);
                         }
                     }
+                    "--no-contracts" => {
+                        ahsare_lang::set_contracts_checked(false);
+                        i += 1;
+                    }
                     other => {
                         if file_path.is_none() {
                             file_path = Some(other.to_string());
@@ -298,6 +303,49 @@ fn cli_main() {
                 }
             };
             commands::cmd_build(&file, &out)
+        }
+        "test" => {
+            let mut json = false;
+            let mut opts = ahsare_lang::TestOptions::default();
+            let mut file = None;
+            let mut i = 2;
+            while i < args.len() {
+                let number = |i: usize| -> u64 {
+                    match args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                        Some(n) if n >= 1 => n,
+                        _ => {
+                            eprintln!("Error: '{}' needs an integer >= 1", args[i]);
+                            std::process::exit(1);
+                        }
+                    }
+                };
+                match args[i].as_str() {
+                    "--json" => json = true,
+                    "--seed" => {
+                        opts.seed = number(i);
+                        i += 1;
+                    }
+                    "--calls" => {
+                        opts.calls = number(i) as usize;
+                        i += 1;
+                    }
+                    "--steps" => {
+                        opts.steps = number(i);
+                        i += 1;
+                    }
+                    other if file.is_none() => file = Some(other.to_string()),
+                    other => {
+                        eprintln!("Error: Unexpected argument '{other}' for 'test'");
+                        std::process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            let file = match file {
+                Some(f) => f,
+                None => require_arg(&args, args.len(), "test", "<file.ahs> [--json]").to_string(),
+            };
+            commands::cmd_test(&file, &opts, json)
         }
         "trace" => {
             let file = require_arg(&args, 2, "trace", "<file.ahs>");

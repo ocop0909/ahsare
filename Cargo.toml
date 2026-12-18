@@ -39,3 +39,10 @@ ahsare-ai-dsl = { path = "crates/ahsare-ai-dsl" }
 ahsare-gpu = { path = "crates/ahsare-gpu" }
 ahsare-safetensors = { path = "crates/ahsare-safetensors" }
 ahsare-mcp = { path = "crates/ahsare-mcp" }
+
+# The interpreter's main loop is one large function, and how fast it runs depends on what the
+# compiler inlines into it. With the default sixteen units that changed whenever unrelated code
+# was added to the crate (docs/DESIGN_V10.md measured 15% on one loop program). One unit keeps
+# the loop's machine code independent of how the rest of the crate is split.
+[profile.release.package.ahsare-lang]
+codegen-units = 1

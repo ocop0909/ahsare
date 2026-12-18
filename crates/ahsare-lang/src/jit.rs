@@ -1806,7 +1806,7 @@ fn compile(prog: &Program) -> R<Compiled<'_>> {
     let first = prog
         .functions
         .first()
-        .filter(|f| f.params.is_empty())
+        .filter(|f| f.params.is_empty() && !crate::desugar::generated_fn(&f.name))
         .map(|_| 0);
 
     let mut flags = settings::builder();

@@ -57,6 +57,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("type", &[1]),
     (stdlib::UNPACK_FN, &[2]),
     (stdlib::PAIRS_FN, &[1]),
+    (stdlib::CONTRACT_FN, &[4]),
+    (stdlib::FUEL_FN, &[0]),
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
@@ -209,7 +211,13 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
                 .join(", ")
         };
         let sig = format!("static AV {}({params})", fn_ident(&f.name));
-        let _ = writeln!(fn_protos, "{sig};");
+        // The generated functions of contract lines are called only by `ahsare test`.
+        if crate::desugar::generated_fn(&f.name) {
+            let proto = sig.replacen("static ", "AHS_FN ", 1);
+            let _ = writeln!(fn_protos, "{proto};");
+        } else {
+            let _ = writeln!(fn_protos, "{sig};");
+        }
         em.emit_function(f, &sig)?;
         fn_defs.push_str(&std::mem::take(&mut em.out));
     }
@@ -786,7 +794,7 @@ impl<'p> Emitter<'p> {
         if let Some(name) = entry {
             self.line(&format!("ahs_release({}());", fn_ident(&name)));
         } else if let Some(first) = self.program.functions.first() {
-            if first.params.is_empty() {
+            if first.params.is_empty() && !crate::desugar::generated_fn(&first.name) {
                 self.line(&format!(
                     "if (!ahs_any_output) ahs_release({}());",
                     fn_ident(&first.name)
@@ -1560,6 +1568,9 @@ impl<'p> Emitter<'p> {
             ("pow" | stdlib::POW_FN, 2) => format!("ahs_f_pow({joined})"),
             ("fmt" | stdlib::FMT_FN, 2) => format!("ahs_f_fmt({joined})"),
             (stdlib::BY_FN, 1) => format!("ahs_f_by({joined})"),
+            (stdlib::CONTRACT_FN, 4) => format!("ahs_f_contract({joined})"),
+            // Only `ahsare test` weaves it, and that command runs on the interpreter.
+            (stdlib::FUEL_FN, 0) => "ahs_unit()".to_string(),
             ("lcm", 2) => format!("ahs_f_gcd_lcm({joined}, 1)"),
             ("min", 1) => format!("ahs_f_min_max1({joined}, 1)"),
             ("max", 1) => format!("ahs_f_min_max1({joined}, 0)"),

@@ -47,7 +47,78 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     UNPACK_FN,
     PAIRS_FN,
     POW_FN,
+    CONTRACT_FN,
+    FUEL_FN,
 ];
+
+/// Internal name of the call `ahsare test` weaves into every function and loop body, so one
+/// call it makes cannot run without end: each execution takes one step from the budget.
+/// No other command weaves it; outside a test call the budget has no end.
+pub(crate) const FUEL_FN: &str = "__fuel";
+
+thread_local! {
+    static FUEL: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// Sets how many steps the calls on this thread may still take (see [`FUEL_FN`]).
+pub(crate) fn set_fuel(steps: u64) {
+    FUEL.with(|f| f.set(steps));
+}
+
+fn take_fuel() -> Result<(), LangError> {
+    FUEL.with(|f| match f.get() {
+        0 => Err(LangError::RuntimeError(
+            crate::error::TEST_BUDGET.to_string(),
+        )),
+        n => {
+            f.set(n - 1);
+            Ok(())
+        }
+    })
+}
+
+/// Internal name of the call a broken contract line makes (`requires` / `ensures`): it gets
+/// the head of the message, the line of a requirement (0 for a guarantee), the names the
+/// condition reads and their values, and always fails.
+pub(crate) const CONTRACT_FN: &str = "__contract";
+
+/// Longest value a contract message shows, in characters.
+pub(crate) const CONTRACT_VALUE_CHARS: usize = 60;
+
+/// A value as a contract message shows it: text in quotes, a secret hidden, a long value cut.
+pub(crate) fn brief(value: &Value) -> String {
+    let text = match value {
+        _ if value.contains_secret() => "<secret>".to_string(),
+        Value::Str(s) => format!("{s:?}"),
+        other => other.to_string(),
+    };
+    if text.chars().count() <= CONTRACT_VALUE_CHARS {
+        return text;
+    }
+    let mut cut: String = text.chars().take(CONTRACT_VALUE_CHARS - 3).collect();
+    cut.push_str("...");
+    cut
+}
+
+/// The error of a broken contract line (the arguments of [`CONTRACT_FN`]).
+fn contract_failed(args: &[Value]) -> LangError {
+    let mut msg = match args.first() {
+        Some(Value::Str(head)) => head.to_string(),
+        _ => crate::error::ENSURES_FAILED.to_string(),
+    };
+    if let Some(Value::Int(line)) = args.get(1) {
+        if *line > 0 {
+            crate::error::blame_caller(*line as usize);
+        }
+    }
+    if let (Some(Value::List(names)), Some(Value::List(values))) = (args.get(2), args.get(3)) {
+        for (i, (name, value)) in names.iter().zip(values.iter()).enumerate() {
+            msg.push_str(if i == 0 { "; here " } else { ", " });
+            msg.push_str(&format!("{name} = {}", brief(value)));
+        }
+    }
+    err(msg)
+}
 
 /// Internal name the parser gives `a ** b`, so a program's own `pow` never changes the
 /// operator.
@@ -943,6 +1014,12 @@ pub(crate) fn call_function_checked(
         return Ok(None);
     }
     // Unpacking only checks the list's length; secret elements pass through still sealed.
+    if name == CONTRACT_FN {
+        return Err(contract_failed(args));
+    }
+    if name == FUEL_FN {
+        return take_fuel().map(|()| Some(Value::Unit));
+    }
     if may_hold_secrets && name != UNPACK_FN {
         let all: Vec<&Value> = args.iter().collect();
         reject_secrets(name, &all)?;

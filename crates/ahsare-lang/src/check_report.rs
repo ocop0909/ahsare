@@ -92,6 +92,12 @@ fn classify(err: &LangError) -> (&'static str, &'static str, Option<usize>) {
             "declare the name before use or fix its spelling",
             None,
         ),
+        // A call with written-out arguments that a `requires` line of its function rules out.
+        LangError::RuntimeError(m) if crate::error::contract_message(m) => (
+            "contract",
+            "the call does not meet a `requires` line of the function it calls",
+            None,
+        ),
         LangError::RuntimeError(_) | LangError::Raised(_) => ("semantic", "see the message", None),
     }
 }
@@ -113,8 +119,9 @@ fn declarations(program: &Program) -> Json {
     let functions: Vec<Json> = program
         .functions
         .iter()
+        .filter(|f| !crate::desugar::generated_fn(&f.name))
         .map(|f| {
-            json!({
+            let mut decl = json!({
                 "name": f.name,
                 "line": f.line,
                 "params": f.params.iter().map(|p| json!({
@@ -123,7 +130,29 @@ fn declarations(program: &Program) -> Json {
                 })).collect::<Vec<_>>(),
                 "returns": opt_type(f.return_type.as_ref()),
                 "uses": f.capabilities.names(),
-            })
+            });
+            // The contract lines, as written; a function without any has no such keys.
+            if let Some(c) = program.contracts.iter().find(|c| c.fn_name == f.name) {
+                let texts = |lines: &[crate::ast::ContractLine]| {
+                    lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>()
+                };
+                if !c.requires.is_empty() {
+                    decl["requires"] = json!(texts(&c.requires));
+                }
+                if !c.ensures.is_empty() {
+                    decl["ensures"] = json!(texts(&c.ensures));
+                }
+            }
+            let examples: Vec<&str> = program
+                .examples
+                .iter()
+                .filter(|e| e.of.as_deref() == Some(f.name.as_str()))
+                .map(|e| e.text.as_str())
+                .collect();
+            if !examples.is_empty() {
+                decl["examples"] = json!(examples);
+            }
+            decl
         })
         .collect();
     let models: Vec<Json> = program
@@ -212,6 +241,7 @@ pub fn capabilities(commit: &str) -> Json {
         "commit": commit,
         "check_report_version": CHECK_REPORT_VERSION,
         "verify_report_version": VERIFY_REPORT_VERSION,
+        "test_report_version": crate::TEST_REPORT_VERSION,
         "check_report_kinds": ["snapshot", "diff"],
         "engines": {
             "interpreter": { "available": true, "scope": "every program" },
@@ -230,6 +260,7 @@ pub fn capabilities(commit: &str) -> Json {
             "integer_division": "truncates toward zero (-5 / 2 == -2; Python's // gives -3)",
             "implicit_print": "a bare expression statement prints its value",
             "else": "`a else b` recovers from value errors and raise, never from overflow or limit errors",
+            "contracts": "a broken `requires` or `ensures` line of a function stops the program; neither `try` nor `else` takes it",
         },
     })
 }

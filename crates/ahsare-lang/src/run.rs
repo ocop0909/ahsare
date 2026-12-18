@@ -40,7 +40,7 @@ pub fn run_source(source: &str) -> ProgramRun {
         module
             .functions
             .first()
-            .filter(|f| f.params.is_empty())
+            .filter(|f| f.params.is_empty() && !crate::desugar::generated_fn(&f.name))
             .map(|f| f.name.clone())
     } else {
         None

@@ -61,6 +61,13 @@ try:
 except e:
     "caught: {e}"
 
+fn clamp(x: Int, lo: Int, hi: Int) -> Int:
+    requires lo <= hi           # the caller's duty; a call that breaks it stops the program
+    ensures result >= lo and result <= hi   # this function's duty, checked on every return
+    example clamp(9, 0, 5) == 5 # run by `ahsare test`, which also hunts for an input that breaks `ensures`
+    return min(max(x, lo), hi)
+clamp(-3, 0, 5)
+
 model Point(x, y)               # a record
 p = Point(3, 4)
 p.x = 10
@@ -89,6 +96,7 @@ d = json_decode('{"id": 7, "tags": ["a", "b"], "gone": null}')  # '...' has no {
 # 43 42 3.14 3 4 3
 # no result
 # caught: bad input
+# 0
 # 14 Point Float String
 # 8 2 true ["a","b"]
 ```
@@ -130,7 +138,16 @@ Functions have no default arguments and are not values. A function that changes 
 ```text
 ahsare check file.ahs --json    # every error at once, with a `help` field for each
 ahsare run file.ahs             # an uncaught error names its line
+ahsare test file.ahs            # runs `example` lines and looks for inputs that break `ensures` lines
 ahsare fmt file.ahs             # canonical layout
 ```
 
 When a name or spelling from another language is used, the error says what Ahsare writes instead.
+
+## Contract lines
+
+- At the head of a block function, before its first statement: `requires cond` (what a caller must pass), `ensures cond` (what comes back; `result` is the returned value, `old(expr)` the value on entry), `example f(1) == 2` (a known answer).
+- A broken line stops the program and names the function, the line and the values: ``Requirement not met: `clamp` requires lo <= hi (line 2); here lo = 5, hi = 0``. `try` and `else` do not take it. `Requirement not met` means: fix the call. `Guarantee broken` means: fix the function.
+- A call with written-out arguments that breaks a `requires` line is reported by `ahsare check` before anything runs.
+- `ahsare test file.ahs` prints the input that breaks a function, as a call to paste: `median([])`. Give parameters a type (`xs: List`, `n: Int`) so it can make input up.
+- There is no `assert`: write a `requires` or `ensures` line, or `if not ok: raise "message"` in the middle of a function.

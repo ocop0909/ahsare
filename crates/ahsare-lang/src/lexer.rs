@@ -113,7 +113,40 @@ fn is_division_tail(rest: &str) -> bool {
 
 /// Tokenizes Ahsare source code with Python-style indentation tracking.
 pub fn lex(src: &str) -> Result<Vec<Token>, LangError> {
+    LAST_SOURCE.with(|last| {
+        let keep = CONTRACT_WORDS.iter().any(|w| src.contains(w));
+        *last.borrow_mut() = std::rc::Rc::from(if keep { src } else { "" });
+    });
     lex_with_base_line(src, 1, true)
+}
+
+/// The words that start a contract line (`requires x > 0`) or an example line, English then
+/// Turkish. They are ordinary names everywhere else.
+pub(crate) const REQUIRES_WORDS: [&str; 2] = ["requires", "gerektirir"];
+/// See [`REQUIRES_WORDS`].
+pub(crate) const ENSURES_WORDS: [&str; 2] = ["ensures", "sağlar"];
+/// See [`REQUIRES_WORDS`].
+pub(crate) const EXAMPLE_WORDS: [&str; 2] = ["example", "örnek"];
+const CONTRACT_WORDS: [&str; 6] = [
+    "requires",
+    "gerektirir",
+    "ensures",
+    "sağlar",
+    "example",
+    "örnek",
+];
+
+thread_local! {
+    /// The text of the program lexed last on this thread, kept when it has a contract word:
+    /// the message of a broken contract line quotes the condition as it was written, and a
+    /// token only knows its line.
+    static LAST_SOURCE: std::cell::RefCell<std::rc::Rc<str>> =
+        std::cell::RefCell::new(std::rc::Rc::from(""));
+}
+
+/// The program [`lex`] saw last on this thread (empty when it has no contract word).
+pub(crate) fn last_source() -> std::rc::Rc<str> {
+    LAST_SOURCE.with(|last| last.borrow().clone())
 }
 
 /// Tokenizes an inline expression snippet (e.g. inside `{...}` interpolation) without indentation tokens.

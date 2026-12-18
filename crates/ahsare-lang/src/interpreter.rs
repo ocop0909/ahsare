@@ -139,6 +139,23 @@ impl AhsareInterpreter {
         Self::from_source_internal(src, false)
     }
 
+    /// An interpreter for a program that is already parsed and checked.
+    pub(crate) fn from_program(program: Program) -> Result<Self, LangError> {
+        let mut interp = Self::empty(false);
+        interp.start(program)?;
+        Ok(interp)
+    }
+
+    /// Forgets the lines printed so far.
+    pub(crate) fn clear_logs(&mut self) {
+        self.logs.clear();
+    }
+
+    /// The program as it runs (after the parser's rewriting passes).
+    pub(crate) fn program(&self) -> &Program {
+        &self.program
+    }
+
     pub(crate) fn from_source_traced(src: &str) -> Result<Self, LangError> {
         Self::from_source_internal(src, true).map_err(|(e, _)| e)
     }
@@ -171,6 +188,8 @@ impl AhsareInterpreter {
                 views: Vec::new(),
                 routes: Vec::new(),
                 top_stmts: Vec::new(),
+                contracts: Vec::new(),
+                examples: Vec::new(),
             },
             code: Arc::new(Compiled::empty()),
             names: Names::default(),
@@ -508,7 +527,11 @@ impl AhsareInterpreter {
     }
 
     pub(crate) fn first_fn_name(&self) -> Option<&str> {
-        self.program.functions.first().map(|f| f.name.as_str())
+        self.program
+            .functions
+            .first()
+            .map(|f| f.name.as_str())
+            .filter(|name| !crate::desugar::generated_fn(name))
     }
 
     pub(crate) fn has_top_stmts(&self) -> bool {
@@ -1147,6 +1170,8 @@ pub(crate) fn no_field(model: &str, field: &str) -> LangError {
 /// caught: security violations (secret leaks, missing capabilities) always stop the program.
 pub(crate) fn catchable_message(err: &LangError) -> Option<String> {
     match err {
+        // A broken contract line is a fault in the program: no handler takes it.
+        LangError::RuntimeError(msg) if crate::error::contract_message(msg) => None,
         LangError::RuntimeError(msg) | LangError::Raised(msg) => Some(msg.clone()),
         LangError::DimensionMismatch { .. } | LangError::UnknownSymbol(_) => Some(err.to_string()),
         LangError::SecretLeak(_)
