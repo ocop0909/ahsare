@@ -83,6 +83,12 @@ fn native_output(src: &str) -> (bool, Vec<String>, String) {
 /// Compiles the C translation unit `c` (emitted for `src`); returns (succeeded, stdout lines,
 /// stderr).
 fn native_output_of(src: &str, c: &str) -> (bool, Vec<String>, String) {
+    native_output_with(src, c, false)
+}
+
+/// [`native_output_of`]; with `show_return` the binary is run as `ahsare run` runs it, asked
+/// for the entry function's result line.
+fn native_output_with(src: &str, c: &str, show_return: bool) -> (bool, Vec<String>, String) {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = scratch_dir();
     let c_path = dir.join(format!("p{n}.c"));
@@ -109,7 +115,7 @@ fn native_output_of(src: &str, c: &str) -> (bool, Vec<String>, String) {
         "clang failed:\n{}\n{src}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let result = run_binary(&bin);
+    let result = run_binary(&bin, show_return);
     // Sanitizer binaries are large; nothing is left behind in the temporary directory.
     let _ = std::fs::remove_file(&bin);
     result
@@ -126,9 +132,10 @@ fn platform_args(cmd: &mut Command) -> &mut Command {
     }
 }
 
-fn run_binary(bin: &Path) -> (bool, Vec<String>, String) {
+fn run_binary(bin: &Path, show_return: bool) -> (bool, Vec<String>, String) {
     let out = Command::new(bin)
         .env("ASAN_OPTIONS", "detect_leaks=1")
+        .env(crate::SHOW_RETURN_ENV, if show_return { "1" } else { "" })
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -598,7 +605,7 @@ fn native_benchmark_tasks_match_expected_output() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let (ok, lines, stderr) = run_binary(&bin);
+        let (ok, lines, stderr) = run_binary(&bin, false);
         let _ = std::fs::remove_file(&c_path);
         let _ = std::fs::remove_file(&bin);
         assert!(ok, "{:?}: {stderr}", entry.path());
@@ -616,6 +623,103 @@ fn dynamic_output_embeds_the_case_tables_on_every_platform() {
     assert!(c.contains("static const uint32_t ahs_upper_tab[][4]"));
     assert!(c.contains("static const uint32_t ahs_ignorable_tab[][2]"));
     assert!(!c.contains("AHSARE_CASE_TABLES"));
+}
+
+/// What `ahsare run` relies on when it lets a built program answer (docs/DESIGN_V14.md): the
+/// entry function is the one the interpreter picks (`ana`, then `main`, then the first
+/// function when it takes no argument and nothing was printed), its result is printed as
+/// `Return value: ...` when the command asks for it, and a declared name read through a
+/// function before its line is the interpreter's `unknown symbol`.
+const RUN_PROGRAMS: &[&str] = &[
+    "fn main() -> Int:\n    print(\"hi\")\n    return 41 + 1\n",
+    "fn main() -> Bool:\n    return 3 > 2\n",
+    "fn main():\n    return 2.5 * 2\n",
+    "fn main():\n    return \"plain text\"\n",
+    "model P:\n    x: Int\n    name: Str\nfn main():\n    return [1, \"a\", 2.5, true, {\"k\": P(x: 1, name: \"n\")}]\n",
+    "fn f():\n    return ()\nfn main():\n    return f()\n",
+    "fn main():\n    print(1)\n",
+    "fn ana() -> Int:\n    print(\"ana\")\n    return 3\nfn main() -> Int:\n    print(\"main\")\n    return 4\n",
+    "fn first() -> Int:\n    print(7)\n    return 3\n",
+    "fn first() -> Bool:\n    return 3 > 2\nx = 1\n",
+    "fn first():\n    return [1, 2]\nfn second():\n    return 1\n",
+    "fn first() -> Int:\n    return 3\nprint(\"printed, so no entry call\")\n",
+    "fn takes(n):\n    return n\nfn second() -> Int:\n    return 5\nx = takes(second())\n",
+    "x = 5\nprint(x)\nx * 2\n",
+    "fn main() -> Int:\n    xs = [1]\n    return xs[3]\n",
+    "fn peek():\n    return later\nvar first = peek()\nvar later = 5\nprint(first)\n",
+    "fn peek():\n    return later\nvar first = peek()\nvar later = 5.5\nprint(first)\n",
+    "fn peek():\n    return later\nfn safe():\n    try:\n        return peek()\n    except e:\n        print(\"caught:\", e)\n        return -1\nvar first = safe()\nvar later = \"text\"\nvar third = peek()\nprint(first, later, third)\n",
+    "fn show():\n    return 3\nvar a = show()\nvar b = a + 1\nfn main():\n    return a + b\n",
+    // A sort that fails leaves the list as it was, in a function and at the top level.
+    "fn s(v):\n    r = v.sort()\n    return [r, v]\nxs = [1.5, true]\nfor i in 0..2:\n    try:\n        print(s(xs))\n    except e:\n        print(\"caught:\", e)\n    print(xs)\ntry:\n    xs.sort()\nexcept e:\n    print(\"caught:\", e)\nprint(xs)\n",
+    // A power whose intermediate product is not a number ends, with the same answer.
+    "for e in [1e308, 0.0 - 1e308, 1e300]:\n    for b in [1, 1.0, 2, 0.5]:\n        try:\n            print(b, e, pow(b, e), b ** e)\n        except err:\n            print(b, e, \"caught:\", err)\n",
+    // A Float that fits no Int is named in the error, as `print` writes it.
+    "big = 1e308\nfor v in [big, 0.0 - big, big * 10, 9300000000000000000.0, 9223372036854775807.0, 0.0 - 9223372036854775809.0, 1.5]:\n    try:\n        print(int(v))\n    except e:\n        print(\"caught:\", e)\nprint(int(big))\n",
+    // The limits on `join` and `.replace()` are the interpreter's, in its words.
+    "s = \"a\".repeat(6000000)\ntry:\n    print(len(s.replace(\"a\", \"bb\")))\nexcept e:\n    print(\"caught:\", e)\nxs = [s, s]\ntry:\n    print(len(xs.join(\",\")))\nexcept e:\n    print(\"caught:\", e)\nprint(len([s, \"b\"].join(\"\")))\nprint(len(xs.join(\"\")))\n",
+];
+
+#[test]
+fn built_programs_answer_as_ahsare_run_does() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for src in RUN_PROGRAMS {
+        let c = emit_general_c99(src, "diff.ahs").unwrap_or_else(|e| panic!("{e:?}\n{src}"));
+        let (ok, lines, stderr) = native_output_with(src, &c, true);
+        assert!(
+            !stderr.contains("Sanitizer") && !stderr.contains("runtime error"),
+            "sanitizer report:\n{stderr}\n{src}"
+        );
+        let run = crate::run_source(src);
+        let mut expected = run.stdout.clone();
+        if run.error.is_none() && run.return_value != Value::Unit {
+            expected.push(format!("Return value: {}", run.return_value));
+        }
+        assert_eq!(lines, expected, "\n{src}");
+        match run.error {
+            None => assert!(ok, "native run failed: {stderr}\n{src}"),
+            Some(e) => {
+                assert!(!ok, "only the interpreter failed: {e:?}\n{src}");
+                let text = e.format_diagnostic("diff.ahs", src);
+                assert_eq!(stderr.lines().next(), text.lines().next(), "\n{src}");
+            }
+        }
+        // Run by its own name, a built program prints what it always printed.
+        let (_, quiet, _) = native_output_with(src, &c, false);
+        assert_eq!(quiet, run.stdout, "\n{src}");
+    }
+}
+
+/// The interpreter has no limit on the length of a text; a built program has one. No handler
+/// takes that error, so a built program never goes on where the interpreter would have gone
+/// another way: it ends, and `ahsare run` gives the program to the interpreter.
+#[test]
+fn the_text_length_limit_of_a_built_program_is_taken_by_no_handler() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    let src = "s = \"ab\"\ntry:\n    for i in 0..40:\n        s = s + s\nexcept e:\n    print(\"caught\", e)\nprint(\"went on\")\n";
+    let (ok, lines, stderr) = native_output(src);
+    assert!(!ok, "{lines:?}");
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(stderr.starts_with("error: String too long ("), "{stderr}");
+}
+
+#[test]
+fn only_main_is_an_entry_of_the_typed_backend() {
+    let dynamic = |src: &str| {
+        emit_general_c99(src, "t.ahs")
+            .unwrap()
+            .contains("dynamic runtime")
+    };
+    assert!(!dynamic("fn main() -> Int:\n    return 4\n"));
+    assert!(!dynamic("fn sq(n):\n    return n * n\nprint(sq(3))\n"));
+    assert!(dynamic(
+        "fn ana() -> Int:\n    return 3\nfn main() -> Int:\n    return 4\n"
+    ));
+    assert!(dynamic("fn first() -> Int:\n    print(7)\n    return 3\n"));
 }
 
 #[test]

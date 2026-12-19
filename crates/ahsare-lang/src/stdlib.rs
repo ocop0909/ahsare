@@ -1832,8 +1832,10 @@ pub(crate) fn mutate_list(
                     "Cannot sort a list that contains secret values".into(),
                 ));
             }
-            let taken = std::mem::take(items);
-            *items = sorted_values(taken, "sort")?;
+            // Asked before anything is moved: a list that cannot be ordered stays as it is
+            // (a `try` around the call used to find it empty afterwards).
+            check_orderable(items, "sort")?;
+            items.sort_by(total_order);
             Ok(Value::Unit)
         }
         "reverse" => {

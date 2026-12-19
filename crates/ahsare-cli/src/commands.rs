@@ -42,6 +42,9 @@ pub fn print_help() {
     println!("Usage:");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
     println!(
+        "                                           A program that runs for a while is built in the background (C through\n                                           clang) and kept; from then on the built program answers, with the same\n                                           output. Without clang, and for a program that cannot be built or writes\n                                           files, the interpreter answers. An error is always the interpreter's report.\n                                           --interp: the interpreter only. AHSARE_NATIVE=0 does the same for every run.\n                                           --native: build now if needed, then run the built program and nothing else."
+    );
+    println!(
         "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           --no-contracts: leave the `requires` / `ensures` lines unchecked.
                                            --caught: also report, on stderr, the runtime errors a `try` took.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
     );
@@ -65,6 +68,7 @@ pub fn print_help() {
         "  ahsare fmt <file.ahs> [--write]          Format Ahsare source code (stdout or in-place)"
     );
     println!("  ahsare repl                              Launch interactive Ahsare REPL");
+    println!("  ahsare cache [clear]                     Show (or empty) the built programs `ahsare run` keeps");
     println!();
     println!("AI Kernel & Matrix Compute:");
     println!("  ahsare kernel-check <file.ahs>           Verify 3-line AI-DSL kernel shapes (alias: ai-check)");
@@ -430,6 +434,16 @@ pub(crate) fn plain_errors() -> bool {
 pub fn cmd_run(file_path: &str, opts: RunOptions) -> Result<()> {
     let bundle = load_program(file_path)?;
     let run = ahsare_lang::run_source(&bundle.source);
+    report_run(&bundle, &run, opts)
+}
+
+/// Prints what an interpreter run produced: its lines, then the error report or the
+/// `Return value:` line.
+pub(crate) fn report_run(
+    bundle: &SourceBundle,
+    run: &ahsare_lang::ProgramRun,
+    opts: RunOptions,
+) -> Result<()> {
     // Lines printed before a runtime error are shown before the error, as a native binary does.
     for log in &run.stdout {
         println!("{log}");

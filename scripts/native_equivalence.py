@@ -18,6 +18,7 @@ Exit status is non-zero if any program differs or a required program cannot be c
 """
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -143,7 +144,10 @@ def first_line(cmd):
 def run(cmd, timeout=RUN_TIMEOUT):
     """Runs `cmd` and keeps its output as bytes: no newline translation, no decoding."""
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+        # AHSARE_NATIVE=0: `ahsare run` is the interpreter here. Left to itself it would hand
+        # a program that runs for a while to the very executable it is compared with.
+        env = dict(os.environ, AHSARE_NATIVE="0")
+        out = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False, env=env)
     except subprocess.TimeoutExpired as exc:
         return Outcome(None, exc.stdout or b"", exc.stderr or b"")
     return Outcome(out.returncode, out.stdout, out.stderr)

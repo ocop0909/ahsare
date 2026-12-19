@@ -31,7 +31,9 @@ function fail(what, detail) {
 function cliRun(source) {
   const file = join(scratch, "main.ahs");
   writeFileSync(file, source);
-  const r = spawnSync(cli, ["run", "--no-return-value", file], { encoding: "utf8" });
+  // AHSARE_NATIVE=0: the page is compared with the interpreter, not with a built program.
+  const env = { ...process.env, AHSARE_NATIVE: "0" };
+  const r = spawnSync(cli, ["run", "--no-return-value", file], { encoding: "utf8", env });
   return { ok: r.status === 0, stdout: r.stdout };
 }
 

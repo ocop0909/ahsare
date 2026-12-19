@@ -4,6 +4,7 @@ mod pkg;
 mod publish;
 mod repl;
 mod rule;
+mod run_auto;
 #[cfg(test)]
 mod text_tests;
 mod tool_demo;
@@ -62,6 +63,8 @@ fn cli_main() {
             let mut jit = false;
             let mut require_jit = false;
             let mut show_return = true;
+            let mut engine = None;
+            let mut caught = false;
             let mut file = None;
             // Tool scripts (docs/DESIGN_V13.md): any of these options sends the run there.
             let mut tool_run = toolrun::ToolRun::default();
@@ -107,9 +110,24 @@ fn cli_main() {
                         jit = true;
                         require_jit = true;
                     }
+                    "--interp" | "--native" => {
+                        let asked = if arg == "--native" {
+                            run_auto::Engine::Native
+                        } else {
+                            run_auto::Engine::Interpreter
+                        };
+                        if engine.is_some_and(|e| e != asked) {
+                            eprintln!("Error: '--interp' and '--native' cannot be used together");
+                            std::process::exit(1);
+                        }
+                        engine = Some(asked);
+                    }
                     "--no-return-value" => show_return = false,
-                    "--no-contracts" => ahsare_lang::set_contracts_checked(false),
-                    "--caught" => ahsare_lang::set_caught_reported(true),
+                    "--no-contracts" => run_auto::set_contracts_checked(false),
+                    "--caught" => {
+                        caught = true;
+                        ahsare_lang::set_caught_reported(true)
+                    }
                     other if file.is_none() => file = Some(other),
                     other => {
                         eprintln!("Error: Unexpected argument '{other}' for 'run'");
@@ -127,7 +145,21 @@ fn cli_main() {
                 require_jit,
             };
             let tools_env = std::env::var_os("AHSARE_TOOLS").filter(|v| !v.is_empty());
-            if with_tools || (!jit && tools_env.is_some()) {
+            let with_tools = with_tools || (!jit && tools_env.is_some());
+            if engine == Some(run_auto::Engine::Native) && (jit || caught || with_tools) {
+                eprintln!(
+                    "Error: '--native' cannot be used with {}",
+                    if jit {
+                        "'--jit'"
+                    } else if caught {
+                        "'--caught'"
+                    } else {
+                        "tools or '--sandbox' (such a run uses the interpreter)"
+                    }
+                );
+                std::process::exit(1);
+            }
+            if with_tools {
                 if jit {
                     eprintln!("Error: a run with tools or '--sandbox' uses the interpreter; leave out '--jit'");
                     std::process::exit(1);
@@ -139,10 +171,35 @@ fn cli_main() {
                 toolrun::cmd_run_tools(file, tool_run)
             } else if jit {
                 commands::cmd_run_jit(file, opts)
+            } else if caught {
+                // Only the interpreter knows what a `try` took.
+                run_auto::cmd_run(file, opts, run_auto::Engine::Interpreter)
             } else {
-                commands::cmd_run(file, opts)
+                run_auto::cmd_run(file, opts, engine.unwrap_or(run_auto::Engine::Auto))
             }
         }
+        // Started by `ahsare run` to build a program beside itself (see `run_auto.rs`).
+        "__build-cache" => {
+            let mut file = None;
+            for arg in &args[2..] {
+                match arg.as_str() {
+                    "--no-contracts" => run_auto::set_contracts_checked(false),
+                    other => file = Some(other),
+                }
+            }
+            match file {
+                Some(file) => run_auto::cmd_build_cache(file),
+                None => Ok(()),
+            }
+        }
+        "cache" => match args.get(2).map(String::as_str) {
+            None => run_auto::cmd_cache(false),
+            Some("clear") if args.len() == 3 => run_auto::cmd_cache(true),
+            Some(other) => {
+                eprintln!("Error: Unexpected argument '{other}' for 'cache' (use `ahsare cache` or `ahsare cache clear`)");
+                std::process::exit(1);
+            }
+        },
         "check" => {
             let mut json = false;
             let mut opts = commands::CheckJsonOptions::default();

@@ -170,7 +170,8 @@ ahsare test main.ahs            # or --json: one record, exit 0 exactly when not
 
 - `ahsare run` (interpreter) runs every program.
 - `ahsare run --jit` compiles integer and boolean programs and falls back to the interpreter for the rest; `--require-jit` fails instead.
-- `ahsare build main.ahs -o app` needs `clang`. It does not support secrets, file and table built-ins, tensors, `view` or `route`.
+- `ahsare build main.ahs -o app` needs `clang`. It does not support secrets, table built-ins, tensors, `view` or `route`.
+- `ahsare run` builds a program that runs for a while in the background and answers from the built program on later runs; the output is the same and an error is the interpreter's report. `--interp` (or `AHSARE_NATIVE=0`) keeps a run on the interpreter.
 
 All engines print the same output and stop at the same limits with the same messages. A program with contract lines runs on the interpreter (also under `--jit`) and builds through the dynamic C runtime, with the same contract messages. A browser build runs the interpreter and the checker as WebAssembly (`scripts/build_web.sh`); it has no files, imports or native builds.
 

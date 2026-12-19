@@ -263,6 +263,21 @@ AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
     ahs_exit_failed();
 }
 
+/* A limit only a built program has (the length of a text). The interpreter goes on where a
+   built program stops here, so no handler may take the error: a program that caught it would
+   print what the interpreter never prints. It ends the run like running out of memory does,
+   and `ahsare run` then gives the program to the interpreter (docs/DESIGN_V14.md). */
+AHS_FN AHS_NORETURN void ahs_fail_built_limit(const char *fmt, ...) {
+    va_list ap;
+    fflush(stdout);
+    fputs("error: ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    ahs_exit_failed();
+}
+
 AHS_FN void *ahs_alloc(size_t n) {
     void *p = malloc(n ? n : 1);
     if (!p) ahs_fatal("out of memory");
@@ -379,7 +394,7 @@ AHS_FN void ahs_store(AV *slot, AV v) {
 AHS_FN AV ahs_str_new(const char *p, size_t n) {
     AV v;
     AStr *s;
-    if (n > (size_t)AHS_MAX_BUILT * 4) ahs_fail("String too long (%zu bytes)", n);
+    if (n > (size_t)AHS_MAX_BUILT * 4) ahs_fail_built_limit("String too long (%zu bytes)", n);
     s = (AStr *)ahs_alloc(sizeof(AStr) + n + 1);
     s->rc = 1;
     s->len = n;
@@ -563,7 +578,7 @@ static AV sb_finish(SB *b) {
         free(b->p);
         b->p = NULL;
         b->len = b->cap = 0;
-        ahs_fail("String too long (%zu bytes)", n);
+        ahs_fail_built_limit("String too long (%zu bytes)", n);
     }
     v = ahs_str_new(b->p ? b->p : "", b->len);
     free(b->p);
@@ -1019,6 +1034,22 @@ AHS_FN void ahs_print_end(void) {
     fwrite(ahs_line.p, 1, ahs_line.len, stdout);
     ahs_line.len = 0;
     ahs_any_output = 1;
+}
+
+/* The entry function's result. `ahsare run` shows it as a last line, `Return value: ...`; a
+   built program prints that line only when the command that started it asks for it by
+   AHSARE_SHOW_RETURN=1, so a program run by its own name prints what it always printed. */
+AHS_FN void ahs_entry_result(AV v) {
+    const char *show = getenv("AHSARE_SHOW_RETURN");
+    if (show && show[0] == '1' && v.tag != AT_UNIT) {
+        SB b = {NULL, 0, 0};
+        sb_puts(&b, "Return value: ");
+        sb_put_value(&b, v, 0);
+        sb_putc(&b, '\n');
+        fwrite(b.p, 1, b.len, stdout);
+        free(b.p);
+    }
+    ahs_release(v);
 }
 
 /* String interpolation "a{x}b". */
@@ -1890,7 +1921,12 @@ static AV ahs_render_join(AList *l, const char *sep, size_t seplen) {
     for (k = 0; k < l->len; k++) {
         if (k) sb_put(&b, sep, seplen);
         sb_put_value(&b, l->items[k], 0);
-        if (b.len > AHS_MAX_BUILT * 4) ahs_fail("`join` result too long");
+        /* The interpreter's limit and words (`render_join`): bytes, asked after every item. */
+        if (b.len > AHS_MAX_BUILT) {
+            size_t n = b.len;
+            free(b.p);
+            ahs_fail("`join` would build %zu elements (limit %zu)", n, AHS_MAX_BUILT);
+        }
     }
     return sb_finish(&b);
 }
@@ -2029,8 +2065,14 @@ AHS_FN AV ahs_f_int(AV v) {
         return ahs_int(v.u.b ? 1 : 0);
     case AT_FLOAT: {
         double t = trunc(v.u.f);
-        if (!isfinite(t) || t < -9223372036854775808.0 || t >= 9223372036854775808.0)
-            ahs_fail("Cannot convert float to Int");
+        if (!isfinite(t) || t < -9223372036854775808.0 || t >= 9223372036854775808.0) {
+            /* The interpreter names the number, written as `print` writes it. */
+            SB b = {NULL, 0, 0};
+            sb_puts(&b, "Cannot convert ");
+            sb_put_float(&b, v.u.f);
+            sb_puts(&b, " to Int");
+            ahs_fail_msg(b.p, b.len);
+        }
         return ahs_int((int64_t)t);
     }
     case AT_STR: {
@@ -2493,7 +2535,10 @@ AHS_FN double ahs_dd_exp(double th, double tl) {
     }
     for (i = 0; i < 9; i++) ahs_dd_mul(ah, al, ah, al, &ah, &al);
     sum = ah + al;
-    return ahs_scale_by_power_of_two(sum, (int64_t)n);
+    /* `n as i64` of the interpreter: not a number is 0 there. Left to the processor it is the
+       smallest Int, and the scaling below would not end (`1 ** 1e308`, where the product
+       above is not a number). */
+    return ahs_scale_by_power_of_two(sum, isnan(n) ? 0 : (int64_t)n);
 }
 
 /* b ** e for a finite b > 0 and a finite e (stdlib.rs, `general_power`). */
@@ -3684,7 +3729,14 @@ AHS_FN AV ahs_m_replace(AV t, AV fromv, AV tov) {
         sb_put(&b, to->data, to->len);
         k = (size_t)(hit - s->data) + from->len;
     }
-    if (utf8_count(b.p ? b.p : "", b.len) > AHS_MAX_BUILT) ahs_fail("`.replace()` result too long");
+    {
+        /* The interpreter's limit and words: characters of the result. */
+        size_t count = utf8_count(b.p ? b.p : "", b.len);
+        if (count > AHS_MAX_BUILT) {
+            free(b.p);
+            ahs_fail("`.replace()` would build %zu elements (limit %zu)", count, AHS_MAX_BUILT);
+        }
+    }
     return sb_finish(&b);
 }
 

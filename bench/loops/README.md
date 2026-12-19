@@ -91,3 +91,29 @@ python3 bench/loops/time.py --native OLD_AHSARE NEW_AHSARE 5 --json out.json   #
 | `wordcount` | 132 ms | 83 ms | 2596 ms | 36 ms | 72x | 3.6x |
 
 Read plainly: the four whole-number programs (`calls`, `collatz`, `fib`, `sumloop`) were already compiled to plain C and did not move. The other seven moved by 2.1 to 214 times; the two largest factors are a fault removed (a whole list or map copied on every write), which had left the built program 25 to 31 times behind the interpreter. Every built program is now ahead of Python, by 3.6 times at the least (text and map work) and 83 times at the most. Building takes about 0.7 s per program and is not in these times. These are builds made on the measuring machine, not a published file.
+
+## `ahsare run` from the first run on, fourteenth round
+
+Since the fourteenth round `ahsare run` builds a program that runs for a while in the background, keeps the built program and answers from it on later runs ([docs/DESIGN_V14.md](../../docs/DESIGN_V14.md)). This table times the command as a person meets it: four runs in a row, starting from an empty cache. `time.py` still times the interpreter (it sets `AHSARE_NATIVE=0`).
+
+```text
+python3 bench/loops/time_run.py target/release/ahsare 5 --json out.json   # one pass; fails if a run prints something else than the interpreter
+```
+
+Same machine as above, median of fifteen repetitions (three passes of five). Between two runs the build that may have started in the background is waited for; that wait is not counted. `time-run.json` holds every single time.
+
+| Program | Python | Interpreter | Run 1 | Run 2 | Run 3 | Kept | Kept vs Python | `build` + built |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bubble` | 373 ms | 143 ms | 125 ms | 19 ms | 20 ms | 20 ms | 19x | 574 + 15 ms |
+| `calls` | 197 ms | 73 ms | 76 ms | 74 ms | 11 ms | 11 ms | 17x | 116 + 7 ms |
+| `collatz` | 1452 ms | 403 ms | 242 ms | 29 ms | 31 ms | 28 ms | 51x | 115 + 23 ms |
+| `fib` | 114 ms | 95 ms | 86 ms | 92 ms | 15 ms | 15 ms | 7.5x | 109 + 10 ms |
+| `mandel` | 270 ms | 98 ms | 96 ms | 84 ms | 9 ms | 9 ms | 31x | 210 + 4 ms |
+| `matmul` | 254 ms | 90 ms | 90 ms | 78 ms | 17 ms | 18 ms | 14x | 859 + 14 ms |
+| `records` | 92 ms | 69 ms | 76 ms | 71 ms | 14 ms | 15 ms | 6.0x | 800 + 10 ms |
+| `sieve` | 910 ms | 562 ms | 563 ms | 126 ms | 128 ms | 141 ms | 6.5x | 393 + 130 ms |
+| `strings` | 153 ms | 94 ms | 98 ms | 86 ms | 41 ms | 39 ms | 3.9x | 518 + 31 ms |
+| `sumloop` | 419 ms | 119 ms | 121 ms | 10 ms | 10 ms | 10 ms | 42x | 106 + 5 ms |
+| `wordcount` | 160 ms | 84 ms | 83 ms | 88 ms | 54 ms | 44 ms | 3.7x | 796 + 36 ms |
+
+Read plainly: run 1 is the interpreter's time (the built program overtook it only on `collatz`). The four programs that pass 100 ms are kept from run 2, the others from run 3. Kept, every program is 3.7 to 51 times ahead of Python and 1.9 to 14 times ahead of the interpreter. The command adds 4 to 11 ms to the built program run by its own name (last column, after the plus sign), and replaces a build step of 0.1 to 0.9 s that nobody has to wait for any more.

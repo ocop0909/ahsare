@@ -314,7 +314,7 @@ AHS_FN AV ahs_qb_finish(QB *b) {
     if (b->len > (size_t)AHS_MAX_BUILT * 4) {
         size_t n = b->len;
         if (b->p != b->small) free(b->p);
-        ahs_fail("String too long (%zu bytes)", n);
+        ahs_fail_built_limit("String too long (%zu bytes)", n);
     }
     v = ahs_str_new(b->p, b->len);
     if (b->p != b->small) free(b->p);
@@ -491,7 +491,7 @@ AHS_FN AV ahs_f_file_read(AV path_v) {
         if (len > (size_t)AHS_MAX_BUILT * 4) {
             free(buf);
             fclose(f);
-            ahs_fail("String too long (more than %zu bytes)", (size_t)AHS_MAX_BUILT * 4);
+            ahs_fail_built_limit("String too long (more than %zu bytes)", (size_t)AHS_MAX_BUILT * 4);
         }
     }
     fclose(f);

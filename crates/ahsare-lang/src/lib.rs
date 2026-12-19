@@ -25,6 +25,7 @@ pub mod limits;
 mod lint;
 mod lower;
 mod modules;
+mod native_run;
 pub mod packages;
 mod parser;
 mod repair;
@@ -74,6 +75,7 @@ pub use interpreter::AhsareInterpreter;
 pub use jit::{jit_run, JitOutcome, JitRun};
 pub use json_numbers::to_text as json_text;
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
+pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
 pub use run::{run_source, ProgramRun};
 pub use tools::{
     set_file_access, set_tool_host, tool_call_sites, ArgKind, ToolCallSite, ToolError, ToolHost,
