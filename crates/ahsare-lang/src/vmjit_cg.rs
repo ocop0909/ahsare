@@ -607,8 +607,9 @@ pub(crate) struct Module {
 impl Module {
     pub(crate) fn new() -> Option<Module> {
         let mut flags = settings::builder();
+        let opt = std::env::var("AHSARE_JIT_OPT").unwrap_or_else(|_| "speed".into());
         for (k, v) in [
-            ("opt_level", "speed"),
+            ("opt_level", opt.as_str()),
             ("use_colocated_libcalls", "false"),
             // The functions of `vmjit.rs` are called through constant addresses.
             ("is_pic", "false"),
@@ -739,6 +740,14 @@ pub(crate) fn compile(
         return None;
     }
     let id = jit.declare_anonymous_function(&sig).ok()?;
+    if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
+        let f = &module.cctx.func;
+        eprintln!(
+            "ahsare jit: {} blocks, {} instructions",
+            f.dfg.num_blocks(),
+            f.dfg.num_insts()
+        );
+    }
     if let Err(err) = jit.define_function(id, &mut module.cctx) {
         if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
             eprintln!("ahsare jit: {err:?}");
