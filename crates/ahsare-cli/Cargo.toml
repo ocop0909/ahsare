@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = ["jit"]
-# `ahsare run --jit`: Cranelift JIT for integer/bool programs.
+# Cranelift: `ahsare run --jit`, and machine code for hot loops and functions in every run.
 jit = ["ahsare-lang/jit"]
 
 [dependencies]

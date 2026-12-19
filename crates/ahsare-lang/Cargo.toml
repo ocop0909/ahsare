@@ -20,7 +20,8 @@ cranelift-module = { workspace = true, optional = true }
 cranelift-native = { workspace = true, optional = true }
 
 [features]
-# In-process Cranelift JIT for integer/bool programs (`ahsare run --jit`).
+# In-process Cranelift code generation: `ahsare run --jit` for integer/bool programs, and
+# machine code for the interpreter's hot instruction lists (docs/DESIGN_V18.md).
 jit = [
     "dep:cranelift-codegen",
     "dep:cranelift-frontend",

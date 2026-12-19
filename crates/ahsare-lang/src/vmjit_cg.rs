@@ -1,0 +1,2970 @@
+//! Machine code for instruction lists: the code generator (see `vmjit.rs` for the plan).
+//!
+//! One list becomes one function. The function is entered at a loop's first instruction or
+//! at the list's start, runs as far as it has an answer, and returns where the list goes on.
+//!
+//! # What the generated code knows
+//!
+//! For every place of the frame and every script-level name the list uses, the generator
+//! follows what the place holds on the way through the list ([`Ty`]):
+//!
+//! * `Unk`: nothing is known; the frame holds the truth.
+//! * `I`, `F`, `B`: an Int, a Float or a Bool, held in a register. The frame may be behind
+//!   ([`Phys`]); before the list or `vm.rs` looks at it, the registers are written back.
+//! * `U`: the place is empty.
+//!
+//! Where two ways through the list meet, a place keeps its kind only when both ways agree.
+//! A loop is first assumed to agree with itself; the list is built again until what a loop
+//! body leaves is what its start assumed.
+//!
+//! Where the generator needs a number and knows nothing, it guesses the kind the place
+//! held when the list was compiled, tests the guess in the code, and leaves to the
+//! instruction list when the test fails. The failed guess is noted, and the next
+//! compilation of the list starts from it.
+//!
+//! # What keeps the frame right
+//!
+//! * A fast path tests everything first and changes something only after the last test, so
+//!   a failed test finds the frame as the instruction found it.
+//! * A place the generated code holds in a register holds nothing that has to be freed in
+//!   the frame: the code tests that before it takes a place over.
+
+use crate::ast::BinOp;
+use crate::resolve::{Compiled, UnitInfo};
+use crate::value::{Record, Shape, Value};
+use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
+use crate::vmjit::{
+    ahs_call_exit, ahs_clear, ahs_step, Ctx, Metas, CTX_INTERP, CTX_MISS_SITE, CTX_MISS_TAG,
+    CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN, CTX_SLOTS_END, ENTRY_CALLED,
+    INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
+};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{
+    types, AbiParam, Block, InstBuilder, MemFlags, SigRef, Signature, Value as CValue,
+};
+use cranelift_codegen::packed_option::ReservedValue as _;
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_codegen::Context;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{default_libcall_names, Module as _};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::{Arc, OnceLock};
+
+/// The size of a place of the frame, and of a script-level name.
+const SIZE: i32 = 40;
+/// Where an Int or a Float stands in its `Value`; a Bool stands at byte 1.
+const PAYLOAD: i32 = 8;
+const TAG_INT: u8 = 0;
+const TAG_FLOAT: u8 = 1;
+const TAG_BOOL: u8 = 2;
+const TAG_UNIT: u8 = 3;
+const TAG_LIST: u8 = 6;
+const TAG_MODEL: u8 = 8;
+/// No tag: nothing is known.
+const TAG_NONE: u8 = 255;
+/// Where the items of a shared list or record start in the block that holds them, after
+/// the two counts of its holders.
+const ARC_DATA: i32 = 16;
+
+const _: () = {
+    assert!(std::mem::size_of::<Value>() == SIZE as usize);
+    assert!(std::mem::size_of::<Option<Value>>() == SIZE as usize);
+};
+
+/// What the generated code relies on beyond the declared layout of [`Value`], measured once.
+pub(crate) struct Layout {
+    /// Everything was found where it is expected; without that nothing is compiled.
+    pub(crate) ok: bool,
+    /// The first byte of a script-level name that stands for nothing (`None`).
+    none_tag: u8,
+    /// In the shared block of a list: where the address of its items and their number
+    /// stand.
+    vec_ptr: i32,
+    vec_len: i32,
+    /// In a record's `Value`: where the addresses of its shape and of its values stand.
+    rec_shape: i32,
+    rec_vals: i32,
+}
+
+pub(crate) fn layout() -> &'static Layout {
+    static LAYOUT: OnceLock<Layout> = OnceLock::new();
+    LAYOUT.get_or_init(|| {
+        let byte = |v: &Option<Value>, at: usize| -> u8 {
+            // SAFETY: a tag byte and the bytes of a number or Bool the value was built
+            // with; all of them are initialised.
+            unsafe { *(v as *const Option<Value> as *const u8).add(at) }
+        };
+        let word = |v: &Option<Value>| -> u64 {
+            // SAFETY: as above, the eight bytes of the number.
+            unsafe {
+                std::ptr::read_unaligned(
+                    (v as *const Option<Value> as *const u8).add(PAYLOAD as usize) as *const u64,
+                )
+            }
+        };
+        let int = Some(Value::Int(0x1122_3344_5566_7788));
+        let float = Some(Value::Float(2.5));
+        let yes = Some(Value::Bool(true));
+        let no = Some(Value::Bool(false));
+        let unit = Some(Value::Unit);
+        let none: Option<Value> = None;
+        let none_tag = byte(&none, 0);
+        let ok = byte(&int, 0) == TAG_INT
+            && word(&int) == 0x1122_3344_5566_7788
+            && byte(&float, 0) == TAG_FLOAT
+            && word(&float) == 2.5f64.to_bits()
+            && byte(&yes, 0) == TAG_BOOL
+            && byte(&yes, 1) == 1
+            && byte(&no, 1) == 0
+            && byte(&unit, 0) == TAG_UNIT
+            && none_tag > 9;
+        // A list: the `Value` holds the address of the shared block (two counts, then the
+        // `Vec`), and the `Vec` its three words in an order to find out.
+        let mut items: Vec<Value> = Vec::with_capacity(13);
+        items.extend([
+            Value::Int(1),
+            Value::Int(2),
+            Value::Int(3),
+            Value::Unit,
+            Value::Unit,
+        ]);
+        let shared = Arc::new(items);
+        let second = Arc::clone(&shared);
+        let vec_at = Arc::as_ptr(&shared) as usize;
+        let first_item = shared.as_ptr() as usize;
+        let list = Some(Value::List(shared));
+        // SAFETY: three initialised words of the `Vec`, read where `Arc::as_ptr` points.
+        let words: [usize; 3] = unsafe { std::ptr::read(vec_at as *const [usize; 3]) };
+        let find = |want: usize| words.iter().position(|w| *w == want);
+        let (ptr_at, len_at) = (find(first_item), find(5));
+        // SAFETY: the two counts in front of the `Vec`.
+        let counts: [usize; 2] =
+            unsafe { std::ptr::read((vec_at - ARC_DATA as usize) as *const [usize; 2]) };
+        let list_ok = byte(&list, 0) == TAG_LIST
+            && word(&list) as usize == vec_at - ARC_DATA as usize
+            && counts == [2, 1]
+            && ptr_at.is_some()
+            && len_at.is_some();
+        drop(second);
+        // A record: the addresses of the shared shape and of the shared values, and the
+        // number of values, in an order to find out.
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("a".to_string(), Value::Int(7));
+        fields.insert("b".to_string(), Value::Int(8));
+        let mut record = Record::new("P", fields);
+        let shape_at = Arc::as_ptr(record.shape()) as usize - ARC_DATA as usize;
+        let vals_at = record.values_mut().as_ptr() as usize - ARC_DATA as usize;
+        let model = Some(Value::Model(record));
+        // SAFETY: the three initialised words of the record.
+        let words: [usize; 3] = unsafe {
+            std::ptr::read_unaligned(
+                (&model as *const Option<Value> as *const u8).add(PAYLOAD as usize)
+                    as *const [usize; 3],
+            )
+        };
+        let find = |want: usize| words.iter().position(|w| *w == want);
+        let (shape_w, vals_w) = (find(shape_at), find(vals_at));
+        // SAFETY: the counts and the first value of the shared values.
+        let head: [usize; 2] = unsafe { std::ptr::read(vals_at as *const [usize; 2]) };
+        let first: u8 = unsafe { *((vals_at + ARC_DATA as usize) as *const u8) };
+        let model_ok = byte(&model, 0) == TAG_MODEL
+            && shape_w.is_some()
+            && vals_w.is_some()
+            && shape_w != vals_w
+            && head == [1, 1]
+            && first == TAG_INT;
+        let at = |w: Option<usize>, base: i32| base + 8 * w.unwrap_or(0) as i32;
+        Layout {
+            ok: ok && list_ok && model_ok,
+            none_tag,
+            vec_ptr: at(ptr_at, ARC_DATA),
+            vec_len: at(len_at, ARC_DATA),
+            rec_shape: at(shape_w, PAYLOAD),
+            rec_vals: at(vals_w, PAYLOAD),
+        }
+    })
+}
+
+/// What a place holds, as far as the generator knows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Ty {
+    Unk,
+    I,
+    F,
+    B,
+    U,
+}
+
+impl Ty {
+    fn typed(self) -> bool {
+        matches!(self, Ty::I | Ty::F | Ty::B)
+    }
+
+    fn tag(self) -> u8 {
+        match self {
+            Ty::I => TAG_INT,
+            Ty::F => TAG_FLOAT,
+            Ty::B => TAG_BOOL,
+            _ => TAG_UNIT,
+        }
+    }
+
+    fn of_tag(tag: u8) -> Ty {
+        match tag {
+            TAG_INT => Ty::I,
+            TAG_FLOAT => Ty::F,
+            TAG_BOOL => Ty::B,
+            TAG_UNIT => Ty::U,
+            _ => Ty::Unk,
+        }
+    }
+
+    fn of(value: &Value) -> Ty {
+        Ty::of_tag(tag_of_value(value))
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Ty::Unk => TAG_NONE,
+            ty => ty.tag(),
+        }
+    }
+
+    /// The more careful of two guesses (`Unk`: no guess).
+    fn hint_meet(self, other: Ty) -> Ty {
+        let rank = |t: Ty| match t {
+            Ty::F => 0,
+            Ty::I => 1,
+            Ty::B => 2,
+            _ => 3,
+        };
+        if rank(self) <= rank(other) {
+            self
+        } else {
+            other
+        }
+    }
+}
+
+fn tag_of_value(value: &Value) -> u8 {
+    match value {
+        Value::Int(_) => TAG_INT,
+        Value::Float(_) => TAG_FLOAT,
+        Value::Bool(_) => TAG_BOOL,
+        Value::Unit => TAG_UNIT,
+        Value::Str(_) => 4,
+        Value::Qty { .. } => 5,
+        Value::List(_) => TAG_LIST,
+        Value::Map(_) => 7,
+        Value::Model(_) => TAG_MODEL,
+        Value::Secret(_) => 9,
+    }
+}
+
+/// What the frame holds for a place the generator knows the kind of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phys {
+    /// The very value.
+    Sync,
+    /// `Unit`.
+    UnitMem,
+    /// Some number, Bool or `Unit`: nothing that has to be freed.
+    Junk,
+}
+
+/// The state of all places at one point of the list.
+#[derive(Clone, Debug)]
+struct St {
+    ty: Vec<Ty>,
+    phys: Vec<Phys>,
+    /// For `Unk` and `U`: the kind to guess when a number is needed.
+    hint: Vec<Ty>,
+    /// For `I`, `F` and `B`: the value, in the function being built. (A Bool is 0 or 1 in
+    /// 64 bits.) At the start of a block these are the block's parameters.
+    val: Vec<CValue>,
+}
+
+impl St {
+    fn unknown(n: usize) -> St {
+        St {
+            ty: vec![Ty::Unk; n],
+            phys: vec![Phys::Sync; n],
+            hint: vec![Ty::Unk; n],
+            val: vec![CValue::reserved_value(); n],
+        }
+    }
+
+    fn from_kinds(kinds: &[Ty]) -> St {
+        St {
+            ty: kinds.to_vec(),
+            phys: kinds
+                .iter()
+                .map(|k| {
+                    if *k == Ty::U {
+                        Phys::UnitMem
+                    } else {
+                        Phys::Sync
+                    }
+                })
+                .collect(),
+            hint: kinds
+                .iter()
+                .map(|k| if k.typed() { *k } else { Ty::Unk })
+                .collect(),
+            val: vec![CValue::reserved_value(); kinds.len()],
+        }
+    }
+
+    /// What holds on both of two ways.
+    fn meet(&self, other: &St) -> St {
+        let mut out = self.clone();
+        for at in 0..out.ty.len() {
+            let hint = self.hint[at].hint_meet(other.hint[at]);
+            if self.ty[at] == other.ty[at] {
+                if self.phys[at] != other.phys[at] {
+                    out.phys[at] = Phys::Junk;
+                }
+            } else {
+                out.ty[at] = Ty::Unk;
+                out.phys[at] = Phys::Sync;
+            }
+            out.hint[at] = hint;
+        }
+        out
+    }
+}
+
+/// One compiled list.
+pub(crate) struct Native {
+    pub(crate) func: unsafe extern "C" fn(*mut Ctx, *mut Value, *const UnitInfo, u64, u64) -> u64,
+    /// The instructions the code can be entered at.
+    pub(crate) entries: Box<[u32]>,
+    /// How many script-level names there have to be.
+    pub(crate) script_len: u64,
+    /// A guess did not hold, or the frame was another one: compile again when asked next.
+    pub(crate) stale: AtomicBool,
+    /// How often the code was asked to start where it cannot.
+    pub(crate) wanted: AtomicU32,
+    pub(crate) refused: AtomicU32,
+    /// The tag of what the list returns when every `return` gives the same kind of number,
+    /// Bool or nothing; [`TAG_NONE`] else.
+    pub(crate) ret: u8,
+}
+
+/// What is remembered about a list between its compilations.
+#[derive(Default)]
+pub(crate) struct Meta {
+    pub(crate) compiles: u32,
+    /// The script-level names the list reads or writes itself, in a fixed order: they are
+    /// the places after the frame's.
+    globals: Option<Vec<u32>>,
+    /// Where the list was asked to start, with the kinds its places held then.
+    roots: Vec<(u32, Vec<Ty>)>,
+    /// Guesses that did not hold, by site: the kind met instead, `Unk` for no more guessing.
+    guesses: HashMap<u32, Ty>,
+    /// Per place, from the frames the list was compiled in: the tag of what it held (when
+    /// it held anything), of the first item when that was a list, and of that item's first
+    /// item.
+    tags: Vec<u8>,
+    elem: Vec<u8>,
+    elem2: Vec<u8>,
+    /// Per place that held a record: its shape and the tags of its field values.
+    shapes: HashMap<usize, (Arc<Shape>, Vec<u8>)>,
+}
+
+impl Meta {
+    pub(crate) fn missed(&mut self, site: u32, tag: u8) {
+        let met = Ty::of_tag(tag);
+        let next = match self.guesses.get(&site) {
+            // A second kind at the same site: no fast path there.
+            Some(_) => Ty::Unk,
+            None if met.typed() => met,
+            None => Ty::Unk,
+        };
+        self.guesses.insert(site, next);
+    }
+
+    /// Notes that the list should start at `pc`, with the frame and the names as they are.
+    pub(crate) fn root(&mut self, vc: &VmCode, slots: &[Value], script: &[Option<Value>], pc: u32) {
+        let globals = self.globals.get_or_insert_with(|| globals_of(vc));
+        let nloc = vc.frame + globals.len();
+        let held = |loc: usize| -> Option<&Value> {
+            if loc < vc.frame {
+                slots.get(loc)
+            } else {
+                match script.get(globals[loc - vc.frame] as usize) {
+                    Some(Some(val)) => Some(val),
+                    _ => None,
+                }
+            }
+        };
+        let kinds: Vec<Ty> = (0..nloc)
+            .map(|loc| held(loc).map_or(Ty::Unk, Ty::of))
+            .collect();
+        self.tags.resize(nloc, TAG_NONE);
+        self.elem.resize(nloc, TAG_NONE);
+        self.elem2.resize(nloc, TAG_NONE);
+        for loc in 0..nloc {
+            let Some(val) = held(loc) else { continue };
+            if matches!(val, Value::Unit) {
+                continue;
+            }
+            self.tags[loc] = tag_of_value(val);
+            match val {
+                Value::List(items) => {
+                    if let Some(first) = items.first() {
+                        self.elem[loc] = tag_of_value(first);
+                        if let Value::List(inner) = first {
+                            if let Some(first) = inner.first() {
+                                self.elem2[loc] = tag_of_value(first);
+                            }
+                        }
+                    }
+                }
+                Value::Model(record) => {
+                    let shape = Arc::clone(record.shape());
+                    let tags = shape
+                        .fields
+                        .iter()
+                        .map(|f| record.get(f).map_or(TAG_NONE, tag_of_value))
+                        .collect();
+                    self.shapes.insert(loc, (shape, tags));
+                }
+                _ => {}
+            }
+        }
+        match self.roots.iter_mut().find(|(at, _)| *at == pc) {
+            Some((_, old)) => {
+                if self.compiles > 3 {
+                    // The kinds keep changing: only what was the same both times.
+                    for (o, n) in old.iter_mut().zip(kinds) {
+                        if *o != n {
+                            *o = Ty::Unk;
+                        }
+                    }
+                } else {
+                    *old = kinds;
+                }
+            }
+            None => self.roots.push((pc, kinds)),
+        }
+    }
+}
+
+/// The script-level names the fast paths of a list touch.
+fn globals_of(vc: &VmCode) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut add = |id: u32| {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    };
+    for op in vc.ops.iter() {
+        let (srcs, id) = operands(op);
+        for src in srcs.into_iter().flatten() {
+            if src.kind() == GLOBAL {
+                add(src.at() as u32);
+            }
+        }
+        if let Some(id) = id {
+            add(id);
+        }
+        if let Op::Index2 { x, .. } = op {
+            for src in vc.pairs[*x as usize] {
+                if src.kind() == GLOBAL {
+                    add(src.at() as u32);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The operands of the instructions that have a fast path, and the name they store into.
+fn operands(op: &Op) -> ([Option<Src>; 3], Option<u32>) {
+    match *op {
+        Op::Load { src, .. } => ([Some(src), None, None], None),
+        Op::SetG { id, src } | Op::LetG { id, src } => ([Some(src), None, None], Some(id)),
+        Op::Bin { a, b, .. }
+        | Op::BinK { a, b, .. }
+        | Op::JmpCmp { a, b, .. }
+        | Op::JmpCmpNot { a, b, .. }
+        | Op::JmpCmpK { a, b, .. }
+        | Op::JmpCmpNotK { a, b, .. }
+        | Op::LoopCmp { a, b, .. } => ([Some(a), Some(b), None], None),
+        Op::JmpIf { a, .. } | Op::JmpIfNot { a, .. } => ([Some(a), None, None], None),
+        Op::AddTo { src, .. } | Op::ArithTo { src, .. } | Op::AddToK { src, .. } => {
+            ([Some(src), None, None], None)
+        }
+        Op::AddG { id, src } | Op::ArithG { id, src, .. } | Op::AddGK { id, src, .. } => {
+            ([Some(src), None, None], Some(id))
+        }
+        Op::Index { a, i, .. } => ([Some(a), Some(i), None], None),
+        Op::IndexSet { root, val, idx, .. } => ([Some(root), Some(val), Some(idx)], None),
+        Op::Len { a, .. } | Op::Neg { a, .. } | Op::Not { a, .. } | Op::Truth { a, .. } => {
+            ([Some(a), None, None], None)
+        }
+        Op::ChkG { id } => ([None, None, None], Some(id)),
+        Op::Ret { src, .. } | Op::RetVal { src, .. } => ([Some(src), None, None], None),
+        _ => ([None, None, None], None),
+    }
+}
+
+/// Where an instruction may go on besides the next one, and whether it may go on there.
+fn flow_of(op: &Op) -> (Option<u32>, bool) {
+    match *op {
+        Op::Jmp { to } => (Some(to), false),
+        Op::JmpIf { to, .. }
+        | Op::JmpIfNot { to, .. }
+        | Op::JmpCmp { to, .. }
+        | Op::JmpCmpNot { to, .. }
+        | Op::JmpCmpK { to, .. }
+        | Op::JmpCmpNotK { to, .. }
+        | Op::LoopCmp { to, .. }
+        | Op::Index2 { to, .. }
+        | Op::MapBump { to, .. }
+        | Op::JmpHasG { to, .. } => (Some(to), true),
+        Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } => (Some(exit), true),
+        Op::ForNext { body, .. } | Op::ForInMore { body, .. } => (Some(body), true),
+        Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => (None, false),
+        _ => (None, true),
+    }
+}
+
+/// What an instruction gains as machine code, and what a hand-over to `vm.rs` costs, in
+/// rough units of time.
+const GAIN: i64 = 10;
+const GAIN_CALL: i64 = 40;
+const HAND_OVER: i64 = 70;
+/// How often a loop is taken to run for one run of what is around it.
+const PASSES: i64 = 8;
+
+/// Decides which loops of a list that was just built should stay with `vm.rs`: those whose
+/// instructions gain less as machine code than the hand-overs inside them cost. `stepped`
+/// holds the runs handed over, `reached` the blocks the build reached and `banned` what
+/// was decided before. `None` when nothing new is to be left out.
+fn bans(
+    vc: &VmCode,
+    stepped: &[(u32, u32)],
+    reached: &HashMap<u32, St>,
+    banned: &[bool],
+) -> Option<Vec<bool>> {
+    let n = vc.ops.len();
+    // Per instruction: what it gains or costs where it stands.
+    let mut worth = vec![0i64; n];
+    let mut live = false;
+    for pc in 0..n {
+        if reached.contains_key(&(pc as u32)) {
+            live = true;
+        }
+        if live && !banned[pc] {
+            worth[pc] = match vc.ops[pc] {
+                Op::Call { .. } => GAIN_CALL,
+                Op::Clear { .. } | Op::RangeChk { .. } | Op::ChkG { .. } | Op::Jmp { .. } => 2,
+                Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => 0,
+                _ => GAIN,
+            };
+        }
+        if !flow_of(&vc.ops[pc]).1 {
+            live = false;
+        }
+    }
+    for (from, to) in stepped {
+        for w in &mut worth[*from as usize..*to as usize] {
+            *w = 0;
+        }
+        worth[*from as usize] = -HAND_OVER;
+    }
+    // The loops, inner ones first.
+    let mut loops: Vec<(usize, usize)> = Vec::new();
+    for (pc, op) in vc.ops.iter().enumerate() {
+        if let (Some(to), _) = flow_of(op) {
+            if to as usize <= pc {
+                loops.push((to as usize, pc));
+            }
+        }
+    }
+    loops.sort_by_key(|(from, to)| to - from);
+    loops.dedup();
+    let mut out = banned.to_vec();
+    let mut changed = false;
+    // Per instruction: its worth with the loops inside counted as often as they run.
+    let mut total = worth.clone();
+    for (from, to) in loops {
+        if out[from] {
+            continue;
+        }
+        // A loop inside that is left out ends the machine code of a pass there.
+        let cut = (from..=to).find(|pc| out[*pc]).unwrap_or(to + 1);
+        let score: i64 =
+            total[from..cut].iter().sum::<i64>() - if cut <= to { HAND_OVER } else { 0 };
+        if score < 0 {
+            out[from..=to].fill(true);
+            changed = true;
+        } else {
+            for w in &mut total[from..=to] {
+                *w *= PASSES;
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
+/// The JIT module of one program and what belongs to it.
+pub(crate) struct Module {
+    jit: Option<JITModule>,
+    pub(crate) natives: Vec<*mut Native>,
+    pub(crate) metas: Metas,
+    fctx: FunctionBuilderContext,
+    cctx: Context,
+}
+
+impl Module {
+    pub(crate) fn new() -> Option<Module> {
+        let mut flags = settings::builder();
+        for (k, v) in [
+            ("opt_level", "speed"),
+            ("use_colocated_libcalls", "false"),
+            // The functions of `vmjit.rs` are called through constant addresses.
+            ("is_pic", "false"),
+            (
+                "enable_verifier",
+                if cfg!(debug_assertions) {
+                    "true"
+                } else {
+                    "false"
+                },
+            ),
+        ] {
+            flags.set(k, v).ok()?;
+        }
+        let isa = cranelift_native::builder()
+            .ok()?
+            .finish(settings::Flags::new(flags))
+            .ok()?;
+        if isa.pointer_bits() != 64 {
+            return None;
+        }
+        let jit = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+        let cctx = jit.make_context();
+        Some(Module {
+            jit: Some(jit),
+            natives: Vec::new(),
+            metas: HashMap::new(),
+            fctx: FunctionBuilderContext::new(),
+            cctx,
+        })
+    }
+}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        for nat in self.natives.drain(..) {
+            // SAFETY: made by `Box::into_raw` in `vmjit.rs`; the lists that pointed to it go
+            // with the program this module belongs to.
+            drop(unsafe { Box::from_raw(nat) });
+        }
+        if let Some(jit) = self.jit.take() {
+            // SAFETY: the program is gone, so no machine code of it runs or will run.
+            unsafe { jit.free_memory() };
+        }
+    }
+}
+
+/// Compiles the list `vc` for the starts `meta` holds.
+pub(crate) fn compile(
+    module: &mut Module,
+    code: &Compiled,
+    vc: &VmCode,
+    meta: &Meta,
+) -> Option<Box<Native>> {
+    let jit = module.jit.as_mut()?;
+    let ptr = jit.target_config().pointer_type();
+    let mut sig = jit.make_signature();
+    for _ in 0..5 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    sig.returns.push(AbiParam::new(types::I64));
+    let mut step_sig = jit.make_signature();
+    for _ in 0..6 {
+        step_sig.params.push(AbiParam::new(ptr));
+    }
+    step_sig.returns.push(AbiParam::new(types::I64));
+    let mut clear_sig = jit.make_signature();
+    for _ in 0..3 {
+        clear_sig.params.push(AbiParam::new(ptr));
+    }
+    let sigs = [sig.clone(), step_sig, clear_sig];
+
+    let mut back_prev: HashMap<u32, Vec<St>> = HashMap::new();
+    let mut ret_prev = Ty::Unk;
+    let mut banned = vec![false; vc.ops.len() + 1];
+    let mut done: Option<(Vec<u32>, u64, Ty)> = None;
+    for round in 0..16 {
+        module.cctx.clear();
+        module.cctx.func.signature = sig.clone();
+        let b = FunctionBuilder::new(&mut module.cctx.func, &mut module.fctx);
+        let mut cg = Cg::new(
+            b,
+            code,
+            vc,
+            meta,
+            &back_prev,
+            round >= 12,
+            ret_prev,
+            &banned,
+            &sigs,
+        );
+        let mut ok = cg.build();
+        let more = if ok {
+            bans(vc, &cg.stepped, &cg.ins, &banned)
+        } else {
+            None
+        };
+        let entries = cg
+            .entries
+            .iter()
+            .filter(|(key, _)| *key < ENTRY_CALLED)
+            .map(|(key, _)| *key as u32)
+            .collect::<Vec<_>>();
+        let script_len = cg.script_len();
+        let ret_now = cg.ret_now.unwrap_or(Ty::Unk);
+        if ok && std::env::var_os("AHSARE_JIT_TRACE").is_some() {
+            eprintln!(
+                "ahsare jit: unit {} round {round}, left to the list: {:?}",
+                vc.unit, cg.stepped
+            );
+        }
+        let back_now = std::mem::take(&mut cg.back_now);
+        cg.b.seal_all_blocks();
+        cg.b.finalize();
+        if let Some(more) = more {
+            // Stretches that cost more as machine code than they gain: build without.
+            banned = more;
+            back_prev = HashMap::new();
+            ok = false;
+        } else {
+            back_prev = back_now;
+        }
+        if ok && (ret_now == ret_prev || round >= 12) {
+            done = Some((entries, script_len, ret_now));
+            break;
+        }
+        ret_prev = ret_now;
+    }
+    let (entries, script_len, ret) = done?;
+    if entries.is_empty() {
+        return None;
+    }
+    let id = jit.declare_anonymous_function(&sig).ok()?;
+    if let Err(err) = jit.define_function(id, &mut module.cctx) {
+        if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
+            eprintln!("ahsare jit: {err:?}");
+        }
+        jit.clear_context(&mut module.cctx);
+        return None;
+    }
+    jit.clear_context(&mut module.cctx);
+    jit.finalize_definitions().ok()?;
+    let code = jit.get_finalized_function(id);
+    // SAFETY: the function was compiled with the signature `sig`, which is this type in
+    // the host's calling convention.
+    let func = unsafe {
+        std::mem::transmute::<
+            *const u8,
+            unsafe extern "C" fn(*mut Ctx, *mut Value, *const UnitInfo, u64, u64) -> u64,
+        >(code)
+    };
+    Some(Box::new(Native {
+        func,
+        entries: entries.into(),
+        script_len,
+        stale: AtomicBool::new(false),
+        wanted: AtomicU32::new(0),
+        refused: AtomicU32::new(0),
+        ret: ret.code(),
+    }))
+}
+
+/// The multiplier and the shift that divide by `d` (not 0, 1, -1 or a power of two): the
+/// high half of `n * m`, corrected by `n` when `m` and `d` differ in sign, shifted right by
+/// `s`, plus its own sign bit, is `n / d` rounded toward zero (Warren, "Hacker's Delight",
+/// signed division by constants).
+fn magic(d: i64) -> (i64, u32) {
+    const TWO63: u64 = 1 << 63;
+    let ad = d.unsigned_abs();
+    let t = TWO63 + ((d as u64) >> 63);
+    let anc = t - 1 - t % ad;
+    let mut p = 63;
+    let mut q1 = TWO63 / anc;
+    let mut r1 = TWO63 - q1 * anc;
+    let mut q2 = TWO63 / ad;
+    let mut r2 = TWO63 - q2 * ad;
+    loop {
+        p += 1;
+        q1 = q1.wrapping_mul(2);
+        r1 = r1.wrapping_mul(2);
+        if r1 >= anc {
+            q1 = q1.wrapping_add(1);
+            r1 -= anc;
+        }
+        q2 = q2.wrapping_mul(2);
+        r2 = r2.wrapping_mul(2);
+        if r2 >= ad {
+            q2 = q2.wrapping_add(1);
+            r2 -= ad;
+        }
+        let delta = ad - r2;
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break;
+        }
+    }
+    let m = q2.wrapping_add(1) as i64;
+    (if d < 0 { m.wrapping_neg() } else { m }, p - 64)
+}
+
+/// What reading an operand gave.
+enum Read {
+    /// A number or a Bool, in a register.
+    Val(Ty, CValue),
+    /// `Unit`.
+    Unit,
+    /// Nothing the fast paths can use.
+    No,
+}
+
+/// A block that is filled when the list has been walked.
+enum Later {
+    /// A way from one instruction to the first one of a block, with the state it brings.
+    Edge { blk: Block, st: St, target: u32 },
+    /// Leaves to the instruction list before the instruction `pc`.
+    Exit { blk: Block, st: St, pc: u32 },
+    /// Notes a guess that did not hold, then leaves through `exit`.
+    Miss {
+        blk: Block,
+        site: u32,
+        tag: CValue,
+        exit: Block,
+    },
+}
+
+struct Cg<'a> {
+    b: FunctionBuilder<'a>,
+    code: &'a Compiled,
+    vc: &'a VmCode,
+    meta: &'a Meta,
+    globals: &'a [u32],
+    nframe: usize,
+    nloc: usize,
+    // The function's arguments.
+    ctx: CValue,
+    slots: CValue,
+    info: CValue,
+    /// The instruction the function is entered at.
+    entry_pc: CValue,
+    dn: CValue,
+    /// The start of the script-level names.
+    sp: Variable,
+    leaders: Vec<bool>,
+    candidates: Vec<bool>,
+    blocks: HashMap<u32, Block>,
+    ins: HashMap<u32, St>,
+    later: Vec<Later>,
+    back_prev: &'a HashMap<u32, Vec<St>>,
+    back_now: HashMap<u32, Vec<St>>,
+    careful: bool,
+    /// The ways in: the instruction, or [`ENTRY_CALLED`] for a call from machine code.
+    entries: Vec<(u64, Block)>,
+    dispatch: Block,
+    refuse: Block,
+    self_sig: SigRef,
+    step_sig: SigRef,
+    clear_sig: SigRef,
+    /// 1 when the function was called by machine code, 0 when `vm.rs` entered it.
+    mode: Variable,
+    /// The runs of instructions left to `vm.rs`: the first and the one after the last.
+    stepped: Vec<(u32, u32)>,
+    /// The instructions before this one are part of a run already compiled.
+    skip: u32,
+    /// The instructions machine code leaves at, for good (see [`bans`]).
+    banned: &'a [bool],
+    /// What the list's `return`s gave in the last build, and give in this one.
+    ret_prev: Ty,
+    ret_now: Option<Ty>,
+    // The instruction being compiled.
+    pre: Option<St>,
+    exit: Option<Block>,
+    pc: u32,
+    ok: bool,
+}
+
+impl<'a> Cg<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        mut b: FunctionBuilder<'a>,
+        code: &'a Compiled,
+        vc: &'a VmCode,
+        meta: &'a Meta,
+        back_prev: &'a HashMap<u32, Vec<St>>,
+        careful: bool,
+        ret_prev: Ty,
+        banned: &'a [bool],
+        sigs: &[Signature; 3],
+    ) -> Cg<'a> {
+        let globals: &[u32] = meta.globals.as_deref().unwrap_or(&[]);
+        let nframe = vc.frame;
+        let nloc = nframe + globals.len();
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let mut next_var = 0u32;
+        let mut var = |b: &mut FunctionBuilder<'a>, ty| {
+            let v = Variable::from_u32(next_var);
+            next_var += 1;
+            b.declare_var(v, ty);
+            v
+        };
+        let sp = var(&mut b, types::I64);
+        let mode = var(&mut b, types::I64);
+        let start = b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), params[0], CTX_SCRIPT);
+        b.def_var(sp, start);
+        let dispatch = b.create_block();
+        b.ins().jump(dispatch, &[]);
+        let refuse = b.create_block();
+
+        let n = vc.ops.len();
+        let mut leaders = vec![false; n + 1];
+        let mut candidates = vec![false; n + 1];
+        leaders[0] = true;
+        candidates[0] = true;
+        for (pc, op) in vc.ops.iter().enumerate() {
+            if let (Some(to), _) = flow_of(op) {
+                leaders[to as usize] = true;
+            }
+            match *op {
+                Op::ForNext { body: at, .. }
+                | Op::ForInMore { body: at, .. }
+                | Op::LoopCmp { to: at, .. } => candidates[at as usize] = true,
+                Op::LoopPass { .. } => {
+                    leaders[pc + 1] = true;
+                    candidates[pc + 1] = true;
+                }
+                _ => {}
+            }
+        }
+        let blocks = (0..n as u32)
+            .filter(|pc| leaders[*pc as usize])
+            .map(|pc| (pc, b.create_block()))
+            .collect();
+        let self_sig = b.import_signature(sigs[0].clone());
+        let step_sig = b.import_signature(sigs[1].clone());
+        let clear_sig = b.import_signature(sigs[2].clone());
+        Cg {
+            b,
+            code,
+            vc,
+            meta,
+            globals,
+            nframe,
+            nloc,
+            ctx: params[0],
+            slots: params[1],
+            info: params[2],
+            entry_pc: params[3],
+            dn: params[4],
+            sp,
+            leaders,
+            candidates,
+            blocks,
+            ins: HashMap::new(),
+            later: Vec::new(),
+            back_prev,
+            back_now: HashMap::new(),
+            careful,
+            entries: Vec::new(),
+            dispatch,
+            refuse,
+            self_sig,
+            step_sig,
+            clear_sig,
+            mode,
+            stepped: Vec::new(),
+            skip: 0,
+            banned,
+            ret_prev,
+            ret_now: None,
+            pre: None,
+            exit: None,
+            pc: 0,
+            ok: true,
+        }
+    }
+
+    fn script_len(&self) -> u64 {
+        self.globals
+            .iter()
+            .map(|id| *id as u64 + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    // ----- places ---------------------------------------------------------------------------
+
+    fn gloc(&self, id: u32) -> Option<usize> {
+        self.globals
+            .iter()
+            .position(|g| *g == id)
+            .map(|at| self.nframe + at)
+    }
+
+    /// The place an operand names; `None` for a literal.
+    fn loc_of(&self, src: Src) -> Option<usize> {
+        match src.kind() {
+            CONST => None,
+            GLOBAL => self.gloc(src.at() as u32),
+            _ => Some(src.at()),
+        }
+    }
+
+    /// The address of the place `loc`, as a base and a distance.
+    fn addr(&mut self, loc: usize) -> (CValue, i32) {
+        if loc < self.nframe {
+            (self.slots, loc as i32 * SIZE)
+        } else {
+            let id = self.globals[loc - self.nframe];
+            (self.b.use_var(self.sp), id as i32 * SIZE)
+        }
+    }
+
+    fn tag_of(&mut self, loc: usize) -> CValue {
+        let (base, off) = self.addr(loc);
+        self.b.ins().load(types::I8, MemFlags::trusted(), base, off)
+    }
+
+    fn store_tag(&mut self, loc: usize, tag: u8) {
+        let (base, off) = self.addr(loc);
+        let tag = self.b.ins().iconst(types::I8, tag as i64);
+        self.b.ins().store(MemFlags::trusted(), tag, base, off);
+    }
+
+    /// The number or Bool the frame holds in `loc`.
+    fn load_payload(&mut self, loc: usize, ty: Ty) -> CValue {
+        let (base, off) = self.addr(loc);
+        match ty {
+            Ty::F => self
+                .b
+                .ins()
+                .load(types::F64, MemFlags::trusted(), base, off + PAYLOAD),
+            Ty::B => self
+                .b
+                .ins()
+                .uload8(types::I64, MemFlags::trusted(), base, off + 1),
+            _ => self
+                .b
+                .ins()
+                .load(types::I64, MemFlags::trusted(), base, off + PAYLOAD),
+        }
+    }
+
+    /// Writes what `st` knows about `loc` to the frame, if the frame is behind.
+    fn flush_loc(&mut self, st: &St, loc: usize) {
+        match (st.ty[loc], st.phys[loc]) {
+            (Ty::Unk, _) | (_, Phys::Sync) | (Ty::U, Phys::UnitMem) => {}
+            (Ty::U, _) => self.store_tag(loc, TAG_UNIT),
+            (ty, _) => {
+                self.store_tag(loc, ty.tag());
+                let (base, off) = self.addr(loc);
+                let v = st.val[loc];
+                match ty {
+                    Ty::B => {
+                        self.b.ins().istore8(MemFlags::trusted(), v, base, off + 1);
+                    }
+                    _ => {
+                        self.b
+                            .ins()
+                            .store(MemFlags::trusted(), v, base, off + PAYLOAD);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Brings the whole frame up to date.
+    fn flush(&mut self, st: &mut St) {
+        for loc in 0..self.nloc {
+            self.flush_loc(st, loc);
+            if st.ty[loc] == Ty::U {
+                st.phys[loc] = Phys::UnitMem;
+            } else {
+                st.phys[loc] = Phys::Sync;
+            }
+        }
+    }
+
+    /// After `vm.rs` ran an instruction: nothing is known, the old kinds are guesses.
+    fn kill(&mut self, st: &mut St) {
+        for loc in 0..self.nloc {
+            if st.ty[loc].typed() {
+                st.hint[loc] = st.ty[loc];
+            }
+            st.ty[loc] = Ty::Unk;
+            st.phys[loc] = Phys::Sync;
+        }
+    }
+
+    // ----- leaving and guessing -------------------------------------------------------------
+
+    /// The block that leaves to the instruction list before the instruction in hand.
+    fn exit_blk(&mut self) -> Block {
+        if let Some(blk) = self.exit {
+            return blk;
+        }
+        let blk = self.b.create_block();
+        self.b.set_cold_block(blk);
+        self.exit = Some(blk);
+        let st = self.pre.clone().unwrap_or_else(|| St::unknown(self.nloc));
+        self.later.push(Later::Exit {
+            blk,
+            st,
+            pc: self.pc,
+        });
+        blk
+    }
+
+    /// Leaves to the instruction list when `fail` is not zero.
+    fn guard(&mut self, fail: CValue) {
+        let exit = self.exit_blk();
+        let cont = self.b.create_block();
+        self.b.ins().brif(fail, exit, &[], cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// The kind to guess for the operand `k` of the instruction in hand.
+    fn guess(&self, k: u32, hint: Ty) -> Ty {
+        match self.meta.guesses.get(&(self.pc << 8 | k)) {
+            Some(kind) => *kind,
+            None => hint,
+        }
+    }
+
+    /// Leaves to the instruction list, and notes the guess `k` of the instruction in hand
+    /// as wrong, unless the tag `tag` is `want`.
+    fn miss_unless(&mut self, tag: CValue, want: u8, k: u32) {
+        let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, want as i64);
+        self.miss_if(wrong, tag, k);
+    }
+
+    /// Leaves to the instruction list, and notes the guess `k` as wrong with the tag
+    /// `tag` met instead, when `wrong` is not zero.
+    fn miss_if(&mut self, wrong: CValue, tag: CValue, k: u32) {
+        let exit = self.exit_blk();
+        let miss = self.b.create_block();
+        self.b.set_cold_block(miss);
+        self.later.push(Later::Miss {
+            blk: miss,
+            site: self.pc << 8 | k,
+            tag,
+            exit,
+        });
+        let cont = self.b.create_block();
+        self.b.ins().brif(wrong, miss, &[], cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// Whether to guess, for the operand `k`, that the place `loc` holds a value with the
+    /// tag `tag`: it did when the list was compiled, and the guess has not failed here.
+    fn heap_guess(&self, st: &St, loc: usize, k: u32, tag: u8) -> bool {
+        st.ty[loc] == Ty::Unk
+            && self.meta.tags.get(loc) == Some(&tag)
+            && !self.meta.guesses.contains_key(&(self.pc << 8 | k))
+    }
+
+    /// The kind to guess, for the operand `k`, for an item whose tag was `seen` when the
+    /// list was compiled.
+    fn item_guess(&self, k: u32, seen: u8) -> Option<Ty> {
+        let kind = match self.meta.guesses.get(&(self.pc << 8 | k)) {
+            Some(kind) => *kind,
+            None => Ty::of_tag(seen),
+        };
+        kind.typed().then_some(kind)
+    }
+
+    /// The items of the list the place `loc` holds, guess `k`: where they start, how many
+    /// there are, and the shared block that holds them.
+    fn list_of(&mut self, loc: usize, k: u32) -> (CValue, CValue, CValue) {
+        let tag = self.tag_of(loc);
+        self.miss_unless(tag, TAG_LIST, k);
+        let (base, off) = self.addr(loc);
+        let shared = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), base, off + PAYLOAD);
+        self.list_at(shared)
+    }
+
+    fn list_at(&mut self, shared: CValue) -> (CValue, CValue, CValue) {
+        let lay = layout();
+        let ptr = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, lay.vec_ptr);
+        let len = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, lay.vec_len);
+        (ptr, len, shared)
+    }
+
+    /// The address of the item `n` of the items at `ptr`.
+    fn item_addr(&mut self, ptr: CValue, n: CValue) -> CValue {
+        let off = self.b.ins().imul_imm(n, SIZE as i64);
+        self.b.ins().iadd(ptr, off)
+    }
+
+    /// The number or Bool of the kind `ty` in the `Value` at `addr`.
+    fn load_item(&mut self, addr: CValue, ty: Ty) -> CValue {
+        match ty {
+            Ty::F => self
+                .b
+                .ins()
+                .load(types::F64, MemFlags::trusted(), addr, PAYLOAD),
+            Ty::B => self
+                .b
+                .ins()
+                .uload8(types::I64, MemFlags::trusted(), addr, 1),
+            _ => self
+                .b
+                .ins()
+                .load(types::I64, MemFlags::trusted(), addr, PAYLOAD),
+        }
+    }
+
+    fn store_item(&mut self, addr: CValue, ty: Ty, v: CValue, with_tag: bool) {
+        if with_tag {
+            let tag = self.b.ins().iconst(types::I8, ty.tag() as i64);
+            self.b.ins().store(MemFlags::trusted(), tag, addr, 0);
+        }
+        match ty {
+            Ty::B => {
+                self.b.ins().istore8(MemFlags::trusted(), v, addr, 1);
+            }
+            _ => {
+                self.b.ins().store(MemFlags::trusted(), v, addr, PAYLOAD);
+            }
+        }
+    }
+
+    /// Leaves unless the shared block at `shared` has one holder (and no weak one): only
+    /// then is it changed in place.
+    fn guard_unshared(&mut self, shared: CValue) {
+        let strong = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, 0);
+        let weak = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, 8);
+        let both = self.b.ins().band(strong, weak);
+        let any = self.b.ins().bor(strong, weak);
+        // Both counts are 1 exactly when their `and` and their `or` are.
+        let a = self.b.ins().icmp_imm(IntCC::NotEqual, both, 1);
+        let b = self.b.ins().icmp_imm(IntCC::NotEqual, any, 1);
+        let shared = self.b.ins().bor(a, b);
+        self.guard(shared);
+    }
+
+    /// The record the place `loc` holds, when it has the shape it had when the list was
+    /// compiled: the field `name`'s position, the tag its value had then, and the address
+    /// of the record's shared values. Guesses 0 and 1.
+    fn record_of(&mut self, st: &St, loc: usize, name: u32) -> Option<(usize, u8, CValue)> {
+        if !self.heap_guess(st, loc, 0, TAG_MODEL) || !self.heap_guess(st, loc, 1, TAG_MODEL) {
+            return None;
+        }
+        let (shape, tags) = self.meta.shapes.get(&loc)?;
+        let at = shape.find(&self.vc.fields[name as usize])?;
+        let seen = *tags.get(at)?;
+        let want = Arc::as_ptr(shape) as usize as i64 - ARC_DATA as i64;
+        let lay = layout();
+        let tag = self.tag_of(loc);
+        self.miss_unless(tag, TAG_MODEL, 0);
+        let (base, off) = self.addr(loc);
+        let has = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), base, off + lay.rec_shape);
+        let other = self.b.ins().icmp_imm(IntCC::NotEqual, has, want);
+        let none = self.b.ins().iconst(types::I8, TAG_NONE as i64);
+        self.miss_if(other, none, 1);
+        let vals = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), base, off + lay.rec_vals);
+        Some((at, seen, vals))
+    }
+
+    /// The number or Bool in the place `loc`, for the operand `k`.
+    fn read_loc(&mut self, st: &mut St, loc: usize, k: u32) -> Read {
+        match st.ty[loc] {
+            Ty::I | Ty::B | Ty::F => Read::Val(st.ty[loc], st.val[loc]),
+            Ty::U => Read::Unit,
+            Ty::Unk => {
+                let kind = self.guess(k, st.hint[loc]);
+                if !kind.typed() {
+                    return Read::No;
+                }
+                let tag = self.tag_of(loc);
+                self.miss_unless(tag, kind.tag(), k);
+                let v = self.load_payload(loc, kind);
+                st.ty[loc] = kind;
+                st.hint[loc] = kind;
+                st.phys[loc] = Phys::Sync;
+                st.val[loc] = v;
+                Read::Val(kind, v)
+            }
+        }
+    }
+
+    /// The operand `src`, the `k`th of the instruction in hand.
+    fn read(&mut self, st: &mut St, src: Src, k: u32) -> Read {
+        match self.loc_of(src) {
+            Some(loc) => self.read_loc(st, loc, k),
+            None if src.kind() == CONST => match &self.vc.consts[src.at()] {
+                Value::Int(n) => Read::Val(Ty::I, self.b.ins().iconst(types::I64, *n)),
+                Value::Float(f) => Read::Val(Ty::F, self.b.ins().f64const(*f)),
+                Value::Bool(v) => Read::Val(Ty::B, self.b.ins().iconst(types::I64, *v as i64)),
+                Value::Unit => Read::Unit,
+                _ => Read::No,
+            },
+            None => Read::No,
+        }
+    }
+
+    /// The whole-number literal an operand is.
+    fn konst(&self, src: Src) -> Option<i64> {
+        match (src.kind(), self.vc.consts.get(src.at())) {
+            (CONST, Some(Value::Int(n))) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// A temporary that was read is empty.
+    fn take(&mut self, st: &mut St, src: Src) {
+        if src.kind() == TEMP {
+            self.set_unit(st, src.at());
+        }
+    }
+
+    fn set_unit(&mut self, st: &mut St, loc: usize) {
+        if st.ty[loc].typed() {
+            st.hint[loc] = st.ty[loc];
+        }
+        st.phys[loc] = match (st.ty[loc], st.phys[loc]) {
+            (Ty::U, phys) => phys,
+            (_, Phys::UnitMem) => Phys::UnitMem,
+            _ => Phys::Junk,
+        };
+        st.ty[loc] = Ty::U;
+    }
+
+    /// Before a store into `loc`: what the frame holds there must be nothing to free. A
+    /// script-level name that stands for nothing may be taken over when `none` says so.
+    fn prep_write(&mut self, st: &mut St, loc: usize, none: bool) {
+        if st.ty[loc] != Ty::Unk {
+            return;
+        }
+        let tag = self.tag_of(loc);
+        let mut owns = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+        if none {
+            let some = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::NotEqual, tag, layout().none_tag as i64);
+            owns = self.b.ins().band(owns, some);
+        }
+        self.guard(owns);
+        st.ty[loc] = Ty::U;
+        st.phys[loc] = Phys::Junk;
+    }
+
+    /// `loc` holds the number or Bool `v` from here on (after [`Self::prep_write`]).
+    fn write(&mut self, st: &mut St, loc: usize, ty: Ty, v: CValue) {
+        st.val[loc] = v;
+        st.phys[loc] = match st.phys[loc] {
+            Phys::UnitMem if st.ty[loc] != Ty::Unk => Phys::UnitMem,
+            _ => Phys::Junk,
+        };
+        st.ty[loc] = ty;
+        st.hint[loc] = ty;
+    }
+
+    // ----- arithmetic -----------------------------------------------------------------------
+
+    /// Whether [`Self::arith`] has code for `a op b`.
+    fn arith_ok(op: BinOp, a: Ty, b: Ty) -> bool {
+        let cmp = matches!(
+            op,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        );
+        match (a, b) {
+            (Ty::I, Ty::I) => {
+                cmp || matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                )
+            }
+            (Ty::F, Ty::F) | (Ty::I, Ty::F) | (Ty::F, Ty::I) => {
+                cmp || matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+            }
+            _ => false,
+        }
+    }
+
+    fn as_float(&mut self, ty: Ty, v: CValue) -> CValue {
+        if ty == Ty::I {
+            self.b.ins().fcvt_from_sint(types::F64, v)
+        } else {
+            v
+        }
+    }
+
+    /// `a op b` for two numbers, as `number_plain` answers it; the cases it has no answer
+    /// for leave to the instruction list. `kb` is `b` when it is a whole-number literal.
+    fn arith(
+        &mut self,
+        op: BinOp,
+        (ta, a): (Ty, CValue),
+        (tb, b): (Ty, CValue),
+        kb: Option<i64>,
+    ) -> (Ty, CValue) {
+        if let Some(cc) = self.compare(op, (ta, a), (tb, b)) {
+            return (Ty::B, self.b.ins().uextend(types::I64, cc));
+        }
+        if ta == Ty::I && tb == Ty::I {
+            let v = match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                    let (v, over) = match op {
+                        BinOp::Add => self.b.ins().sadd_overflow(a, b),
+                        BinOp::Sub => self.b.ins().ssub_overflow(a, b),
+                        _ => self.b.ins().smul_overflow(a, b),
+                    };
+                    self.guard(over);
+                    v
+                }
+                _ => {
+                    // Division: no answer for a zero divisor, nor for the one quotient that
+                    // does not fit.
+                    match kb {
+                        Some(0) => {
+                            let yes = self.b.ins().iconst(types::I8, 1);
+                            self.guard(yes);
+                        }
+                        Some(-1) => {
+                            let min = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                            self.guard(min);
+                        }
+                        Some(d) => {
+                            // A literal divisor: multiplications and shifts in place of
+                            // the processor's slow division.
+                            let q = self.div_const(a, d);
+                            if op == BinOp::Div {
+                                return (Ty::I, q);
+                            }
+                            let back = self.b.ins().imul_imm(q, d);
+                            return (Ty::I, self.b.ins().isub(a, back));
+                        }
+                        None => {
+                            let zero = self.b.ins().icmp_imm(IntCC::Equal, b, 0);
+                            self.guard(zero);
+                            let minus = self.b.ins().icmp_imm(IntCC::Equal, b, -1);
+                            let min = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                            let both = self.b.ins().band(minus, min);
+                            self.guard(both);
+                        }
+                    }
+                    if op == BinOp::Div {
+                        self.b.ins().sdiv(a, b)
+                    } else {
+                        self.b.ins().srem(a, b)
+                    }
+                }
+            };
+            return (Ty::I, v);
+        }
+        let (a, b) = (self.as_float(ta, a), self.as_float(tb, b));
+        let v = match op {
+            BinOp::Add => self.b.ins().fadd(a, b),
+            BinOp::Sub => self.b.ins().fsub(a, b),
+            BinOp::Mul => self.b.ins().fmul(a, b),
+            _ => {
+                let zero = self.b.ins().f64const(0.0);
+                let by_zero = self.b.ins().fcmp(FloatCC::Equal, b, zero);
+                self.guard(by_zero);
+                self.b.ins().fdiv(a, b)
+            }
+        };
+        (Ty::F, v)
+    }
+
+    /// `n / d` for a literal `d` that is neither 0 nor -1, rounded toward zero.
+    fn div_const(&mut self, n: CValue, d: i64) -> CValue {
+        if d == 1 {
+            return n;
+        }
+        let abs = d.unsigned_abs();
+        if abs.is_power_of_two() {
+            // A negative `n` is rounded up: add `2^s - 1` first.
+            let s = abs.trailing_zeros() as i64;
+            let sign = self.b.ins().sshr_imm(n, 63);
+            let bias = self.b.ins().ushr_imm(sign, 64 - s);
+            let sum = self.b.ins().iadd(n, bias);
+            let q = self.b.ins().sshr_imm(sum, s);
+            return if d < 0 { self.b.ins().ineg(q) } else { q };
+        }
+        let (m, s) = magic(d);
+        let mul = self.b.ins().iconst(types::I64, m);
+        let mut q = self.b.ins().smulhi(n, mul);
+        if d > 0 && m < 0 {
+            q = self.b.ins().iadd(q, n);
+        } else if d < 0 && m > 0 {
+            q = self.b.ins().isub(q, n);
+        }
+        if s > 0 {
+            q = self.b.ins().sshr_imm(q, s as i64);
+        }
+        let sign = self.b.ins().ushr_imm(q, 63);
+        self.b.ins().iadd(q, sign)
+    }
+
+    /// Whether `a op b` holds, for a comparison of two numbers.
+    fn compare(
+        &mut self,
+        op: BinOp,
+        (ta, a): (Ty, CValue),
+        (tb, b): (Ty, CValue),
+    ) -> Option<CValue> {
+        if ta == Ty::I && tb == Ty::I {
+            let cc = match op {
+                BinOp::Eq => IntCC::Equal,
+                BinOp::Ne => IntCC::NotEqual,
+                BinOp::Lt => IntCC::SignedLessThan,
+                BinOp::Le => IntCC::SignedLessThanOrEqual,
+                BinOp::Gt => IntCC::SignedGreaterThan,
+                BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                _ => return None,
+            };
+            return Some(self.b.ins().icmp(cc, a, b));
+        }
+        let cc = match op {
+            BinOp::Eq => FloatCC::Equal,
+            BinOp::Ne => FloatCC::NotEqual,
+            BinOp::Lt => FloatCC::LessThan,
+            BinOp::Le => FloatCC::LessThanOrEqual,
+            BinOp::Gt => FloatCC::GreaterThan,
+            BinOp::Ge => FloatCC::GreaterThanOrEqual,
+            _ => return None,
+        };
+        let (a, b) = (self.as_float(ta, a), self.as_float(tb, b));
+        Some(self.b.ins().fcmp(cc, a, b))
+    }
+
+    fn is_cmp(op: BinOp) -> bool {
+        matches!(
+            op,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        )
+    }
+
+    // ----- the way through the list ---------------------------------------------------------
+
+    /// A block for the way from the instruction in hand to `target` with the state `st`.
+    fn edge(&mut self, target: u32, st: St) -> Block {
+        let blk = self.b.create_block();
+        if target <= self.pc {
+            self.back_now.entry(target).or_default().push(st.clone());
+        }
+        self.later.push(Later::Edge { blk, st, target });
+        blk
+    }
+
+    /// Has `vm.rs` run the instruction in hand, and goes on where it says: at the next
+    /// instruction, at `alt`, or in the instruction list.
+    fn step(&mut self, st: &mut St, alt: Option<u32>) -> bool {
+        let (stop, alts, falls) = self.run_from(alt);
+        self.stepped.push((self.pc, stop));
+        self.skip = stop;
+        self.flush(st);
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let range = self
+            .b
+            .ins()
+            .iconst(types::I64, self.pc as i64 | (stop as i64) << 32);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            f,
+            &[self.ctx, vc, self.slots, self.info, range, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let sp = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+        self.b.def_var(self.sp, sp);
+        self.kill(st);
+        let next = self.b.create_block();
+        if falls {
+            let other = self.b.create_block();
+            let on = self.b.ins().icmp_imm(IntCC::Equal, at, stop as i64);
+            self.b.ins().brif(on, next, &[], other, &[]);
+            self.b.switch_to_block(other);
+        }
+        for to in alts {
+            let there = self.edge(to, st.clone());
+            let away = self.b.create_block();
+            let jumped = self.b.ins().icmp_imm(IntCC::Equal, at, to as i64);
+            self.b.ins().brif(jumped, there, &[], away, &[]);
+            self.b.switch_to_block(away);
+        }
+        self.b.ins().return_(&[at]);
+        self.b.switch_to_block(next);
+        falls
+    }
+
+    /// The run of instructions `vm.rs` is given in one go, from the instruction in hand
+    /// (which may also go on at `alt`): the instruction after the run, where else the run
+    /// may go on, and whether it may go on after its last instruction. Instructions that
+    /// follow are part of the run when they would be handed over one by one anyway, or
+    /// stand right before such an instruction: every hand-over costs more than a few
+    /// instructions run by the list.
+    fn run_from(&self, alt: Option<u32>) -> (u32, Vec<u32>, bool) {
+        let ops = &self.vc.ops;
+        let n = ops.len() as u32;
+        let mut alts: Vec<u32> = alt.into_iter().collect();
+        let mut end = self.pc + 1;
+        if !flow_of(&ops[self.pc as usize]).1 {
+            return (end, alts, false);
+        }
+        let plain = |at: u32| {
+            at < n
+                && !self.leaders[at as usize]
+                && !self.banned[at as usize]
+                && flow_of(&ops[at as usize]) == (None, true)
+        };
+        loop {
+            if end >= n || self.leaders[end as usize] || self.banned[end as usize] {
+                break;
+            }
+            let op = &ops[end as usize];
+            if matches!(op, Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. }) {
+                break;
+            }
+            let sure = |at: u32| {
+                at < n
+                    && !self.leaders[at as usize]
+                    && !self.banned[at as usize]
+                    && self.sure_step(&ops[at as usize])
+            };
+            let take =
+                sure(end) || (plain(end) && (sure(end + 1) || (plain(end + 1) && sure(end + 2))));
+            if !take {
+                break;
+            }
+            let (to, falls) = flow_of(op);
+            if let Some(to) = to {
+                if !alts.contains(&to) {
+                    alts.push(to);
+                }
+            }
+            end += 1;
+            if !falls {
+                return (end, alts, false);
+            }
+        }
+        (end, alts, true)
+    }
+
+    /// Whether the instruction is handed to `vm.rs` whatever the frame holds: there is no
+    /// fast path for it, or what it works on was no number, Bool or list of them when the
+    /// list was compiled.
+    fn sure_step(&self, op: &Op) -> bool {
+        let tag = |src: Src| {
+            self.loc_of(src)
+                .and_then(|loc| self.meta.tags.get(loc).copied())
+                .unwrap_or(TAG_NONE)
+        };
+        let owns = |src: Src| {
+            if src.kind() == CONST {
+                tag_of_value(&self.vc.consts[src.at()]) > TAG_UNIT
+            } else {
+                let tag = tag(src);
+                tag > TAG_UNIT && tag != TAG_NONE
+            }
+        };
+        let items = |src: Src| {
+            self.loc_of(src)
+                .and_then(|loc| self.meta.elem.get(loc).copied())
+                .unwrap_or(TAG_NONE)
+        };
+        match *op {
+            Op::Tree { .. }
+            | Op::TreeSt { .. }
+            | Op::CallB { .. }
+            | Op::StrNew { .. }
+            | Op::StrAdd { .. }
+            | Op::MapBump { .. }
+            | Op::CallMove { .. }
+            | Op::DepthChk { .. }
+            | Op::ForInPrep { .. }
+            | Op::JmpHasG { .. }
+            | Op::IndexSet { op: Some(_), .. } => true,
+            Op::Load { src, .. } | Op::SetG { src, .. } | Op::LetG { src, .. } => owns(src),
+            Op::Index { a, .. } => {
+                a.kind() == TEMP || tag(a) != TAG_LIST || !Ty::of_tag(items(a)).typed()
+            }
+            Op::Len { a, .. } => a.kind() == TEMP || tag(a) != TAG_LIST,
+            Op::IndexSet { root, .. } => tag(root) != TAG_LIST,
+            Op::Field { a: root, .. } | Op::FieldSet { root, .. } => {
+                root.kind() != LOCAL || !self.meta.shapes.contains_key(&root.at())
+            }
+            Op::Call { f, .. } => self.code.fns[f as usize].vm.is_none(),
+            _ => false,
+        }
+    }
+
+    /// Leaves to the instruction list at the instruction in hand, for good.
+    fn leave(&mut self, st: &mut St) -> bool {
+        self.flush(st);
+        let at = self.b.ins().iconst(types::I64, self.pc as i64);
+        self.b.ins().return_(&[at]);
+        false
+    }
+
+    /// Goes to `to` when `cond` is `sense`, else on.
+    fn branch(&mut self, st: &St, cond: CValue, sense: bool, to: u32) {
+        let there = self.edge(to, st.clone());
+        let on = self.b.create_block();
+        if sense {
+            self.b.ins().brif(cond, there, &[], on, &[]);
+        } else {
+            self.b.ins().brif(cond, on, &[], there, &[]);
+        }
+        self.b.switch_to_block(on);
+    }
+
+    /// `target op= src`, as `number_to` does it.
+    fn update(
+        &mut self,
+        st: &mut St,
+        target: Option<usize>,
+        op: BinOp,
+        src: Src,
+        release: bool,
+    ) -> bool {
+        let Some(target) = target else {
+            return self.step(st, None);
+        };
+        let Read::Val(tt, tv) = self.read_loc(st, target, 0) else {
+            return self.step(st, None);
+        };
+        let Read::Val(ts, sv) = self.read(st, src, 1) else {
+            return self.step(st, None);
+        };
+        let ok = match (tt, ts) {
+            (Ty::I, Ty::I) => matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+            ),
+            (Ty::F, Ty::F) | (Ty::F, Ty::I) => {
+                matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+            }
+            _ => false,
+        };
+        if !ok {
+            return self.step(st, None);
+        }
+        let (ty, v) = self.arith(op, (tt, tv), (ts, sv), self.konst(src));
+        if release {
+            self.take(st, src);
+        }
+        self.write(st, target, ty, v);
+        true
+    }
+
+    /// Compiles the instruction at `self.pc`; `false` when the list does not go on with
+    /// the next one.
+    fn op(&mut self, st: &mut St) -> bool {
+        let op = self.vc.ops[self.pc as usize];
+        self.pre = Some(st.clone());
+        self.exit = None;
+        match op {
+            Op::Load { dst, src } => match self.read(st, src, 0) {
+                Read::Val(ty, v) => {
+                    self.prep_write(st, dst as usize, false);
+                    self.take(st, src);
+                    self.write(st, dst as usize, ty, v);
+                    true
+                }
+                Read::Unit => {
+                    self.prep_write(st, dst as usize, false);
+                    self.take(st, src);
+                    self.set_unit(st, dst as usize);
+                    true
+                }
+                Read::No => self.step(st, None),
+            },
+            Op::SetG { id, src } | Op::LetG { id, src } => {
+                let Some(g) = self.gloc(id) else {
+                    return self.step(st, None);
+                };
+                match self.read(st, src, 0) {
+                    Read::Val(ty, v) => {
+                        self.prep_write(st, g, matches!(op, Op::LetG { .. }));
+                        self.take(st, src);
+                        self.write(st, g, ty, v);
+                        true
+                    }
+                    _ => self.step(st, None),
+                }
+            }
+            Op::Bin { op, dst, a, b } => self.bin(st, op, dst as usize, a, b),
+            Op::BinK { op, dst, a, b, .. } => self.bin(st, op, dst as usize, a, b),
+            Op::JmpCmp { op, a, b, to } | Op::JmpCmpK { op, a, b, to, .. } => {
+                self.jump_cmp(st, op, a, b, true, to)
+            }
+            Op::JmpCmpNot { op, a, b, to } | Op::JmpCmpNotK { op, a, b, to, .. } => {
+                self.jump_cmp(st, op, a, b, false, to)
+            }
+            Op::LoopCmp { op, t, a, b, to } => {
+                let (Read::Val(ta, va), Read::Val(tb, vb)) =
+                    (self.read(st, a, 0), self.read(st, b, 1))
+                else {
+                    return self.step(st, Some(to));
+                };
+                if !Self::is_cmp(op) || !Self::arith_ok(op, ta, tb) {
+                    return self.step(st, Some(to));
+                }
+                let Read::Val(Ty::I, passes) = self.read_loc(st, t as usize, 2) else {
+                    return self.step(st, Some(to));
+                };
+                let Some(cond) = self.compare(op, (ta, va), (tb, vb)) else {
+                    return self.step(st, Some(to));
+                };
+                self.take(st, a);
+                self.take(st, b);
+                let again = self.b.create_block();
+                let on = self.b.create_block();
+                self.b.ins().brif(cond, again, &[], on, &[]);
+                self.b.switch_to_block(again);
+                let limit = crate::limits::MAX_LOOP_ITERATIONS as i64;
+                let full = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, passes, limit);
+                self.guard(full);
+                let more = self.b.ins().iadd_imm(passes, 1);
+                let mut looped = st.clone();
+                self.write(&mut looped, t as usize, Ty::I, more);
+                let there = self.edge(to, looped);
+                self.b.ins().jump(there, &[]);
+                self.b.switch_to_block(on);
+                true
+            }
+            Op::Jmp { to } => {
+                let there = self.edge(to, st.clone());
+                self.b.ins().jump(there, &[]);
+                false
+            }
+            Op::JmpIf { a, to } | Op::JmpIfNot { a, to } => match self.read(st, a, 0) {
+                Read::Val(Ty::B, v) => {
+                    self.take(st, a);
+                    self.branch(st, v, matches!(op, Op::JmpIf { .. }), to);
+                    true
+                }
+                _ => self.step(st, Some(to)),
+            },
+            Op::AddTo { dst, src } => self.update(st, Some(dst as usize), BinOp::Add, src, true),
+            Op::ArithTo { op, dst, src } => self.update(st, Some(dst as usize), op, src, true),
+            Op::AddToK { dst, src, .. } => {
+                self.update(st, Some(dst as usize), BinOp::Add, src, false)
+            }
+            Op::AddG { id, src } => self.update(st, self.gloc(id), BinOp::Add, src, true),
+            Op::ArithG { op, id, src } => self.update(st, self.gloc(id), op, src, true),
+            Op::AddGK { id, src, .. } => self.update(st, self.gloc(id), BinOp::Add, src, false),
+            Op::Clear { lo, hi } => {
+                let (lo, hi) = (lo as usize, hi as usize);
+                if (lo..hi).any(|loc| st.ty[loc] == Ty::Unk) {
+                    let f = self
+                        .b
+                        .ins()
+                        .iconst(types::I64, ahs_clear as *const () as usize as i64);
+                    let from = self.b.ins().iconst(types::I64, lo as i64);
+                    let to = self.b.ins().iconst(types::I64, hi as i64);
+                    self.b
+                        .ins()
+                        .call_indirect(self.clear_sig, f, &[self.slots, from, to]);
+                    for loc in lo..hi {
+                        if st.ty[loc].typed() {
+                            st.hint[loc] = st.ty[loc];
+                        }
+                        st.ty[loc] = Ty::U;
+                        st.phys[loc] = Phys::UnitMem;
+                    }
+                } else {
+                    for loc in lo..hi {
+                        self.set_unit(st, loc);
+                    }
+                }
+                true
+            }
+            Op::RangeChk { t } => match self.read_loc(st, t as usize, 0) {
+                Read::Val(Ty::I, _) => true,
+                _ => self.step(st, None),
+            },
+            Op::ForLoop { base, var, exit } => {
+                let b = base as usize;
+                let (Read::Val(Ty::I, curr), Read::Val(Ty::I, end)) =
+                    (self.read_loc(st, b, 0), self.read_loc(st, b + 1, 1))
+                else {
+                    return self.step(st, Some(exit));
+                };
+                let done = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, curr, end);
+                self.branch(st, done, true, exit);
+                self.prep_write(st, b + 2, false);
+                self.prep_write(st, var as usize, false);
+                let one = self.b.ins().iconst(types::I64, 1);
+                self.write(st, b + 2, Ty::I, one);
+                self.write(st, var as usize, Ty::I, curr);
+                true
+            }
+            Op::ForNext { base, var, body } => {
+                let b = base as usize;
+                let (Read::Val(Ty::I, curr), Read::Val(Ty::I, end), Read::Val(Ty::I, passes)) = (
+                    self.read_loc(st, b, 0),
+                    self.read_loc(st, b + 1, 1),
+                    self.read_loc(st, b + 2, 2),
+                ) else {
+                    return self.step(st, Some(body));
+                };
+                let next = self.b.ins().iadd_imm(curr, 1);
+                let more = self.b.ins().icmp(IntCC::SignedLessThan, next, end);
+                let again = self.b.create_block();
+                let on = self.b.create_block();
+                self.b.ins().brif(more, again, &[], on, &[]);
+                self.b.switch_to_block(again);
+                let limit = crate::limits::MAX_LOOP_ITERATIONS as i64;
+                let full = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, passes, limit);
+                self.guard(full);
+                let mut looped = st.clone();
+                self.prep_write(&mut looped, var as usize, false);
+                let count = self.b.ins().iadd_imm(passes, 1);
+                self.write(&mut looped, b, Ty::I, next);
+                self.write(&mut looped, b + 2, Ty::I, count);
+                self.write(&mut looped, var as usize, Ty::I, next);
+                let there = self.edge(body, looped);
+                self.b.ins().jump(there, &[]);
+                self.b.switch_to_block(on);
+                true
+            }
+            Op::LoopPass { t } => {
+                let Read::Val(Ty::I, passes) = self.read_loc(st, t as usize, 0) else {
+                    return self.step(st, None);
+                };
+                let limit = crate::limits::MAX_LOOP_ITERATIONS as i64;
+                let full = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, passes, limit);
+                self.guard(full);
+                let more = self.b.ins().iadd_imm(passes, 1);
+                self.write(st, t as usize, Ty::I, more);
+                true
+            }
+            Op::Ret { src, .. } | Op::RetVal { src, .. } => self.ret(st, Some(src)),
+            Op::Out { .. } => self.ret(st, None),
+            Op::Call { rel, f, base, dst } => self.call(st, rel, f, base as usize, dst as usize),
+            Op::Index { dst, a, i } => {
+                let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
+                    return self.step(st, None);
+                };
+                let seen = self.meta.elem.get(loc).copied().unwrap_or(TAG_NONE);
+                let (true, Some(kind)) = (
+                    self.heap_guess(st, loc, 0, TAG_LIST),
+                    self.item_guess(2, seen),
+                ) else {
+                    return self.step(st, None);
+                };
+                let Read::Val(Ty::I, n) = self.read(st, i, 1) else {
+                    return self.step(st, None);
+                };
+                let (ptr, len, _) = self.list_of(loc, 0);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
+                self.guard(out);
+                let addr = self.item_addr(ptr, n);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                self.miss_unless(tag, kind.tag(), 2);
+                let v = self.load_item(addr, kind);
+                self.prep_write(st, dst as usize, false);
+                self.take(st, i);
+                self.write(st, dst as usize, kind, v);
+                true
+            }
+            Op::Index2 { dst, x, to } => {
+                let [a, i, k] = self.vc.pairs[x as usize];
+                let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
+                    return self.step(st, Some(to));
+                };
+                let seen = self.meta.elem2.get(loc).copied().unwrap_or(TAG_NONE);
+                let (true, true, Some(kind)) = (
+                    self.heap_guess(st, loc, 0, TAG_LIST),
+                    self.meta.elem.get(loc) == Some(&TAG_LIST)
+                        && !self.meta.guesses.contains_key(&(self.pc << 8 | 3)),
+                    self.item_guess(4, seen),
+                ) else {
+                    return self.step(st, Some(to));
+                };
+                let (Read::Val(Ty::I, i), Read::Val(Ty::I, k)) =
+                    (self.read(st, i, 1), self.read(st, k, 2))
+                else {
+                    return self.step(st, Some(to));
+                };
+                let (rows, nrows, _) = self.list_of(loc, 0);
+                let out = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, i, nrows);
+                self.guard(out);
+                let row = self.item_addr(rows, i);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), row, 0);
+                self.miss_unless(tag, TAG_LIST, 3);
+                let shared = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), row, PAYLOAD);
+                let (items, len, _) = self.list_at(shared);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, k, len);
+                self.guard(out);
+                let addr = self.item_addr(items, k);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                self.miss_unless(tag, kind.tag(), 4);
+                let v = self.load_item(addr, kind);
+                self.prep_write(st, dst as usize, false);
+                self.write(st, dst as usize, kind, v);
+                let there = self.edge(to, st.clone());
+                self.b.ins().jump(there, &[]);
+                false
+            }
+            Op::IndexSet {
+                root,
+                val,
+                idx,
+                op: None,
+            } => {
+                let Some(loc) = self.loc_of(root).filter(|_| root.kind() != TEMP) else {
+                    return self.step(st, None);
+                };
+                if !self.heap_guess(st, loc, 2, TAG_LIST) {
+                    return self.step(st, None);
+                }
+                let (Read::Val(tv, v), Read::Val(Ty::I, n)) =
+                    (self.read(st, val, 0), self.read(st, idx, 1))
+                else {
+                    return self.step(st, None);
+                };
+                let (ptr, len, shared) = self.list_of(loc, 2);
+                self.guard_unshared(shared);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
+                self.guard(out);
+                let addr = self.item_addr(ptr, n);
+                let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                let owns = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                self.guard(owns);
+                self.store_item(addr, tv, v, true);
+                self.take(st, val);
+                self.take(st, idx);
+                true
+            }
+            Op::Len { dst, a, .. } => {
+                let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
+                    return self.step(st, None);
+                };
+                if !self.heap_guess(st, loc, 0, TAG_LIST) {
+                    return self.step(st, None);
+                }
+                // With a secret about, the long way decides what a length may show.
+                let interp =
+                    self.b
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), self.ctx, CTX_INTERP);
+                let seen = self.b.ins().load(
+                    types::I8,
+                    MemFlags::trusted(),
+                    interp,
+                    INTERP_SECRETS as i32,
+                );
+                self.guard(seen);
+                let (_, len, _) = self.list_of(loc, 0);
+                self.prep_write(st, dst as usize, false);
+                self.write(st, dst as usize, Ty::I, len);
+                true
+            }
+            Op::ForInNext { base, var, exit } => self.for_in(st, base as usize, var, exit, false),
+            Op::ForInMore { base, var, body } => self.for_in(st, base as usize, var, body, true),
+            Op::ChkG { id } => {
+                let Some(g) = self.gloc(id) else {
+                    return self.step(st, None);
+                };
+                if st.ty[g] == Ty::Unk {
+                    let tag = self.tag_of(g);
+                    let none = self
+                        .b
+                        .ins()
+                        .icmp_imm(IntCC::Equal, tag, layout().none_tag as i64);
+                    self.guard(none);
+                }
+                true
+            }
+            Op::Neg { dst, a } => {
+                let v = match self.read(st, a, 0) {
+                    Read::Val(Ty::I, v) => {
+                        let min = self.b.ins().icmp_imm(IntCC::Equal, v, i64::MIN);
+                        self.guard(min);
+                        (Ty::I, self.b.ins().ineg(v))
+                    }
+                    Read::Val(Ty::F, v) => (Ty::F, self.b.ins().fneg(v)),
+                    _ => return self.step(st, None),
+                };
+                self.prep_write(st, dst as usize, false);
+                self.take(st, a);
+                self.write(st, dst as usize, v.0, v.1);
+                true
+            }
+            Op::Not { dst, a } => {
+                let Read::Val(Ty::B, v) = self.read(st, a, 0) else {
+                    return self.step(st, None);
+                };
+                let v = self.b.ins().bxor_imm(v, 1);
+                self.prep_write(st, dst as usize, false);
+                self.take(st, a);
+                self.write(st, dst as usize, Ty::B, v);
+                true
+            }
+            Op::Truth { dst, a } => {
+                let v = match self.read(st, a, 0) {
+                    Read::Val(Ty::B, v) => v,
+                    Read::Val(Ty::I, v) => {
+                        let set = self.b.ins().icmp_imm(IntCC::NotEqual, v, 0);
+                        self.b.ins().uextend(types::I64, set)
+                    }
+                    _ => return self.step(st, None),
+                };
+                self.prep_write(st, dst as usize, false);
+                self.take(st, a);
+                self.write(st, dst as usize, Ty::B, v);
+                true
+            }
+            Op::Field { dst, a, name } if a.kind() == LOCAL => {
+                let loc = a.at();
+                let Some((at, seen, vals)) = self.record_of(st, loc, name) else {
+                    return self.step(st, None);
+                };
+                let Some(kind) = self.item_guess(2, seen) else {
+                    return self.step(st, None);
+                };
+                let addr = self
+                    .b
+                    .ins()
+                    .iadd_imm(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                self.miss_unless(tag, kind.tag(), 2);
+                let v = self.load_item(addr, kind);
+                self.prep_write(st, dst as usize, false);
+                self.write(st, dst as usize, kind, v);
+                true
+            }
+            Op::FieldSet {
+                root,
+                val,
+                name,
+                op,
+            } if root.kind() == LOCAL => {
+                let loc = root.at();
+                let Read::Val(tv, v) = self.read(st, val, 3) else {
+                    return self.step(st, None);
+                };
+                let Some((at, seen, vals)) = self.record_of(st, loc, name) else {
+                    return self.step(st, None);
+                };
+                let addr = self
+                    .b
+                    .ins()
+                    .iadd_imm(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
+                match op {
+                    None => {
+                        self.guard_unshared(vals);
+                        let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        let owns =
+                            self.b
+                                .ins()
+                                .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                        self.guard(owns);
+                        self.store_item(addr, tv, v, true);
+                    }
+                    Some(cop) => {
+                        let bop = cop.bin_op();
+                        let kind = self.item_guess(2, seen);
+                        let ok = match (kind, tv) {
+                            (Some(Ty::I), Ty::I) => true,
+                            (Some(Ty::F), Ty::F | Ty::I) => bop != BinOp::Rem,
+                            _ => false,
+                        };
+                        let (true, Some(kind)) = (ok, kind) else {
+                            return self.step(st, None);
+                        };
+                        self.guard_unshared(vals);
+                        let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        self.miss_unless(tag, kind.tag(), 2);
+                        let cur = self.load_item(addr, kind);
+                        let (ty, r) = self.arith(bop, (kind, cur), (tv, v), self.konst(val));
+                        self.store_item(addr, ty, r, false);
+                    }
+                }
+                self.take(st, val);
+                true
+            }
+            _ => {
+                let (alt, falls) = flow_of(&op);
+                debug_assert!(falls);
+                self.step(st, alt)
+            }
+        }
+    }
+
+    /// `for var in items`: the next item, when it is a number or a Bool. `more` is the end
+    /// of a pass (on to `to`, the body, when there is an item), else the start of the loop
+    /// (on to `to`, the exit, when there is none).
+    fn for_in(&mut self, st: &mut St, b: usize, var: u32, to: u32, more: bool) -> bool {
+        let seen = self.meta.elem.get(b).copied().unwrap_or(TAG_NONE);
+        let (true, Some(kind)) = (
+            self.heap_guess(st, b, 0, TAG_LIST),
+            self.item_guess(2, seen),
+        ) else {
+            return self.step(st, Some(to));
+        };
+        let Read::Val(Ty::I, at) = self.read_loc(st, b + 1, 1) else {
+            return self.step(st, Some(to));
+        };
+        let (ptr, len, _) = self.list_of(b, 0);
+        let has = self.b.ins().icmp(IntCC::UnsignedLessThan, at, len);
+        let on = if more {
+            let found = self.b.create_block();
+            let on = self.b.create_block();
+            self.b.ins().brif(has, found, &[], on, &[]);
+            self.b.switch_to_block(found);
+            Some(on)
+        } else {
+            self.branch(st, has, false, to);
+            None
+        };
+        let limit = crate::limits::MAX_LOOP_ITERATIONS as i64;
+        let full = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::SignedGreaterThanOrEqual, at, limit);
+        self.guard(full);
+        let addr = self.item_addr(ptr, at);
+        let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+        self.miss_unless(tag, kind.tag(), 2);
+        let v = self.load_item(addr, kind);
+        let mut found = st.clone();
+        self.prep_write(&mut found, var as usize, false);
+        self.write(&mut found, var as usize, kind, v);
+        let next = self.b.ins().iadd_imm(at, 1);
+        self.write(&mut found, b + 1, Ty::I, next);
+        match on {
+            Some(on) => {
+                let there = self.edge(to, found);
+                self.b.ins().jump(there, &[]);
+                self.b.switch_to_block(on);
+            }
+            None => *st = found,
+        }
+        true
+    }
+
+    /// The end of the body with a value (`None`: with nothing). For `vm.rs` the list goes
+    /// on at this very instruction. For machine code that called the function, the value
+    /// is handed over when it is a number, a Bool or nothing, and the frame is emptied.
+    fn ret(&mut self, st: &mut St, src: Option<Src>) -> bool {
+        let val = match src {
+            Some(src) => self.read(st, src, 0),
+            None => Read::Unit,
+        };
+        let (ty, v) = match val {
+            Read::Val(ty, v) => (ty, Some(v)),
+            Read::Unit => (Ty::U, None),
+            Read::No => {
+                self.ret_now = Some(Ty::Unk);
+                return self.leave(st);
+            }
+        };
+        self.ret_now = Some(match self.ret_now {
+            Some(old) if old != ty => Ty::Unk,
+            _ => ty,
+        });
+        let called = self.b.create_block();
+        let entered = self.b.create_block();
+        let mode = self.b.use_var(self.mode);
+        self.b.ins().brif(mode, called, &[], entered, &[]);
+        self.b.switch_to_block(entered);
+        self.leave(&mut st.clone());
+        self.b.switch_to_block(called);
+        let tag = self.b.ins().iconst(types::I64, ty.tag() as i64);
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), tag, self.ctx, CTX_RET_TAG);
+        if let Some(v) = v {
+            self.b
+                .ins()
+                .store(MemFlags::trusted(), v, self.ctx, CTX_RET_VAL);
+        }
+        if (0..self.nframe).any(|loc| st.ty[loc] == Ty::Unk) {
+            let f = self
+                .b
+                .ins()
+                .iconst(types::I64, ahs_clear as *const () as usize as i64);
+            let from = self.b.ins().iconst(types::I64, 0);
+            let to = self.b.ins().iconst(types::I64, self.nframe as i64);
+            self.b
+                .ins()
+                .call_indirect(self.clear_sig, f, &[self.slots, from, to]);
+        } else {
+            for loc in 0..self.nframe {
+                if !(st.ty[loc] == Ty::U && st.phys[loc] == Phys::UnitMem) {
+                    self.store_tag(loc, TAG_UNIT);
+                }
+            }
+        }
+        for loc in self.nframe..self.nloc {
+            self.flush_loc(st, loc);
+        }
+        let done = self
+            .b
+            .ins()
+            .iconst(types::I64, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().return_(&[done]);
+        false
+    }
+
+    /// A call of the function `f` with the arguments at `base..`: straight into its
+    /// machine code when it has some and `vm.rs` would run its list in the same loop, else
+    /// through `vm.rs`.
+    fn call(&mut self, st: &mut St, rel: u16, f: u32, base: usize, dst: usize) -> bool {
+        let fc = &self.code.fns[f as usize];
+        let Some(list) = &fc.vm else {
+            return self.step(st, None);
+        };
+        let hint = if f + 1 == self.vc.unit {
+            self.ret_prev
+        } else {
+            match list.jit.native() {
+                Some(nat) => Ty::of_tag(nat.ret),
+                None => Ty::Unk,
+            }
+        };
+        // Without anything known, an Int is the first guess; a wrong one is noted where
+        // the value is read.
+        let hint = if hint.typed() {
+            hint
+        } else if hint == Ty::U {
+            Ty::Unk
+        } else {
+            Ty::I
+        };
+        // The answer will be stored over what its place holds, which must be nothing to
+        // free; until the call is over the place keeps its value, as the list has it.
+        if st.ty[dst] == Ty::Unk {
+            let tag = self.tag_of(dst);
+            let owns = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+            self.guard(owns);
+        }
+        self.flush(st);
+        // As `vm.rs` decides: room for one more call, for the nesting of the called body
+        // and for its frame.
+        let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
+        let deep = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            depth,
+            crate::limits::MAX_CALL_DEPTH as i64 - 1,
+        );
+        let nest = self.b.ins().ushr_imm(self.dn, 32);
+        let nested = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            nest,
+            crate::limits::MAX_EVAL_DEPTH as i64 - rel as i64 - list.dmax as i64,
+        );
+        let end = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
+        let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
+        let room = self.b.ins().isub(end, frame);
+        let tight =
+            self.b
+                .ins()
+                .icmp_imm(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
+        let cell = self.b.ins().iconst(
+            types::I64,
+            &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
+        );
+        let func = self.b.ins().load(types::I64, MemFlags::trusted(), cell, 0);
+        let none = self.b.ins().icmp_imm(IntCC::Equal, func, 0);
+        let slow = self.b.ins().bor(deep, nested);
+        let slow = self.b.ins().bor(slow, tight);
+        let slow = self.b.ins().bor(slow, none);
+        let (direct, through, after) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+        self.b.ins().brif(slow, through, &[], direct, &[]);
+
+        self.b.switch_to_block(direct);
+        let info = self
+            .b
+            .ins()
+            .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
+        let entry = self.b.ins().iconst(types::I64, ENTRY_CALLED as i64);
+        let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
+        let call =
+            self.b
+                .ins()
+                .call_indirect(self.self_sig, func, &[self.ctx, frame, info, entry, dn]);
+        let out = self.b.inst_results(call)[0];
+        let (returned, other) = (self.b.create_block(), self.b.create_block());
+        let plain = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().brif(plain, returned, &[], other, &[]);
+        self.b.switch_to_block(returned);
+        // The value goes into its place as a whole `Value`: the tag, the eight bytes of a
+        // number, and the byte of a Bool.
+        let tag = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_TAG);
+        let val = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_VAL);
+        let (dbase, doff) = self.addr(dst);
+        self.b.ins().istore8(MemFlags::trusted(), tag, dbase, doff);
+        self.b
+            .ins()
+            .istore8(MemFlags::trusted(), val, dbase, doff + 1);
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), val, dbase, doff + PAYLOAD);
+        self.b.ins().jump(after, &[]);
+        self.b.switch_to_block(other);
+        let fix = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_call_exit as *const () as usize as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            fix,
+            &[self.ctx, out, vc, self.slots, pc, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(through);
+        let step = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            step,
+            &[self.ctx, vc, self.slots, self.info, pc, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(after);
+        let sp = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+        self.b.def_var(self.sp, sp);
+        // The frame below the arguments is as it was. The arguments and what stood behind
+        // them are empty, the answer is in its place, and any name may have changed.
+        for loc in 0..self.nloc {
+            if loc == dst {
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+                st.hint[loc] = hint;
+            } else if loc >= self.nframe {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            } else if loc >= base {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::U;
+                st.phys[loc] = Phys::UnitMem;
+            }
+        }
+        true
+    }
+
+    fn bin(&mut self, st: &mut St, op: BinOp, dst: usize, a: Src, b: Src) -> bool {
+        let (Read::Val(ta, va), Read::Val(tb, vb)) = (self.read(st, a, 0), self.read(st, b, 1))
+        else {
+            return self.step(st, None);
+        };
+        if !Self::arith_ok(op, ta, tb) {
+            return self.step(st, None);
+        }
+        // The operands are read before the place of the answer is looked at: it may be one
+        // of them.
+        self.prep_write(st, dst, false);
+        let (ty, v) = self.arith(op, (ta, va), (tb, vb), self.konst(b));
+        self.take(st, a);
+        self.take(st, b);
+        self.write(st, dst, ty, v);
+        true
+    }
+
+    fn jump_cmp(&mut self, st: &mut St, op: BinOp, a: Src, b: Src, sense: bool, to: u32) -> bool {
+        let (Read::Val(ta, va), Read::Val(tb, vb)) = (self.read(st, a, 0), self.read(st, b, 1))
+        else {
+            return self.step(st, Some(to));
+        };
+        if !Self::is_cmp(op) || !Self::arith_ok(op, ta, tb) {
+            return self.step(st, Some(to));
+        }
+        let Some(cond) = self.compare(op, (ta, va), (tb, vb)) else {
+            return self.step(st, Some(to));
+        };
+        self.take(st, a);
+        self.take(st, b);
+        self.branch(st, cond, sense, to);
+        true
+    }
+
+    /// The state the block at `pc` starts with: what all ways into it agree on.
+    fn in_state(&self, pc: u32) -> Option<St> {
+        let mut ins: Option<St> = None;
+        let mut add = |st: &St| {
+            ins = Some(match ins.take() {
+                Some(old) => old.meet(st),
+                None => st.clone(),
+            });
+        };
+        for later in self.later.iter() {
+            if let Later::Edge { st, target, .. } = later {
+                if *target == pc {
+                    add(st);
+                }
+            }
+        }
+        if let Some(back) = self.back_prev.get(&pc) {
+            for st in back {
+                add(st);
+            }
+        }
+        for (at, kinds) in self.meta.roots.iter() {
+            if *at == pc && kinds.len() == self.nloc {
+                add(&St::from_kinds(kinds));
+            }
+        }
+        match ins {
+            Some(st) if self.careful && self.back_prev.contains_key(&pc) => {
+                Some(st.meet(&St::unknown(self.nloc)))
+            }
+            ins => ins,
+        }
+    }
+
+    /// The code that brings the state `from` to what the block at `target` starts with.
+    fn transition(&mut self, from: &St, to: &St) {
+        for loc in 0..self.nloc {
+            if to.ty[loc] == Ty::Unk {
+                self.flush_loc(from, loc);
+            } else if to.ty[loc] != from.ty[loc]
+                || (to.phys[loc] != from.phys[loc]
+                    && to.phys[loc] != Phys::Junk
+                    && !(to.ty[loc] == Ty::U && from.phys[loc] != Phys::Junk))
+                || to.hint[loc] != from.hint[loc].hint_meet(to.hint[loc])
+            {
+                // The block was built for more than this way brings: build again.
+                self.ok = false;
+            }
+        }
+    }
+
+    /// What a way with the state `from` hands to a block that starts with `to`: the values
+    /// of the places the block knows the kind of.
+    fn args(&mut self, from: &St, to: &St) -> Vec<CValue> {
+        let mut args = Vec::new();
+        for loc in 0..self.nloc {
+            if !to.ty[loc].typed() {
+                continue;
+            }
+            args.push(if from.ty[loc] == to.ty[loc] {
+                from.val[loc]
+            } else if to.ty[loc] == Ty::F {
+                // A build that is thrown away (`ok` is false by now).
+                self.b.ins().f64const(0.0)
+            } else {
+                self.b.ins().iconst(types::I64, 0)
+            });
+        }
+        args
+    }
+
+    /// The code that enters the block at `pc` from the instruction list: the frame must
+    /// hold what the block starts with.
+    fn stub(&mut self, pc: u32, st: &St, called: bool) {
+        let blk = self.b.create_block();
+        self.b.switch_to_block(blk);
+        let mode = self.b.ins().iconst(types::I64, called as i64);
+        self.b.def_var(self.mode, mode);
+        let mut args = Vec::new();
+        for (loc, &ty) in st.ty.iter().enumerate().take(self.nloc) {
+            match ty {
+                Ty::Unk => {}
+                Ty::U => {
+                    let tag = self.tag_of(loc);
+                    let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, TAG_UNIT as i64);
+                    let cont = self.b.create_block();
+                    self.b.ins().brif(wrong, self.refuse, &[], cont, &[]);
+                    self.b.switch_to_block(cont);
+                }
+                ty => {
+                    let tag = self.tag_of(loc);
+                    let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, ty.tag() as i64);
+                    let cont = self.b.create_block();
+                    self.b.ins().brif(wrong, self.refuse, &[], cont, &[]);
+                    self.b.switch_to_block(cont);
+                    args.push(self.load_payload(loc, ty));
+                }
+            }
+        }
+        // Only now, with nothing left that could refuse: where the block expects the
+        // frame to hold nothing for a value it has in a register, the frame is emptied.
+        for loc in 0..self.nloc {
+            if st.ty[loc].typed() && st.phys[loc] == Phys::UnitMem {
+                self.store_tag(loc, TAG_UNIT);
+            }
+        }
+        let to = self.blocks[&pc];
+        self.b.ins().jump(to, &args);
+        self.entries
+            .push((if called { ENTRY_CALLED } else { pc as u64 }, blk));
+    }
+
+    /// Walks the list once and builds the function; `false` when a loop left other kinds
+    /// than its start assumed and the list has to be built again.
+    fn build(&mut self) -> bool {
+        let n = self.vc.ops.len();
+        let mut cur: Option<St> = None;
+        let mut started: Vec<(u32, St)> = Vec::new();
+        for pc in 0..n as u32 {
+            self.pc = pc;
+            if self.leaders[pc as usize] {
+                if let Some(st) = cur.take() {
+                    // The way that just runs on into the block.
+                    self.pc = pc.saturating_sub(1);
+                    let blk = self.b.create_block();
+                    self.later.push(Later::Edge {
+                        blk,
+                        st,
+                        target: pc,
+                    });
+                    self.b.ins().jump(blk, &[]);
+                    self.pc = pc;
+                }
+                match self.in_state(pc) {
+                    Some(mut st) => {
+                        // What the block knows the kind of comes in as its parameters.
+                        let blk = self.blocks[&pc];
+                        for loc in 0..self.nloc {
+                            if st.ty[loc].typed() {
+                                let ty = if st.ty[loc] == Ty::F {
+                                    types::F64
+                                } else {
+                                    types::I64
+                                };
+                                st.val[loc] = self.b.append_block_param(blk, ty);
+                            }
+                        }
+                        self.b.switch_to_block(blk);
+                        self.ins.insert(pc, st.clone());
+                        started.push((pc, st.clone()));
+                        cur = Some(st);
+                    }
+                    None => continue,
+                }
+            }
+            if pc < self.skip {
+                continue;
+            }
+            let Some(mut st) = cur.take() else {
+                continue;
+            };
+            if self.banned[pc as usize] {
+                // A stretch that is quicker as a list: machine code goes no further.
+                self.leave(&mut st);
+                continue;
+            }
+            if self.op(&mut st) {
+                cur = Some(st);
+            }
+        }
+        if let Some(mut st) = cur.take() {
+            self.pc = n as u32 - 1;
+            self.leave(&mut st);
+        }
+        // The blocks that waited for the whole picture.
+        for later in std::mem::take(&mut self.later) {
+            match later {
+                Later::Edge { blk, st, target } => {
+                    self.b.switch_to_block(blk);
+                    match (self.ins.get(&target).cloned(), self.blocks.get(&target)) {
+                        (Some(to), Some(next)) => {
+                            let next = *next;
+                            self.transition(&st, &to);
+                            let args = self.args(&st, &to);
+                            self.b.ins().jump(next, &args);
+                        }
+                        _ => {
+                            // A block this build has not reached yet.
+                            self.ok = false;
+                            let zero = self.b.ins().iconst(types::I64, 0);
+                            self.b.ins().return_(&[zero]);
+                        }
+                    }
+                }
+                Later::Exit { blk, mut st, pc } => {
+                    self.b.switch_to_block(blk);
+                    self.flush(&mut st);
+                    let at = self.b.ins().iconst(types::I64, pc as i64);
+                    self.b.ins().return_(&[at]);
+                }
+                Later::Miss {
+                    blk,
+                    site,
+                    tag,
+                    exit,
+                } => {
+                    self.b.switch_to_block(blk);
+                    let site = self.b.ins().iconst(types::I64, site as i64 + 1);
+                    self.b
+                        .ins()
+                        .store(MemFlags::trusted(), site, self.ctx, CTX_MISS_SITE);
+                    let tag = self.b.ins().uextend(types::I64, tag);
+                    self.b
+                        .ins()
+                        .store(MemFlags::trusted(), tag, self.ctx, CTX_MISS_TAG);
+                    let vc = self
+                        .b
+                        .ins()
+                        .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+                    self.b
+                        .ins()
+                        .store(MemFlags::trusted(), vc, self.ctx, CTX_MISS_VC);
+                    self.b.ins().jump(exit, &[]);
+                }
+            }
+        }
+        // The ways in from the instruction list.
+        for (pc, st) in started {
+            if self.candidates[pc as usize] && !self.banned[pc as usize] {
+                self.stub(pc, &st, false);
+                if pc == 0 && self.vc.unit != 0 {
+                    self.stub(pc, &st, true);
+                }
+            }
+        }
+        self.b.switch_to_block(self.refuse);
+        let refused = self
+            .b
+            .ins()
+            .iconst(types::I64, (K_REFUSED << KIND_SHIFT) as i64);
+        self.b.ins().return_(&[refused]);
+        self.b.switch_to_block(self.dispatch);
+        // Too few script-level names for the places the code reads: not this program's
+        // state.
+        let have = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT_LEN);
+        let need = self.script_len() as i64;
+        let short = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, have, need);
+        let table = self.b.create_block();
+        self.b.ins().brif(short, self.refuse, &[], table, &[]);
+        self.b.switch_to_block(table);
+        let entry_pc = self.entry_pc;
+        let mut switch = Switch::new();
+        for (key, blk) in self.entries.iter() {
+            switch.set_entry(*key as u128, *blk);
+        }
+        switch.emit(&mut self.b, entry_pc, self.refuse);
+        self.ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::magic;
+
+    /// What `Cg::div_const` computes, in plain arithmetic.
+    fn div_model(n: i64, d: i64) -> i64 {
+        let abs = d.unsigned_abs();
+        if d == 1 {
+            return n;
+        }
+        if abs.is_power_of_two() {
+            let s = abs.trailing_zeros();
+            let bias = ((n >> 63) as u64 >> (64 - s)) as i64;
+            let q = n.wrapping_add(bias) >> s;
+            return if d < 0 { q.wrapping_neg() } else { q };
+        }
+        let (m, s) = magic(d);
+        let mut q = ((n as i128 * m as i128) >> 64) as i64;
+        if d > 0 && m < 0 {
+            q = q.wrapping_add(n);
+        } else if d < 0 && m > 0 {
+            q = q.wrapping_sub(n);
+        }
+        q >>= s;
+        q.wrapping_add(((q as u64) >> 63) as i64)
+    }
+
+    #[test]
+    fn division_by_a_literal_is_the_processors_division() {
+        let mut divisors: Vec<i64> = (2..=300).collect();
+        divisors.extend([
+            641,
+            997,
+            1000,
+            1024,
+            4095,
+            4096,
+            4097,
+            65535,
+            65536,
+            1_000_003,
+            1 << 31,
+            (1 << 31) - 1,
+            (1 << 31) + 1,
+            1 << 32,
+            3_000_000_000,
+            1 << 62,
+            (1 << 62) + 1,
+            i64::MAX,
+            i64::MAX - 1,
+        ]);
+        let negs: Vec<i64> = divisors.iter().map(|d| -d).collect();
+        divisors.extend(negs);
+        divisors.push(i64::MIN);
+        divisors.push(i64::MIN + 1);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut values = vec![
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            -3,
+            7,
+            -7,
+            12,
+            13,
+            14,
+            255,
+            256,
+            257,
+            -255,
+            -256,
+            -257,
+            i64::MAX,
+            i64::MAX - 1,
+            i64::MIN,
+            i64::MIN + 1,
+            1 << 32,
+            -(1 << 32),
+            (1 << 62) - 1,
+            1 << 62,
+        ];
+        for _ in 0..2000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            values.push(state as i64);
+            values.push((state >> 40) as i64 - (1 << 23));
+        }
+        for d in divisors {
+            for n in values.iter().copied() {
+                if n == i64::MIN && d == -1 {
+                    continue;
+                }
+                assert_eq!(div_model(n, d), n / d, "{n} / {d}");
+                for near in [
+                    d.wrapping_mul(3),
+                    d.wrapping_mul(3).wrapping_add(1),
+                    d.wrapping_sub(1),
+                ] {
+                    assert_eq!(div_model(near, d), near / d, "{near} / {d}");
+                }
+            }
+        }
+    }
+}

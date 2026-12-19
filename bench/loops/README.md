@@ -25,6 +25,26 @@ Median wall time of fifteen runs (three passes of five), one after another on th
 
 Read plainly: every program got faster, by 1.13 to 2.4 times, and none got slower. All eleven are now at 0.79 of Python's time or less. The four that the eighth round left level with Python moved like this: `mandel` 2.4 times faster (0.40 of Python's time), `sieve` 1.44 times (0.65), `strings` 1.42 times (0.67), `fib` 1.31 times (0.74). `records` and `wordcount` moved least, 1.14 and 1.13 times. By the best run of the fifteen instead of the median, the last column is within 0.03 of the table for every program. The times include starting the program, which is a few milliseconds for Ahsare and about 13 for Python.
 
+## Machine code without a C compiler (eighteenth round)
+
+Since the eighteenth round the interpreter turns loops and functions that run often into machine code by itself ([docs/DESIGN_V18.md](../../docs/DESIGN_V18.md)); `time.py` measures that path, because it sets `AHSARE_NATIVE=0` and no C build takes part. Median wall time of thirty runs (two passes of fifteen), one after another on the same Linux x86-64 machine, release builds made on that machine, CPython 3.13.18. "Before" is main at `3c0bdf2`. The last column is the program built through clang as the twelfth round measured it, for scale. Every single time is in `machine-code.json`.
+
+| Program | What it does | Before | After | Python | Speed-up | After / Python | Built with clang |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bubble` | bubble sort of 2000 numbers by index | 115 ms | 23 ms | 290 ms | 5.1x | 0.08x | 15 ms |
+| `calls` | a small helper called 1000000 times | 73 ms | 17 ms | 193 ms | 4.2x | 0.09x | 6 ms |
+| `collatz` | a `while` with a branch, 100000 starts | 367 ms | 52 ms | 1419 ms | 7.0x | 0.04x | 24 ms |
+| `fib` | `fib(30)`, 1664079 recursive calls | 82 ms | 24 ms | 123 ms | 3.5x | 0.19x | 10 ms |
+| `mandel` | Float arithmetic on a 200 x 200 grid | 90 ms | 15 ms | 228 ms | 5.9x | 0.07x | 4 ms |
+| `matmul` | product of two 120 x 120 lists of lists | 81 ms | 23 ms | 240 ms | 3.5x | 0.10x | 11 ms |
+| `records` | 2000 records changed 300 times through a helper | 88 ms | 65 ms | 94 ms | 1.4x | 0.69x | 10 ms |
+| `sieve` | primes below 3000000, list writes | 533 ms | 314 ms | 881 ms | 1.7x | 0.36x | 113 ms |
+| `strings` | 200000 lines built, split and summed | 104 ms | 109 ms | 148 ms | 1.0x | 0.74x | 32 ms |
+| `sumloop` | Int arithmetic, 4000000 inner passes | 114 ms | 21 ms | 408 ms | 5.3x | 0.05x | 5 ms |
+| `wordcount` | 500000 words counted in a map | 81 ms | 83 ms | 130 ms | 1.0x | 0.64x | 36 ms |
+
+The seven programs whose time is in numbers, calls and index reads got 3.5 to 7 times faster. `strings` and `wordcount` did not move: their work is in the interpreter's text and map code. `AHSARE_JIT=0` gives the "Before" behaviour on the new build.
+
 ## From 0.4.0-alpha.7 to 0.4.0-alpha.8
 
 The tables of the rounds each compare one step with the step before it, on different machines, and all of them measure builds made on the measuring machine. This one compares the two files people download: the published `0.4.0-alpha.7` Linux file (`ahsare 0.4.0-alpha.7 (commit ce81fc010fed)`) against the published `0.4.0-alpha.8` Linux file (`ahsare 0.4.0-alpha.8 (commit d785646c3a06)`), both downloaded from their release pages with their checksums verified, and CPython 3.13.18. Median wall time of fifteen runs (three passes of five), one after another on one Linux x86-64 machine with 4 cores. Every single time is in [alpha7-to-alpha8-published.json](alpha7-to-alpha8-published.json).
