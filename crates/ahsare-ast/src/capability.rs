@@ -29,8 +29,10 @@ impl CapabilityMask {
     pub const QUANTUM: Self = Self(1 << 6);
     /// Mesh state synchronization capability.
     pub const MESH: Self = Self(1 << 7);
+    /// Calling a tool of the host (`tool("server.name", {..})`).
+    pub const TOOLS: Self = Self(1 << 8);
 
-    const ALL_NAMED: [(Self, &'static str); 8] = [
+    const ALL_NAMED: [(Self, &'static str); 9] = [
         (Self::NET, "NET"),
         (Self::FS, "FS"),
         (Self::CLOCK, "CLOCK"),
@@ -39,6 +41,7 @@ impl CapabilityMask {
         (Self::ACCEL, "ACCEL"),
         (Self::QUANTUM, "QUANTUM"),
         (Self::MESH, "MESH"),
+        (Self::TOOLS, "TOOLS"),
     ];
 
     /// Returns `true` if `self` contains all capability bits set in `other`.

@@ -90,6 +90,18 @@ acc.withdraw(500)
   `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare verify` checks a program, runs its cases each in a fresh directory and returns one JSON record whose `ok` always agrees with the exit code. `ahsare rule dedup` turns examples and a few decisions into a verified deduplication program. `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients. The interpreter and checker also run in a browser as an import-free WebAssembly module (`scripts/build_web.sh`), tested offline against the desktop build.
 - **Built programs are several times ahead of Python.** `ahsare build file.ahs` compiles a program through C to one executable that prints what `ahsare run` prints and stops at the same limits with the same message. On the eleven loop programs it is 3.6 to 83 times ahead of CPython 3.13 (the least on text and map work, the most on whole-number loops), and since this round that holds for programs with lists, texts, maps, records and `Float`s, not only whole numbers. It needs `clang` on the machine and takes about a second to build; `secret` values, `view`/`route` and the `table_*` built-ins stay with the interpreter ([docs/DESIGN_V12.md](docs/DESIGN_V12.md); in `main`, after 0.4.0-alpha.8).
 - **An error says what to change.** An uncaught error prints the values of the failing line (`= here:`), the calls that led there with their values (`= called from line N:`) and a repair line worked out from them (`= fix:`); `ahsare check` warns about four mistakes that raise no error, and `ahsare run --caught` shows the errors a `try` took ([docs/DESIGN_V11.md](docs/DESIGN_V11.md); in `main`, after 0.4.0-alpha.8).
+- **An agent's tools become functions, and one script replaces a hundred tool calls.** A model that works through tools pays for every call twice: a round trip, and the whole result in its context. In a tool script the calls happen inside the program and only what it prints comes back ([docs/DESIGN_V13.md](docs/DESIGN_V13.md); in `main`, after 0.4.0-alpha.8):
+
+  ```text
+  orders = tool("desk.list_orders", {"status": "paid", "from": "2026-09-01"})["items"]
+  late = [o for o in orders if tool("desk.get_order", {"id": o["id"]})["shipping_address"].contains("Izmir")]
+  print(late.len, "of", orders.len)
+  ```
+
+  - `ahsare mcp --tools tools.json` is an MCP server that stands in front of the servers of a tools file (the `mcpServers` layout clients already use) and shows a model two tools in place of all of theirs: `ahsare_tools` (one-line signatures) and `ahsare_run` (run a script).
+  - Measured with one model on a made-up back office of 14 tools ([bench/toolscripts](bench/toolscripts/README.md)): a job that takes 203 direct tool calls took 205 agent steps, 178 s and 73,000 tokens above an empty session; as an Ahsare script, 6 steps, 22 s and 7,800 tokens, with the same answer. On three smaller jobs (9 to 52 calls) the tokens fell to between a half and a third. A Python script that calls the same tools gets the same saving; the numbers are level with it, and 1,000 to 2,000 tokens behind on the small jobs.
+  - What Python does not bring is in the language and its runner: a script has no files, no network and no process to start, only `tool`; names and argument names that are written out are checked against the tools before anything runs; a tool that changes something is only planned on the first run, and the second carries out exactly the approved list and stops at the first call that differs; the number of calls, the time and the size of the output are bounded. No container is involved: the gateway is the same single binary.
+  - The idea of letting a model write code that calls its tools is not ours (Cloudflare's Code Mode runs JavaScript in isolates, Anthropic's code execution runs Python in a sandbox). Here the language is the sandbox.
 - **A function says what it needs, and the language looks for the input that breaks it.** Contract lines stand at the head of a function, with no library and no test file ([docs/DESIGN_V10.md](docs/DESIGN_V10.md); in `main`, after 0.4.0-alpha.8):
 
   ```text
@@ -321,6 +333,9 @@ cargo build --release -p ahsare-cli
 | `ahsare infer [--demo\|<model.ahsq>] [--tokens N] [--group-size G]` | Runs a Transformer over integer token IDs. `--demo` is a tiny **randomly initialised** model: it demonstrates the pipeline, not model quality. |
 | `ahsare sysinfo` | Reports host CPU SIMD, `wgpu` adapter and C99 toolchain. |
 | `ahsare mcp` | Starts the stdio MCP server (see [SECURITY.md](SECURITY.md) for its limits). |
+| `ahsare run --tools <tools.json> [--sandbox] [--plan <file>\|--apply <file>] <file.ahs>` | Runs a tool script: `tool("server.name", {..})` calls the tools of the MCP servers in the tools file. |
+| `ahsare tools [<tools.json>] [words...]` | Lists those tools as one-line signatures; `--guide` prints one screen on writing a tool script. |
+| `ahsare mcp --tools <tools.json>` | Starts the gateway: two tools (`ahsare_tools`, `ahsare_run`) in place of every tool behind it. `ahsare mcp --demo` is a small made-up server to try it with. |
 | `ahsare version [--json]` | Prints the version and git commit; `--json` adds the check and verify report versions, the engines available on this machine and the limits. |
 
 ```bash

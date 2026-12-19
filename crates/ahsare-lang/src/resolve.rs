@@ -651,6 +651,7 @@ pub(crate) fn is_interp_builtin(name: &str) -> bool {
             | "table_count"
             | "file_read"
             | "file_write"
+            | "tool"
     )
 }
 
@@ -671,7 +672,9 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
             nparams: func.params.len(),
             caps: func.capabilities,
             effects: effects.get(&func.name).filter(|e| e.lends_any()).cloned(),
-            builtin_first: is_interp_builtin(&func.name) && !stdlib::is_stdlib_function(&func.name),
+            builtin_first: is_interp_builtin(&func.name)
+                && !stdlib::is_stdlib_function(&func.name)
+                && func.name != "tool",
         });
     }
     let mut model_index: NameMap<u32> = NameMap::default();

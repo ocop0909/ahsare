@@ -11,6 +11,7 @@ Every block marked `ahsare` below is executed by the test `specification_example
 - Source is UTF-8. Identifiers start with a Unicode letter or `_` and continue with letters, digits or `_` (`toplam_fiyat`, `şehir`).
 - Blocks are delimited by indentation after a `:` (like Python). A block may also be written on the same line: `if x > 0: print(x)`.
 - `#` starts a comment, and so does `//`. Because Python writes floor division as `//`, a `//` that directly follows a value and is followed only by a number (`n // 2`) is an error that points to `/`, and `check` warns about `total // count` (`comment_after_value`). Statements on one line can be separated by `;`.
+- `model`, `view` and `route` (and their Turkish spellings, and `page` / `sayfa`) open a declaration only as the first word of a line with the declared name (or a page's title) after them. Everywhere else they are ordinary names: `page = 1`, `model = load()`, `fn show(view):`.
 - Integer literals may use `_` separators (`1_000`). Float literals need digits on both sides of the point (`0.5`, not `.5`). A literal with an exponent is a Float: `1e3`, `2.5e-3`.
 - Strings use double quotes with the escapes `\n`, `\t`, `\r`, `\"`, `\\`, `\{` and `\}`. `{expr}` inside a string interpolates the expression; write `\{` for a literal brace. `{expr:format}` also says how the value is written (`{price:.2f}`, `{name:>10}`; section 5). There is no `\u` escape: write the character itself.
 
@@ -392,6 +393,7 @@ Core: `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `len`, `sum`
   - inside a string a format may take a part from a value: `"{name:>{width}}"`, `"{x:.{places}f}"`. Such a format is put together and checked when the line runs.
 
   A format the language does not know is an error that lists these forms; inside a string it is found when the program is read. A program's own function named `fmt` does not change `{value:format}`. The output is the same on every engine and platform.
+Tools of the host (needs `uses TOOLS`, section 8): `tool("server.name", {"key": value})` calls a tool of an MCP server the run was started with (`ahsare run --tools <config.json>`) and gives its result as lists, maps, numbers and text; `tool("server.name")` passes no arguments. A failed call is a value error (`tool(..) else fallback`); a stop by the host (the call limit, a change that is not allowed or not in the approved plan) ends the run and neither `else` nor `try` takes it. Without a tools file every `tool` call stops the run. A line that is only a `tool(..)` call prints nothing. Only the interpreter runs `tool`: `ahsare build` refuses the program. A program's own function named `tool` takes the built-in's place. See [DESIGN_V13.md](DESIGN_V13.md).
 File access (needs `uses FS`, section 8): `file_read`, `file_write`. In-memory tables: `table_insert`, `table_all`, `table_count` (process-local, no capability needed; there is no database).
 List methods: `push`/`append`, `pop`, `insert`, `remove`, `sort`, `reverse`, `len`, `contains`, `count`. Map methods: `keys`, `contains`, `remove`, `len`. String methods: `upper`, `lower`, `trim`, `split`, `contains`, `count`, `len`.
 
@@ -510,7 +512,7 @@ print("token: {token}")
 
 ## 8. Capabilities
 
-Functions that touch the outside world declare it: `fn save(x) uses FS:` (Turkish: `yetki DOSYA`). Names: `NET`/`AĞ`, `FS`/`DOSYA`, `CLOCK`/`SAAT`, `DB`/`VERİTABANI` (plus reserved `ENCLAVE`, `ACCEL`, `QUANTUM`, `MESH`, which no built-in uses yet). A function must declare every capability its callees use; top-level code may use any.
+Functions that touch the outside world declare it: `fn save(x) uses FS:` (Turkish: `yetki DOSYA`). Names: `NET`/`AĞ`, `FS`/`DOSYA`, `TOOLS`/`ARAÇLAR` (the built-in `tool`), `CLOCK`/`SAAT`, `DB`/`VERİTABANI` (plus reserved `ENCLAVE`, `ACCEL`, `QUANTUM`, `MESH`, which no built-in uses yet). A function must declare every capability its callees use; top-level code may use any.
 
 ```ahsare-reject
 # capability

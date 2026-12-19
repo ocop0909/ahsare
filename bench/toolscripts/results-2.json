@@ -1,0 +1,38 @@
+[
+ {
+  "session": "close-A1",
+  "task": "close",
+  "arm": "A",
+  "answer_ok": true,
+  "changes_ok": true,
+  "tokens": 150394,
+  "agent_steps": 8,
+  "seconds": 34.1,
+  "tool_calls_at_server": 169,
+  "runs": 4
+ },
+ {
+  "session": "kitchen-A1",
+  "task": "kitchen",
+  "arm": "A",
+  "answer_ok": true,
+  "changes_ok": true,
+  "tokens": 149507,
+  "agent_steps": 6,
+  "seconds": 20.1,
+  "tool_calls_at_server": 56,
+  "runs": 2
+ },
+ {
+  "session": "top-A1",
+  "task": "top",
+  "arm": "A",
+  "answer_ok": true,
+  "changes_ok": true,
+  "tokens": 149834,
+  "agent_steps": 7,
+  "seconds": 24.4,
+  "tool_calls_at_server": 37,
+  "runs": 2
+ }
+]

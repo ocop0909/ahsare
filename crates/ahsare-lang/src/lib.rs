@@ -33,6 +33,7 @@ mod run;
 mod scopes;
 pub mod stack;
 mod stdlib;
+mod tools;
 mod tracer;
 mod ui;
 mod value;
@@ -74,6 +75,9 @@ pub use jit::{jit_run, JitOutcome, JitRun};
 pub use json_numbers::to_text as json_text;
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
 pub use run::{run_source, ProgramRun};
+pub use tools::{
+    set_file_access, set_tool_host, tool_call_sites, ArgKind, ToolCallSite, ToolError, ToolHost,
+};
 pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
 pub use value::{Record, Value};
@@ -110,6 +114,9 @@ mod v10_tests;
 
 #[cfg(test)]
 mod v11_tests;
+
+#[cfg(test)]
+mod v13_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

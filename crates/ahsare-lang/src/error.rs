@@ -82,6 +82,7 @@ pub(crate) const UNRECOVERABLE_PREFIXES: &[&str] = &[
     "out of memory",
     "file_read failed",
     "file_write failed",
+    "Tool run stopped",
 ];
 
 /// Unrecoverable messages that start with a quoted built-in name: ``"`lcm` overflowed Int"``,
