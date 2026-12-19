@@ -359,6 +359,32 @@ if __name__ == "__main__":
 "#,
         &[r#"no fn"#, r#"01:15 big 3 1"#, r#"b none"#, r#"empty"#],
     ),
+    (
+        r#"def stats(vals, words):
+    halves = [v // 2 for v in vals]
+    thirds = [(v + 1) // 3 for v in vals]
+    mid = (len(vals) - 1) // 2
+    out = []
+    for i, w in enumerate(words, 1):
+        if w == "skip":
+            continue
+        if w == "stop":
+            break
+        out.append(str(i) + w)
+    for k, ch in enumerate("ab"):
+        out.append(ch * (k + 1))
+    seen = {}
+    for w in words:
+        seen[w] = seen.get(w, 0) + 1
+    return halves, thirds, mid, out, seen, k, ch
+print(stats([-7, 7, 0, 13, -1], ["a", "skip", "b", "stop", "a"]))
+print(7.5 // 2, -7.5 // 2, -9223372036854775807 // 3)
+"#,
+        &[
+            r#"[[-4, 3, 0, 6, -1], [-2, 2, 0, 4, 0], 2, ["1a", "3b", "a", "bb"], {"a": 2, "b": 1, "skip": 1, "stop": 1}, 1, "b"]"#,
+            r#"3 -4 -3074457345618258603"#,
+        ],
+    ),
 ];
 
 #[test]

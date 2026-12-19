@@ -51,19 +51,31 @@ pub(crate) fn reads_as_expression(rest: &str) -> bool {
             continue;
         }
         if c.is_ascii_alphanumeric() || c == '_' {
-            if last_was_word && gap {
-                return false;
-            }
-            // A name, or a number in a tail that has a `-` set off by spaces (`2 - 1`).
-            any |= !c.is_ascii_digit();
             let mut last = c;
+            let mut word = String::from(c);
             while let Some(n) = chars.peek().copied() {
                 if !(n.is_ascii_alphanumeric() || n == '_') {
                     break;
                 }
                 last = n;
+                word.push(n);
                 chars.next();
             }
+            // `[v // 3 for v in vals]`, `n // 2 if odd else n`: a word that joins two
+            // parts of an expression stands where an operator does.
+            if gap
+                && last_was_word
+                && matches!(word.as_str(), "for" | "in" | "if" | "else" | "and" | "or")
+            {
+                last_was_word = false;
+                after_digit = false;
+                continue;
+            }
+            if last_was_word && gap {
+                return false;
+            }
+            // A name, or a number in a tail that has a `-` set off by spaces (`2 - 1`).
+            any |= !c.is_ascii_digit();
             last_was_word = true;
             after_digit = last.is_ascii_digit();
         } else if c == '"' || c == '\'' {
@@ -1037,7 +1049,10 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
                     let at = i + 1 + k;
                     // A name the program binds, a call, a module's or a value's member.
                     bound.contains(name.as_str())
-                        || matches!(name.as_str(), "True" | "False" | "None" | FLOOR_DIV)
+                        || matches!(
+                            name.as_str(),
+                            "True" | "False" | "None" | "in" | "is" | "and" | "or" | FLOOR_DIV
+                        )
                         || matches!(
                             tokens.get(at + 1).map(|t| &t.kind),
                             Some(TokenKind::LParen | TokenKind::Dot)
@@ -1155,6 +1170,9 @@ mod tests {
         assert!(!reads_as_expression("\"half\" of it"));
         assert!(!reads_as_expression("\"see the note\""));
         assert!(!reads_as_expression("say \"open"));
+        assert!(reads_as_expression("3 for v in vals]"));
+        assert!(reads_as_expression("2 if n > 0 else 0"));
+        assert!(!reads_as_expression("for the record"));
     }
 
     #[test]

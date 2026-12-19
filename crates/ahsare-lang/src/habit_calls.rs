@@ -86,6 +86,16 @@ fn __py_range(a, b, s):
         i += s
     return out
 
+fn __py_seq(x):
+    t = type(x)
+    if t == "List":
+        return x
+    if t == "String":
+        return x.chars
+    if t == "Map":
+        return x.keys
+    return enumerate(x)
+
 fn __py_enumerate(xs, start):
     return [[p[0] + start, p[1]] for p in enumerate(xs)]
 
@@ -654,6 +664,12 @@ impl Rewriter<'_> {
                 if let Some(sig) = self.user.get(name.as_str()) {
                     return Self::bind(sig, args, line);
                 }
+                if name == FLOOR_DIV_FN && args.len() == 2 {
+                    if let Some(fast) = habit_lift::floor_div(&args[0], &args[1], line) {
+                        *e = fast;
+                        return Ok(());
+                    }
+                }
                 let named: Vec<(String, Expr)> = args
                     .iter()
                     .filter_map(|a| as_named(a).map(|(k, v)| (k.to_string(), v.clone())))
@@ -1167,6 +1183,7 @@ pub(crate) fn finish(
             .filter(|s| s.python)
             .map(|s| s.name.as_str())
             .collect();
+        habit_lift::fast_loops(program, &python);
         if lifts || !python.is_empty() {
             habit_lift::keep_block_names(program, &python, true);
         }

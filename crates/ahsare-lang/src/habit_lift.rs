@@ -1069,6 +1069,8 @@ fn keep_in(body: &mut Vec<Stmt>, names: BTreeSet<String>, line: usize) {
     if !handed.is_empty() {
         hand_on(body, &handed);
     }
+    // `a, b = ..` and `for a, b in ..` declare their names: those kept here are set.
+    lets_assign(body, &need);
     for name in need.into_iter().rev() {
         body.insert(
             0,
@@ -1441,5 +1443,312 @@ fn put_before_jumps(stmts: &mut Vec<Stmt>, put: &Stmt, own_loop: bool) {
             i += 1;
         }
         i += 1;
+    }
+}
+
+/// Whether evaluating `e` again gives the same value and does nothing else: names,
+/// literals, arithmetic, fields and indexes of those.
+fn is_pure(e: &Expr) -> bool {
+    match e {
+        Expr::Var(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..) => true,
+        Expr::Unary { expr, .. } => is_pure(expr),
+        Expr::Binary { left, right, .. } => is_pure(left) && is_pure(right),
+        Expr::FieldAccess { target, .. } => is_pure(target),
+        Expr::Index { target, index, .. } => is_pure(target) && is_pure(index),
+        _ => false,
+    }
+}
+
+fn bin(op: BinOp, left: Expr, right: Expr, line: usize) -> Expr {
+    Expr::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+        line,
+    }
+}
+
+/// `a // b` for a whole-number literal `b` and a pure `a`, as arithmetic every engine runs
+/// in place (docs/DESIGN_V24.md): `(a - a % b) / b`, less one when the remainder's sign is
+/// not the divisor's. Exact for Int, never overflows where the division itself does not,
+/// and for a Float `a` the same steps Python takes. `None` for any other `//`.
+pub(crate) fn floor_div(a: &Expr, b: &Expr, line: usize) -> Option<Expr> {
+    let divisor = match b {
+        Expr::IntLit(n, _) => *n,
+        Expr::Unary {
+            op: crate::ast::UnaryOp::Neg,
+            expr,
+            ..
+        } => match **expr {
+            Expr::IntLit(n, _) => n.checked_neg()?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if divisor == 0 || !is_pure(a) {
+        return None;
+    }
+    let rem = || bin(BinOp::Rem, a.clone(), b.clone(), line);
+    let whole = bin(
+        BinOp::Div,
+        bin(BinOp::Sub, a.clone(), rem(), line),
+        b.clone(),
+        line,
+    );
+    let off_sign = bin(
+        if divisor > 0 { BinOp::Lt } else { BinOp::Gt },
+        rem(),
+        Expr::IntLit(0, line),
+        line,
+    );
+    Some(bin(
+        BinOp::Sub,
+        whole,
+        Expr::Cond {
+            cond: Box::new(off_sign),
+            then_expr: Box::new(Expr::IntLit(1, line)),
+            else_expr: Box::new(Expr::IntLit(0, line)),
+            line,
+        },
+        line,
+    ))
+}
+
+/// In the functions written with `def` (and the script of a program that has any):
+/// `for i, x in enumerate(xs):` walks the places of `xs` in place of a list of pairs, and
+/// `m[k] = m.get(k, d) + n` is the store the engines add to in place
+/// (docs/DESIGN_V24.md).
+pub(crate) fn fast_loops(program: &mut Program, python: &HashSet<&str>) {
+    let mut count = 0usize;
+    for f in &mut program.functions {
+        if python.contains(f.name.as_str())
+            || f.name.starts_with("__py_c_")
+            || f.name.starts_with("__py_n_")
+        {
+            fast_in(&mut f.body, &mut count);
+        }
+    }
+    if !python.is_empty() {
+        fast_in(&mut program.top_stmts, &mut count);
+    }
+}
+
+fn fast_in(stmts: &mut [Stmt], count: &mut usize) {
+    for s in stmts.iter_mut() {
+        match s {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                fast_in(then_body, count);
+                fast_in(else_body, count);
+            }
+            Stmt::While { body, .. } => fast_in(body, count),
+            Stmt::Try { body, handler, .. } => {
+                fast_in(body, count);
+                fast_in(handler, count);
+            }
+            Stmt::For { body, .. } => fast_in(body, count),
+            Stmt::IndexAssign {
+                target,
+                index,
+                op: None,
+                value,
+                line,
+            } => bump_get(target, index, value, *line),
+            _ => {}
+        }
+        if let Some(new) = enumerate_loop(s, count) {
+            *s = new;
+        }
+    }
+}
+
+/// `m[k] = m.get(k, d) + n` as `m[k] = (m[k] else d) + n`.
+fn bump_get(target: &Expr, index: &Expr, value: &mut Expr, line: usize) {
+    let (Expr::Var(m, _), Expr::Var(k, _)) = (target, index) else {
+        return;
+    };
+    let Expr::Binary {
+        op: BinOp::Add | BinOp::Sub,
+        left,
+        right,
+        ..
+    } = value
+    else {
+        return;
+    };
+    if !matches!(**right, Expr::IntLit(..)) {
+        return;
+    }
+    let Expr::MethodCall {
+        target: on,
+        method,
+        args,
+        ..
+    } = &**left
+    else {
+        return;
+    };
+    let same = matches!(&**on, Expr::Var(n, _) if n == m)
+        && matches!(args.first(), Some(Expr::Var(n, _)) if n == k);
+    if method != "get" || args.len() != 2 || !same || !is_pure(&args[1]) {
+        return;
+    }
+    let default = args[1].clone();
+    **left = call(
+        crate::desugar::ELSE_MARK,
+        vec![
+            Expr::Index {
+                target: Box::new(var(m, line)),
+                index: Box::new(var(k, line)),
+                line,
+            },
+            default,
+        ],
+        line,
+    );
+}
+
+/// The loop the parser makes of `for a, b in enumerate(xs):` (or `enumerate(xs, start)`)
+/// as one over the places of `xs`.
+fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
+    let Stmt::For {
+        var: item,
+        iter,
+        body,
+        line,
+    } = s
+    else {
+        return None;
+    };
+    let line = *line;
+    let Expr::Call { name, args, .. } = iter else {
+        return None;
+    };
+    if name != crate::stdlib::PAIRS_FN || args.len() != 1 {
+        return None;
+    }
+    let (seq, start) = match &args[0] {
+        Expr::Call { name, args, .. } if name == "enumerate" && args.len() == 1 => {
+            (args[0].clone(), None)
+        }
+        Expr::Call { name, args, .. }
+            if name == "__py_enumerate"
+                && args.len() == 2
+                && matches!(args[1], Expr::IntLit(..) | Expr::Var(..)) =>
+        {
+            (args[0].clone(), Some(args[1].clone()))
+        }
+        _ => return None,
+    };
+    // The two names the parser unpacks the pair into, first in the body.
+    let picked = |s: &Stmt, at: i64| -> Option<String> {
+        let Stmt::Let { name, value, .. } = s else {
+            return None;
+        };
+        let Expr::Index { target, index, .. } = value else {
+            return None;
+        };
+        let Expr::Call { name: f, args, .. } = &**target else {
+            return None;
+        };
+        let ok = f == crate::stdlib::UNPACK_FN
+            && matches!(args.first(), Some(Expr::Var(n, _)) if n == item)
+            && matches!(args.get(1), Some(Expr::IntLit(2, _)))
+            && matches!(**index, Expr::IntLit(i, _) if i == at);
+        ok.then(|| name.clone())
+    };
+    if body.len() < 2 {
+        return None;
+    }
+    let (Some(i_name), Some(x_name)) = (picked(&body[0], 0), picked(&body[1], 1)) else {
+        return None;
+    };
+    // The item is read nowhere else.
+    let mut rest: Vec<Stmt> = body.drain(2..).collect();
+    let mut read = BTreeSet::new();
+    let mut bound = BTreeSet::new();
+    names_in(&mut rest, &mut read, &mut bound);
+    if read.contains(item.as_str()) {
+        body.append(&mut rest);
+        return None;
+    }
+    *count += 1;
+    let seq_name = format!("__en_s{count}");
+    let at = format!("__en_k{count}");
+    let position = match start {
+        Some(start) => bin(BinOp::Add, var(&at, line), start, line),
+        None => var(&at, line),
+    };
+    let mut inner = vec![
+        Stmt::Let {
+            name: i_name,
+            ty: None,
+            value: position,
+            line,
+        },
+        Stmt::Let {
+            name: x_name,
+            ty: None,
+            value: Expr::Index {
+                target: Box::new(var(&seq_name, line)),
+                index: Box::new(var(&at, line)),
+                line,
+            },
+            line,
+        },
+    ];
+    inner.append(&mut rest);
+    // A loop of one turn holds the sequence: `break` in the body ends both.
+    Some(Stmt::For {
+        var: seq_name.clone(),
+        iter: Expr::ListLit(vec![call("__py_seq", vec![seq], line)], line),
+        body: vec![Stmt::For {
+            var: at,
+            iter: Expr::Range {
+                start: Box::new(Expr::IntLit(0, line)),
+                end: Box::new(call("len", vec![var(&seq_name, line)], line)),
+                line,
+            },
+            body: inner,
+            line,
+        }],
+        line,
+    })
+}
+
+fn lets_assign(stmts: &mut [Stmt], names: &BTreeSet<String>) {
+    for s in stmts.iter_mut() {
+        match s {
+            Stmt::Let {
+                name,
+                ty: None,
+                value,
+                line,
+            } if names.contains(name.as_str()) => {
+                let value = std::mem::replace(value, Expr::UnitLit(*line));
+                *s = Stmt::Assign {
+                    name: std::mem::take(name),
+                    value,
+                    line: *line,
+                };
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                lets_assign(then_body, names);
+                lets_assign(else_body, names);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => lets_assign(body, names),
+            Stmt::Try { body, handler, .. } => {
+                lets_assign(body, names);
+                lets_assign(handler, names);
+            }
+            _ => {}
+        }
     }
 }
