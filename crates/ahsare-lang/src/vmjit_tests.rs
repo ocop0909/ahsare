@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V15.md: machine code for instruction lists (`vmjit.rs`,
+//! Tests for docs/DESIGN_V18.md: machine code for instruction lists (`vmjit.rs`,
 //! `vmjit_cg.rs`). The one promise is that nothing a program prints, returns or fails with
 //! depends on whether a list ran as machine code, so every program here runs with machine
 //! code off and then with thresholds that ask for it at once, at the second and seventh

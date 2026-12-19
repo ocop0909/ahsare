@@ -3,7 +3,7 @@
 > **Türkçe özet:** Bu tur hızı clang'a bağlı olmaktan çıkarıyor. On ikinci ve on dördüncü turların hızı makinede bir C derleyicisi (clang) varsa geliyordu; yoksa, program ilk kez çalışıyorsa ya da hata ile bitiyorsa yanıtı yorumlayıcı veriyordu.
 > - **Ne değişti.** Yorumlayıcı, sık çalışan döngüleri ve işlevleri program çalışırken kendisi makine koduna çeviriyor. Dışarıdan hiçbir araç gerekmiyor, komut değişmedi, saklanan dosya yok, ikinci bir işlem yok. `ahsare` dosyası 0,3 MB büyüdü (kod üreteci `--jit` için zaten içindeydi).
 > - **Çıktı aynı, hata raporu aynı.** Makine kodu yalnız "düz" durumu bilir: sayılar, Bool'lar, listeden okuma ve yazma, kayıt alanları, işlev çağrıları. Tahmini tutmayan her durumda ve her hatada o komutu yorumlayıcı baştan çalıştırır. Bu yüzden hata iletileri ve on birinci turun `= here`, `= fix` satırları yorumlayıcının kendisinden gelir.
-> - **Ölçüm.** On bir döngü programında, clang olmadan, önceki yorumlayıcıya göre: sayı döngüleri ve çağrılar 4 ila 8 kat, liste işleri 2 ila 6 kat hızlı (tablo aşağıda). Kayıt, metin ve sözlük ağırlıklı üç program aynı hızda kaldı; onlarda iş zaten yorumlayıcının Rust kodunda geçiyor.
+> - **Ölçüm.** On bir döngü programında, clang olmadan, önceki yorumlayıcıya göre: sayı döngüleri ve çağrılar 3,5 ila 7 kat, listeyle çalışan üç program 1,7 ila 5 kat, kayıt programı 1,4 kat hızlı (tablo aşağıda). Yedi program artık Python'un süresinin yirmide biri ile beşte biri arasında. Metin ve sözlük ağırlıklı iki program aynı hızda kaldı; onlarda iş zaten yorumlayıcının Rust kodunda geçiyor.
 > - **Kısa programlar yavaşlamaz.** Bir listeye makine kodu üretmek 1 ila 3 milisaniye sürer; bu yüzden bir liste ancak yaklaşık bir milisaniye çalıştıktan sonra derlenir. Altı görev programı aynı sürede ya da daha hızlı; asal sayılar görevi 589 ms yerine 368 ms (Python 468 ms).
 > - **Kapatma.** `AHSARE_JIT=0` makine kodunu kapatır. Tarayıcıda makine kodu yok; orada yorumlayıcı eskisi gibi çalışır.
 > - **clang varsa** on dördüncü turun düzeni aynen sürer: uzun süren program arka planda derlenir ve saklanır. O hali listelerde ve kayıtlarda hâlâ daha hızlı.
@@ -68,11 +68,23 @@ A call back into the interpreter costs more than a handful of plain instructions
 
 ## Measurements
 
-Median wall time of fifteen runs, one after another on the same Linux x86-64 machine (4 cores), release builds made on that machine, CPython 3.13.18, `bench/loops/time.py` (it sets `AHSARE_NATIVE=0`, so no C build takes part on either side). "Before" is main at `bf1f003`. Every program prints the same on all three in every run. The last column is the program built through clang (twelfth round, from `bench/loops/native-build.json`), for scale.
+Median wall time of thirty runs (two passes of fifteen), one after another on the same Linux x86-64 machine (4 cores), release builds made on that machine, CPython 3.13.18, `bench/loops/time.py` (it sets `AHSARE_NATIVE=0`, so no C build takes part on either side). "Before" is main at `3c0bdf2`. Every program prints the same on all three in every run. The last column is the program built through clang as the twelfth round measured it (`bench/loops/native-build.json`, another day on the same kind of machine), for scale. Every single time is in `bench/loops/machine-code.json`.
 
-TABLE
+| Program | What it does | Before | After | Python | Speed-up | After / Python | Built with clang |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bubble` | bubble sort of 2000 numbers by index | 115 ms | 23 ms | 290 ms | 5.1x | 0.08x | 15 ms |
+| `calls` | a small helper called 1000000 times | 73 ms | 17 ms | 193 ms | 4.2x | 0.09x | 6 ms |
+| `collatz` | a `while` with a branch, 100000 starts | 367 ms | 52 ms | 1419 ms | 7.0x | 0.04x | 24 ms |
+| `fib` | `fib(30)`, 1664079 recursive calls | 82 ms | 24 ms | 123 ms | 3.5x | 0.19x | 10 ms |
+| `mandel` | Float arithmetic on a 200 x 200 grid | 90 ms | 15 ms | 228 ms | 5.9x | 0.07x | 4 ms |
+| `matmul` | product of two 120 x 120 lists of lists | 81 ms | 23 ms | 240 ms | 3.5x | 0.10x | 11 ms |
+| `records` | 2000 records changed 300 times through a helper | 88 ms | 65 ms | 94 ms | 1.4x | 0.69x | 10 ms |
+| `sieve` | primes below 3000000, list writes | 533 ms | 314 ms | 881 ms | 1.7x | 0.36x | 113 ms |
+| `strings` | 200000 lines built, split and summed | 104 ms | 109 ms | 148 ms | 1.0x | 0.74x | 32 ms |
+| `sumloop` | Int arithmetic, 4000000 inner passes | 114 ms | 21 ms | 408 ms | 5.3x | 0.05x | 5 ms |
+| `wordcount` | 500000 words counted in a map | 81 ms | 83 ms | 130 ms | 1.0x | 0.64x | 36 ms |
 
-Read plainly: TABLE_TEXT
+Read plainly: the seven programs whose time is in numbers, calls and index reads got 3.5 to 7 times faster and now take 0.04 to 0.19 of CPython's time, with nothing but the `ahsare` file on the machine. `sieve` got 1.7 times faster; what is left there is the list of three million 40-byte items. `records` got 1.4 times faster: its helper is machine code, the lending call around it is not yet. `strings` and `wordcount` did not move; their work is in the interpreter's text and map code, and the cost rule keeps machine code away from their loops. The machine was noisy on the day (single runs of one program 20% apart), so the two were also compared over 41 interleaved runs by processor time: medians 104, 101 and 102 ms for `strings` (main, this round with machine code off, this round) and 95, 86 and 95 ms for `wordcount`. Against a program built through clang the new path is about two to four times behind on most of the eleven and six times on `records`: where clang is there, the fourteenth round's hand-over still pays.
 
 The six task programs of the AI trials (all hidden cases of a task, one after another; median of seven; they run 3 to 45 ms per case): maze 88 ms before and after, leaderboard 39 and 38, calc 62 and 61, inventory 60 and 58, build-order 70 and 69, primes 589 and 368 (Python 468). So short programs pay nothing, and the one task that was behind Python is ahead of it.
 
@@ -80,10 +92,10 @@ The six task programs of the AI trials (all hidden cases of a task, one after an
 
 ## What was checked
 
-- **The same output with machine code off, eager and usual** (`AHSARE_JIT=0` against `AHSARE_JIT_AT=1`, `2`, `7` and the default thresholds; exit status, stdout and stderr byte for byte): the 83 programs of the repository, 1195 random programs (5 more ran into the time limit on both sides), 3703 edge programs of the ninth round (5 more timed out on both sides): 0 different. The programs at the nesting and call limits of the earlier rounds: LIMITS.
+- **The same output with machine code off, eager and usual** (`AHSARE_JIT=0` against `AHSARE_JIT_AT=1`, `2`, `7` and the default thresholds; exit status, stdout and stderr byte for byte): the 83 programs of the repository, 1195 random programs (5 more ran into the time limit on both sides), 3703 edge programs of the ninth round (5 more timed out on both sides): 0 different. The 42444 programs at the nesting and call limits of the eighth and ninth rounds, machine code off against eager: 0 different. The loop limit and the call limit are reached with the same report.
 - `vmjit_tests.rs`: 8 tests that run programs with machine code off and at four thresholds and compare everything a run reports (lines, return value, error text, error line, the values of the error report); they also require that machine code was really made. One unit test checks the division by literals against the processor's for small, large, negative and power-of-two divisors.
 - The crate's tests, the CLI's test files one at a time, clippy with warnings as errors, the browser build with `web/test.mjs` (it has no machine code and must be unchanged), and the ten automatic checks on Linux, macOS and Windows.
-- The interpreter without machine code did not get slower: INTERP.
+- The interpreter without machine code did not get slower: with `AHSARE_JIT=0` it executes 0.88 to 0.94 of the instructions main does on `strings`, `wordcount`, `records`, `fib` and `sieve` (callgrind).
 
 ## What it does not do
 
