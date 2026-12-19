@@ -103,7 +103,7 @@ d = json_decode('{"id": 7, "tags": ["a", "b"], "gone": null}')  # '...' has no {
 
 ## Coming from Python
 
-Written as in Python, these mean the same: `def`, `True` / `False` / `None` (`None` is the empty value `()`), `f"{x:.2f}"`, `x is None`, `elif`, `range(n)`, `len(xs)`, `xs.append(v)`, `d.get(k)`, `d.items()`, `for i, x in enumerate(xs)`, comprehensions (`[..]`, `{k: v for ..}`), `x if c else y`, default and named arguments (`def f(a, b=2)`, `f(1, b=3)`), `lambda` as the `key` of `sorted` / `min` / `max` / `xs.sort` and in `map` / `filter`, `sorted(xs, reverse=True)`, `try:` / `except ValueError as e:` (the handler takes every error, `e` is its message), `raise ValueError("..")`, `assert cond, "message"`, `match` / `case` (a value no case takes is an error), `7 // 2`, `xs[::-1]`, tuples (they are lists), `isinstance(x, int)`, `import math` with `math.sqrt(x)`, `global count`, type hints (not checked) and `"""descriptions"""`.
+Written as in Python, these mean the same: `def`, `True` / `False` / `None` (`None` is the empty value `()`), `f"{x:.2f}"`, `x is None`, `elif`, `range(n)`, `len(xs)`, `xs.append(v)`, `d.get(k)`, `d.items()`, `for i, x in enumerate(xs)`, comprehensions (`[..]`, `{k: v for ..}`), `x if c else y`, default and named arguments (`def f(a, b=2)`, `f(1, b=3)`), `lambda` as the `key` of `sorted` / `min` / `max` / `xs.sort` and in `map` / `filter`, `sorted(xs, reverse=True)`, `try:` / `except ValueError as e:` (the handler takes every error, `e` is its message), `raise ValueError("..")`, `assert cond, "message"`, `match` / `case` (a value no case takes is an error), `7 // 2`, `xs[::-1]`, tuples (they are lists), `isinstance(x, int)`, `import math` with `math.sqrt(x)`, `global count`, type hints (not checked) and `"""descriptions"""`. So do files and the command line: `with open(path) as f:` with `f.read()`, `f.readlines()`, `for line in f:`, `f.write(text)` (modes `"r"`, `"w"`, `"a"`), `json.load(f)` / `json.dump(x, f)`, `sys.argv`, `sys.exit(n)`, `input()`, `sys.stdin.read()`, `sys.stdout.write(text)`, `print(x, end="")`, `print(x, file=sys.stderr)`; and `try:` .. `finally:`, `d.pop(key)`, `d.setdefault(key, [])`, a set's `add` / `discard` / `update` (a set is a list of distinct values), `ord` / `chr`, `"%s: %d" % (name, n)`, `"{} {}".format(a, b)`, `s.isdigit()`, `s.zfill(3)`, `s.rstrip()`, `heapq`, `bisect`, `deque`, `divmod`, `max(a, b, c)`. A line that only calls a function written with `def` shows nothing; one that only calls an `fn` function shows what it returns.
 
 What differs:
 
@@ -117,9 +117,11 @@ What differs:
 | a dict keeps the order of insertion | a map is walked in the order of its keys |
 | `f = g`, `apply(g, x)`, `f = lambda x: ..` | a function is not a value: call it by its name; a `lambda` stands only where a built-in takes one |
 | `class P:` | `model P(x, y)` and plain functions that take a `P` |
-| `print(x, end="")` | a `print` is a whole line: build the line, print it once |
-| `try: .. finally:`, `*args`, `with`, `yield`, `s.add(v)` on a set | not there |
-| `import m` | only `math`, `json` and `typing` are known; a file of your own is `import "m"` |
+| `{1, 2}` prints `{1, 2}`, `(1, 2)` prints `(1, 2)` | a set and a tuple are lists: `[1, 2]` |
+| `a \| b`, `a & b`, `a - b` on sets | `a.union(b)`, `a.intersection(b)`, `a.difference(b)` |
+| `open(path, "rb")`, `f.seek(0)` | a file is text, read from its start or written at its end |
+| `*args`, `yield`, `defaultdict`, `Counter`, `re` | not there |
+| `import m` | `math`, `json`, `typing`, `sys`, `os`, `time`, `heapq`, `bisect` and `collections` (for `deque`) are known; a file of your own is `import "m"` |
 
 Shorter forms of its own: `xs where it > 0`, `ps by it.score` (largest first `ps by -it.score`), `d[k] else default`, `0..n`, `"{x}"` without the `f`.
 
@@ -128,7 +130,8 @@ A function that changes a list, map or record it was given (`xs.push(v)`, `m[k] 
 ## Files and JSON
 
 - `file_read("name")` gives a file's text and `file_write("name", text)` writes one. `text.lines` gives the lines; `line.split` splits on whitespace and `line.split(",")` on a separator; `word.chars` gives the characters as a list, `word[i]` one of them and `word[a..b]` a part (both ends are written: `word[3..word.len]`).
-- A function that reads or writes a file says so, and so does every function that calls it: `fn load(name) uses FS:`. Code outside functions needs nothing.
+- A function that calls `file_read` or `file_write` says so, and so does every function that calls it: `fn load(name) uses FS:`. Code outside functions needs nothing, and neither does a function that opens the file with `open(path)`.
+- `ahsare run prog.ahs one two` gives the program `sys.argv` (`["prog.ahs", "one", "two"]`) and its standard input (`input()`, `sys.stdin.read()`); `sys.exit(3)` ends the run with that status. A tool run and `--sandbox` have no files, no arguments and no input.
 - A missing file is caught by `try:` / `except e:`, not by `else`.
 - `json_decode(text)` gives lists, maps, Int, Float, String and Bool; `json_encode(v)` writes JSON on one line.
 - A missing map key is an error: test with `m.contains("k")` or write `m["k"] else default`.

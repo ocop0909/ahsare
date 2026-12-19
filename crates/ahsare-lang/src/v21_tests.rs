@@ -286,7 +286,6 @@ fn what_is_not_taken_says_so() {
             "x = 3\nmatch x:\n    case _:\n        print(1)\n    case 2:\n        print(2)\n",
             "This `case` can never run",
         ),
-        ("print(\"a\", end=\"\")\n", "`print` always ends its line"),
         ("assert 1 == 2\n", "Assertion failed (line 1)"),
         ("assert 1 == 2, \"numbers differ\"\n", "numbers differ"),
         ("print(isinstance(1, Thing))\n", "`isinstance` knows `int`"),

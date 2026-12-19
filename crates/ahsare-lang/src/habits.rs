@@ -261,6 +261,21 @@ pub(crate) fn join_triple_quotes(src: &str) -> Option<String> {
     changed.then_some(out)
 }
 
+/// The lines of the program as written on which a function is declared with `def`.
+pub(crate) fn def_lines(tokens: &[Token]) -> Vec<usize> {
+    let mut lines = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if is_word(Some(t), "def")
+            && starts_line(tokens, i)
+            && ident(tokens.get(i + 1)).is_some()
+            && is(tokens.get(i + 2), &TokenKind::LParen)
+        {
+            lines.push(t.line);
+        }
+    }
+    lines
+}
+
 fn ident(t: Option<&Token>) -> Option<&str> {
     match t.map(|t| &t.kind) {
         Some(TokenKind::Ident(s)) => Some(s.as_str()),
@@ -463,7 +478,80 @@ const MATH_FUNCTIONS: [&str; 6] = ["sqrt", "floor", "ceil", "pow", "gcd", "fabs"
 /// Modules whose import line is dropped: what a program uses of them is built in or mapped
 /// by [`normalize`] and `habit_calls.rs`.
 fn is_known_module(name: &str) -> bool {
-    matches!(name, "math" | "json" | "typing" | "__future__")
+    matches!(
+        name,
+        "math"
+            | "json"
+            | "typing"
+            | "__future__"
+            | "sys"
+            | "os"
+            | "time"
+            | "heapq"
+            | "collections"
+            | "bisect"
+    )
+}
+
+/// Modules whose names [`outside_name`] reads (docs/DESIGN_V22.md).
+fn is_outside_module(name: &str) -> bool {
+    matches!(
+        name,
+        "sys" | "os" | "time" | "heapq" | "collections" | "bisect"
+    )
+}
+
+/// `sys.argv`, `sys.stdout.write`, `os.path.exists`, `time.time`, `heapq.heappush` at
+/// `at`: how many tokens the dotted name takes, the function that stands for it, and
+/// whether the name is a value (`sys.argv`), so that the call's brackets are added.
+fn outside_name(tokens: &[Token], at: usize) -> Option<(usize, &'static str, bool)> {
+    use crate::habit_calls::{NOP, STDIN_LINE, STDIN_LINES, STDIN_READ};
+    use crate::pyrt::{ARGV_FN, ERR_FN, EXISTS_FN, EXIT_FN, NOW_FN, OUT_FN};
+    let dot = |k: usize| is(tokens.get(k), &TokenKind::Dot);
+    let module = ident(tokens.get(at))?;
+    let first = if dot(at + 1) {
+        ident(tokens.get(at + 2))?
+    } else {
+        return None;
+    };
+    let second = if dot(at + 3) {
+        ident(tokens.get(at + 4))
+    } else {
+        None
+    };
+    if let Some(second) = second {
+        let name = match (module, first, second) {
+            ("sys", "stdout", "write") => OUT_FN,
+            ("sys", "stderr", "write") => ERR_FN,
+            ("sys", "stdout" | "stderr", "flush") => NOP,
+            ("sys", "stdin", "read") => STDIN_READ,
+            ("sys", "stdin", "readline") => STDIN_LINE,
+            ("sys", "stdin", "readlines") => STDIN_LINES,
+            ("os", "path", "exists" | "isfile") => EXISTS_FN,
+            _ => return None,
+        };
+        return Some((5, name, false));
+    }
+    let (name, value) = match (module, first) {
+        ("sys", "argv") => (ARGV_FN, true),
+        ("sys", "exit") => (EXIT_FN, false),
+        ("sys", "setrecursionlimit") => (NOP, false),
+        // `for line in sys.stdin:`.
+        ("sys", "stdin") => (STDIN_LINES, true),
+        ("time", "time" | "perf_counter" | "monotonic") => (NOW_FN, false),
+        ("heapq", "heappush") => ("__py_heappush", false),
+        ("heapq", "heappop") => ("__py_heappop", false),
+        ("heapq", "heapify") => ("__py_heapify", false),
+        ("heapq", "nsmallest") => ("__py_nsmallest", false),
+        ("heapq", "nlargest") => ("__py_nlargest", false),
+        ("bisect", "bisect_left") => ("bisect_left", false),
+        ("bisect", "bisect_right" | "bisect") => ("bisect_right", false),
+        ("bisect", "insort" | "insort_right") => ("insort", false),
+        ("bisect", "insort_left") => ("insort_left", false),
+        ("collections", "deque") => ("deque", false),
+        _ => return None,
+    };
+    Some((3, name, value))
 }
 
 fn is_error_type(name: &str) -> bool {
@@ -495,6 +583,12 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
                 | "__name__"
                 | "math"
                 | "json"
+                | "sys"
+                | "os"
+                | "time"
+                | "heapq"
+                | "collections"
+                | "bisect"
                 | "raise"
                 | "global"
                 | FLOOR_DIV
@@ -641,6 +735,21 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
                 i = line_end(tokens, i) + 1;
                 continue;
             }
+            // `sys.argv`, `sys.exit(1)`, `sys.stdout.write(s)`, `os.path.exists(p)`,
+            // `time.time()`, `heapq.heappush(h, v)`.
+            TokenKind::Ident(w)
+                if is_outside_module(w) && free(w) && outside_name(tokens, i).is_some() =>
+            {
+                if let Some((taken, name, value)) = outside_name(tokens, i) {
+                    out.push(tok(TokenKind::Ident(name.to_string()), line));
+                    if value {
+                        out.push(tok(TokenKind::LParen, line));
+                        out.push(tok(TokenKind::RParen, line));
+                    }
+                    i += taken;
+                    continue;
+                }
+            }
             // `math.sqrt(x)`, `math.pi`.
             TokenKind::Ident(w)
                 if w == "math" && free("math") && is(tokens.get(i + 1), &TokenKind::Dot) =>
@@ -669,6 +778,8 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
                 let name = match ident(tokens.get(i + 2)) {
                     Some("dumps") => "json_encode",
                     Some("loads") => "json_decode",
+                    Some("load") => crate::habit_calls::JSON_LOAD,
+                    Some("dump") => crate::habit_calls::JSON_DUMP,
                     _ => {
                         out.push(t.clone());
                         i += 1;

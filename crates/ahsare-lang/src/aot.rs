@@ -706,6 +706,7 @@ fn validate_expr_subset(expr: &Expr, user_fns: &HashSet<&str>) -> Result<(), Lan
                     | "file_write"
                     | "tensor_t158_bench"
             ) || (name == "tool" && !user_fns.contains("tool"))
+                || crate::pyrt::is_builtin(name)
             {
                 return Err(LangError::RuntimeError(format!(
                     "AOT C99 does not yet support dynamic runtime builtin `{name}`"

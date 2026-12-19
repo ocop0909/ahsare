@@ -1,0 +1,6 @@
+seen = set()
+seen.update([1, 2, 2])
+seen.add(3)
+seen.discard(1)
+seen.discard(9)
+print(sorted(seen), 2 in seen, len(seen))

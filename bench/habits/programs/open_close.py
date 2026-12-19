@@ -1,0 +1,7 @@
+f = open("c.txt", "w")
+f.write("one two")
+f.close()
+f = open("c.txt")
+data = f.read()
+f.close()
+print(data.split())
