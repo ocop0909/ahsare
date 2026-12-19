@@ -508,7 +508,14 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         em.globals.iter().map(|(name, c)| (c, name)).collect();
     global_names.sort();
     for (g, name) in global_names {
-        let _ = writeln!(out, "static {} {g};", em.reps.global(name).c_type());
+        // As `var_rep` holds it: a declared global of a program whose initialisers run
+        // program code stays an `AV` whatever was inferred for it.
+        let rep = if em.untyped_globals.contains(name) {
+            Rep::Dyn
+        } else {
+            em.reps.global(name)
+        };
+        let _ = writeln!(out, "static {} {g};", rep.c_type());
     }
     let mut flags: Vec<&String> = em.script_flags.values().collect();
     flags.sort();
@@ -545,7 +552,10 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     out.push_str(&main_body);
     out.push_str(&em.release_globals());
     out.push_str("    fflush(stdout);\n    return 0;\n}\n");
-    out.push_str("int main(void) { return ahs_run_on_big_stack(ahs_program); }\n");
+    out.push_str(crate::native_run::PARENT_WATCH_C);
+    out.push_str(
+        "int main(void) {\n    ahs_watch_parent();\n    return ahs_run_on_big_stack(ahs_program);\n}\n",
+    );
     Ok(out)
 }
 
@@ -654,7 +664,6 @@ impl<'p> Emitter<'p> {
         let mut fn_protos = String::new();
         let mut fn_defs = String::new();
         for f in &program.functions {
-            let generated = crate::desugar::generated_fn(&f.name);
             let lent = self.effects.get(&f.name).map(|e| e.lent.clone());
             let params = if f.params.is_empty() {
                 "void".to_string()
@@ -669,13 +678,10 @@ impl<'p> Emitter<'p> {
             };
             let ret = self.result_rep(&f.name).c_type();
             let sig = format!("static {ret} {}({params})", fn_ident(&f.name));
-            // The generated functions of contract lines are called only by `ahsare test`.
-            if generated {
-                let proto = sig.replacen("static ", "AHS_FN ", 1);
-                let _ = writeln!(fn_protos, "{proto};");
-            } else {
-                let _ = writeln!(fn_protos, "{sig};");
-            }
+            // A function may be called by nothing: the generated functions of contract lines
+            // are called only by `ahsare test`, and `main` is not the entry beside `ana`.
+            let proto = sig.replacen("static ", "AHS_FN ", 1);
+            let _ = writeln!(fn_protos, "{proto};");
             self.emit_function(f, &sig)?;
             fn_defs.push_str(&std::mem::take(&mut self.out));
         }
@@ -931,6 +937,11 @@ impl<'p> Emitter<'p> {
         {
             for g in &self.program.globals {
                 self.untyped_globals.insert(g.name.clone());
+                // And the function that reads one before its initialiser ran stops with the
+                // interpreter's `unknown symbol`, as for a name the script binds later.
+                self.script_flags
+                    .entry(g.name.clone())
+                    .or_insert_with(|| format!("gs_{}", c_safe(&g.name)));
             }
         }
     }
@@ -1312,6 +1323,9 @@ impl<'p> Emitter<'p> {
             let v = self.emit_tv(&g.init)?;
             self.assign_var(&cname, &v);
             self.close();
+            if let Some(flag) = self.script_flags.get(&g.name).cloned() {
+                self.line(&format!("{flag} = true;"));
+            }
         }
         // The script's top-level statements are the root frame (see `limits.rs`).
         self.line("ahs_call_depth = 1;");
@@ -1325,14 +1339,17 @@ impl<'p> Emitter<'p> {
             .map(str::to_string);
         if let Some(name) = entry {
             let call = TV::new(format!("{}()", fn_ident(&name)), self.result_rep(&name));
-            self.line(&format!("ahs_q_release({});", call.av()));
+            self.line(&format!("ahs_entry_result({});", call.av()));
         } else if let Some(first) = self.program.functions.first() {
             if first.params.is_empty() && !crate::desugar::generated_fn(&first.name) {
                 let call = TV::new(
                     format!("{}()", fn_ident(&first.name)),
                     self.result_rep(&first.name),
                 );
-                self.line(&format!("if (!ahs_any_output) ahs_release({});", call.av()));
+                self.line(&format!(
+                    "if (!ahs_any_output) ahs_entry_result({});",
+                    call.av()
+                ));
             }
         }
         self.line("(void)ahs_any_output;");

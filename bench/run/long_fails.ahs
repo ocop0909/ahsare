@@ -1,0 +1,13 @@
+# long.ahs, shorter, with an index error at its end: a kept program that fails is run again by
+# the interpreter, whose report is the one printed (docs/DESIGN_V13.md).
+fn work(n):
+    total = 0.0
+    for i in 0..n:
+        total = total + (i % 7) * 0.5
+    return total
+acc = 0.0
+xs = [1, 2, 3]
+for k in 0..200:
+    acc = acc + work(400000)
+print(acc)
+print(xs[5])

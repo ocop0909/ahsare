@@ -314,10 +314,25 @@ fn emit_typed_c99(program: &Program, filename: &str) -> Result<Option<String>, L
         // The entry function is the root frame (see `limits.rs`).
         let _ = writeln!(main_body, "    _ahs_depth = 0;");
         let c_main = sanitize_fn_ident("main");
-        if main_sig.ret == CType::Void {
-            let _ = writeln!(main_body, "    {c_main}();");
-        } else {
-            let _ = writeln!(main_body, "    (void){c_main}();");
+        match main_sig.ret {
+            CType::Void => {
+                let _ = writeln!(main_body, "    {c_main}();");
+            }
+            // `ahsare run` shows the entry function's result as a last line. A built program
+            // prints it only when the command that started it asks (docs/DESIGN_V13.md).
+            ret => {
+                let shown = if ret == CType::Bool {
+                    "printf(\"Return value: %s\\n\", _ahs_ret ? \"true\" : \"false\")"
+                } else {
+                    "printf(\"Return value: %lld\\n\", (long long)_ahs_ret)"
+                };
+                let _ = writeln!(
+                    main_body,
+                    "    {{\n        {} _ahs_ret = {c_main}();\n        const char *_ahs_show = getenv(\"{}\");\n        if (_ahs_show && _ahs_show[0] == '1') {shown};\n    }}",
+                    ret.c_name(),
+                    crate::native_run::SHOW_RETURN_ENV,
+                );
+            }
         }
     }
 
@@ -330,9 +345,8 @@ fn emit_typed_c99(program: &Program, filename: &str) -> Result<Option<String>, L
     out.push_str("#ifdef _WIN32\n#include <fcntl.h>\n#include <io.h>\n#endif\n");
     out.push_str("#include <stdint.h>\n");
     out.push_str("#include <stdbool.h>\n");
-    if helpers.checked_int {
-        out.push_str("#include <stdlib.h>\n");
-    }
+    // Always: the entry result and the watch on the parent read the environment.
+    out.push_str("#include <stdlib.h>\n");
     if helpers.fmod {
         out.push_str("#include <math.h>\n");
     }
@@ -375,10 +389,13 @@ fn emit_typed_c99(program: &Program, filename: &str) -> Result<Option<String>, L
 
     out.push_str(&fn_defs);
 
+    out.push_str(crate::native_run::WIN_THREAD_DECLS_C);
+    out.push_str(crate::native_run::PARENT_WATCH_C);
     out.push_str("int main(void) {\n");
     out.push_str(
         "#ifdef _WIN32\n    _setmode(_fileno(stdout), _O_BINARY);\n    _setmode(_fileno(stderr), _O_BINARY);\n#endif\n",
     );
+    out.push_str("    ahs_watch_parent();\n");
     if helpers.checked_int {
         // The script's top-level statements are the root frame.
         out.push_str("    _ahs_depth = 1;\n");
@@ -558,6 +575,19 @@ fn validate_aot_subset(program: &Program) -> Result<(), LangError> {
     if !program.models.is_empty() {
         return Err(LangError::RuntimeError(
             "AOT C99 does not yet support `model` / `yapı` struct declarations".into(),
+        ));
+    }
+    // The typed backend calls `main` after the script's statements and no other function.
+    // `ahsare run` prefers `ana`, and with neither it calls the first function when that one
+    // takes no argument and nothing was printed; both are the dynamic backend's.
+    let has = |name: &str| program.functions.iter().any(|f| f.name == name);
+    let first_is_entry = program
+        .functions
+        .first()
+        .is_some_and(|f| f.params.is_empty() && !crate::desugar::generated_fn(&f.name));
+    if has("ana") || (!has("main") && first_is_entry) {
+        return Err(LangError::RuntimeError(
+            "AOT C99 typed backend: the entry function is not `main`".into(),
         ));
     }
     let script = crate::desugar::script_level_names(program);

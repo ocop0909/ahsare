@@ -483,7 +483,14 @@ fn program_command(
     let file = file.display().to_string();
     match engine {
         Engine::Interpreter => Ok((
-            vec![exe, "run".into(), file, "--no-return-value".into()],
+            // `--interp`: this engine is the interpreter, whatever `ahsare run` would pick.
+            vec![
+                exe,
+                "run".into(),
+                "--interp".into(),
+                file,
+                "--no-return-value".into(),
+            ],
             None,
         )),
         Engine::Native => {
