@@ -194,6 +194,27 @@ fn lists_of_plain_numbers() {
 }
 
 #[test]
+fn pushes_and_table_cells() {
+    // Lists filled by `push`: of Ints, Floats and Bools, inside a function and at the
+    // top, a shared list, and items of another kind at the end.
+    prints(
+        "fn evens(n):\n    out = []\n    for i in 0..n:\n        if i % 2 == 0:\n            out.push(i)\n    return out\nxs = []\nfs = []\nbs = []\nfor i in 0..3000:\n    xs.push(i * 3)\n    fs.append(i * 0.5)\n    bs.push(i % 3 == 0)\nys = xs\ntotal = 0\nfor round in 0..40:\n    es = evens(200)\n    total += es.len + es[99]\n    xs.push(round)\n    if round == 30:\n        fs.push(7)\n        bs.push(\"x\")\nprint(total, xs.len, ys.len, fs.len, bs.len, xs[3001], fs[2999], fs[3000], bs[3000], bs[2999])\n",
+        &["11920 3040 3000 3001 3001 1 1499.5 7 x false"],
+    );
+    // A table filled from its neighbours: index expressions, `op=`, a row that is
+    // replaced, a cell of another kind, a second name for the table.
+    prints(
+        "n = 60\ndp = [[0 for k in 0..n] for i in 0..n]\nfl = [[0.5 for k in 0..n] for i in 0..n]\nkeep = dp\nhits = 0\nfor r in 0..8:\n    for i in 1..n:\n        for k in 1..n:\n            dp[i][k] = dp[i - 1][k] + dp[i][k - 1] + 1\n            if dp[i][k] > 100000:\n                dp[i][k] %= 1000\n            fl[i][k] += dp[i][k - 1] * 0.25\n            dp[i][k] += r\n            hits += 1\n    if r == 4:\n        dp[7] = [1.5 for k in 0..n]\n    if r == 6:\n        fl[0][3] = \"x\"\nprint(dp[n - 1][n - 1], dp[7][5], dp[8][5], fl[n - 1][2], fl[0][3], keep[5][5], hits)\n",
+        &["41382 6329.5 10295.5 532.625 x 0 27848"],
+    );
+    // A cell outside its row.
+    fails(
+        "n = 40\ng = [[i + k for k in 0..n] for i in 0..n]\ns = 0\nfor r in 0..30:\n    for i in 0..n:\n        for k in 0..n:\n            g[i][k] += 1\n            s += g[i][k - r / 29 * 50]\nprint(s)\n",
+        "List index -50 out of bounds (len=40)",
+    );
+}
+
+#[test]
 fn texts_and_maps_between_numbers() {
     prints_either_way(
         "words = {}\ntext = \"\"\nn = 0\nfor i in 0..300:\n    key = \"k\" + str(i % 17)\n    words[key] = (words[key] else 0) + i\n    n += words[key] % 3\n    if i % 50 == 0:\n        text += key\nprint(n, words.len, text, words[\"k3\"])\n",

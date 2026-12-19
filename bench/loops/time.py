@@ -13,6 +13,9 @@
         compiles every program with `ahsare build` of both builds (clang is needed), then RUNS
         runs (default 5) of the two binaries, of `NEW_AHSARE run` and of Python, one after
         another; fails when a binary does not print what the Python twin prints; --json as above
+
+    --dir DIR in front of any of these takes the programs and their twins from DIR
+    (bench/fill has the three programs of the nineteenth round's last step)
 """
 import json
 import os
@@ -22,6 +25,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if "--dir" in sys.argv:
+    HERE = os.path.abspath(sys.argv.pop(sys.argv.index("--dir") + 1))
+    sys.argv.remove("--dir")
 NAMES = sorted(name[:-4] for name in os.listdir(HERE) if name.endswith(".ahs"))
 
 

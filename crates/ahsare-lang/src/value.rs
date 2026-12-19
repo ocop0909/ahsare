@@ -856,6 +856,16 @@ pub(crate) fn plain_of(value: &Value) -> Option<Plain> {
     }
 }
 
+/// The number or Bool as a whole value.
+#[inline(always)]
+pub(crate) fn value_of(plain: Plain) -> Value {
+    match plain {
+        Plain::I(n) => Value::Int(n),
+        Plain::F(f) => Value::Float(f),
+        Plain::B(b) => Value::Bool(b),
+    }
+}
+
 /// `*slot = plain`, as [`put`] stores it.
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
