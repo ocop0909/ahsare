@@ -555,11 +555,13 @@ fn run_kept(
     match wait.recv_timeout(hedge_after()) {
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let run = ahsare_lang::run_source(&bundle.source);
-            shared.interpreter_finished();
+            // Asked before the built program is told to stop: stopping it ends its thread
+            // too, and that is not a failure of the built program.
             let why = match wait.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => "reason=finished-before-built-program",
                 _ => "reason=built-program-failed",
             };
+            shared.interpreter_finished();
             trace("interpreter", why);
             report_run(bundle, &run, opts)
         }

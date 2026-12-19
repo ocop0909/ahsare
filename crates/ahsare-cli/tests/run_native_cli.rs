@@ -433,9 +433,25 @@ fn a_kept_program_that_misbehaves_is_never_shown() {
         std::fs::write(&fresh, script).unwrap();
         std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::rename(&fresh, &kept).unwrap();
+        // Another test may have started a process while the file was open for writing, and
+        // until that process is on its way the system refuses to run the file ("text file
+        // busy"). Wait until it runs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while Command::new(&kept)
+            .env("AHSARE_TEST_PROBE", "1")
+            .output()
+            .is_err()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-in never ran"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     };
+    const PROBE: &str = "#!/bin/sh\n[ -n \"$AHSARE_TEST_PROBE\" ] && exit 0\n";
 
-    replace("#!/bin/sh\necho wrong\nexit 3\n");
+    replace(&format!("{PROBE}echo wrong\nexit 3\n"));
     let (seen, trace) = b.run(&["run", "work.ahs"], &[]);
     assert_eq!(
         trace,
@@ -443,7 +459,7 @@ fn a_kept_program_that_misbehaves_is_never_shown() {
     );
     assert_eq!(seen, expected);
 
-    replace("#!/bin/sh\necho wrong\necho complaint >&2\n");
+    replace(&format!("{PROBE}echo wrong\necho complaint >&2\n"));
     let (seen, trace) = b.run(&["run", "work.ahs"], &[]);
     assert_eq!(
         trace,
@@ -452,7 +468,7 @@ fn a_kept_program_that_misbehaves_is_never_shown() {
     assert_eq!(seen, expected);
 
     // One that never ends: the interpreter is started beside it and answers.
-    replace("#!/bin/sh\necho wrong\nexec sleep 600\n");
+    replace(&format!("{PROBE}echo wrong\nexec sleep 600\n"));
     let started = std::time::Instant::now();
     let (seen, trace) = b.run(&["run", "work.ahs"], &[("AHSARE_NATIVE_HEDGE_MS", "50")]);
     assert_eq!(
