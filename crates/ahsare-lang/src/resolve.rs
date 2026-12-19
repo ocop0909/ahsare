@@ -652,6 +652,7 @@ pub(crate) fn is_interp_builtin(name: &str) -> bool {
             | "file_read"
             | "file_write"
             | "tool"
+            | crate::lookahead::AHEAD_FN
     )
 }
 

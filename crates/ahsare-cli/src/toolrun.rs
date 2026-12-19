@@ -122,9 +122,16 @@ pub fn cmd_run_tools(file_path: &str, opts: ToolRun) -> Result<()> {
             set.borrow_mut().call(name, args)
         })));
     }
+    if set.borrow().limits.parallel > 1 {
+        let set = set.clone();
+        ahsare_lang::set_tool_lookahead(Some(Box::new(move |name, calls| {
+            set.borrow_mut().announce(name, &calls);
+        })));
+    }
     ahsare_lang::set_file_access(!opts.sandbox);
     let run = ahsare_lang::run_source(&bundle.source);
     ahsare_lang::set_tool_host(None);
+    ahsare_lang::set_tool_lookahead(None);
     ahsare_lang::set_file_access(true);
     let set = set.borrow();
     let result = finish(&bundle, &run, opts.show_return);
@@ -229,9 +236,16 @@ fn run_piped(file_path: &str) -> Result<()> {
             fatal: answer.get("fatal").and_then(J::as_bool).unwrap_or(true),
         })
     })));
+    // The reads a loop is about to make go to the gateway as a line that needs no answer.
+    ahsare_lang::set_tool_lookahead(Some(Box::new(move |name, calls| {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{}", json!({"ahead": name, "calls": calls}));
+        let _ = stdout.flush();
+    })));
     ahsare_lang::set_file_access(false);
     let run = ahsare_lang::run_source(&bundle.source);
     ahsare_lang::set_tool_host(None);
+    ahsare_lang::set_tool_lookahead(None);
     out(json!({
         "done": true,
         "stdout": run.stdout,
@@ -523,6 +537,18 @@ impl Gateway {
                     .unwrap_or("")
                     .to_string();
                 break Ok((printed, error));
+            }
+            if let (Some(name), Some(calls)) = (
+                msg.get("ahead").and_then(J::as_str),
+                msg.get("calls").and_then(J::as_array),
+            ) {
+                let calls: Vec<String> = calls
+                    .iter()
+                    .filter_map(J::as_str)
+                    .map(str::to_string)
+                    .collect();
+                self.set.announce(name, &calls);
+                continue;
             }
             let (Some(name), Some(args)) = (
                 msg.get("tool").and_then(J::as_str),

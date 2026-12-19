@@ -1,0 +1,31 @@
+tickets = []
+p = 1
+while p != ():
+    r = tool("desk.search_tickets", {"status": "open", "priority": "low", "page": p})
+    for t in r["items"]:
+        tickets.push(t)
+    p = r["next_page"]
+inactive = []
+p = 1
+while p != ():
+    r = tool("desk.search_customers", {"segment": "inactive", "page": p})
+    for c in r["items"]:
+        inactive.push(c["id"])
+    p = r["next_page"]
+print(tickets.len, "tickets", inactive.len, "inactive")
+print([t["opened"] for t in tickets if t["opened"].len != 10 or t["opened"][4..5] != "-"])
+sel = []
+for t in tickets:
+    if t["status"] == "open" and t["priority"] == "low" and t["opened"] < "2026-06-01":
+        full = tool("desk.get_ticket", {"id": t["id"]})
+        cu = tool("desk.get_customer", {"id": full["customer_id"]})
+        a = full["status"] == "open" and full["priority"] == "low" and full["opened"] < "2026-06-01" and cu["segment"] == "inactive"
+        b = t["customer_id"] in inactive
+        if a != b:
+            print("MISMATCH", t["id"], full, cu["segment"])
+        if a:
+            sel.push(t["id"])
+sel = sel.sorted
+print("closed {sel.len} {sel.join(" ")}")
+for id in sel:
+    x = tool("desk.close_ticket", {"id": id, "note": "closed: inactive customer"})

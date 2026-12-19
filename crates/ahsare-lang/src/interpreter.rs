@@ -170,10 +170,16 @@ impl AhsareInterpreter {
         enable_trace: bool,
     ) -> Result<Self, (LangError, Vec<String>)> {
         crate::error::clear_fault();
-        let program = lex(src)
-            .and_then(|tokens| parse(&tokens))
-            .map_err(|e| (e, Vec::new()))?;
-        if let Err(e) = check_program(&program) {
+        let tokens = lex(src).map_err(|e| (e, Vec::new()))?;
+        let mut program = parse(&tokens).map_err(|e| (e, Vec::new()))?;
+        let mut checked = check_program(&program);
+        if checked.is_err() && crate::lookahead::planned() {
+            // The hidden calls of the read-ahead pass must never be why a program is
+            // refused: it is taken again as it was written.
+            program = crate::lookahead::without(|| parse(&tokens)).map_err(|e| (e, Vec::new()))?;
+            checked = check_program(&program);
+        }
+        if let Err(e) = checked {
             crate::error::note_fault(crate::checker::last_checked_line());
             return Err((e, Vec::new()));
         }
@@ -645,6 +651,10 @@ impl AhsareInterpreter {
                 };
                 Ok(Some(crate::tools::call(tool_name, &args_json)?))
             }
+            crate::lookahead::AHEAD_FN => {
+                crate::lookahead::ahead(args);
+                Ok(Some(Value::Unit))
+            }
             "file_read" => {
                 check_arity(1)?;
                 enforce_fs_cap(info)?;
@@ -1014,7 +1024,7 @@ fn eval_min_max(a: &Value, b: &Value, is_min: bool) -> Result<Value, LangError> 
     }
 }
 
-fn json_encode_value(val: &Value) -> Result<String, LangError> {
+pub(crate) fn json_encode_value(val: &Value) -> Result<String, LangError> {
     if val.contains_secret() {
         return Err(LangError::SecretLeak(
             "Cannot encode secret value to JSON".into(),

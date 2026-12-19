@@ -141,6 +141,12 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("file_write", 2, StaticType::Bool, CapabilityMask::FS);
     reg("tool", 2, StaticType::Unknown, CapabilityMask::TOOLS);
     reg(
+        crate::lookahead::AHEAD_FN,
+        4,
+        StaticType::Unit,
+        CapabilityMask::PURE,
+    );
+    reg(
         "tensor_t158_bench",
         3,
         StaticType::Map,

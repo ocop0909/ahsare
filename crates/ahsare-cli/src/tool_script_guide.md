@@ -31,5 +31,6 @@ tool("shop.add_note", {"customer": top[0]["id"], "text": "top customer"})
 - `for i in 0..n:` counts from 0 to n-1. `Int / Int` cuts toward zero: `float(a) / b` divides. `int("42")`, `str(n)`, `round(x, 2)`.
 - A name first set inside a loop or an `if` block ends with that block: give it a first value before the block when it is needed after.
 - Functions: `fn name(a, b):` with `return`. One that calls `tool` is written `fn name(a) uses Tools:`. No lambda, no classes, no imports, no default arguments.
+- A loop that calls a tool once per element needs nothing special: its reads are asked for several at a time. Write the plain `for` loop.
 - A line that is only `tool(..)` prints nothing: write `print(tool(..))` or give the result a name. To see what a tool returns, print one element (`print(rows[0])`), not the whole list.
 - A script has no files and no network: `tool` is its only way out. A tool name or argument name that does not exist is reported before anything runs.

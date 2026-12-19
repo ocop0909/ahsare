@@ -11,10 +11,15 @@
 //! * what happens to a change: carried out (`allow`), refused (`deny`), or, by default,
 //!   written down and not carried out (`plan`). A later run with the written plan (`--apply`)
 //!   carries out exactly those changes, in that order, and stops at the first that differs.
+//! * reads ahead (docs/DESIGN_V16.md): the program says which reads a loop is about to make,
+//!   and a few of them are asked for at a time. An answer waits under the tool's name and
+//!   the exact arguments and goes to the one call that has both, so the program sees what it
+//!   would have seen one call after another; a change that is carried out throws away every
+//!   answer that waits.
 
 use ahsare_lang::{ArgKind, ToolCallSite, ToolError};
 use serde_json::{json, Map, Value as J};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -56,6 +61,8 @@ pub struct Limits {
     pub run_timeout: Duration,
     /// `ahsare_run`: how much of a script's output goes back.
     pub max_output_bytes: usize,
+    /// How many reads may be on their way to the servers at once (1: one after another).
+    pub parallel: usize,
 }
 
 impl Default for Limits {
@@ -66,6 +73,7 @@ impl Default for Limits {
             max_result_bytes: 8 << 20,
             run_timeout: Duration::from_secs(120),
             max_output_bytes: 20_000,
+            parallel: 8,
         }
     }
 }
@@ -81,6 +89,8 @@ struct ServerCfg {
     reads: Vec<String>,
     /// Patterns of tools that change something even though the server marks them as reads.
     changes: Vec<String>,
+    /// This server's own limit on reads at once, when it is lower than the run's.
+    parallel: Option<usize>,
 }
 
 /// One tool of a started server.
@@ -105,6 +115,10 @@ struct Client {
     stdin: ChildStdin,
     rx: Receiver<String>,
     next_id: u64,
+    /// Requests sent ahead whose answers are still wanted.
+    wanted: HashSet<u64>,
+    /// Their answers that came while another request was waited for.
+    early: HashMap<u64, Result<J, String>>,
 }
 
 impl Drop for Client {
@@ -137,6 +151,42 @@ pub struct ToolSet {
     pub applied: usize,
     /// Changes carried out in this run.
     pub changed: usize,
+    /// The reads a program announced, by the tool's full name.
+    ahead: BTreeMap<String, Batch>,
+    ahead_seq: u64,
+    /// The most reads that were on their way at once in this run.
+    peak: usize,
+    /// Reads that were asked for ahead and that no call took.
+    unused: usize,
+    /// The arguments of the last read of each tool that no loop announced.
+    last_read: HashMap<String, J>,
+}
+
+/// One announced read that is not sent yet.
+struct Guess {
+    /// The arguments as canonical JSON text: what a call is matched by.
+    key: String,
+    args: J,
+}
+
+/// One announced read that is on its way, or answered and not taken yet.
+struct Flying {
+    id: u64,
+    seq: u64,
+    deadline: Instant,
+}
+
+/// The reads one loop announced for one tool.
+struct Batch {
+    tool: Tool,
+    queue: VecDeque<Guess>,
+    flying: HashMap<String, Flying>,
+    /// The run's call count when the program last made one of these reads.
+    touched: usize,
+    /// Most of these reads on their way at once. A loop's announced reads start at the
+    /// whole window; pages that were only guessed from two calls start at one and double
+    /// each time a guess is taken.
+    cap: usize,
 }
 
 fn glob(pattern: &str, text: &str) -> bool {
@@ -260,6 +310,11 @@ impl ToolSet {
                         field("changes"),
                         &format!("server `{name}`: `ahsare.changes`"),
                     )?,
+                    parallel: pos_int(
+                        field("parallel"),
+                        &format!("server `{name}`: `ahsare.parallel`"),
+                    )?
+                    .map(|n| n as usize),
                 },
             );
         }
@@ -278,6 +333,9 @@ impl ToolSet {
             if let Some(n) = pos_int(own.get("max_output_bytes"), "`ahsare.max_output_bytes`")? {
                 limits.max_output_bytes = n as usize;
             }
+            if let Some(n) = pos_int(own.get("parallel"), "`ahsare.parallel`")? {
+                limits.parallel = n as usize;
+            }
             if let Some(w) = own.get("writes") {
                 writes = w
                     .as_str()
@@ -285,6 +343,15 @@ impl ToolSet {
                     .ok_or("`ahsare.writes` is \"plan\", \"allow\" or \"deny\"")?;
             }
         }
+        // `AHSARE_TOOLS_PARALLEL=1` asks one after another, whatever the tools file says.
+        if let Some(n) = std::env::var("AHSARE_TOOLS_PARALLEL")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+        {
+            limits.parallel = n;
+        }
+        limits.parallel = limits.parallel.min(MAX_PARALLEL);
         Ok(Self {
             servers,
             clients: BTreeMap::new(),
@@ -297,6 +364,11 @@ impl ToolSet {
             approved: None,
             applied: 0,
             changed: 0,
+            ahead: BTreeMap::new(),
+            ahead_seq: 0,
+            peak: 0,
+            unused: 0,
+            last_read: HashMap::new(),
         })
     }
 
@@ -312,6 +384,10 @@ impl ToolSet {
         self.approved = approved;
         self.applied = 0;
         self.changed = 0;
+        self.forget_ahead();
+        self.peak = 0;
+        self.unused = 0;
+        self.last_read.clear();
     }
 
     /// How many approved changes an apply run has not made.
@@ -358,6 +434,8 @@ impl ToolSet {
             stdin,
             rx,
             next_id: 1,
+            wanted: HashSet::new(),
+            early: HashMap::new(),
         };
         let timeout = self.limits.call_timeout;
         let hello = json!({
@@ -580,22 +658,21 @@ impl ToolSet {
         }
         self.calls += 1;
         *self.calls_by_server.entry(tool.server.clone()).or_default() += 1;
-        let timeout = self.limits.call_timeout;
         let max = self.limits.max_result_bytes;
-        let client = self
-            .clients
-            .get_mut(&tool.server)
-            .ok_or_else(|| fatal(format!("server `{}` is not running", tool.server)))?;
-        let answer = client.request(
-            "tools/call",
-            json!({ "name": tool.name, "arguments": args }),
-            timeout,
-        );
+        if !self.clients.contains_key(&tool.server) {
+            return Err(fatal(format!("server `{}` is not running", tool.server)));
+        }
+        if !tool.read_only {
+            // What was read ahead was read before this change: none of it is given out.
+            self.forget_ahead();
+        }
+        let answer = self.ask(&tool, &args);
         let result = match answer {
             Ok(r) => r,
             Err(RpcError::Remote(message)) => return Err(soft(message)),
             Err(RpcError::Gone(message)) => {
                 // The server's state is unknown: it is stopped, and so is the run.
+                self.forget_ahead();
                 self.clients.remove(&tool.server);
                 return Err(fatal(format!("`{full}`: {message}")));
             }
@@ -611,6 +688,235 @@ impl ToolSet {
             )));
         }
         Ok(text)
+    }
+
+    /// How many reads of `tool` may be on their way at once.
+    fn window(&self, tool: &Tool) -> usize {
+        let own = self.servers.get(&tool.server).and_then(|s| s.parallel);
+        own.map_or(self.limits.parallel, |n| n.min(self.limits.parallel))
+    }
+
+    /// A program says which reads a loop is about to make: `name` with each of `calls` (the
+    /// text of a JSON object), in the loop's order. Nothing is sent before the program makes
+    /// the first of them, and nothing here can fail a run.
+    pub fn announce(&mut self, name: &str, calls: &[String]) {
+        if self.limits.parallel <= 1 {
+            return;
+        }
+        let Ok(tool) = self.resolve(name) else {
+            return;
+        };
+        if !tool.read_only || self.window(&tool) <= 1 {
+            return;
+        }
+        let full = tool.full_name();
+        // A loop that starts again announces again: what is left of the last time is old.
+        self.forget_batch(&full);
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        for text in calls.iter().take(MAX_ANNOUNCED) {
+            let Ok(args) = serde_json::from_str::<J>(text) else {
+                continue;
+            };
+            let Some(object) = args.as_object() else {
+                continue;
+            };
+            let given: Vec<(String, ArgKind)> = object
+                .iter()
+                .map(|(k, v)| (k.clone(), kind_of_json(v)))
+                .collect();
+            if !arg_problems(&tool, &given).is_empty() {
+                continue;
+            }
+            let key = args.to_string();
+            if seen.insert(key.clone()) {
+                queue.push_back(Guess { key, args });
+            }
+        }
+        if queue.is_empty() {
+            return;
+        }
+        while self.ahead.len() >= MAX_BATCHES {
+            let Some(oldest) = self.ahead.keys().next().cloned() else {
+                break;
+            };
+            self.forget_batch(&oldest);
+        }
+        self.ahead.insert(
+            full,
+            Batch {
+                tool,
+                queue,
+                flying: HashMap::new(),
+                touched: self.calls,
+                cap: usize::MAX,
+            },
+        );
+    }
+
+    /// Gives up the announced reads of one tool: answers that wait are thrown away.
+    fn forget_batch(&mut self, full: &str) {
+        let Some(batch) = self.ahead.remove(full) else {
+            return;
+        };
+        self.unused += batch.flying.len();
+        if let Some(client) = self.clients.get_mut(&batch.tool.server) {
+            for flying in batch.flying.values() {
+                client.wanted.remove(&flying.id);
+                client.early.remove(&flying.id);
+            }
+        }
+    }
+
+    /// Gives up every announced read.
+    fn forget_ahead(&mut self) {
+        let names: Vec<String> = self.ahead.keys().cloned().collect();
+        for full in names {
+            self.forget_batch(&full);
+        }
+    }
+
+    /// Asks the server of `tool` for one call and waits for its answer. When the call is one
+    /// a loop announced, the next few announced reads are sent with it, so their answers are
+    /// on their way while the program works on this one.
+    fn ask(&mut self, tool: &Tool, args: &J) -> std::result::Result<J, RpcError> {
+        let timeout = self.limits.call_timeout;
+        let params = |name: &str, args: &J| json!({ "name": name, "arguments": args });
+        let full = tool.full_name();
+        let window = self.window(tool);
+        // A loop that ended early leaves reads nobody will take: they are given up once
+        // the program has gone on for a while without them.
+        let idle = 2 * self.limits.parallel + 8;
+        let left_behind: Vec<String> = self
+            .ahead
+            .iter()
+            .filter(|(name, b)| **name != full && self.calls.saturating_sub(b.touched) > idle)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in left_behind {
+            self.forget_batch(&name);
+        }
+        let budget = self.limits.max_calls.saturating_sub(self.calls);
+        let in_flight: usize = self.ahead.values().map(|b| b.flying.len()).sum();
+        let Some(client) = self.clients.get_mut(&tool.server) else {
+            return Err(RpcError::Gone("the server is not running".into()));
+        };
+        if !tool.read_only || window <= 1 {
+            return client.request("tools/call", params(&tool.name, args), timeout);
+        }
+        let key = args.to_string();
+        if !self.ahead.contains_key(&full) {
+            // Not announced. Two reads in a row that differ by one in one whole number
+            // (`page: 1`, then `page: 2`) are taken as pages: the next ones are guessed.
+            let pages = self
+                .last_read
+                .get(&full)
+                .and_then(|last| next_pages(last, args));
+            self.last_read.insert(full.clone(), args.clone());
+            let Some(pages) = pages else {
+                return client.request("tools/call", params(&tool.name, args), timeout);
+            };
+            let mut queue = VecDeque::new();
+            queue.push_back(Guess {
+                key: key.clone(),
+                args: args.clone(),
+            });
+            queue.extend(pages.into_iter().map(|args| Guess {
+                key: args.to_string(),
+                args,
+            }));
+            self.ahead.insert(
+                full.clone(),
+                Batch {
+                    tool: tool.clone(),
+                    queue,
+                    flying: HashMap::new(),
+                    touched: self.calls,
+                    cap: 1,
+                },
+            );
+        }
+        let Some(batch) = self.ahead.get_mut(&full) else {
+            return client.request("tools/call", params(&tool.name, args), timeout);
+        };
+        batch.touched = self.calls;
+        // Where the call is: on its way already, announced and not sent, or not announced.
+        let (id, deadline, older_than) = if let Some(flying) = batch.flying.remove(&key) {
+            batch.cap = batch.cap.saturating_mul(2);
+            (flying.id, flying.deadline, flying.seq)
+        } else if let Some(pos) = batch.queue.iter().position(|g| g.key == key) {
+            // The loop skipped what stood before it in the queue.
+            batch.queue.drain(..pos);
+            batch.queue.pop_front();
+            let id = client.post("tools/call", params(&tool.name, args))?;
+            // Its answer may be there before this call waits for it.
+            client.wanted.insert(id);
+            (id, Instant::now() + timeout, u64::MAX)
+        } else {
+            if batch.cap != usize::MAX {
+                // The pages went another way: the guess is given up.
+                self.last_read.insert(full.clone(), args.clone());
+                self.forget_batch(&full);
+                let Some(client) = self.clients.get_mut(&tool.server) else {
+                    return Err(RpcError::Gone("the server is not running".into()));
+                };
+                return client.request("tools/call", params(&tool.name, args), timeout);
+            }
+            return client.request("tools/call", params(&tool.name, args), timeout);
+        };
+        // What was sent before this call and not taken, the loop has passed.
+        let stale: Vec<String> = batch
+            .flying
+            .iter()
+            .filter(|(_, f)| f.seq < older_than)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut gone = 0;
+        for k in stale {
+            if let Some(f) = batch.flying.remove(&k) {
+                client.wanted.remove(&f.id);
+                client.early.remove(&f.id);
+                gone += 1;
+            }
+        }
+        // Guessed pages stay at half the window: the ones after the last page are wasted.
+        let most = if batch.cap == usize::MAX {
+            window
+        } else {
+            batch.cap.saturating_add(1).min((window / 2).max(2))
+        };
+        // The window counts what the server still works on, for every loop together: the
+        // answers that wait to be taken are not on their way any more.
+        client.poll();
+        let mut room = budget.saturating_sub(in_flight.saturating_sub(gone));
+        while batch.flying.len() + 1 < most && client.wanted.len() + 1 < window && room > 0 {
+            let Some(next) = batch.queue.pop_front() else {
+                break;
+            };
+            let Ok(next_id) = client.post("tools/call", params(&tool.name, &next.args)) else {
+                break;
+            };
+            client.wanted.insert(next_id);
+            self.ahead_seq += 1;
+            batch.flying.insert(
+                next.key,
+                Flying {
+                    id: next_id,
+                    seq: self.ahead_seq,
+                    deadline: Instant::now() + timeout,
+                },
+            );
+            room -= 1;
+        }
+        let now_flying = client.wanted.len() + 1;
+        let done = batch.queue.is_empty() && batch.flying.is_empty();
+        let answer = client.wait(id, deadline, timeout);
+        self.unused += gone;
+        self.peak = self.peak.max(now_flying);
+        if done {
+            self.ahead.remove(&full);
+        }
+        answer
     }
 
     /// `ahsare tools`: the tools as lines a model reads. A query keeps the tools whose name or
@@ -666,9 +972,61 @@ impl ToolSet {
         if self.changed > 0 {
             text.push_str(&format!(", {} change(s) made", self.changed));
         }
+        if self.peak > 1 {
+            text.push_str(&format!(", up to {} reads at a time", self.peak));
+        }
+        let unused = self.unused + self.ahead.values().map(|b| b.flying.len()).sum::<usize>();
+        if unused > 0 {
+            text.push_str(&format!(", {unused} more read ahead and not used"));
+        }
         format!("{text}, {:.1} s", elapsed.as_secs_f64())
     }
 }
+
+/// Most reads on their way at once, whatever a tools file asks for.
+const MAX_PARALLEL: usize = 32;
+/// Most reads one loop may announce.
+const MAX_ANNOUNCED: usize = 4096;
+/// Most loops that read ahead at the same time.
+const MAX_BATCHES: usize = 8;
+
+/// How many pages after the last one asked for are guessed at most.
+const MAX_PAGES: i64 = 64;
+
+/// When `now` is `last` with one whole number one higher (and nothing else different), the
+/// arguments of the calls that would come next in that row.
+fn next_pages(last: &J, now: &J) -> Option<Vec<J>> {
+    let (last, now) = (last.as_object()?, now.as_object()?);
+    if last.len() != now.len() {
+        return None;
+    }
+    let mut field = None;
+    for (key, value) in now {
+        let before = last.get(key)?;
+        if before == value {
+            continue;
+        }
+        let (a, b) = (before.as_i64()?, value.as_i64()?);
+        if field.is_some() || !before.is_i64() || !value.is_i64() || a.checked_add(1) != Some(b) {
+            return None;
+        }
+        field = Some((key.clone(), b));
+    }
+    let (key, at) = field?;
+    Some(
+        (1..=MAX_PAGES)
+            .filter_map(|step| at.checked_add(step))
+            .map(|n| {
+                let mut next = now.clone();
+                next.insert(key.clone(), J::from(n));
+                J::Object(next)
+            })
+            .collect(),
+    )
+}
+
+/// The answer to one request: its id, and the result or the server's error message.
+type Answer = (u64, Result<J, String>);
 
 enum RpcError {
     /// The server answered with an error.
@@ -699,11 +1057,65 @@ impl Client {
         self.send(&json!({"jsonrpc": "2.0", "method": method}))
     }
 
-    fn request(&mut self, method: &str, params: J, timeout: Duration) -> Result<J, RpcError> {
+    /// Sends a request and answers its id; [`Client::wait`] takes the answer.
+    fn post(&mut self, method: &str, params: J) -> Result<u64, RpcError> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
-        let deadline = Instant::now() + timeout;
+        Ok(id)
+    }
+
+    fn request(&mut self, method: &str, params: J, timeout: Duration) -> Result<J, RpcError> {
+        let id = self.post(method, params)?;
+        self.wait(id, Instant::now() + timeout, timeout)
+    }
+
+    /// One line a server wrote: the answer it holds, if it is one. A server may write other
+    /// lines too (logs, notifications, requests of its own, which are refused).
+    fn read_line(&mut self, line: &str) -> Result<Option<Answer>, RpcError> {
+        let Ok(msg) = serde_json::from_str::<J>(line) else {
+            return Ok(None);
+        };
+        if msg.get("method").is_some() {
+            if let Some(their_id) = msg.get("id") {
+                let refuse = json!({"jsonrpc": "2.0", "id": their_id,
+                    "error": {"code": -32601, "message": "not supported by this client"}});
+                self.send(&refuse)?;
+            }
+            return Ok(None);
+        }
+        let Some(answered) = msg.get("id").and_then(J::as_u64) else {
+            return Ok(None);
+        };
+        let answer = match msg.get("error") {
+            Some(err) => Err(err
+                .get("message")
+                .and_then(J::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string())),
+            None => Ok(msg.get("result").cloned().unwrap_or(J::Null)),
+        };
+        Ok(Some((answered, answer)))
+    }
+
+    /// Takes in the answers that have arrived, without waiting for any.
+    fn poll(&mut self) {
+        while let Ok(line) = self.rx.try_recv() {
+            if let Ok(Some((answered, answer))) = self.read_line(&line) {
+                if self.wanted.remove(&answered) {
+                    self.early.insert(answered, answer);
+                }
+            }
+        }
+    }
+
+    /// Waits for the answer to request `id` until `deadline`. Answers to the requests in
+    /// `wanted` that come first are kept for their own wait.
+    fn wait(&mut self, id: u64, deadline: Instant, timeout: Duration) -> Result<J, RpcError> {
+        self.wanted.remove(&id);
+        if let Some(early) = self.early.remove(&id) {
+            return early.map_err(RpcError::Remote);
+        }
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let line = match self.rx.recv_timeout(left) {
@@ -718,30 +1130,15 @@ impl Client {
                     return Err(RpcError::Gone("the server ended".into()))
                 }
             };
-            // A server may write other lines (logs, notifications, requests of its own).
-            let Ok(msg) = serde_json::from_str::<J>(&line) else {
+            let Some((answered, answer)) = self.read_line(&line)? else {
                 continue;
             };
-            if msg.get("method").is_some() {
-                if let Some(their_id) = msg.get("id") {
-                    let refuse = json!({"jsonrpc": "2.0", "id": their_id,
-                        "error": {"code": -32601, "message": "not supported by this client"}});
-                    self.send(&refuse)?;
-                }
-                continue;
+            if answered == id {
+                return answer.map_err(RpcError::Remote);
             }
-            if msg.get("id").and_then(J::as_u64) != Some(id) {
-                continue;
+            if self.wanted.remove(&answered) {
+                self.early.insert(answered, answer);
             }
-            if let Some(err) = msg.get("error") {
-                let text = err
-                    .get("message")
-                    .and_then(J::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| err.to_string());
-                return Err(RpcError::Remote(text));
-            }
-            return Ok(msg.get("result").cloned().unwrap_or(J::Null));
         }
     }
 }
@@ -1193,5 +1590,39 @@ mod tests {
         assert_eq!(set.limits.max_calls, 7);
         assert_eq!(set.writes, Writes::Deny);
         assert_eq!(set.server_names(), vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn two_reads_one_apart_in_one_whole_number_are_pages() {
+        let next = next_pages(
+            &json!({"status": "paid", "page": 1}),
+            &json!({"status": "paid", "page": 2}),
+        )
+        .unwrap();
+        assert_eq!(next.len(), MAX_PAGES as usize);
+        assert_eq!(next[0], json!({"status": "paid", "page": 3}));
+        assert_eq!(next[1], json!({"status": "paid", "page": 4}));
+        for (last, now) in [
+            (json!({"page": 1}), json!({"page": 1})),
+            (json!({"page": 1}), json!({"page": 3})),
+            (json!({"page": 2}), json!({"page": 1})),
+            (json!({"page": 1.0}), json!({"page": 2.0})),
+            (json!({"page": "1"}), json!({"page": "2"})),
+            (
+                json!({"page": 1, "status": "a"}),
+                json!({"page": 2, "status": "b"}),
+            ),
+            (json!({"page": 1, "n": 5}), json!({"page": 2, "n": 6})),
+            (json!({"page": 1}), json!({"page": 2, "status": "b"})),
+            (json!([1]), json!([2])),
+        ] {
+            assert_eq!(next_pages(&last, &now), None, "{last} then {now}");
+        }
+        // The numbers after the largest one are left out.
+        let end = next_pages(
+            &json!({"page": i64::MAX - 2}),
+            &json!({"page": i64::MAX - 1}),
+        );
+        assert_eq!(end, Some(vec![json!({"page": i64::MAX})]));
     }
 }

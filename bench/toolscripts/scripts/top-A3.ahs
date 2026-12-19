@@ -1,0 +1,13 @@
+out = []
+page = 1
+while page != ():
+    r = tool("desk.search_customers", {"page": page})
+    for c in r["items"]:
+        out.push(c)
+    page = r["next_page"]
+cities = {}
+for c in out:
+    cities[c["city"]] = (cities[c["city"]] else 0) + 1
+print(out.len)
+for k, v in cities:
+    "{k}: {v}"

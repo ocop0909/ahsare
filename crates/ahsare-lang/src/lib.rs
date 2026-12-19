@@ -23,6 +23,7 @@ mod json_numbers;
 mod lexer;
 pub mod limits;
 mod lint;
+mod lookahead;
 mod lower;
 mod modules;
 mod native_run;
@@ -74,6 +75,7 @@ pub use interpreter::AhsareInterpreter;
 #[cfg(feature = "jit")]
 pub use jit::{jit_run, JitOutcome, JitRun};
 pub use json_numbers::to_text as json_text;
+pub use lookahead::{set_tool_lookahead, ToolAheadHost};
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
 pub use run::{run_source, ProgramRun};
@@ -119,6 +121,8 @@ mod v11_tests;
 
 #[cfg(test)]
 mod v13_tests;
+#[cfg(test)]
+mod v16_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

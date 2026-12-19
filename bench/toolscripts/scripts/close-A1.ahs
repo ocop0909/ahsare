@@ -1,0 +1,28 @@
+inactive = []
+pg = 1
+while pg != ():
+    r = tool("desk.search_customers", {"segment": "inactive", "page": pg})
+    for c in r["items"]:
+        inactive.push(c["id"])
+    pg = r["next_page"]
+all = []
+pg = 1
+while pg != ():
+    r = tool("desk.search_tickets", {"status": "open", "priority": "low", "page": pg})
+    for t in r["items"]:
+        all.push(t)
+    pg = r["next_page"]
+print("open low", all.len)
+odd = all where it["opened"].len != 10
+print("odd dates", odd.len)
+ids = []
+for t in all:
+    if t["customer_id"] in inactive and t["opened"] < "2026-06-01":
+        f = tool("desk.get_ticket", {"id": t["id"]})
+        c = tool("desk.get_customer", {"id": t["customer_id"]})
+        if f["status"] == "open" and f["priority"] == "low" and f["opened"] < "2026-06-01" and c["segment"] == "inactive":
+            ids.push(t["id"])
+ids = ids.sorted
+print(ids)
+for i in ids:
+    tool("desk.close_ticket", {"id": i, "note": "closed: inactive customer"})

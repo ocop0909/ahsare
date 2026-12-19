@@ -3,8 +3,9 @@
 benchmark. The data is the same on every start (a fixed seed). Changes are appended to the
 file named by DESK_STATE (one JSON object per line) and replayed on start, so they outlast
 the process; without DESK_STATE they live as long as the process. Every call is appended to
-the file named by DESK_LOG, if set."""
-import json, os, random, sys
+the file named by DESK_LOG, if set. With DESK_DELAY_MS every tool call takes that many
+milliseconds, as a call over a network does, and calls are answered side by side."""
+import json, os, random, sys, threading, time
 
 PAGE = 25
 CITIES = ["Izmir", "Ankara", "Istanbul", "Bursa", "Adana", "Antalya", "Konya", "Trabzon"]
@@ -175,8 +176,35 @@ def check_args(name, a):
             raise ToolError(f"missing argument {k}")
 
 
+OUT = threading.Lock()
+DATA_LOCK = threading.Lock()
+
+
+def send(msg):
+    with OUT:
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
+
+
+def answer(msg_id, name, a, delay):
+    """One tool call. With `DESK_DELAY_MS` it takes that long, as a call over a network does,
+    and runs on a worker of its own, so calls that come in meanwhile are not kept waiting."""
+    if delay:
+        time.sleep(delay / 1000)
+    with DATA_LOCK:
+        try:
+            if name not in [t[0] for t in TOOLS]:
+                raise ToolError(f"no tool {name}")
+            check_args(name, a)
+            result = {"content": [{"type": "text", "text": json.dumps(call(name, a))}]}
+        except ToolError as e:
+            result = {"content": [{"type": "text", "text": str(e)}], "isError": True}
+    send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+
+
 def main():
     log = os.environ.get("DESK_LOG")
+    delay = int(os.environ.get("DESK_DELAY_MS") or 0)
     for line in sys.stdin:
         try:
             msg = json.loads(line)
@@ -197,19 +225,15 @@ def main():
             if log:
                 with open(log, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"tool": name, "args": a}) + "\n")
-            try:
-                if name not in [t[0] for t in TOOLS]:
-                    raise ToolError(f"no tool {name}")
-                check_args(name, a)
-                result = {"content": [{"type": "text", "text": json.dumps(call(name, a))}]}
-            except ToolError as e:
-                result = {"content": [{"type": "text", "text": str(e)}], "isError": True}
-        else:
-            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "Method not found"}}) + "\n")
-            sys.stdout.flush()
+            if delay:
+                threading.Thread(target=answer, args=(msg["id"], name, a, delay), daemon=True).start()
+            else:
+                answer(msg["id"], name, a, 0)
             continue
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
-        sys.stdout.flush()
+        else:
+            send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+            continue
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
 
 
 if __name__ == "__main__":

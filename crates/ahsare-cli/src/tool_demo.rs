@@ -5,6 +5,7 @@
 use crate::commands::Result;
 use serde_json::{json, Value as J};
 use std::io::{BufRead, Write};
+use std::sync::{Arc, Mutex};
 
 const CITIES: [&str; 4] = ["Izmir", "Ankara", "Bursa", "Adana"];
 const NAMES: [&str; 12] = [
@@ -118,11 +119,98 @@ fn call(name: &str, args: &J, notes: &mut Vec<(usize, String)>) -> std::result::
     }
 }
 
+/// How the demo answers: `ahsare mcp --demo [--delay-ms N] [--log FILE]`.
+#[derive(Clone, Debug, Default)]
+pub struct DemoOptions {
+    /// Every tool call takes this long, as a call that goes over a network does. Calls that
+    /// come in meanwhile are answered side by side, as a server with several workers does.
+    pub delay_ms: u64,
+    /// Where each call is written down: one line when it comes in (`start`, with how many
+    /// calls are in the works) and one when its answer leaves (`end`).
+    pub log: Option<std::path::PathBuf>,
+}
+
+impl DemoOptions {
+    /// Reads the words after `--demo`.
+    pub fn parse(args: &[String]) -> std::result::Result<Self, String> {
+        let mut out = Self::default();
+        let mut i = 0;
+        while i < args.len() {
+            match (args[i].as_str(), args.get(i + 1)) {
+                ("--delay-ms", Some(n)) => {
+                    out.delay_ms = n
+                        .parse()
+                        .map_err(|_| format!("`--delay-ms` takes a whole number, found `{n}`"))?;
+                }
+                ("--log", Some(path)) => out.log = Some(path.into()),
+                (other, _) => {
+                    return Err(format!(
+                    "`ahsare mcp --demo` takes `--delay-ms <n>` and `--log <file>`, found `{other}`"
+                ))
+                }
+            }
+            i += 2;
+        }
+        Ok(out)
+    }
+}
+
+struct Shared {
+    notes: Vec<(usize, String)>,
+    in_works: usize,
+    log: Option<std::fs::File>,
+}
+
+impl Shared {
+    fn note(&mut self, line: String) {
+        if let Some(log) = &mut self.log {
+            let _ = writeln!(log, "{line}");
+            let _ = log.flush();
+        }
+    }
+}
+
+fn answer_call(msg: &J, id: &J, shared: &Mutex<Shared>, delay_ms: u64) -> String {
+    let name = msg["params"]["name"].as_str().unwrap_or("");
+    let args = msg["params"].get("arguments").cloned().unwrap_or(json!({}));
+    {
+        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.in_works += 1;
+        let n = s.in_works;
+        s.note(format!("start {n} {name} {args}"));
+    }
+    if delay_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    }
+    let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let result = match call(name, &args, &mut s.notes) {
+        Ok(value) => json!({"content": [{"type": "text", "text": value.to_string()}]}),
+        Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+    };
+    s.in_works -= 1;
+    s.note(format!("end {name} {args}"));
+    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+}
+
 /// Serves the demo on stdin and stdout until stdin ends.
-pub fn serve() -> Result<()> {
-    let mut notes: Vec<(usize, String)> = Vec::new();
+pub fn serve(options: &DemoOptions) -> Result<()> {
+    let log = match &options.log {
+        Some(path) => Some(std::fs::File::create(path)?),
+        None => None,
+    };
+    let shared = Arc::new(Mutex::new(Shared {
+        notes: Vec::new(),
+        in_works: 0,
+        log,
+    }));
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let write = |out: &Mutex<std::io::Stdout>, line: &str| -> std::io::Result<()> {
+        let mut stdout = out.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(stdout, "{line}")?;
+        stdout.flush()
+    };
+    let mut workers = Vec::new();
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
         let line = line?;
         let Ok(msg) = serde_json::from_str::<J>(&line) else {
@@ -139,27 +227,36 @@ pub fn serve() -> Result<()> {
                 "serverInfo": {"name": "ahsare-demo-shop", "version": env!("CARGO_PKG_VERSION")}}),
             "ping" => json!({}),
             "tools/list" => tools(),
+            "tools/call" if options.delay_ms > 0 => {
+                // A call that takes time is answered by a worker of its own, so the calls
+                // that come in meanwhile are not kept waiting.
+                let (msg, id) = (msg.clone(), id.clone());
+                let (shared, out, delay) = (shared.clone(), out.clone(), options.delay_ms);
+                workers.push(std::thread::spawn(move || {
+                    let answer = answer_call(&msg, &id, &shared, delay);
+                    let mut stdout = out.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = writeln!(stdout, "{answer}");
+                    let _ = stdout.flush();
+                }));
+                continue;
+            }
             "tools/call" => {
-                let name = msg["params"]["name"].as_str().unwrap_or("");
-                let args = msg["params"].get("arguments").cloned().unwrap_or(json!({}));
-                match call(name, &args, &mut notes) {
-                    Ok(value) => json!({"content": [{"type": "text", "text": value.to_string()}]}),
-                    Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
-                }
+                write(&out, &answer_call(&msg, id, &shared, 0))?;
+                continue;
             }
             _ => {
                 let err = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}});
-                writeln!(stdout, "{err}")?;
-                stdout.flush()?;
+                write(&out, &err.to_string())?;
                 continue;
             }
         };
-        writeln!(
-            stdout,
-            "{}",
-            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        write(
+            &out,
+            &json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
         )?;
-        stdout.flush()?;
+    }
+    for worker in workers {
+        let _ = worker.join();
     }
     Ok(())
 }

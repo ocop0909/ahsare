@@ -819,7 +819,12 @@ fn cli_main() {
             );
             commands::cmd_bench(&config)
         }
-        "mcp" if args.get(2).is_some_and(|a| a == "--demo") => tool_demo::serve(),
+        "mcp" if args.get(2).is_some_and(|a| a == "--demo") => {
+            match tool_demo::DemoOptions::parse(&args[3..]) {
+                Ok(options) => tool_demo::serve(&options),
+                Err(e) => Err(commands::CliError::InvalidArgs(e)),
+            }
+        }
         "mcp" if args.get(2).is_some_and(|a| a == "--tools") => {
             toolrun::cmd_gateway(args.get(3).map(String::as_str))
         }
