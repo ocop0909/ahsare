@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 const RUNTIME_C: &str = include_str!("aot_runtime.c");
+/// The inline operations the emitter uses where it knows how a value is held.
+const FAST_C: &str = include_str!("aot_fast.c");
 
 /// Built-ins the dynamic runtime implements, with their accepted argument counts.
 const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
@@ -55,6 +57,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("csv", &[1]),
     ("matmul", &[2]),
     ("type", &[1]),
+    ("file_read", &[1]),
+    ("file_write", &[2]),
     (stdlib::UNPACK_FN, &[2]),
     (stdlib::PAIRS_FN, &[1]),
     (stdlib::CONTRACT_FN, &[4]),
@@ -105,11 +109,40 @@ struct Emitter<'p> {
     script_flags: HashMap<String, String>,
     /// Source line of the statement being validated or emitted (for diagnostics).
     cur_line: std::cell::Cell<usize>,
+    /// Script-level names that stay `AV`s whatever they are given (see `collect_globals`).
+    untyped_globals: HashSet<String>,
+    /// Functions whose call cannot change a variable of the caller ([`quiet_functions`]).
+    quiet_fns: HashSet<String>,
+    /// Functions that can run while a `try` handler is waiting ([`functions_under_try`]).
+    tried_fns: HashSet<String>,
+    /// The owned C slots registered on the runtime's root stack.
+    rooted_slots: HashSet<String>,
+    /// Field caches made so far in this pass (`AhsFieldCache fcN`).
+    field_caches: usize,
+    /// The C function being emitted contains a `try` (a `setjmp`). A variable changed in the
+    /// `try` body and read after the error is caught must then live in memory, not in a
+    /// register `longjmp` puts back: every owned slot is registered (its address is known
+    /// to the runtime) and every scalar variable is `volatile`.
+    fn_has_try: bool,
     /// What each function does to its arguments (`effects.rs`).
     effects: HashMap<String, std::sync::Arc<crate::effects::FnEffects>>,
     /// Lent parameters of the function being emitted that its body also gives a new value:
     /// name -> (pointer variable, the parameter it starts as, the function's own slot).
     lent_rebinds: HashMap<String, (String, String, String)>,
+    /// The representations this pass emits with.
+    reps: Reps,
+    /// What this pass found assigned to each name; the next pass emits with it.
+    found: Reps,
+    /// C variable -> the name it holds, for every variable with a table entry.
+    var_keys: HashMap<String, VarKey>,
+    /// Declarations met so far in this pass.
+    decl_seq: usize,
+    /// The function being emitted.
+    cur_fn: Option<String>,
+    /// Nothing in the statement being emitted can change a variable before the statement's
+    /// own store: no call of a program function and no method that changes its target. Reads
+    /// of `AV` variables then need no reference of their own.
+    calm: bool,
 }
 
 /// One step from a variable to the place an argument names (`xs[i]`, `p.items`).
@@ -128,6 +161,215 @@ struct Lend {
     /// The temporaries the read of the value made, the value's own last.
     temps: Vec<String>,
 }
+
+/// How a value is held in the generated C. Every Ahsare value can be an `AV` (`Dyn`); a
+/// variable, parameter, result or temporary that only ever holds an Int, a Float or a Bool is
+/// a plain `int64_t`, `double` or `bool` instead, and its operations are emitted inline.
+///
+/// `Bottom` exists only while the representations are being worked out: "nothing assigned
+/// yet". The analysis starts with every name at `Bottom` and raises names until nothing
+/// changes (see [`emit_dynamic_c99`]), so a recursive function whose arguments are Ints at
+/// every call keeps Int parameters.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Rep {
+    Bottom,
+    Int,
+    Float,
+    Bool,
+    Dyn,
+}
+
+impl Rep {
+    fn join(self, other: Rep) -> Rep {
+        match (self, other) {
+            (Rep::Bottom, x) | (x, Rep::Bottom) => x,
+            (x, y) if x == y => x,
+            _ => Rep::Dyn,
+        }
+    }
+
+    fn c_type(self) -> &'static str {
+        match self {
+            Rep::Int => "int64_t",
+            Rep::Float => "double",
+            Rep::Bool => "bool",
+            Rep::Bottom | Rep::Dyn => "AV",
+        }
+    }
+
+    fn zero(self) -> &'static str {
+        match self {
+            Rep::Int => "0",
+            Rep::Float => "0.0",
+            Rep::Bool => "false",
+            Rep::Bottom | Rep::Dyn => "ahs_unit()",
+        }
+    }
+
+    fn is_scalar(self) -> bool {
+        matches!(self, Rep::Int | Rep::Float | Rep::Bool)
+    }
+}
+
+/// A value the emitter has produced: a C expression that stays valid until the current
+/// temporary block closes, and how it is held.
+#[derive(Clone, Debug)]
+struct TV {
+    c: String,
+    rep: Rep,
+    /// A `Dyn` value read straight from a variable, without a reference of its own. Whoever
+    /// keeps it past a change of that variable must take a reference first ([`Emitter::own`]).
+    borrowed: bool,
+}
+
+impl TV {
+    fn new(c: impl Into<String>, rep: Rep) -> TV {
+        TV {
+            c: c.into(),
+            rep,
+            borrowed: false,
+        }
+    }
+
+    fn dynamic(c: impl Into<String>) -> TV {
+        TV::new(c, Rep::Dyn)
+    }
+
+    /// The value as an `AV` expression. Boxing a scalar allocates nothing.
+    fn av(&self) -> String {
+        match self.rep {
+            Rep::Int => format!("ahs_int({})", self.c),
+            Rep::Float => format!("ahs_float({})", self.c),
+            Rep::Bool => format!("ahs_bool({})", self.c),
+            Rep::Bottom | Rep::Dyn => self.c.clone(),
+        }
+    }
+}
+
+/// What the name behind a C variable is, for the representation tables.
+#[derive(Clone, Debug)]
+enum VarKey {
+    /// The n-th declaration the emitter meets (the order does not depend on the tables).
+    Local(usize),
+    /// A script-level name.
+    Global(String),
+}
+
+/// The representation of every variable, parameter and function result.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Reps {
+    /// Set once nothing is left at `Bottom`: a name without an entry is then an `AV`.
+    settled: bool,
+    /// Every name is an `AV`, whatever the tables say (the analysis was given up).
+    all_dyn: bool,
+    locals: Vec<Rep>,
+    globals: HashMap<String, Rep>,
+    params: HashMap<String, Vec<Rep>>,
+    results: HashMap<String, Rep>,
+}
+
+impl Reps {
+    fn missing(&self) -> Rep {
+        if self.settled {
+            Rep::Dyn
+        } else {
+            Rep::Bottom
+        }
+    }
+
+    fn local(&self, seq: usize) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
+        self.locals.get(seq).copied().unwrap_or(self.missing())
+    }
+
+    fn global(&self, name: &str) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
+        self.globals.get(name).copied().unwrap_or(self.missing())
+    }
+
+    fn param(&self, name: &str, i: usize) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
+        self.params
+            .get(name)
+            .and_then(|p| p.get(i))
+            .copied()
+            .unwrap_or(self.missing())
+    }
+
+    fn result(&self, name: &str) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
+        self.results.get(name).copied().unwrap_or(self.missing())
+    }
+
+    fn raise_local(&mut self, seq: usize, rep: Rep) {
+        if self.locals.len() <= seq {
+            self.locals.resize(seq + 1, Rep::Bottom);
+        }
+        self.locals[seq] = self.locals[seq].join(rep);
+    }
+
+    fn raise_global(&mut self, name: &str, rep: Rep) {
+        let slot = self.globals.entry(name.to_string()).or_insert(Rep::Bottom);
+        *slot = slot.join(rep);
+    }
+
+    fn raise_param(&mut self, name: &str, i: usize, rep: Rep) {
+        let slot = self.params.entry(name.to_string()).or_default();
+        if slot.len() <= i {
+            slot.resize(i + 1, Rep::Bottom);
+        }
+        slot[i] = slot[i].join(rep);
+    }
+
+    fn raise_result(&mut self, name: &str, rep: Rep) {
+        let slot = self.results.entry(name.to_string()).or_insert(Rep::Bottom);
+        *slot = slot.join(rep);
+    }
+
+    /// The pointwise join with `other`.
+    fn join(&mut self, other: &Reps) {
+        for (i, r) in other.locals.iter().enumerate() {
+            self.raise_local(i, *r);
+        }
+        for (n, r) in &other.globals {
+            self.raise_global(n, *r);
+        }
+        for (n, ps) in &other.params {
+            for (i, r) in ps.iter().enumerate() {
+                self.raise_param(n, i, *r);
+            }
+        }
+        for (n, r) in &other.results {
+            self.raise_result(n, *r);
+        }
+    }
+
+    /// Names nothing was ever assigned to (code that cannot run) are held as `AV`s.
+    fn settle(&mut self) {
+        let up = |r: &mut Rep| {
+            if *r == Rep::Bottom {
+                *r = Rep::Dyn;
+            }
+        };
+        self.locals.iter_mut().for_each(up);
+        self.globals.values_mut().for_each(up);
+        self.params.values_mut().flatten().for_each(up);
+        self.results.values_mut().for_each(up);
+    }
+}
+
+/// Passes of the representation analysis before it is given up (see [`emit_dynamic_c99`]).
+/// Programs settle in a handful; each pass raises at least one name, so the count is finite
+/// either way, and this bound keeps the compile time of a pathological program flat.
+const MAX_REP_PASSES: usize = 48;
 
 /// Emits a complete C99 translation unit for `program` (already checked).
 pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<String, LangError> {
@@ -168,11 +410,59 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         loop_stack: Vec::new(),
         script_flags: HashMap::new(),
         cur_line: std::cell::Cell::new(1),
+        untyped_globals: HashSet::new(),
+        quiet_fns: HashSet::new(),
+        tried_fns: HashSet::new(),
+        rooted_slots: HashSet::new(),
+        field_caches: 0,
+        fn_has_try: false,
         effects: crate::effects::analyze(program),
         lent_rebinds: HashMap::new(),
+        reps: Reps::default(),
+        found: Reps::default(),
+        var_keys: HashMap::new(),
+        decl_seq: 0,
+        cur_fn: None,
+        calm: false,
     };
     em.validate_program()?;
     em.collect_globals();
+    em.quiet_fns = quiet_functions(program, &em.globals, &em.models, &em.effects);
+    em.tried_fns = functions_under_try(program, &em.models);
+
+    // Work out the representations: emit with the current tables, collect what each name was
+    // given, raise the tables, and repeat until a pass changes nothing. Names only move up
+    // (`Bottom` -> one scalar -> `Dyn`), so this ends. Then names still at `Bottom` (code
+    // that cannot run) become `Dyn` and the passes repeat once more to the same end. The last
+    // pass is the program.
+    let mut passes = 0;
+    let (fn_protos, fn_defs, main_body) = loop {
+        let parts = em.emit_pass()?;
+        passes += 1;
+        let mut next = em.reps.clone();
+        next.join(&em.found);
+        if next == em.reps {
+            if em.reps.settled {
+                break parts;
+            }
+            next.settled = true;
+            next.settle();
+        }
+        em.reps = next;
+        if passes == MAX_REP_PASSES {
+            // A program this tangled is compiled with every name as an `AV`: always right,
+            // only slower. One more pass emits it.
+            em.reps = Reps {
+                all_dyn: true,
+                settled: true,
+                ..Reps::default()
+            };
+            break em.emit_pass()?;
+        }
+    };
+    if std::env::var_os("AHSARE_NATIVE_PASSES").is_some() {
+        eprintln!("native: {passes} passes");
+    }
 
     let mut model_tables = String::new();
     for m in &program.models {
@@ -195,51 +485,30 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         );
     }
 
-    let mut fn_protos = String::new();
-    let mut fn_defs = String::new();
-    for f in &program.functions {
-        let params = if f.params.is_empty() {
-            "void".to_string()
-        } else {
-            let lent = em.effects.get(&f.name).map(|e| e.lent.clone());
-            (0..f.params.len())
-                .map(|i| match &lent {
-                    Some(lent) if lent[i] => format!("AV *a{i}"),
-                    _ => format!("AV a{i}"),
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let sig = format!("static AV {}({params})", fn_ident(&f.name));
-        // The generated functions of contract lines are called only by `ahsare test`.
-        if crate::desugar::generated_fn(&f.name) {
-            let proto = sig.replacen("static ", "AHS_FN ", 1);
-            let _ = writeln!(fn_protos, "{proto};");
-        } else {
-            let _ = writeln!(fn_protos, "{sig};");
-        }
-        em.emit_function(f, &sig)?;
-        fn_defs.push_str(&std::mem::take(&mut em.out));
-    }
-
-    em.emit_main()?;
-    let main_body = std::mem::take(&mut em.out);
-
     let mut out = String::new();
     out.push_str("/* Generated by the Ahsare C99 AOT compiler (dynamic runtime) */\n");
+    // Each Float operation is one IEEE operation, as in the interpreter: no fused multiply-add.
+    out.push_str("#pragma STDC FP_CONTRACT OFF\n");
+    // A function that always calls itself is a program the call-depth limit stops, not a
+    // mistake of the generated code.
+    out.push_str(
+        "#if defined(__clang__)\n#pragma clang diagnostic ignored \"-Winfinite-recursion\"\n#endif\n",
+    );
     out.push_str(&crate::limits::c_defines());
     // No trailing newline: a Windows checkout may store the runtime with CRLF line endings.
     let marker =
         "/* AHSARE_CASE_TABLES: the emitter inserts the Unicode case tables (case_map.rs) here. */";
     out.push_str(&RUNTIME_C.replacen(marker, &crate::case_map::c_tables(), 1));
+    out.push_str(FAST_C);
     out.push_str(
         "\n/* ---------------------------------------------------------------- program */\n",
     );
     out.push_str(&model_tables);
-    let mut global_names: Vec<&String> = em.globals.values().collect();
+    let mut global_names: Vec<(&String, &String)> =
+        em.globals.iter().map(|(name, c)| (c, name)).collect();
     global_names.sort();
-    for g in global_names {
-        let _ = writeln!(out, "static AV {g};");
+    for (g, name) in global_names {
+        let _ = writeln!(out, "static {} {g};", em.reps.global(name).c_type());
     }
     let mut flags: Vec<&String> = em.script_flags.values().collect();
     flags.sort();
@@ -249,10 +518,22 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     for (id, _) in &em.literals {
         let _ = writeln!(out, "static AV {id};");
     }
+    for k in 0..em.field_caches {
+        let _ = writeln!(out, "static AhsFieldCache fc{k};");
+    }
     out.push_str(&fn_protos);
     out.push('\n');
     out.push_str(&fn_defs);
     out.push_str("static int ahs_program(void) {\n    ahs_start();\n");
+    if em.rooting {
+        // A script-level name changed in a `try` body is read from memory after the error
+        // is caught: its address is made known, so no value of it is kept across `setjmp`.
+        let mut names: Vec<&String> = em.globals.values().collect();
+        names.sort();
+        for g in names {
+            let _ = writeln!(out, "    ahs_q_keep(&{g});");
+        }
+    }
     for (id, text) in &em.literals {
         let _ = writeln!(
             out,
@@ -336,7 +617,90 @@ fn c_double(f: f64) -> String {
     }
 }
 
+/// A Float literal as a C `double` expression.
+fn c_double_expr(f: f64) -> String {
+    if f.is_nan() {
+        "(0.0 / 0.0)".to_string()
+    } else if f.is_infinite() {
+        if f > 0.0 {
+            "(1.0 / 0.0)"
+        } else {
+            "(-1.0 / 0.0)"
+        }
+        .to_string()
+    } else {
+        format!("({})", c_double(f))
+    }
+}
+
 impl<'p> Emitter<'p> {
+    /// One pass over the program with the current representation tables: the prototypes, the
+    /// functions and the body of `main`. What each name was given is left in `found`.
+    fn emit_pass(&mut self) -> Result<(String, String, String), LangError> {
+        self.found = Reps::default();
+        self.rooted_slots.clear();
+        self.field_caches = 0;
+        self.var_keys.clear();
+        self.decl_seq = 0;
+        self.next_id = 0;
+        self.literals.clear();
+        self.literal_ids.clear();
+        self.out.clear();
+        for (name, c) in &self.globals {
+            self.var_keys
+                .insert(c.clone(), VarKey::Global(name.clone()));
+        }
+        let program = self.program;
+        let mut fn_protos = String::new();
+        let mut fn_defs = String::new();
+        for f in &program.functions {
+            let generated = crate::desugar::generated_fn(&f.name);
+            let lent = self.effects.get(&f.name).map(|e| e.lent.clone());
+            let params = if f.params.is_empty() {
+                "void".to_string()
+            } else {
+                (0..f.params.len())
+                    .map(|i| match &lent {
+                        Some(lent) if lent[i] => format!("AV *a{i}"),
+                        _ => format!("{} a{i}", self.param_rep(&f.name, i).c_type()),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let ret = self.result_rep(&f.name).c_type();
+            let sig = format!("static {ret} {}({params})", fn_ident(&f.name));
+            // The generated functions of contract lines are called only by `ahsare test`.
+            if generated {
+                let proto = sig.replacen("static ", "AHS_FN ", 1);
+                let _ = writeln!(fn_protos, "{proto};");
+            } else {
+                let _ = writeln!(fn_protos, "{sig};");
+            }
+            self.emit_function(f, &sig)?;
+            fn_defs.push_str(&std::mem::take(&mut self.out));
+        }
+
+        self.emit_main()?;
+        let main_body = std::mem::take(&mut self.out);
+        Ok((fn_protos, fn_defs, main_body))
+    }
+
+    /// How parameter `i` of `name` is passed (a lent parameter is always a place).
+    fn param_rep(&self, name: &str, i: usize) -> Rep {
+        if crate::desugar::generated_fn(name) {
+            return Rep::Dyn;
+        }
+        self.reps.param(name, i)
+    }
+
+    /// How `name` returns its result.
+    fn result_rep(&self, name: &str) -> Rep {
+        if crate::desugar::generated_fn(name) {
+            return Rep::Dyn;
+        }
+        self.reps.result(name)
+    }
+
     // ------------------------------------------------------------------ validation
 
     fn unsupported(&self, what: &str) -> LangError {
@@ -548,17 +912,42 @@ impl<'p> Emitter<'p> {
             let cname = format!("g_{}", c_safe(&name));
             self.globals.entry(name).or_insert(cname);
         }
+        // A declared global holds Unit until its initialiser has run, and a function called
+        // by an earlier initialiser can read it then. Such programs keep their declared
+        // globals as `AV`s; a scalar would read as zero there.
+        let runs_program_code = |e: &Expr| match e {
+            Expr::Call { name, .. } => {
+                self.user_fns.contains(name.as_str())
+                    || model_has_computed_default(&self.models, name)
+            }
+            Expr::ModelInit { name, .. } => model_has_computed_default(&self.models, name),
+            _ => false,
+        };
+        if self
+            .program
+            .globals
+            .iter()
+            .any(|g| expr_any(&g.init, &runs_program_code))
+        {
+            for g in &self.program.globals {
+                self.untyped_globals.insert(g.name.clone());
+            }
+        }
     }
 
     // ------------------------------------------------------------------ output helpers
 
     /// Statements releasing every global, in a stable order (run before `main` returns).
     fn release_globals(&self) -> String {
-        let mut names: Vec<&String> = self.globals.values().collect();
+        let mut names: Vec<&String> = self
+            .globals
+            .values()
+            .filter(|c| !self.var_rep(c).is_scalar())
+            .collect();
         names.sort();
         names
             .iter()
-            .map(|g| format!("    ahs_release({g});\n"))
+            .map(|g| format!("    ahs_q_release({g});\n"))
             .collect()
     }
 
@@ -581,19 +970,32 @@ impl<'p> Emitter<'p> {
         self.temps.push(Vec::new());
     }
 
-    /// Registers the owned C slot `c` on the root stack (programs using `try` only).
+    /// Whether a caught error could unwind past the code being emitted or come back into its
+    /// function: the function has a `try` of its own, or a `try` body somewhere can reach it.
+    fn under_try(&self) -> bool {
+        self.rooting
+            && (self.fn_has_try
+                || self
+                    .cur_fn
+                    .as_ref()
+                    .is_some_and(|f| self.tried_fns.contains(f)))
+    }
+
+    /// Registers the owned C slot `c` on the root stack, where a caught error could unwind
+    /// past it.
     fn root(&mut self, c: &str) {
-        if self.rooting {
+        if self.under_try() {
             self.line(&format!("ahs_root(&{c});"));
+            self.rooted_slots.insert(c.to_string());
         }
     }
 
     /// Releases an owned slot at the end of its C block (unregistering it when rooted).
     fn release_slot(&mut self, c: &str) {
-        if self.rooting {
+        if self.rooted_slots.contains(c) {
             self.line(&format!("ahs_unroot(&{c});"));
         } else {
-            self.line(&format!("ahs_release({c});"));
+            self.line(&format!("ahs_q_release({c});"));
         }
     }
 
@@ -664,6 +1066,88 @@ impl<'p> Emitter<'p> {
         self.lookup(name)
     }
 
+    /// How the C variable `c` is held. A lent parameter (`(*a0)`) has no entry: it is the
+    /// caller's `AV`.
+    fn var_rep(&self, c: &str) -> Rep {
+        match self.var_keys.get(c) {
+            Some(VarKey::Local(seq)) => self.reps.local(*seq),
+            Some(VarKey::Global(name)) => {
+                if self.untyped_globals.contains(name) {
+                    Rep::Dyn
+                } else {
+                    self.reps.global(name)
+                }
+            }
+            None => Rep::Dyn,
+        }
+    }
+
+    /// Records that the C variable `c` is given a value held as `rep`.
+    fn note_assign(&mut self, c: &str, rep: Rep) {
+        match self.var_keys.get(c) {
+            Some(VarKey::Local(seq)) => self.found.raise_local(*seq, rep),
+            Some(VarKey::Global(name)) => self.found.raise_global(name, rep),
+            None => {}
+        }
+    }
+
+    /// The value of the C variable `c`, read for use in the statement being emitted.
+    fn read_var(&mut self, c: &str) -> TV {
+        let rep = self.var_rep(c);
+        if rep.is_scalar() {
+            // A script-level scalar is copied: a function called later in the statement may
+            // give the name a new value, and this read is the value before that.
+            if matches!(self.var_keys.get(c), Some(VarKey::Global(_))) && !self.calm {
+                let t = self.fresh("t");
+                self.line(&format!("const {} {t} = {c}; (void){t};", rep.c_type()));
+                return TV::new(t, rep);
+            }
+            return TV::new(c, rep);
+        }
+        if self.calm {
+            return TV {
+                c: c.to_string(),
+                rep,
+                borrowed: true,
+            };
+        }
+        TV::new(self.owned(&format!("ahs_q_retain({c})")), rep)
+    }
+
+    /// Gives the C variable `c` the value `v` (which stays the caller's to release).
+    fn assign_var(&mut self, c: &str, v: &TV) {
+        self.note_assign(c, v.rep);
+        let rep = self.var_rep(c);
+        if rep.is_scalar() {
+            self.line(&format!("{c} = {};", self.coerce(v, rep)));
+        } else {
+            self.line(&format!("ahs_q_store(&{c}, {});", v.av()));
+        }
+    }
+
+    /// `v` as a C expression of the representation `to`. The tables only ever give a name a
+    /// scalar representation when every value it is given has that one, so a mismatch is code
+    /// that cannot run (a pass before the tables settled, or a value that never arrives).
+    fn coerce(&self, v: &TV, to: Rep) -> String {
+        if v.rep == to || !to.is_scalar() {
+            return if to.is_scalar() { v.c.clone() } else { v.av() };
+        }
+        let field = match to {
+            Rep::Int => "i",
+            Rep::Float => "f",
+            _ => "b",
+        };
+        format!("({}).u.{field}", v.av())
+    }
+
+    /// A reference of its own for a value read straight from a variable.
+    fn own(&mut self, v: TV) -> TV {
+        if !v.borrowed {
+            return v;
+        }
+        TV::new(self.owned(&format!("ahs_q_retain({})", v.c)), v.rep)
+    }
+
     fn push_frame(&mut self) {
         self.frames.push(Frame::default());
     }
@@ -677,19 +1161,48 @@ impl<'p> Emitter<'p> {
         }
     }
 
-    /// Declares a new local for `name` in the innermost frame (C name returned).
+    /// Declares a new local for `name` in the innermost frame (C name returned). A scalar
+    /// local is a plain C variable: nothing to release, nothing to register.
     fn declare_local(&mut self, name: &str) -> String {
         let c = format!("v_{}_{}", c_safe(name), {
             self.next_id += 1;
             self.next_id
         });
-        self.line(&format!("AV {c} = ahs_unit();"));
-        self.root(&c);
+        let rep = self.new_var_key(&c);
+        self.declare_c(&c, rep);
         if let Some(frame) = self.frames.last_mut() {
             frame.vars.insert(name.to_string(), c.clone());
-            frame.owned.push(c.clone());
+        }
+        if !rep.is_scalar() {
+            self.root(&c);
+            if let Some(frame) = self.frames.last_mut() {
+                frame.owned.push(c.clone());
+            }
         }
         c
+    }
+
+    /// The C declaration of a variable held as `rep`, with its first value (a scalar may
+    /// stay unread, which is not worth a compiler warning).
+    fn declare_c(&mut self, c: &str, rep: Rep) {
+        if rep.is_scalar() {
+            let keep = if self.fn_has_try { "volatile " } else { "" };
+            self.line(&format!(
+                "{keep}{} {c} = {}; (void){c};",
+                rep.c_type(),
+                rep.zero()
+            ));
+        } else {
+            self.line(&format!("AV {c} = ahs_unit();"));
+        }
+    }
+
+    /// Enters the next declaration in the tables under the C name `c`; answers how it is held.
+    fn new_var_key(&mut self, c: &str) -> Rep {
+        let seq = self.decl_seq;
+        self.decl_seq += 1;
+        self.var_keys.insert(c.to_string(), VarKey::Local(seq));
+        self.reps.local(seq)
     }
 
     /// `true` when a `let` here creates a global (top level of the script, outside blocks).
@@ -718,11 +1231,20 @@ impl<'p> Emitter<'p> {
         self.line(&format!("ahs_enter_call({lit}.u.s->data);"));
         let effects = self.effects.get(&f.name).cloned();
         self.lent_rebinds.clear();
+        self.cur_fn = Some(f.name.clone());
+        self.fn_has_try = stmts_use_try(&f.body);
         for (i, p) in f.params.iter().enumerate() {
             let lent = effects.as_ref().is_some_and(|e| e.lent[i]);
             if !lent {
                 let c = self.declare_local(&p.name);
-                self.line(&format!("{c} = ahs_retain(a{i});"));
+                let arg = TV::new(format!("a{i}"), self.param_rep(&f.name, i));
+                self.note_assign(&c, arg.rep);
+                let rep = self.var_rep(&c);
+                if rep.is_scalar() {
+                    self.line(&format!("{c} = {};", self.coerce(&arg, rep)));
+                } else {
+                    self.line(&format!("{c} = ahs_q_retain({});", arg.av()));
+                }
                 continue;
             }
             // A lent parameter is the caller's place itself (see the runtime's notes).
@@ -754,7 +1276,14 @@ impl<'p> Emitter<'p> {
         self.emit_block_stmts(&f.body, true)?;
         self.pop_frame();
         self.line("ahs_call_depth--;");
-        self.line("return ahs_unit();");
+        // A body that can run off its end answers Unit, so its result is an `AV`. With a
+        // scalar result every way through the body has returned by here.
+        if !always_returns(&f.body) {
+            self.found.raise_result(&f.name, Rep::Dyn);
+        }
+        let ret = self.result_rep(&f.name);
+        self.line(&format!("return {};", ret.zero()));
+        self.cur_fn = None;
         self.indent = 0;
         self.line("}");
         self.line("");
@@ -763,6 +1292,8 @@ impl<'p> Emitter<'p> {
 
     fn emit_main(&mut self) -> Result<(), LangError> {
         self.in_function = false;
+        self.cur_fn = None;
+        self.fn_has_try = stmts_use_try(&self.program.top_stmts);
         self.indent = 1;
         self.frames.clear();
         self.try_stack.clear();
@@ -776,9 +1307,10 @@ impl<'p> Emitter<'p> {
         for g in &self.program.globals {
             self.line_directive(g.line);
             let cname = self.lookup(&g.name)?;
+            self.calm = !expr_is_volatile(&g.init, self);
             self.open();
-            let v = self.emit_expr(&g.init)?;
-            self.line(&format!("ahs_store(&{cname}, {v});"));
+            let v = self.emit_tv(&g.init)?;
+            self.assign_var(&cname, &v);
             self.close();
         }
         // The script's top-level statements are the root frame (see `limits.rs`).
@@ -792,13 +1324,15 @@ impl<'p> Emitter<'p> {
             .find(|n| self.user_fns.contains(n))
             .map(str::to_string);
         if let Some(name) = entry {
-            self.line(&format!("ahs_release({}());", fn_ident(&name)));
+            let call = TV::new(format!("{}()", fn_ident(&name)), self.result_rep(&name));
+            self.line(&format!("ahs_q_release({});", call.av()));
         } else if let Some(first) = self.program.functions.first() {
             if first.params.is_empty() && !crate::desugar::generated_fn(&first.name) {
-                self.line(&format!(
-                    "if (!ahs_any_output) ahs_release({}());",
-                    fn_ident(&first.name)
-                ));
+                let call = TV::new(
+                    format!("{}()", fn_ident(&first.name)),
+                    self.result_rep(&first.name),
+                );
+                self.line(&format!("if (!ahs_any_output) ahs_release({});", call.av()));
             }
         }
         self.line("(void)ahs_any_output;");
@@ -830,13 +1364,29 @@ impl<'p> Emitter<'p> {
         Ok(())
     }
 
-    fn emit_return_value(&mut self, value: &str) {
+    fn emit_return_value(&mut self, value: &TV) {
+        let ret = match (&self.cur_fn, self.in_function) {
+            (Some(name), true) => {
+                let name = name.clone();
+                self.found.raise_result(&name, value.rep);
+                self.result_rep(&name)
+            }
+            _ => Rep::Dyn,
+        };
         let r = self.fresh("r");
-        self.line(&format!("AV {r} = ahs_retain({value});"));
+        if ret.is_scalar() {
+            self.line(&format!(
+                "{} {r} = {};",
+                ret.c_type(),
+                self.coerce(value, ret)
+            ));
+        } else {
+            self.line(&format!("AV {r} = ahs_q_retain({});", value.av()));
+        }
         // Release this statement's temporaries and every local of the function.
         let temps: Vec<String> = self.temps.iter().flatten().cloned().collect();
         for t in temps.iter().rev() {
-            self.line(&format!("ahs_release({t});"));
+            self.line(&format!("ahs_q_release({t});"));
         }
         let locals: Vec<String> = self
             .frames
@@ -844,7 +1394,7 @@ impl<'p> Emitter<'p> {
             .flat_map(|f| f.owned.iter().cloned())
             .collect();
         for c in locals.iter().rev() {
-            self.line(&format!("ahs_release({c});"));
+            self.line(&format!("ahs_q_release({c});"));
         }
         if self.rooting {
             self.line(&format!("ahs_roots_len = {};", self.fn_mark));
@@ -856,7 +1406,7 @@ impl<'p> Emitter<'p> {
             self.line("ahs_call_depth--;");
             self.line(&format!("return {r};"));
         } else {
-            self.line(&format!("ahs_release({r});"));
+            self.line(&format!("ahs_q_release({r});"));
             let globals = self.release_globals();
             for l in globals.lines() {
                 self.line(l.trim());
@@ -869,13 +1419,14 @@ impl<'p> Emitter<'p> {
     fn emit_stmt(&mut self, stmt: &Stmt, tail: bool) -> Result<(), LangError> {
         self.cur_line.set(stmt_line(stmt));
         self.line_directive(stmt_line(stmt));
+        self.calm = !stmt_is_volatile(stmt, self);
         match stmt {
             Stmt::Let { name, value, .. } => {
                 if self.at_global_level() {
                     let cname = self.lookup(name)?;
                     self.open();
-                    let v = self.emit_expr(value)?;
-                    self.line(&format!("ahs_store(&{cname}, {v});"));
+                    let v = self.emit_tv(value)?;
+                    self.assign_var(&cname, &v);
                     self.close();
                     if let Some(flag) = self.script_flags.get(name).cloned() {
                         self.line(&format!("{flag} = true;"));
@@ -885,40 +1436,43 @@ impl<'p> Emitter<'p> {
                     let next = self.next_id + 1;
                     let cname = format!("v_{}_{next}", c_safe(name));
                     self.next_id = next;
-                    self.line(&format!("AV {cname} = ahs_unit();"));
-                    self.root(&cname);
+                    let rep = self.new_var_key(&cname);
+                    self.declare_c(&cname, rep);
+                    if !rep.is_scalar() {
+                        self.root(&cname);
+                    }
                     self.open();
-                    let v = self.emit_expr(value)?;
-                    self.line(&format!("ahs_store(&{cname}, {v});"));
+                    let v = self.emit_tv(value)?;
+                    self.assign_var(&cname, &v);
                     self.close();
                     if let Some(frame) = self.frames.last_mut() {
                         frame.vars.insert(name.clone(), cname.clone());
-                        frame.owned.push(cname);
+                        if !rep.is_scalar() {
+                            frame.owned.push(cname);
+                        }
                     }
                 }
             }
             Stmt::Assign { name, value, .. } => {
                 self.open();
-                let v = self.emit_expr(value)?;
+                let v = self.emit_tv(value)?;
                 let cname = self.lookup_bound(name)?;
                 if !crate::effects::is_method_store_back(name, value) {
                     self.emit_detach(name, &cname);
                 }
-                self.line(&format!("ahs_store(&{cname}, {v});"));
+                self.assign_var(&cname, &v);
                 self.close();
             }
             Stmt::CompoundAssign {
                 name, op, value, ..
             } => {
                 self.open();
-                let v = self.emit_expr(value)?;
+                let v = self.emit_tv(value)?;
                 let cname = self.lookup_bound(name)?;
                 self.emit_detach(name, &cname);
-                let r = self.owned(&format!(
-                    "ahs_arith('{}', {cname}, {v})",
-                    compound_char(*op)
-                ));
-                self.line(&format!("ahs_store(&{cname}, {r});"));
+                let cur = TV::new(cname.clone(), self.var_rep(&cname));
+                let r = self.emit_arith(op.bin_op(), &cur, &v);
+                self.assign_var(&cname, &r);
                 self.close();
             }
             Stmt::IndexAssign {
@@ -929,14 +1483,25 @@ impl<'p> Emitter<'p> {
                 ..
             } => {
                 self.open();
-                let v = self.emit_expr(value)?;
-                let i = self.emit_expr(index)?;
+                // The stored value keeps a reference of its own: `xs[0] = xs` stores the list
+                // as it was, and the write then works on a copy.
+                let v = self.emit_tv(value)?;
+                let v = self.own(v);
+                let i = self.emit_tv(index)?;
                 let place = self.emit_place(target)?;
                 let p = self.fresh("p");
                 let insert = if op.is_none() { "true" } else { "false" };
-                self.line(&format!(
-                    "AV *{p} = ahs_place_index({place}, {i}, {insert});"
-                ));
+                if i.rep == Rep::Int {
+                    self.line(&format!(
+                        "AV *{p} = ahs_q_place_index({place}, {}, {insert});",
+                        i.c
+                    ));
+                } else {
+                    self.line(&format!(
+                        "AV *{p} = ahs_place_index({place}, {}, {insert});",
+                        i.av()
+                    ));
+                }
                 self.store_into(&p, *op, &v);
                 self.close();
             }
@@ -948,12 +1513,14 @@ impl<'p> Emitter<'p> {
                 ..
             } => {
                 self.open();
-                let v = self.emit_expr(value)?;
+                let v = self.emit_tv(value)?;
+                let v = self.own(v);
                 let place = self.emit_place(target)?;
                 let p = self.fresh("p");
                 let f = self.literal(field);
+                let cache = self.field_cache();
                 self.line(&format!(
-                    "AV *{p} = ahs_place_field({place}, {f}.u.s->data);"
+                    "AV *{p} = ahs_q_place_field({place}, {f}.u.s->data, &{cache});"
                 ));
                 self.store_into(&p, *op, &v);
                 self.close();
@@ -964,12 +1531,7 @@ impl<'p> Emitter<'p> {
                 else_body,
                 ..
             } => {
-                let c = self.fresh("c");
-                self.line(&format!("bool {c};"));
-                self.open();
-                let v = self.emit_expr(cond)?;
-                self.line(&format!("{c} = ahs_truth({v});"));
-                self.close();
+                let c = self.emit_cond(cond)?;
                 self.line(&format!("if ({c})"));
                 self.emit_frame_block(then_body, tail)?;
                 self.line("else");
@@ -982,12 +1544,7 @@ impl<'p> Emitter<'p> {
                 self.line(&format!("long {n} = 0;"));
                 self.line("for (;;) {");
                 self.indent += 1;
-                let c = self.fresh("c");
-                self.line(&format!("bool {c};"));
-                self.open();
-                let v = self.emit_expr(cond)?;
-                self.line(&format!("{c} = ahs_truth({v});"));
-                self.close();
+                let c = self.emit_cond(cond)?;
                 self.line(&format!("if (!{c}) break;"));
                 self.line(&format!(
                     "if (++{n} > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
@@ -1008,8 +1565,8 @@ impl<'p> Emitter<'p> {
             Stmt::Return { value, .. } => {
                 self.open();
                 let v = match value {
-                    Some(e) => self.emit_expr(e)?,
-                    None => "ahs_unit()".to_string(),
+                    Some(e) => self.emit_tv(e)?,
+                    None => TV::dynamic("ahs_unit()"),
                 };
                 self.emit_return_value(&v);
                 self.close();
@@ -1025,6 +1582,30 @@ impl<'p> Emitter<'p> {
                 self.line("{");
                 self.indent += 1;
                 self.line(&format!("AhsTry {h};"));
+                // `xs[i] else v` and `m[k] else v`: the element is looked up first without a
+                // handler. Found, it is the result; a missing key or position goes straight
+                // to the fallback; anything else takes the ordinary way below.
+                let missing = match self.else_probe(body, err_name, *recover_only)? {
+                    Some((target, index)) => {
+                        let (pr, pv, label) =
+                            (self.fresh("pr"), self.fresh("pv"), self.fresh("miss"));
+                        self.line(&format!("{h}.err = ahs_unit();"));
+                        self.line(&format!("AV {pv} = ahs_unit();"));
+                        self.line(&format!(
+                            "const int {pr} = ahs_q_probe_index({target}, {index}, &{pv});"
+                        ));
+                        self.line(&format!("if ({pr} == 1) {{"));
+                        self.indent += 1;
+                        self.temps.push(vec![pv.clone()]);
+                        self.emit_return_value(&TV::dynamic(pv));
+                        self.temps.pop();
+                        self.indent -= 1;
+                        self.line("}");
+                        self.line(&format!("if ({pr} == 2) goto {label};"));
+                        Some(label)
+                    }
+                    None => None,
+                };
                 self.line(&format!(
                     "ahs_try_enter(&{h}, {});",
                     u8::from(*recover_only)
@@ -1038,13 +1619,17 @@ impl<'p> Emitter<'p> {
                 self.indent -= 1;
                 self.line("} else {");
                 self.indent += 1;
+                if let Some(label) = missing {
+                    self.line(&format!("{label}:;"));
+                }
                 self.push_frame();
                 match err_name {
                     Some(name) => {
                         let c = self.declare_local(name);
+                        self.note_assign(&c, Rep::Dyn);
                         self.line(&format!("{c} = {h}.err;"));
                     }
-                    None => self.line(&format!("ahs_release({h}.err);")),
+                    None => self.line(&format!("ahs_q_release({h}.err);")),
                 }
                 self.emit_block_stmts(handler, tail)?;
                 self.pop_frame();
@@ -1063,7 +1648,7 @@ impl<'p> Emitter<'p> {
             Stmt::Continue { .. } => self.emit_loop_jump("continue")?,
             Stmt::Expr { expr, .. } => {
                 self.open();
-                let v = self.emit_expr(expr)?;
+                let v = self.emit_tv(expr)?;
                 if tail && self.in_function {
                     self.emit_return_value(&v);
                 }
@@ -1071,6 +1656,118 @@ impl<'p> Emitter<'p> {
             }
         }
         Ok(())
+    }
+
+    /// For the body of a lifted `a else b` whose `a` is one element read (`x[i]` with `x` a
+    /// local and `i` a local or a literal): the `AV` expressions of `x` and `i`. Reading them
+    /// has no effect and cannot fail, so the lookup may be tried before the handler exists.
+    fn else_probe(
+        &mut self,
+        body: &[Stmt],
+        err_name: &Option<String>,
+        recover_only: bool,
+    ) -> Result<Option<(String, String)>, LangError> {
+        if !recover_only || err_name.is_some() || !self.in_function {
+            return Ok(None);
+        }
+        let [Stmt::Return {
+            value: Some(Expr::Index { target, index, .. }),
+            ..
+        }] = body
+        else {
+            return Ok(None);
+        };
+        let local = |name: &str| self.frames.iter().any(|f| f.vars.contains_key(name));
+        let Expr::Var(t, _) = target.as_ref() else {
+            return Ok(None);
+        };
+        let index_ok = match index.as_ref() {
+            Expr::Var(i, _) => local(i),
+            Expr::StrLit(..) | Expr::IntLit(..) => true,
+            _ => false,
+        };
+        if !local(t) || !index_ok {
+            return Ok(None);
+        }
+        let tc = self.lookup(t)?;
+        let target = TV::new(tc.clone(), self.var_rep(&tc)).av();
+        let index = match index.as_ref() {
+            Expr::Var(i, _) => {
+                let ic = self.lookup(i)?;
+                TV::new(ic.clone(), self.var_rep(&ic)).av()
+            }
+            Expr::StrLit(text, _) => self.literal(text),
+            Expr::IntLit(n, _) if *n != i64::MIN => format!("ahs_int({n}LL)"),
+            _ => return Ok(None),
+        };
+        Ok(Some((target, index)))
+    }
+
+    /// Evaluates a condition into a C `bool` variable declared in the current block.
+    fn emit_cond(&mut self, cond: &Expr) -> Result<String, LangError> {
+        let c = self.fresh("c");
+        self.line(&format!("bool {c};"));
+        self.open();
+        let v = self.emit_tv(cond)?;
+        let t = self.truth(&v);
+        self.line(&format!("{c} = {t};"));
+        self.close();
+        Ok(c)
+    }
+
+    /// The truth of `v` as a C expression (the runtime's `ahs_truth` rules).
+    fn truth(&self, v: &TV) -> String {
+        match v.rep {
+            Rep::Bool => v.c.clone(),
+            Rep::Int => format!("({} != 0)", v.c),
+            Rep::Float => format!("({} != 0.0)", v.c),
+            Rep::Bottom | Rep::Dyn => format!("ahs_q_truth({})", v.c),
+        }
+    }
+
+    /// A new C temporary holding the scalar expression `init`.
+    fn scalar(&mut self, rep: Rep, init: &str) -> TV {
+        let t = self.fresh("t");
+        self.line(&format!("const {} {t} = {init}; (void){t};", rep.c_type()));
+        TV::new(t, rep)
+    }
+
+    /// `l op r` for an arithmetic operator, both operands already evaluated.
+    fn emit_arith(&mut self, op: BinOp, l: &TV, r: &TV) -> TV {
+        let ch = match op {
+            BinOp::Add => '+',
+            BinOp::Sub => '-',
+            BinOp::Mul => '*',
+            BinOp::Div => '/',
+            _ => '%',
+        };
+        let name = match op {
+            BinOp::Add => "add",
+            BinOp::Sub => "sub",
+            BinOp::Mul => "mul",
+            BinOp::Div => "div",
+            _ => "rem",
+        };
+        match (l.rep, r.rep) {
+            (Rep::Int, Rep::Int) => {
+                self.scalar(Rep::Int, &format!("ahs_i_{name}({}, {})", l.c, r.c))
+            }
+            (Rep::Float | Rep::Int, Rep::Float | Rep::Int) => {
+                // The runtime converts an Int operand of a Float operation the same way.
+                let (a, b) = (format!("(double)({})", l.c), format!("(double)({})", r.c));
+                let init = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => format!("{a} {ch} {b}"),
+                    _ => format!("ahs_d_{name}({a}, {b})"),
+                };
+                self.scalar(Rep::Float, &init)
+            }
+            (Rep::Bottom, _) | (_, Rep::Bottom) => {
+                let t = self.owned(&format!("ahs_arith('{ch}', {}, {})", l.av(), r.av()));
+                TV::new(t, Rep::Bottom)
+            }
+            // A Bool operand, or an `AV` whose kind is known only when the program runs.
+            _ => TV::dynamic(self.owned(&format!("ahs_q_{name}({}, {})", l.av(), r.av()))),
+        }
     }
 
     /// `break;` / `continue;` after releasing what the abandoned part of the loop body owns:
@@ -1096,12 +1793,13 @@ impl<'p> Emitter<'p> {
         Ok(())
     }
 
-    fn store_into(&mut self, p: &str, op: Option<CompoundOp>, v: &str) {
+    fn store_into(&mut self, p: &str, op: Option<CompoundOp>, v: &TV) {
         match op {
-            None => self.line(&format!("ahs_store({p}, {v});")),
+            None => self.line(&format!("ahs_q_store({p}, {});", v.av())),
             Some(cop) => {
-                let r = self.owned(&format!("ahs_arith('{}', *{p}, {v})", compound_char(cop)));
-                self.line(&format!("ahs_store({p}, {r});"));
+                let cur = TV::dynamic(format!("(*{p})"));
+                let r = self.emit_arith(cop.bin_op(), &cur, v);
+                self.line(&format!("ahs_q_store({p}, {});", r.av()));
             }
         }
     }
@@ -1114,10 +1812,10 @@ impl<'p> Emitter<'p> {
             let (s, e) = (self.fresh("s"), self.fresh("e"));
             self.line(&format!("int64_t {s}, {e};"));
             self.open();
-            let a = self.emit_expr(start)?;
-            let b = self.emit_expr(end)?;
-            self.line(&format!("{s} = ahs_range_bound({a});"));
-            self.line(&format!("{e} = ahs_range_bound({b});"));
+            let a = self.emit_tv(start)?;
+            let b = self.emit_tv(end)?;
+            self.line(&format!("{s} = {};", self.range_bound(&a)));
+            self.line(&format!("{e} = {};", self.range_bound(&b)));
             self.close();
             let k = self.fresh("k");
             self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
@@ -1129,7 +1827,7 @@ impl<'p> Emitter<'p> {
                 .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
             let c = self.declare_local(var);
-            self.line(&format!("{c} = ahs_int({k});"));
+            self.assign_var(&c, &TV::new(k, Rep::Int));
         } else {
             let it = self.fresh("it");
             self.line(&format!("AV {it} = ahs_unit();"));
@@ -1153,7 +1851,8 @@ impl<'p> Emitter<'p> {
                 .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
             let c = self.declare_local(var);
-            self.line(&format!("{c} = ahs_retain({it}.u.l->items[{k}]);"));
+            self.note_assign(&c, Rep::Dyn);
+            self.line(&format!("{c} = ahs_q_retain({it}.u.l->items[{k}]);"));
         }
         let r = self.emit_block_stmts(body, false);
         self.loop_stack.pop();
@@ -1171,20 +1870,50 @@ impl<'p> Emitter<'p> {
     /// Index expressions inside the place are evaluated first, innermost first.
     fn emit_place(&mut self, expr: &Expr) -> Result<String, LangError> {
         match expr {
-            Expr::Var(name, _) => Ok(format!("&{}", self.lookup_bound(name)?)),
+            Expr::Var(name, _) => {
+                let c = self.lookup_bound(name)?;
+                let rep = self.var_rep(&c);
+                if rep.is_scalar() {
+                    // A number has no places; the runtime says so when the write is tried.
+                    let boxed = TV::new(c, rep).av();
+                    let t = self.owned(&boxed);
+                    return Ok(format!("&{t}"));
+                }
+                Ok(format!("&{c}"))
+            }
             Expr::Index { target, index, .. } => {
                 let inner = self.emit_place(target)?;
-                let i = self.emit_expr(index)?;
-                Ok(format!("ahs_place_index({inner}, {i}, false)"))
+                let i = self.emit_tv(index)?;
+                if i.rep == Rep::Int {
+                    return Ok(format!("ahs_q_place_index({inner}, {}, false)", i.c));
+                }
+                Ok(format!("ahs_place_index({inner}, {}, false)", i.av()))
             }
             Expr::FieldAccess { target, field, .. } => {
                 let inner = self.emit_place(target)?;
                 let f = self.literal(field);
-                Ok(format!("ahs_place_field({inner}, {f}.u.s->data)"))
+                let cache = self.field_cache();
+                Ok(format!(
+                    "ahs_q_place_field({inner}, {f}.u.s->data, &{cache})"
+                ))
             }
             _ => Err(LangError::RuntimeError(
                 "Target expression is not a mutable place".into(),
             )),
+        }
+    }
+
+    /// A place whose variable is held as a plain C scalar cannot be lent or changed in place.
+    fn place_is_scalar(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Var(name, _) => self
+                .lookup(name)
+                .map(|c| self.var_rep(&c).is_scalar())
+                .unwrap_or(false),
+            Expr::Index { target, .. } | Expr::FieldAccess { target, .. } => {
+                self.place_is_scalar(target)
+            }
+            _ => false,
         }
     }
 
@@ -1193,55 +1922,97 @@ impl<'p> Emitter<'p> {
     /// Emits `expr`; returns a C expression of type `AV` that stays valid until the current
     /// temporary block closes. Owned results are registered for release.
     fn emit_expr(&mut self, expr: &Expr) -> Result<String, LangError> {
+        Ok(self.emit_tv(expr)?.av())
+    }
+
+    /// `v` as an Int range bound.
+    fn range_bound(&self, v: &TV) -> String {
+        if v.rep == Rep::Int {
+            v.c.clone()
+        } else {
+            format!("ahs_range_bound({})", v.av())
+        }
+    }
+
+    /// Emits `expr`; returns its value and how it is held. The C expression stays valid until
+    /// the current temporary block closes.
+    fn emit_tv(&mut self, expr: &Expr) -> Result<TV, LangError> {
         match expr {
-            Expr::IntLit(n, _) => Ok(if *n == i64::MIN {
-                "ahs_int(INT64_MIN)".to_string()
-            } else {
-                format!("ahs_int({n}LL)")
-            }),
-            Expr::FloatLit(f, _) => Ok(format!("ahs_float({})", c_double(*f))),
-            Expr::BoolLit(b, _) => Ok(format!("ahs_bool({b})")),
-            Expr::UnitLit(_) => Ok("ahs_unit()".to_string()),
-            Expr::StrLit(s, _) => Ok(self.literal(s)),
+            Expr::IntLit(n, _) => Ok(TV::new(
+                if *n == i64::MIN {
+                    "INT64_MIN".to_string()
+                } else {
+                    format!("{n}LL")
+                },
+                Rep::Int,
+            )),
+            Expr::FloatLit(f, _) => Ok(TV::new(c_double_expr(*f), Rep::Float)),
+            Expr::BoolLit(b, _) => Ok(TV::new(b.to_string(), Rep::Bool)),
+            Expr::UnitLit(_) => Ok(TV::dynamic("ahs_unit()")),
+            Expr::StrLit(s, _) => Ok(TV::dynamic(self.literal(s))),
             Expr::StrInterp(parts, _) => {
                 // Every embedded expression is evaluated (into owned, rooted temporaries)
                 // before the builder exists, so an error caught by `try` cannot leak it.
                 let mut values = Vec::new();
                 for part in parts {
                     if let InterpPart::Expr(e) = part {
-                        values.push(self.emit_expr(e)?);
+                        values.push(self.emit_tv(e)?);
                     }
                 }
                 let sb = self.fresh("sb");
-                self.line(&format!("SB {sb} = {{NULL, 0, 0}};"));
+                self.line(&format!("QB {sb};"));
+                self.line(&format!("ahs_qb_init(&{sb});"));
                 let mut values = values.into_iter();
                 for part in parts {
                     match part {
                         InterpPart::Lit(s) => {
                             let lit = self.literal(s);
                             self.line(&format!(
-                                "ahs_sb_lit(&{sb}, {lit}.u.s->data, {lit}.u.s->len);"
+                                "ahs_qb_put(&{sb}, {lit}.u.s->data, {lit}.u.s->len);"
                             ));
                         }
-                        InterpPart::Expr(_) => {
-                            let v = values.next().unwrap_or_default();
-                            self.line(&format!("ahs_sb_value(&{sb}, {v});"));
-                        }
+                        InterpPart::Expr(_) => match values.next() {
+                            Some(v) if v.rep == Rep::Int => {
+                                self.line(&format!("ahs_qb_int(&{sb}, {});", v.c));
+                            }
+                            Some(v) => self.line(&format!("ahs_qb_value(&{sb}, {});", v.av())),
+                            None => {}
+                        },
                     }
                 }
-                Ok(self.owned(&format!("ahs_sb_finish(&{sb})")))
+                Ok(TV::dynamic(self.owned(&format!("ahs_qb_finish(&{sb})"))))
             }
             Expr::Var(name, _) => {
                 let c = self.lookup_bound(name)?;
-                Ok(self.owned(&format!("ahs_retain({c})")))
+                Ok(self.read_var(&c))
             }
             Expr::Unary { op, expr, .. } => {
-                let v = self.emit_expr(expr)?;
-                let f = match op {
-                    UnaryOp::Neg => "ahs_neg",
-                    UnaryOp::Not => "ahs_not",
-                };
-                Ok(self.owned(&format!("{f}({v})")))
+                let v = self.emit_tv(expr)?;
+                Ok(match (op, v.rep) {
+                    (UnaryOp::Neg, Rep::Int) => {
+                        self.scalar(Rep::Int, &format!("ahs_i_neg({})", v.c))
+                    }
+                    (UnaryOp::Neg, Rep::Float) => self.scalar(Rep::Float, &format!("-{}", v.c)),
+                    (UnaryOp::Not, Rep::Bool | Rep::Int | Rep::Float) => {
+                        let t = self.truth(&v);
+                        self.scalar(Rep::Bool, &format!("!{t}"))
+                    }
+                    // `ahs_not` answers a Bool or stops the program.
+                    (UnaryOp::Not, _) => {
+                        self.scalar(Rep::Bool, &format!("ahs_not({}).u.b", v.av()))
+                    }
+                    (UnaryOp::Neg, rep) => {
+                        let t = self.owned(&format!("ahs_neg({})", v.av()));
+                        TV::new(
+                            t,
+                            if rep == Rep::Bottom {
+                                Rep::Bottom
+                            } else {
+                                Rep::Dyn
+                            },
+                        )
+                    }
+                })
             }
             Expr::Binary {
                 op, left, right, ..
@@ -1252,24 +2023,35 @@ impl<'p> Emitter<'p> {
                 else_expr,
                 ..
             } => {
-                let r = self.owned("ahs_unit()");
-                let c = self.fresh("c");
-                self.line(&format!("bool {c};"));
-                self.open();
-                let v = self.emit_expr(cond)?;
-                self.line(&format!("{c} = ahs_truth({v});"));
-                self.close();
+                // The result's place comes before the branches, and how it is held depends
+                // on both of them: the table entry of this declaration carries that from
+                // one pass to the next, as for a variable.
+                let r = self.fresh("r");
+                let rep = self.new_var_key(&r);
+                self.declare_c(&r, rep);
+                if !rep.is_scalar() {
+                    self.root(&r);
+                    if let Some(scope) = self.temps.last_mut() {
+                        scope.push(r.clone());
+                    }
+                }
+                let c = self.emit_cond(cond)?;
                 self.line(&format!("if ({c})"));
                 self.open();
-                let t = self.emit_expr(then_expr)?;
-                self.line(&format!("{r} = ahs_retain({t});"));
+                let t = self.emit_tv(then_expr)?;
+                self.cond_store(&r, rep, &t);
                 self.close();
                 self.line("else");
                 self.open();
-                let e = self.emit_expr(else_expr)?;
-                self.line(&format!("{r} = ahs_retain({e});"));
+                let e = self.emit_tv(else_expr)?;
+                self.cond_store(&r, rep, &e);
                 self.close();
-                Ok(r)
+                // Until the tables settle the result is as high as its branches so far.
+                let seen = t.rep.join(e.rep);
+                Ok(TV::new(
+                    r,
+                    if rep.is_scalar() { rep } else { seen.join(rep) },
+                ))
             }
             Expr::Call { name, args, .. } => self.emit_call(name, args),
             Expr::Print { args, .. } => {
@@ -1281,15 +2063,15 @@ impl<'p> Emitter<'p> {
                     self.line(&format!("ahs_print_part({v}, {});", i32::from(i == 0)));
                 }
                 self.line("ahs_print_end();");
-                Ok("ahs_unit()".to_string())
+                Ok(TV::dynamic("ahs_unit()"))
             }
             Expr::ListLit(items, _) => {
                 let l = self.owned(&format!("ahs_list_new({})", items.len()));
                 for item in items {
                     let v = self.emit_expr(item)?;
-                    self.line(&format!("ahs_list_push_move({l}, ahs_retain({v}));"));
+                    self.line(&format!("ahs_list_push_move({l}, ahs_q_retain({v}));"));
                 }
-                Ok(l)
+                Ok(TV::dynamic(l))
             }
             Expr::ListComp {
                 item,
@@ -1297,7 +2079,12 @@ impl<'p> Emitter<'p> {
                 iter,
                 cond,
                 ..
-            } => self.emit_list_comp(item, vars, iter, cond.as_deref()),
+            } => Ok(TV::dynamic(self.emit_list_comp(
+                item,
+                vars,
+                iter,
+                cond.as_deref(),
+            )?)),
             Expr::MapLit(entries, _) => {
                 let m = self.owned("ahs_map_new()");
                 for (k, v) in entries {
@@ -1305,22 +2092,47 @@ impl<'p> Emitter<'p> {
                     let vv = self.emit_expr(v)?;
                     self.line(&format!("ahs_map_insert({m}, {kv}, {vv});"));
                 }
-                Ok(m)
+                Ok(TV::dynamic(m))
             }
             Expr::Range { start, end, .. } => {
                 let a = self.emit_expr(start)?;
                 let b = self.emit_expr(end)?;
-                Ok(self.owned(&format!("ahs_range({a}, {b})")))
+                Ok(TV::dynamic(self.owned(&format!("ahs_range({a}, {b})"))))
             }
             Expr::Index { target, index, .. } => {
-                let t = self.emit_expr(target)?;
-                let i = self.emit_expr(index)?;
-                Ok(self.owned(&format!("ahs_index({t}, {i})")))
+                let t = self.emit_tv(target)?;
+                let i = self.emit_tv(index)?;
+                if self.calm {
+                    // Nothing changes a variable before this statement has used the
+                    // element, so the collection's own value serves.
+                    let own = self.owned("ahs_unit()");
+                    let call = if i.rep == Rep::Int {
+                        format!("ahs_q_peek_index({}, {}, &{own})", t.av(), i.c)
+                    } else {
+                        format!("ahs_q_peek_at({}, {}, &{own})", t.av(), i.av())
+                    };
+                    return Ok(self.peeked(&call));
+                }
+                let call = if i.rep == Rep::Int {
+                    format!("ahs_q_index({}, {})", t.av(), i.c)
+                } else {
+                    format!("ahs_index({}, {})", t.av(), i.av())
+                };
+                Ok(TV::dynamic(self.owned(&call)))
             }
             Expr::FieldAccess { target, field, .. } => {
                 let t = self.emit_expr(target)?;
                 let f = self.literal(field);
-                Ok(self.owned(&format!("ahs_field({t}, {f}.u.s->data)")))
+                let cache = self.field_cache();
+                if self.calm {
+                    let own = self.owned("ahs_unit()");
+                    return Ok(self.peeked(&format!(
+                        "ahs_q_peek_field({t}, {f}.u.s->data, &{cache}, &{own})"
+                    )));
+                }
+                Ok(TV::dynamic(self.owned(&format!(
+                    "ahs_q_field({t}, {f}.u.s->data, &{cache})"
+                ))))
             }
             Expr::MethodCall {
                 target,
@@ -1328,60 +2140,101 @@ impl<'p> Emitter<'p> {
                 args,
                 ..
             } => self.emit_method(target, method, args),
-            Expr::ModelInit { name, fields, .. } => self.emit_model_init(name, fields),
+            Expr::ModelInit { name, fields, .. } => {
+                Ok(TV::dynamic(self.emit_model_init(name, fields)?))
+            }
             Expr::QtyLit {
                 raw, dim, label, ..
             } => {
                 let d = dim.0.map(|e| e.to_string()).join(", ");
-                Ok(self.owned(&format!(
+                Ok(TV::dynamic(self.owned(&format!(
                     "ahs_qty_lit({}, {d}, \"{}\")",
                     c_double(*raw),
                     escape_c(label)
-                )))
+                ))))
             }
             Expr::Secret { .. } => Err(self.unsupported("`secret` values")),
         }
     }
 
-    fn emit_binary(&mut self, op: BinOp, left: &Expr, right: &Expr) -> Result<String, LangError> {
-        let cmp = |name: &str| format!("AHS_{name}");
-        let kind = match op {
-            BinOp::Add => Some(("arith", "'+'".to_string())),
-            BinOp::Sub => Some(("arith", "'-'".to_string())),
-            BinOp::Mul => Some(("arith", "'*'".to_string())),
-            BinOp::Div => Some(("arith", "'/'".to_string())),
-            BinOp::Rem => Some(("arith", "'%'".to_string())),
-            BinOp::Eq => Some(("cmp", cmp("EQ"))),
-            BinOp::Ne => Some(("cmp", cmp("NE"))),
-            BinOp::Lt => Some(("cmp", cmp("LT"))),
-            BinOp::Le => Some(("cmp", cmp("LE"))),
-            BinOp::Gt => Some(("cmp", cmp("GT"))),
-            BinOp::Ge => Some(("cmp", cmp("GE"))),
-            BinOp::And | BinOp::Or => None,
+    /// A value read from inside a collection without a reference of its own.
+    fn peeked(&mut self, call: &str) -> TV {
+        let t = self.fresh("t");
+        self.line(&format!("const AV {t} = {call};"));
+        TV {
+            c: t,
+            rep: Rep::Dyn,
+            borrowed: true,
+        }
+    }
+
+    /// A new place that remembers where one field is in the records of a model.
+    fn field_cache(&mut self) -> String {
+        let c = format!("fc{}", self.field_caches);
+        self.field_caches += 1;
+        c
+    }
+
+    /// Stores a branch's value in the result place of a conditional expression.
+    fn cond_store(&mut self, r: &str, rep: Rep, v: &TV) {
+        self.note_assign(r, v.rep);
+        if rep.is_scalar() {
+            self.line(&format!("{r} = {};", self.coerce(v, rep)));
+        } else {
+            self.line(&format!("{r} = ahs_q_retain({});", v.av()));
+        }
+    }
+
+    fn emit_binary(&mut self, op: BinOp, left: &Expr, right: &Expr) -> Result<TV, LangError> {
+        let cmp = match op {
+            BinOp::Eq => Some(("EQ", "==")),
+            BinOp::Ne => Some(("NE", "!=")),
+            BinOp::Lt => Some(("LT", "<")),
+            BinOp::Le => Some(("LE", "<=")),
+            BinOp::Gt => Some(("GT", ">")),
+            BinOp::Ge => Some(("GE", ">=")),
+            _ => None,
         };
-        if let Some((family, code)) = kind {
-            let l = self.emit_expr(left)?;
-            let r = self.emit_expr(right)?;
-            return Ok(if family == "arith" {
-                self.owned(&format!("ahs_arith({code}, {l}, {r})"))
-            } else {
-                self.owned(&format!("ahs_cmp({code}, {l}, {r})"))
+        if let Some((code, sym)) = cmp {
+            let l = self.emit_tv(left)?;
+            let r = self.emit_tv(right)?;
+            return Ok(match (l.rep, r.rep) {
+                (Rep::Int, Rep::Int) | (Rep::Float, Rep::Float) => {
+                    self.scalar(Rep::Bool, &format!("{} {sym} {}", l.c, r.c))
+                }
+                // Numbers compare across Int and Float as Floats, as in the runtime.
+                (Rep::Int | Rep::Float, Rep::Int | Rep::Float) => self.scalar(
+                    Rep::Bool,
+                    &format!("(double)({}) {sym} (double)({})", l.c, r.c),
+                ),
+                // `ahs_cmp` answers a Bool or stops the program.
+                _ => self.scalar(
+                    Rep::Bool,
+                    &format!("ahs_q_cmp(AHS_{code}, {}, {})", l.av(), r.av()),
+                ),
             });
         }
-        // `and` / `or` short-circuit; both operands must be Bool.
+        if !matches!(op, BinOp::And | BinOp::Or) {
+            let l = self.emit_tv(left)?;
+            let r = self.emit_tv(right)?;
+            return Ok(self.emit_arith(op, &l, &r));
+        }
+        // `and` / `or` short-circuit; both operands must be conditions.
         let is_and = op == BinOp::And;
         let res = self.fresh("b");
         self.line(&format!("bool {res};"));
         self.open();
-        let l = self.emit_expr(left)?;
-        self.line(&format!("{res} = ahs_truth({l});"));
+        let l = self.emit_tv(left)?;
+        let t = self.truth(&l);
+        self.line(&format!("{res} = {t};"));
         self.close();
         self.line(&format!("if ({}{res})", if is_and { "" } else { "!" }));
         self.open();
-        let r = self.emit_expr(right)?;
-        self.line(&format!("{res} = ahs_truth({r});"));
+        let r = self.emit_tv(right)?;
+        let t = self.truth(&r);
+        self.line(&format!("{res} = {t};"));
         self.close();
-        Ok(format!("ahs_bool({res})"))
+        Ok(TV::new(res, Rep::Bool))
     }
 
     /// Before a statement gives the variable `cname` of `name` a new value: a lent parameter
@@ -1415,7 +2268,7 @@ impl<'p> Emitter<'p> {
                 let (root, root_c, t) = self.emit_lent_read(target, steps, temps)?;
                 // The index is kept as a value: a later argument may change the variable.
                 let i = self.emit_expr(index)?;
-                let i = self.owned(&format!("ahs_retain({i})"));
+                let i = self.owned(&format!("ahs_q_retain({i})"));
                 let v = self.owned(&format!("ahs_index({t}, {i})"));
                 steps.push(LendStep::Index(i));
                 temps.push(v.clone());
@@ -1442,12 +2295,12 @@ impl<'p> Emitter<'p> {
         name: &str,
         args: &[Expr],
         effects: &crate::effects::FnEffects,
-    ) -> Result<String, LangError> {
+    ) -> Result<TV, LangError> {
         let mut vals = Vec::with_capacity(args.len());
         let mut lends: Vec<Lend> = Vec::new();
         for (pos, arg) in args.iter().enumerate() {
             let lent = effects.lent.get(pos).copied().unwrap_or(false);
-            if lent && is_place(arg) {
+            if lent && is_place(arg) && !self.place_is_scalar(arg) {
                 let (mut steps, mut temps) = (Vec::new(), Vec::new());
                 let (root, root_c, value) = self.emit_lent_read(arg, &mut steps, &mut temps)?;
                 lends.push(Lend {
@@ -1462,8 +2315,16 @@ impl<'p> Emitter<'p> {
                 continue;
             }
             // A value of its own: nothing the call does to a lent place reaches it.
-            let v = self.emit_expr(arg)?;
-            let own = self.owned(&format!("ahs_retain({v})"));
+            let v = self.emit_tv(arg)?;
+            if !lent {
+                self.found.raise_param(name, pos, v.rep);
+                let rep = self.param_rep(name, pos);
+                if rep.is_scalar() {
+                    vals.push(self.coerce(&v, rep));
+                    continue;
+                }
+            }
+            let own = self.owned(&format!("ahs_q_retain({})", v.av()));
             vals.push(if lent { format!("&{own}") } else { own });
         }
         let mut after = Vec::new();
@@ -1485,7 +2346,7 @@ impl<'p> Emitter<'p> {
                     None => (None, &lend.temps[..]),
                 };
                 for t in earlier {
-                    self.line(&format!("ahs_store(&{t}, ahs_unit());"));
+                    self.line(&format!("ahs_q_store(&{t}, ahs_unit());"));
                 }
                 let p = self.fresh("lp");
                 self.line(&format!("AV *{p} = {place};"));
@@ -1505,8 +2366,8 @@ impl<'p> Emitter<'p> {
                     self.line(&format!("AV *{q} = {place};"));
                     (format!("{q} && "), format!("({q} ? *{q} : {})", lend.value))
                 };
-                let kept = self.owned(&format!("ahs_retain({now})"));
-                let copy = self.owned(&format!("ahs_retain({now})"));
+                let kept = self.owned(&format!("ahs_q_retain({now})"));
+                let copy = self.owned(&format!("ahs_q_retain({now})"));
                 let root = self.literal(&lend.root);
                 let callee = self.literal(name);
                 after.push(format!(
@@ -1515,11 +2376,23 @@ impl<'p> Emitter<'p> {
                 vals[lend.pos] = format!("&{copy}");
             }
         }
-        let result = self.owned(&format!("{}({})", fn_ident(name), vals.join(", ")));
+        let result = self.call_result(name, &vals.join(", "));
         for line in after {
             self.line(&line);
         }
         Ok(result)
+    }
+
+    /// The call `name(args)` of a program function, as a value held the way the function
+    /// returns it.
+    fn call_result(&mut self, name: &str, args: &str) -> TV {
+        let ret = self.result_rep(name);
+        let call = format!("{}({args})", fn_ident(name));
+        if ret.is_scalar() {
+            self.scalar(ret, &call)
+        } else {
+            TV::new(self.owned(&call), ret)
+        }
     }
 
     fn emit_args(&mut self, args: &[Expr]) -> Result<Vec<String>, LangError> {
@@ -1530,13 +2403,13 @@ impl<'p> Emitter<'p> {
         Ok(vals)
     }
 
-    fn emit_call(&mut self, name: &str, args: &[Expr]) -> Result<String, LangError> {
+    fn emit_call(&mut self, name: &str, args: &[Expr]) -> Result<TV, LangError> {
         let is_user = self.user_fns.contains(name);
         if !is_user {
             if let Some(model) = self.models.get(name) {
                 let order: Vec<String> = model.fields.iter().map(|f| f.name.clone()).collect();
                 let named = crate::checker::positional_fields(name, &order, args)?;
-                return self.emit_model_init(name, &named);
+                return Ok(TV::dynamic(self.emit_model_init(name, &named)?));
             }
         }
         if name == stdlib::UNPACK_FN && !is_user {
@@ -1545,18 +2418,35 @@ impl<'p> Emitter<'p> {
                 Expr::IntLit(n, _) => *n,
                 _ => return Err(self.unsupported("`__unpack` with a computed width")),
             };
-            return Ok(self.owned(&format!("ahs_f_unpack({v}, {width}LL)")));
+            return Ok(TV::dynamic(
+                self.owned(&format!("ahs_f_unpack({v}, {width}LL)")),
+            ));
         }
         if is_user {
             if let Some(effects) = self.effects.get(name).filter(|e| e.lends_any()).cloned() {
                 return self.emit_lending_call(name, args, &effects);
             }
+            let mut vals = Vec::with_capacity(args.len());
+            for (i, a) in args.iter().enumerate() {
+                let v = self.emit_tv(a)?;
+                self.found.raise_param(name, i, v.rep);
+                let rep = self.param_rep(name, i);
+                vals.push(self.coerce(&v, rep));
+            }
+            return Ok(self.call_result(name, &vals.join(", ")));
         }
-        let vals = self.emit_args(args)?;
+        let tvs = {
+            let mut tvs = Vec::with_capacity(args.len());
+            for a in args {
+                tvs.push(self.emit_tv(a)?);
+            }
+            tvs
+        };
+        if let Some(v) = self.emit_scalar_builtin(name, &tvs) {
+            return Ok(v);
+        }
+        let vals: Vec<String> = tvs.iter().map(TV::av).collect();
         let joined = vals.join(", ");
-        if is_user {
-            return Ok(self.owned(&format!("{}({joined})", fn_ident(name))));
-        }
         let call = match (name, vals.len()) {
             ("any", 1) => format!("ahs_f_any_all({joined}, 0)"),
             ("all", 1) => format!("ahs_f_any_all({joined}, 1)"),
@@ -1581,22 +2471,60 @@ impl<'p> Emitter<'p> {
             }
             _ => return Err(LangError::UnknownSymbol(name.to_string())),
         };
-        Ok(self.owned(&call))
+        Ok(TV::dynamic(self.owned(&call)))
     }
 
-    fn emit_method(
-        &mut self,
-        target: &Expr,
-        method: &str,
-        args: &[Expr],
-    ) -> Result<String, LangError> {
+    /// Built-ins whose result is a plain scalar for the arguments at hand. Each line gives
+    /// what the runtime function of the same name gives for those kinds of argument.
+    fn emit_scalar_builtin(&mut self, name: &str, args: &[TV]) -> Option<TV> {
+        let reps: Vec<Rep> = args.iter().map(|a| a.rep).collect();
+        match (name, reps.as_slice()) {
+            // `ahs_f_len`, `ahs_f_int` and `ahs_f_float` answer an Int, an Int and a Float,
+            // or stop the program.
+            ("len", [_]) => {
+                Some(self.scalar(Rep::Int, &format!("ahs_f_len({}).u.i", args[0].av())))
+            }
+            ("int", [Rep::Int]) | ("float", [Rep::Float]) => Some(args[0].clone()),
+            ("int", [Rep::Dyn | Rep::Float | Rep::Bool]) => {
+                Some(self.scalar(Rep::Int, &format!("ahs_f_int({}).u.i", args[0].av())))
+            }
+            ("float", [Rep::Dyn]) => {
+                Some(self.scalar(Rep::Float, &format!("ahs_f_float({}).u.f", args[0].av())))
+            }
+            ("float", [Rep::Int]) => {
+                Some(self.scalar(Rep::Float, &format!("(double)({})", args[0].c)))
+            }
+            ("abs", [Rep::Int]) => {
+                Some(self.scalar(Rep::Int, &format!("ahs_i_abs({})", args[0].c)))
+            }
+            ("abs", [Rep::Float]) => Some(self.scalar(Rep::Float, &format!("fabs({})", args[0].c))),
+            ("min", [Rep::Int, Rep::Int]) => Some(self.scalar(
+                Rep::Int,
+                &format!("({a} <= {b} ? {a} : {b})", a = args[0].c, b = args[1].c),
+            )),
+            ("max", [Rep::Int, Rep::Int]) => Some(self.scalar(
+                Rep::Int,
+                &format!("({a} >= {b} ? {a} : {b})", a = args[0].c, b = args[1].c),
+            )),
+            ("even", [Rep::Int]) => {
+                Some(self.scalar(Rep::Bool, &format!("({} % 2 == 0)", args[0].c)))
+            }
+            ("odd", [Rep::Int]) => {
+                Some(self.scalar(Rep::Bool, &format!("({} % 2 != 0)", args[0].c)))
+            }
+            _ => None,
+        }
+    }
+
+    fn emit_method(&mut self, target: &Expr, method: &str, args: &[Expr]) -> Result<TV, LangError> {
         if stdlib::is_mutating_list_method(method) {
+            // The statement is never calm here, so every argument has a reference of its own.
             let vals = self.emit_args(args)?;
             let slot = if is_place(target) {
                 self.emit_place(target)?
             } else {
                 let t = self.emit_expr(target)?;
-                let own = self.owned(&format!("ahs_retain({t})"));
+                let own = self.owned(&format!("ahs_q_retain({t})"));
                 format!("&{own}")
             };
             let call = match (method, vals.len()) {
@@ -1613,19 +2541,19 @@ impl<'p> Emitter<'p> {
                     )))
                 }
             };
-            return Ok(self.owned(&call));
+            return Ok(TV::dynamic(self.owned(&call)));
         }
         let t = self.emit_expr(target)?;
         let vals = self.emit_args(args)?;
+        if method == "len" && vals.is_empty() {
+            // `ahs_m_len` answers an Int or stops the program.
+            return Ok(self.scalar(Rep::Int, &format!("ahs_m_len({t}).u.i")));
+        }
         let mut all = vec![t.clone()];
         all.extend(vals.iter().cloned());
         let joined = all.join(", ");
         let func = match (method, vals.len()) {
-            (
-                "len" | "keys" | "values" | "items" | "chars" | "upper" | "lower" | "trim"
-                | "lines",
-                0,
-            ) => {
+            ("keys" | "values" | "items" | "chars" | "upper" | "lower" | "trim" | "lines", 0) => {
                 format!("ahs_m_{method}")
             }
             ("split", 0) => "ahs_m_split0".to_string(),
@@ -1641,10 +2569,12 @@ impl<'p> Emitter<'p> {
             ("get" | "slice" | "replace", 2) => format!("ahs_m_{method}"),
             _ => {
                 let lit = self.literal(method);
-                return Ok(format!("(ahs_no_method({t}, {lit}.u.s->data), ahs_unit())"));
+                return Ok(TV::dynamic(format!(
+                    "(ahs_no_method({t}, {lit}.u.s->data), ahs_unit())"
+                )));
             }
         };
-        Ok(self.owned(&format!("{func}({joined})")))
+        Ok(TV::dynamic(self.owned(&format!("{func}({joined})"))))
     }
 
     fn emit_model_init(
@@ -1723,6 +2653,9 @@ impl<'p> Emitter<'p> {
         iter: &Expr,
         cond: Option<&Expr>,
     ) -> Result<String, LangError> {
+        if let Expr::Range { start, end, .. } = iter {
+            return self.emit_range_comp(item, vars, start, end, cond);
+        }
         let out = self.owned("ahs_list_new(0)");
         let src = self.emit_expr(iter)?;
         let it = self.owned(&format!("ahs_iter({src})"));
@@ -1738,7 +2671,8 @@ impl<'p> Emitter<'p> {
         self.temps.push(Vec::new());
         if vars.len() == 1 {
             let c = self.declare_local(&vars[0]);
-            self.line(&format!("{c} = ahs_retain({it}.u.l->items[{k}]);"));
+            self.note_assign(&c, Rep::Dyn);
+            self.line(&format!("{c} = ahs_q_retain({it}.u.l->items[{k}]);"));
         } else {
             let u = self.owned(&format!(
                 "ahs_f_unpack({it}.u.l->items[{k}], {}LL)",
@@ -1746,21 +2680,23 @@ impl<'p> Emitter<'p> {
             ));
             for (i, name) in vars.iter().enumerate() {
                 let c = self.declare_local(name);
-                self.line(&format!("{c} = ahs_retain({u}.u.l->items[{i}]);"));
+                self.note_assign(&c, Rep::Dyn);
+                self.line(&format!("{c} = ahs_q_retain({u}.u.l->items[{i}]);"));
             }
         }
         let keep = self.fresh("c");
         self.line(&format!("bool {keep} = true;"));
         if let Some(cond) = cond {
             self.open();
-            let v = self.emit_expr(cond)?;
-            self.line(&format!("{keep} = ahs_truth({v});"));
+            let v = self.emit_tv(cond)?;
+            let t = self.truth(&v);
+            self.line(&format!("{keep} = {t};"));
             self.close();
         }
         self.line(&format!("if ({keep})"));
         self.open();
         let v = self.emit_expr(item)?;
-        self.line(&format!("ahs_list_push_move({out}, ahs_retain({v}));"));
+        self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({v}));"));
         self.close();
         if let Some(temps) = self.temps.pop() {
             for t in temps.iter().rev() {
@@ -1774,13 +2710,359 @@ impl<'p> Emitter<'p> {
     }
 }
 
-fn compound_char(op: CompoundOp) -> char {
-    match op {
-        CompoundOp::AddAssign => '+',
-        CompoundOp::SubAssign => '-',
-        CompoundOp::MulAssign => '*',
-        CompoundOp::DivAssign => '/',
-        CompoundOp::RemAssign => '%',
+impl<'p> Emitter<'p> {
+    /// `[item for v in a..b if cond]` without the list of the range: the loop counts from `a`
+    /// to `b` with an Int variable. The checks `ahs_range` and the general comprehension
+    /// make come first, in their order (`ahs_q_range_len`).
+    fn emit_range_comp(
+        &mut self,
+        item: &Expr,
+        vars: &[String],
+        start: &Expr,
+        end: &Expr,
+        cond: Option<&Expr>,
+    ) -> Result<String, LangError> {
+        let out = self.owned("ahs_list_new(0)");
+        let a = self.emit_tv(start)?;
+        let b = self.emit_tv(end)?;
+        let (s, e) = (self.fresh("s"), self.fresh("e"));
+        self.line(&format!("const int64_t {s} = {};", self.range_bound(&a)));
+        self.line(&format!("const int64_t {e} = {};", self.range_bound(&b)));
+        let n = self.fresh("n");
+        self.line(&format!("const size_t {n} = ahs_q_range_len({s}, {e});"));
+        if cond.is_none() {
+            self.line(&format!("ahs_q_list_reserve({out}, {n});"));
+        } else {
+            self.line(&format!("(void){n};"));
+        }
+        let k = self.fresh("k");
+        self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
+        self.indent += 1;
+        self.push_frame();
+        self.temps.push(Vec::new());
+        if vars.len() == 1 {
+            let c = self.declare_local(&vars[0]);
+            self.assign_var(&c, &TV::new(k, Rep::Int));
+        } else {
+            // An Int cannot be unpacked: the runtime says so.
+            let u = self.owned(&format!("ahs_f_unpack(ahs_int({k}), {}LL)", vars.len()));
+            for (i, name) in vars.iter().enumerate() {
+                let c = self.declare_local(name);
+                self.note_assign(&c, Rep::Dyn);
+                self.line(&format!("{c} = ahs_q_retain({u}.u.l->items[{i}]);"));
+            }
+        }
+        let keep = self.fresh("c");
+        self.line(&format!("bool {keep} = true;"));
+        if let Some(cond) = cond {
+            self.open();
+            let v = self.emit_tv(cond)?;
+            let t = self.truth(&v);
+            self.line(&format!("{keep} = {t};"));
+            self.close();
+        }
+        self.line(&format!("if ({keep})"));
+        self.open();
+        let v = self.emit_tv(item)?;
+        self.line(&format!(
+            "ahs_list_push_move({out}, ahs_q_retain({}));",
+            v.av()
+        ));
+        self.close();
+        if let Some(temps) = self.temps.pop() {
+            for t in temps.iter().rev() {
+                self.release_slot(t);
+            }
+        }
+        self.pop_frame();
+        self.indent -= 1;
+        self.line("}");
+        Ok(out)
+    }
+}
+
+/// The expressions directly inside `expr`.
+fn expr_children(expr: &Expr) -> Vec<&Expr> {
+    match expr {
+        Expr::IntLit(..)
+        | Expr::FloatLit(..)
+        | Expr::BoolLit(..)
+        | Expr::StrLit(..)
+        | Expr::UnitLit(..)
+        | Expr::QtyLit { .. }
+        | Expr::Var(..) => Vec::new(),
+        Expr::StrInterp(parts, _) => parts
+            .iter()
+            .filter_map(|p| match p {
+                InterpPart::Expr(e) => Some(e),
+                InterpPart::Lit(_) => None,
+            })
+            .collect(),
+        Expr::Unary { expr, .. } | Expr::Secret { expr, .. } => vec![expr],
+        Expr::Binary { left, right, .. } => vec![left, right],
+        Expr::Call { args, .. } | Expr::Print { args, .. } | Expr::ListLit(args, _) => {
+            args.iter().collect()
+        }
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => vec![cond, then_expr, else_expr],
+        Expr::ListComp {
+            item, iter, cond, ..
+        } => {
+            let mut out: Vec<&Expr> = vec![item, iter];
+            out.extend(cond.as_deref());
+            out
+        }
+        Expr::MapLit(entries, _) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+        Expr::Range { start, end, .. } => vec![start, end],
+        Expr::Index { target, index, .. } => vec![target, index],
+        Expr::FieldAccess { target, .. } => vec![target],
+        Expr::MethodCall { target, args, .. } => {
+            let mut out: Vec<&Expr> = vec![target];
+            out.extend(args.iter());
+            out
+        }
+        Expr::ModelInit { fields, .. } => fields.iter().map(|(_, e)| e).collect(),
+    }
+}
+
+/// Whether `test` holds for `expr` or anything inside it.
+fn expr_any(expr: &Expr, test: &dyn Fn(&Expr) -> bool) -> bool {
+    test(expr) || expr_children(expr).into_iter().any(|e| expr_any(e, test))
+}
+
+/// The expressions a statement evaluates itself (not those of the statements in its blocks).
+fn stmt_exprs(stmt: &Stmt) -> Vec<&Expr> {
+    match stmt {
+        Stmt::Let { value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::CompoundAssign { value, .. }
+        | Stmt::Raise { value, .. } => vec![value],
+        Stmt::IndexAssign {
+            target,
+            index,
+            value,
+            ..
+        } => vec![target, index, value],
+        Stmt::FieldAssign { target, value, .. } => vec![target, value],
+        Stmt::If { cond, .. } | Stmt::While { cond, .. } => vec![cond],
+        Stmt::For { iter, .. } => vec![iter],
+        Stmt::Return { value, .. } => value.iter().collect(),
+        Stmt::Expr { expr, .. } => vec![expr],
+        Stmt::Try { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => Vec::new(),
+    }
+}
+
+/// The statement lists directly inside a statement.
+fn stmt_blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
+    match stmt {
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => vec![then_body, else_body],
+        Stmt::While { body, .. } | Stmt::For { body, .. } => vec![body],
+        Stmt::Try { body, handler, .. } => vec![body, handler],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `test` holds for any expression anywhere in `stmts`.
+fn stmts_any_expr(stmts: &[Stmt], test: &dyn Fn(&Expr) -> bool) -> bool {
+    stmts.iter().any(|s| {
+        stmt_exprs(s).into_iter().any(|e| expr_any(e, test))
+            || stmt_blocks(s).into_iter().any(|b| stmts_any_expr(b, test))
+    })
+}
+
+/// A model one of whose defaults is more than a literal: building it runs that expression.
+fn model_has_computed_default(models: &HashMap<&str, &ModelDecl>, name: &str) -> bool {
+    models.get(name).is_some_and(|m| {
+        m.fields.iter().any(|f| {
+            f.default.as_ref().is_some_and(|d| {
+                !matches!(
+                    d,
+                    Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..)
+                )
+            })
+        })
+    })
+}
+
+/// The program functions whose call cannot change a variable of the caller: they lend no
+/// parameter, give no script-level name a new value, change none in place, and call only
+/// functions of the same kind.
+fn quiet_functions(
+    program: &Program,
+    globals: &HashMap<String, String>,
+    models: &HashMap<&str, &ModelDecl>,
+    effects: &HashMap<String, std::sync::Arc<crate::effects::FnEffects>>,
+) -> HashSet<String> {
+    let user: HashSet<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
+    let mut quiet: HashSet<String> = program
+        .functions
+        .iter()
+        .filter(|f| !effects.get(&f.name).is_some_and(|e| e.lends_any()))
+        .map(|f| f.name.clone())
+        .collect();
+    fn writes_script_name(stmts: &[Stmt], globals: &HashMap<String, String>) -> bool {
+        stmts.iter().any(|s| {
+            let own = match s {
+                Stmt::Assign { name, .. } | Stmt::CompoundAssign { name, .. } => {
+                    globals.contains_key(name)
+                }
+                Stmt::IndexAssign { target, .. } | Stmt::FieldAssign { target, .. } => {
+                    crate::effects::place_root(target).is_some_and(|r| globals.contains_key(r))
+                }
+                _ => false,
+            };
+            own || stmt_blocks(s)
+                .into_iter()
+                .any(|b| writes_script_name(b, globals))
+        })
+    }
+    loop {
+        let before = quiet.len();
+        for f in &program.functions {
+            if !quiet.contains(&f.name) {
+                continue;
+            }
+            let disturbs = writes_script_name(&f.body, globals)
+                || stmts_any_expr(&f.body, &|e| match e {
+                    Expr::Call { name, .. } => {
+                        (user.contains(name.as_str()) && !quiet.contains(name))
+                            || (!user.contains(name.as_str())
+                                && model_has_computed_default(models, name))
+                    }
+                    Expr::ModelInit { name, .. } => model_has_computed_default(models, name),
+                    Expr::MethodCall { target, method, .. } => {
+                        stdlib::is_mutating_list_method(method)
+                            && crate::effects::place_root(target)
+                                .is_some_and(|r| globals.contains_key(r))
+                    }
+                    _ => false,
+                });
+            if disturbs {
+                quiet.remove(&f.name);
+            }
+        }
+        if quiet.len() == before {
+            return quiet;
+        }
+    }
+}
+
+/// The program functions that can run while a `try` handler is waiting: those called from
+/// inside a `try` body, and everything they call. Only their slots (and the slots inside a
+/// `try` body itself) have to be registered for release by a caught error.
+fn functions_under_try(program: &Program, models: &HashMap<&str, &ModelDecl>) -> HashSet<String> {
+    let user: HashSet<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
+    fn calls_of(e: &Expr, user: &HashSet<&str>, out: &mut Vec<String>) {
+        if let Expr::Call { name, .. } = e {
+            if user.contains(name.as_str()) {
+                out.push(name.clone());
+            }
+        }
+        for c in expr_children(e) {
+            calls_of(c, user, out);
+        }
+    }
+    fn walk(
+        stmts: &[Stmt],
+        inside: bool,
+        user: &HashSet<&str>,
+        all: &mut Vec<String>,
+        tried: &mut Vec<String>,
+    ) {
+        for s in stmts {
+            for e in stmt_exprs(s) {
+                calls_of(e, user, all);
+                if inside {
+                    calls_of(e, user, tried);
+                }
+            }
+            match s {
+                Stmt::Try { body, handler, .. } => {
+                    walk(body, true, user, all, tried);
+                    walk(handler, inside, user, all, tried);
+                }
+                _ => {
+                    for b in stmt_blocks(s) {
+                        walk(b, inside, user, all, tried);
+                    }
+                }
+            }
+        }
+    }
+    let mut seeds = Vec::new();
+    let mut callees: HashMap<&str, Vec<String>> = HashMap::new();
+    for f in &program.functions {
+        let mut all = Vec::new();
+        walk(&f.body, false, &user, &mut all, &mut seeds);
+        callees.entry(f.name.as_str()).or_insert(all);
+    }
+    let mut top = Vec::new();
+    walk(&program.top_stmts, false, &user, &mut top, &mut seeds);
+    // A default of a model runs wherever the model is built.
+    for m in models.values() {
+        for f in &m.fields {
+            if let Some(d) = &f.default {
+                calls_of(d, &user, &mut seeds);
+            }
+        }
+    }
+    let mut under: HashSet<String> = HashSet::new();
+    while let Some(name) = seeds.pop() {
+        if under.insert(name.clone()) {
+            if let Some(next) = callees.get(name.as_str()) {
+                seeds.extend(next.iter().cloned());
+            }
+        }
+    }
+    under
+}
+
+/// Whether evaluating `expr` can change a variable the statement around it reads: a call of
+/// a program function that is not quiet, a method that changes its target, or a model built
+/// with a default that is more than a literal.
+fn expr_is_volatile(expr: &Expr, em: &Emitter) -> bool {
+    expr_any(expr, &|e| match e {
+        Expr::Call { name, .. } => {
+            if em.user_fns.contains(name.as_str()) {
+                !em.quiet_fns.contains(name)
+            } else {
+                model_has_computed_default(&em.models, name)
+            }
+        }
+        Expr::ModelInit { name, .. } => model_has_computed_default(&em.models, name),
+        Expr::MethodCall { method, .. } => stdlib::is_mutating_list_method(method),
+        _ => false,
+    })
+}
+
+/// [`expr_is_volatile`] for the expressions a statement evaluates itself (not the statements
+/// of its blocks, which are emitted one by one).
+fn stmt_is_volatile(stmt: &Stmt, em: &Emitter) -> bool {
+    stmt_exprs(stmt)
+        .into_iter()
+        .any(|e| expr_is_volatile(e, em))
+}
+
+/// Whether every way through a function body ends in a `return`, a `raise` or the value of
+/// its last statement, so that control never runs off the end (which answers Unit).
+fn always_returns(stmts: &[Stmt]) -> bool {
+    match stmts.last() {
+        Some(Stmt::Return { .. } | Stmt::Raise { .. } | Stmt::Expr { .. }) => true,
+        Some(Stmt::If {
+            then_body,
+            else_body,
+            ..
+        }) => always_returns(then_body) && always_returns(else_body),
+        Some(Stmt::Try { body, handler, .. }) => always_returns(body) && always_returns(handler),
+        _ => false,
     }
 }
 

@@ -298,13 +298,23 @@ fn the_native_engine_reaches_the_same_verdicts() {
         verdicts("fails.ahs", "fails.json", "native"),
         verdicts("fails.ahs", "fails.json", "interpreter")
     );
-    // What the native engine cannot compile is reported as such, with the reason.
+    // A program that reads a file is compiled too, and fails the same way without the file.
     std::fs::write(dir.join("reads.ahs"), PROGRAM).unwrap();
+    assert_eq!(
+        verdicts("reads.ahs", "fails.json", "native"),
+        verdicts("reads.ahs", "fails.json", "interpreter")
+    );
+    // What the native engine cannot compile is reported as such, with the reason.
+    std::fs::write(
+        dir.join("hidden.ahs"),
+        "fn same(key: secret(String), expected: String) -> Bool:\n    return key == secret(expected)\nprint(same(secret(\"a\"), \"a\"))\n",
+    )
+    .unwrap();
     let r = json(&ahsare(
         &dir,
         &[
             "verify",
-            "reads.ahs",
+            "hidden.ahs",
             "--cases",
             "fails.json",
             "--engine",
@@ -313,10 +323,7 @@ fn the_native_engine_reaches_the_same_verdicts() {
     ));
     assert_eq!(r["cases"][0]["status"], "build_failed");
     assert!(
-        r["cases"][0]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("file_read"),
+        r["cases"][0]["detail"].as_str().unwrap().contains("secret"),
         "{r}"
     );
     let _ = std::fs::remove_dir_all(&dir);
