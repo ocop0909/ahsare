@@ -88,7 +88,7 @@ All ten scripts print the same with and without read-ahead. Their sum goes from 
 
 ## Checks
 
-- Language crate: 302 tests (11 new in `v16_tests.rs`), with the native tests on. Command: 5 new tests in `tests/read_ahead_cli.rs` against the demo server with a delay and a log (several calls in the works at once, same output and same plan as one call at a time, a change throws away what was read before it, the call limit, a loop that ends early, the gateway), and one for page guessing.
+- Language crate: 309 tests (11 new in `v16_tests.rs`), with the native tests on. Command: 5 new tests in `tests/read_ahead_cli.rs` against the demo server with a delay and a log (several calls in the works at once, same output and same plan as one call at a time, a change throws away what was read before it, the call limit, a loop that ends early, the gateway), and one for page guessing.
 - 300 random tool scripts (loops, conditions, helper functions, early ends, failing calls, changes between reads) run one call at a time and with read-ahead, changes carried out, and 120 of them again against a server with a delay: output, error report, exit status and call count the same in all; every call the serial run made was made. The generator found one fault on the way (an answer that arrived before the call waited for it was dropped), fixed.
 - Programs without tools do not take the new path (the pass runs only when a host asks). Old build against new, error reports in the old form: 81 repository programs, 1000 random programs and 3708 edge programs, 0 different. Instructions of the eleven loop programs, new over old: 1.0000 on ten and 0.9905 on the eleventh (callgrind).
 
