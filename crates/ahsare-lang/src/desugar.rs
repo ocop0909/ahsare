@@ -195,7 +195,8 @@ pub(crate) fn requires_checks(contract: &FnContract, shown_name: &str, blamed: b
         .collect()
 }
 
-/// Weaves the step counter of `ahsare test` into every function and loop body.
+/// Weaves the step counter of `ahsare test` into every function, loop body and
+/// comprehension.
 fn count_steps(program: &mut Program) {
     let step = |line: usize| Stmt::Expr {
         expr: Expr::Call {
@@ -213,6 +214,27 @@ fn count_steps(program: &mut Program) {
     for f in &mut program.functions {
         f.body.insert(0, step(f.line));
     }
+    // A comprehension is a loop too: `all([.. for j in 0..n])` in a contract line walks a
+    // whole list on every call. Each item it looks at is a step (the counter answers `true`).
+    walk_program_exprs(program, &mut |e| {
+        if let Expr::ListComp { cond, line, .. } = e {
+            let line = *line;
+            let counted = Expr::Call {
+                name: stdlib::FUEL_FN.to_string(),
+                args: Vec::new(),
+                line,
+            };
+            *cond = Some(Box::new(match cond.take() {
+                Some(c) => Expr::Binary {
+                    op: BinOp::And,
+                    left: Box::new(counted),
+                    right: c,
+                    line,
+                },
+                None => counted,
+            }));
+        }
+    });
 }
 
 /// A function as a message names it: a method is `Model.method`.

@@ -11,7 +11,7 @@
 > - **Yolda bulunup düzeltilenler.** Varsayılan komut artık derlenmiş programın yorumlayıcıyla her durumda aynı davranmasına dayanıyor; bu yüzden iki motor binlerce programda karşılaştırıldı ve bu turdan eski sekiz fark giderildi. Yedisi derlenmiş programdaydı: `ana` adlı ya da adı `main` olmayan giriş işlevi çağrılmıyordu, `Return value:` satırı basılmıyordu, bildirilmiş bir değişken satırından önce bir işlevden okununca hata yerine 0 okunuyordu, 40 MB'lık metin sınırı `try` ile yakalanabiliyordu, `join` ve `.replace()` sınırları başka yerde ve başka sözcüklerle duruyordu, `1 ** 1e308` bitmiyordu, `int(1e308)` hatası sayıyı söylemiyordu. Biri yorumlayıcıdaydı: sıralanamayan bir listede `xs.sort()` hata verirken listeyi boşaltıyordu.
 > - **Yarıda kesilen çalıştırma.** `ahsare run` dışarıdan durdurulursa (süre sınırı, kapanan terminal) başlattığı derlenmiş program da kendini bitirir; arkada çalışan bir şey kalmaz.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

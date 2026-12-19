@@ -8,7 +8,7 @@
 > - **Ölçülen.** Tek alışkanlık taşıyan küçük Python programları 110'dan 174'e çıkarıldı (64 yenisi bu turdan önce yazıldı): `main` 94'ünde Python'la aynı çıktıyı veriyordu, şimdi 144'ünde. Modellerin yazdığı 30 tam Python programı: 10'u çalışıyordu, şimdi 11'i.
 > - **Sınır.** Tam programlar az kıpırdadı, çünkü onları durduran başka şeyler var: `class`, iç içe `def`, fonksiyonun değer olması, demet ya da sayı anahtarlı sözlük, `a or b`'nin değeri, `for` değişkenini değiştirince listenin değişmemesi.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

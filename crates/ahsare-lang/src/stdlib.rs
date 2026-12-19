@@ -1040,7 +1040,8 @@ pub(crate) fn call_function_checked(
         return Err(contract_failed(args));
     }
     if name == FUEL_FN {
-        return take_fuel().map(|()| Some(Value::Unit));
+        // `true`, so that it can stand as the condition of a comprehension.
+        return take_fuel().map(|()| Some(Value::Bool(true)));
     }
     if may_hold_secrets && name != UNPACK_FN {
         let all: Vec<&Value> = args.iter().collect();

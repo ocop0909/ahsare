@@ -356,3 +356,90 @@ fn count_positive(xs: List[Int]) -> Int:
         Some("then count_positive([0]) returns 1, not 0")
     );
 }
+
+#[test]
+fn an_unnoticed_fault_names_the_example_line_that_notices_it() {
+    let report = with_faults(STRONG_AND_WEAK);
+    let faults = function(&report, "count_positive")
+        .faults
+        .clone()
+        .expect("faults");
+    let lines: Vec<&str> = faults
+        .unnoticed
+        .iter()
+        .filter_map(|u| u.example.as_deref())
+        .collect();
+    assert!(lines.contains(&"count_positive([0]) == 0"), "{lines:?}");
+    assert!(report
+        .to_text()
+        .contains("add: example count_positive([0]) == 0"));
+    // A fault that shows only in what is left in a list has no such line.
+    let swap = function(&report, "swap_ends")
+        .faults
+        .clone()
+        .expect("faults");
+    assert!(swap.unnoticed.iter().any(|u| u
+        .witness
+        .as_deref()
+        .is_some_and(|w| w.contains("leaves"))
+        && u.example.is_none()));
+}
+
+#[test]
+fn example_lines_written_into_the_text_close_the_gap() {
+    let report = with_faults(STRONG_AND_WEAK);
+    let before = function(&report, "count_positive")
+        .faults
+        .clone()
+        .expect("faults");
+    assert!(!before.unnoticed.is_empty());
+    let (text, added) = with_example_lines(STRONG_AND_WEAK, &report);
+    assert!(added
+        .iter()
+        .any(|(f, e)| f == "count_positive" && e == "count_positive([0]) == 0"));
+    // The lines stand after the lines the function has, with its indentation.
+    assert!(
+        text.contains(
+            "    ensures result >= 0 and result <= len(xs)\n    example count_positive(["
+        ),
+        "{text}"
+    );
+    // Nothing else of the text moved.
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("example "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(kept, STRONG_AND_WEAK);
+    // Proved again: every added line holds, and the faults it was written for are noticed.
+    let again = with_faults(&text);
+    assert!(again.examples.iter().all(|e| e.ok), "{:?}", again.examples);
+    let after = function(&again, "count_positive")
+        .faults
+        .clone()
+        .expect("faults");
+    assert_eq!(after.planted, before.planted);
+    assert!(after.by_example >= 1, "{after:?}");
+    assert!(
+        after.unnoticed.iter().all(|u| u.example.is_none()),
+        "{after:?}"
+    );
+    // A second pass has nothing to add.
+    assert!(with_example_lines(&text, &again).1.is_empty());
+}
+
+#[test]
+fn example_lines_use_the_words_of_the_function() {
+    let src = "\
+işlev mutlak(n: Int) -> Int:
+    sağlar sonuç >= 0 or n < -1000000
+    eğer n < 0:
+        döndür 0 - n
+    döndür n
+";
+    let report = with_faults(src);
+    let (text, added) = with_example_lines(src, &report);
+    assert!(!added.is_empty(), "{}", report.to_text());
+    assert!(text.contains("\n    örnek mutlak("), "{text}");
+    assert!(with_faults(&text).examples.iter().all(|e| e.ok));
+}

@@ -104,6 +104,10 @@ pub struct UnnoticedFault {
     /// A call that gives another result with the change than without it, when one was
     /// found: the proof that the lines say too little.
     pub witness: Option<String>,
+    /// The condition of an `example` line that tells the two apart (`f([0]) == 0`): the call
+    /// of the witness with what the function as written returns. `None` when the difference
+    /// is not in the returned value or the function as written stops on that call.
+    pub example: Option<String>,
 }
 
 /// The result of [`prove_source`].
@@ -721,8 +725,12 @@ fn plant_all(marked: &Program, report: &mut ProveReport, opts: &ProveOptions) {
                 file: None,
                 what: u.fault.what,
                 tried: !matches!(told, Told::Untried),
+                example: match &told {
+                    Told::Differs(_, example) => example.clone(),
+                    _ => None,
+                },
                 witness: match told {
-                    Told::Differs(call) => Some(call),
+                    Told::Differs(call, _) => Some(call),
                     _ => None,
                 },
             });
@@ -781,8 +789,8 @@ enum Told {
     Untried,
     /// Every call tried gave what the original gives.
     Same,
-    /// A call that gives something else, in words.
-    Differs(String),
+    /// A call that gives something else, in words, and the `example` line that says so.
+    Differs(String, Option<String>),
     /// An `example` line that holds for the original does not hold for the changed body.
     Example,
 }
@@ -955,7 +963,11 @@ fn witnesses(
             // From here on a call has been tried.
             found[n] = Told::Same;
             if let Some(differs) = difference(f, &was, &is) {
-                found[n] = Told::Differs(format!("then {} {differs}", written_call(name, a)));
+                let call = written_call(name, a);
+                found[n] = Told::Differs(
+                    format!("then {call} {differs}"),
+                    example_for(&call, &was, &is),
+                );
                 break;
             }
         }
@@ -995,6 +1007,24 @@ fn outcome(
     }
 }
 
+/// The condition of an `example` line the function as written meets and the changed body
+/// does not: the call with the value that comes back. `None` when the function as written
+/// stops on the call, returns nothing, or the two differ only in what they leave in a list.
+fn example_for(
+    call: &str,
+    was: &Result<Vec<String>, String>,
+    is: &Result<Vec<String>, String>,
+) -> Option<String> {
+    let value = was.as_ref().ok()?.first()?;
+    let differs = match is {
+        Ok(is) => is.first() != Some(value),
+        Err(_) => true,
+    };
+    // A value that cannot be written back as it is (nothing, not a number) makes no line.
+    let writable = value != "()" && !value.contains("NaN") && !value.contains("inf");
+    (differs && writable).then(|| format!("{call} == {value}"))
+}
+
 /// What the changed body did differently, in words; `None` when it did the same.
 fn difference(
     f: &crate::ast::FnDecl,
@@ -1018,6 +1048,104 @@ fn difference(
         (Err(was), Ok(is)) => Some(format!("returns {}; the function {was}", is.first()?)),
         (Err(was), Err(is)) => (was != is).then(|| format!("{is}; the function {was}")),
     }
+}
+
+/// Most `example` lines [`with_example_lines`] adds to one function.
+const EXAMPLES_PER_FUNCTION: usize = 6;
+
+/// `source` (the file that was given to [`prove_source`] with `faults` on) with an `example`
+/// line for every fault of `report` that no line notices and a call shows: the line states
+/// what the function as written returns on that call, so the fault is noticed from then on.
+/// Returns the new text and the lines added, as `(function, condition)`. Functions of
+/// imported files are left alone, and so is a line the function already has.
+pub fn with_example_lines(source: &str, report: &ProveReport) -> (String, Vec<(String, String)>) {
+    const WORDS: &[(&str, bool)] = &[
+        ("requires", false),
+        ("ensures", false),
+        ("example", false),
+        ("gerektirir", true),
+        ("sağlar", true),
+        ("örnek", true),
+    ];
+    let code = |line: &str| line.split('#').next().unwrap_or("").trim_end().to_string();
+    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+    let mut added = Vec::new();
+    // From the last function up, so that the line numbers of the report stay true.
+    let mut functions: Vec<&ProvedFunction> = report
+        .functions
+        .iter()
+        .filter(|f| f.file.is_none() && f.line >= 1 && f.line <= lines.len())
+        .collect();
+    functions.sort_by_key(|f| std::cmp::Reverse(f.line));
+    for f in functions {
+        let Some(faults) = &f.faults else { continue };
+        let mut wanted: Vec<&str> = Vec::new();
+        for u in &faults.unnoticed {
+            if let (None, Some(e)) = (&u.file, &u.example) {
+                if !wanted.contains(&e.as_str()) && wanted.len() < EXAMPLES_PER_FUNCTION {
+                    wanted.push(e);
+                }
+            }
+        }
+        if wanted.is_empty() {
+            continue;
+        }
+        // The header may run over several lines: it ends with the first `:` at a line's end.
+        let Some(head_end) = (f.line - 1..lines.len()).find(|&i| code(&lines[i]).ends_with(':'))
+        else {
+            continue;
+        };
+        // The first line of the body that is not empty or a comment.
+        let Some(first) = (head_end + 1..lines.len()).find(|&i| !code(&lines[i]).trim().is_empty())
+        else {
+            continue;
+        };
+        let indent: String = lines[first]
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .collect();
+        if indent.is_empty() {
+            continue;
+        }
+        let first_word = lines[first].trim_start().split(' ').next().unwrap_or("");
+        let turkish = match WORDS.iter().find(|(w, _)| *w == first_word) {
+            Some((_, turkish)) => *turkish,
+            None => !matches!(
+                lines[f.line - 1].trim_start().split(' ').next(),
+                Some("fn" | "def" | "pub")
+            ),
+        };
+        let word = if turkish { "örnek" } else { "example" };
+        // The head of the body: its contract lines. A line that is there already stays one.
+        let head: Vec<String> = (first..lines.len())
+            .map(|i| lines[i].trim().to_string())
+            .take_while(|l| WORDS.iter().any(|(w, _)| l.starts_with(&format!("{w} "))))
+            .collect();
+        // After the lines the head has, so that what the function says stays on top.
+        let mut at = first + head.len();
+        let mut here = Vec::new();
+        for e in wanted {
+            let has = head.iter().any(|l| {
+                WORDS
+                    .iter()
+                    .any(|(w, _)| l.strip_prefix(&format!("{w} ")) == Some(e))
+            });
+            if has {
+                continue;
+            }
+            lines.insert(at, format!("{indent}{word} {e}"));
+            at += 1;
+            here.push((f.name.clone(), e.to_string()));
+        }
+        // Functions are walked from the last one up; the list reads from the top down.
+        here.append(&mut added);
+        added = here;
+    }
+    let mut text = lines.join("\n");
+    if source.ends_with('\n') {
+        text.push('\n');
+    }
+    (text, added)
 }
 
 /// The verdict on one function from its goals.
@@ -1287,6 +1415,9 @@ impl ProveReport {
                                     locate(&u.file, u.line),
                                     u.what
                                 ));
+                                if let Some(e) = &u.example {
+                                    out.push_str(&format!("{pad}      add: example {e}\n"));
+                                }
                             }
                         }
                     }
@@ -1439,6 +1570,9 @@ impl ProveReport {
                             }
                             if let Some(w) = &u.witness {
                                 o["witness"] = json!(w);
+                            }
+                            if let Some(e) = &u.example {
+                                o["example"] = json!(e);
                             }
                             o
                         })

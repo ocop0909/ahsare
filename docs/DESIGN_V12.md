@@ -11,7 +11,7 @@
 > - **Derlenmeyenler.** `secret` değerler, `view`/`route` bildirimleri, `table_*` ve `tensor_t158_bench` yerleşikleri. Bunları kullanan program derleme sırasında açık bir iletiyle reddedilir ve yorumlayıcıyla çalışır.
 > - **Eksik kalan.** Derleme bir saniye kadar sürer (uzun programlarda daha çok); çok büyük listelerde (üç milyon elemanlı elek) kazanç 7 kat ile sınırlı, çünkü liste elemanları hâlâ 16 baytlık kutularda duruyor.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

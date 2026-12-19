@@ -493,6 +493,7 @@ fn cli_main() {
         "prove" => {
             let mut json = false;
             let mut strict = false;
+            let mut fix = false;
             let mut opts = ahsare_lang::ProveOptions::default();
             let mut file = None;
             let mut i = 2;
@@ -510,6 +511,10 @@ fn cli_main() {
                     "--json" => json = true,
                     "--strict" => strict = true,
                     "--faults" => opts.faults = true,
+                    "--fix" => {
+                        fix = true;
+                        opts.faults = true;
+                    }
                     "--seed" => {
                         opts.test.seed = number(i);
                         i += 1;
@@ -534,7 +539,7 @@ fn cli_main() {
                 Some(f) => f,
                 None => require_arg(&args, args.len(), "prove", "<file.ahs> [--json]").to_string(),
             };
-            commands::cmd_prove(&file, &opts, json, strict)
+            commands::cmd_prove(&file, &opts, json, strict, fix)
         }
         "trace" => {
             let file = require_arg(&args, 2, "trace", "<file.ahs>");

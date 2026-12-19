@@ -1,4 +1,4 @@
-# Ahsare for coding agents (`0.4.0-alpha.8`)
+# Ahsare for coding agents (`0.4.0-alpha.9`)
 
 > **Türkçe Özet:** Bu sayfa bir YZ ajanına bütün README yerine yüklenecek kısa kılavuzdur. Ortamına göre neyi teslim edebileceğini söyler: yalnız sohbet erişimi olan ajan kodu çalıştırmadığını belirtir, terminal erişimi olan ajan `ahsare verify` ile statik kontrolü, çalıştırmayı ve bağımsız beklenen çıktıyla karşılaştırmayı tek kayıtta yapar (çıkış kodu ile kaydın `ok` alanı hiç çelişmez), yalnız MCP erişimi olan ajan statik rapor alır ama programı çalıştıramaz. Python'dan ayrılan noktalar (değer satırının kendini yazması, sıfıra doğru kesen tamsayı bölmesi, `else` yedeğinin taşmayı yutmaması, blok kapsamlı adlar) ilk bölümdedir. Bu sayfadaki her Ahsare örneği testlerde çalıştırılır.
 
@@ -203,6 +203,33 @@ sum_to(4)
 
 `invariant cond` must hold at the start of every pass and where the loop ends; `decreases amount` names a whole number that is 0 or more and smaller on every pass, which is the reason a `while` loop ends. Both are checked when the program runs (`Invariant broken`, `Loop does not get closer to its end`) and proved by `ahsare prove`. Simple facts are found without a line: a counter stays in its range, a count stays at or below the number of elements passed, a list keeps its length or grows with the counter.
 
+### Lines about every element
+
+A line may speak of all elements of a list of whole numbers. There is nothing new to learn: write the expression you would compute.
+
+```ahsare
+fn index_of(xs: List[Int], target: Int) -> Int:
+    ensures result >= -1 and result < len(xs)
+    ensures result == -1 or xs[result] == target
+    ensures result != -1 or all([x != target for x in xs])
+    for i in 0..len(xs):
+        invariant all([xs[j] != target for j in 0..i])
+        if xs[i] == target:
+            return i
+    return -1
+
+index_of([4, 5, 6], 6)
+# output:
+# 2
+```
+
+- `all([cond for x in xs])` and `all([cond for j in a..b])` say `cond` of every element or position; `any([..])` says it of at least one; `xs == xs.sorted` says the list is in ascending order. They are proved in `requires`, `ensures` and `invariant` lines.
+- In a loop, say what holds of the part already passed, in terms of the counter: `invariant all([xs[j] != target for j in 0..i])`. For that the loop needs a counter: write `for i in 0..len(xs)`, not `for x in xs`.
+- A binary search takes `requires xs == xs.sorted` and one line per side: `invariant all([xs[j] < target for j in 0..lo])` and `invariant all([xs[j] > target for j in hi..len(xs)])`.
+- A function that builds a list says what each element is: `invariant all([out[j] == 2 * j for j in 0..len(out)])`. From that, `ensures result == result.sorted` is proved without more.
+- The line itself must be readable everywhere: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])` reads one past the end and is reported as `FAILED`; the range is `0..len(xs) - 1`.
+- A proved line is not checked when the program runs. An open one is, and it walks the list on every call or pass: get these lines proved, or leave them out of hot code.
+
 ### `ahsare prove --faults`: do the lines say enough?
 
 ```bash
@@ -219,6 +246,7 @@ function  proved  count_positive: for every List[Int] xs
                     line 6, the statement was left out: then count_positive([1]) returns 0, not 1
 ```
 
+- `ahsare prove main.ahs --fix` does the same and writes the `example` line for each unnoticed fault into the file (under `add: example ...` the report names the line without writing it). Read what it added: a line states what the function does today, so a wrong function gets its wrong answer written down.
 - Every proved function is changed in small ways, one at a time, and proved again. A change after which every line is still proved shows that the lines allow a wrong function; the call printed with it was run on both bodies.
 - Close the ones that matter: write the call as an `example` line (`example count_positive([0]) == 0`), or the `ensures` line that tells the two apart. An `example` line counts as noticing.
 - `no call tried gives another result` usually means the change makes the same function. Leave it.

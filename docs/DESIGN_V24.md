@@ -9,7 +9,7 @@
 > - **Ölçülen.** 174 küçük alışkanlık programından Python'la aynı çıktıyı verenler 144'ten 156'ya çıktı; oturumların yazdığı 30 tam Python programından 11 yerine 13'ü değişmeden çalışıyor.
 > - **Sınır.** Nesne hâlâ bir değerdir: `a = kutu.liste[0]` bir kopyadır, `a` üstündeki değişiklik kutuya dönmez (yalnızca `for` döngüsündeki geri yazılır). `nonlocal`, sınıf içi dekoratörler, birden çok `except`, sayı ya da demet anahtarlı sözlük yok.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+Not released yet: in `main` after 0.4.0-alpha.9.
 
 ## Why
 

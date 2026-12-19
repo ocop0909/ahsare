@@ -316,11 +316,27 @@ fn ceil_div(a: i128, b: i128) -> i128 {
 /// What is left of the budget; every case split and every elimination takes one.
 struct Work {
     left: u64,
+    /// How far each unknown is from the question (the last formula given): 0 for the
+    /// unknowns the question names, 1 for those that share a formula with one of them, and
+    /// so on. An `or` near the question is opened before one far from it.
+    rank: HashMap<Var, u32>,
 }
 
 impl Work {
     fn step(&mut self) -> bool {
         self.spend(1)
+    }
+
+    /// How far a list of alternatives is from the question.
+    fn rank_of(&self, parts: &[Form]) -> u32 {
+        let mut vars = Vec::new();
+        for p in parts {
+            p.vars(&mut vars);
+        }
+        vars.iter()
+            .map(|v| self.rank.get(v).copied().unwrap_or(u32::MAX))
+            .min()
+            .unwrap_or(u32::MAX)
     }
 
     /// Takes `n` from the budget; `false` when it does not have that much.
@@ -343,7 +359,10 @@ pub(crate) fn solve(forms: &[Form], budget: u64) -> Sat {
 
 /// [`solve`], with the work it took.
 pub(crate) fn solve_counting(forms: &[Form], budget: u64) -> (Sat, u64) {
-    let mut work = Work { left: budget };
+    let mut work = Work {
+        left: budget,
+        rank: ranks(forms),
+    };
     let answer = split(forms.to_vec(), Vec::new(), Vec::new(), &mut work);
     let used = budget - work.left;
     if let Sat::Sat(model) = &answer {
@@ -356,6 +375,49 @@ pub(crate) fn solve_counting(forms: &[Form], budget: u64) -> (Sat, u64) {
         }
     }
     (answer, used)
+}
+
+/// How far every unknown is from the last formula of `forms`, counted in formulas.
+fn ranks(forms: &[Form]) -> HashMap<Var, u32> {
+    let mut rank: HashMap<Var, u32> = HashMap::new();
+    let Some((question, rest)) = forms.split_last() else {
+        return rank;
+    };
+    let mut names: Vec<Vec<Var>> = rest
+        .iter()
+        .map(|f| {
+            let mut vars = Vec::new();
+            f.vars(&mut vars);
+            vars
+        })
+        .collect();
+    let mut frontier = Vec::new();
+    question.vars(&mut frontier);
+    for v in &frontier {
+        rank.insert(*v, 0);
+    }
+    let mut depth = 0;
+    while !frontier.is_empty() && depth < 12 {
+        depth += 1;
+        let mut next = Vec::new();
+        names.retain(|vars| {
+            if !vars
+                .iter()
+                .any(|v| rank.get(v).is_some_and(|r| *r == depth - 1))
+            {
+                return true;
+            }
+            for v in vars {
+                if !rank.contains_key(v) {
+                    rank.insert(*v, depth);
+                    next.push(*v);
+                }
+            }
+            false
+        });
+        frontier = next;
+    }
+    rank
 }
 
 /// One linear constraint: `lin == 0` or `lin <= 0`.
@@ -399,26 +461,93 @@ fn split(pending: Vec<Form>, mut cons: Vec<Con>, mut nes: Vec<Lin>, work: &mut W
         return leaf(&cons, &nes, work);
     }
     // The constraints taken so far may already be impossible: then no case needs a look.
+    // Where they are possible, the model found for them says which `or` to open: one the
+    // model does not satisfy. An `or` the model satisfies may never need opening, and most
+    // of what a path knows has nothing to do with the question asked.
+    let mut pick = None;
     match lia(&cons, work, 0) {
         Sat::Unsat => return Sat::Unsat,
         Sat::Sat(model) => {
-            // A model of the constraints that happens to satisfy the rest settles it.
-            let rest_holds = ors
+            let mut failing: Vec<usize> = ors
                 .iter()
-                .all(|parts| parts.iter().any(|p| p.holds(&model) == Some(true)))
-                && nes.iter().all(|l| l.eval(&model).is_some_and(|v| v != 0));
-            if rest_holds {
-                return Sat::Sat(model);
+                .enumerate()
+                .filter(|(_, parts)| !parts.iter().any(|p| p.holds(&model) == Some(true)))
+                .map(|(i, _)| i)
+                .collect();
+            failing.sort_by_key(|i| (work.rank_of(&ors[*i]), ors[*i].len()));
+            // A `t != 0` the model fails is a choice of two like any other (`t <= -1` or
+            // `t >= 1`), and comes first: both sides are often ruled out on the spot.
+            let mut at = 0;
+            while at < nes.len() {
+                if nes[at].eval(&model).is_some_and(|v| v != 0) {
+                    at += 1;
+                    continue;
+                }
+                let t = nes.swap_remove(at);
+                let (Some(below), Some(above)) =
+                    (t.add_const(1), t.neg().and_then(|n| n.add_const(1)))
+                else {
+                    return Sat::Unknown;
+                };
+                ors.push(vec![Form::Le(below), Form::Le(above)]);
+                failing.insert(0, ors.len() - 1);
+            }
+            // With several to choose from, look before opening: an alternative that the
+            // constraints near it already rule out is dropped, an `or` with none left
+            // settles the case, and an `or` with one left is no choice at all. Most
+            // questions are settled this way without a real choice ever being made.
+            if failing.len() > 1 {
+                let mut fewest = usize::MAX;
+                let mut forced: Vec<usize> = Vec::new();
+                for i in failing.iter().take(LOOK_AHEAD).copied().collect::<Vec<_>>() {
+                    let mut left = Vec::new();
+                    for alt in std::mem::take(&mut ors[i]) {
+                        if ruled_out(&alt, &cons, work) {
+                            continue;
+                        }
+                        left.push(alt);
+                    }
+                    if left.is_empty() {
+                        return match work.left {
+                            0 => Sat::Unknown,
+                            _ => Sat::Unsat,
+                        };
+                    }
+                    let n = left.len();
+                    ors[i] = left;
+                    if n == 1 {
+                        forced.push(i);
+                    } else if n < fewest {
+                        fewest = n;
+                        pick = Some(i);
+                    }
+                }
+                if !forced.is_empty() {
+                    // Everything that is forced is taken at once.
+                    forced.sort_unstable_by(|a, b| b.cmp(a));
+                    let mut next: Vec<Form> = Vec::new();
+                    for i in forced {
+                        next.extend(ors.swap_remove(i));
+                    }
+                    next.extend(ors.into_iter().map(Form::Or));
+                    return split(next, cons, nes, work);
+                }
+            }
+            match pick.or(failing.first().copied()) {
+                Some(i) => pick = Some(i),
+                // A model of the constraints that satisfies the rest settles it.
+                None => return Sat::Sat(model),
             }
         }
         Sat::Unknown => {}
     }
-    // Split on the shortest `or` first.
-    let pick = ors
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, parts)| parts.len())
-        .map_or(0, |(i, _)| i);
+    // Without a model to go by, the shortest `or` first.
+    let pick = pick.unwrap_or_else(|| {
+        ors.iter()
+            .enumerate()
+            .min_by_key(|(_, parts)| parts.len())
+            .map_or(0, |(i, _)| i)
+    });
     let chosen = ors.swap_remove(pick);
     let rest: Vec<Form> = ors.into_iter().map(Form::Or).collect();
     let mut unknown = false;
@@ -439,6 +568,71 @@ fn split(pending: Vec<Form>, mut cons: Vec<Con>, mut nes: Vec<Lin>, work: &mut W
     } else {
         Sat::Unsat
     }
+}
+
+/// How many of the `or`s a model fails are looked into before one is opened, and how many
+/// constraints an alternative is held against.
+const LOOK_AHEAD: usize = 32;
+const NEAR: usize = 40;
+
+/// Whether the alternative `alt` cannot hold together with the constraints near it (those
+/// that share an unknown with it, and those that share one with these), as far as its plain
+/// parts say: an `or` or a `!=` inside it is not looked into. `false` when the budget ran
+/// out: an alternative is only dropped when it is known to be impossible.
+fn ruled_out(alt: &Form, cons: &[Con], work: &mut Work) -> bool {
+    let mut with: Vec<Con> = Vec::new();
+    let mut stack = vec![alt];
+    while let Some(f) = stack.pop() {
+        match f {
+            Form::False => return true,
+            Form::Le(lin) => match lin.as_const() {
+                Some(k) if k <= 0 => {}
+                Some(_) => return true,
+                None => with.push(Con {
+                    lin: lin.clone(),
+                    eq: false,
+                }),
+            },
+            Form::Eq(lin) => match lin.as_const() {
+                Some(0) => {}
+                Some(_) => return true,
+                None => with.push(Con {
+                    lin: lin.clone(),
+                    eq: true,
+                }),
+            },
+            Form::Ne(lin) => {
+                if lin.as_const() == Some(0) {
+                    return true;
+                }
+            }
+            Form::And(parts) => stack.extend(parts),
+            Form::True | Form::Or(_) => {}
+        }
+    }
+    if with.is_empty() {
+        return false;
+    }
+    let mut names: Vec<Var> = with
+        .iter()
+        .flat_map(|c| c.lin.terms.iter().map(|(v, _)| *v))
+        .collect();
+    let mut taken = vec![false; cons.len()];
+    for _ in 0..2 {
+        let mut more = Vec::new();
+        for (i, c) in cons.iter().enumerate() {
+            if with.len() >= NEAR {
+                break;
+            }
+            if !taken[i] && c.lin.terms.iter().any(|(v, _)| names.contains(v)) {
+                taken[i] = true;
+                more.extend(c.lin.terms.iter().map(|(v, _)| *v));
+                with.push(c.clone());
+            }
+        }
+        names.extend(more);
+    }
+    matches!(lia(&with, work, 0), Sat::Unsat)
 }
 
 /// A conjunction of constraints and of `!= 0` atoms.

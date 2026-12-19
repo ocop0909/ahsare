@@ -128,6 +128,104 @@ fn reverse(xs: List[Int]) -> Int:
 # proved: reverse
 ```
 
+## Every element
+
+`all([..])`, `any([..])` and `xs == xs.sorted` in a line are statements about all elements. In a loop, say what holds of the part already passed, in terms of the counter; at the end the counter is the length and the `ensures` line follows:
+
+```ahsare-prove
+fn find(xs: List[Int], target: Int) -> Int:
+    ensures result >= -1 and result < len(xs)
+    ensures result == -1 or xs[result] == target
+    ensures result != -1 or all([x != target for x in xs])
+    for i in 0..len(xs):
+        invariant all([xs[j] != target for j in 0..i])
+        if xs[i] == target:
+            return i
+    return -1
+
+fn has(xs: List[Int], t: Int) -> Bool:
+    ensures result == any([x == t for x in xs])
+    for i in 0..len(xs):
+        invariant not any([xs[j] == t for j in 0..i])
+        if xs[i] == t:
+            return true
+    return false
+
+fn largest(xs: List[Int]) -> Int:
+    requires len(xs) > 0
+    ensures all([x <= result for x in xs])
+    best = xs[0]
+    for i in 1..len(xs):
+        invariant all([xs[j] <= best for j in 0..i])
+        if xs[i] > best:
+            best = xs[i]
+    return best
+# proved: find has largest
+```
+
+A binary search needs a sorted list and one line per side of what is left:
+
+```ahsare-prove
+fn bsearch(xs: List[Int], target: Int) -> Int:
+    requires xs == xs.sorted
+    ensures result >= -1 and result < len(xs)
+    ensures result == -1 or xs[result] == target
+    ensures result != -1 or all([x != target for x in xs])
+    lo = 0
+    hi = len(xs)
+    while lo < hi:
+        invariant all([xs[j] < target for j in 0..lo])
+        invariant all([xs[j] > target for j in hi..len(xs)])
+        mid = (lo + hi) / 2
+        if xs[mid] == target:
+            return mid
+        elif xs[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return -1
+# proved: bsearch
+```
+
+A function that builds or changes a list says what each element is. That the result is sorted follows from it, or is kept from pass to pass:
+
+```ahsare-prove
+fn evens(n: Int) -> List[Int]:
+    requires n >= 0 and n <= 1000000
+    ensures len(result) == n
+    ensures result == result.sorted
+    out = []
+    for i in 0..n:
+        invariant all([out[j] == 2 * j for j in 0..len(out)])
+        out.push(2 * i)
+    return out
+
+fn ups(n: Int) -> List[Int]:
+    requires n >= 0 and n <= 50
+    ensures result == result.sorted
+    out = []
+    for i in 0..n:
+        invariant out == out.sorted
+        invariant len(out) == 0 or out[len(out) - 1] <= i
+        out.push(i + 1)
+    return out
+
+fn zero_all(xs: List[Int]) -> Int:
+    ensures all([x == 0 for x in xs])
+    for i in 0..len(xs):
+        invariant all([xs[j] == 0 for j in 0..i])
+        xs[i] = 0
+    return 0
+# proved: evens ups zero_all
+```
+
+| Seen | Cause | Write |
+| --- | --- | --- |
+| `FAILED` with a short list, and the message is an index error on the line itself | The line reads outside the list: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])`. | The range that can be read: `0..len(xs) - 1`. |
+| `open    ensures ... all([x != t for x in xs])` after a `for x in xs:` loop | The loop has no counter, so no line can say "none of the elements passed". | `for i in 0..len(xs):` and `invariant all([xs[j] != t for j in 0..i])`. |
+| `open    ensures all([x * x >= 0 for x in xs])` | Computing the line could leave 64 bits. | Bound the elements in a `requires` line. |
+| a run that got slow after such a line was added | The line is open, so it is checked on every call or pass, and each check walks the list. | Get it proved (then it is not checked), or drop it. |
+
 ## Lines that say too little
 
 A proved line is true of the function. It does not have to say much. `ahsare prove file.ahs --faults` plants small faults in every proved function and lists the ones no line notices, each with a call that gives another result than the original.
@@ -146,7 +244,8 @@ Planted are: a comparison turned into its neighbour (`<` and `<=`, `==` and `!=`
 | Line | Why | Instead |
 | --- | --- | --- |
 | about text, a Float, a map or a record (`ensures result >= min(xs)` for `List[Float]`) | the analysis follows whole numbers, Bools and lists of whole numbers | keep the line: it is checked at run time and tested by `ahsare test` |
-| "every element is ..." or "the list is sorted" | a line cannot yet speak of all elements | state what you can about lengths, indexes and the result |
+| "every element is ..." for a list of text, Floats or records | lines about every element are proved for lists of whole numbers | keep the line: it is checked at run time |
+| "the result has the same elements as the input" (a sort, a shuffle) | no line can say that two lists hold the same elements | say the order (`result == result.sorted`) and the length |
 | a product of two unknown numbers (`ensures result % w == 0` for `w * h`) | only sums and a few facts about products are decided | bound the inputs, or state the fact another way |
 | a function that calls itself | its lines are used for the calls inside, but nothing shows that the calls end | a loop with a `decreases` line |
 

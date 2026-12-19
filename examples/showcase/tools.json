@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "shop": {"command": "ahsare", "args": ["mcp", "--demo"]}
+  },
+  "ahsare": {"max_calls": 60}
+}
