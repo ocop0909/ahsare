@@ -464,15 +464,15 @@ struct Handler {
 }
 
 /// A call that takes the item `root[idx]` of a list for its last parameter and gives it back.
-struct Lend {
-    f: u32,
+pub(crate) struct Lend {
+    pub(crate) f: u32,
     /// As in [`Op::Call`].
-    rel: u16,
-    argc: u32,
-    root: VarRef,
+    pub(crate) rel: u16,
+    pub(crate) argc: u32,
+    pub(crate) root: VarRef,
     name: Box<str>,
     /// The index: a literal, a name of the body or a temporary that lives through the call.
-    idx: Src,
+    pub(crate) idx: Src,
 }
 
 /// What [`Op::MapBump`] works on.
@@ -493,7 +493,7 @@ pub(crate) struct VmCode {
     exs: Box<[(Ex, u32)]>,
     sts: Box<[(St, u32)]>,
     bcalls: Box<[(Box<str>, u32, u8)]>,
-    lends: Box<[Lend]>,
+    pub(crate) lends: Box<[Lend]>,
     bumps: Box<[Bump]>,
     pub(crate) pairs: Box<[[Src; 3]]>,
     lits: Box<[Box<str>]>,
@@ -1845,7 +1845,7 @@ fn int_at(slots: &[Value], at: usize) -> i64 {
 
 /// What the lent parameter of the function `fc`, whose frame is `slots`, gives back: the
 /// value it had when it was given a new one, else its last.
-fn lent_back(fc: Option<&FnCode>, slots: &mut [Value]) -> Value {
+pub(crate) fn lent_back(fc: Option<&FnCode>, slots: &mut [Value]) -> Value {
     let Some(param) = fc
         .and_then(|fc| fc.lent.as_deref())
         .and_then(|lent| lent.first())
@@ -3035,7 +3035,7 @@ impl AhsareInterpreter {
 
     /// The item a lending call took is stored where it was taken from; `slots` is the
     /// calling frame.
-    fn vm_give_back(
+    pub(crate) fn vm_give_back(
         &mut self,
         lend: &Lend,
         back: Value,

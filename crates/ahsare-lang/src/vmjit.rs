@@ -311,6 +311,9 @@ mod on {
     pub(crate) const K_RET: u64 = 4;
     /// In the instruction a function is entered at: the caller is machine code.
     pub(crate) const ENTRY_CALLED: u64 = 1 << 31;
+    /// As [`ENTRY_CALLED`], for a lending call: when the function returns, the place of its
+    /// lent parameter still holds the item, and the rest of its frame is empty.
+    pub(crate) const ENTRY_LENT: u64 = ENTRY_CALLED | 1;
 
     /// How a run of machine code ended for `vm.rs`.
     pub(crate) enum Enter {
@@ -484,6 +487,130 @@ mod on {
         }
     }
 
+    /// The end of a lending call (`Op::CallMove` at the instruction `pc` of the calling
+    /// list `vc`, whose frame is `slots`) that machine code made as machine code, where
+    /// its own few instructions for the plain case do not apply: `out` is what the called
+    /// function handed back. With [`K_RET`] it has returned, its frame is empty but for the
+    /// lent parameter, and [`Ctx::ret_tag`] and [`Ctx::ret_val`] hold what it returned;
+    /// with anything else the called body is first finished as in [`ahs_call_exit`]. Then
+    /// the item goes back to its place and the answer into its own, as `vm.rs` does it.
+    /// The answer is where the caller goes on, or the error for its own caller.
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_lend_exit(
+        ctx: *mut Ctx,
+        out: u64,
+        vc: *const VmCode,
+        slots: *mut Value,
+        pc: u64,
+        dn: u64,
+    ) -> u64 {
+        // SAFETY: as in `ahs_step`.
+        let (interp, code, vc) = unsafe { (&mut *(*ctx).interp, &*(*ctx).code, &*vc) };
+        let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
+        let slots = unsafe { std::slice::from_raw_parts_mut(slots, len) };
+        let (depth, nest) = ((dn & 0xffff_ffff) as usize, (dn >> 32) as usize);
+        let crate::vm::Op::CallMove { x, base, dst } = vc.ops[pc as usize] else {
+            return pc;
+        };
+        // SAFETY: as above.
+        unsafe {
+            if (*ctx).miss_site != 0 {
+                if let Some(list) = (*ctx).miss_vc.as_ref() {
+                    missed(code, list, (*ctx).miss_site - 1, (*ctx).miss_tag);
+                }
+                (*ctx).miss_site = 0;
+            }
+        }
+        let lend = &vc.lends[x as usize];
+        let fc = &code.fns[lend.f as usize];
+        let n1 = nest + lend.rel as usize;
+        let res = match out >> KIND_SHIFT {
+            // SAFETY: as above.
+            K_RET => Ok(unsafe {
+                match (*ctx).ret_tag {
+                    0 => Value::Int((*ctx).ret_val as i64),
+                    1 => Value::Float(f64::from_bits((*ctx).ret_val)),
+                    2 => Value::Bool((*ctx).ret_val & 0xff != 0),
+                    _ => Value::Unit,
+                }
+            }),
+            K_ERR => match unsafe { (*ctx).err.take() } {
+                Some(err) => Err(err),
+                None => Ok(Value::Unit),
+            },
+            K_LEFT => match unsafe { (*ctx).flow.take() } {
+                Some(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
+                _ => Ok(Value::Unit),
+            },
+            kind => {
+                if kind == K_REFUSED {
+                    if let Some(nat) = fc.vm.as_ref().and_then(|list| list.jit.native()) {
+                        if nat.refused.fetch_add(1, Ordering::Relaxed) >= 2 {
+                            nat.stale.store(true, Ordering::Relaxed);
+                            if let Some(list) = &fc.vm {
+                                list.jit.call0.store(0, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+                let at = if kind == K_AT {
+                    (out & 0xffff_ffff) as usize
+                } else {
+                    0
+                };
+                match &fc.vm {
+                    Some(list) => {
+                        let mut callee = crate::eval::Act {
+                            slots: &mut slots[base as usize..],
+                            top: fc.nslots,
+                            code,
+                            info: &fc.info,
+                            depth: depth + 1,
+                        };
+                        match interp.vm_run_from::<false>(list, &mut callee, n1, at, 0) {
+                            Ok(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
+                            Ok(_) => Ok(Value::Unit),
+                            Err(err) => Err(err),
+                        }
+                    }
+                    None => Ok(Value::Unit),
+                }
+            }
+        };
+        // The item goes back to its place, whatever happened in the call.
+        let back = crate::vm::lent_back(Some(fc), &mut slots[base as usize..]);
+        crate::eval::clear(&mut slots[base as usize..], 0, fc.nslots as u32);
+        let stored = interp.vm_give_back(lend, back, slots, &vc.consts);
+        // SAFETY: as above.
+        unsafe {
+            (*ctx).script = interp.script.as_mut_ptr();
+            (*ctx).script_len = interp.script.len() as u64;
+        }
+        let res = match (res, stored) {
+            (Ok(_), Err(err)) => Err(err),
+            (res, _) => res,
+        };
+        match res {
+            Ok(val) => {
+                crate::value::put(&mut slots[dst as usize], val);
+                pc + 1
+            }
+            Err(err) => {
+                if let Some(target) = interp.vm_handler(vc, slots, pc as usize, &err) {
+                    return target as u64;
+                }
+                crate::eval::clear(slots, vc.nslots, vc.frame as u32);
+                interp.note_frame(vc.lines[pc as usize], depth as u32, vc.unit, slots);
+                // SAFETY: as above.
+                unsafe { (*ctx).err = Some(err) };
+                K_ERR << KIND_SHIFT
+            }
+        }
+    }
+
     /// Empties the places `lo..hi` of a frame.
     ///
     /// # Safety
@@ -520,7 +647,7 @@ mod on {
         let mut native = cell.code.load(Ordering::Acquire);
         // SAFETY: machine code a list points to lives as long as the program.
         if native.is_null() || unsafe { (*native).stale.load(Ordering::Relaxed) } {
-            native = compile(interp, code, vc, slots, pc);
+            native = compile(interp, code, vc, slots, info, pc);
             if native.is_null() {
                 return Enter::At(pc);
             }
@@ -534,7 +661,7 @@ mod on {
             if nat.wanted.fetch_add(1, Ordering::Relaxed) < 64 {
                 return Enter::At(pc);
             }
-            native = compile(interp, code, vc, slots, pc);
+            native = compile(interp, code, vc, slots, info, pc);
             if native.is_null() {
                 return Enter::At(pc);
             }
@@ -652,6 +779,7 @@ mod on {
         code: &Compiled,
         vc: &VmCode,
         slots: &[Value],
+        info: &UnitInfo,
         pc: usize,
     ) -> *mut Native {
         let cell = &vc.jit;
@@ -684,7 +812,7 @@ mod on {
         }
         meta.compiles += 1;
         let started = config().trace.then(std::time::Instant::now);
-        meta.root(vc, slots, &interp.script, pc as u32);
+        meta.root(vc, slots, &interp.script, info, pc as u32);
         // The code generator is given no chance to end the program: a list it fails on
         // simply stays an instruction list.
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
