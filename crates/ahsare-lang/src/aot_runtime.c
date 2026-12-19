@@ -150,6 +150,7 @@ static const char *const ahs_unrecoverable_prefixes[] = {
     "out of memory",
     "file_read failed",
     "file_write failed",
+    "Tool run stopped",
     NULL,
 };
 static const char *const ahs_unrecoverable_after_name[] = {
@@ -265,7 +266,7 @@ AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
 /* A limit only a built program has (the length of a text). The interpreter goes on where a
    built program stops here, so no handler may take the error: a program that caught it would
    print what the interpreter never prints. It ends the run like running out of memory does,
-   and `ahsare run` then gives the program to the interpreter (docs/DESIGN_V13.md). */
+   and `ahsare run` then gives the program to the interpreter (docs/DESIGN_V14.md). */
 AHS_FN AHS_NORETURN void ahs_fail_built_limit(const char *fmt, ...) {
     va_list ap;
     fflush(stdout);

@@ -7,6 +7,9 @@ mod rule;
 mod run_auto;
 #[cfg(test)]
 mod text_tests;
+mod tool_demo;
+mod toolrun;
+mod tools;
 mod verify;
 
 /// Stack for the CLI's work: what the interpreter's limits need (see `ahsare_lang::stack`),
@@ -63,7 +66,44 @@ fn cli_main() {
             let mut engine = None;
             let mut caught = false;
             let mut file = None;
-            for arg in &args[2..] {
+            // Tool scripts (docs/DESIGN_V13.md): any of these options sends the run there.
+            let mut tool_run = toolrun::ToolRun::default();
+            let mut with_tools = false;
+            let mut rest = args[2..].iter();
+            let mut plain: Vec<&String> = Vec::new();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--sandbox" => {
+                        tool_run.sandbox = true;
+                        with_tools = true;
+                    }
+                    "--tool-pipe" => {
+                        tool_run.pipe = true;
+                        with_tools = true;
+                    }
+                    "--tools" | "--plan" | "--apply" | "--writes" => {
+                        let Some(value) = rest.next() else {
+                            eprintln!("Error: '{arg}' needs a value");
+                            std::process::exit(1);
+                        };
+                        with_tools = true;
+                        match arg.as_str() {
+                            "--tools" => tool_run.config = Some(value.into()),
+                            "--plan" => tool_run.plan_out = Some(value.into()),
+                            "--apply" => tool_run.apply = Some(value.into()),
+                            _ => match tools::Writes::parse(value) {
+                                Some(w) => tool_run.writes = Some(w),
+                                None => {
+                                    eprintln!("Error: '--writes' is allow, plan or deny");
+                                    std::process::exit(1);
+                                }
+                            },
+                        }
+                    }
+                    _ => plain.push(arg),
+                }
+            }
+            for arg in plain {
                 match arg.as_str() {
                     "--jit" => jit = true,
                     "--require-jit" => {
@@ -104,14 +144,32 @@ fn cli_main() {
                 show_return,
                 require_jit,
             };
-            if engine == Some(run_auto::Engine::Native) && (jit || caught) {
+            let tools_env = std::env::var_os("AHSARE_TOOLS").filter(|v| !v.is_empty());
+            let with_tools = with_tools || (!jit && tools_env.is_some());
+            if engine == Some(run_auto::Engine::Native) && (jit || caught || with_tools) {
                 eprintln!(
-                    "Error: '--native' cannot be used with '{}'",
-                    if jit { "--jit" } else { "--caught" }
+                    "Error: '--native' cannot be used with {}",
+                    if jit {
+                        "'--jit'"
+                    } else if caught {
+                        "'--caught'"
+                    } else {
+                        "tools or '--sandbox' (such a run uses the interpreter)"
+                    }
                 );
                 std::process::exit(1);
             }
-            if jit {
+            if with_tools {
+                if jit {
+                    eprintln!("Error: a run with tools or '--sandbox' uses the interpreter; leave out '--jit'");
+                    std::process::exit(1);
+                }
+                if tool_run.config.is_none() && !tool_run.pipe {
+                    tool_run.config = tools_env.map(Into::into);
+                }
+                tool_run.show_return = show_return;
+                toolrun::cmd_run_tools(file, tool_run)
+            } else if jit {
                 commands::cmd_run_jit(file, opts)
             } else if caught {
                 // Only the interpreter knows what a `try` took.
@@ -761,7 +819,12 @@ fn cli_main() {
             );
             commands::cmd_bench(&config)
         }
+        "mcp" if args.get(2).is_some_and(|a| a == "--demo") => tool_demo::serve(),
+        "mcp" if args.get(2).is_some_and(|a| a == "--tools") => {
+            toolrun::cmd_gateway(args.get(3).map(String::as_str))
+        }
         "mcp" => commands::cmd_mcp(),
+        "tools" => toolrun::cmd_tools(&args[2..]),
         "pkg" => pkg::cmd_pkg(&args[2..]).map(|out| print!("{out}")),
         unknown => {
             eprintln!("Error: Unknown command '{unknown}'");

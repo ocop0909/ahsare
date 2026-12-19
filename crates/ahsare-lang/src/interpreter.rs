@@ -619,10 +619,37 @@ impl AhsareInterpreter {
                 let count = self.tables.get(table_name).map(|v| v.len()).unwrap_or(0);
                 Ok(Some(Value::Int(count as i64)))
             }
+            "tool" => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(LangError::RuntimeError(format!(
+                        "Function `tool` expects 1 or 2 argument(s), got {}",
+                        args.len()
+                    )));
+                }
+                enforce_cap(info, CapabilityMask::TOOLS)?;
+                let tool_name = extract_str_arg(&args[0], "tool")?;
+                let args_json = match args.get(1) {
+                    None => "{}".to_string(),
+                    Some(map @ Value::Map(_)) => json_encode_value(map)?,
+                    Some(Value::Secret(_)) => {
+                        return Err(LangError::SecretLeak(
+                            "Cannot pass secret value to `tool`".into(),
+                        ))
+                    }
+                    Some(other) => {
+                        return Err(LangError::RuntimeError(format!(
+                            "`tool` takes the tool's arguments as a map, `tool(\"{tool_name}\", {{\"key\": value}})`, found {}",
+                            crate::stdlib::type_name(other)
+                        )))
+                    }
+                };
+                Ok(Some(crate::tools::call(tool_name, &args_json)?))
+            }
             "file_read" => {
                 check_arity(1)?;
                 enforce_fs_cap(info)?;
                 let path = extract_str_arg(&args[0], "file_read")?;
+                crate::tools::files_allowed("file_read", path)?;
                 let content = std::fs::read_to_string(path).map_err(|e| {
                     LangError::RuntimeError(format!("file_read failed for `{path}`: {e}"))
                 })?;
@@ -632,6 +659,7 @@ impl AhsareInterpreter {
                 check_arity(2)?;
                 enforce_fs_cap(info)?;
                 let path = extract_str_arg(&args[0], "file_write")?;
+                crate::tools::files_allowed("file_write", path)?;
                 let content = extract_str_arg(&args[1], "file_write")?;
                 std::fs::write(path, content).map_err(|e| {
                     LangError::RuntimeError(format!("file_write failed for `{path}`: {e}"))
@@ -733,10 +761,14 @@ fn extract_str_arg<'a>(val: &'a Value, fn_name: &str) -> Result<&'a str, LangErr
 }
 
 fn enforce_fs_cap(info: &UnitInfo) -> Result<(), LangError> {
-    if !info.caps.contains(CapabilityMask::FS) {
+    enforce_cap(info, CapabilityMask::FS)
+}
+
+fn enforce_cap(info: &UnitInfo, cap: CapabilityMask) -> Result<(), LangError> {
+    if !info.caps.contains(cap) {
         return Err(LangError::CapabilityViolation {
             fn_name: info.fn_name.as_deref().unwrap_or("<host>").to_string(),
-            missing: CapabilityMask::FS.to_string(),
+            missing: cap.to_string(),
         });
     }
     Ok(())
@@ -1041,7 +1073,7 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
     }
 }
 
-fn json_decode_value(src: &str) -> Result<Value, LangError> {
+pub(crate) fn json_decode_value(src: &str) -> Result<Value, LangError> {
     crate::json_numbers::decode(src, false)
 }
 
@@ -1177,6 +1209,9 @@ pub(crate) fn catchable_message(err: &LangError) -> Option<String> {
     match err {
         // A broken contract line is a fault in the program: no handler takes it.
         LangError::RuntimeError(msg) if crate::error::contract_message(msg) => None,
+        // The host of a tool run stopped it (a limit, a change outside the approved plan):
+        // the program does not go on past that.
+        LangError::RuntimeError(msg) if msg.starts_with(crate::tools::STOPPED) => None,
         LangError::RuntimeError(msg) | LangError::Raised(msg) => Some(msg.clone()),
         LangError::DimensionMismatch { .. } | LangError::UnknownSymbol(_) => Some(err.to_string()),
         LangError::SecretLeak(_)

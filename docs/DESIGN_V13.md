@@ -1,181 +1,166 @@
-# Ahsare 0.4, thirteenth round: `ahsare run` answers from the built program
+# Ahsare 0.4, thirteenth round: tool scripts, or one program in place of a hundred tool calls
 
-> **Türkçe özet:** Bu tur tek bir komutla ilgili: `ahsare run`. On ikinci turda derlenen programlar Python'un çok önüne geçti, ama o hıza ulaşmak için önce `ahsare build`, sonra çıkan dosyayı çalıştırmak gerekiyordu. Artık gerekmiyor.
-> - **Ne değişti.** `ahsare run program.ahs` komutu aynı kaldı; yeni bir komut ya da ayar öğrenmek gerekmiyor. Program bir süre çalışıyorsa arka planda derlenir ve derlenmiş hali saklanır. Aynı program bir daha çalıştırıldığında yanıtı derlenmiş hali verir.
-> - **Ne zaman derlenir.** Yorumlayıcıda 100 milisaniyeyi geçen program o çalıştırma sırasında, 20 ile 100 milisaniye arası süren program değişmeden ikinci kez çalıştırıldığında derlenir. Daha kısa süren program hiç derlenmez; derleyiciyle hiç karşılaşmaz.
-> - **İlk çalıştırma yavaşlamaz.** Yorumlayıcı hemen başlar, derleme ikinci bir işlem olarak yanında yürür. Uzun bir programda derlenmiş hali yorumlayıcıdan önce bitirirse o gösterilir: yorumlayıcıda 3,4 saniye süren bir program ilk çalıştırmada 0,7, sonrakilerde 0,16 saniyede bitti.
-> - **Çıktı aynı.** Derlenmiş program ancak hatasız bittiğinde gösterilir. Hata ile biterse hiçbir çıktısı gösterilmez, programı yorumlayıcı çalıştırır ve on birinci turun hata raporu (`= here`, `= fix`) aynen basılır. Bu yüzden dosyaya yazan program (`file_write`) kendiliğinden derlenmiş haline verilmez: iki kez yazmış olurdu.
-> - **clang yoksa** ya da program derlenemiyorsa (`secret`, `view`/`route`, `table_*`) komut eskisi gibi yorumlayıcıyla çalışır; hiçbir ileti basmaz.
-> - **Ölçüm.** On bir döngü programında saklanan hali Python'dan 3,7 ila 51 kat, yorumlayıcıdan 1,9 ila 14 kat hızlı (tablo aşağıda). İlk çalıştırma yorumlayıcının süresinde. Saklanan program hata ile biterse iki kez çalışmış olur; bu, ölçülen örnekte yüzde 2 ila 17 daha uzun sürdü. Birkaç milisaniyelik küçük programlarda kazanç yok, kayıp da yok: altı görev programının beşi hiç derlenmedi.
-> - **Seçenekler.** `--interp` yalnız yorumlayıcı, `--native` şimdi derle ve yalnız derlenmiş hali çalıştır, `AHSARE_NATIVE=0` her çalıştırmada yorumlayıcı, `ahsare cache` saklananları gösterir, `ahsare cache clear` siler.
-> - **Yolda bulunup düzeltilenler.** Varsayılan komut artık derlenmiş programın yorumlayıcıyla her durumda aynı davranmasına dayanıyor; bu yüzden iki motor binlerce programda karşılaştırıldı ve bu turdan eski sekiz fark giderildi. Yedisi derlenmiş programdaydı: `ana` adlı ya da adı `main` olmayan giriş işlevi çağrılmıyordu, `Return value:` satırı basılmıyordu, bildirilmiş bir değişken satırından önce bir işlevden okununca hata yerine 0 okunuyordu, 40 MB'lık metin sınırı `try` ile yakalanabiliyordu, `join` ve `.replace()` sınırları başka yerde ve başka sözcüklerle duruyordu, `1 ** 1e308` bitmiyordu, `int(1e308)` hatası sayıyı söylemiyordu. Biri yorumlayıcıdaydı: sıralanamayan bir listede `xs.sort()` hata verirken listeyi boşaltıyordu.
-> - **Yarıda kesilen çalıştırma.** `ahsare run` dışarıdan durdurulursa (süre sınırı, kapanan terminal) başlattığı derlenmiş program da kendini bitirir; arkada çalışan bir şey kalmaz.
+> **Türkçe özet:** Bu tur yapay zekânın program yazmasıyla değil, iş yapmasıyla ilgili.
+> - **Önce ölçüm.** Yapay zekânın kendi yazdığı programlarda Ahsare Python'dan kısa çıkmıyor (9 işte Python'un 0,89 ile 1,17 katı token). README'deki "yüzde 31 daha az token" elle yazılmış küçük örnekler için doğru, modelin yazdığı programlar için değil. Onarım işlerinde Python'un yarı adımda bitirmesi de dilden değil: iki tarafta da hatalar okuyarak bulunuyor, Python tarafı bütün düzeltmeleri tek komutla uyguluyor. Yani tek başına program yazmada dilin kapatacağı büyük bir açık yok.
+> - **Tokenın gittiği yer.** Bir yapay zekâ iş yaparken araç çağırır (müşteri listesi, sipariş, kayıt kapatma). Her çağrı bir gidiş geliştir ve sonucu olduğu gibi modelin önüne düşer. Yüz çağrı gereken işte yüz gidiş geliş olur.
+> - **Özellik.** Betik artık araçları işlev gibi çağırıyor: `tool("sunucu.araç", {"anahtar": değer})`. Döngü, süzme ve toplama betiğin içinde yapılıyor, modele yalnızca betiğin yazdırdığı dönüyor. `ahsare mcp --tools dosya.json` komutu, bir yapay zekâ istemcisine (Claude Code, Cursor) bağlı bütün araç sunucularının önüne geçip onların yerine iki araç gösteriyor: araçları listeleyen ve betik çalıştıran.
+> - **Ölçülen kazanç.** Uydurma bir arka ofiste (14 araç), aynı modelle, 22 oturum, hepsi doğru sonuç verdi. 203 araç çağrısı gereken işte tek tek çağırmak 205 adım, 178 saniye ve boş oturumun üstüne 73.000 token tuttu; Ahsare betiğiyle 6 adım, 22 saniye, 7.800 token. Küçük üç işte (9 ile 52 çağrı) token yarıya ile üçte bire indi.
+> - **Python'a karşı.** Aynı araçları çağıran bir Python betiği aynı kazancı sağlıyor. Token ve adımda Ahsare Python ile aynı düzeyde, küçük işlerde 1.000 ile 2.000 token geride. Burada Python'a fark atılmadı.
+> - **Python'da olmayan.** Güvenlik dilin içinde: betiğin dosyası, ağı ve başlatabileceği süreç yok, dışarıya tek kapısı `tool`. Yazılı araç ve parametre adları betik çalışmadan önce araçlarla karşılaştırılıyor. Bir şeyi değiştiren araç ilk çalıştırmada yalnızca planlanıyor; ikinci çalıştırma onaylanan listeyi harfi harfine uyguluyor ve listeden sapan ilk çağrıda duruyor. Çağrı sayısı, süre ve çıktı boyu sınırlı. Bunun için kap (container) gerekmiyor, tek dosyalık `ahsare` yetiyor.
+> - **Fikir yeni değil.** Modelin araçlarını kodla çağırması Cloudflare (JavaScript) ve Anthropic (Python) tarafından duyuruldu. Yeni olan, güvenlik sınırlarının dilin kendisinde olması.
+> - **Yanında gelen iki düzeltme.** Deneme oturumlarının altısından beşi `page = 1` satırında takıldı, çünkü `page` ayrılmış bir sözcüktü. Artık `page`, `view`, `route` ve `model` bildirim başı dışında sıradan ad. Bir de `[.. for k, v in sözlük]` artık çalışıyor.
+> - **Eksik kalan.** Yalnız komutla başlatılan (stdio) sunucular destekleniyor, ağ üzerinden bağlananlar değil. Betiğin kullandığı bellek sınırlı değil. Geçit her betik için ayrı süreç başlatıyor. Deneme tek modelle ve uydurma veriyle yapıldı.
 
 Not released yet: in `main` after 0.4.0-alpha.8.
 
-## Why
+## What was measured first
 
-The twelfth round made built programs fast: 3.6 to 83 times ahead of CPython on the eleven loop programs. But the speed stood behind a second step. `ahsare run file.ahs` was the interpreter, and to get the fast program a person had to know about `ahsare build file.ahs -o out`, wait for it, and run `./out`. Somebody who tries the language types `ahsare run` and meets the interpreter's speed; an agent that writes a program and runs it does the same. The speed has to be in the command people already use.
+The round started from a question, not from a feature: where does Ahsare stand against Python on what a model pays for (tokens, steps) when it writes and repairs programs?
 
-## What `ahsare run` does now
+**Source tokens of programs a model wrote.** The token benchmark in this repository compares hand-written, idiomatic solutions of 28 small tasks, and there Ahsare needs 0.69 of Python's tokens. The earlier agent trials left programs that models wrote for the same task in both languages, from the one-page reference. Counted with `o200k_base`, comment lines dropped:
 
-The command line did not change. What happens behind it:
+| Task set | Python | Ahsare, newest build | Ahsare, build before |
+| :--- | ---: | ---: | ---: |
+| Three hard tasks (depot, calc, rooms; eleventh round) | 4913 | 5179 (1.05x) | 4359 (0.89x) |
+| Six tasks (fifth round) | 3239 | 3415 (1.05x) | 3800 (1.17x) |
 
-1. **A built program for exactly this text is kept:** it runs, and what it printed is shown.
-2. **Nothing is kept yet:** the interpreter starts at once, as before.
-   - If the program is still running after 100 ms, it is worth building. A second process (`ahsare` itself) builds it into the cache while the interpreter goes on. When the build is done, the built program is started beside the interpreter. Whichever of the two finishes first is shown; the other is stopped.
-   - If the program ends before that but took more than 20 ms, a note is left. The next run of the same text starts the build at once.
-   - If it ends sooner than 20 ms, nothing happens at all. Not even the cache directory is created.
-3. **A kept program that is still running after a second** gets the interpreter started beside it, and again the first of the two to finish is shown. A built program is expected to be the faster one by far; should one ever not be, the command does not depend on it.
-4. **The built program is shown only when it ended without an error.** When it ends any other way (a runtime error, a limit, a crash), nothing it printed is shown and the interpreter's result is printed: its lines, then the error report of the eleventh round with `= here`, `= called from` and `= fix`.
-5. **No C compiler, or a program `ahsare build` refuses:** the interpreter answers, silently. A program that cannot be built is remembered, so it is not tried again on every run; a machine without `clang` is asked again after ten minutes.
+A model writes Python in Ahsare: the same loops and the same names. The short forms that make the hand-written programs short are rarely chosen. So 0.69 is a property of the language's idiom, and what a model writes from one page is about as long as its Python.
 
-So nobody chooses an engine, and nobody waits for a build: the first run of a program takes what it took before, and a program that is run again runs at the built speed.
+**What a session costs.** Every Ahsare session carries the reference (3,090 tokens). In the eleventh round's trial, Python sessions used about 18,500 tokens above an empty session and Ahsare sessions 24,000 to 27,000.
 
-### Why the default, and not a flag
+**Why repair took Ahsare twice the steps.** Four sessions repeated two repair tasks of the eleventh round and listed every step with its reason. In both languages the faults were found by reading the program beside the task text. The Python sessions then applied every fix in one step (a script that rewrites the file, then the cases): 5 and 6 steps. The Ahsare sessions made one edit per fault, kept a backup and ran more edge inputs: 10 and 14 steps. The gap is how edits were applied under that trial's rules, not difficulty with the language.
 
-`ahsare run --native` as the only way in would have been the second step again, spelled differently. The aim was that speed is what a person meets first.
+The conclusion that shaped the round: for a self-contained program, the language is not what limits a current model, and its source is five to ten percent of what the session costs. The tokens go elsewhere.
 
-Three things had to hold before the default could change, and the design follows from them:
+## Where the tokens go
 
-- **The first run must not get slower.** Building first and then running costs 0.1 to 0.9 s before the first line of output (more for long programs). For a program that takes 5 ms that is a hundred times its run time, and an agent that edits and re-runs a program pays it on every edit. So the interpreter always starts first, and a build happens beside it, never before it.
-- **A short program must never cost a build.** A test harness runs thousands of small programs once each. With a build per run it would start thousands of C compilers. Hence the two thresholds, and one more guard: at most one background build per two processors at a time.
-- **The output must be the same, errors included.** See the next section.
+A model that does work through tools (an MCP client with servers attached) pays for a tool call twice. The call is a round trip of its own, and the whole result enters the model's context and is paid for again on every later step. A task that needs two hundred calls is two hundred round trips, whatever the model does with the results. And every tool's JSON description sits in the context from the first step on.
 
-### Why the output is the same
+The known answer is to let the model write a program that makes the calls, so that only the program's output returns. Cloudflare's Code Mode does it with JavaScript in V8 isolates; Anthropic's code execution with MCP does it with Python in a sandbox. Both need a second system to make model-written code safe to run.
 
-Both engines keep what a program prints until it ends (the interpreter always has). That is what makes the hand-over possible at all: nothing has been shown when the choice is made.
+Ahsare already had what such a program needs from its language: capabilities a function must declare, values that cannot be printed, hard limits on loops and calls, an interpreter with two doors to the outside (the file built-ins), a start in two milliseconds, one binary. What was missing was the call itself.
 
-A built program that ends without an error prints what the interpreter prints; that is the work of the twelfth round and its tests. What this round adds is the rule for everything else: **a built program that does not end cleanly is never shown.** Its output is thrown away and the interpreter runs the program. A built program prints only the `error:` line; the interpreter's report says which values were on the failing line and what to change, and that report is what a person or an agent needs. With this rule a failing program reads the same, byte for byte, whichever engine ran first.
+## What is added
 
-The rule has a price, and two conditions.
+### In the language
 
-- **The price:** a kept program that fails runs twice, once built and once on the interpreter. The built run is the short one, so a failing program takes at most about a tenth longer than before (measured below).
-- **Nothing may be left behind by the run that is thrown away.** The only lasting effect a program can have is `file_write`. A program that calls it anywhere is not handed over; it stays on the interpreter, as before. (`file_read` is fine.) `--native` runs such a program built, if asked.
-- **A clean end of the built program must be a clean end on the interpreter.** The interpreter has one limit the built program lacks, evaluation nesting (20000 active evaluations, reachable only by recursion close to the call limit with deeply nested expressions in each call). `native_run.rs` bounds it before the build: with the deepest nesting of any body as `d`, a program is handed over only when `(d + 3) * 1001 < 20000`, that is, when no function nests deeper than 16 levels. A test asks the interpreter the same question for fifteen shapes of recursion, and 1860 programs written to sit on that limit were compared (below).
+```text
+fn paid_total(customer) uses Tools:
+    orders = tool("shop.list_orders", {"customer": customer, "status": "paid"})
+    return [o["total"] for o in orders].sum
 
-### What had to be put right in built programs
+fn main() uses Tools:
+    for c in tool("shop.list_customers", {"city": "Izmir"}):
+        print(c["name"], paid_total(c["id"]))
+```
 
-The default now rests on built programs agreeing with the interpreter in every case, so the cases where they did not had to go. All of them are older than this round; the first four were known or found while the command was written, the last four by comparing the edge programs of the ninth round on both engines.
+- `tool(name, args)` calls a tool of the host and gives its result as Ahsare values: JSON objects are maps, arrays lists, `null` is `()`. `args` is a map; `tool(name)` passes none.
+- The capability is `TOOLS` (`uses Tools`, Turkish `yetki ARAÇLAR`). Like `FS`, a function that calls `tool`, or calls a function that does, declares it; code outside functions needs nothing.
+- A call that fails (the tool reports an error, a name that does not exist at run time, a bad argument) is an ordinary error: `tool(..) else fallback` or `try`. When the host stops the run (the call limit, a change that is refused or not in the approved plan, no host at all), the message starts with `Tool run stopped` and neither `else` nor `try` takes it.
+- A secret cannot be an argument (checked before the run where the types show it, at the call otherwise).
+- A line that is only a `tool(..)` call prints nothing, like the other effects.
+- Only the interpreter runs `tool`. The JIT hands such a program back and `ahsare build` refuses it by name.
+- A program that has its own function named `tool` keeps it: the built-in gives way.
 
-1. **The entry function.** `ahsare run` calls `ana` if there is one, else `main`, else the first function when it takes no argument and nothing was printed. The typed C backend (whole-number programs) called `main` and nothing else: a program whose only function was `fn first(): print(7)` printed `7` on the interpreter and nothing when built. Such programs now take the dynamic backend, which follows the interpreter's rule.
-2. **`Return value: ...`.** The interpreter prints the entry function's result as a last line; a built program never did. It prints that line now when the command that starts it sets `AHSARE_SHOW_RETURN=1`, which `ahsare run` does. Run by its own name, a built program prints what it always printed.
-3. **A declared name read before its line.** `var first = peek()` above `var later = 5`, where `peek` reads `later`: the interpreter stops with ``unknown symbol `later` ``, a built program read 0 (and did not compile at all when the value was a `Float`). It now stops with the interpreter's error. This was the second "difference that remains" of the twelfth round.
-4. **The text length limit.** A built program stops at a text of 40,000,000 bytes (`String too long`); the interpreter has no such limit. The error could be caught by `try`, and a program that caught it went on to print something the interpreter never prints. No handler takes it any more: the built program ends, and `ahsare run` gives the program to the interpreter. Found by a random program that doubles a text inside a `try`. This was the first "difference that remains" of the twelfth round; the limit is still there, but it no longer shows.
-5. **The limits of `join` and `.replace()`.** The interpreter stops a `join` at 10,000,000 bytes and a `.replace()` at 10,000,000 characters (`` `join` would build N elements (limit 10000000)``). A built program stopped a `join` only at 40,000,000 bytes, and worded both differently (`` `join` result too long``). Both are the interpreter's limits and words now.
-6. **A power that did not end.** `1 ** 1e308` is computed through a product that is not a number. The interpreter turns that into 0 when it becomes a whole number (Rust's rule) and stops with its error; C leaves the conversion to the processor, which gave the smallest `Int`, and the loop that scales the result by that many powers of two did not end in any useful time. The built program now converts as the interpreter does.
-7. **`int` of a Float that fits no Int.** `int(1e308)` stops with `Cannot convert 1000...000 to Int` on the interpreter; a built program said `Cannot convert float to Int`. It names the number now, written as `print` writes it.
-8. **In the interpreter: a failed `xs.sort()` emptied the list.** `[1.5, true].sort()` stops with `` `sort` cannot order Float and Bool values``, and a `try` around it found the list empty afterwards; a built program kept the list. The list was taken out before the question whether it can be ordered was asked. It is asked first now. This is the one change to the interpreter in this round, and the one case where an existing program prints something else than before (it has to catch that error and look at the list again).
+The crate does not carry a call out by itself. A host installs a function with `ahsare_lang::set_tool_host`; arguments and result cross as JSON text. `ahsare_lang::set_file_access(false)` makes the file built-ins fail, and `ahsare_lang::tool_call_sites(source)` gives every `tool(..)` call of a program with its line, its name when written out and its argument keys and kinds, without running anything.
 
-### A run that is stopped from outside
+### In the command
 
-Before this round, stopping `ahsare run` (a harness with a time limit kills it, a terminal closes) stopped the program, because the program ran inside it. A built program is a process of its own and would go on computing for nobody; two nested loops can do that for hours. So `ahsare run` tells the built program its own process id (`AHSARE_PARENT_PID`), and a built program that is told one ends itself as soon as that process is gone: a small thread asks ten times a second on Linux and macOS and waits on the process on Windows. Run by its own name, a built program starts no such thread.
+**A tools file** is what MCP clients already read:
 
-## The cache
+```json
+{"mcpServers": {"shop": {"command": "ahsare", "args": ["mcp", "--demo"]}},
+ "ahsare": {"max_calls": 500, "writes": "plan"}}
+```
 
-- **Where:** `~/.cache/ahsare/run` on Linux (or `$XDG_CACHE_HOME`), `~/Library/Caches/ahsare/run` on macOS, `%LOCALAPPDATA%\ahsare\run` on Windows. `AHSARE_CACHE_DIR` moves it. The directory is created for the user alone.
-- **What names an entry:** the program's text with everything it imports, whether contract lines are checked, and the `ahsare` executable itself (version, commit, size and time of the file). A changed program is another program; a new `ahsare` never runs what an old one built.
-- **How big:** at most 300 programs and 512 MB, the oldest go first. A built loop program is 20 to 120 KB.
-- **`ahsare cache`** says where it is and how many programs it holds; **`ahsare cache clear`** empties it.
-- A build is written under a temporary name and renamed when it is complete, so a run never starts half a program. Two runs of the same program at the same time build it once.
+A server may carry an `ahsare` entry of its own: `allow` (name patterns a script may call), `reads` (tools that only read although the server does not say so) and `changes` (tools that change something although the server marks them as reads). Only servers started by a command (stdio) are supported.
 
-## Options
+- `ahsare tools tools.json` lists the tools the way a script calls them, one line each: `shop.list_orders {customer: String, status?: "paid"|"open"|"refunded"}  # Lists the orders of one customer.` Words after the file keep the tools that have them in name or description, and a few matches are shown in full. `ahsare tools --guide` prints one screen on writing a tool script; its program is run by the tests.
+- `ahsare run --tools tools.json script.ahs` starts the servers the script names, compares every written-out call with the tools (unknown tool, unknown or missing argument, wrong kind of value: all at once, each with the closest name and the tool's signature) and only then runs. `AHSARE_TOOLS` names the file when the option is absent.
+- **Changes are planned first.** A tool is a read when its server marks it `readOnlyHint` or the tools file lists it; any other tool changes something. By default a call of such a tool is written down and answers `()`. `--plan plan.json` saves the list with a hash of the script; `--apply plan.json` runs the script again and carries out the changes, each of which must equal the plan's next entry, or the run stops there. `--writes allow` makes changes at once and `--writes deny` stops at the first.
+- `--sandbox` switches the file built-ins and imports off.
+- `ahsare mcp --tools tools.json` is the **gateway**: an MCP server with two tools. `ahsare_tools` returns the guide and the list. `ahsare_run` takes a script, checks it, runs it in a process of its own (`--sandbox`, empty environment, time limit) and returns what it printed, cut at a size limit, with one line about the run. Planned changes come back as a numbered list with a plan id; a second call with the same code and `apply` carries them out. The servers stay up between scripts.
+- `ahsare mcp --demo` is a small made-up shop server, so that all of this can be tried, and is tested, without another server.
 
-| | |
-| :--- | :--- |
-| `ahsare run file.ahs` | as described above |
-| `ahsare run --interp file.ahs` | the interpreter, whatever is kept |
-| `ahsare run --native file.ahs` | build now if needed (waiting for it), then run the built program and nothing else: its output as it comes, its one `error:` line. Fails with the reason when the program cannot be built. Also runs a program that writes files. |
-| `AHSARE_NATIVE=0` | every `ahsare run` is the interpreter (for a harness that times or tests the interpreter) |
-| `AHSARE_NATIVE=eager` | build before the first run instead of beside it (for tests of this feature) |
-| `AHSARE_RUN_TRACE=1` | one line on stderr saying which engine answered and why |
-| `--jit`, `--caught` | unchanged; `--caught` reports what a `try` took, which only the interpreter knows, so it implies the interpreter |
+### With an MCP client
 
-`ahsare verify --engine interpreter`, `scripts/native_equivalence.py`, `bench/loops/time.py` and `web/test.mjs` mean the interpreter when they say `ahsare run`; they now ask for it (`--interp` or `AHSARE_NATIVE=0`).
+Put the servers a model should reach into one tools file and give the client the gateway in their place:
 
-## Measurements
+```json
+{"mcpServers": {"tools": {"command": "ahsare", "args": ["mcp", "--tools", "/path/to/tools.json"]}}}
+```
 
-One Linux x86-64 machine, 4 cores, clang 18.1.3, CPython 3.13.18, a release build made on that machine. Whole process, wall clock, median of fifteen repetitions (three passes of five). Reproduce a pass with `python3 bench/loops/time_run.py target/release/ahsare 5`; it fails when a run prints something else than the interpreter.
+The model then sees `ahsare_tools` and `ahsare_run`. The client's own question before a tool call still stands: the first `ahsare_run` of a script that changes something returns the plan, and the call that applies it names the plan's id.
 
-Each repetition starts from an empty cache and runs `ahsare run` four times; between the runs the background build is waited for, and that wait is not counted.
+### Two changes that came from watching sessions
 
-| Program | Python | Interpreter | Run 1 | Run 2 | Run 3 | Kept | Kept vs Python | `build` + built |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bubble` | 373 ms | 143 ms | 125 ms | 19 ms | 20 ms | 20 ms | 19x | 574 + 15 ms |
-| `calls` | 197 ms | 73 ms | 76 ms | 74 ms | 11 ms | 11 ms | 17x | 116 + 7 ms |
-| `collatz` | 1452 ms | 403 ms | 242 ms | 29 ms | 31 ms | 28 ms | 51x | 115 + 23 ms |
-| `fib` | 114 ms | 95 ms | 86 ms | 92 ms | 15 ms | 15 ms | 7.5x | 109 + 10 ms |
-| `mandel` | 270 ms | 98 ms | 96 ms | 84 ms | 9 ms | 9 ms | 31x | 210 + 4 ms |
-| `matmul` | 254 ms | 90 ms | 90 ms | 78 ms | 17 ms | 18 ms | 14x | 859 + 14 ms |
-| `records` | 92 ms | 69 ms | 76 ms | 71 ms | 14 ms | 15 ms | 6.0x | 800 + 10 ms |
-| `sieve` | 910 ms | 562 ms | 563 ms | 126 ms | 128 ms | 141 ms | 6.5x | 393 + 130 ms |
-| `strings` | 153 ms | 94 ms | 98 ms | 86 ms | 41 ms | 39 ms | 3.9x | 518 + 31 ms |
-| `sumloop` | 419 ms | 119 ms | 121 ms | 10 ms | 10 ms | 10 ms | 42x | 106 + 5 ms |
-| `wordcount` | 160 ms | 84 ms | 83 ms | 88 ms | 54 ms | 44 ms | 3.7x | 796 + 36 ms |
+- `page`, `view`, `route` and `model` were reserved, and `page = 1` failed with `Expected view/page title or name, found Eq`. Five of the first six Ahsare sessions of the trial wrote exactly that line (the tools return pages). These words now open a declaration only as the first word of a line with the declared name after them; everywhere else they are names. The Turkish spellings follow the same rule.
+- `[.. for k, v in m]` now loops over a map's keys and values, as the `for` statement did. It was an error (`Cannot unpack a String value into 2 names`).
 
-"Kept" is the fourth run. "`build` + built" is `ahsare build` alone, then the executable it makes run by its own name.
+## What it does not change
 
-Read plainly:
+Every program that ran before runs as before. Compared old against new with `AHSARE_PLAIN_ERRORS=1` (numbers under "Checks" below). The only programs that behave differently are ones that failed before: a program that used `page`, `view`, `route` or `model` as a name, a comprehension with two names over a map, and a call of an undefined function named `tool` (the message is another one now).
 
-- **Run 1 is the interpreter's time:** between 0.87 and 1.11 of it for ten of the eleven programs, which is the spread of this measurement (the interpreter's own column moved that much between passes). For the programs that pass 100 ms a C compiler works beside the interpreter on another processor; on this machine that did not show. On `collatz` the built program was ready early enough to overtake the interpreter, so even the first run is shorter (242 ms against 403).
-- **Run 2:** the four programs that passed 100 ms on the first run are kept and fast. The other seven took 70 to 100 ms; their build starts now, beside this run, and the interpreter still finishes first.
-- **From run 3 on every program is kept.** Against Python: 3.7 times ahead at the least (`wordcount`), 51 times at the most (`collatz`). Against the interpreter: 1.9 times (`wordcount`) to 14 times (`collatz`).
-- **The command costs 4 to 5 ms on top of the built program** run by its own name for eight of the programs, and 8 to 11 ms for `sieve`, `strings` and `wordcount` (the last column shows the built program's own time after the plus sign): starting `ahsare`, reading and hashing the program, starting the built program and passing its output on. On a program that takes 5 ms built that is half of the total; it is why a program of a few milliseconds is never built.
-- **The two steps the command replaces** cost 0.1 to 0.9 s for the build alone. Nobody waits for that any more: it happens beside a run that would have taken place anyway.
+## The trial
 
-A longer program shows the first run best (a loop of 120 million `Float` additions, `bench/loops/time_run.py` with the file):
+`bench/toolscripts` holds a made-up back office as an MCP server (240 customers, 1084 orders, 368 tickets, 14 tools, results in pages of 25), four tasks with their answers, and the scripts that make the workspaces and score the sessions. Three ways to do each task, one model (the same as in the earlier rounds), a fresh session each:
 
-| Program | Python | Interpreter | Run 1 | Run 2 | Kept | `build` + built |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bench/run/long.ahs` | 5671 ms | 3438 ms | 673 ms | 155 ms | 160 ms | 415 + 185 ms |
+- **direct**: the session calls the tools one at a time, as an MCP client lets a model do (here: one command per call, no scripts, no pipes; several calls may be sent in one step);
+- **Python**: the session writes a Python script that calls the tools as functions of a module and reads only what the script prints;
+- **Ahsare**: the session writes an Ahsare tool script from the guide (about 800 tokens) and the tool list, and for the task that changes something, plans and then applies.
 
-The first run is five times shorter than the interpreter's, because the built program overtakes it 0.1 s plus the build time after the start. (Median of five.)
+All 22 sessions gave the right answer, and the three ways made the same five changes in the task that closes tickets. Tokens are the session's total; an empty session is 141,846, and "above empty" subtracts that.
 
-The six task programs of the agent trial read a small file and end in 3 to 10 ms a case, except `primes`. One pass is all hidden cases of a task, one process each; pass 1 starts from an empty cache:
+| Task (tool calls it needs) | Way | Agent steps | Seconds | Tokens above empty |
+| :--- | :--- | ---: | ---: | ---: |
+| quarter (203) | direct | 205 | 178 | 73,222 |
+| | Python | 4 | 21 | 7,892 |
+| | Ahsare | 6 | 22 | 7,809 |
+| kitchen (52) | direct | 54 | 54 | 25,159 |
+| | Python, 2 sessions | 4, 4 | 20, 19 | 6,450, 6,323 |
+| | Ahsare, 3 sessions | 7, 6, 6 | 23, 22, 20 | 8,120, 8,326, 7,661 |
+| top (27) | direct | 29 | 40 | 16,763 |
+| | Python, 2 sessions | 4, 5 | 18, 17 | 6,079, 6,140 |
+| | Ahsare, 3 sessions | 7, 8, 7 | 20, 26, 24 | 7,806, 8,259, 7,988 |
+| close (9 by the shortest route, 5 changes) | direct | 11 | 22 | 15,158 |
+| | Python, 2 sessions | 4, 5 | 19, 22 | 6,705, 9,014 |
+| | Ahsare, 3 sessions | 9, 6, 8 | 33, 27, 34 | 8,615, 7,716, 8,548 |
 
-| Task | Cases | Python | Interpreter | `ahsare run`, pass 1 | pass 2 |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| maze | 11 | 324 ms | 102 ms | 117 ms | 93 ms |
-| leaderboard | 10 | 379 ms | 47 ms | 46 ms | 46 ms |
-| calc | 13 | 263 ms | 81 ms | 85 ms | 78 ms |
-| primes | 13 | 504 ms | 683 ms | 721 ms | 213 ms |
-| inventory | 12 | 215 ms | 61 ms | 59 ms | 64 ms |
-| build order | 13 | 386 ms | 81 ms | 85 ms | 95 ms |
+The third Ahsare session of each small task ran after the two language changes above; the first two ran before them.
 
-Sums over the cases, median of five passes; all 72 cases print the expected text on every path.
+What the numbers say:
 
-Five of the six are too short to be built, and for them the command costs what the interpreter costs: no gain, no loss. `primes` (about 55 ms a case) is built during the first pass, which costs that pass about a twentieth, and is answered by the built program in every case of the second: 213 ms against the interpreter's 683 and Python's 504. It was the one task where the interpreter is behind Python.
+- Against direct calls the saving grows with the work: a third to a half of the tokens on the small tasks, a ninth on the large one, and 205 steps became 6. A script's cost does not depend on how many calls it makes; a direct session's does.
+- Against Python scripts there is no saving. The two are level on the large task; on the small ones Ahsare is 1,000 to 2,000 tokens and one to three steps behind. About 800 tokens of that is the guide, which a Python session does not need; the rest is an extra run or two (a reserved word before the fix, and the plan-then-apply pair, which is a step Python does not take because it makes changes at once).
+- The token figure understates the direct way: it is what the session held at its end, and a client pays for the held context again on every step. That was not measured here.
+- One model, one made-up system, one to three sessions per cell: the size of the effect is clear, the second digit is not.
 
-A kept program that fails (`bench/run/long_fails.ahs`, the same loop with an index error at its end; interpreter 2156 ms): `ahsare run` took 2.2 to 2.5 s, the built run (0.1 s) and then the interpreter's. Its first run, with nothing kept, took the interpreter's time (2157 ms).
+What Ahsare has that the Python way does not is not in this table: the script cannot open a file, a socket or a process; a wrong tool or argument name stops it before the first call; changes wait for an approval that fixes them exactly; and nothing but the `ahsare` binary is needed to run model-written code this way.
 
-The interpreter's loop was not touched (its one change is the `sort` of point 8). Because code placement has moved its speed before, instructions were counted (`valgrind --tool=callgrind`) on the eleven programs, `main` before this round against this round: the new command executes between 0.99998 and 1.00002 times the instructions of the old one on every program (a few thousand more for the new start of the command).
+## Checks
 
-## What was checked
+Old build (`main` before this round) against new, same machine, `AHSARE_PLAIN_ERRORS=1`, stdout, stderr and exit status compared:
 
-- **The crate's tests** with the native tests required (`AHSARE_REQUIRE_CLANG=1 cargo test -p ahsare-lang`): all 287 passed. New there: twenty-three programs for the entry function, the `Return value` line, declared names and the differences listed above (each built by `ahsare build`'s own choice of backend, run as `ahsare run` runs it and as a person runs it by name, under AddressSanitizer and UndefinedBehaviorSanitizer on Linux); the text limit inside a `try`; the nesting bound.
-- **Fourteen tests through the real command** (`crates/ahsare-cli/tests/run_native_cli.rs`): the built program answers and prints the same; an error is the interpreter's report on every path; thirteen kinds of ending compared on both paths; a program that writes a file writes it once; a program that cannot be built; no C compiler on the machine (this one needs no clang); a short program leaves nothing behind; a long one is built beside its run; a kept program replaced by one that fails, one that complains and one that never ends is never shown; a built program ends when the command that started it is killed; the flags; `--no-contracts` is another program; a changed import is another program; the cache command.
-- **`scripts/native_equivalence.py`** (56 programs): 54 matched, 2 not compiled, 0 mismatched, as before.
-- **Old command against new, three ways** (`ahsare run` of `main` before this round; `ahsare run --interp`; `ahsare run` with the program built first). Exit status, stdout and stderr must be the same bytes in all three:
-  - the 81 programs of the repository: 81 the same (69 answered by the built program);
-  - 300 random programs from the generator of the earlier rounds: 299 the same, 1 that does not finish on the interpreter in the time allowed (87 answered by the built program; the others end with an error or are not built, and take the interpreter's path);
-  - 1860 programs written to sit on the nesting limit (every program of the recursion families of `limits3.py`, one in twelve of the rest): 1860 the same; 1783 were refused by the bound and 77 handed over;
-  - the edge programs of the ninth round (3708 programs written to sit on limits and on values of the wrong kind): a first sample of 741 and a batch of 260 found the differences 5 to 8 above. On the final build the first 260 and every second of the rest were compared, 1987 programs: 1978 the same, 8 that do not finish on the interpreter in the time allowed, and one that differs between the old command and the new one on both engines alike, which is the `sort` of point 8 (34 lines of one program).
-- The eleven loop programs and the six task programs print what their Python twins and their expected texts say, on every path timed above.
-- **Not checked here:** macOS and Windows beyond the automatic tests of the pull request (the command tests run there too; the two that replace or kill a process run on Linux and macOS only).
+| Programs | Count | Different |
+| :--- | ---: | ---: |
+| Every `.ahs` file of the repository | 81 | 0 |
+| Random programs | 2000 | 1 (two out-of-memory messages that name another byte count) |
+| Edge programs of the ninth round | 3708 | 0 (5 run out of time on both) |
+| Programs at the nesting, call and loop limits | 14,928 | 0 |
+| Programs that use `page`, `view`, `route`, `model` and their Turkish spellings as names in every statement position, and declare with them in every form | 6975 | 0 of the 1165 the old build treated the same way; the other 5810 were refused by the old build with one of its parse errors and are now read as names |
 
-## What it does not do
+Instructions executed by the eleven loop programs (`valgrind --tool=callgrind`): new over old is 1.0000 on every one (the largest difference is 26,000 of 948 million). The interpreter's loop is untouched: `tool` is one more name among the built-ins the interpreter answers itself.
 
-- **A program run once is not faster,** unless it runs long enough for the built program to overtake the interpreter (roughly: more than the build time plus 100 ms).
-- **A program that writes files** is not handed over. For most programs that write a result file this is the wrong side of safe; lifting it needs the built program to print the interpreter's error report itself, so that no second run is needed.
-- **A kept program that fails** runs twice.
-- **A program with a function nested deeper than 16 levels** stays on the interpreter (the bound is deliberately simple).
-- **Output is shown when the program ends,** as it always was with `ahsare run`. `--native` shows it as it comes.
-- **No clang, no gain.** The machine code still comes from a C compiler. A backend that needs none is the step after this.
-- **Built programs still stop at a 40 MB text;** the interpreter then takes over, so it costs time, not correctness.
-- The cache is not shared between machines and not cleaned by age alone (only by count and size, when a program is built).
+Tests: 291 in the language crate (11 new), 7 new command-line tests that drive `ahsare run --tools`, `ahsare tools` and the gateway against `ahsare mcp --demo`, the browser build's 153 checks. The browser build has the `tool` built-in and no host for it, so a call there stops with the message that names `ahsare run --tools`.
+
+The trial's files are described in `bench/toolscripts/README.md`.
 
 ## Not done
 
-- The interpreter's error report in built programs (would lift the `file_write` rule and the double run of a failing program).
-- A persistent process that keeps `ahsare` and the built programs warm (the 4 to 6 ms of the command).
-- Lists of plain numbers, and a backend without clang: the two items left from the twelfth round.
+- Servers reached over HTTP; only stdio.
+- A memory limit for a script (the gateway survives a script that exhausts memory, the script does not).
+- Running a script inside the gateway's own process: each `ahsare_run` starts a process, which costs a few milliseconds and keeps a hung script from taking the gateway down.
+- The result of a planned change is `()`, so a script that needs what a change returns (a new id) cannot be planned in one piece.
+- Result shapes: a tool rarely declares what it returns, so the list shows a result only when the server gives an output schema; otherwise the description has to say it.
+- `tool` in built programs and in the browser build (the browser has no host to install).
+- A trial with other models, with real servers, and with tasks where a script's first version is wrong in ways only data shows.

@@ -1,4 +1,4 @@
-//! When a built program may answer for the interpreter (docs/DESIGN_V13.md).
+//! When a built program may answer for the interpreter (docs/DESIGN_V14.md).
 //!
 //! `ahsare run` can hand a program to the executable `ahsare build` makes of it and show that
 //! executable's output as its own. It does so only where the two cannot be told apart:

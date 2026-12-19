@@ -1,0 +1,38 @@
+[
+ {
+  "session": "quarter-A1",
+  "task": "quarter",
+  "arm": "A",
+  "answer_ok": true,
+  "changes_ok": true,
+  "tokens": 149655,
+  "agent_steps": 6,
+  "seconds": 21.9,
+  "tool_calls_at_server": 227,
+  "runs": 2
+ },
+ {
+  "session": "quarter-D1",
+  "task": "quarter",
+  "arm": "D",
+  "answer_ok": true,
+  "changes_ok": true,
+  "tokens": 215068,
+  "agent_steps": 205,
+  "seconds": 178.3,
+  "tool_calls_at_server": 203,
+  "runs": 203
+ },
+ {
+  "session": "quarter-P1",
+  "task": "quarter",
+  "arm": "P",
+  "answer_ok": true,
+  "changes_ok": true,
+  "tokens": 149738,
+  "agent_steps": 4,
+  "seconds": 21.3,
+  "tool_calls_at_server": 227,
+  "runs": 2
+ }
+]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What `ahsare run` costs from the first run on (docs/DESIGN_V13.md).
+"""What `ahsare run` costs from the first run on (docs/DESIGN_V14.md).
 
     python3 bench/loops/time_run.py AHSARE [RUNS] [--json FILE] [FILE.ahs ...]
 

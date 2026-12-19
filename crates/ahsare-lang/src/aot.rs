@@ -319,7 +319,7 @@ fn emit_typed_c99(program: &Program, filename: &str) -> Result<Option<String>, L
                 let _ = writeln!(main_body, "    {c_main}();");
             }
             // `ahsare run` shows the entry function's result as a last line. A built program
-            // prints it only when the command that started it asks (docs/DESIGN_V13.md).
+            // prints it only when the command that started it asks (docs/DESIGN_V14.md).
             ret => {
                 let shown = if ret == CType::Bool {
                     "printf(\"Return value: %s\\n\", _ahs_ret ? \"true\" : \"false\")"
@@ -705,7 +705,8 @@ fn validate_expr_subset(expr: &Expr, user_fns: &HashSet<&str>) -> Result<(), Lan
                     | "file_read"
                     | "file_write"
                     | "tensor_t158_bench"
-            ) {
+            ) || (name == "tool" && !user_fns.contains("tool"))
+            {
                 return Err(LangError::RuntimeError(format!(
                     "AOT C99 does not yet support dynamic runtime builtin `{name}`"
                 )));

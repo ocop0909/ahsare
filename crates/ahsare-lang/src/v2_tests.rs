@@ -693,6 +693,7 @@ fn unrecoverable_messages_are_matched_at_their_start() {
         "out of memory",
         "file_read failed for `x`: denied",
         "file_write failed for `x`: denied",
+        "Tool run stopped: the run made 3 tool calls, which is its limit",
         "`lcm` overflowed Int",
         "`repeat` would build 9 elements (limit 8)",
         "`+` would build too many elements",

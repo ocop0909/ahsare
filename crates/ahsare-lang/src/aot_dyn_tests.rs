@@ -625,7 +625,7 @@ fn dynamic_output_embeds_the_case_tables_on_every_platform() {
     assert!(!c.contains("AHSARE_CASE_TABLES"));
 }
 
-/// What `ahsare run` relies on when it lets a built program answer (docs/DESIGN_V13.md): the
+/// What `ahsare run` relies on when it lets a built program answer (docs/DESIGN_V14.md): the
 /// entry function is the one the interpreter picks (`ana`, then `main`, then the first
 /// function when it takes no argument and nothing was printed), its result is printed as
 /// `Return value: ...` when the command asks for it, and a declared name read through a

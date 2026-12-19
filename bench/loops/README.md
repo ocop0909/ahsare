@@ -92,9 +92,9 @@ python3 bench/loops/time.py --native OLD_AHSARE NEW_AHSARE 5 --json out.json   #
 
 Read plainly: the four whole-number programs (`calls`, `collatz`, `fib`, `sumloop`) were already compiled to plain C and did not move. The other seven moved by 2.1 to 214 times; the two largest factors are a fault removed (a whole list or map copied on every write), which had left the built program 25 to 31 times behind the interpreter. Every built program is now ahead of Python, by 3.6 times at the least (text and map work) and 83 times at the most. Building takes about 0.7 s per program and is not in these times. These are builds made on the measuring machine, not a published file.
 
-## `ahsare run` from the first run on, thirteenth round
+## `ahsare run` from the first run on, fourteenth round
 
-Since the thirteenth round `ahsare run` builds a program that runs for a while in the background, keeps the built program and answers from it on later runs ([docs/DESIGN_V13.md](../../docs/DESIGN_V13.md)). This table times the command as a person meets it: four runs in a row, starting from an empty cache. `time.py` still times the interpreter (it sets `AHSARE_NATIVE=0`).
+Since the fourteenth round `ahsare run` builds a program that runs for a while in the background, keeps the built program and answers from it on later runs ([docs/DESIGN_V14.md](../../docs/DESIGN_V14.md)). This table times the command as a person meets it: four runs in a row, starting from an empty cache. `time.py` still times the interpreter (it sets `AHSARE_NATIVE=0`).
 
 ```text
 python3 bench/loops/time_run.py target/release/ahsare 5 --json out.json   # one pass; fails if a run prints something else than the interpreter

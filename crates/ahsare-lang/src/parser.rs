@@ -368,7 +368,14 @@ impl<'a> Parser<'a> {
                 TokenKind::Kw(Keyword::View) => {
                     views.push(self.parse_view_decl()?);
                 }
-                TokenKind::Ident(s) if s == "sayfa" || s == "page" => {
+                // `page "Title":` and `page:` declare a view; `page = 1` is a name like any other.
+                TokenKind::Ident(s)
+                    if (s == "sayfa" || s == "page")
+                        && matches!(
+                            self.peek_n(1),
+                            TokenKind::Ident(_) | TokenKind::Str(_) | TokenKind::Colon
+                        ) =>
+                {
                     views.push(self.parse_view_decl()?);
                 }
                 TokenKind::Kw(Keyword::Route) => {
@@ -1977,7 +1984,15 @@ impl<'a> Parser<'a> {
     fn parse_comp_tail(&mut self, item: Expr, line: usize) -> Result<Expr, LangError> {
         self.advance();
         let vars = self.parse_loop_names()?;
-        let iter = self.parse_expr_no_cond()?;
+        let mut iter = self.parse_expr_no_cond()?;
+        if vars.len() > 1 {
+            // As in a `for` statement, two names over a map are its keys and values.
+            iter = Expr::Call {
+                name: stdlib::PAIRS_FN.to_string(),
+                args: vec![iter],
+                line,
+            };
+        }
         let cond = if self.match_kw(Keyword::If) {
             Some(Box::new(self.parse_expr_no_cond()?))
         } else {
@@ -2815,6 +2830,7 @@ fn parse_capability(name: &str, line: usize) -> Result<CapabilityMask, LangError
         "ACCEL" => Ok(CapabilityMask::ACCEL),
         "QUANTUM" | "KUANTUM" => Ok(CapabilityMask::QUANTUM),
         "MESH" => Ok(CapabilityMask::MESH),
+        "TOOLS" | "TOOL" | "ARAÇLAR" | "ARACLAR" | "ARAÇ" | "ARAC" => Ok(CapabilityMask::TOOLS),
         _ => Err(LangError::ParseError {
             line,
             msg: format!("Unknown capability `{name}`"),

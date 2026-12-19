@@ -1,5 +1,5 @@
 # A program that runs for seconds on the interpreter: `ahsare run` builds it beside the first
-# run and the built program overtakes the interpreter (docs/DESIGN_V13.md).
+# run and the built program overtakes the interpreter (docs/DESIGN_V14.md).
 fn work(n):
     total = 0.0
     for i in 0..n:

@@ -25,8 +25,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES = sorted(name[:-4] for name in os.listdir(HERE) if name.endswith(".ahs"))
 
 
-# `ahsare run` is timed as the interpreter: since the thirteenth round it would otherwise answer
-# from a built program after the first run (docs/DESIGN_V13.md; `time_run.py` times that).
+# `ahsare run` is timed as the interpreter: since the fourteenth round it would otherwise answer
+# from a built program after the first run (docs/DESIGN_V14.md; `time_run.py` times that).
 INTERPRETER = dict(os.environ, AHSARE_NATIVE="0")
 
 

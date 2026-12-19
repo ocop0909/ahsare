@@ -574,6 +574,15 @@ fn lex_with_base_line(
                     }
                     let word: String = chars[start..pos].iter().collect();
                     let kind = match keyword_from_str(&word) {
+                        // `model`, `view` and `route` open a declaration only as the first
+                        // word of a line with a name (or a view's title) after them. Anywhere
+                        // else they are ordinary names: `model = load()`, `route["id"]`.
+                        Some(kw @ (Keyword::Model | Keyword::View | Keyword::Route))
+                            if !(tokens.len() == line_start_tok_count
+                                && declaration_follows(&chars, pos, kw == Keyword::View)) =>
+                        {
+                            TokenKind::Ident(word)
+                        }
                         Some(kw) => TokenKind::Kw(kw),
                         None => TokenKind::Ident(word),
                     };
@@ -627,6 +636,20 @@ fn is_ident_start(ch: char) -> bool {
 
 fn is_ident_continue(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
+}
+
+/// Whether what follows a declaration word (after blanks) can be the declared thing: a name
+/// or a quoted title, and for a view also the `:` of a view without either (`view:`).
+fn declaration_follows(chars: &[char], mut pos: usize, colon_too: bool) -> bool {
+    let blanks = pos;
+    while pos < chars.len() && (chars[pos] == ' ' || chars[pos] == '\t') {
+        pos += 1;
+    }
+    match chars.get(pos) {
+        Some(':') => colon_too,
+        Some(c) => pos > blanks && (is_ident_start(*c) || *c == '"'),
+        None => false,
+    }
 }
 
 fn keyword_from_str(word: &str) -> Option<Keyword> {

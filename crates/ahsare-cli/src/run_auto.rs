@@ -1,5 +1,5 @@
 //! `ahsare run`: the built program answers when it can, the interpreter when it cannot
-//! (docs/DESIGN_V13.md).
+//! (docs/DESIGN_V14.md).
 //!
 //! * A program built before, from exactly this source by exactly this `ahsare`, is in the
 //!   cache: it runs, and what it printed is shown.

@@ -1,5 +1,5 @@
 //! `ahsare run` through the real binary: a built program answers when it can, the interpreter
-//! when it cannot, and the two cannot be told apart by what is printed (docs/DESIGN_V13.md).
+//! when it cannot, and the two cannot be told apart by what is printed (docs/DESIGN_V14.md).
 //!
 //! Every test keeps its built programs in a directory of its own (`AHSARE_CACHE_DIR`) and
 //! reads which engine answered from the line `AHSARE_RUN_TRACE=1` adds to stderr.
