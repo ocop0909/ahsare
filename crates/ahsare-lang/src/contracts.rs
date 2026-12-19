@@ -865,7 +865,7 @@ pub(crate) fn sample_args(f: &FnDecl, count: usize, seed: u64) -> Option<Vec<Vec
                 Value::List(items) if !items.is_empty() => items
                     .iter()
                     .map(|v| match v {
-                        Value::Int(n) => Some(*n),
+                        Value::Int(n) => Some(n),
                         _ => None,
                     })
                     .collect(),

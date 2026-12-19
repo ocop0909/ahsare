@@ -972,9 +972,10 @@ fn outcome(
     name: &str,
 ) -> Option<Result<Vec<String>, String>> {
     match result {
-        Ok(crate::Value::List(items)) => {
-            Some(Ok(items.iter().map(crate::contracts::written).collect()))
-        }
+        Ok(crate::Value::List(items)) => Some(Ok(items
+            .iter()
+            .map(|item| crate::contracts::written(&item))
+            .collect())),
         Ok(_) => None,
         Err(LangError::Raised(m)) => Some(Err(format!("raises {m:?}"))),
         Err(e) => {
