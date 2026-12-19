@@ -139,7 +139,21 @@ What Ahsare has that the Python way does not is not in this table: the script ca
 
 ## Checks
 
-See `bench/toolscripts/README.md` for the trial's files, and the pull request for the comparison of old and new builds on the repository's programs, the random programs, the edge programs and the limit programs, and for the instruction counts of the eleven loop programs.
+Old build (`main` before this round) against new, same machine, `AHSARE_PLAIN_ERRORS=1`, stdout, stderr and exit status compared:
+
+| Programs | Count | Different |
+| :--- | ---: | ---: |
+| Every `.ahs` file of the repository | 81 | 0 |
+| Random programs | 2000 | 1 (two out-of-memory messages that name another byte count) |
+| Edge programs of the ninth round | 3708 | 0 (5 run out of time on both) |
+| Programs at the nesting, call and loop limits | 14,928 | 0 |
+| Programs that use `page`, `view`, `route`, `model` and their Turkish spellings as names in every statement position, and declare with them in every form | 6975 | 0 of the 1165 the old build treated the same way; the other 5810 were refused by the old build with one of its parse errors and are now read as names |
+
+Instructions executed by the eleven loop programs (`valgrind --tool=callgrind`): new over old is 1.0000 on every one (the largest difference is 26,000 of 948 million). The interpreter's loop is untouched: `tool` is one more name among the built-ins the interpreter answers itself.
+
+Tests: 291 in the language crate (11 new), 7 new command-line tests that drive `ahsare run --tools`, `ahsare tools` and the gateway against `ahsare mcp --demo`, the browser build's 153 checks. The browser build has the `tool` built-in and no host for it, so a call there stops with the message that names `ahsare run --tools`.
+
+The trial's files are described in `bench/toolscripts/README.md`.
 
 ## Not done
 
