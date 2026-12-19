@@ -139,6 +139,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("table_count", 1, StaticType::Int, CapabilityMask::PURE);
     reg("file_read", 1, StaticType::Str, CapabilityMask::FS);
     reg("file_write", 2, StaticType::Bool, CapabilityMask::FS);
+    reg("tool", 2, StaticType::Unknown, CapabilityMask::TOOLS);
     reg(
         "tensor_t158_bench",
         3,
@@ -286,8 +287,10 @@ pub fn check_program(program: &Program) -> Result<(), LangError> {
             )));
         }
         // Standard-library names (`len`, `sum`, `str`, ...) may be redefined by the program, as in
-        // Python; the core built-ins may not.
-        if fn_sigs.contains_key(&f.name) && !stdlib::is_stdlib_function(&f.name) {
+        // Python; the core built-ins may not. `tool` came late (docs/DESIGN_V13.md), so a
+        // program that has a function of that name keeps it.
+        if fn_sigs.contains_key(&f.name) && !stdlib::is_stdlib_function(&f.name) && f.name != "tool"
+        {
             return Err(LangError::RuntimeError(format!(
                 "`{}` is a built-in function and cannot be redefined",
                 f.name
@@ -1232,7 +1235,9 @@ impl<'a> Checker<'a> {
                     sig.builtin && matches!(name.as_str(), "min" | "max") && args.len() == 1;
                 // `round(x)` and `round(x, places)`.
                 let round_places = sig.builtin && name == "round" && args.len() == 2;
-                if args.len() != sig.arity && !one_arg_extreme && !round_places {
+                // `tool("name")` and `tool("name", {..})`.
+                let tool_no_args = sig.builtin && name == "tool" && args.len() == 1;
+                if args.len() != sig.arity && !one_arg_extreme && !round_places && !tool_no_args {
                     return Err(LangError::RuntimeError(format!(
                         "Function `{name}` expects {} argument(s), got {}",
                         sig.arity,
@@ -1299,7 +1304,7 @@ impl<'a> Checker<'a> {
                         }
                         Ok(ret_ty)
                     }
-                    "file_read" | "file_write" => {
+                    "file_read" | "file_write" | "tool" => {
                         if arg_tys.iter().any(|t| t.contains_secret()) {
                             return Err(LangError::SecretLeak(format!(
                                 "Cannot pass secret value to `{name}`"

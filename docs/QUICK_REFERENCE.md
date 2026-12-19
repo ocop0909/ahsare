@@ -133,6 +133,12 @@ Functions have no default arguments and are not values. A function that changes 
 - A missing map key is an error: test with `m.contains("k")` or write `m["k"] else default`.
 - `print(a, b)` puts a space between values. An uncaught `raise "message"` prints `error: message` and exits with status 1.
 
+## Tool scripts
+
+- `tool("server.name", {"key": value})` calls a tool of an MCP server and gives its result (maps, lists, numbers, text). The run names the servers: `ahsare run --tools tools.json script.ahs`. `ahsare tools tools.json` lists the tools as one-line signatures and `ahsare tools --guide` prints one screen on writing such a script.
+- Tool names and argument names that are written out are checked against the tools before anything runs. A tool that changes something is only planned (`--plan plan.json`) until a run with `--apply plan.json` carries out exactly that plan. `--sandbox` takes the file built-ins and imports away.
+- A function that calls `tool` says so: `fn load(id) uses Tools:`. One failed call: `tool(..) else fallback`.
+
 ## Checking a program
 
 ```text

@@ -45,6 +45,9 @@ pub fn print_help() {
         "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           --no-contracts: leave the `requires` / `ensures` lines unchecked.
                                            --caught: also report, on stderr, the runtime errors a `try` took.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
     );
+    println!("  ahsare run --tools <config.json> [--sandbox] [--plan <file>|--apply <file>] [--writes allow|plan|deny] <file.ahs>\n                                           Run a tool script: `tool(\"server.name\", {{..}})` calls the tools of the\n                                           MCP servers in the tools file. Calls are checked against the tools\n                                           before anything runs. Tools that change something are only planned\n                                           (`--plan` writes the plan, `--apply` carries out exactly that plan).\n                                           --sandbox: no file built-ins and no imports");
+    println!("  ahsare tools [<config.json>] [words...]  List the tools as one-line signatures (`--guide`: how to write a tool script)");
+    println!("  ahsare mcp --tools <config.json>         MCP gateway: two tools (ahsare_tools, ahsare_run) in place of every tool behind it");
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
                                            --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)"
@@ -138,7 +141,7 @@ fn read_source_file(file_path: &str) -> Result<String> {
 }
 
 /// Loads a program file together with the modules it imports (`import "x.ahs"`).
-fn load_program(file_path: &str) -> Result<SourceBundle> {
+pub(crate) fn load_program(file_path: &str) -> Result<SourceBundle> {
     let path = Path::new(file_path);
     if !path.exists() {
         return Err(CliError::FileNotFound(file_path.to_string()));
@@ -146,7 +149,7 @@ fn load_program(file_path: &str) -> Result<SourceBundle> {
     ahsare_lang::load_bundle(path).map_err(|e| CliError::Diagnostic(e.format_diagnostic()))
 }
 
-fn format_observable_value(val: &Value) -> String {
+pub(crate) fn format_observable_value(val: &Value) -> String {
     if val.contains_secret() {
         "<secret>".to_string()
     } else {
@@ -419,7 +422,7 @@ impl Default for RunOptions {
 
 /// `AHSARE_PLAIN_ERRORS=1`: an uncaught error prints its message and line only, without the
 /// values, the calls and the repair line (docs/DESIGN_V11.md).
-fn plain_errors() -> bool {
+pub(crate) fn plain_errors() -> bool {
     std::env::var_os("AHSARE_PLAIN_ERRORS").is_some_and(|v| !v.is_empty() && v != "0")
 }
 

@@ -150,6 +150,7 @@ static const char *const ahs_unrecoverable_prefixes[] = {
     "out of memory",
     "file_read failed",
     "file_write failed",
+    "Tool run stopped",
     NULL,
 };
 static const char *const ahs_unrecoverable_after_name[] = {
