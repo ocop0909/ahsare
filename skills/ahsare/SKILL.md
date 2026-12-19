@@ -74,6 +74,8 @@ largest([3, 9, 4])
 
 `ahsare prove --json` gives the same as one record; the exit status is 0 exactly when nothing failed.
 
+A line may speak of every element of a list of whole numbers, in ordinary expressions: `all([x != t for x in xs])`, `all([xs[j] < t for j in 0..lo])`, `any([x == t for x in xs])`, `xs == xs.sorted`. In a loop say it of the part already passed and use a counter: `for i in 0..len(xs):` with `invariant all([xs[j] != t for j in 0..i])`.
+
 Simple loop facts are found for you: a counter stays in its range, a count stays below the number of elements passed, a list keeps its length or grows with the counter. Write an `invariant` line for the idea of the loop (`total * 2 == i * (i + 1)`), not for those. More patterns: `references/proving.md`. Errors and their fixes: `references/errors.md`.
 
 ## Finish

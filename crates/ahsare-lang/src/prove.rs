@@ -39,6 +39,9 @@ const MAX_LEN: i128 = 1 << 52;
 
 /// Work the solver may spend on one question.
 const QUERY_BUDGET: u64 = 40_000;
+/// The same for a function with lines about every element: such a question carries the
+/// rules spelled out at every position read, and takes a few times the work.
+const RULE_QUERY_BUDGET: u64 = 200_000;
 /// Work the solver may spend on one function.
 const UNIT_BUDGET: u64 = 1_500_000;
 /// Statements one function may take to follow (a loop body counts again for every round of
@@ -166,6 +169,11 @@ struct State {
     apps: Vec<(Sym, Vec<Lin>, Var)>,
     /// Parameters that still hold the value the caller passed: two of them may be one list.
     shared: Vec<String>,
+    /// The statements about every element (see [`Rule`]) this path has met, by number.
+    rules: Vec<usize>,
+    /// Where each of them has been spelled out already: the rule and the position (two
+    /// positions for a sorted list).
+    insts: Vec<(usize, Lin, Option<Lin>)>,
 }
 
 impl State {
@@ -175,8 +183,259 @@ impl State {
             pc: Pc::default(),
             apps: Vec::new(),
             shared: Vec::new(),
+            rules: Vec::new(),
+            insts: Vec::new(),
         }
     }
+}
+
+/// A statement about every element of a list or every number of a range, met in a contract
+/// or loop line: `all([xs[j] < target for j in 0..lo])`, `all([x != t for x in xs])`,
+/// `xs == xs.sorted`.
+///
+/// The solver knows no "for all". The statement gets a 0-or-1 name `q` of its own, and two
+/// kinds of facts tie the name to what it says. Where it is false there is a position that
+/// shows it: one unknown position is made up for that when the statement is met. Where it is
+/// true it holds at every position anyone asks about: the body is spelled out for each
+/// position the lists it reads are read at, as those reads turn up. Both are true whatever
+/// the path, so nothing is assumed by making a rule; a line only says `q == 1`.
+#[derive(Clone)]
+struct Rule<'p> {
+    /// 1 where the body holds at every position.
+    q: Var,
+    /// 1 where the body can be read at every position (indexes inside their lists, no
+    /// division by zero, numbers inside 64 bits); `None` when nothing in it can fail.
+    readable: Option<Var>,
+    kind: RuleKind<'p>,
+    /// The lists whose reads call for the body: the list and what is added to the position
+    /// to get the index read (`xs[j + 1]` reads at 1).
+    watch: Vec<(u32, i128)>,
+}
+
+#[derive(Clone)]
+enum RuleKind<'p> {
+    /// `all([body for var in lo..hi])`, or over the elements of a list (`each`).
+    All {
+        var: &'p str,
+        lo: Lin,
+        hi: Lin,
+        each: Option<(u32, Elem)>,
+        body: &'p Expr,
+        /// The statement is about the body not holding (`any([..])` is "not every element
+        /// fails the body").
+        negated: bool,
+        /// The names as they were where the statement was met.
+        env: Rc<HashMap<String, SVal>>,
+    },
+    /// The list `id` of length `len` is in ascending order.
+    Sorted { id: u32, len: Lin },
+}
+
+/// Most rules one function may meet, positions one path spells them out at, and positions a
+/// new rule is spelled out at when it is met.
+const MAX_RULES: usize = 48;
+const MAX_INSTANCES: usize = 160;
+const RULE_BACKLOG: usize = 12;
+
+/// Whether `e` is something a statement about every element may read: numbers, names,
+/// arithmetic, comparisons, `and`/`or`/`not`, a choice, an element of a named list, `len`,
+/// `abs`, `min`, `max`, and such a statement inside it. Nothing in it can change anything.
+fn plain_body(e: &Expr, user: &dyn Fn(&str) -> bool) -> bool {
+    match e {
+        Expr::IntLit(..) | Expr::BoolLit(..) | Expr::Var(..) => true,
+        Expr::Unary { expr, .. } => plain_body(expr, user),
+        Expr::Binary { left, right, .. } => plain_body(left, user) && plain_body(right, user),
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => plain_body(cond, user) && plain_body(then_expr, user) && plain_body(else_expr, user),
+        Expr::Index { target, index, .. } => {
+            matches!(&**target, Expr::Var(..)) && plain_body(index, user)
+        }
+        Expr::Call { name, args, .. } if !user(name) => match (name.as_str(), args.as_slice()) {
+            ("len", [Expr::Var(..)]) => true,
+            ("abs", [a]) => plain_body(a, user),
+            ("min" | "max", [a, b]) => plain_body(a, user) && plain_body(b, user),
+            (
+                "all" | "any",
+                [Expr::ListComp {
+                    item,
+                    vars,
+                    iter,
+                    cond: None,
+                    ..
+                }],
+            ) => vars.len() == 1 && plain_body(item, user) && plain_iter(iter, user),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `e` is what such a statement may run over: a range with plain ends, or a name.
+fn plain_iter(e: &Expr, user: &dyn Fn(&str) -> bool) -> bool {
+    match e {
+        Expr::Range { start, end, .. } => plain_body(start, user) && plain_body(end, user),
+        Expr::Var(..) => true,
+        _ => false,
+    }
+}
+
+/// Whether everything `body` does to the list `name` is to push a whole number or to store
+/// one at an index: no other method, no assignment to the name, no call that is given it.
+/// `ints` are names known to hold whole numbers besides those of `st` (the counters of the
+/// loops around).
+fn gets_only_ints(body: &[Stmt], name: &str, st: &State, ints: &[&str]) -> bool {
+    fn mentions_name(e: &Expr, name: &str) -> bool {
+        let mut found = false;
+        visit(e, &mut |e| {
+            found |= matches!(e, Expr::Var(n, _) if n == name)
+        });
+        found
+    }
+    // Reading the list (an element, its length) is fine; handing it to anything is not.
+    fn only_read(e: &Expr, name: &str) -> bool {
+        let mut ok = true;
+        visit(e, &mut |e| match e {
+            Expr::Call { name: f, args, .. } if f != "len" => {
+                ok &= !args
+                    .iter()
+                    .any(|a| matches!(a, Expr::Var(n, _) if n == name));
+            }
+            Expr::MethodCall { target, .. } => {
+                ok &= !matches!(&**target, Expr::Var(n, _) if n == name);
+            }
+            Expr::ListLit(items, _) => {
+                ok &= !items
+                    .iter()
+                    .any(|a| matches!(a, Expr::Var(n, _) if n == name));
+            }
+            _ => {}
+        });
+        ok
+    }
+    // Plain arithmetic on whole numbers, the names of `ints` among them.
+    fn whole(e: &Expr, st: &State, ints: &[&str]) -> bool {
+        match e {
+            Expr::Var(n, _) if ints.contains(&n.as_str()) => true,
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                expr,
+                ..
+            } => whole(expr, st, ints),
+            Expr::Binary {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+                left,
+                right,
+                ..
+            } => whole(left, st, ints) && whole(right, st, ints),
+            _ => plain_int(e, "", st),
+        }
+    }
+    body.iter().all(|s| match s {
+        Stmt::Expr {
+            expr:
+                Expr::MethodCall {
+                    target,
+                    method,
+                    args,
+                    ..
+                },
+            ..
+        } if matches!(&**target, Expr::Var(n, _) if n == name) => {
+            matches!(method.as_str(), "push" | "append")
+                && matches!(args.as_slice(), [v] if whole(v, st, ints))
+        }
+        Stmt::IndexAssign {
+            target: Expr::Var(n, _),
+            index,
+            value,
+            ..
+        } if n == name => whole(value, st, ints) && only_read(index, name),
+        Stmt::Let { name: n, value, .. } | Stmt::Assign { name: n, value, .. } => {
+            n != name && only_read(value, name) && {
+                // The name itself is not handed on under another name.
+                !matches!(value, Expr::Var(v, _) if v == name)
+            }
+        }
+        Stmt::CompoundAssign { name: n, value, .. } => n != name && only_read(value, name),
+        Stmt::IndexAssign { index, value, .. } => {
+            only_read(index, name) && only_read(value, name) && !mentions_bare(value, name)
+        }
+        Stmt::FieldAssign { value, .. } => !mentions_name(value, name),
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            only_read(cond, name)
+                && gets_only_ints(then_body, name, st, ints)
+                && gets_only_ints(else_body, name, st, ints)
+        }
+        Stmt::While { cond, body, .. } => {
+            only_read(cond, name) && gets_only_ints(body, name, st, ints)
+        }
+        Stmt::For {
+            var, iter, body, ..
+        } => {
+            // The counter of a loop over a range is a whole number in its body.
+            let mut inner: Vec<&str> = ints.to_vec();
+            if matches!(iter, Expr::Range { .. }) {
+                inner.push(var.as_str());
+            } else {
+                inner.retain(|n| *n != var.as_str());
+            }
+            only_read(iter, name) && gets_only_ints(body, name, st, &inner)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_none_or(|v| only_read(v, name)),
+        Stmt::Expr { expr, .. } | Stmt::Raise { value: expr, .. } => only_read(expr, name),
+        Stmt::Try { body, handler, .. } => {
+            gets_only_ints(body, name, st, ints) && gets_only_ints(handler, name, st, ints)
+        }
+        Stmt::Break { .. } | Stmt::Continue { .. } => true,
+    })
+}
+
+/// Whether `e` is the list `name` itself (stored as a value somewhere).
+fn mentions_bare(e: &Expr, name: &str) -> bool {
+    matches!(e, Expr::Var(n, _) if n == name)
+}
+
+/// Whether a line speaks of every element of something: it holds an `all([...])` or a
+/// sorted claim.
+fn every_element(e: &Expr) -> bool {
+    let mut found = false;
+    visit(e, &mut |e| match e {
+        Expr::Call { name, args, .. } => {
+            found |= matches!(name.as_str(), "all" | "any")
+                && matches!(args.as_slice(), [Expr::ListComp { .. }]);
+        }
+        Expr::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+            ..
+        } => found |= sorted_claim(left, right).is_some(),
+        _ => {}
+    });
+    found
+}
+
+/// The name `xs` in `xs == xs.sorted` or `xs == sorted(xs)` (either way round; the parser
+/// turns the first into the second).
+fn sorted_claim<'a>(left: &'a Expr, right: &'a Expr) -> Option<&'a str> {
+    let side = |plain: &'a Expr, sorted: &'a Expr| match (plain, sorted) {
+        (Expr::Var(a, _), Expr::Call { name, args, .. })
+            if name == "sorted" && matches!(args.as_slice(), [Expr::Var(b, _)] if a == b) =>
+        {
+            Some(a.as_str())
+        }
+        _ => None,
+    };
+    side(left, right).or_else(|| side(right, left))
 }
 
 /// What a block of statements leaves behind.
@@ -592,6 +851,23 @@ pub(crate) struct Prover<'p> {
     pub program_left: Option<u64>,
     /// Functions already analysed that no input stops with an error.
     error_free: HashSet<String>,
+    /// The statements about every element met in the unit being analysed.
+    rules: Vec<Rule<'p>>,
+    /// The positions made up for them ("where it is false, this position shows it").
+    witnesses: HashSet<Var>,
+    /// For a made-up position, the 0-or-1 name of the statement it was made up for.
+    witness_of: HashMap<Var, Var>,
+    /// Positions that stand for an index that may count from the end, with that index.
+    from_index: HashMap<Var, Lin>,
+    /// Lists made from another by one write, push or pop: the list they were made from,
+    /// the one position where the two may differ, and the kind of the old elements.
+    parents: HashMap<u32, (u32, Lin, Elem)>,
+    /// How many lists back a read is being followed.
+    frame_depth: u32,
+    /// Above zero while the body of such a statement is being spelled out: reads made
+    /// there call for no further spelling out (a body that reads `xs[j + 1]` would walk the
+    /// whole list).
+    rule_depth: u32,
 }
 
 impl Unit {
@@ -669,6 +945,13 @@ impl<'p> Prover<'p> {
             overflow_goals: true,
             program_left: None,
             error_free: HashSet::new(),
+            rules: Vec::new(),
+            witnesses: HashSet::new(),
+            witness_of: HashMap::new(),
+            from_index: HashMap::new(),
+            parents: HashMap::new(),
+            frame_depth: 0,
+            rule_depth: 0,
         };
         prover.find_mutators();
         prover
@@ -963,6 +1246,14 @@ impl<'p> Prover<'p> {
         }
     }
 
+    /// The work one question may take.
+    fn query_budget(&self) -> u64 {
+        match self.rules.is_empty() {
+            true => QUERY_BUDGET,
+            false => RULE_QUERY_BUDGET,
+        }
+    }
+
     /// Whether `pc` and the negation of `goal` can hold together.
     fn query(&mut self, pc: &Pc, goal: &Form) -> Sat {
         if pc.forms().any(|f| matches!(f, Form::False)) {
@@ -1000,44 +1291,21 @@ impl<'p> Prover<'p> {
             .collect();
         let whole = forms.len() == pc.len();
         forms.push(negated.clone());
-        let budget = QUERY_BUDGET.min(self.solver_left);
+        let budget = self.query_budget().min(self.solver_left);
         if budget == 0 {
             return Sat::Unknown;
         }
         let (answer, used) = solve_counting(&forms, budget);
         self.solver_left = self.solver_left.saturating_sub(used.max(1));
-        if std::env::var_os("AHSARE_PROVE_TRACE").is_some() {
-            eprintln!(
-                "query: {} of {} facts, work {used}, {}",
-                forms.len() - 1,
-                pc.len(),
-                match &answer {
-                    Sat::Unsat => "unsat",
-                    Sat::Sat(_) => "sat",
-                    Sat::Unknown => "unknown",
-                }
-            );
-        }
         match answer {
             Sat::Sat(model) if whole => Sat::Sat(model),
             Sat::Sat(_) => {
                 // The rest of the path may rule the model out, or the path may be impossible.
                 let mut all: Vec<Form> = pc.forms().cloned().collect();
                 all.push(negated);
-                let budget = QUERY_BUDGET.min(self.solver_left);
+                let budget = self.query_budget().min(self.solver_left);
                 let (answer, used) = solve_counting(&all, budget);
                 self.solver_left = self.solver_left.saturating_sub(used.max(1));
-                if std::env::var_os("AHSARE_PROVE_TRACE").is_some() {
-                    eprintln!(
-                        "  whole path: {} facts, work {used}, {}",
-                        pc.len(),
-                        match &answer {
-                            Sat::Unsat => "unsat",
-                            Sat::Sat(_) => "sat",
-                            Sat::Unknown => "unknown",
-                        }
-                    );
-                }
                 answer
             }
             other => other,
@@ -1264,6 +1532,13 @@ impl<'p> Prover<'p> {
                 self.record(GoalKind::RetKind, status, "", 0, line, None);
             }
             for (cond, text, decl) in &lines.ensures {
+                if every_element(cond) {
+                    let mut alone = st.clone();
+                    let goal = self.contract_cond(cond, &mut alone, Some(&value));
+                    self.owe_range(&alone, *decl, line);
+                    self.oblige(&mut alone, GoalKind::Ensures, goal, text, *decl, line, None);
+                    continue;
+                }
                 let goal = self.contract_cond(cond, &mut st, Some(&value));
                 self.owe_range(&st, *decl, line);
                 self.oblige(&mut st, GoalKind::Ensures, goal, text, *decl, line, None);
@@ -1306,6 +1581,13 @@ impl<'p> Prover<'p> {
         self.steps_left = STEP_BUDGET;
         self.following.clear();
         self.entry.clear();
+        self.rules.clear();
+        self.witnesses.clear();
+        self.witness_of.clear();
+        self.from_index.clear();
+        self.parents.clear();
+        self.frame_depth = 0;
+        self.rule_depth = 0;
     }
 
     fn finish(&mut self) -> Unit {
@@ -1428,7 +1710,17 @@ impl<'p> Prover<'p> {
             pc: states[0].pc.prefix(base),
             apps: Vec::new(),
             shared: states[0].shared.clone(),
+            rules: states[0].rules.clone(),
+            insts: states[0].insts.clone(),
         };
+        // A rule every state has met stays; where it was spelled out counts only if every
+        // state did so (what one branch learned is inside its own case below).
+        merged
+            .rules
+            .retain(|r| states.iter().all(|s| s.rules.contains(r)));
+        merged
+            .insts
+            .retain(|i| states.iter().all(|s| s.insts.contains(i)));
         // The applications every state has known since before they split.
         let common = states.iter().map(|s| s.apps.len()).min().unwrap_or(0);
         for i in 0..common {
@@ -1832,6 +2124,7 @@ impl<'p> Prover<'p> {
             (SVal::Int(_), Elem::Int) => Elem::Int,
             _ => Elem::Any,
         };
+        self.parents.insert(new_id, (id, at.clone(), elem));
         let slot = self.app(st, Sym::Sel(new_id), vec![at]);
         self.tie(st, slot, &val, new_elem);
         st.vars.insert(
@@ -1872,7 +2165,9 @@ impl<'p> Prover<'p> {
             Some(Form::True) => i.clone(),
             Some(f) if self.holds(st, &f) => i.clone(),
             Some(f) => {
-                let at = Lin::var(self.fresh());
+                let position = self.fresh();
+                self.from_index.insert(position, i.clone());
+                let at = Lin::var(position);
                 let from_end = i.add(len);
                 if let (Some(same), Some(shifted)) =
                     (Form::eq(&at, i), from_end.and_then(|e| Form::eq(&at, &e)))
@@ -1890,7 +2185,32 @@ impl<'p> Prover<'p> {
 
     /// The element at position `at` of the list `id`.
     fn select(&mut self, st: &mut State, id: u32, elem: Elem, at: &Lin) -> SVal {
+        let known = st.apps.len();
         let v = self.app(st, Sym::Sel(id), vec![at.clone()]);
+        if st.apps.len() > known && !self.rules.is_empty() {
+            // A list made from another by one change has the other's element everywhere
+            // but at the place of the change: what is known of every element of the old
+            // list reaches the new one through this.
+            if let Some((old, changed, kind)) = self.parents.get(&id).cloned() {
+                if self.frame_depth < 6 {
+                    self.frame_depth += 1;
+                    let before = match self.select(st, old, kind, at) {
+                        SVal::Int(l) => Some(l),
+                        SVal::Opaque(c) => Some(Lin::var(c)),
+                        _ => None,
+                    };
+                    self.frame_depth -= 1;
+                    if let (Some(before), Some(there)) = (before, Form::eq(at, &changed)) {
+                        if let Some(same) = Form::eq(&Lin::var(v), &before) {
+                            st.pc.push(Form::or(vec![there, same]));
+                        }
+                    }
+                }
+            }
+            if self.rule_depth == 0 && !st.rules.is_empty() {
+                self.on_read(st, id, at, known);
+            }
+        }
         match elem {
             Elem::Int => {
                 let lin = Lin::var(v);
@@ -1899,6 +2219,428 @@ impl<'p> Prover<'p> {
             }
             Elem::Any => SVal::Opaque(v),
         }
+    }
+
+    // ----- statements about every element -----
+
+    /// A list was read at `at` for the first time on this path: every rule that watches the
+    /// list is spelled out there. `before` is how many reads were known before this one.
+    fn on_read(&mut self, st: &mut State, id: u32, at: &Lin, before: usize) {
+        for r in st.rules.clone() {
+            let rule = self.rules[r].clone();
+            match &rule.kind {
+                RuleKind::All { .. } => {
+                    for (list, off) in &rule.watch {
+                        if *list == id {
+                            if let Some(t) = at.add_const(-off) {
+                                self.spell_out(r, &t, st);
+                            }
+                        }
+                    }
+                }
+                RuleKind::Sorted { id: list, .. } if *list == id => {
+                    let others: Vec<Lin> = st.apps[..before.min(st.apps.len())]
+                        .iter()
+                        .rev()
+                        .filter(|(s, a, _)| *s == Sym::Sel(id) && a.len() == 1)
+                        .take(RULE_BACKLOG)
+                        .map(|(_, a, _)| a[0].clone())
+                        .collect();
+                    for other in others {
+                        // Two positions made up for different rules say nothing a proof
+                        // here has needed, and every pair costs the solver two
+                        // alternatives. Two beside each other (`k` and `k + 1`, the pair a
+                        // "not sorted" makes up) are what a list built from this one needs.
+                        let beside = at.terms.iter().any(|(v, _)| {
+                            self.witnesses.contains(v) && other.terms.iter().any(|(w, _)| w == v)
+                        });
+                        if self.made_up(at) && self.made_up(&other) && !beside {
+                            continue;
+                        }
+                        self.in_order(r, at, &other, st);
+                        self.in_order(r, &other, at, st);
+                    }
+                }
+                RuleKind::Sorted { .. } => {}
+            }
+        }
+    }
+
+    /// A position made up for a rule.
+    fn witness(&mut self) -> Lin {
+        let k = self.fresh();
+        self.witnesses.insert(k);
+        Lin::var(k)
+    }
+
+    /// Whether `at` is a position made up for some rule (or one beside it).
+    fn made_up(&self, at: &Lin) -> bool {
+        at.terms.iter().any(|(v, _)| self.witnesses.contains(v))
+    }
+
+    /// The body of rule `r` at position `t`: "the position is one the rule speaks of", what
+    /// reading the body there needs (already under that), and the body itself.
+    fn rule_at(&mut self, r: usize, t: &Lin, st: &mut State) -> Option<(Form, Form, Form)> {
+        let RuleKind::All {
+            var,
+            lo,
+            hi,
+            each,
+            body,
+            negated,
+            env,
+        } = self.rules[r].kind.clone()
+        else {
+            return None;
+        };
+        let inside = Form::and(vec![Form::le(&lo, t)?, Form::lt(t, &hi)?]);
+        let now = std::mem::replace(&mut st.vars, (*env).clone());
+        let outer = self.side.replace(Vec::new());
+        let range_from = self.side_range.len();
+        let catches = std::mem::take(&mut self.catches);
+        self.rule_depth += 1;
+        let read = |me: &mut Self, st: &mut State| {
+            let value = match each {
+                Some((list, elem)) => me.select(st, list, elem, t),
+                None => SVal::Int(t.clone()),
+            };
+            st.vars.insert(var.to_string(), value);
+            let holds = me.cond(body, st);
+            match negated {
+                true => holds.not(),
+                false => holds,
+            }
+        };
+        let mut divides = false;
+        visit(body, &mut |e| {
+            divides |= matches!(
+                e,
+                Expr::Binary {
+                    op: BinOp::Div | BinOp::Rem,
+                    ..
+                }
+            );
+        });
+        let (holds, side) = if divides {
+            // What a division adds to the path is known only where it can be made.
+            let holds = self.guarded(st, inside.clone(), read);
+            let mut side = std::mem::replace(&mut self.side, outer).unwrap_or_default();
+            side.extend(self.side_range.split_off(range_from));
+            (holds, Form::and(side))
+        } else {
+            // Everything else a body adds to the path is true whatever the position: what
+            // an element is called, that it is a 64-bit number, which position an index
+            // means. It is read as at a position the rule speaks of, and kept as it is.
+            let n = st.pc.len();
+            st.pc.push(inside.clone());
+            let holds = read(self, st);
+            let extras = st.pc.split_off(n + 1);
+            st.pc.pop();
+            st.pc.extend(extras);
+            let mut side = std::mem::replace(&mut self.side, outer).unwrap_or_default();
+            side.extend(self.side_range.split_off(range_from));
+            (holds, Form::or(vec![inside.not(), Form::and(side)]))
+        };
+        self.rule_depth -= 1;
+        self.catches = catches;
+        st.vars = now;
+        Some((inside, side, holds))
+    }
+
+    /// Whether the path has assumed outright that the 0-or-1 name `q` is 1.
+    fn known_one(st: &State, q: Var) -> bool {
+        let one = Self::is_one(q);
+        st.pc.forms().any(|f| match f {
+            Form::And(parts) => parts.contains(&one),
+            other => *other == one,
+        })
+    }
+
+    /// Whether `at` is a position the path knows to be there: one the program read, or the
+    /// position made up for a statement the path has assumed to be false (some element
+    /// really is the one that breaks it, and a later statement has to answer for it).
+    fn stands(&self, st: &State, at: &Lin) -> bool {
+        at.terms.iter().all(|(v, _)| {
+            !self.witnesses.contains(v)
+                || self.witness_of.get(v).is_some_and(|q| {
+                    let not_one = Self::is_one(*q).not();
+                    st.pc.forms().any(|f| match f {
+                        Form::And(parts) => parts.contains(&not_one),
+                        other => *other == not_one,
+                    })
+                })
+        })
+    }
+
+    /// Spells rule `r` out at position `t`: where the rule holds and `t` is a position it
+    /// speaks of, the body holds there (and can be read there).
+    fn spell_out(&mut self, r: usize, t: &Lin, st: &mut State) {
+        if st.insts.len() >= MAX_INSTANCES
+            || st.insts.iter().any(|(rule, at, _)| *rule == r && at == t)
+        {
+            return;
+        }
+        st.insts.push((r, t.clone(), None));
+        let Some((inside, side, holds)) = self.rule_at(r, t, st) else {
+            return;
+        };
+        let (q, readable) = (self.rules[r].q, self.rules[r].readable);
+        // Where the path has assumed the rule, its instances need no "if the rule holds".
+        let unless = |st: &State, q: Var| match Self::known_one(st, q) {
+            true => Form::False,
+            false => Self::is_one(q).not(),
+        };
+        let fact = Form::or(vec![unless(st, q), inside.not(), holds]);
+        st.pc.push(fact);
+        if let Some(readable) = readable {
+            let fact = Form::or(vec![unless(st, readable), side]);
+            st.pc.push(fact);
+        }
+    }
+
+    /// For the sorted list of rule `r`: where `a <= b` are both positions of the list, the
+    /// element at `a` is not above the one at `b`.
+    fn in_order(&mut self, r: usize, a: &Lin, b: &Lin, st: &mut State) {
+        let RuleKind::Sorted { id, len } = self.rules[r].kind.clone() else {
+            return;
+        };
+        if a == b
+            || st.insts.len() >= MAX_INSTANCES
+            || st
+                .insts
+                .iter()
+                .any(|(rule, x, y)| *rule == r && x == a && y.as_ref() == Some(b))
+        {
+            return;
+        }
+        st.insts.push((r, a.clone(), Some(b.clone())));
+        let (x, y) = (
+            Lin::var(self.app(st, Sym::Sel(id), vec![a.clone()])),
+            Lin::var(self.app(st, Sym::Sel(id), vec![b.clone()])),
+        );
+        let parts = (
+            Form::le(&Lin::konst(0), a),
+            Form::le(a, b),
+            Form::lt(b, &len),
+            Form::le(&x, &y),
+        );
+        if let (Some(first), Some(order), Some(last), Some(elements)) = parts {
+            let q = self.rules[r].q;
+            let unless = match Self::known_one(st, q) {
+                true => Form::False,
+                false => Self::is_one(q).not(),
+            };
+            st.pc.push(Form::or(vec![
+                unless,
+                first.not(),
+                order.not(),
+                last.not(),
+                elements,
+            ]));
+        }
+    }
+
+    /// `all([body for var in iter])` in a line: the 0-or-1 name that says whether it holds,
+    /// tied to the body by a rule. `None` where the statement is not one this file reads.
+    fn all_elements(
+        &mut self,
+        body: &'p Expr,
+        negated: bool,
+        var: &'p str,
+        iter: &'p Expr,
+        line: usize,
+        st: &mut State,
+    ) -> Option<SVal> {
+        if self.rules.len() >= MAX_RULES || self.rule_depth > 2 {
+            return None;
+        }
+        let (lo, hi, each) = match iter {
+            Expr::Range { start, end, .. } => match (self.eval(start, st), self.eval(end, st)) {
+                (SVal::Int(a), SVal::Int(b)) => (a, b, None),
+                _ => return None,
+            },
+            Expr::Var(name, _) => match st.vars.get(name) {
+                Some(SVal::List { id, len, elem }) => {
+                    (Lin::konst(0), len.clone(), Some((*id, *elem)))
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let q = self.fresh();
+        Self::zero_or_one(st, q);
+        let r = self.rules.len();
+        self.rules.push(Rule {
+            q,
+            readable: None,
+            kind: RuleKind::All {
+                var,
+                lo,
+                hi,
+                each,
+                body,
+                negated,
+                env: Rc::new(st.vars.clone()),
+            },
+            watch: Vec::new(),
+        });
+        let before = st.apps.len();
+        // Where it does not hold, some position shows that.
+        let k = self.witness();
+        if let [(v, _)] = k.terms.as_slice() {
+            self.witness_of.insert(*v, q);
+        }
+        let (inside, side, holds) = self.rule_at(r, &k, st)?;
+        st.pc.push(Form::or(vec![
+            Self::is_one(q),
+            Form::and(vec![inside, holds.not()]),
+        ]));
+        // The reads the body made at that position say which reads call for the body.
+        let mut watch: Vec<(u32, i128)> = Vec::new();
+        for (sym, args, _) in &st.apps[before..] {
+            if let (Sym::Sel(list), [at]) = (sym, args.as_slice()) {
+                // A position that stands for an index is watched as that index.
+                let index = match at.terms.as_slice() {
+                    [(v, 1)] if at.k == 0 => self.from_index.get(v).unwrap_or(at),
+                    _ => at,
+                };
+                if let Some(off) = index.sub(&k).and_then(|d| d.as_const()) {
+                    if !watch.contains(&(*list, off)) {
+                        watch.push((*list, off));
+                    }
+                }
+            }
+        }
+        self.rules[r].watch = watch;
+        // The same for "it can be read everywhere", when something in the body can fail
+        // at a position the rule speaks of, as far as this path knows.
+        if !matches!(side, Form::True) && !self.holds(st, &side) {
+            let readable = self.fresh();
+            Self::zero_or_one(st, readable);
+            self.rules[r].readable = Some(readable);
+            let k = self.witness();
+            let (_, side, _) = self.rule_at(r, &k, st)?;
+            st.pc
+                .push(Form::or(vec![Self::is_one(readable), side.not()]));
+            self.oblige(
+                st,
+                GoalKind::Index,
+                Self::is_one(readable),
+                "",
+                0,
+                line,
+                None,
+            );
+        }
+        // The positions made up here are positions the rules met before speak of too, and
+        // this rule speaks of the positions read before it.
+        let made: Vec<(u32, Lin)> = st.apps[before..]
+            .iter()
+            .filter_map(|(s, a, _)| match (s, a.as_slice()) {
+                (Sym::Sel(list), [at]) => Some((*list, at.clone())),
+                _ => None,
+            })
+            .collect();
+        if self.rule_depth == 0 {
+            for (list, at) in made {
+                self.on_read(st, list, &at, before);
+            }
+        }
+        let earlier: Vec<Lin> = st.apps[..before]
+            .iter()
+            .rev()
+            .filter_map(|(s, a, _)| match (s, a.as_slice()) {
+                (Sym::Sel(list), [at]) if self.stands(st, at) => Some(
+                    self.rules[r]
+                        .watch
+                        .iter()
+                        .filter(|(l, _)| l == list)
+                        .filter_map(|(_, off)| at.add_const(-off))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .take(RULE_BACKLOG)
+            .collect();
+        st.rules.push(r);
+        for t in earlier {
+            self.spell_out(r, &t, st);
+        }
+        Some(SVal::Bool(Self::is_one(q)))
+    }
+
+    /// `xs == xs.sorted` in a line, for a list of whole numbers: the 0-or-1 name that says
+    /// whether the list is in ascending order.
+    fn sorted(&mut self, name: &str, st: &mut State) -> Option<SVal> {
+        let Some(SVal::List {
+            id,
+            len,
+            elem: Elem::Int,
+        }) = st.vars.get(name).cloned()
+        else {
+            return None;
+        };
+        if self.rules.len() >= MAX_RULES {
+            return None;
+        }
+        // One name per list and path: the same statement met twice is the same statement.
+        if let Some(r) = st.rules.iter().copied().find(
+            |r| matches!(&self.rules[*r].kind, RuleKind::Sorted { id: list, .. } if *list == id),
+        ) {
+            return Some(SVal::Bool(Self::is_one(self.rules[r].q)));
+        }
+        let q = self.fresh();
+        Self::zero_or_one(st, q);
+        let r = self.rules.len();
+        self.rules.push(Rule {
+            q,
+            readable: None,
+            kind: RuleKind::Sorted {
+                id,
+                len: len.clone(),
+            },
+            watch: Vec::new(),
+        });
+        let before = st.apps.len();
+        // Where it is not sorted, two neighbours are the wrong way round.
+        let k = self.witness();
+        let next = k.add_const(1)?;
+        // Read like any element: a list made from another by one change brings what is
+        // known of the other along, and the rules that watch either list see the two.
+        let (SVal::Int(x), SVal::Int(y)) = (
+            self.select(st, id, Elem::Int, &k),
+            self.select(st, id, Elem::Int, &next),
+        ) else {
+            return None;
+        };
+        st.pc.push(Form::or(vec![
+            Self::is_one(q),
+            Form::and(vec![
+                Form::le(&Lin::konst(0), &k)?,
+                Form::lt(&next, &len)?,
+                Form::lt(&y, &x)?,
+            ]),
+        ]));
+        let earlier: Vec<Lin> = st.apps[..before]
+            .iter()
+            .rev()
+            .filter(|(s, a, _)| *s == Sym::Sel(id) && a.len() == 1 && !self.made_up(&a[0]))
+            .take(RULE_BACKLOG)
+            .map(|(_, a, _)| a[0].clone())
+            .collect();
+        st.rules.push(r);
+        for (i, a) in earlier.iter().enumerate() {
+            for b in [&k, &next] {
+                self.in_order(r, a, b, st);
+                self.in_order(r, b, a, st);
+            }
+            for b in &earlier[i + 1..] {
+                self.in_order(r, a, b, st);
+                self.in_order(r, b, a, st);
+            }
+        }
+        Some(SVal::Bool(Self::is_one(q)))
     }
 
     // ----- loops -----
@@ -1971,13 +2713,34 @@ impl<'p> Prover<'p> {
         kind: LoopKind<'p>,
         body: &'p [Stmt],
         line: usize,
-        st: State,
+        mut st: State,
         out: &mut Out,
         invariants: Vec<Line<'p>>,
         measures: Vec<Line<'p>>,
     ) {
         let saved_var = kind.var().and_then(|v| st.vars.get(v).cloned());
         let changes = self.loop_changes(body, &st);
+        // An empty list the loop only ever gives whole numbers to is a list of whole
+        // numbers from the start: nothing is in it yet, so nothing in it is anything else.
+        for n in &changes {
+            let empty = matches!(
+                st.vars.get(n),
+                Some(SVal::List { len, elem: Elem::Any, .. }) if len.as_const() == Some(0)
+            );
+            let ints: Vec<&str> = match &kind {
+                LoopKind::Range { var, .. }
+                | LoopKind::Each {
+                    var,
+                    list: Some((_, _, Elem::Int)),
+                } => vec![*var],
+                _ => Vec::new(),
+            };
+            if empty && gets_only_ints(body, n, &st, &ints) {
+                if let Some(SVal::List { elem, .. }) = st.vars.get_mut(n) {
+                    *elem = Elem::Int;
+                }
+            }
+        }
         // The counter of a `for` loop: its value at the head of the first pass.
         let first = match &kind {
             LoopKind::Range { from, .. } => Some(from.clone()),
@@ -2008,6 +2771,13 @@ impl<'p> Prover<'p> {
         // 3. The head of some pass: what the loop changes is unknown, the facts hold.
         let before: HashMap<String, SVal> = st.vars.clone();
         let (mut head, counter) = self.loop_head(&kind, &st, &changes, first.as_ref());
+        // The found facts first: a written line about every element is cheaper to read
+        // where its range is already known to lie inside the list.
+        for c in &found {
+            if let Some(f) = self.instantiate(c, &head) {
+                head.pc.push(f);
+            }
+        }
         self.quiet += 1;
         let guard = Self::in_pass(&kind, counter.as_ref());
         for l in &invariants {
@@ -2015,11 +2785,6 @@ impl<'p> Prover<'p> {
             head.pc.push(c);
         }
         self.quiet -= 1;
-        for c in &found {
-            if let Some(f) = self.instantiate(c, &head) {
-                head.pc.push(f);
-            }
-        }
         // 4. The loop ends here...
         let (mut pass, mut exit) = (head.clone(), head);
         match &kind {
@@ -2028,6 +2793,7 @@ impl<'p> Prover<'p> {
                 // The condition is read the same way on the way out.
                 exit.pc = pass.pc.clone();
                 exit.apps = pass.apps.clone();
+                exit.insts = pass.insts.clone();
                 exit.pc.push(c.not());
                 pass.pc.push(c);
             }
@@ -2082,6 +2848,16 @@ impl<'p> Prover<'p> {
             self.bind_loop_var(&kind, &mut end, next.as_ref());
             let guard = Self::in_pass(&kind, next.as_ref());
             for l in &invariants {
+                if every_element(l.0) {
+                    // Asked on a copy of its own: what such a line adds to the path (a
+                    // made-up position, the other rules spelled out there) is of no use
+                    // to the next line and would stand in its way.
+                    let mut alone = end.clone();
+                    let goal = self.invariant_at(&kind, l, &mut alone, guard.as_ref());
+                    self.owe_range(&alone, l.2, line);
+                    self.oblige(&mut alone, GoalKind::InvKept, goal, l.1, l.2, line, None);
+                    continue;
+                }
                 let goal = self.invariant_at(&kind, l, &mut end, guard.as_ref());
                 self.owe_range(&end, l.2, line);
                 self.oblige(&mut end, GoalKind::InvKept, goal, l.1, l.2, line, None);
@@ -2599,6 +3375,13 @@ impl<'p> Prover<'p> {
                 right,
                 line,
             } => {
+                if *op == BinOp::Eq && self.side.is_some() && !self.fns.contains_key("sorted") {
+                    if let Some(claim) =
+                        sorted_claim(left, right).and_then(|name| self.sorted(name, st))
+                    {
+                        return claim;
+                    }
+                }
                 let l = self.eval(left, st);
                 let r = self.eval(right, st);
                 self.binary(*op, l, r, st, *line)
@@ -3223,6 +4006,31 @@ impl<'p> Prover<'p> {
     fn call(&mut self, name: &'p str, args: &'p [Expr], line: usize, st: &mut State) -> SVal {
         let user = self.fns.contains_key(name);
         match (name, args) {
+            (
+                "all" | "any",
+                [Expr::ListComp {
+                    item,
+                    vars,
+                    iter,
+                    cond: None,
+                    ..
+                }],
+            ) if !user && self.side.is_some() && vars.len() == 1 => {
+                let fns = &self.fns;
+                let is_user = |n: &str| fns.contains_key(n);
+                // "Some element meets the body" is "not every element fails it".
+                let any = name == "any";
+                if plain_body(item, &is_user) && plain_iter(iter, &is_user) {
+                    match self.all_elements(item, any, &vars[0], iter, line, st) {
+                        Some(SVal::Bool(every)) if any => return SVal::Bool(every.not()),
+                        Some(v) => return v,
+                        None => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        match (name, args) {
             ("old" | "eski", [inner]) if !user && !self.entry.is_empty() => {
                 // The value on entry: read with the names as they were then.
                 let entry = self.entry.last().cloned().unwrap_or_default();
@@ -3556,6 +4364,8 @@ impl<'p> Prover<'p> {
                 pc: Pc::of(vec![Form::False]),
                 apps: Vec::new(),
                 shared: caller_shared,
+                rules: Vec::new(),
+                insts: Vec::new(),
             };
             return self.fresh_opaque();
         };
@@ -3632,6 +4442,8 @@ impl<'p> Prover<'p> {
             "push" | "append" => {
                 let new_elem = match (vals.first(), elem) {
                     (Some(SVal::Int(_)), Elem::Int) => Elem::Int,
+                    // The first element of an empty list decides what the list holds.
+                    (Some(SVal::Int(_)), Elem::Any) if len.as_const() == Some(0) => Elem::Int,
                     _ => Elem::Any,
                 };
                 let Some(new_len) = len.add_const(1) else {
@@ -3654,6 +4466,7 @@ impl<'p> Prover<'p> {
                         st.pc.push(f);
                     }
                 }
+                self.parents.insert(new_id, (id, len.clone(), elem));
                 let slot = self.app(st, Sym::Sel(new_id), vec![len.clone()]);
                 if let Some(v) = vals.first() {
                     self.tie(st, slot, v, new_elem);
@@ -3677,7 +4490,11 @@ impl<'p> Prover<'p> {
                     Some(at) => self.select(st, id, elem, at),
                     None => self.fresh_opaque(),
                 };
-                self.set_list(st, name, last, elem);
+                self.set_list(st, name, last.clone(), elem);
+                if let (Some(SVal::List { id: shorter, .. }), Some(at)) = (st.vars.get(name), last)
+                {
+                    self.parents.insert(*shorter, (id, at, elem));
+                }
                 v
             }
             "pop" => {

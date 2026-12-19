@@ -203,6 +203,33 @@ sum_to(4)
 
 `invariant cond` must hold at the start of every pass and where the loop ends; `decreases amount` names a whole number that is 0 or more and smaller on every pass, which is the reason a `while` loop ends. Both are checked when the program runs (`Invariant broken`, `Loop does not get closer to its end`) and proved by `ahsare prove`. Simple facts are found without a line: a counter stays in its range, a count stays at or below the number of elements passed, a list keeps its length or grows with the counter.
 
+### Lines about every element
+
+A line may speak of all elements of a list of whole numbers. There is nothing new to learn: write the expression you would compute.
+
+```ahsare
+fn index_of(xs: List[Int], target: Int) -> Int:
+    ensures result >= -1 and result < len(xs)
+    ensures result == -1 or xs[result] == target
+    ensures result != -1 or all([x != target for x in xs])
+    for i in 0..len(xs):
+        invariant all([xs[j] != target for j in 0..i])
+        if xs[i] == target:
+            return i
+    return -1
+
+index_of([4, 5, 6], 6)
+# output:
+# 2
+```
+
+- `all([cond for x in xs])` and `all([cond for j in a..b])` say `cond` of every element or position; `any([..])` says it of at least one; `xs == xs.sorted` says the list is in ascending order. They are proved in `requires`, `ensures` and `invariant` lines.
+- In a loop, say what holds of the part already passed, in terms of the counter: `invariant all([xs[j] != target for j in 0..i])`. For that the loop needs a counter: write `for i in 0..len(xs)`, not `for x in xs`.
+- A binary search takes `requires xs == xs.sorted` and one line per side: `invariant all([xs[j] < target for j in 0..lo])` and `invariant all([xs[j] > target for j in hi..len(xs)])`.
+- A function that builds a list says what each element is: `invariant all([out[j] == 2 * j for j in 0..len(out)])`. From that, `ensures result == result.sorted` is proved without more.
+- The line itself must be readable everywhere: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])` reads one past the end and is reported as `FAILED`; the range is `0..len(xs) - 1`.
+- A proved line is not checked when the program runs. An open one is, and it walks the list on every call or pass: get these lines proved, or leave them out of hot code.
+
 ### `ahsare prove --faults`: do the lines say enough?
 
 ```bash
