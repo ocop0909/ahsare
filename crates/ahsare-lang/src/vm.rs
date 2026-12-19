@@ -2286,7 +2286,7 @@ impl AhsareInterpreter {
                             set_int(&mut slots[t as usize], passes + 1);
                             pc = to as usize;
                             if passes as usize & self.jit_tick == self.jit_tick
-                                && vc.jit.called(self.jit_calls)
+                                && vc.jit.heated(self.jit_heat, self.jit_calls)
                             {
                                 native!();
                             }
@@ -2565,7 +2565,7 @@ impl AhsareInterpreter {
                             put(&mut slots[var as usize], Value::Int(next));
                             pc = body as usize;
                             if passes as usize & self.jit_tick == self.jit_tick
-                                && vc.jit.called(self.jit_calls)
+                                && vc.jit.heated(self.jit_heat, self.jit_calls)
                             {
                                 native!();
                             }
@@ -2579,8 +2579,9 @@ impl AhsareInterpreter {
                         }
                         set_int(&mut slots[t as usize], passes + 1);
                         // The first pass of a loop, and every so many after it.
-                        if (passes == 0 || passes as usize & self.jit_tick == self.jit_tick)
-                            && vc.jit.called(self.jit_calls)
+                        if (passes == 0 && vc.jit.called(self.jit_calls))
+                            || (passes as usize & self.jit_tick == self.jit_tick
+                                && vc.jit.heated(self.jit_heat, self.jit_calls))
                         {
                             pc += 1;
                             native!();
@@ -2639,7 +2640,9 @@ impl AhsareInterpreter {
                             }
                             set_int(&mut slots[b + 1], at as i64 + 1);
                             pc = body as usize;
-                            if at & self.jit_tick == self.jit_tick && vc.jit.called(self.jit_calls) {
+                            if at & self.jit_tick == self.jit_tick
+                                && vc.jit.heated(self.jit_heat, self.jit_calls)
+                            {
                                 native!();
                             }
                             continue;

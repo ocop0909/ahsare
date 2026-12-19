@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// Runtime value in the Ahsare interpreter.
 ///
 /// The layout is fixed (`repr(u8)`: the tag in the first byte, then the fields in the order
-/// written, laid out as C lays out a struct), because the machine code of `native.rs` reads
+/// written, laid out as C lays out a struct), because the machine code of `vmjit_cg.rs` reads
 /// and writes numbers and Bools in place. The four kinds that own nothing have the tags 0 to
 /// 3; `Qty` keeps its seven exponents next to the tag so the value still fits 40 bytes.
 #[derive(Clone, PartialEq, Debug)]

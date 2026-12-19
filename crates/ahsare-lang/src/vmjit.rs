@@ -51,8 +51,12 @@ mod off {
         usize::MAX
     }
 
-    pub(crate) fn hot_calls() -> usize {
+    pub(crate) fn hot() -> usize {
         usize::MAX
+    }
+
+    pub(crate) fn tick_heat() -> usize {
+        0
     }
 }
 
@@ -76,13 +80,22 @@ mod on {
     /// calls. With less left, `vm.rs` runs the lists itself and uses no native stack for
     /// their calls.
     const STACK_ROOM: usize = 8 * 1024 * 1024;
+    /// The thresholds. Making machine code for a list costs one to three milliseconds, so
+    /// a list asks for it once it has run for about one: 4096 calls, or 32,000 passes of
+    /// its loops, counted sixteen at a time so that a short loop that runs often counts
+    /// too. A program that ends sooner never pays.
+    const TICK: usize = 15;
+    const HOT: usize = 4096;
+    const TICK_HEAT: usize = 2;
 
     /// What the environment asks for, read once.
     struct Config {
         /// See [`tick`].
         tick: usize,
-        /// See [`hot_calls`].
-        calls: usize,
+        /// See [`hot`].
+        hot: usize,
+        /// See [`tick_heat`].
+        tick_heat: usize,
         /// `AHSARE_JIT_TRACE`: one line on stderr per compilation and per wrong guess.
         trace: bool,
     }
@@ -92,7 +105,8 @@ mod on {
         CONFIG.get_or_init(|| {
             let off = Config {
                 tick: usize::MAX,
-                calls: usize::MAX,
+                hot: usize::MAX,
+                tick_heat: 0,
                 trace: false,
             };
             if std::env::var("AHSARE_JIT").is_ok_and(|v| v == "0") || !vmjit_cg::layout().ok {
@@ -107,26 +121,68 @@ mod on {
                 // the `n`th call.
                 Some(n) => Config {
                     tick: n.max(1).next_power_of_two() - 1,
-                    calls: n.max(1),
+                    hot: n.max(1),
+                    tick_heat: n.max(1),
                     trace,
                 },
                 None => Config {
-                    tick: 63,
-                    calls: 100,
+                    tick: TICK,
+                    hot: HOT,
+                    tick_heat: TICK_HEAT,
                     trace,
                 },
             }
         })
     }
 
-    /// A loop asks for machine code when its count of passes has all these bits set.
-    pub(crate) fn tick() -> usize {
-        config().tick
+    thread_local! {
+        /// The threshold the tests of this crate ask for on their thread.
+        static EAGER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     }
 
-    /// A function asks for machine code at this many calls.
-    pub(crate) fn hot_calls() -> usize {
-        config().calls
+    /// For the tests of this crate: interpreters made on this thread from now on ask for
+    /// machine code at every `n`th pass and the `n`th call (as `AHSARE_JIT_AT=n` does for
+    /// a whole process), or `None` for the usual thresholds. `Some(0)` never asks.
+    #[cfg(test)]
+    pub(crate) fn eager(n: Option<usize>) {
+        EAGER.with(|e| e.set(n));
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// For the tests of this crate: how many lists got machine code on this thread.
+    #[cfg(test)]
+    pub(crate) fn made() -> usize {
+        MADE.with(|m| m.get())
+    }
+
+    fn thresholds() -> (usize, usize, usize) {
+        let c = config();
+        match EAGER.with(|e| e.get()) {
+            Some(0) => (usize::MAX, usize::MAX, 0),
+            Some(n) if vmjit_cg::layout().ok => (n.next_power_of_two() - 1, n, n),
+            _ => (c.tick, c.hot, c.tick_heat),
+        }
+    }
+
+    /// A loop asks for machine code when its count of passes has all these bits set.
+    pub(crate) fn tick() -> usize {
+        thresholds().0
+    }
+
+    /// A list asks for machine code when its heat reaches this. A call of the list and
+    /// the start of one of its loops add one, a [`tick`] of one of its loops adds
+    /// [`tick_heat`].
+    pub(crate) fn hot() -> usize {
+        thresholds().1
+    }
+
+    /// What a [`tick`] adds to a list's heat.
+    pub(crate) fn tick_heat() -> usize {
+        thresholds().2
     }
 
     const READY: usize = usize::MAX - 1;
@@ -156,10 +212,16 @@ mod on {
         /// list has machine code, or this is the call that makes it worth having.
         #[inline(always)]
         pub(crate) fn called(&self, hot: usize) -> bool {
+            self.heated(1, hot)
+        }
+
+        /// Adds `heat` to the list's heat. `true` as for [`JitCell::called`].
+        #[inline(always)]
+        pub(crate) fn heated(&self, heat: usize, hot: usize) -> bool {
             let state = self.state.load(Ordering::Relaxed);
             if state < hot {
-                self.state.store(state + 1, Ordering::Relaxed);
-                return state + 1 == hot;
+                self.state.store(state + heat, Ordering::Relaxed);
+                return state + heat >= hot;
             }
             state != NEVER
         }
@@ -283,7 +345,13 @@ mod on {
             info,
             depth: (dn & 0xffff_ffff) as usize,
         };
-        let res = interp.vm_step(vc, &mut act, (dn >> 32) as usize, pc as usize, stop as usize);
+        let res = interp.vm_step(
+            vc,
+            &mut act,
+            (dn >> 32) as usize,
+            pc as usize,
+            stop as usize,
+        );
         // SAFETY: as above.
         unsafe {
             (*ctx).script = interp.script.as_mut_ptr();
@@ -550,7 +618,10 @@ mod on {
         let Some(module) = arena.as_mut() else {
             return;
         };
-        let meta = module.metas.entry(vc as *const VmCode as usize).or_default();
+        let meta = module
+            .metas
+            .entry(vc as *const VmCode as usize)
+            .or_default();
         meta.missed(site as u32, tag as u8);
         if config().trace {
             eprintln!(
@@ -583,11 +654,7 @@ mod on {
             return std::ptr::null_mut();
         };
         if arena.is_none() {
-            let t = std::time::Instant::now();
             *arena = vmjit_cg::Module::new().map(Box::new);
-            if config().trace {
-                eprintln!("ahsare jit: module in {:?}", t.elapsed());
-            }
         }
         let Some(module) = arena.as_mut() else {
             cell.state.store(NEVER, Ordering::Relaxed);
@@ -636,6 +703,8 @@ mod on {
         module.metas.insert(key, meta);
         match made {
             Some(nat) => {
+                #[cfg(test)]
+                MADE.with(|m| m.set(m.get() + 1));
                 let call0 = if nat.entries.contains(&0) {
                     nat.func as usize
                 } else {

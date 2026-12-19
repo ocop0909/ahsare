@@ -35,14 +35,14 @@ use crate::value::{Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
     ahs_call_exit, ahs_clear, ahs_step, Ctx, Metas, CTX_INTERP, CTX_MISS_SITE, CTX_MISS_TAG,
-    CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN, CTX_SLOTS_END,
-    ENTRY_CALLED, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
+    CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN, CTX_SLOTS_END, ENTRY_CALLED,
+    INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::packed_option::ReservedValue as _;
 use cranelift_codegen::ir::{
     types, AbiParam, Block, InstBuilder, MemFlags, SigRef, Signature, Value as CValue,
 };
+use cranelift_codegen::packed_option::ReservedValue as _;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
@@ -123,7 +123,13 @@ pub(crate) fn layout() -> &'static Layout {
         // A list: the `Value` holds the address of the shared block (two counts, then the
         // `Vec`), and the `Vec` its three words in an order to find out.
         let mut items: Vec<Value> = Vec::with_capacity(13);
-        items.extend([Value::Int(1), Value::Int(2), Value::Int(3), Value::Unit, Value::Unit]);
+        items.extend([
+            Value::Int(1),
+            Value::Int(2),
+            Value::Int(3),
+            Value::Unit,
+            Value::Unit,
+        ]);
         let shared = Arc::new(items);
         let second = Arc::clone(&shared);
         let vec_at = Arc::as_ptr(&shared) as usize;
@@ -295,7 +301,13 @@ impl St {
             ty: kinds.to_vec(),
             phys: kinds
                 .iter()
-                .map(|k| if *k == Ty::U { Phys::UnitMem } else { Phys::Sync })
+                .map(|k| {
+                    if *k == Ty::U {
+                        Phys::UnitMem
+                    } else {
+                        Phys::Sync
+                    }
+                })
                 .collect(),
             hint: kinds
                 .iter()
@@ -586,7 +598,8 @@ fn bans(
         }
         // A loop inside that is left out ends the machine code of a pass there.
         let cut = (from..=to).find(|pc| out[*pc]).unwrap_or(to + 1);
-        let score: i64 = total[from..cut].iter().sum::<i64>() - if cut <= to { HAND_OVER } else { 0 };
+        let score: i64 =
+            total[from..cut].iter().sum::<i64>() - if cut <= to { HAND_OVER } else { 0 };
         if score < 0 {
             for pc in from..=to {
                 out[pc] = true;
@@ -613,15 +626,18 @@ pub(crate) struct Module {
 impl Module {
     pub(crate) fn new() -> Option<Module> {
         let mut flags = settings::builder();
-        let opt = std::env::var("AHSARE_JIT_OPT").unwrap_or_else(|_| "speed".into());
         for (k, v) in [
-            ("opt_level", opt.as_str()),
+            ("opt_level", "speed"),
             ("use_colocated_libcalls", "false"),
             // The functions of `vmjit.rs` are called through constant addresses.
             ("is_pic", "false"),
             (
                 "enable_verifier",
-                if cfg!(debug_assertions) { "true" } else { "false" },
+                if cfg!(debug_assertions) {
+                    "true"
+                } else {
+                    "false"
+                },
             ),
         ] {
             flags.set(k, v).ok()?;
@@ -720,8 +736,7 @@ pub(crate) fn compile(
         if ok && std::env::var_os("AHSARE_JIT_TRACE").is_some() {
             eprintln!(
                 "ahsare jit: unit {} round {round}, left to the list: {:?}",
-                vc.unit,
-                cg.stepped
+                vc.unit, cg.stepped
             );
         }
         let back_now = std::mem::take(&mut cg.back_now);
@@ -746,15 +761,6 @@ pub(crate) fn compile(
         return None;
     }
     let id = jit.declare_anonymous_function(&sig).ok()?;
-    if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
-        let f = &module.cctx.func;
-        eprintln!(
-            "ahsare jit: {} blocks, {} instructions",
-            f.dfg.num_blocks(),
-            f.dfg.num_insts()
-        );
-    }
-    let t1 = std::time::Instant::now();
     if let Err(err) = jit.define_function(id, &mut module.cctx) {
         if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
             eprintln!("ahsare jit: {err:?}");
@@ -762,12 +768,8 @@ pub(crate) fn compile(
         jit.clear_context(&mut module.cctx);
         return None;
     }
-    let t2 = std::time::Instant::now();
     jit.clear_context(&mut module.cctx);
     jit.finalize_definitions().ok()?;
-    if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
-        eprintln!("ahsare jit: define {:?} finalize {:?}", t2 - t1, t2.elapsed());
-    }
     let code = jit.get_finalized_function(id);
     // SAFETY: the function was compiled with the signature `sig`, which is this type in
     // the host's calling convention.
@@ -856,8 +858,25 @@ mod tests {
     fn division_by_a_literal_is_the_processors_division() {
         let mut divisors: Vec<i64> = (2..=300).collect();
         divisors.extend([
-            641, 997, 1000, 1024, 4095, 4096, 4097, 65535, 65536, 1_000_003, 1 << 31, (1 << 31) - 1,
-            (1 << 31) + 1, 1 << 32, 3_000_000_000, 1 << 62, (1 << 62) + 1, i64::MAX, i64::MAX - 1,
+            641,
+            997,
+            1000,
+            1024,
+            4095,
+            4096,
+            4097,
+            65535,
+            65536,
+            1_000_003,
+            1 << 31,
+            (1 << 31) - 1,
+            (1 << 31) + 1,
+            1 << 32,
+            3_000_000_000,
+            1 << 62,
+            (1 << 62) + 1,
+            i64::MAX,
+            i64::MAX - 1,
         ]);
         let negs: Vec<i64> = divisors.iter().map(|d| -d).collect();
         divisors.extend(negs);
@@ -865,8 +884,32 @@ mod tests {
         divisors.push(i64::MIN + 1);
         let mut state = 0x9e37_79b9_7f4a_7c15u64;
         let mut values = vec![
-            0, 1, -1, 2, -2, 3, -3, 7, -7, 12, 13, 14, 255, 256, 257, -255, -256, -257, i64::MAX,
-            i64::MAX - 1, i64::MIN, i64::MIN + 1, 1 << 32, -(1 << 32), (1 << 62) - 1, 1 << 62,
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            -3,
+            7,
+            -7,
+            12,
+            13,
+            14,
+            255,
+            256,
+            257,
+            -255,
+            -256,
+            -257,
+            i64::MAX,
+            i64::MAX - 1,
+            i64::MIN,
+            i64::MIN + 1,
+            1 << 32,
+            -(1 << 32),
+            (1 << 62) - 1,
+            1 << 62,
         ];
         for _ in 0..2000 {
             state ^= state << 13;
@@ -881,7 +924,11 @@ mod tests {
                     continue;
                 }
                 assert_eq!(div_model(n, d), n / d, "{n} / {d}");
-                for near in [d.wrapping_mul(3), d.wrapping_mul(3).wrapping_add(1), d.wrapping_sub(1)] {
+                for near in [
+                    d.wrapping_mul(3),
+                    d.wrapping_mul(3).wrapping_add(1),
+                    d.wrapping_sub(1),
+                ] {
                     assert_eq!(div_model(near, d), near / d, "{near} / {d}");
                 }
             }
@@ -1070,7 +1117,11 @@ impl<'a> Cg<'a> {
     }
 
     fn script_len(&self) -> u64 {
-        self.globals.iter().map(|id| *id as u64 + 1).max().unwrap_or(0)
+        self.globals
+            .iter()
+            .map(|id| *id as u64 + 1)
+            .max()
+            .unwrap_or(0)
     }
 
     // ----- places ---------------------------------------------------------------------------
@@ -1293,7 +1344,10 @@ impl<'a> Cg<'a> {
                 .b
                 .ins()
                 .load(types::F64, MemFlags::trusted(), addr, PAYLOAD),
-            Ty::B => self.b.ins().uload8(types::I64, MemFlags::trusted(), addr, 1),
+            Ty::B => self
+                .b
+                .ins()
+                .uload8(types::I64, MemFlags::trusted(), addr, 1),
             _ => self
                 .b
                 .ins()
@@ -1602,7 +1656,12 @@ impl<'a> Cg<'a> {
     }
 
     /// Whether `a op b` holds, for a comparison of two numbers.
-    fn compare(&mut self, op: BinOp, (ta, a): (Ty, CValue), (tb, b): (Ty, CValue)) -> Option<CValue> {
+    fn compare(
+        &mut self,
+        op: BinOp,
+        (ta, a): (Ty, CValue),
+        (tb, b): (Ty, CValue),
+    ) -> Option<CValue> {
         if ta == Ty::I && tb == Ty::I {
             let cc = match op {
                 BinOp::Eq => IntCC::Equal,
@@ -1654,7 +1713,10 @@ impl<'a> Cg<'a> {
         self.stepped.push((self.pc, stop));
         self.skip = stop;
         self.flush(st);
-        let f = self.b.ins().iconst(types::I64, ahs_step as *const () as usize as i64);
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
         let vc = self
             .b
             .ins()
@@ -1728,8 +1790,8 @@ impl<'a> Cg<'a> {
                     && !self.banned[at as usize]
                     && self.sure_step(&ops[at as usize])
             };
-            let take = sure(end)
-                || (plain(end) && (sure(end + 1) || (plain(end + 1) && sure(end + 2))));
+            let take =
+                sure(end) || (plain(end) && (sure(end + 1) || (plain(end + 1) && sure(end + 2))));
             if !take {
                 break;
             }
@@ -1816,7 +1878,14 @@ impl<'a> Cg<'a> {
     }
 
     /// `target op= src`, as `number_to` does it.
-    fn update(&mut self, st: &mut St, target: Option<usize>, op: BinOp, src: Src, release: bool) -> bool {
+    fn update(
+        &mut self,
+        st: &mut St,
+        target: Option<usize>,
+        op: BinOp,
+        src: Src,
+        release: bool,
+    ) -> bool {
         let Some(target) = target else {
             return self.step(st, None);
         };
@@ -1950,7 +2019,10 @@ impl<'a> Cg<'a> {
             Op::Clear { lo, hi } => {
                 let (lo, hi) = (lo as usize, hi as usize);
                 if (lo..hi).any(|loc| st.ty[loc] == Ty::Unk) {
-                    let f = self.b.ins().iconst(types::I64, ahs_clear as *const () as usize as i64);
+                    let f = self
+                        .b
+                        .ins()
+                        .iconst(types::I64, ahs_clear as *const () as usize as i64);
                     let from = self.b.ins().iconst(types::I64, lo as i64);
                     let to = self.b.ins().iconst(types::I64, hi as i64);
                     self.b
@@ -2057,10 +2129,7 @@ impl<'a> Cg<'a> {
                     return self.step(st, None);
                 };
                 let (ptr, len, _) = self.list_of(loc, 0);
-                let out = self
-                    .b
-                    .ins()
-                    .icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
                 self.guard(out);
                 let addr = self.item_addr(ptr, n);
                 let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
@@ -2135,10 +2204,7 @@ impl<'a> Cg<'a> {
                 };
                 let (ptr, len, shared) = self.list_of(loc, 2);
                 self.guard_unshared(shared);
-                let out = self
-                    .b
-                    .ins()
-                    .icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
                 self.guard(out);
                 let addr = self.item_addr(ptr, n);
                 let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
@@ -2160,10 +2226,10 @@ impl<'a> Cg<'a> {
                     return self.step(st, None);
                 }
                 // With a secret about, the long way decides what a length may show.
-                let interp = self
-                    .b
-                    .ins()
-                    .load(types::I64, MemFlags::trusted(), self.ctx, CTX_INTERP);
+                let interp =
+                    self.b
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), self.ctx, CTX_INTERP);
                 let seen = self.b.ins().load(
                     types::I8,
                     MemFlags::trusted(),
@@ -2271,10 +2337,10 @@ impl<'a> Cg<'a> {
                     None => {
                         self.guard_unshared(vals);
                         let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
-                        let owns = self
-                            .b
-                            .ins()
-                            .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                        let owns =
+                            self.b
+                                .ins()
+                                .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
                         self.guard(owns);
                         self.store_item(addr, tv, v, true);
                     }
@@ -2480,11 +2546,10 @@ impl<'a> Cg<'a> {
             .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
         let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
         let room = self.b.ins().isub(end, frame);
-        let tight = self.b.ins().icmp_imm(
-            IntCC::SignedLessThan,
-            room,
-            list.frame as i64 * SIZE as i64,
-        );
+        let tight =
+            self.b
+                .ins()
+                .icmp_imm(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
         let cell = self.b.ins().iconst(
             types::I64,
             &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
@@ -2513,10 +2578,10 @@ impl<'a> Cg<'a> {
             .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
         let entry = self.b.ins().iconst(types::I64, ENTRY_CALLED as i64);
         let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
-        let call = self
-            .b
-            .ins()
-            .call_indirect(self.self_sig, func, &[self.ctx, frame, info, entry, dn]);
+        let call =
+            self.b
+                .ins()
+                .call_indirect(self.self_sig, func, &[self.ctx, frame, info, entry, dn]);
         let out = self.b.inst_results(call)[0];
         let (returned, other) = (self.b.create_block(), self.b.create_block());
         let plain = self
@@ -2892,10 +2957,7 @@ impl<'a> Cg<'a> {
             .ins()
             .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT_LEN);
         let need = self.script_len() as i64;
-        let short = self
-            .b
-            .ins()
-            .icmp_imm(IntCC::UnsignedLessThan, have, need);
+        let short = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, have, need);
         let table = self.b.create_block();
         self.b.ins().brif(short, self.refuse, &[], table, &[]);
         self.b.switch_to_block(table);

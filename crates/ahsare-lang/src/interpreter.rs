@@ -117,8 +117,10 @@ pub struct AhsareInterpreter {
     /// A loop asks for machine code (`vmjit.rs`) when its count of passes has all these
     /// bits set; `usize::MAX` never asks.
     pub(crate) jit_tick: usize,
-    /// A function asks for machine code at this many calls.
+    /// A list asks for machine code when its heat reaches this (`vmjit::hot`).
     pub(crate) jit_calls: usize,
+    /// What a loop's tick adds to its list's heat (`vmjit::tick_heat`).
+    pub(crate) jit_heat: usize,
 }
 
 /// Makes room for a host's frame of `nslots` values at the start of the value stack.
@@ -224,7 +226,8 @@ impl AhsareInterpreter {
             vm_frames: Vec::new(),
             vm_step_at: usize::MAX,
             jit_tick: crate::vmjit::tick(),
-            jit_calls: crate::vmjit::hot_calls(),
+            jit_calls: crate::vmjit::hot(),
+            jit_heat: crate::vmjit::tick_heat(),
         }
     }
 

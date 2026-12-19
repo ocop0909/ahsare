@@ -1,0 +1,213 @@
+//! Tests for docs/DESIGN_V15.md: machine code for instruction lists (`vmjit.rs`,
+//! `vmjit_cg.rs`). The one promise is that nothing a program prints, returns or fails with
+//! depends on whether a list ran as machine code, so every program here runs with machine
+//! code off and then with thresholds that ask for it at once, at the second and seventh
+//! call or pass, and late, and the runs must agree in everything [`run_source`] reports.
+
+use crate::run_source;
+use crate::vmjit::{eager, made};
+
+/// What one run reported: everything as text, the lines printed and the error.
+#[derive(Clone, PartialEq, Debug)]
+struct Seen {
+    all: String,
+    printed: Vec<String>,
+    error: Option<String>,
+}
+
+fn seen(src: &str) -> Seen {
+    let run = run_source(src);
+    let error = run.error.map(|e| e.to_string());
+    Seen {
+        all: format!(
+            "{:#?}",
+            (
+                &run.stdout,
+                run.return_value,
+                &error,
+                run.error_line,
+                run.fault
+            )
+        ),
+        printed: run.stdout,
+        error,
+    }
+}
+
+/// Runs `src` without machine code and with it at four thresholds; all must report the
+/// same. Returns that report and how many lists got machine code at the eager threshold.
+/// The runs are on a thread with the command-line tool's stack: on a test's own small
+/// stack no list is ever entered as machine code.
+fn same(src: &str) -> (Seen, usize) {
+    crate::stack::run_with_profile_stack(|| {
+        eager(Some(0));
+        let plain = seen(src);
+        let mut eager_made = 0;
+        for at in [1, 2, 7, 100] {
+            eager(Some(at));
+            let before = made();
+            let got = seen(src);
+            if at == 1 {
+                eager_made = made() - before;
+            }
+            assert_eq!(got.all, plain.all, "threshold {at}, program:\n{src}");
+        }
+        (plain, eager_made)
+    })
+}
+
+/// As [`same`], and the program must print `lines` with no error and must have got
+/// machine code for at least one list.
+fn prints(src: &str, lines: &[&str]) {
+    let (plain, made) = same(src);
+    assert_eq!(plain.error, None, "{src}");
+    assert_eq!(plain.printed, lines, "{src}");
+    assert!(made > 0, "no list got machine code:\n{src}");
+}
+
+/// As [`prints`] for a program whose loops the cost rule may leave to the interpreter
+/// (their passes are mostly work machine code hands back), so no machine code is asked for.
+fn prints_either_way(src: &str, lines: &[&str]) {
+    let (plain, _) = same(src);
+    assert_eq!(plain.error, None, "{src}");
+    assert_eq!(plain.printed, lines, "{src}");
+}
+
+/// As [`same`], and the program must stop with an error whose text contains `error`.
+fn fails(src: &str, error: &str) {
+    let (plain, _) = same(src);
+    let got = plain.error.clone().unwrap_or_default();
+    assert!(got.contains(error), "{got}\n{}\n{src}", plain.all);
+}
+
+#[test]
+fn number_loops() {
+    prints(
+        "total = 0\nfor i in 0..5000:\n    if i % 3 == 0 or i % 7 == 2:\n        total += i * 2\n    else:\n        total -= 1\nprint(total)\n",
+        &["10706429"],
+    );
+    prints(
+        "best = 0\nbest_n = 0\nfor n in 1..300:\n    x = n\n    steps = 0\n    while x != 1:\n        if x % 2 == 0:\n            x = x / 2\n        else:\n            x = 3 * x + 1\n        steps += 1\n    if steps > best:\n        best = steps\n        best_n = n\nprint(best_n, best)\n",
+        &["231 127"],
+    );
+    prints(
+        "inside = 0\nfor py in 0..24:\n    for px in 0..40:\n        x0 = px * 3.5 / 40 - 2.5\n        y0 = py * 2.0 / 24 - 1.0\n        x = 0.0\n        y = 0.0\n        k = 0\n        while k < 40 and x * x + y * y <= 4.0:\n            t = x * x - y * y + x0\n            y = 2.0 * x * y + y0\n            x = t\n            k += 1\n        if k == 40:\n            inside += 1\nprint(inside)\n",
+        &["220"],
+    );
+    // Division and remainder by literals of every sign, and by a name.
+    prints(
+        "a = 0\nb = 0\nc = 0\nd = 1\nfor i in -400..400:\n    a += i / 7 + i % 7\n    b += i / -3 + i % -3\n    c += i / 8 + i % 16 + i / 1 + i % 1\n    d = i / d + 1 if d != 0 else 1\n    if d == 0:\n        d = 3\nprint(a, b, c, d)\n",
+        &["-58 132 -450 2"],
+    );
+    prints(
+        "x = 0.5\ns = 0.0\nok = true\nfor i in 1..2000:\n    s += x / i - (i % 5) * 0.25\n    ok = ok and s < 1.0e9 or not ok\n    x = -x\nprint(s > -2000.0, s < 0.0, ok)\n",
+        &["true true true"],
+    );
+}
+
+#[test]
+fn calls() {
+    prints(
+        "fn fib(n):\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\nprint(fib(17))\n",
+        &["1597"],
+    );
+    prints(
+        "fn even(n):\n    if n == 0:\n        return true\n    return odd(n - 1)\nfn odd(n):\n    if n == 0:\n        return false\n    return even(n - 1)\nfn half(x):\n    return x / 2.0\nfn nothing(x):\n    if x > 1.0e18:\n        print(x)\nc = 0\ns = 0.0\nfor i in 0..300:\n    if even(i % 40):\n        c += 1\n    s += half(i)\n    nothing(s)\nprint(c, s, nothing(1.0) == ())\n",
+        &["150 22425 true"],
+    );
+    // A function whose answer changes kind, and one that gets other kinds later.
+    prints(
+        "fn pick(i):\n    if i < 150:\n        return i\n    if i < 250:\n        return i * 0.5\n    if i < 280:\n        return \"t\"\n    return i > 290\nfn twice(v):\n    return v + v\nints = 0\nfloats = 0.0\nother = 0\nfor i in 0..300:\n    v = pick(i)\n    if i < 150:\n        ints += twice(v)\n    elif i < 250:\n        floats += twice(v)\n    elif i < 280:\n        other += twice(v).len\n    elif v:\n        other += 100\nprint(ints, floats, other)\n",
+        &["22350 19950 960"],
+    );
+    // Script names a function reads and changes while a loop of the script uses them.
+    prints(
+        "count = 0\nscale = 2\nfn bump(by):\n    count += by * scale\n    if count > 4000:\n        scale = 1\nfor i in 0..200:\n    bump(i % 5)\n    count -= 1\n    scale = scale + 0\nprint(count, scale)\n",
+        &["600 2"],
+    );
+}
+
+#[test]
+fn lists_and_records() {
+    prints(
+        "n = 60\nxs = [(i * 7919) % 2003 for i in 0..n]\nfor i in 0..n:\n    for j in 0..n - 1 - i:\n        if xs[j] > xs[j + 1]:\n            t = xs[j]\n            xs[j] = xs[j + 1]\n            xs[j + 1] = t\nprint(xs[0], xs[n / 2], xs[-1], xs.len)\n",
+        &["0 1073 1960 60"],
+    );
+    prints(
+        "n = 2000\nflags = [true for i in 0..n]\ncount = 0\nfor i in 2..n:\n    if flags[i]:\n        count += 1\n        j = i * i\n        while j < n:\n            flags[j] = false\n            j += i\nprint(count)\n",
+        &["303"],
+    );
+    prints(
+        "n = 12\na = [[(i * j) % 7 + 0.5 for j in 0..n] for i in 0..n]\nb = [[(i + j) % 5 for j in 0..n] for i in 0..n]\nc = [[0.0 for j in 0..n] for i in 0..n]\nfor i in 0..n:\n    for j in 0..n:\n        s = 0.0\n        for k in 0..n:\n            s += a[i][k] * b[k][j]\n        c[i][j] = s\ntr = 0.0\nfor i in 0..n:\n    tr += c[i][i]\nprint(tr)\n",
+        &["873"],
+    );
+    prints(
+        "model P(x, v)\nfn move(p):\n    p.x += p.v\n    if p.x > 100 or p.x < 0:\n        p.v = -p.v\nps = [P(i % 100, i % 7 - 3) for i in 0..50]\nfor t in 0..40:\n    for i in 0..ps.len:\n        move(ps[i])\ntotal = 0\nfor p in ps:\n    total += p.x\nprint(total)\n",
+        &["2833"],
+    );
+    // Items of several kinds in one list, a list that is shared, a list that grows.
+    prints_either_way(
+        "xs = [1, 2.5, 3, true, \"four\", [5], 6]\nys = xs\nints = 0\nfloats = 0.0\nrest = 0\nfor round in 0..40:\n    for x in xs:\n        if type(x) == \"Int\":\n            ints += x\n        elif type(x) == \"Float\":\n            floats += x\n        else:\n            rest += 1\n    xs[0] = round\n    if round == 20:\n        xs.push(round)\nprint(ints, floats, rest, ys[0], ys.len, xs.len)\n",
+        &["1482 100 120 1 7 8"],
+    );
+}
+
+#[test]
+fn texts_and_maps_between_numbers() {
+    prints_either_way(
+        "words = {}\ntext = \"\"\nn = 0\nfor i in 0..300:\n    key = \"k\" + str(i % 17)\n    words[key] = (words[key] else 0) + i\n    n += words[key] % 3\n    if i % 50 == 0:\n        text += key\nprint(n, words.len, text, words[\"k3\"])\n",
+        &["204 17 k0k16k15k14k13k12 2655"],
+    );
+}
+
+#[test]
+fn errors_are_the_interpreters() {
+    fails(
+        "x = 1\nfor i in 0..200:\n    x = x * 3\nprint(x)\n",
+        "Integer overflow",
+    );
+    fails(
+        "fn part(a, b):\n    return a / (b - 70)\ntotal = 0\nfor i in 0..200:\n    total += part(i * 10, i)\nprint(total)\n",
+        "Division by zero",
+    );
+    fails(
+        "xs = [i for i in 0..50]\ns = 0\nfor i in 0..200:\n    s += xs[i]\nprint(s)\n",
+        "List index 50 out of bounds (len=50)",
+    );
+    fails(
+        "model P(x, v)\nfn first(ps, i):\n    return ps[i].x + 1\nps = [P(i, 1) for i in 0..90]\nps.push(7)\ns = 0\nfor i in 0..200:\n    s += first(ps, i)\nprint(s)\n",
+        "Cannot access field `x` on Int",
+    );
+    fails(
+        "fn down(n):\n    if n == 0:\n        return 0\n    return 1 + down(n - 1)\nprint(down(40))\nprint(down(5000))\n",
+        "Maximum call depth (64) exceeded calling `down`",
+    );
+    fails(
+        "fn mix(a, b):\n    return a + b\ns = 0\nfor i in 0..100:\n    s = mix(s, i)\nprint(s)\nprint(mix(s, \"x\"))\n",
+        "Cannot apply `+` to Int and String",
+    );
+    fails(
+        "fn f(i):\n    if i == 77:\n        return\n    return i\ns = 0\nfor i in 0..200:\n    s += f(i)\n",
+        "Cannot apply `+` to Int and Unit",
+    );
+}
+
+#[test]
+fn errors_a_program_takes() {
+    prints(
+        "fn part(a, b):\n    return a / b\nbad = 0\ns = 0\nfor i in 0..300:\n    try:\n        s += part(1000, i % 25)\n    except err:\n        bad += 1\n    s += (part(7, i % 2) else 100)\nprint(s, bad)\n",
+        &["61242 12"],
+    );
+    prints_either_way(
+        "xs = [i * 2 for i in 0..40]\ns = 0\nfor i in 0..120:\n    s += (xs[i] else -1)\nprint(s)\n",
+        &["1480"],
+    );
+}
+
+#[test]
+fn contract_lines_still_check() {
+    fails(
+        "fn clamp(x, lo, hi):\n    requires lo <= hi\n    ensures result >= lo\n    if x < lo:\n        return lo\n    if x > hi:\n        return hi\n    return x\ns = 0\nfor i in 0..200:\n    s += clamp(i, 10, 150 - i)\nprint(s)\n",
+        "Requirement not met: `clamp` requires lo <= hi (line 2); here lo = 10, hi = 9",
+    );
+}
