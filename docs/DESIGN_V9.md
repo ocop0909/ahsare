@@ -8,7 +8,7 @@
 > - Kütüphaneyi Rust'tan kullananlar için değişiklik yok.
 > - Yapılmayanlar "Not done" başlığında: metnin uzunluk sınırı yine yok; `print` ve değişken değerli liste kurma ifadeleri hâlâ eski yoldan çalışıyor.
 
-On main; not in a published version when this was written.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

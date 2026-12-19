@@ -1,0 +1,14 @@
+# A tool script: the tools of an MCP server are functions here. A model writes this once
+# instead of making the same calls one by one, and only what the script prints comes back.
+customers = tool("shop.list_customers", {"city": "Izmir"})
+rows = []
+for c in customers:
+    orders = tool("shop.list_orders", {"customer": c["id"]})
+    paid = [o for o in orders if o["status"] == "paid"]
+    rows.append({"id": c["id"], "name": c["name"], "paid": len(paid), "total": sum(o["total"] for o in paid)})
+rows = sorted(rows, key=lambda r: -r["total"])
+for r in rows[:3]:
+    print(f"{r['name']}: {r['paid']} paid orders, {r['total']:.2f}")
+print(len(customers), "customers in Izmir")
+# `add_note` changes something: the first run only plans it, `--apply` carries it out.
+tool("shop.add_note", {"customer": rows[0]["id"], "text": "top customer of the quarter"})

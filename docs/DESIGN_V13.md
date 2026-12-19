@@ -11,7 +11,7 @@
 > - **Yanında gelen iki düzeltme.** Deneme oturumlarının altısından beşi `page = 1` satırında takıldı, çünkü `page` ayrılmış bir sözcüktü. Artık `page`, `view`, `route` ve `model` bildirim başı dışında sıradan ad. Bir de `[.. for k, v in sözlük]` artık çalışıyor.
 > - **Eksik kalan.** Yalnız komutla başlatılan (stdio) sunucular destekleniyor, ağ üzerinden bağlananlar değil. Betiğin kullandığı bellek sınırlı değil. Geçit her betik için ayrı süreç başlatıyor. Deneme tek modelle ve uydurma veriyle yapıldı.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## What was measured first
 

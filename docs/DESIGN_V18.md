@@ -8,7 +8,7 @@
 > - **Kapatma.** `AHSARE_JIT=0` makine kodunu kapatır. Tarayıcıda makine kodu yok; orada yorumlayıcı eskisi gibi çalışır.
 > - **clang varsa** on dördüncü turun düzeni aynen sürer: uzun süren program arka planda derlenir ve saklanır. O hali listelerde ve kayıtlarda hâlâ daha hızlı.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

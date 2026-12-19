@@ -10,7 +10,7 @@
 > - **Sınır.** Tam sayı listeleri için. `for x in xs` ile gezen bir arama döngüsüne "buraya kadar geçenlerin hiçbiri değildi" satırı yazılamıyor (kaçıncı elemanda olunduğunun adı yok); sayaçlı döngü (`for i in 0..len(xs)`) yazmak gerekiyor. Listenin aynı elemanları taşıdığı (karıştırma, sıralama sonucu) söylenemiyor.
 > - **Fikir bizim değil.** "Her eleman" cümlesini, listenin okunduğu yerlerde tek tek açarak karar vermek Bradley, Manna ve Sipma'nın dizi özellikleri çalışmasından (2006) ve Simplify'ın tetikleyicilerinden biliniyor; Dafny gibi kanıt dilleri aynı işi bir SMT çözücüye bırakıyor. Buradaki fark: çözücü yine `ahsare` dosyasının içinde, yeni bir yazım yok ve kanıtlanan satır koşarken hiç hesaplanmıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

@@ -10,7 +10,7 @@
 > - **Sınama.** Rastgele üretilen 3.000 programda "kanıtlandı" denen 1.469 işlev, her biri uç değerler dahil 400 girdiyle koşturuldu: tek satır bozulmadı. 6.170 koşuda program bütün denetimlerle ve kanıtlananlar çıkarılmış halde yan yana çalıştırıldı: çıktı aynı. Önceden çalışan programlardan hiçbiri değişmedi (83 depo, 2.000 rastgele, 3.708 uç, 24.432 sınır, 7.104 "yeni sözcükler ad olarak" programı). Bu sınamalar yolda altı yanlış iddia ya da yanlış atlanan denetim buldu; hepsi birleştirmeden önce kapatıldı ve aşağıda yazılı.
 > - **Fikir bizim değil.** Programı sözleşmesine karşı kanıtlamak Dafny, SPARK, Why3 ve Python için CrossHair'in işi; Anthropic'in araştırma dili Rattle bütünüyle bunun üzerine kurulu ve bu tur ondan öğrenilenlerle yapıldı (kod alınmadı, fikir alındı). Buradaki fark: kanıt sıradan bir betik dilinin tek komutu, kurulacak bir şey yok, yanıt ya yapıştırılacak bir çağrı ya da artık bedeli olmayan bir satır.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

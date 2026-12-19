@@ -10,7 +10,7 @@
 > - **Cevaba bağlı okumalar.** Önce kaydı alıp içindeki müşteri numarasıyla müşteriyi alan döngüde ikinci okuma, birincinin cevabı gelir gelmez yola çıkıyor (ikinci adımda eklendi).
 > - **Eksik kalan.** Bir cevaba bağlı okuma yalnız bir adım izleniyor (cevabın cevabı değil). `while` ile sayfa sayfa okumada yalnız sayfa numarası birer artıyorsa sonraki sayfalar tahmin ediliyor.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## What was read first
 

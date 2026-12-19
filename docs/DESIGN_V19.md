@@ -7,7 +7,7 @@
 > - **Çıktı aynı.** Makine kodu yalnız düz durumu kendisi bitirir: liste başka bir adla paylaşılmıyorsa, konum listede varsa ve işlev olağan biçimde dönüyorsa. Başka her durumda (işlev hata verdi, listeyi değiştirdi, parametresine yeni değer verdi) işi yorumlayıcının kendi kodu bitirir; hata iletileri ve raporu ondan gelir.
 > - **Sınama.** Makine kodu kapalı ve açık: 3100 rastgele "ödünç veren çağrı" programı, depodaki 93 program, 799 rastgele ve 3703 sınır programı; hiçbirinde fark yok. Liste adımında eski sürümle yeni sürüm 10.800 programda (4000'i yalnız liste işleyen rastgele program), yeni sürümün makine kodu kapalı ve açık hali 7600 programda karşılaştırıldı; hiçbirinde fark yok.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Lending calls
 
