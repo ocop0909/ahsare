@@ -44,6 +44,19 @@ The sessions above ran against a server that answers at once, so a script's time
 
 Every Ahsare script prints the same both ways. The Python scripts make their calls one at a time; a model could write threads or `asyncio`, and none of these did. With no delay there is nothing to gain, and a server that answers one call at a time gains nothing.
 
+## A second run (tapes, Dec 19 2026)
+
+A script is rarely run once. `python3 bench/toolscripts/time_tape.py target/release/ahsare 100 out.json` runs each Ahsare script in `scripts/` with `--record`, then again from the tape with `--replay` and no server (`docs/DESIGN_V17.md`), and through the gateway twice: as it is, and with one more line. Same server and delay as above, median of three, seconds (calls the server got); `time-tape-100ms.json` has every row.
+
+| Script | First run (`--record`) | Replay from the tape | Gateway, first run | Gateway, with one more line |
+| :--- | ---: | ---: | ---: | ---: |
+| quarter-A1 | 3.382 (206) | 0.008 (0) | 3.479 (206) | 0.017 (0) |
+| kitchen-A1, A2, A3 | 1.148, 1.048, 1.052 (53) | 0.004, 0.005, 0.005 (0) | 1.048, 1.053, 1.050 (53) | 0.006, 0.007, 0.007 (0) |
+| top-A1, A2, A3 | 0.547 (28), 0.442, 0.444 (13) | 0.004, 0.005, 0.005 (0) | 0.549, 0.443, 0.443 | 0.006, 0.005, 0.006 (0) |
+| close-A1, A2, A3 | 0.846 (16), 0.642 (26), 1.454 (56) | 0.004, 0.004, 0.004 (0) | 0.849, 0.643, 1.351 | 0.006, 0.006, 0.007 (0) |
+
+Every replay prints what its first run printed. A tape gives the answers that were recorded; it does not see what has changed on the server since.
+
 ## What the direct way stands for
 
 The sessions had a shell, not an MCP client, so a direct tool call was one `desk` command, and the brief forbade scripts, loops and pipes. The tool list in that brief is the JSON an MCP client puts in a model's context. Several calls could be sent in one step, as clients allow. The token figure is the session's total at its end; a client charges for the held context again on every step, which this figure does not show.

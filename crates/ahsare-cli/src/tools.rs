@@ -16,7 +16,11 @@
 //!   the exact arguments and goes to the one call that has both, so the program sees what it
 //!   would have seen one call after another; a change that is carried out throws away every
 //!   answer that waits.
+//! * tapes (docs/DESIGN_V17.md): a run's calls and answers can be recorded, and a later run
+//!   can take its answers from the tape (see `tape.rs`). In the gateway the reads of an
+//!   earlier run are kept for a short while and given to a run of other code.
 
+use crate::tape::{Replay, Tape, TapeCall};
 use ahsare_lang::{ArgKind, ToolCallSite, ToolError};
 use serde_json::{json, Map, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -63,6 +67,8 @@ pub struct Limits {
     pub max_output_bytes: usize,
     /// How many reads may be on their way to the servers at once (1: one after another).
     pub parallel: usize,
+    /// `ahsare_run`: how long the answer to a read is given to later runs of other code.
+    pub reuse_reads: Duration,
 }
 
 impl Default for Limits {
@@ -74,6 +80,7 @@ impl Default for Limits {
             run_timeout: Duration::from_secs(120),
             max_output_bytes: 20_000,
             parallel: 8,
+            reuse_reads: Duration::from_secs(120),
         }
     }
 }
@@ -166,7 +173,39 @@ pub struct ToolSet {
     /// Tools whose announced reads a change cut short in this run: their loop changes
     /// something on every pass, so reading ahead in it only wastes reads.
     cut_short: HashSet<String>,
+    /// No servers: the tools and every answer come from a tape.
+    offline: bool,
+    /// The tape this run takes answers from.
+    replay: Option<Replay>,
+    /// A change went to a server in this run, so what the tape holds was read before it.
+    tape_stale: bool,
+    /// The calls of this run with their answers, when the run is recorded.
+    record: Option<Vec<TapeCall>>,
+    /// Calls of this run that the tape answered.
+    pub replayed: usize,
+    /// Calls of this run that went to a server.
+    pub sent: usize,
+    /// The answers to the reads of earlier runs, by the tool's full name and its arguments.
+    memo: HashMap<(String, String), Kept>,
+    memo_bytes: usize,
+    /// Whether this run takes answers from `memo`.
+    reuse: bool,
+    run_no: u64,
+    /// Reads of this run that an earlier run's answer was given to, and the age of the
+    /// oldest of those answers.
+    pub reused: usize,
+    reused_age: Duration,
 }
+
+/// The answer to a read, kept for later runs.
+struct Kept {
+    text: String,
+    at: Instant,
+    run: u64,
+}
+
+/// Most bytes of answers kept for later runs; past it everything kept is dropped.
+const MAX_KEPT_BYTES: usize = 64 << 20;
 
 /// One read that follows from another read's answer: its tool and its arguments, in which a
 /// value of the answer is written `{"$answer": [keys]}`.
@@ -352,6 +391,18 @@ impl ToolSet {
             if let Some(n) = pos_int(own.get("parallel"), "`ahsare.parallel`")? {
                 limits.parallel = n as usize;
             }
+            match own.get("reuse_reads_s") {
+                None | Some(J::Null) => {}
+                Some(n) => match n.as_u64() {
+                    Some(n) => limits.reuse_reads = Duration::from_secs(n),
+                    None => {
+                        return Err(
+                            "`ahsare.reuse_reads_s` must be a whole number (0 switches it off)"
+                                .into(),
+                        )
+                    }
+                },
+            }
             if let Some(w) = own.get("writes") {
                 writes = w
                     .as_str()
@@ -387,10 +438,91 @@ impl ToolSet {
             last_read: HashMap::new(),
             followers: HashMap::new(),
             cut_short: HashSet::new(),
+            offline: false,
+            replay: None,
+            tape_stale: false,
+            record: None,
+            replayed: 0,
+            sent: 0,
+            memo: HashMap::new(),
+            memo_bytes: 0,
+            reuse: false,
+            run_no: 0,
+            reused: 0,
+            reused_age: Duration::ZERO,
         })
     }
 
+    /// A tool set without servers: the tools are the ones `tape` holds, and every call is
+    /// answered from it (after [`ToolSet::replay_from`]).
+    pub fn offline(tape: &Tape) -> Self {
+        let mut set = Self::from_text(r#"{"mcpServers": {}}"#, Path::new("."))
+            .expect("an empty tools file is valid");
+        for tool in &tape.tools {
+            set.tools
+                .entry(tool.server.clone())
+                .or_default()
+                .push(tool.clone());
+        }
+        set.offline = true;
+        set.limits.parallel = 1;
+        if let Some(writes) = tape.writes {
+            set.writes = writes;
+        }
+        set
+    }
+
+    /// This run takes its answers from `tape` (named `name` in messages). With servers,
+    /// only reads are taken from it, and only until the run changes something.
+    pub fn replay_from(&mut self, tape: &Tape, name: String) {
+        self.replay = Some(Replay::new(tape, name));
+    }
+
+    /// This run's calls and answers are kept for [`ToolSet::recorded`].
+    pub fn record(&mut self) {
+        self.record = Some(Vec::new());
+    }
+
+    /// The tape of a recorded run: its calls, and the tools of the servers it started.
+    pub fn recorded(&self) -> Tape {
+        Tape {
+            tools: self.tools.values().flatten().cloned().collect(),
+            calls: self.record.clone().unwrap_or_default(),
+            writes: Some(if self.approved.is_some() {
+                Writes::Allow
+            } else {
+                self.writes
+            }),
+        }
+    }
+
+    /// Whether this run is given the answers earlier runs got for the same reads
+    /// (`ahsare.reuse_reads_s` long). Asked for after [`ToolSet::begin_run`].
+    pub fn reuse_reads(&mut self, on: bool) {
+        self.reuse = on && !self.limits.reuse_reads.is_zero();
+    }
+
+    /// An earlier run's answer to this read, when this run takes such answers and it is
+    /// young enough.
+    fn kept(&self, full: &str, key: &str) -> Option<&Kept> {
+        if !self.reuse {
+            return None;
+        }
+        self.memo
+            .get(&(full.to_string(), key.to_string()))
+            .filter(|k| k.run != self.run_no && k.at.elapsed() <= self.limits.reuse_reads)
+    }
+
+    /// Whether a read is answered without a server: by the tape, or by an earlier run.
+    fn answered_here(&self, full: &str, key: &str) -> bool {
+        let taped = !self.tape_stale && self.replay.as_ref().is_some_and(|r| r.has(full, key));
+        taped || self.kept(full, key).is_some()
+    }
+
     pub fn server_names(&self) -> Vec<String> {
+        if self.offline {
+            return self.tools.keys().cloned().collect();
+        }
         self.servers.keys().cloned().collect()
     }
 
@@ -407,6 +539,19 @@ impl ToolSet {
         self.unused = 0;
         self.last_read.clear();
         self.cut_short.clear();
+        self.tape_stale = false;
+        self.replayed = 0;
+        self.sent = 0;
+        self.reuse = false;
+        self.run_no += 1;
+        self.reused = 0;
+        self.reused_age = Duration::ZERO;
+        if let Some(record) = &mut self.record {
+            record.clear();
+        }
+        let ttl = self.limits.reuse_reads;
+        self.memo.retain(|_, k| k.at.elapsed() <= ttl);
+        self.memo_bytes = self.memo.values().map(|k| k.text.len()).sum();
     }
 
     /// How many approved changes an apply run has not made.
@@ -418,6 +563,9 @@ impl ToolSet {
     fn ensure(&mut self, server: &str) -> Result<(), String> {
         if self.tools.contains_key(server) {
             return Ok(());
+        }
+        if self.offline {
+            return Err(format!("the tape has no server `{server}`"));
         }
         let cfg = self
             .servers
@@ -537,7 +685,7 @@ impl ToolSet {
     /// server has. The error is the sentence a model reads.
     fn resolve(&mut self, name: &str) -> Result<Tool, String> {
         if let Some((server, tool)) = name.split_once('.') {
-            if self.servers.contains_key(server) {
+            if self.servers.contains_key(server) || self.tools.contains_key(server) {
                 self.ensure(server)?;
                 if let Some(t) = self.tools[server].iter().find(|t| t.name == tool) {
                     return Ok(t.clone());
@@ -611,6 +759,31 @@ impl ToolSet {
 
     /// Carries out one call of a running program.
     pub fn call(&mut self, name: &str, args_json: &str) -> Result<String, ToolError> {
+        let mut asked = None;
+        let answer = self.call_inner(name, args_json, &mut asked);
+        if let (Some(record), Some((tool, args))) = (&mut self.record, asked) {
+            // What a tool answered goes on the tape; what stopped the run does not.
+            let answer = match &answer {
+                Ok(text) => serde_json::from_str::<J>(text).ok().map(Ok),
+                Err(e) if !e.fatal => Some(Err(e.message.clone())),
+                Err(_) => None,
+            };
+            if let Some(answer) = answer {
+                record.push(TapeCall { tool, args, answer });
+            }
+        }
+        answer
+    }
+
+    /// [`ToolSet::call`]; `asked` is set to the tool and its arguments once the call is one a
+    /// tool answers (a server, the tape or an earlier run), as opposed to one this host
+    /// turned down or only planned.
+    fn call_inner(
+        &mut self,
+        name: &str,
+        args_json: &str,
+        asked: &mut Option<(String, J)>,
+    ) -> Result<String, ToolError> {
         let fatal = |message: String| ToolError {
             message,
             fatal: true,
@@ -675,9 +848,44 @@ impl ToolSet {
                 }
             }
         }
+        let max = self.limits.max_result_bytes;
+        let key = args.to_string();
+        // Without servers every call is answered from the tape. With servers only reads
+        // are, and only as long as this run has changed nothing: a change goes to its
+        // server, and what the tape holds was read before it.
+        if self.offline || (tool.read_only && !self.tape_stale) {
+            if let Some(replay) = &mut self.replay {
+                if let Some(answer) = replay.take(&full, &key) {
+                    let answer = answer.clone();
+                    self.calls += 1;
+                    *self.calls_by_server.entry(tool.server.clone()).or_default() += 1;
+                    self.replayed += 1;
+                    *asked = Some((full, args));
+                    return answer.map(|result| result.to_string()).map_err(soft);
+                }
+                if self.offline {
+                    return Err(fatal(replay.missing(&full, &args)));
+                }
+            }
+        }
+        if self.offline {
+            return Err(fatal(format!(
+                "`{full}` cannot be asked: this run has no servers (give a tape with `--replay <file>` or a tools file with `--tools <config.json>`)"
+            )));
+        }
+        if tool.read_only {
+            if let Some(kept) = self.kept(&full, &key) {
+                let (text, age) = (kept.text.clone(), kept.at.elapsed());
+                self.calls += 1;
+                *self.calls_by_server.entry(tool.server.clone()).or_default() += 1;
+                self.reused += 1;
+                self.reused_age = self.reused_age.max(age);
+                *asked = Some((full, args));
+                return Ok(text);
+            }
+        }
         self.calls += 1;
         *self.calls_by_server.entry(tool.server.clone()).or_default() += 1;
-        let max = self.limits.max_result_bytes;
         if !self.clients.contains_key(&tool.server) {
             return Err(fatal(format!("server `{}` is not running", tool.server)));
         }
@@ -689,11 +897,19 @@ impl ToolSet {
                 }
             }
             self.forget_ahead();
+            // Neither is what the tape holds or what earlier runs read.
+            self.tape_stale = true;
+            self.memo.clear();
+            self.memo_bytes = 0;
         }
+        self.sent += 1;
         let answer = self.ask(&tool, &args);
         let result = match answer {
             Ok(r) => r,
-            Err(RpcError::Remote(message)) => return Err(soft(message)),
+            Err(RpcError::Remote(message)) => {
+                *asked = Some((full, args));
+                return Err(soft(message));
+            }
             Err(RpcError::Gone(message)) => {
                 // The server's state is unknown: it is stopped, and so is the run.
                 self.forget_ahead();
@@ -704,12 +920,30 @@ impl ToolSet {
         if !tool.read_only {
             self.changed += 1;
         }
+        *asked = Some((full.clone(), args));
         let text = result_json(&result).map_err(soft)?;
         if text.len() > max {
             return Err(soft(format!(
                 "its result is {} bytes, more than the {max} a call may return; ask for less (a filter, a page size)",
                 text.len()
             )));
+        }
+        if tool.read_only && !self.limits.reuse_reads.is_zero() {
+            if self.memo_bytes + text.len() > MAX_KEPT_BYTES {
+                self.memo.clear();
+                self.memo_bytes = 0;
+            }
+            if text.len() <= MAX_KEPT_BYTES {
+                self.memo_bytes += text.len();
+                let kept = Kept {
+                    text: text.clone(),
+                    at: Instant::now(),
+                    run: self.run_no,
+                };
+                if let Some(old) = self.memo.insert((full, key), kept) {
+                    self.memo_bytes -= old.text.len();
+                }
+            }
         }
         Ok(text)
     }
@@ -761,6 +995,10 @@ impl ToolSet {
                 continue;
             }
             let key = args.to_string();
+            // A read the tape or an earlier run answers is not asked for.
+            if self.answered_here(&full, &key) {
+                continue;
+            }
             if seen.insert(key.clone()) {
                 queue.push_back(Guess { key, args });
             }
@@ -1144,6 +1382,19 @@ impl ToolSet {
         );
         if by.len() > 1 {
             text.push_str(&format!(" ({})", by.join(", ")));
+        }
+        if self.replayed > 0 {
+            text.push_str(&format!(", {} answered from the tape", self.replayed));
+            if self.sent == 0 {
+                text.push_str(", none sent to a server");
+            }
+        }
+        if self.reused > 0 {
+            text.push_str(&format!(
+                ", {} answered from a run up to {} s ago (\"fresh\": true asks again)",
+                self.reused,
+                self.reused_age.as_secs() + 1
+            ));
         }
         if self.changed > 0 {
             text.push_str(&format!(", {} change(s) made", self.changed));

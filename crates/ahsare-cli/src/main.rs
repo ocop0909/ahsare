@@ -5,6 +5,7 @@ mod publish;
 mod repl;
 mod rule;
 mod run_auto;
+mod tape;
 #[cfg(test)]
 mod text_tests;
 mod tool_demo;
@@ -81,7 +82,7 @@ fn cli_main() {
                         tool_run.pipe = true;
                         with_tools = true;
                     }
-                    "--tools" | "--plan" | "--apply" | "--writes" => {
+                    "--tools" | "--plan" | "--apply" | "--writes" | "--record" | "--replay" => {
                         let Some(value) = rest.next() else {
                             eprintln!("Error: '{arg}' needs a value");
                             std::process::exit(1);
@@ -91,6 +92,8 @@ fn cli_main() {
                             "--tools" => tool_run.config = Some(value.into()),
                             "--plan" => tool_run.plan_out = Some(value.into()),
                             "--apply" => tool_run.apply = Some(value.into()),
+                            "--record" => tool_run.record = Some(value.into()),
+                            "--replay" => tool_run.replay = Some(value.into()),
                             _ => match tools::Writes::parse(value) {
                                 Some(w) => tool_run.writes = Some(w),
                                 None => {
@@ -164,7 +167,8 @@ fn cli_main() {
                     eprintln!("Error: a run with tools or '--sandbox' uses the interpreter; leave out '--jit'");
                     std::process::exit(1);
                 }
-                if tool_run.config.is_none() && !tool_run.pipe {
+                // A tape alone is a run without servers, whatever AHSARE_TOOLS names.
+                if tool_run.config.is_none() && !tool_run.pipe && tool_run.replay.is_none() {
                     tool_run.config = tools_env.map(Into::into);
                 }
                 tool_run.show_return = show_return;

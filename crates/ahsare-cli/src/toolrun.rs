@@ -10,6 +10,7 @@
 //! memory takes only that process with it.
 
 use crate::commands::{CliError, Result};
+use crate::tape::Tape;
 use crate::tools::{plan_json, plan_lines, read_plan, Change, ToolSet, Writes};
 use ahsare_lang::{SourceBundle, ToolError};
 use serde_json::{json, Value as J};
@@ -27,6 +28,10 @@ use std::time::Instant;
 /// tests against `ahsare mcp --demo` and prints what the page says.
 pub const TOOL_SCRIPT_GUIDE: &str = include_str!("tool_script_guide.md");
 
+/// What `ahsare tools --guide` adds for whoever runs scripts from a shell (the gateway does
+/// the same by itself, so its guide leaves this out).
+const SHELL_GUIDE: &str = "- From a shell: `ahsare run --tools t.json --record run.tape s.ahs` also keeps every answer in `run.tape`. After you change the script, `ahsare run --replay run.tape s.ahs` runs it against those answers without asking the servers; add `--tools t.json` and only what the tape lacks is asked.\n";
+
 /// The options of a run with tools.
 #[derive(Clone, Debug, Default)]
 pub struct ToolRun {
@@ -43,6 +48,11 @@ pub struct ToolRun {
     /// `--tool-pipe`: the gateway is on the other end of stdin and stdout.
     pub pipe: bool,
     pub show_return: bool,
+    /// `--record <file>`: where the run's calls and answers are written (docs/DESIGN_V17.md).
+    pub record: Option<PathBuf>,
+    /// `--replay <file>`: the tape the run takes its answers from. Without a tools file no
+    /// server is started and a call the tape does not hold stops the run.
+    pub replay: Option<PathBuf>,
 }
 
 fn load(file_path: &str, sandbox: bool) -> Result<SourceBundle> {
@@ -80,20 +90,46 @@ pub fn cmd_run_tools(file_path: &str, opts: ToolRun) -> Result<()> {
         return run_piped(file_path);
     }
     let bundle = load(file_path, opts.sandbox)?;
-    let Some(config) = &opts.config else {
-        if opts.plan_out.is_some() || opts.apply.is_some() || opts.writes.is_some() {
-            return Err(CliError::InvalidArgs(
-                "`--plan`, `--apply` and `--writes` need a tools file: `--tools <config.json>`"
-                    .into(),
-            ));
-        }
-        // `--sandbox` alone: a run without file access and without tools.
-        ahsare_lang::set_file_access(false);
-        let run = ahsare_lang::run_source(&bundle.source);
-        ahsare_lang::set_file_access(true);
-        return finish(&bundle, &run, opts.show_return);
+    let tape = match &opts.replay {
+        Some(path) => Some(Tape::read(path).map_err(CliError::InvalidArgs)?),
+        None => None,
     };
-    let mut set = ToolSet::load(config).map_err(CliError::InvalidArgs)?;
+    let mut set = match (&opts.config, &tape) {
+        (Some(config), _) => ToolSet::load(config).map_err(CliError::InvalidArgs)?,
+        // A tape alone: its tools and its answers, and no server.
+        (None, Some(tape)) => {
+            if opts.record.is_some() {
+                return Err(CliError::InvalidArgs(
+                    "`--record` with `--replay` needs the servers for what the tape does not hold: `--tools <config.json>`"
+                        .into(),
+                ));
+            }
+            ToolSet::offline(tape)
+        }
+        (None, None) => {
+            if opts.plan_out.is_some()
+                || opts.apply.is_some()
+                || opts.writes.is_some()
+                || opts.record.is_some()
+            {
+                return Err(CliError::InvalidArgs(
+                    "`--plan`, `--apply`, `--writes` and `--record` need a tools file: `--tools <config.json>`"
+                        .into(),
+                ));
+            }
+            // `--sandbox` alone: a run without file access and without tools.
+            ahsare_lang::set_file_access(false);
+            let run = ahsare_lang::run_source(&bundle.source);
+            ahsare_lang::set_file_access(true);
+            return finish(&bundle, &run, opts.show_return);
+        }
+    };
+    if let (Some(tape), Some(path)) = (&tape, &opts.replay) {
+        set.replay_from(tape, path.display().to_string());
+    }
+    if opts.record.is_some() {
+        set.record();
+    }
     if let Some(w) = opts.writes {
         set.writes = w;
     }
@@ -167,6 +203,17 @@ pub fn cmd_run_tools(file_path: &str, opts: ToolRun) -> Result<()> {
         );
     }
     eprintln!("tools: {}", set.summary(started.elapsed()));
+    if let Some(path) = &opts.record {
+        // A run that failed is recorded too: its answers are what a fixed script needs.
+        let tape = set.recorded();
+        tape.write(path).map_err(CliError::InvalidArgs)?;
+        eprintln!(
+            "recorded: {} call(s) in `{}`; `ahsare run --replay {} <file.ahs>` answers from it without the servers",
+            tape.calls.len(),
+            path.display(),
+            path.display()
+        );
+    }
     result
 }
 
@@ -281,7 +328,7 @@ fn config_path(given: Option<&str>) -> Result<PathBuf> {
 /// `ahsare tools [--guide] [<config.json>] [words...]`.
 pub fn cmd_tools(args: &[String]) -> Result<()> {
     if args.iter().any(|a| a == "--guide") {
-        print!("{TOOL_SCRIPT_GUIDE}");
+        print!("{TOOL_SCRIPT_GUIDE}{SHELL_GUIDE}");
         return Ok(());
     }
     let (config, words) = match args.first() {
@@ -309,6 +356,9 @@ struct Gateway {
     /// Plans of earlier runs by id: the code and the changes it planned.
     plans: BTreeMap<String, (String, Vec<Change>)>,
     runs: u64,
+    /// The code of the last run. A run of other code is given the reads earlier runs made
+    /// (docs/DESIGN_V17.md); the same code again asks the servers again.
+    last_code: Option<blake3::Hash>,
 }
 
 fn text_result(text: String, is_error: bool) -> J {
@@ -342,10 +392,11 @@ impl Gateway {
             },
             {
                 "name": "ahsare_run",
-                "description": "Runs an Ahsare script that calls the tools as functions, `tool(\"server.name\", {\"key\": value})`, and returns only what the script prints. Use it instead of many separate tool calls: loop, filter and add up in the script and print the answer. Tools that change something are only planned on the first run: the result lists them with a plan id; call again with the same code and `apply` to carry out exactly those changes.",
+                "description": "Runs an Ahsare script that calls the tools as functions, `tool(\"server.name\", {\"key\": value})`, and returns only what the script prints. Use it instead of many separate tool calls: loop, filter and add up in the script and print the answer. Tools that change something are only planned on the first run: the result lists them with a plan id; call again with the same code and `apply` to carry out exactly those changes. A script you changed does not ask again for what a run just read: fix it and run it again.",
                 "inputSchema": {"type": "object", "required": ["code"], "properties": {
                     "code": {"type": "string", "description": "The script."},
-                    "apply": {"type": "string", "description": "The plan id an earlier run of the same code returned."}}}
+                    "apply": {"type": "string", "description": "The plan id an earlier run of the same code returned."},
+                    "fresh": {"type": "boolean", "description": "true: ask the servers for everything again, also for what an earlier run read in the last minutes."}}}
             }
         ]})
     }
@@ -371,14 +422,15 @@ impl Gateway {
                     .get("apply")
                     .and_then(J::as_str)
                     .filter(|a| !a.is_empty());
-                let (text, is_error) = self.run(code, apply);
+                let fresh = args.get("fresh").and_then(J::as_bool).unwrap_or(false);
+                let (text, is_error) = self.run(code, apply, fresh);
                 text_result(text, is_error)
             }
             other => text_result(format!("no tool `{other}` here"), true),
         }
     }
 
-    fn run(&mut self, code: &str, apply: Option<&str>) -> (String, bool) {
+    fn run(&mut self, code: &str, apply: Option<&str>, fresh: bool) -> (String, bool) {
         if let Ok(sites) = ahsare_lang::tool_call_sites(code) {
             let problems = self.set.validate(&sites);
             if !problems.is_empty() {
@@ -406,6 +458,13 @@ impl Gateway {
         let applying = approved.is_some();
         let approved_len = approved.as_ref().map_or(0, Vec::len);
         self.set.begin_run(approved);
+        // Reads of earlier runs are given to a run of other code: the script was reworked.
+        // The same code again means "look again", and a run that carries out a plan must
+        // see the servers as they are now.
+        let code_hash = blake3::hash(code.as_bytes());
+        self.set
+            .reuse_reads(!fresh && !applying && self.last_code != Some(code_hash));
+        self.last_code = Some(code_hash);
         self.runs += 1;
         let started = Instant::now();
         let outcome = self.run_child(code);
@@ -651,6 +710,7 @@ pub fn cmd_gateway(config: Option<&str>) -> Result<()> {
         set,
         plans: BTreeMap::new(),
         runs: 0,
+        last_code: None,
     };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
