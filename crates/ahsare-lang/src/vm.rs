@@ -487,7 +487,7 @@ struct Bump {
 pub(crate) struct VmCode {
     pub(crate) ops: Box<[Op]>,
     /// Per instruction: the line of the innermost statement around it, 0 for none.
-    lines: Box<[u32]>,
+    pub(crate) lines: Box<[u32]>,
     pub(crate) consts: Box<[Value]>,
     /// Expressions left to `eval.rs`, each with its nesting level in the body.
     exs: Box<[(Ex, u32)]>,
@@ -495,9 +495,9 @@ pub(crate) struct VmCode {
     bcalls: Box<[(Box<str>, u32, u8)]>,
     lends: Box<[Lend]>,
     bumps: Box<[Bump]>,
-    pairs: Box<[[Src; 3]]>,
+    pub(crate) pairs: Box<[[Src; 3]]>,
     lits: Box<[Box<str>]>,
-    fields: Box<[Arc<str>]>,
+    pub(crate) fields: Box<[Arc<str>]>,
     handlers: Box<[Handler]>,
     pub(crate) nslots: Slot,
     /// Which body the list is: the function's number plus one, 0 for any other body. An
@@ -1932,7 +1932,7 @@ impl AhsareInterpreter {
     /// [`Self::vm_run`] from the instruction `start` on. With `STEP` the run ends as soon
     /// as the body `root` itself has run one instruction and is not in the middle of a
     /// call: `vm_step_at` then holds where it would go on.
-    fn vm_run_from<const STEP: bool>(
+    pub(crate) fn vm_run_from<const STEP: bool>(
         &mut self,
         root: &VmCode,
         act: &mut Act<'_>,
@@ -2495,6 +2495,9 @@ impl AhsareInterpreter {
                                 ops = &*vc.ops;
                                 consts = &*vc.consts;
                                 pc = 0;
+                                if vc.jit.called(self.jit_calls) {
+                                    native!();
+                                }
                                 continue;
                             }
                             _ => {
@@ -3052,7 +3055,7 @@ impl AhsareInterpreter {
     /// The `try` of the body `vc` that catches the error the instruction at `pc` raised:
     /// where the body goes on.
     #[inline(never)]
-    fn vm_handler(
+    pub(crate) fn vm_handler(
         &mut self,
         vc: &VmCode,
         slots: &mut [Value],

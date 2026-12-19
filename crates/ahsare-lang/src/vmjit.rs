@@ -138,6 +138,9 @@ mod on {
         state: AtomicUsize,
         /// The newest machine code; null for none.
         code: AtomicPtr<Native>,
+        /// The function other machine code calls for a call of the list, 0 while there is
+        /// none that starts at the list's first instruction and has no known wrong guess.
+        pub(crate) call0: AtomicUsize,
     }
 
     impl JitCell {
@@ -145,6 +148,7 @@ mod on {
             JitCell {
                 state: AtomicUsize::new(0),
                 code: AtomicPtr::new(std::ptr::null_mut()),
+                call0: AtomicUsize::new(0),
             }
         }
 
@@ -158,6 +162,12 @@ mod on {
                 return state + 1 == hot;
             }
             state != NEVER
+        }
+
+        /// The newest machine code of the list.
+        pub(crate) fn native(&self) -> Option<&Native> {
+            // SAFETY: machine code a list points to lives as long as the program.
+            unsafe { self.code.load(Ordering::Acquire).as_ref() }
         }
     }
 
@@ -185,20 +195,38 @@ mod on {
         /// A guess about a kind that did not hold: the site plus one, and the tag found.
         pub(crate) miss_site: u64,
         pub(crate) miss_tag: u64,
+        /// The list the guess was made in.
+        pub(crate) miss_vc: *const VmCode,
+        /// What a called function hands back to machine code that called it: the tag and
+        /// the bits of a number, a Bool or `Unit`.
+        pub(crate) ret_tag: u64,
+        pub(crate) ret_val: u64,
         pub(crate) flow: Option<Flow>,
         pub(crate) err: Option<LangError>,
     }
 
     pub(crate) const CTX_SCRIPT: i32 = 16;
     pub(crate) const CTX_SCRIPT_LEN: i32 = 24;
+    pub(crate) const CTX_INTERP: i32 = 0;
+    pub(crate) const CTX_SLOTS_END: i32 = 32;
     pub(crate) const CTX_MISS_SITE: i32 = 40;
     pub(crate) const CTX_MISS_TAG: i32 = 48;
+    pub(crate) const CTX_MISS_VC: i32 = 56;
+    pub(crate) const CTX_RET_TAG: i32 = 64;
+    pub(crate) const CTX_RET_VAL: i32 = 72;
+    /// Where machine code finds whether the interpreter has met a secret.
+    pub(crate) const INTERP_SECRETS: usize = std::mem::offset_of!(AhsareInterpreter, secrets_seen);
 
     const _: () = {
         assert!(std::mem::offset_of!(Ctx, script) == CTX_SCRIPT as usize);
         assert!(std::mem::offset_of!(Ctx, script_len) == CTX_SCRIPT_LEN as usize);
         assert!(std::mem::offset_of!(Ctx, miss_site) == CTX_MISS_SITE as usize);
         assert!(std::mem::offset_of!(Ctx, miss_tag) == CTX_MISS_TAG as usize);
+        assert!(std::mem::offset_of!(Ctx, interp) == CTX_INTERP as usize);
+        assert!(std::mem::offset_of!(Ctx, slots_end) == CTX_SLOTS_END as usize);
+        assert!(std::mem::offset_of!(Ctx, miss_vc) == CTX_MISS_VC as usize);
+        assert!(std::mem::offset_of!(Ctx, ret_tag) == CTX_RET_TAG as usize);
+        assert!(std::mem::offset_of!(Ctx, ret_val) == CTX_RET_VAL as usize);
     };
 
     /// What machine code hands back: a kind in the high half, an instruction in the low.
@@ -211,6 +239,11 @@ mod on {
     pub(crate) const K_LEFT: u64 = 2;
     /// The frame is not what the machine code was made for; nothing has happened.
     pub(crate) const K_REFUSED: u64 = 3;
+    /// For machine code that called the function: it returned, its frame is empty and
+    /// [`Ctx::ret_tag`] and [`Ctx::ret_val`] hold what it returned.
+    pub(crate) const K_RET: u64 = 4;
+    /// In the instruction a function is entered at: the caller is machine code.
+    pub(crate) const ENTRY_CALLED: u64 = 1 << 31;
 
     /// How a run of machine code ended for `vm.rs`.
     pub(crate) enum Enter {
@@ -263,6 +296,115 @@ mod on {
                     (*ctx).err = Some(err);
                     K_ERR << KIND_SHIFT
                 }
+            }
+        }
+    }
+
+    /// A function that machine code called as machine code did not simply return: `out`
+    /// is what it handed back. Does what `vm.rs` does in that case, for the call at the
+    /// instruction `pc` of the calling list `vc`, whose frame is `slots`: the called body
+    /// is finished by the instruction list, or its error goes to the caller. The answer is
+    /// where the caller goes on, or the error for its own caller.
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_call_exit(
+        ctx: *mut Ctx,
+        out: u64,
+        vc: *const VmCode,
+        slots: *mut Value,
+        pc: u64,
+        dn: u64,
+    ) -> u64 {
+        // SAFETY: as in `ahs_step`.
+        let (interp, code, vc) = unsafe { (&mut *(*ctx).interp, &*(*ctx).code, &*vc) };
+        let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
+        let slots = unsafe { std::slice::from_raw_parts_mut(slots, len) };
+        let (depth, nest) = ((dn & 0xffff_ffff) as usize, (dn >> 32) as usize);
+        let crate::vm::Op::Call { rel, f, base, dst } = vc.ops[pc as usize] else {
+            return pc;
+        };
+        // SAFETY: as above.
+        unsafe {
+            if (*ctx).miss_site != 0 {
+                if let Some(list) = (*ctx).miss_vc.as_ref() {
+                    missed(code, list, (*ctx).miss_site - 1, (*ctx).miss_tag);
+                }
+                (*ctx).miss_site = 0;
+            }
+        }
+        let fc = &code.fns[f as usize];
+        let n1 = nest + rel as usize;
+        let res = match out >> KIND_SHIFT {
+            K_ERR => match unsafe { (*ctx).err.take() } {
+                Some(err) => Err(err),
+                None => Ok(Value::Unit),
+            },
+            K_LEFT => match unsafe { (*ctx).flow.take() } {
+                Some(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
+                _ => Ok(Value::Unit),
+            },
+            kind => {
+                if kind == K_REFUSED {
+                    // Other kinds of arguments than the function was compiled for.
+                    if let Some(nat) = fc.vm.as_ref().and_then(|list| list.jit.native()) {
+                        if nat.refused.fetch_add(1, Ordering::Relaxed) >= 2 {
+                            nat.stale.store(true, Ordering::Relaxed);
+                            if let Some(list) = &fc.vm {
+                                list.jit.call0.store(0, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+                // The called body goes on in its instruction list, from where it stopped
+                // (from its start when it was not entered at all).
+                let at = if kind == K_AT {
+                    (out & 0xffff_ffff) as usize
+                } else {
+                    0
+                };
+                match &fc.vm {
+                    Some(list) => {
+                        let mut callee = crate::eval::Act {
+                            slots: &mut slots[base as usize..],
+                            top: fc.nslots,
+                            code,
+                            info: &fc.info,
+                            depth: depth + 1,
+                        };
+                        match interp.vm_run_from::<false>(list, &mut callee, n1, at) {
+                            Ok(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
+                            Ok(_) => Ok(Value::Unit),
+                            Err(err) => Err(err),
+                        }
+                    }
+                    None => Ok(Value::Unit),
+                }
+            }
+        };
+        crate::eval::clear(&mut slots[base as usize..], 0, fc.nslots as u32);
+        // SAFETY: as above.
+        unsafe {
+            (*ctx).script = interp.script.as_mut_ptr();
+            (*ctx).script_len = interp.script.len() as u64;
+        }
+        match res {
+            Ok(val) => {
+                crate::value::put(&mut slots[dst as usize], val);
+                pc + 1
+            }
+            Err(err) => {
+                // The call failed: a `try` of the calling body goes on, or the error goes
+                // on to its caller.
+                if let Some(target) = interp.vm_handler(vc, slots, pc as usize, &err) {
+                    return target as u64;
+                }
+                crate::eval::clear(slots, vc.nslots, vc.frame as u32);
+                interp.note_frame(vc.lines[pc as usize], depth as u32, vc.unit, slots);
+                // SAFETY: as above.
+                unsafe { (*ctx).err = Some(err) };
+                K_ERR << KIND_SHIFT
             }
         }
     }
@@ -339,6 +481,9 @@ mod on {
             slots_end: unsafe { slots.as_mut_ptr().add(slots.len()) },
             miss_site: 0,
             miss_tag: 0,
+            miss_vc: std::ptr::null(),
+            ret_tag: 0,
+            ret_val: 0,
             flow: None,
             err: None,
         };
@@ -350,7 +495,10 @@ mod on {
             // place while it runs, and nothing here touches `interp` or `slots` meanwhile.
             let out = unsafe { (nat.func)(&mut ctx, slots.as_mut_ptr(), info, at as u64, dn) };
             if ctx.miss_site != 0 {
-                missed(code, vc, nat, ctx.miss_site - 1, ctx.miss_tag);
+                // SAFETY: the list a guess was made in is one of this program's.
+                if let Some(list) = unsafe { ctx.miss_vc.as_ref() } {
+                    missed(code, list, ctx.miss_site - 1, ctx.miss_tag);
+                }
                 ctx.miss_site = 0;
             }
             let low = (out & 0xffff_ffff) as usize;
@@ -382,6 +530,7 @@ mod on {
                     // The frame holds other kinds of values than the code was made for.
                     if nat.refused.fetch_add(1, Ordering::Relaxed) >= 2 {
                         nat.stale.store(true, Ordering::Relaxed);
+                        vc.jit.call0.store(0, Ordering::Relaxed);
                     }
                     return Enter::At(at);
                 }
@@ -389,9 +538,10 @@ mod on {
         }
     }
 
-    /// A guess of the machine code `nat` did not hold at `site`: the next compilation knows.
+    /// A guess in the machine code of `vc` did not hold at `site`: the next compilation
+    /// knows, and until then other machine code calls the list through `vm.rs`.
     #[cold]
-    fn missed(code: &Compiled, vc: &VmCode, nat: &Native, site: u64, tag: u64) {
+    fn missed(code: &Compiled, vc: &VmCode, site: u64, tag: u64) {
         let Ok(mut arena) = code.jit.0.lock() else {
             return;
         };
@@ -409,7 +559,11 @@ mod on {
                 tag
             );
         }
-        nat.stale.store(true, Ordering::Relaxed);
+        drop(arena);
+        vc.jit.call0.store(0, Ordering::Relaxed);
+        if let Some(nat) = vc.jit.native() {
+            nat.stale.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Compiles `vc` (again) for a start at `pc` in the frame `slots`, and gives the list
@@ -447,13 +601,22 @@ mod on {
                 // SAFETY: machine code a list points to lives as long as the program.
                 unsafe { (*old).stale.store(false, Ordering::Relaxed) };
                 unsafe { (*old).wanted.store(0, Ordering::Relaxed) };
+                if unsafe { (*old).entries.contains(&0) } {
+                    cell.call0
+                        .store(unsafe { (*old).func } as usize, Ordering::Relaxed);
+                }
             }
             return old;
         }
         meta.compiles += 1;
         let started = config().trace.then(std::time::Instant::now);
         meta.root(vc, slots, &interp.script, pc as u32);
-        let made = vmjit_cg::compile(module, code, vc, &meta);
+        // The code generator is given no chance to end the program: a list it fails on
+        // simply stays an instruction list.
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vmjit_cg::compile(module, code, vc, &meta)
+        }))
+        .unwrap_or(None);
         if let Some(started) = started {
             eprintln!(
                 "ahsare jit: unit {} compiled at {} ({} instructions, try {}): {} in {} us",
@@ -471,9 +634,15 @@ mod on {
         module.metas.insert(key, meta);
         match made {
             Some(nat) => {
+                let call0 = if nat.entries.contains(&0) {
+                    nat.func as usize
+                } else {
+                    0
+                };
                 let ptr = Box::into_raw(nat);
                 module.natives.push(ptr);
                 cell.code.store(ptr, Ordering::Release);
+                cell.call0.store(call0, Ordering::Relaxed);
                 cell.state.store(READY, Ordering::Relaxed);
                 ptr
             }
