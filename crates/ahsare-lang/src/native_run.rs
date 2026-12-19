@@ -369,11 +369,16 @@ mod tests {
                     );
                     let tokens = lex(&source).unwrap_or_else(|e| panic!("{e}: {source}"));
                     let program = parse(&tokens).unwrap_or_else(|e| panic!("{e}: {source}"));
-                    let run = crate::run_source(&source);
-                    let at_nesting = run
-                        .error
-                        .as_ref()
-                        .is_some_and(|e| e.to_string().contains("nest"));
+                    // On the stack the command runs programs on: a test thread's own
+                    // stack ends before the limit does (a different error, and how early
+                    // depends on the system).
+                    let error = crate::stack::run_with_profile_stack(|| {
+                        crate::run_source(&source).error.map(|e| e.to_string())
+                    });
+                    let at_nesting = error.is_some_and(|text| {
+                        assert!(!text.contains("thread's stack"), "{text}:\n{source}");
+                        text.contains("Evaluation nesting too deep (limit")
+                    });
                     stopped += usize::from(at_nesting);
                     // The script's own frame and the function's `calls + 1` frames.
                     if refusal(&program, calls + 2, MAX_EVAL_DEPTH).is_none() {
