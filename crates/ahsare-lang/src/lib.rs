@@ -36,6 +36,7 @@ mod prove;
 mod prove_faults;
 mod prove_report;
 mod prove_solver;
+mod pyrt;
 mod repair;
 mod resolve;
 mod run;
@@ -92,6 +93,7 @@ pub use json_numbers::to_text as json_text;
 pub use lookahead::{set_tool_lookahead, ToolAheadHost, ANSWER_KEY};
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
+pub use pyrt::set_program_args;
 pub use run::{run_source, ProgramRun};
 pub use tools::{
     set_file_access, set_tool_host, tool_call_sites, ArgKind, ToolCallSite, ToolError, ToolHost,
@@ -146,6 +148,8 @@ mod v16_tests;
 mod v20_tests;
 #[cfg(test)]
 mod v21_tests;
+#[cfg(test)]
+mod v22_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

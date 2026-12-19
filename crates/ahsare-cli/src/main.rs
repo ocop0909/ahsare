@@ -73,6 +73,9 @@ fn cli_main() {
             let mut with_tools = false;
             let mut rest = args[2..].iter();
             let mut plain: Vec<&String> = Vec::new();
+            // What follows the file and is no option of `run` is the program's own command
+            // line (`sys.argv`); everything after a `--` is, whatever it looks like.
+            let mut program_args: Vec<String> = Vec::new();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
                     "--sandbox" => {
@@ -104,6 +107,9 @@ fn cli_main() {
                             },
                         }
                     }
+                    "--" => {
+                        program_args.extend(rest.by_ref().cloned());
+                    }
                     _ => plain.push(arg),
                 }
             }
@@ -134,8 +140,11 @@ fn cli_main() {
                         ahsare_lang::set_caught_reported(true)
                     }
                     other if file.is_none() => file = Some(other),
+                    other if !other.starts_with('-') || other.parse::<f64>().is_ok() => {
+                        program_args.push(other.to_string())
+                    }
                     other => {
-                        eprintln!("Error: Unexpected argument '{other}' for 'run'");
+                        eprintln!("Error: Unexpected argument '{other}' for 'run' (the program's own arguments go after `--`)");
                         std::process::exit(1);
                     }
                 }
@@ -163,6 +172,17 @@ fn cli_main() {
                     }
                 );
                 std::process::exit(1);
+            }
+            if with_tools {
+                if !program_args.is_empty() {
+                    eprintln!("Error: a run with tools or '--sandbox' takes no arguments of its own (found '{}')", program_args[0]);
+                    std::process::exit(1);
+                }
+            } else {
+                // The command line and standard input are the program's in a plain run.
+                let mut argv = vec![file.to_string()];
+                argv.append(&mut program_args);
+                ahsare_lang::set_program_args(Some(argv));
             }
             if with_tools {
                 if jit {

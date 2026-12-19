@@ -41,6 +41,7 @@ pub fn print_help() {
     );
     println!("Usage:");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
+    println!("  ahsare run <file.ahs> [arguments] [-- arguments]\n                                           What follows the file is the program's own command line\n                                           (`sys.argv`); its standard input is `input()` and `sys.stdin`");
     println!(
         "                                           A program that runs for a while is built in the background (C through\n                                           clang) and kept; from then on the built program answers, with the same\n                                           output. Without clang, and for a program that cannot be built or writes\n                                           files, the interpreter answers. An error is always the interpreter's report.\n                                           --interp: the interpreter only. AHSARE_NATIVE=0 does the same for every run.\n                                           --native: build now if needed, then run the built program and nothing else."
     );
@@ -552,8 +553,13 @@ pub(crate) fn report_run(
     opts: RunOptions,
 ) -> Result<()> {
     // Lines printed before a runtime error are shown before the error, as a native binary does.
-    for log in &run.stdout {
-        println!("{log}");
+    for (i, log) in run.stdout.iter().enumerate() {
+        if run.unfinished_line && i + 1 == run.stdout.len() {
+            // The program's last write did not end its line.
+            print!("{log}");
+        } else {
+            println!("{log}");
+        }
     }
     // `--caught`: the runtime errors a `try` block took, which the program's output hides.
     for c in &run.caught.0 {
@@ -570,6 +576,15 @@ pub(crate) fn report_run(
         } else {
             bundle.format_repair(e, run.error_line, run.fault.as_ref())
         }));
+    }
+    // `sys.exit(n)`: what was printed is out; the process ends with the status asked for.
+    if let Some(status) = run.exit_status {
+        if status != 0 {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            std::process::exit(status);
+        }
+        return Ok(());
     }
     if opts.show_return && run.return_value != Value::Unit {
         println!(

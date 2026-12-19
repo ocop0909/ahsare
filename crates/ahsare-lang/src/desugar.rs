@@ -1168,7 +1168,7 @@ fn resolve_shows(program: &mut Program, value_dispatchers: &HashSet<String>) {
 
 /// Applies `f` to every statement of the program (functions, routes and the script), outer
 /// statements before the blocks they contain.
-fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut Stmt)) {
+pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut Stmt)) {
     fn walk(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
         for s in stmts {
             f(s);

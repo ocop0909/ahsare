@@ -226,8 +226,12 @@ fn flag_position_and_usage_errors() {
     assert_eq!(after.stdout, before.stdout);
     let missing = ahsare(&["run", "--jit"]);
     assert_eq!(missing.status.code(), Some(1));
+    // A word after the file is the program's own argument (docs/DESIGN_V22.md); an option
+    // `run` does not know is still refused.
     let extra = ahsare(&["run", file, file]);
-    assert_eq!(extra.status.code(), Some(1));
+    assert_eq!(extra.stdout, before.stdout);
+    let unknown = ahsare(&["run", file, "--nope"]);
+    assert_eq!(unknown.status.code(), Some(1));
     let help = ahsare(&["help"]);
     let text = String::from_utf8_lossy(&help.stdout);
     assert!(

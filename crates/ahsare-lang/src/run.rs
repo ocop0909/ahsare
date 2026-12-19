@@ -22,22 +22,40 @@ pub struct ProgramRun {
     /// Runtime errors a `try` block took, when [`crate::set_caught_reported`] is on, and how
     /// many more there were.
     pub caught: (Vec<crate::CaughtError>, usize),
+    /// The status the program ended itself with (`sys.exit(3)`), when it did; `error` is
+    /// `None` then.
+    pub exit_status: Option<i32>,
+    /// Whether the last line of `stdout` was left without its end (`print(x, end="")`,
+    /// `sys.stdout.write("x")` as the last thing written).
+    pub unfinished_line: bool,
+}
+
+impl ProgramRun {
+    /// A run that stopped with `error` after printing `stdout`. A program that ended itself
+    /// is not an error: its status is kept instead.
+    fn stopped(stdout: Vec<String>, return_value: Value, error: Option<LangError>) -> Self {
+        let exit_status = error.as_ref().and_then(crate::pyrt::exit_status);
+        let error = if exit_status.is_some() { None } else { error };
+        let error_line = error.as_ref().and_then(|_| crate::error::fault_line());
+        let fault = crate::fault::take().filter(|_| error.is_some());
+        ProgramRun {
+            stdout,
+            return_value,
+            error,
+            error_line,
+            fault,
+            caught: crate::fault::take_caught(),
+            exit_status,
+            unfinished_line: crate::pyrt::take_line_open(),
+        }
+    }
 }
 
 /// Runs `source` (one file, its imports already joined) on the interpreter.
 pub fn run_source(source: &str) -> ProgramRun {
     let mut interp = match AhsareInterpreter::from_source_keeping_output(source) {
         Ok(interp) => interp,
-        Err((e, printed)) => {
-            return ProgramRun {
-                stdout: printed,
-                return_value: Value::Unit,
-                error: Some(e),
-                error_line: crate::error::fault_line(),
-                fault: crate::fault::take(),
-                caught: crate::fault::take_caught(),
-            }
-        }
+        Err((e, printed)) => return ProgramRun::stopped(printed, Value::Unit, Some(e)),
     };
     let module = interp.lower_to_binary_ast("run_mod");
     let entry = if module.functions.iter().any(|f| f.name == "ana") {
@@ -60,14 +78,5 @@ pub fn run_source(source: &str) -> ProgramRun {
         },
         None => (Value::Unit, None),
     };
-    let error_line = error.as_ref().and_then(|_| crate::error::fault_line());
-    let fault = error.as_ref().and_then(|_| crate::fault::take());
-    ProgramRun {
-        stdout: interp.logs().to_vec(),
-        return_value,
-        error,
-        error_line,
-        fault,
-        caught: crate::fault::take_caught(),
-    }
+    ProgramRun::stopped(interp.logs().to_vec(), return_value, error)
 }

@@ -1168,7 +1168,11 @@ impl AhsareInterpreter {
             let val = self.eval(arg, act, n1)?;
             rendered.push(val.to_observable_string("print")?);
         }
-        self.logs.push(rendered.join(" "));
+        let line = rendered.join(" ");
+        // A line left open by `print(.., end="")` or `sys.stdout.write` is ended by this one.
+        if !(crate::pyrt::line_open() && crate::pyrt::close_line(&mut self.logs, &line)) {
+            self.logs.push(line);
+        }
         Ok(Value::Unit)
     }
 

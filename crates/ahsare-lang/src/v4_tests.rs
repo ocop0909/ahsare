@@ -550,8 +550,8 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
             "a function starts with `fn`",
         ),
         ("class A:\n    x = 1\n", "`model Name(field, field)`"),
-        ("import os\n", "need no import"),
-        ("from os import path\n", "need no import"),
+        ("import random\n", "need no import"),
+        ("from random import choice\n", "need no import"),
         (
             "xs = [1]\nys = xs.map(x => x * 2)\n",
             "no anonymous functions",
@@ -581,11 +581,7 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
         ("x = Math.PI\n", "`sqrt(x)`"),
         ("console.log(1)\n", "`print(a, b)`"),
         ("xs = [1, 2]\nxs.length\n", "`len(x)`"),
-        ("s = \" a \"\nprint(s.lstrip())\n", "`text.trim`"),
-        (
-            "fn g(v):\n    return v.rstrip()\nprint(g(\" a \"))\n",
-            "`text.trim`",
-        ),
+        ("s = \" a \"\nprint(s.trimStart())\n", "`text.trim`"),
         ("x = \"5\"\nprint(x + 1)\n", "`str(n)`"),
     ] {
         let shown = diagnostic(src);

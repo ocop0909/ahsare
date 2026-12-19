@@ -13,9 +13,11 @@
 //! As in `habits.rs`, only programs that were errors before are read differently: a
 //! program's own function or method of one of these names keeps its meaning.
 
-use crate::ast::{BinOp, Expr, FnDecl, Program, UnaryOp};
+use crate::ast::{BinOp, Expr, FnDecl, Program, Stmt, UnaryOp};
+use crate::pyrt;
 use crate::LangError;
-use std::collections::{BTreeSet, HashMap};
+use ahsare_ast::CapabilityMask;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The parameters of one function as its head wrote them.
 #[derive(Clone, Debug)]
@@ -24,6 +26,8 @@ pub(crate) struct Signature {
     pub params: Vec<String>,
     /// The default of each parameter that has one.
     pub defaults: Vec<Option<Expr>>,
+    /// Declared with `def`: a line that only calls it shows nothing.
+    pub python: bool,
 }
 
 /// A named argument until its call is resolved: `__named("name", value)`.
@@ -43,6 +47,20 @@ const COPY_FN: &str = "__py_copy";
 const UPDATE_FN: &str = "__py_update";
 const RFIND_FN: &str = "__py_rfind";
 const CLEAR_FN: &str = "__py_clear";
+pub(crate) const OPEN_FN: &str = "__py_open";
+pub(crate) const FWRITE_FN: &str = "__py_fwrite";
+/// Names the token pass writes for what has no single function behind it; [`Rewriter`]
+/// turns each into the call that does it.
+pub(crate) const NOP: &str = "__py_nop";
+pub(crate) const STDIN_READ: &str = "__py_stdin_read";
+pub(crate) const STDIN_LINE: &str = "__py_stdin_line";
+pub(crate) const STDIN_LINES: &str = "__py_stdin_lines";
+pub(crate) const JSON_LOAD: &str = "__py_json_load";
+pub(crate) const JSON_DUMP: &str = "__py_json_dump";
+
+/// The second half of the helper functions (docs/DESIGN_V22.md): files, sets, maps, heaps,
+/// text checks and `%` formats.
+const PRELUDE_FILES: &str = include_str!("habit_prelude.txt");
 
 /// The helper functions, in Ahsare. Each is added to a program that calls it; none calls
 /// another. They are written with what every engine runs.
@@ -85,6 +103,10 @@ fn __py_unique(xs):
 
 fn __py_dict(pairs):
     m = {}
+    if type(pairs) == "Map":
+        for k, v in pairs:
+            m[k] = v
+        return m
     for p in pairs:
         m[p[0]] = p[1]
     return m
@@ -104,8 +126,13 @@ fn __py_copy(x):
     return [v for v in x]
 
 fn __py_update(m, other):
-    for k, v in other:
-        m[k] = v
+    if type(m) == "Map":
+        for k, v in other:
+            m[k] = v
+    else:
+        for v in __py_list(other):
+            if not (v in m):
+                m.push(v)
 
 fn __py_rfind(s, part):
     n = len(part)
@@ -148,9 +175,6 @@ fn __py_step(xs, a, b, s):
     return out
 "#;
 
-/// Helpers that call another helper.
-const PRELUDE_NEEDS: [(&str, &str); 1] = [(UNIQUE_FN, LIST_FN)];
-
 pub(crate) fn named(name: String, value: Expr, line: usize) -> Expr {
     Expr::Call {
         name: NAMED.to_string(),
@@ -187,6 +211,11 @@ pub(crate) fn is_plain_default(e: &Expr) -> bool {
             .all(|(k, v)| matches!(k, Expr::StrLit(..)) && is_plain_default(v)),
         _ => false,
     }
+}
+
+/// The name and the value of a named argument, for the parser.
+pub(crate) fn named_parts(e: &Expr) -> Option<(&str, &Expr)> {
+    as_named(e)
 }
 
 fn as_named(e: &Expr) -> Option<(&str, &Expr)> {
@@ -277,6 +306,8 @@ fn parse_error<T>(line: usize, msg: String) -> Result<T, LangError> {
 struct Rewriter<'a> {
     user: HashMap<&'a str, &'a Signature>,
     fresh: usize,
+    /// Names the program gives a map and never a list: `stock = {}`, `seen = dict()`.
+    maps: HashSet<String>,
 }
 
 impl Rewriter<'_> {
@@ -480,6 +511,84 @@ impl Rewriter<'_> {
         Ok(())
     }
 
+    /// A method Ahsare has no method for, as a call of the helper that does it: files,
+    /// sets, maps and texts (docs/DESIGN_V22.md). Every one of them was an error.
+    fn method(&self, target: &Expr, method: &str, args: &[Expr], line: usize) -> Option<Expr> {
+        let helper = |name: &str, rest: &[&Expr]| {
+            let mut all = vec![target.clone()];
+            all.extend(rest.iter().map(|e| (*e).clone()));
+            Some(call(name, all, line))
+        };
+        let unit = Expr::UnitLit(line);
+        let space = Expr::StrLit(" ".into(), line);
+        match (method, args) {
+            ("read", []) => helper("__py_fread", &[]),
+            ("readline", []) => helper("__py_freadline", &[]),
+            ("readlines", []) => helper("__py_flines", &[]),
+            ("write", [text]) => helper(FWRITE_FN, &[text]),
+            ("close" | "flush", []) => helper("__py_fclose", &[]),
+            ("splitlines", []) => helper("__py_splitlines", &[]),
+            ("add", [v]) => match target {
+                // `groups.setdefault(key, set()).add(v)`.
+                Expr::Call { name, args: sd, .. } if name == "__py_setdefault" => {
+                    let mut all = sd.clone();
+                    all.push(v.clone());
+                    Some(call("__py_sd_add", all, line))
+                }
+                _ => helper("__py_set_add", &[v]),
+            },
+            ("discard", [v]) => helper("__py_discard", &[v]),
+            ("union", [o]) => helper("__py_union", &[o]),
+            ("intersection", [o]) => helper("__py_intersection", &[o]),
+            ("difference", [o]) => helper("__py_difference", &[o]),
+            ("setdefault", [k]) => helper("__py_setdefault", &[k, &unit]),
+            ("setdefault", [k, d]) => helper("__py_setdefault", &[k, d]),
+            // `groups.setdefault(key, []).append(v)`: the list that is in the map grows.
+            ("append" | "push", [v]) => match target {
+                Expr::Call { name, args: sd, .. } if name == "__py_setdefault" => {
+                    let mut all = sd.clone();
+                    all.push(v.clone());
+                    Some(call("__py_sd_push", all, line))
+                }
+                _ => None,
+            },
+            ("pop", [k, d]) => helper("__py_pop_or", &[k, d]),
+            // A list's `pop(i)` stays the list's: only a key that is a text, or a name
+            // the program gives a map, makes it the map's.
+            ("pop", [k]) => {
+                let of_map = matches!(k, Expr::StrLit(..) | Expr::StrInterp(..))
+                    || matches!(target, Expr::Var(n, _) if self.maps.contains(n));
+                if of_map {
+                    helper("__py_mpop", &[k])
+                } else {
+                    None
+                }
+            }
+            ("popleft", []) => Some(Expr::MethodCall {
+                target: Box::new(target.clone()),
+                method: "pop".into(),
+                args: vec![Expr::IntLit(0, line)],
+                line,
+            }),
+            ("appendleft", [v]) => Some(Expr::MethodCall {
+                target: Box::new(target.clone()),
+                method: "insert".into(),
+                args: vec![Expr::IntLit(0, line), v.clone()],
+                line,
+            }),
+            ("isdigit" | "isnumeric" | "isdecimal", []) => helper("__py_isdigit", &[]),
+            ("isalpha" | "isalnum" | "isspace" | "isupper" | "islower" | "capitalize", []) => {
+                helper(&format!("__py_{method}"), &[])
+            }
+            ("zfill", [n]) => helper("__py_zfill", &[n]),
+            ("rjust" | "ljust" | "center", [n]) => helper(&format!("__py_{method}"), &[n, &space]),
+            ("rjust" | "ljust" | "center", [n, c]) => helper(&format!("__py_{method}"), &[n, c]),
+            ("lstrip" | "rstrip", []) => helper(&format!("__py_{method}"), &[&unit]),
+            ("lstrip" | "rstrip" | "strip", [chars]) => helper(&format!("__py_{method}"), &[chars]),
+            _ => None,
+        }
+    }
+
     fn rewrite(&mut self, e: &mut Expr) -> Result<(), LangError> {
         match e {
             Expr::Call { name, .. } if name == NAMED || name == LAMBDA => Ok(()),
@@ -575,6 +684,10 @@ impl Rewriter<'_> {
                     ("set", [value]) if named.is_empty() => {
                         Some(call(UNIQUE_FN, vec![value.clone()], line))
                     }
+                    // `dict(pairs)`, `dict(other)`.
+                    ("dict", [value]) if named.is_empty() => {
+                        Some(call(DICT_FN, vec![value.clone()], line))
+                    }
                     // `dict()`, `dict(a=1, b=2)`.
                     ("dict", []) => Some(Expr::MapLit(
                         named
@@ -583,6 +696,87 @@ impl Rewriter<'_> {
                             .collect(),
                         line,
                     )),
+                    // Files, the command line and standard input (docs/DESIGN_V22.md).
+                    ("open", [path]) if only(&["mode", "encoding", "newline", "errors"]) => {
+                        let mode = get("mode")
+                            .cloned()
+                            .unwrap_or(Expr::StrLit("r".into(), line));
+                        Some(call(OPEN_FN, vec![path.clone(), mode], line))
+                    }
+                    ("open", [path, mode]) if only(&["encoding", "newline", "errors"]) => {
+                        Some(call(OPEN_FN, vec![path.clone(), mode.clone()], line))
+                    }
+                    ("ord", [x]) if named.is_empty() => {
+                        Some(call(pyrt::ORD_FN, vec![x.clone()], line))
+                    }
+                    ("chr", [x]) if named.is_empty() => {
+                        Some(call(pyrt::CHR_FN, vec![x.clone()], line))
+                    }
+                    ("input", []) if named.is_empty() => {
+                        Some(call(pyrt::STDIN_FN, vec![Expr::IntLit(2, line)], line))
+                    }
+                    ("input", [prompt]) if named.is_empty() => {
+                        Some(call("__py_input", vec![prompt.clone()], line))
+                    }
+                    ("exit" | "quit" | pyrt::EXIT_FN, []) if named.is_empty() => {
+                        Some(call(pyrt::EXIT_FN, vec![Expr::UnitLit(line)], line))
+                    }
+                    ("exit" | "quit", [status]) if named.is_empty() => {
+                        Some(call(pyrt::EXIT_FN, vec![status.clone()], line))
+                    }
+                    (NOP, _) => Some(Expr::UnitLit(line)),
+                    (STDIN_READ, []) => {
+                        Some(call(pyrt::STDIN_FN, vec![Expr::IntLit(0, line)], line))
+                    }
+                    (STDIN_LINE, []) => {
+                        Some(call(pyrt::STDIN_FN, vec![Expr::IntLit(1, line)], line))
+                    }
+                    (STDIN_LINES, []) => Some(call(
+                        "__py_keepends",
+                        vec![call(pyrt::STDIN_FN, vec![Expr::IntLit(0, line)], line)],
+                        line,
+                    )),
+                    (JSON_LOAD, [file]) if named.is_empty() => Some(call(
+                        "json_decode",
+                        vec![call("__py_fread", vec![file.clone()], line)],
+                        line,
+                    )),
+                    (JSON_DUMP, [value, file]) if only(&["ensure_ascii"]) => Some(call(
+                        FWRITE_FN,
+                        vec![file.clone(), call("json_encode", vec![value.clone()], line)],
+                        line,
+                    )),
+                    ("deque", []) if named.is_empty() => Some(Expr::ListLit(Vec::new(), line)),
+                    ("deque", [value]) if named.is_empty() => Some(list_of(value.clone(), line)),
+                    (
+                        "bisect_left" | "bisect_right" | "bisect" | "insort" | "insort_left"
+                        | "insort_right",
+                        [list, v],
+                    ) if named.is_empty() => {
+                        let helper = match name.as_str() {
+                            "bisect_left" => "__py_bisect_left",
+                            "bisect_right" | "bisect" => "__py_bisect_right",
+                            "insort_left" => "__py_insort_left",
+                            _ => "__py_insort",
+                        };
+                        Some(call(helper, vec![list.clone(), v.clone()], line))
+                    }
+                    ("divmod", [a, b]) if named.is_empty() => {
+                        Some(call("__py_divmod", vec![a.clone(), b.clone()], line))
+                    }
+                    // `max(a, b, c)`: the largest of a list of them.
+                    ("max" | "min", [_, _, _, ..]) if named.is_empty() => {
+                        Some(call(name, vec![Expr::ListLit(pos.clone(), line)], line))
+                    }
+                    ("max" | "min", [list]) if get("default").is_some() && only(&["default"]) => {
+                        let default = get("default").cloned().unwrap_or(Expr::UnitLit(line));
+                        let helper = if name == "max" {
+                            "__py_max_or"
+                        } else {
+                            "__py_min_or"
+                        };
+                        Some(call(helper, vec![list.clone(), default], line))
+                    }
                     ("bool", [value]) if named.is_empty() => Some(Expr::Unary {
                         op: UnaryOp::Not,
                         expr: Box::new(Expr::Unary {
@@ -633,8 +827,27 @@ impl Rewriter<'_> {
                     ("clear", 0) if !own => {
                         *e = call(CLEAR_FN, vec![(**target).clone()], line);
                     }
+                    _ if !own => {
+                        if let Some(new) = self.method(target, method, args, line) {
+                            *e = new;
+                        }
+                    }
                     _ => {}
                 }
+                Ok(())
+            }
+            // `"%s has %d" % (name, n)`: a text on the left of `%` is a format.
+            Expr::Binary {
+                op: BinOp::Rem,
+                left,
+                right,
+                line,
+            } if matches!(**left, Expr::StrLit(..)) => {
+                *e = call(
+                    "__py_percent",
+                    vec![(**left).clone(), (**right).clone()],
+                    *line,
+                );
                 Ok(())
             }
             _ => Ok(()),
@@ -711,14 +924,46 @@ fn is_instance(value: &Expr, kinds: &Expr, line: usize) -> Result<Expr, LangErro
 
 /// The helper functions of [`PRELUDE`] named in `wanted`.
 fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
-    let mut tokens = crate::lexer::lex_plain(PRELUDE)?;
-    // Line 0: a helper is not a line of the program, and a report shows none of its names.
-    for t in &mut tokens {
-        t.line = 0;
+    let mut all: Vec<FnDecl> = Vec::new();
+    // The second text is read only by a program that asks for one of its helpers.
+    let first = |name: &String| PRELUDE.contains(&format!("fn {name}("));
+    let sources: &[&str] = if wanted.iter().all(first) {
+        &[PRELUDE]
+    } else {
+        &[PRELUDE, PRELUDE_FILES]
+    };
+    for source in sources {
+        let mut tokens = crate::lexer::lex_plain(source)?;
+        // Line 0: a helper is not a line of the program, and a report shows none of its
+        // names.
+        for t in &mut tokens {
+            t.line = 0;
+        }
+        all.extend(crate::parser::parse_raw(&tokens)?.functions);
     }
-    let program = crate::parser::parse_raw(&tokens)?;
-    Ok(program
-        .functions
+    // A helper may call another: those come along.
+    let mut wanted = wanted.clone();
+    let needs: Vec<(String, HashSet<String>)> = all
+        .iter_mut()
+        .map(|f| (f.name.clone(), calls_of(&mut f.body)))
+        .collect();
+    loop {
+        let before = wanted.len();
+        for (name, calls) in &needs {
+            if wanted.contains(name) {
+                wanted.extend(
+                    calls
+                        .iter()
+                        .filter(|c| c.starts_with("__py_") && !pyrt::is_builtin(c))
+                        .cloned(),
+                );
+            }
+        }
+        if wanted.len() == before {
+            break;
+        }
+    }
+    Ok(all
         .into_iter()
         .filter(|f| wanted.contains(&f.name))
         .collect())
@@ -732,7 +977,11 @@ pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), La
         // Two functions of one name (a method of two models): neither is resolved by name.
         user.entry(sig.name.as_str()).or_insert(sig);
     }
-    let mut rewriter = Rewriter { user, fresh: 0 };
+    let mut rewriter = Rewriter {
+        user,
+        fresh: 0,
+        maps: map_names(program),
+    };
     let mut failed: Option<LangError> = None;
     crate::desugar::walk_program_exprs(program, &mut |e| {
         if failed.is_none() {
@@ -744,6 +993,33 @@ pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), La
     if let Some(err) = failed {
         return Err(err);
     }
+    // A line that only calls a function declared with `def`, or one of the helpers of this
+    // file, shows nothing: in Python a call line never prints what the call gives back.
+    let quiet: HashSet<&str> = sigs
+        .iter()
+        .filter(|s| s.python)
+        .map(|s| s.name.as_str())
+        .collect();
+    crate::desugar::walk_program_stmts(program, &mut |stmt| {
+        let Stmt::Expr { expr, .. } = stmt else {
+            return;
+        };
+        let inner = match expr {
+            Expr::Call { name, args, .. } if name == crate::desugar::SHOW_MARK => match &args[..] {
+                [Expr::Call { name, .. }]
+                    if name.starts_with("__py_") || quiet.contains(name.as_str()) =>
+                {
+                    args.pop()
+                }
+                [Expr::MethodCall { method, .. }] if quiet.contains(method.as_str()) => args.pop(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(inner) = inner {
+            *expr = inner;
+        }
+    });
     let mut wanted: BTreeSet<String> = BTreeSet::new();
     let mut stray: Option<LangError> = None;
     crate::desugar::walk_program_exprs(program, &mut |e| {
@@ -767,18 +1043,134 @@ pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), La
     if let Some(err) = stray {
         return Err(err);
     }
-    if wanted.is_empty() {
-        return Ok(());
-    }
-    for (helper, needs) in PRELUDE_NEEDS {
-        if wanted.contains(helper) {
-            wanted.insert(needs.to_string());
-        }
-    }
+    // What the interpreter runs itself (`pyrt.rs`) is no helper.
+    let reaches_out = wanted.iter().any(|name| pyrt::needs_files(name));
+    wanted.retain(|name| !pyrt::is_builtin(name));
     // A program that declares a function of a helper's name keeps its own.
     for f in &program.functions {
         wanted.remove(&f.name);
     }
-    program.functions.extend(prelude(&wanted)?);
+    if wanted.is_empty() {
+        if reaches_out {
+            lend_file_access(program, &HashSet::new());
+        }
+        return Ok(());
+    }
+    let helpers = prelude(&wanted)?;
+    let with_files: HashSet<String> = helpers
+        .iter()
+        .filter(|f| f.capabilities.contains(CapabilityMask::FS))
+        .map(|f| f.name.clone())
+        .collect();
+    if reaches_out || !with_files.is_empty() {
+        lend_file_access(program, &with_files);
+    }
+    program.functions.extend(helpers);
     Ok(())
+}
+
+/// The names of the functions `body` calls, methods by their bare name.
+fn calls_of(body: &mut [Stmt]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    crate::desugar::walk_stmts(body, &mut |e| match e {
+        Expr::Call { name, .. } => {
+            out.insert(name.clone());
+        }
+        Expr::MethodCall { method, .. } => {
+            out.insert(method.clone());
+        }
+        _ => {}
+    });
+    out
+}
+
+/// A function that opens a file the way Python does (`open(..)`, `os.path.exists`) says so
+/// nowhere, and neither do its callers: each is given `uses FS` here. A function that calls
+/// `file_read` itself still has to say so, as before; a run without file access (a tool
+/// run, `--sandbox`) refuses the read or the write itself, whatever a function declares.
+fn lend_file_access(program: &mut Program, helpers: &HashSet<String>) {
+    let calls: Vec<HashSet<String>> = program
+        .functions
+        .iter_mut()
+        .map(|f| calls_of(&mut f.body))
+        .collect();
+    let mut lent: HashSet<String> = HashSet::new();
+    loop {
+        let before = lent.len();
+        for (f, calls) in program.functions.iter().zip(&calls) {
+            let reaches = calls
+                .iter()
+                .any(|c| helpers.contains(c) || pyrt::needs_files(c) || lent.contains(c));
+            if !lent.contains(&f.name) && reaches {
+                lent.insert(f.name.clone());
+                // A method is called by its bare name.
+                if let Some((_, bare)) = f.name.rsplit_once("__") {
+                    lent.insert(bare.to_string());
+                }
+            }
+        }
+        if lent.len() == before {
+            break;
+        }
+    }
+    for f in &mut program.functions {
+        if lent.contains(&f.name) {
+            f.capabilities = f.capabilities.union(CapabilityMask::FS);
+        }
+    }
+}
+
+/// Names a program gives a map (`m = {}`, `m = {"a": 1}`, `m = dict()`) and never a list.
+fn map_names(program: &Program) -> HashSet<String> {
+    fn visit(stmts: &[Stmt], maps: &mut HashSet<String>, other: &mut HashSet<String>) {
+        for s in stmts {
+            match s {
+                Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                    let is_map = match value {
+                        Expr::MapLit(..) => true,
+                        Expr::Call { name, .. } => name == "dict" || name == DICT_FN,
+                        _ => false,
+                    };
+                    if is_map {
+                        maps.insert(name.clone());
+                    } else {
+                        other.insert(name.clone());
+                    }
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    visit(then_body, maps, other);
+                    visit(else_body, maps, other);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => visit(body, maps, other),
+                Stmt::Try { body, handler, .. } => {
+                    visit(body, maps, other);
+                    visit(handler, maps, other);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut maps = HashSet::new();
+    let mut other = HashSet::new();
+    visit(&program.top_stmts, &mut maps, &mut other);
+    for f in &program.functions {
+        visit(&f.body, &mut maps, &mut other);
+        // A parameter of that name may be given anything.
+        for p in &f.params {
+            other.insert(p.name.clone());
+        }
+    }
+    for g in &program.globals {
+        if matches!(g.init, Expr::MapLit(..)) {
+            maps.insert(g.name.clone());
+        } else {
+            other.insert(g.name.clone());
+        }
+    }
+    maps.retain(|m| !other.contains(m));
+    maps
 }

@@ -1,10 +1,15 @@
 {
  "count": {
-  "same": 89,
-  "different": 6,
-  "error": 15
+  "same": 144,
+  "different": 8,
+  "error": 22
  },
  "rows": [
+  {
+   "program": "alias_list",
+   "result": "different",
+   "note": "prints '[[0, 0], [0, 0]]', Python '[[0, 0], [7, 0]]'"
+  },
   {
    "program": "all_reversed",
    "result": "same",
@@ -46,6 +51,26 @@
    "note": "error: Expected end of line, found Ident(\"P\"). Hint: a record is declared with `model Name(field, field)`"
   },
   {
+   "program": "class_list_field",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"Stack\"). Hint: a record is declared with `model Name(field, field)`"
+  },
+  {
+   "program": "class_method",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"Counter\"). Hint: a record is declared with `model Name(field, field)`"
+  },
+  {
+   "program": "class_two_objects",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"Account\"). Hint: a record is declared with `model Name(field, field)`"
+  },
+  {
+   "program": "closure_counter",
+   "result": "error",
+   "note": "error: Unexpected token in expression: Kw(Fn)"
+  },
+  {
    "program": "comprehensions",
    "result": "same",
    "note": ""
@@ -63,12 +88,17 @@
   {
    "program": "counter",
    "result": "error",
-   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "note": "error: unknown symbol `Counter`"
   },
   {
    "program": "counting_with_get",
    "result": "same",
    "note": ""
+  },
+  {
+   "program": "dataclass",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"dataclasses\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
   },
   {
    "program": "def_comprehension",
@@ -83,7 +113,7 @@
   {
    "program": "defaultdict",
    "result": "error",
-   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "note": "error: unknown symbol `defaultdict`"
   },
   {
    "program": "defaults_and_names",
@@ -92,6 +122,11 @@
   },
   {
    "program": "del_key",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "deque_queue",
    "result": "same",
    "note": ""
   },
@@ -114,6 +149,26 @@
    "program": "dict_merge",
    "result": "error",
    "note": "error: Unexpected `|` (use `or` / `veya` or `||`)"
+  },
+  {
+   "program": "dict_of_lists",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_pop",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_pop_in_loop",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "divmod",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "docstring",
@@ -141,6 +196,11 @@
    "note": ""
   },
   {
+   "program": "enumerate_file_lines",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "enumerate_start",
    "result": "same",
    "note": ""
@@ -151,7 +211,17 @@
    "note": ""
   },
   {
+   "program": "exception_class",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"ParseError\"). Hint: a record is declared with `model Name(field, field)`"
+  },
+  {
    "program": "f_string",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "file_missing_except",
    "result": "same",
    "note": ""
   },
@@ -186,6 +256,16 @@
    "note": "error: unknown symbol `f`"
   },
   {
+   "program": "function_in_dict",
+   "result": "error",
+   "note": "error: Expected `)`, found LParen"
+  },
+  {
+   "program": "function_passed_twice",
+   "result": "error",
+   "note": "error: A `lambda` stands where a built-in takes a function: `sorted(xs, key=lambda x: ..)`, `min`, `max`, `map(lambda x: .., xs)`, `filter`. Anywhere else, write a function with `def` and call it by its name. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
    "program": "generator_sums",
    "result": "same",
    "note": ""
@@ -196,12 +276,22 @@
    "note": ""
   },
   {
+   "program": "heapq_basic",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "import_json",
    "result": "different",
    "note": "prints '2 [1,2]', Python '2 [1, 2]'"
   },
   {
    "program": "import_math",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "input_line",
    "result": "same",
    "note": ""
   },
@@ -227,6 +317,11 @@
   },
   {
    "program": "join_map_str",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "json_load_file",
    "result": "same",
    "note": ""
   },
@@ -257,6 +352,11 @@
   },
   {
    "program": "list_plus_in",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "list_sort_reverse_copy",
    "result": "same",
    "note": ""
   },
@@ -301,6 +401,11 @@
    "note": ""
   },
   {
+   "program": "max_three",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "mean_division",
    "result": "different",
    "note": "prints '2', Python '2.5'"
@@ -326,6 +431,11 @@
    "note": ""
   },
   {
+   "program": "nested_function",
+   "result": "error",
+   "note": "error: Unexpected token in expression: Kw(Fn)"
+  },
+  {
    "program": "nested_function_calls",
    "result": "same",
    "note": ""
@@ -336,14 +446,54 @@
    "note": ""
   },
   {
+   "program": "open_append",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "open_close",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "open_encoding",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "open_read_split",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "ord_arith",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "ord_chr",
-   "result": "error",
-   "note": "error: unknown symbol `ord`"
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "os_path_exists",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "percent_format",
-   "result": "error",
-   "note": "error: A format needs a value in front of the `:`"
+   "result": "different",
+   "note": "prints '3.14 2.6 a', Python '3.14 2.5 a'"
+  },
+  {
+   "program": "percent_tuple",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "percent_width",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "pop_extend",
@@ -357,11 +507,21 @@
   },
   {
    "program": "print_end",
-   "result": "error",
-   "note": "error: `print` always ends its line: build the whole line (`parts.join(\"\")`) and print it once"
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "print_end_loop",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "print_sep",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "print_stderr",
    "result": "same",
    "note": ""
   },
@@ -377,6 +537,26 @@
   },
   {
    "program": "range_step",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "re_findall",
+   "result": "error",
+   "note": "error: Unknown escape sequence `\\d`"
+  },
+  {
+   "program": "read_splitlines",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "readline",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "readlines",
    "result": "same",
    "note": ""
   },
@@ -397,8 +577,8 @@
   },
   {
    "program": "set_add",
-   "result": "error",
-   "note": "error: List has no method `.add()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "set_literal",
@@ -411,9 +591,29 @@
    "note": ""
   },
   {
-   "program": "setdefault",
+   "program": "set_ops",
    "result": "error",
-   "note": "error: Map has no method `.setdefault()`"
+   "note": "error: Unexpected `|` (use `or` / `veya` or `||`)"
+  },
+  {
+   "program": "set_update_discard",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "setdefault",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "setdefault_append",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "setdefault_count",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "single_quote_escape",
@@ -442,6 +642,11 @@
   },
   {
    "program": "sorted_items_key",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sorted_key_function",
    "result": "same",
    "note": ""
   },
@@ -481,6 +686,51 @@
    "note": "error: Expected parameter identifier, found Star"
   },
   {
+   "program": "star_call",
+   "result": "error",
+   "note": "error: Unexpected token in expression: Star"
+  },
+  {
+   "program": "stdin_lines",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "stdin_read",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "stdout_write",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "stdout_write_join",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "str_checks",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "str_format_method",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "str_join_numbers",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "str_pad",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "string_format_width",
    "result": "same",
    "note": ""
@@ -506,6 +756,36 @@
    "note": ""
   },
   {
+   "program": "sys_argv",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sys_argv_default",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sys_exit_code",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sys_exit_in_function",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sys_exit_message",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "time_elapsed",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "true_division",
    "result": "different",
    "note": "prints '3', Python '3.5'"
@@ -517,8 +797,18 @@
   },
   {
    "program": "try_finally",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "try_finally_return",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "tuple_key",
    "result": "error",
-   "note": "error: Expected end of line, found Colon. Hint: annotate with `let x: Int = 3`; the types are `Int`, `Float`, `Bool` and `String`"
+   "note": "error: Map key must be a string, found List"
   },
   {
    "program": "tuple_list",
@@ -546,7 +836,37 @@
    "note": ""
   },
   {
+   "program": "while_else_break",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "while_true",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "with_open_in_function",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "with_open_lines",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "with_open_read",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "with_open_write_loop",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "write_join",
    "result": "same",
    "note": ""
   },
