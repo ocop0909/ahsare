@@ -6,7 +6,7 @@
 > - **Ölçülen.** Her biri bir alışkanlık taşıyan 110 küçük Python programı: 27'si Python'la aynı çıktıyı veriyordu, şimdi 89'u. Modellerin eski denemelerde yazdığı 31 tam Python programı: 0'ı çalışıyordu, şimdi 10'u hiç değişmeden çalışıyor. Kılavuz verilmeyen 12 model oturumu (6 görev, eski ve yeni sürüm): ikisi de bütün gizli sınamaları geçti; araç adımı 86'dan 60'a, hatayla biten çalıştırma 40'tan 24'e, toplam süre 678 saniyeden 515 saniyeye indi.
 > - **Sınır.** Ahsare Python olmadı. Sessizce farklı kalanlar: `7 / 2` 3 verir, `-7 % 3` -1 verir, `a or b` doğru/yanlış verir, tek tırnaklı metinde `\n` kaçışı yoktur, sözlük anahtarı metindir ve sözlük anahtar sırasıyla gezilir. `class`, dosya açma (`open`), `sys`, işlevin değer olarak verilmesi yok.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

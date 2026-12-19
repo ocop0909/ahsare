@@ -9,7 +9,7 @@
 > - **Sınama.** Rastgele üretilen 1.500 programda kanıtlanan 789 işlev uç değerler dahil girdilerle koşturuldu: tek satır bozulmadı. 5.810 koşuda program bütün denetimlerle ve kanıtlananlar çıkarılmış halde yan yana çalıştırıldı: çıktı aynı. Aynı programların kanıtlanan işlevlerine 6.059 hata ekildi; 586'sını bir satır fark etti, 658'i için farkı gösteren bir çağrı yazıldı ve her çağrı asıl programda koşturulup raporun söylediği sonucu verdi. Önceki sürümle karşılaştırmada önceden çalışan hiçbir program değişmedi (93 depo, 2.000 rastgele, 7.104 "sözcükler ad olarak" programı).
 > - **Fikir bizim değil.** Koda bilerek hata ekip sınamaların bunu yakalayıp yakalamadığına bakmak 1978'den beri "mutasyon sınaması" adıyla biliniyor; aynı yöntemi kanıtlanan sözleşmelere uygulamak Dafny için IronSpec'te (2024) var; Rattle'ın beceri sayfası modele işi "hata ekerek bitir" diye öğütlüyor. Buradaki fark: komut bunu kendisi yapıyor ve fark etmediği her hata için koşturulmuş bir çağrı veriyor.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

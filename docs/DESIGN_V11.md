@@ -9,7 +9,7 @@
 > - **Eski programlar değişmedi.** Hata iletisinin kendisi (programın `yakala e` ile gördüğü metin) aynı; yalnız yakalanmayan hatanın ekrana yazılan raporu uzadı. `AHSARE_PLAIN_ERRORS=1` eski biçimi verir; iki sürüm bu kipte 20.717 programda karşılaştırıldı.
 > - **Ölçüm (dürüstçe).** On sekiz yapay zekâ oturumuyla, zor görevlerde, Python'a ve eski sürüme karşı denendi. Üç kolun hepsi bütün görevleri doğru çözdü; yani bu deneme de doğrulukta fark göstermedi. Dört hatalı programı onarmada Python oturumları ortalama 6, eski Ahsare 14,3, yeni Ahsare 12,3 araç adımı kullandı. Ayrıntı "Measurements" başlığında.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

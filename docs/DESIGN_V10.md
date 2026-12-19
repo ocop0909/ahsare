@@ -10,7 +10,7 @@
 > - Bu fikirlerin hiçbiri tek başına yeni değil (Eiffel, D, Dafny; Python'da Hypothesis). Yeni olan, ek kütüphane ve ayrı dosya olmadan dilin ve komutlarının içinde, yapay zekânın okuyacağı iletilerle bir arada durmaları.
 > - **Ölçüm (dürüstçe).** On iki yapay zekâ oturumuyla denendi: koşul satırı olan ve olmayan kolun ikisi de bütün görevleri doğru çözdü, adım sayısı aynı kaldı. Yani bu deneme koşul satırlarının yapay zekâyı daha doğru yaptığını göstermedi. Gösterdiği: `ahsare test` üç hatalı programın üçünde hatalı işlevi ilk çalıştırmada adıyla buldu; diğer kol aynı hatayı Python'da ikiz program yazıp karşılaştırarak buldu. Ayrıntı "Measurements" başlığında.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

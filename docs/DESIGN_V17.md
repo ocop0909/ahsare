@@ -7,7 +7,7 @@
 > - **Doğruluk.** 300 rastgele betik canlı, banttan ve bantla birlikte sunucuyla çalıştırıldı: çıktı, hata raporu ve çıkış kodu üçünde de aynı; banttan çalışırken sunucu hiç başlamadı.
 > - **Sınır.** Bant, kaydedildiği andaki cevapları verir; sunucudaki veri o arada değiştiyse bunu göremez. Bu yüzden kayıt ve oynatma açıkça istenir, ağ geçidindeki süre kısadır ve kapatılabilir.
 
-Not released yet: in `main` after 0.4.0-alpha.8.
+First released in 0.4.0-alpha.9.
 
 ## Why
 
