@@ -44,6 +44,28 @@ The rule is still the twenty-first round's: **a spelling that was an error and h
 | `fn = table.get(name)` | `fn` is a name wherever no function's head follows |
 | a function of the program named like a built-in a helper uses (`def fmt(t)`) | the helpers keep calling the built-in |
 
+## As fast as the rest of the language
+
+Spellings the twenty-first round read through helper functions written in Ahsare ran slower than Python, while plain `def` and `range` loops ran 12 to 27 times faster. Three are now read as what the engines run in place:
+
+| Written | Read as |
+| --- | --- |
+| `a // b` for a whole-number literal `b` and an `a` of names, numbers, fields and indexes | `(a - a % b) / b`, less one when the remainder's sign is not the divisor's: exact for Int, overflowing only where the division itself does, and for a Float `a` the steps Python takes. Any other `//` keeps the helper |
+| `for i, x in enumerate(xs):`, `enumerate(xs, 1)`, in a `def` function | a loop over the places of `xs`, with no list of pairs; a text is walked by characters and a map by its keys, as `enumerate` does |
+| `m[k] = m.get(k, d) + n`, in a `def` function | `m[k] = (m[k] else d) + n`, the store every engine adds to in place |
+
+Also: `[v // 3 for v in xs]` and `n // 2 if odd else n` are divisions (the words after `//` were read as a comment).
+
+Interpreter, release build, best of three, milliseconds, on the micro-programs of the release work (`ahsare-dream/release-alpha9/habits-speed`):
+
+| program | Python 3.13 | before | now |
+| --- | --- | --- | --- |
+| `s += i // 3`, 3,000,000 times | 161 | 429 | 11 |
+| `for i, x in enumerate(xs)`, 2,000,000 | 118 | 686 | 19 |
+| `d[k] = d.get(k, 0) + 1`, 500,000 | 53 | 119 | 38 |
+| `range(0, n, 2)`, 3,000,000 | 96 | 32 (already) | 26 |
+| `xs.append(i)`, 2,000,000 | 91 | 15 (already) | 14 |
+
 ## What changed for programs that ran
 
 Two things, both from an error to a value:
