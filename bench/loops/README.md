@@ -67,3 +67,27 @@ The first version of this section, and of the release notes, compared the publis
 - **Three programs are slower in the published file:** `mandel` 1.38 times, `sieve` 1.15 times, `calls` 1.14 times. The rest are within 8%.
 - **The reason is not known.** The published file is built by `scripts/build_linux_release.sh` with cargo-zigbuild against glibc 2.17 and with the compiler of the release job (rustc 1.100.1); the own build is plain `cargo build --release` with rustc 1.97.0. Which of the differences costs the time has not been measured.
 - **What follows for the tables above.** Every table of a round in this file and in the design notes measures own builds. The speed-ups between two own builds stand; a number against Python should be measured on the published file, or on a build made the same way, before it is quoted for a release.
+
+## Built programs (`ahsare build`), twelfth round
+
+The tables above time the interpreter. This one times the executables `ahsare build` makes from the same eleven programs, before and after the twelfth round ([docs/DESIGN_V12.md](../../docs/DESIGN_V12.md)), beside the interpreter and CPython 3.13.18. Median wall time of fifteen runs (three passes of five, one after another), whole process, one Linux x86-64 machine with 4 cores, clang 18.1.3, builds made on that machine. "Before" is `ahsare build` of main at `ccefc31`. Every single time is in [native-build.json](native-build.json).
+
+```text
+python3 bench/loops/time.py --native OLD_AHSARE NEW_AHSARE 5 --json out.json   # one pass; fails if a binary prints something else than the Python twin
+```
+
+| Program | Python | `ahsare run` | `build` before | `build` after | After vs before | After vs Python |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bubble` | 302 ms | 124 ms | 3169 ms | 15 ms | 214x | 20x |
+| `calls` | 179 ms | 75 ms | 6 ms | 6 ms | same | 28x |
+| `collatz` | 1321 ms | 357 ms | 23 ms | 24 ms | same | 56x |
+| `fib` | 106 ms | 81 ms | 9 ms | 10 ms | same | 10x |
+| `mandel` | 208 ms | 80 ms | 99 ms | 4 ms | 23x | 47x |
+| `matmul` | 205 ms | 76 ms | 67 ms | 11 ms | 5.8x | 18x |
+| `records` | 91 ms | 63 ms | 52 ms | 10 ms | 5.1x | 8.9x |
+| `sieve` | 839 ms | 519 ms | 322 ms | 113 ms | 2.8x | 7.4x |
+| `strings` | 136 ms | 90 ms | 66 ms | 32 ms | 2.1x | 4.2x |
+| `sumloop` | 406 ms | 125 ms | 5 ms | 5 ms | same | 83x |
+| `wordcount` | 132 ms | 83 ms | 2596 ms | 36 ms | 72x | 3.6x |
+
+Read plainly: the four whole-number programs (`calls`, `collatz`, `fib`, `sumloop`) were already compiled to plain C and did not move. The other seven moved by 2.1 to 214 times; the two largest factors are a fault removed (a whole list or map copied on every write), which had left the built program 25 to 31 times behind the interpreter. Every built program is now ahead of Python, by 3.6 times at the least (text and map work) and 83 times at the most. Building takes about 0.7 s per program and is not in these times. These are builds made on the measuring machine, not a published file.
