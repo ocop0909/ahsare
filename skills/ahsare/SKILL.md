@@ -1,0 +1,100 @@
+---
+name: ahsare
+description: Write, run, check and prove Ahsare programs (.ahs files). Use when writing a script in Ahsare, fixing an Ahsare error, adding contract lines (requires, ensures) or loop lines (invariant, decreases), or reading what `ahsare check`, `ahsare test` or `ahsare prove` printed.
+license: Apache-2.0
+---
+
+# Writing and proving Ahsare
+
+Ahsare reads like Python with fewer marks. The differences that cost a run are few, and the language tells you each one in its error message. Run `ahsare guide` once: it prints the whole language on one page (about 3,000 tokens) and every line of it is tested. This page adds the working order and what the guide leaves you to find out.
+
+## The loop
+
+```text
+ahsare check main.ahs     # before the first run: errors, and four mistakes that raise no error
+ahsare run main.ahs       # an error prints the values on its line, the calls that led there and a `fix:` line
+ahsare prove main.ahs     # settles `ensures` and loop lines for every input
+ahsare prove main.ahs --faults   # when all is proved: do the lines say enough?
+```
+
+- Read the whole error. The values are already in it (`= here: xs = [1, 2, 3], i = 3`), so do not add `print` lines and run again.
+- State what a function gives back before you trust it: one `ensures` line at its head. Then ask `prove`, not yourself, whether it holds.
+- Type the parameters of a function you want proved: `n: Int`, `flag: Bool`, `xs: List[Int]`.
+
+## What differs from Python
+
+| Habit | Ahsare |
+| --- | --- |
+| `def f(x):` | `fn f(x):` |
+| `True`, `False`, `None` | `true`, `false`; a missing value is an error, handled with `value else fallback` |
+| `len(xs)`, `xs.append(v)` | `len(xs)` or `xs.len`, `xs.push(v)` |
+| `range(a, b)` | `a..b` (excludes `b`) |
+| `7 // 2` | `7 / 2` (Int / Int cuts toward zero; `//` starts a comment) |
+| `f"{x:.2f}"` | `"{x:.2f}"`, with no `f` |
+| `d.get(k, 0)` | `d[k] else 0` |
+| `assert cond` | a `requires` or `ensures` line, or `if not cond: raise "message"` |
+| `lambda`, `map`, `filter` | `[x * 2 for x in xs]`, `xs where it > 0` |
+
+A function changes the list, map or record it is given. Functions are not values and take no default arguments.
+
+## Contract lines and loop lines
+
+```ahsare
+fn largest(xs: List[Int]) -> Int:
+    requires len(xs) > 0            # the caller's duty
+    ensures result >= xs[0]         # this function's duty; `result` is what it returns
+    best = xs[0]
+    for i in 1..len(xs):
+        invariant best >= xs[0]     # what every pass of the loop keeps true
+        if xs[i] > best:
+            best = xs[i]
+    return best
+
+largest([3, 9, 4])
+# output:
+# 9
+```
+
+- `requires` and `ensures` stand at the head of a function, before its first statement. `old(expr)` in an `ensures` line is the value on entry.
+- `invariant cond` and `decreases amount` stand at the head of a loop body, before its first statement. The amount is a whole number that is 0 or more and smaller on every pass: the reason the loop ends.
+- A line that does not hold stops the program and names the line and the values. `try` and `else` do not take it: `Requirement not met` means fix the call, `Guarantee broken` and `Invariant broken` mean fix the function.
+
+## Reading `ahsare prove`
+
+| Seen | Means | Do |
+| --- | --- | --- |
+| ``function  proved  f: for every Int n that meets `requires` `` | Every line of `f` holds for every such input. The run no longer checks them. | Nothing. Move on. |
+| `no such input stops it with an error` | No index, division, `pop` or call in `f` can fail. | Nothing. |
+| `(unless a number leaves 64 bits)` | A sum or product might overflow. | Bound the inputs in a `requires` line if that matters. |
+| `function  FAILED  f: counterexample f(-4)` | The call was run and broke the line printed under it. | Run that call, fix the function (or the line, if the line was wrong), prove again. |
+| `function  open    f` with `open    ensures ...` | Neither proved nor broken; 300 test calls found nothing. | Read the `hint:` line under it. |
+| ``hint: the loop on line 5 changes `total` and has no `invariant` line`` | The line after the loop needs a fact about what the loop built. | Write that fact as an `invariant` line at the head of the loop body. |
+| ``hint: `prove` follows whole numbers, conditions and the lengths and indexes of lists`` | The line reads text, a Float, a map or a record. | Leave it: it is tested, not proved. |
+| ``but no input meets the `requires` lines together`` | The `requires` lines contradict each other, so the proof is about no call at all. | Fix the `requires` lines. |
+
+`ahsare prove --json` gives the same as one record; the exit status is 0 exactly when nothing failed.
+
+Simple loop facts are found for you: a counter stays in its range, a count stays below the number of elements passed, a list keeps its length or grows with the counter. Write an `invariant` line for the idea of the loop (`total * 2 == i * (i + 1)`), not for those. More patterns: `references/proving.md`. Errors and their fixes: `references/errors.md`.
+
+## Finish
+
+Proved does not mean right: the lines may say too little. `ahsare prove main.ahs --faults` finds out for you. It changes the body of every proved function in small ways, one at a time (`<` to `<=`, `+` to `-`, a number one higher, an update left out), and asks of each changed body whether its lines are still all proved.
+
+```text
+function  proved  count_positive: for every List[Int] xs
+                  ensures result >= 0 and result <= len(xs)  (line 2)
+                  no such input stops it with an error
+                  faults: 3 of 6 planted faults are noticed by a line; these are not:
+                    line 5, `>` became `>=`: then count_positive([0]) returns 1, not 0
+                    line 5, `0` became `1`: then count_positive([1]) returns 0, not 1
+                    line 6, the statement was left out: then count_positive([1]) returns 0, not 1
+```
+
+| Seen | Means | Do |
+| --- | --- | --- |
+| `faults: all 3 planted faults are noticed by a line` | Each of these slips would have failed the proof. | Nothing. The function is done. |
+| ``line 5, `>` became `>=`: then count_positive([0]) returns 1, not 0`` | With that change every line is still proved, and the call shows the change is real: the lines allow a wrong function. | If that result matters, write the `ensures` line that tells the two apart, or an `example` line with that call. |
+| ``line 4, `<` became `<=`: no call tried gives another result`` | The change is not noticed, and 400 calls found no difference. | Usually the change makes the same function (`x < lo` or `x <= lo` both return `lo`). Leave it. |
+| `no call could be tried on it` | The function could not be called with made-up input. | Leave it. |
+
+A function does not have to notice every fault. Close the ones where the call printed is a result you would not accept.

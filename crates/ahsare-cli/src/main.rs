@@ -373,6 +373,7 @@ fn cli_main() {
             print!("{}", ahsare_lang::QUICK_REFERENCE);
             Ok(())
         }
+        "skill" => commands::cmd_skill(&args[2..]),
         "build" => {
             run_auto::set_proofs_used(true);
             let mut file_path = None;
@@ -488,6 +489,7 @@ fn cli_main() {
                 match args[i].as_str() {
                     "--json" => json = true,
                     "--strict" => strict = true,
+                    "--faults" => opts.faults = true,
                     "--seed" => {
                         opts.test.seed = number(i);
                         i += 1;

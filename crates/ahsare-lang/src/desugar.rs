@@ -70,6 +70,18 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     Ok(())
 }
 
+/// Weaves every contract and loop line of a program that still holds its marker calls (the
+/// form [`set_marks_kept`] gives) into run-time checks, as the last passes of [`run`] do: the
+/// program can run afterwards. Used to run a body `ahsare prove --faults` has changed.
+pub(crate) fn weave(program: &mut Program) {
+    let none = crate::prove_report::ProvedLines::default();
+    weave_loop_lines(program, true, &none);
+    weave_contracts(program, &none);
+    if STEPS_COUNTED.with(std::cell::Cell::get) {
+        count_steps(program);
+    }
+}
+
 /// Name of the marker call the parser leaves for a `requires` / `gerektirir` line
 /// (`Call{REQUIRES_MARK, [condition, text]}`, a statement at the top of a function body);
 /// [`weave_contracts`] turns it into the check.
