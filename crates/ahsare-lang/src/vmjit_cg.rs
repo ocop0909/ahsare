@@ -2676,8 +2676,8 @@ impl<'a> Cg<'a> {
         let mode = self.b.ins().iconst(types::I64, called as i64);
         self.b.def_var(self.mode, mode);
         let mut args = Vec::new();
-        for loc in 0..self.nloc {
-            match st.ty[loc] {
+        for (loc, &ty) in st.ty.iter().enumerate().take(self.nloc) {
+            match ty {
                 Ty::Unk => {}
                 Ty::U => {
                     let tag = self.tag_of(loc);
