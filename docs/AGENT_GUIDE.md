@@ -205,7 +205,7 @@ sum_to(4)
 
 ## 4. Engines
 
-- `ahsare run` (interpreter) runs every program.
+- `ahsare run` (interpreter) runs every program. Loops and functions that run often become machine code inside the interpreter, with no C compiler needed; output and error reports are the same (`AHSARE_JIT=0` turns it off).
 - `ahsare run --jit` compiles integer and boolean programs and falls back to the interpreter for the rest; `--require-jit` fails instead.
 - `ahsare build main.ahs -o app` needs `clang`. It does not support secrets, table built-ins, tensors, `view` or `route`.
 - `ahsare run` builds a program that runs for a while in the background and answers from the built program on later runs; the output is the same and an error is the interpreter's report. `--interp` (or `AHSARE_NATIVE=0`) keeps a run on the interpreter.

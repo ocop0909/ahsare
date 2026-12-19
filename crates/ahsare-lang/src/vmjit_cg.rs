@@ -601,9 +601,7 @@ fn bans(
         let score: i64 =
             total[from..cut].iter().sum::<i64>() - if cut <= to { HAND_OVER } else { 0 };
         if score < 0 {
-            for pc in from..=to {
-                out[pc] = true;
-            }
+            out[from..=to].fill(true);
             changed = true;
         } else {
             for w in &mut total[from..=to] {
@@ -825,115 +823,6 @@ fn magic(d: i64) -> (i64, u32) {
     }
     let m = q2.wrapping_add(1) as i64;
     (if d < 0 { m.wrapping_neg() } else { m }, p - 64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::magic;
-
-    /// What `Cg::div_const` computes, in plain arithmetic.
-    fn div_model(n: i64, d: i64) -> i64 {
-        let abs = d.unsigned_abs();
-        if d == 1 {
-            return n;
-        }
-        if abs.is_power_of_two() {
-            let s = abs.trailing_zeros();
-            let bias = ((n >> 63) as u64 >> (64 - s)) as i64;
-            let q = n.wrapping_add(bias) >> s;
-            return if d < 0 { q.wrapping_neg() } else { q };
-        }
-        let (m, s) = magic(d);
-        let mut q = ((n as i128 * m as i128) >> 64) as i64;
-        if d > 0 && m < 0 {
-            q = q.wrapping_add(n);
-        } else if d < 0 && m > 0 {
-            q = q.wrapping_sub(n);
-        }
-        q >>= s;
-        q.wrapping_add(((q as u64) >> 63) as i64)
-    }
-
-    #[test]
-    fn division_by_a_literal_is_the_processors_division() {
-        let mut divisors: Vec<i64> = (2..=300).collect();
-        divisors.extend([
-            641,
-            997,
-            1000,
-            1024,
-            4095,
-            4096,
-            4097,
-            65535,
-            65536,
-            1_000_003,
-            1 << 31,
-            (1 << 31) - 1,
-            (1 << 31) + 1,
-            1 << 32,
-            3_000_000_000,
-            1 << 62,
-            (1 << 62) + 1,
-            i64::MAX,
-            i64::MAX - 1,
-        ]);
-        let negs: Vec<i64> = divisors.iter().map(|d| -d).collect();
-        divisors.extend(negs);
-        divisors.push(i64::MIN);
-        divisors.push(i64::MIN + 1);
-        let mut state = 0x9e37_79b9_7f4a_7c15u64;
-        let mut values = vec![
-            0,
-            1,
-            -1,
-            2,
-            -2,
-            3,
-            -3,
-            7,
-            -7,
-            12,
-            13,
-            14,
-            255,
-            256,
-            257,
-            -255,
-            -256,
-            -257,
-            i64::MAX,
-            i64::MAX - 1,
-            i64::MIN,
-            i64::MIN + 1,
-            1 << 32,
-            -(1 << 32),
-            (1 << 62) - 1,
-            1 << 62,
-        ];
-        for _ in 0..2000 {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            values.push(state as i64);
-            values.push((state >> 40) as i64 - (1 << 23));
-        }
-        for d in divisors {
-            for n in values.iter().copied() {
-                if n == i64::MIN && d == -1 {
-                    continue;
-                }
-                assert_eq!(div_model(n, d), n / d, "{n} / {d}");
-                for near in [
-                    d.wrapping_mul(3),
-                    d.wrapping_mul(3).wrapping_add(1),
-                    d.wrapping_sub(1),
-                ] {
-                    assert_eq!(div_model(near, d), near / d, "{near} / {d}");
-                }
-            }
-        }
-    }
 }
 
 /// What reading an operand gave.
@@ -2968,5 +2857,114 @@ impl<'a> Cg<'a> {
         }
         switch.emit(&mut self.b, entry_pc, self.refuse);
         self.ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::magic;
+
+    /// What `Cg::div_const` computes, in plain arithmetic.
+    fn div_model(n: i64, d: i64) -> i64 {
+        let abs = d.unsigned_abs();
+        if d == 1 {
+            return n;
+        }
+        if abs.is_power_of_two() {
+            let s = abs.trailing_zeros();
+            let bias = ((n >> 63) as u64 >> (64 - s)) as i64;
+            let q = n.wrapping_add(bias) >> s;
+            return if d < 0 { q.wrapping_neg() } else { q };
+        }
+        let (m, s) = magic(d);
+        let mut q = ((n as i128 * m as i128) >> 64) as i64;
+        if d > 0 && m < 0 {
+            q = q.wrapping_add(n);
+        } else if d < 0 && m > 0 {
+            q = q.wrapping_sub(n);
+        }
+        q >>= s;
+        q.wrapping_add(((q as u64) >> 63) as i64)
+    }
+
+    #[test]
+    fn division_by_a_literal_is_the_processors_division() {
+        let mut divisors: Vec<i64> = (2..=300).collect();
+        divisors.extend([
+            641,
+            997,
+            1000,
+            1024,
+            4095,
+            4096,
+            4097,
+            65535,
+            65536,
+            1_000_003,
+            1 << 31,
+            (1 << 31) - 1,
+            (1 << 31) + 1,
+            1 << 32,
+            3_000_000_000,
+            1 << 62,
+            (1 << 62) + 1,
+            i64::MAX,
+            i64::MAX - 1,
+        ]);
+        let negs: Vec<i64> = divisors.iter().map(|d| -d).collect();
+        divisors.extend(negs);
+        divisors.push(i64::MIN);
+        divisors.push(i64::MIN + 1);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut values = vec![
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            -3,
+            7,
+            -7,
+            12,
+            13,
+            14,
+            255,
+            256,
+            257,
+            -255,
+            -256,
+            -257,
+            i64::MAX,
+            i64::MAX - 1,
+            i64::MIN,
+            i64::MIN + 1,
+            1 << 32,
+            -(1 << 32),
+            (1 << 62) - 1,
+            1 << 62,
+        ];
+        for _ in 0..2000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            values.push(state as i64);
+            values.push((state >> 40) as i64 - (1 << 23));
+        }
+        for d in divisors {
+            for n in values.iter().copied() {
+                if n == i64::MIN && d == -1 {
+                    continue;
+                }
+                assert_eq!(div_model(n, d), n / d, "{n} / {d}");
+                for near in [
+                    d.wrapping_mul(3),
+                    d.wrapping_mul(3).wrapping_add(1),
+                    d.wrapping_sub(1),
+                ] {
+                    assert_eq!(div_model(near, d), near / d, "{near} / {d}");
+                }
+            }
+        }
     }
 }
