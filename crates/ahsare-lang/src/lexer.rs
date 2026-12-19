@@ -159,6 +159,12 @@ pub(crate) fn last_source() -> std::rc::Rc<str> {
 }
 
 /// Tokenizes an inline expression snippet (e.g. inside `{...}` interpolation) without indentation tokens.
+/// Tokenizes source that is not the program being run (the helper functions of
+/// `habit_calls.rs`): the program's own text stays the one contract lines are read from.
+pub(crate) fn lex_plain(src: &str) -> Result<Vec<Token>, LangError> {
+    lex_with_base_line(src, 1, true)
+}
+
 pub fn lex_inline_expr(src: &str, base_line: usize) -> Result<Vec<Token>, LangError> {
     lex_with_base_line(src, base_line, false)
 }
@@ -170,6 +176,9 @@ fn lex_with_base_line(
 ) -> Result<Vec<Token>, LangError> {
     // A UTF-8 byte-order mark (written by some Windows editors) is not part of the program.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    // `"""text"""` over one or several lines becomes an ordinary one-line string.
+    let joined = crate::habits::join_triple_quotes(src);
+    let src = joined.as_deref().unwrap_or(src);
     let mut tokens = Vec::new();
     let mut indent_stack: Vec<usize> = vec![0];
     let mut paren_depth: usize = 0;
@@ -256,15 +265,22 @@ fn lex_with_base_line(
                             )
                     });
                     let rest: String = chars[pos + 2..].iter().collect();
-                    if after_value && is_division_tail(rest.trim()) {
-                        return Err(LangError::LexError {
+                    // What follows a `#` is a comment either way.
+                    let rest = rest.split('#').next().unwrap_or("");
+                    // After a value, `//` followed by what reads as the rest of an
+                    // expression is the floor division of other languages (`n // 2`,
+                    // `total // count`, `x //= 2`). The token pass decides with the names
+                    // the program binds whether a tail made of words is one (`crate::habits`).
+                    if after_value
+                        && (is_division_tail(rest.trim())
+                            || crate::habits::reads_as_expression(rest.trim()))
+                    {
+                        tokens.push(Token {
+                            kind: TokenKind::Ident(crate::habits::FLOOR_DIV.to_string()),
                             line: line_no,
-                            msg: format!(
-                                "`//` starts a comment, so `// {}` would be ignored. Integer \
-                                 division is `/` (`7 / 2` is `3`); start a comment with `#`",
-                                rest.trim()
-                            ),
                         });
+                        pos += 2;
+                        continue;
                     }
                 }
                 break;
@@ -556,6 +572,18 @@ fn lex_with_base_line(
                         });
                         pos += 2;
                     } else {
+                        // `case 1 | 2:` in a `match` block: the alternatives of one case.
+                        if matches!(
+                            tokens.get(line_start_tok_count).map(|t| &t.kind),
+                            Some(TokenKind::Ident(w)) if w == "case"
+                        ) {
+                            tokens.push(Token {
+                                kind: TokenKind::Ident(crate::habits::CASE_OR.to_string()),
+                                line: line_no,
+                            });
+                            pos += 1;
+                            continue;
+                        }
                         return Err(LangError::LexError {
                             line: line_no,
                             msg: "Unexpected `|` (use `or` / `veya` or `||`)".into(),
@@ -563,7 +591,7 @@ fn lex_with_base_line(
                     }
                 }
                 '"' => {
-                    let (parts, next_pos) = lex_string(&chars, pos + 1, line_no)?;
+                    let (parts, next_pos) = lex_string(&chars, pos + 1, line_no, '"', false)?;
                     tokens.push(Token {
                         kind: TokenKind::Str(parts),
                         line: line_no,
@@ -582,6 +610,21 @@ fn lex_with_base_line(
                         pos += 1;
                     }
                     let word: String = chars[start..pos].iter().collect();
+                    // `f"{name}"` / `f'{name}'`: the prefix another language needs for what
+                    // every Ahsare string does. In such a string `{{` and `}}` are braces.
+                    if matches!(word.as_str(), "f" | "F" | "rf" | "fr")
+                        && pos < chars.len()
+                        && (chars[pos] == '"' || chars[pos] == '\'')
+                    {
+                        let (parts, next_pos) =
+                            lex_string(&chars, pos + 1, line_no, chars[pos], true)?;
+                        tokens.push(Token {
+                            kind: TokenKind::Str(parts),
+                            line: line_no,
+                        });
+                        pos = next_pos;
+                        continue;
+                    }
                     let kind = match keyword_from_str(&word) {
                         // `model`, `view` and `route` open a declaration only as the first
                         // word of a line with a name (or a view's title) after them. Anywhere
@@ -762,10 +805,14 @@ fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, us
     }
 }
 
+/// Lexes a string up to its closing `quote`. `prefixed` is a string written with the `f`
+/// prefix of another language, where a doubled brace is a brace.
 fn lex_string(
     chars: &[char],
     mut pos: usize,
     line_no: usize,
+    quote: char,
+    prefixed: bool,
 ) -> Result<(Vec<StrPart>, usize), LangError> {
     let mut parts = Vec::new();
     let mut current_lit = String::new();
@@ -773,11 +820,19 @@ fn lex_string(
     while pos < chars.len() {
         let c = chars[pos];
         match c {
-            '"' => {
+            c if c == quote => {
                 if !current_lit.is_empty() {
                     parts.push(StrPart::Lit(current_lit));
                 }
                 return Ok((parts, pos + 1));
+            }
+            '{' | '}' if prefixed && chars.get(pos + 1) == Some(&c) => {
+                current_lit.push(c);
+                pos += 2;
+            }
+            '}' if prefixed => {
+                current_lit.push('}');
+                pos += 1;
             }
             '\\' => {
                 pos += 1;
@@ -794,6 +849,7 @@ fn lex_string(
                     'r' => current_lit.push('\r'),
                     '\\' => current_lit.push('\\'),
                     '"' => current_lit.push('"'),
+                    '\'' => current_lit.push('\''),
                     '{' => current_lit.push('{'),
                     '}' => current_lit.push('}'),
                     other => {
