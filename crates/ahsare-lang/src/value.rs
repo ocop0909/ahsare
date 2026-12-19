@@ -8,39 +8,47 @@ use std::fmt;
 use std::sync::Arc;
 
 /// Runtime value in the Ahsare interpreter.
+///
+/// The layout is fixed (`repr(u8)`: the tag in the first byte, then the fields in the order
+/// written, laid out as C lays out a struct), because the machine code of `native.rs` reads
+/// and writes numbers and Bools in place. The four kinds that own nothing have the tags 0 to
+/// 3; `Qty` keeps its seven exponents next to the tag so the value still fits 40 bytes.
 #[derive(Clone, PartialEq, Debug)]
+#[repr(u8)]
 pub enum Value {
     /// 64-bit signed integer.
-    Int(i64),
+    Int(i64) = 0,
     /// 64-bit floating-point number.
-    Float(f64),
+    Float(f64) = 1,
     /// Boolean value.
-    Bool(bool),
+    Bool(bool) = 2,
     /// UTF-8 string value.
-    Str(String),
+    Str(String) = 4,
     /// Unit value `()`.
-    Unit,
+    Unit = 3,
     /// Physical or domain quantity with a 7-element [`DimVec`] and unit label.
     Qty {
-        /// Numeric magnitude.
-        raw: f64,
         /// Physical/domain dimensional exponents.
         dim: DimVec,
+        /// Numeric magnitude.
+        raw: f64,
         /// Human-readable unit label (e.g. `"Meter"`, `"USD"`, `"Meter/Second"`).
         label: String,
-    },
+    } = 5,
     /// Ordered heterogeneous list `[a, b, c]`.
     ///
     /// The items are shared: cloning a list copies a pointer, and the items are copied only
     /// when a shared list is changed ([`Arc::make_mut`]). Programs still see value semantics.
-    List(Arc<Vec<Value>>),
+    List(Arc<Vec<Value>>) = 6,
     /// Ordered key-value map `{"a": 1}`. Shared and copied on write like [`Value::List`].
-    Map(Arc<BTreeMap<String, Value>>),
+    Map(Arc<BTreeMap<String, Value>>) = 7,
     /// Instance of a user-defined `model` / `yapı` struct.
-    Model(Record),
+    Model(Record) = 8,
     /// Secret-tainted value that cannot be logged, interpolated, or exposed externally.
-    Secret(Box<Value>),
+    Secret(Box<Value>) = 9,
 }
+
+const _: () = assert!(std::mem::size_of::<Value>() == 40);
 
 /// The model name and the field names of a record, in the order of the names. Every record
 /// one `model` declaration builds shares one of these.

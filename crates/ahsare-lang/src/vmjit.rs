@@ -1,0 +1,494 @@
+//! Machine code for instruction lists: the part every build has.
+//!
+//! `vm.rs` runs a body as a list of instructions. A list that runs often enough is turned
+//! into machine code here, in memory, by the code generator the command already carries
+//! (Cranelift); no C compiler, no second process and nothing kept on disk. `vm.rs` stays in
+//! charge: at the end of a loop pass, or at a call, it asks [`enter`], and the machine code
+//! runs the body from there for as long as it has an answer of its own. Then it says where
+//! the list goes on, and `vm.rs` goes on there.
+//!
+//! What a program can observe is what `vm.rs` does, by construction:
+//!
+//! * Machine code holds only the plain cases: numbers and Bools in places of the frame, in
+//!   script-level names and in the items of lists. Every other case, and every case that
+//!   ends in an error, is left to the instruction list: either the machine code stops
+//!   before the instruction, with the frame as the list expects it, or it has `vm.rs` run
+//!   that one instruction ([`AhsareInterpreter::vm_step`]) and goes on.
+//! * So every error is raised by `vm.rs`, with its message, its line and its report.
+//! * The limits are the list's: passes of a loop are counted in the same places, calls and
+//!   nesting are counted by `vm.rs`.
+//!
+//! The browser build and a build without the `jit` feature have none of this: there
+//! [`tick`] never lets a loop ask.
+
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub(crate) use on::*;
+
+#[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+pub(crate) use off::*;
+
+#[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+mod off {
+    /// What a list knows about its machine code: nothing, in this build.
+    pub(crate) struct JitCell;
+
+    impl JitCell {
+        pub(crate) const fn new() -> Self {
+            JitCell
+        }
+
+        #[inline(always)]
+        pub(crate) fn called(&self, _hot: usize) -> bool {
+            false
+        }
+    }
+
+    /// The machine code of one program: none, in this build.
+    #[derive(Default)]
+    pub(crate) struct Arena;
+
+    pub(crate) fn tick() -> usize {
+        usize::MAX
+    }
+
+    pub(crate) fn hot_calls() -> usize {
+        usize::MAX
+    }
+}
+
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+mod on {
+    use crate::eval::Flow;
+    use crate::interpreter::AhsareInterpreter;
+    use crate::resolve::{Compiled, UnitInfo};
+    use crate::value::Value;
+    use crate::vm::VmCode;
+    use crate::vmjit_cg::{self, Meta, Native};
+    use crate::LangError;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    /// A list is never compiled more often than this.
+    const MAX_COMPILES: u32 = 6;
+    /// Machine code is entered only with this much native stack left: a body it runs may
+    /// call, through `vm.rs`, another body as machine code, and so on down to the limit on
+    /// calls. With less left, `vm.rs` runs the lists itself and uses no native stack for
+    /// their calls.
+    const STACK_ROOM: usize = 8 * 1024 * 1024;
+
+    /// What the environment asks for, read once.
+    struct Config {
+        /// See [`tick`].
+        tick: usize,
+        /// See [`hot_calls`].
+        calls: usize,
+        /// `AHSARE_JIT_TRACE`: one line on stderr per compilation and per wrong guess.
+        trace: bool,
+    }
+
+    fn config() -> &'static Config {
+        static CONFIG: OnceLock<Config> = OnceLock::new();
+        CONFIG.get_or_init(|| {
+            let off = Config {
+                tick: usize::MAX,
+                calls: usize::MAX,
+                trace: false,
+            };
+            if std::env::var("AHSARE_JIT").is_ok_and(|v| v == "0") || !vmjit_cg::layout().ok {
+                return off;
+            }
+            let trace = std::env::var_os("AHSARE_JIT_TRACE").is_some();
+            match std::env::var("AHSARE_JIT_AT")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                // A threshold for tests: every `n`th pass (rounded up to a power of two) and
+                // the `n`th call.
+                Some(n) => Config {
+                    tick: n.max(1).next_power_of_two() - 1,
+                    calls: n.max(1),
+                    trace,
+                },
+                None => Config {
+                    tick: 63,
+                    calls: 100,
+                    trace,
+                },
+            }
+        })
+    }
+
+    /// A loop asks for machine code when its count of passes has all these bits set.
+    pub(crate) fn tick() -> usize {
+        config().tick
+    }
+
+    /// A function asks for machine code at this many calls.
+    pub(crate) fn hot_calls() -> usize {
+        config().calls
+    }
+
+    const READY: usize = usize::MAX - 1;
+    const NEVER: usize = usize::MAX;
+
+    /// What a list knows about its machine code.
+    pub(crate) struct JitCell {
+        /// The calls counted so far, [`READY`] or [`NEVER`].
+        state: AtomicUsize,
+        /// The newest machine code; null for none.
+        code: AtomicPtr<Native>,
+    }
+
+    impl JitCell {
+        pub(crate) const fn new() -> Self {
+            JitCell {
+                state: AtomicUsize::new(0),
+                code: AtomicPtr::new(std::ptr::null_mut()),
+            }
+        }
+
+        /// Counts a call of the list. `true` when the caller should ask [`enter`]: the
+        /// list has machine code, or this is the call that makes it worth having.
+        #[inline(always)]
+        pub(crate) fn called(&self, hot: usize) -> bool {
+            let state = self.state.load(Ordering::Relaxed);
+            if state < hot {
+                self.state.store(state + 1, Ordering::Relaxed);
+                return state + 1 == hot;
+            }
+            state != NEVER
+        }
+    }
+
+    /// The machine code of one program. It lives as long as the program's lists, which
+    /// point into it.
+    #[derive(Default)]
+    pub(crate) struct Arena(Mutex<Option<Box<vmjit_cg::Module>>>);
+
+    // SAFETY: the module is only touched under the mutex; finished machine code is never
+    // changed and may run on any thread.
+    unsafe impl Send for Arena {}
+    unsafe impl Sync for Arena {}
+
+    /// What the machine code and the functions it calls share during one run. The first
+    /// fields are read by machine code at fixed places.
+    #[repr(C)]
+    pub(crate) struct Ctx {
+        pub(crate) interp: *mut AhsareInterpreter,
+        pub(crate) code: *const Compiled,
+        /// The script-level names (`AhsareInterpreter::script`) and how many there are.
+        pub(crate) script: *mut Option<Value>,
+        pub(crate) script_len: u64,
+        /// The end of the value stack the frame is part of.
+        pub(crate) slots_end: *mut Value,
+        /// A guess about a kind that did not hold: the site plus one, and the tag found.
+        pub(crate) miss_site: u64,
+        pub(crate) miss_tag: u64,
+        pub(crate) flow: Option<Flow>,
+        pub(crate) err: Option<LangError>,
+    }
+
+    pub(crate) const CTX_SCRIPT: i32 = 16;
+    pub(crate) const CTX_SCRIPT_LEN: i32 = 24;
+    pub(crate) const CTX_MISS_SITE: i32 = 40;
+    pub(crate) const CTX_MISS_TAG: i32 = 48;
+
+    const _: () = {
+        assert!(std::mem::offset_of!(Ctx, script) == CTX_SCRIPT as usize);
+        assert!(std::mem::offset_of!(Ctx, script_len) == CTX_SCRIPT_LEN as usize);
+        assert!(std::mem::offset_of!(Ctx, miss_site) == CTX_MISS_SITE as usize);
+        assert!(std::mem::offset_of!(Ctx, miss_tag) == CTX_MISS_TAG as usize);
+    };
+
+    /// What machine code hands back: a kind in the high half, an instruction in the low.
+    pub(crate) const KIND_SHIFT: u32 = 32;
+    /// The list goes on at the instruction.
+    pub(crate) const K_AT: u64 = 0;
+    /// An error ended the running body; it is in [`Ctx::err`] and was noted for the body.
+    pub(crate) const K_ERR: u64 = 1;
+    /// A statement ended the running body with [`Ctx::flow`].
+    pub(crate) const K_LEFT: u64 = 2;
+    /// The frame is not what the machine code was made for; nothing has happened.
+    pub(crate) const K_REFUSED: u64 = 3;
+
+    /// How a run of machine code ended for `vm.rs`.
+    pub(crate) enum Enter {
+        /// The list goes on at this instruction.
+        At(usize),
+        /// A statement ended the body (its temporaries are emptied).
+        Left(Flow),
+        /// An error ended the body, and was noted for it.
+        Err(LangError),
+    }
+
+    /// Runs one instruction for machine code: [`AhsareInterpreter::vm_step`].
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_step(
+        ctx: *mut Ctx,
+        vc: *const VmCode,
+        slots: *mut Value,
+        info: *const UnitInfo,
+        pc: u64,
+        dn: u64,
+    ) -> u64 {
+        // SAFETY: `enter` made `ctx` from live borrows it does not use while the machine
+        // code runs; `slots..slots_end` is the frame and the free stack behind it.
+        let (interp, code, vc, info) =
+            unsafe { (&mut *(*ctx).interp, &*(*ctx).code, &*vc, &*info) };
+        let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
+        let slots = unsafe { std::slice::from_raw_parts_mut(slots, len) };
+        let mut act = crate::eval::Act {
+            slots,
+            top: vc.frame,
+            code,
+            info,
+            depth: (dn & 0xffff_ffff) as usize,
+        };
+        let res = interp.vm_step(vc, &mut act, (dn >> 32) as usize, pc as usize);
+        // SAFETY: as above.
+        unsafe {
+            (*ctx).script = interp.script.as_mut_ptr();
+            (*ctx).script_len = interp.script.len() as u64;
+            match res {
+                Ok((Some(at), _)) => at as u64,
+                Ok((None, flow)) => {
+                    (*ctx).flow = Some(flow);
+                    K_LEFT << KIND_SHIFT
+                }
+                Err(err) => {
+                    (*ctx).err = Some(err);
+                    K_ERR << KIND_SHIFT
+                }
+            }
+        }
+    }
+
+    /// Empties the places `lo..hi` of a frame.
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code with its frame.
+    pub(crate) unsafe extern "C" fn ahs_clear(slots: *mut Value, lo: u64, hi: u64) {
+        for at in lo..hi {
+            // SAFETY: the places are inside the frame of the running list.
+            crate::value::put(unsafe { &mut *slots.add(at as usize) }, Value::Unit);
+        }
+    }
+
+    /// The body of the list `vc` goes on at `pc` as machine code, if it has any or should
+    /// have by now, in the frame `slots`. `vm.rs` asks at the end of a loop pass and at a
+    /// call; the answer says where the list goes on.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) fn enter(
+        interp: &mut AhsareInterpreter,
+        code: &Compiled,
+        vc: &VmCode,
+        slots: &mut [Value],
+        info: &UnitInfo,
+        pc: usize,
+        depth: usize,
+        nest: usize,
+    ) -> Enter {
+        if interp.trace_events.is_some()
+            || crate::stack::here().saturating_sub(interp.stack_floor) < STACK_ROOM
+        {
+            return Enter::At(pc);
+        }
+        let cell = &vc.jit;
+        let mut native = cell.code.load(Ordering::Acquire);
+        // SAFETY: machine code a list points to lives as long as the program.
+        if native.is_null() || unsafe { (*native).stale.load(Ordering::Relaxed) } {
+            native = compile(interp, code, vc, slots, pc);
+            if native.is_null() {
+                return Enter::At(pc);
+            }
+        }
+        // SAFETY: as above.
+        let mut nat = unsafe { &*native };
+        if !nat.entries.contains(&(pc as u32)) {
+            // A place the machine code was not made to start at: a function that was
+            // compiled for one of its loops and is now called often, or a loop the first
+            // compilation did not reach.
+            if nat.wanted.fetch_add(1, Ordering::Relaxed) < 64 {
+                return Enter::At(pc);
+            }
+            native = compile(interp, code, vc, slots, pc);
+            if native.is_null() {
+                return Enter::At(pc);
+            }
+            // SAFETY: as above.
+            nat = unsafe { &*native };
+            if !nat.entries.contains(&(pc as u32)) {
+                return Enter::At(pc);
+            }
+        }
+        if (interp.script.len() as u64) < nat.script_len {
+            return Enter::At(pc);
+        }
+        let mut ctx = Ctx {
+            interp: std::ptr::null_mut(),
+            code,
+            script: interp.script.as_mut_ptr(),
+            script_len: interp.script.len() as u64,
+            // SAFETY: one past the end of the slice.
+            slots_end: unsafe { slots.as_mut_ptr().add(slots.len()) },
+            miss_site: 0,
+            miss_tag: 0,
+            flow: None,
+            err: None,
+        };
+        ctx.interp = interp;
+        let dn = depth as u64 | (nest as u64) << 32;
+        let mut at = pc;
+        loop {
+            // SAFETY: the machine code was made for this list; `ctx` and the frame stay in
+            // place while it runs, and nothing here touches `interp` or `slots` meanwhile.
+            let out = unsafe { (nat.func)(&mut ctx, slots.as_mut_ptr(), info, at as u64, dn) };
+            if ctx.miss_site != 0 {
+                missed(code, vc, nat, ctx.miss_site - 1, ctx.miss_tag);
+                ctx.miss_site = 0;
+            }
+            let low = (out & 0xffff_ffff) as usize;
+            match out >> KIND_SHIFT {
+                K_AT => {
+                    // Somewhere else the machine code can start, and it got further: on.
+                    if low != at
+                        && nat.entries.contains(&(low as u32))
+                        && !nat.stale.load(Ordering::Relaxed)
+                    {
+                        at = low;
+                        continue;
+                    }
+                    return Enter::At(low);
+                }
+                K_ERR => {
+                    return match ctx.err.take() {
+                        Some(err) => Enter::Err(err),
+                        None => Enter::At(at),
+                    }
+                }
+                K_LEFT => {
+                    return match ctx.flow.take() {
+                        Some(flow) => Enter::Left(flow),
+                        None => Enter::At(at),
+                    }
+                }
+                _ => {
+                    // The frame holds other kinds of values than the code was made for.
+                    if nat.refused.fetch_add(1, Ordering::Relaxed) >= 2 {
+                        nat.stale.store(true, Ordering::Relaxed);
+                    }
+                    return Enter::At(at);
+                }
+            }
+        }
+    }
+
+    /// A guess of the machine code `nat` did not hold at `site`: the next compilation knows.
+    #[cold]
+    fn missed(code: &Compiled, vc: &VmCode, nat: &Native, site: u64, tag: u64) {
+        let Ok(mut arena) = code.jit.0.lock() else {
+            return;
+        };
+        let Some(module) = arena.as_mut() else {
+            return;
+        };
+        let meta = module.metas.entry(vc as *const VmCode as usize).or_default();
+        meta.missed(site as u32, tag as u8);
+        if config().trace {
+            eprintln!(
+                "ahsare jit: unit {} guess at {} (operand {}) met tag {}",
+                vc.unit,
+                site >> 8,
+                site & 0xff,
+                tag
+            );
+        }
+        nat.stale.store(true, Ordering::Relaxed);
+    }
+
+    /// Compiles `vc` (again) for a start at `pc` in the frame `slots`, and gives the list
+    /// the new machine code. Null when the list has, and gets, none for this start.
+    #[cold]
+    fn compile(
+        interp: &AhsareInterpreter,
+        code: &Compiled,
+        vc: &VmCode,
+        slots: &[Value],
+        pc: usize,
+    ) -> *mut Native {
+        let cell = &vc.jit;
+        let Ok(mut arena) = code.jit.0.lock() else {
+            return std::ptr::null_mut();
+        };
+        if arena.is_none() {
+            let t = std::time::Instant::now();
+            *arena = vmjit_cg::Module::new().map(Box::new);
+            if config().trace {
+                eprintln!("ahsare jit: module in {:?}", t.elapsed());
+            }
+        }
+        let Some(module) = arena.as_mut() else {
+            cell.state.store(NEVER, Ordering::Relaxed);
+            return std::ptr::null_mut();
+        };
+        let key = vc as *const VmCode as usize;
+        let mut meta: Meta = module.metas.remove(&key).unwrap_or_default();
+        let old = cell.code.load(Ordering::Acquire);
+        if meta.compiles >= MAX_COMPILES {
+            module.metas.insert(key, meta);
+            if !old.is_null() {
+                // The last machine code stays; its wrong guesses leave to the list.
+                // SAFETY: machine code a list points to lives as long as the program.
+                unsafe { (*old).stale.store(false, Ordering::Relaxed) };
+                unsafe { (*old).wanted.store(0, Ordering::Relaxed) };
+            }
+            return old;
+        }
+        meta.compiles += 1;
+        let started = config().trace.then(std::time::Instant::now);
+        meta.root(vc, slots, &interp.script, pc as u32);
+        let made = vmjit_cg::compile(module, code, vc, &meta);
+        if let Some(started) = started {
+            eprintln!(
+                "ahsare jit: unit {} compiled at {} ({} instructions, try {}): {} in {} us",
+                vc.unit,
+                pc,
+                vc.len(),
+                meta.compiles,
+                match &made {
+                    Some(nat) => format!("entries {:?}", nat.entries),
+                    None => "nothing".to_string(),
+                },
+                started.elapsed().as_micros()
+            );
+        }
+        module.metas.insert(key, meta);
+        match made {
+            Some(nat) => {
+                let ptr = Box::into_raw(nat);
+                module.natives.push(ptr);
+                cell.code.store(ptr, Ordering::Release);
+                cell.state.store(READY, Ordering::Relaxed);
+                ptr
+            }
+            None => {
+                if old.is_null() {
+                    cell.state.store(NEVER, Ordering::Relaxed);
+                } else {
+                    // SAFETY: as above.
+                    unsafe { (*old).stale.store(false, Ordering::Relaxed) };
+                }
+                old
+            }
+        }
+    }
+
+    /// For [`vmjit_cg`]: the per-list notes of a module.
+    pub(crate) type Metas = HashMap<usize, Meta>;
+}

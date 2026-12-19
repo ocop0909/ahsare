@@ -43,6 +43,9 @@ mod tracer;
 mod ui;
 mod value;
 mod vm;
+mod vmjit;
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+mod vmjit_cg;
 
 /// The one-page language reference `ahsare guide` prints (docs/QUICK_REFERENCE.md). Its
 /// program is run by the test suite and prints what the page says.

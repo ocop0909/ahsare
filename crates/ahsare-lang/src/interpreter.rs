@@ -112,6 +112,13 @@ pub struct AhsareInterpreter {
     pub(crate) secrets_seen: bool,
     /// The calls the instruction lists are in the middle of (see [`crate::vm`]).
     pub(crate) vm_frames: Vec<crate::vm::VmFrame>,
+    /// Where a body goes on after [`Self::vm_step`] ran one instruction of it.
+    pub(crate) vm_step_at: usize,
+    /// A loop asks for machine code (`vmjit.rs`) when its count of passes has all these
+    /// bits set; `usize::MAX` never asks.
+    pub(crate) jit_tick: usize,
+    /// A function asks for machine code at this many calls.
+    pub(crate) jit_calls: usize,
 }
 
 /// Makes room for a host's frame of `nslots` values at the start of the value stack.
@@ -215,6 +222,9 @@ impl AhsareInterpreter {
             stack_floor: 0,
             secrets_seen: false,
             vm_frames: Vec::new(),
+            vm_step_at: usize::MAX,
+            jit_tick: crate::vmjit::tick(),
+            jit_calls: crate::vmjit::hot_calls(),
         }
     }
 
