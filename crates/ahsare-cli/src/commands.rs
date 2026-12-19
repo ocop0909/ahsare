@@ -60,7 +60,7 @@ pub fn print_help() {
         "  ahsare test <file.ahs> [--json] [--seed N] [--calls N]\n                                           Run the `example` lines, then look for input that breaks a\n                                           function with `requires` / `ensures` lines (a counterexample)"
     );
     println!(
-        "  ahsare prove <file.ahs> [--json] [--strict] [--faults] [--seed N] [--calls N]\n                                           Prove the `requires` / `ensures` lines and the loop lines\n                                           (`invariant`, `decreases`) of every function for every input, or\n                                           print the call that breaks one. What is neither proved nor broken\n                                           is tested as `ahsare test` does and reported as open\n                                           (--strict: exit status 1 for an open function too)\n                                           --faults: plant small faults in every proved function, one at a\n                                           time, and list those no line notices, with a call that shows\n                                           the difference"
+        "  ahsare prove <file.ahs> [--json] [--strict] [--faults] [--fix] [--seed N] [--calls N]\n                                           Prove the `requires` / `ensures` lines and the loop lines\n                                           (`invariant`, `decreases`) of every function for every input, or\n                                           print the call that breaks one. What is neither proved nor broken\n                                           is tested as `ahsare test` does and reported as open\n                                           (--strict: exit status 1 for an open function too)\n                                           --faults: plant small faults in every proved function, one at a\n                                           time, and list those no line notices, with a call that shows\n                                           the difference\n                                           --fix: the same, and write the `example` line that notices\n                                           each such fault into the file"
     );
     println!(
         "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)\n                                           (--no-contracts: without the contract checks;\n                                           --all-checks: keep the checks of proved lines)"
@@ -319,19 +319,105 @@ pub fn cmd_skill(args: &[String]) -> Result<()> {
 /// proved nor broken is tested as `ahsare test` does. The report goes to stdout; the exit
 /// status is 1 when something failed or the program did not start, and with `strict` also
 /// when a function is left open.
+/// What `ahsare prove --fix` leaves: the program as the file holds it, its report, and the
+/// `example` lines that were added, as `(function, condition)`.
+type Fixed = (
+    ahsare_lang::SourceBundle,
+    ahsare_lang::ProveReport,
+    Vec<(String, String)>,
+);
+
+/// `ahsare prove --fix`: writes into the file an `example` line for every planted fault that
+/// no line notices and a call shows, proves the new text, and takes out again any added line
+/// that does not hold for the function as written. Gives the bundle and report of what the
+/// file holds in the end, and the lines that stayed, as `(function, condition)`.
+fn add_example_lines(
+    file_path: &str,
+    opts: &ahsare_lang::ProveOptions,
+    bundle: ahsare_lang::SourceBundle,
+    report: ahsare_lang::ProveReport,
+) -> Result<Fixed> {
+    if report.error.is_some() {
+        return Ok((bundle, report, Vec::new()));
+    }
+    let original = std::fs::read_to_string(file_path)?;
+    let (mut text, mut added) = ahsare_lang::with_example_lines(&original, &report);
+    if added.is_empty() {
+        return Ok((bundle, report, added));
+    }
+    let prove = |text: &str| -> Result<(ahsare_lang::SourceBundle, ahsare_lang::ProveReport)> {
+        std::fs::write(file_path, text)?;
+        let bundle = load_program(file_path)?;
+        let mut report = ahsare_lang::prove_source(&bundle.source, opts);
+        report.relocate(&bundle);
+        Ok((bundle, report))
+    };
+    for _ in 0..2 {
+        let (new_bundle, new_report) = match prove(&text) {
+            Ok(done) if done.1.error.is_none() => done,
+            // The file is left as it was when the new text does not load or start.
+            _ => {
+                std::fs::write(file_path, &original)?;
+                return Ok((bundle, report, Vec::new()));
+            }
+        };
+        let wrong: Vec<String> = new_report
+            .examples
+            .iter()
+            .filter(|e| !e.ok && e.file.is_none())
+            .map(|e| e.text.clone())
+            .filter(|t| added.iter().any(|(_, a)| a == t))
+            .collect();
+        if wrong.is_empty() {
+            return Ok((new_bundle, new_report, added));
+        }
+        let is_wrong = |line: &str| {
+            let line = line.trim();
+            wrong.iter().any(|w| {
+                line.strip_prefix("example ") == Some(w) || line.strip_prefix("örnek ") == Some(w)
+            })
+        };
+        let mut kept: String = text
+            .lines()
+            .filter(|l| !is_wrong(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.ends_with('\n') {
+            kept.push('\n');
+        }
+        text = kept;
+        added.retain(|(_, a)| !wrong.contains(a));
+    }
+    // Still not settled after a second pass: nothing is added.
+    std::fs::write(file_path, &original)?;
+    Ok((bundle, report, Vec::new()))
+}
+
 pub fn cmd_prove(
     file_path: &str,
     opts: &ahsare_lang::ProveOptions,
     json: bool,
     strict: bool,
+    fix: bool,
 ) -> Result<()> {
     let bundle = load_program(file_path)?;
     let mut report = ahsare_lang::prove_source(&bundle.source, opts);
     report.relocate(&bundle);
+    let (bundle, report, added) = if fix {
+        add_example_lines(file_path, opts, bundle, report)?
+    } else {
+        (bundle, report, Vec::new())
+    };
     let passed = report.ok() && !(strict && report.open() > 0);
     if json {
         let mut out = report.to_json();
         out["file"] = serde_json::json!(file_path);
+        if fix {
+            out["examples_added"] = added
+                .iter()
+                .map(|(function, example)| serde_json::json!({ "function": function, "example": example }))
+                .collect();
+        }
         if let Some((e, line)) = &report.error {
             let (file, local) = line.map_or((bundle.entry(), 0), |l| bundle.locate(l));
             out["error"] = serde_json::json!({
@@ -352,6 +438,20 @@ pub fn cmd_prove(
         return Err(CliError::Diagnostic(bundle.format_diagnostic_at(e, *line)));
     }
     print!("{}", report.to_text());
+    if fix {
+        match added.len() {
+            0 => println!("no `example` line to add"),
+            n => {
+                println!(
+                    "added {n} `example` line{} to {file_path}:",
+                    if n == 1 { "" } else { "s" }
+                );
+                for (function, example) in &added {
+                    println!("  {function}: example {example}");
+                }
+            }
+        }
+    }
     if !passed {
         std::process::exit(1);
     }

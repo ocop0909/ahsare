@@ -252,3 +252,60 @@ fn planted_faults_are_listed_with_the_call_that_shows_them() {
     assert!(json.contains("\"not_noticed\""), "{json}");
     assert!(text(&bench.run(&["--help"]).stdout).contains("--faults"));
 }
+
+#[test]
+fn fix_writes_the_example_lines_that_notice_the_faults() {
+    let bench = Bench::new("fix");
+    let source = "\
+fn count_positive(xs: List[Int]) -> Int:
+    ensures result >= 0 and result <= len(xs)
+    n = 0
+    for x in xs:
+        if x > 0:
+            n += 1
+    return n
+
+print(count_positive([1, -2, 3]))
+";
+    bench.write("count.ahs", source);
+    // Without the option the line is named and the file is left alone.
+    let out = bench.run(&["prove", "count.ahs", "--faults"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("add: example count_positive([0]) == 0"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(bench.dir.join("count.ahs")).unwrap(),
+        source
+    );
+    // With it the lines are in the file, and the report is of the file as it is now.
+    let out = bench.run(&["prove", "count.ahs", "--fix"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let shown = text(&out.stdout);
+    assert!(
+        shown.contains("faults: all 6 planted faults are noticed"),
+        "{shown}"
+    );
+    assert!(shown.contains("`example` lines to count.ahs:"), "{shown}");
+    let fixed = std::fs::read_to_string(bench.dir.join("count.ahs")).unwrap();
+    assert!(
+        fixed.contains(
+            "    ensures result >= 0 and result <= len(xs)\n    example count_positive(["
+        ),
+        "{fixed}"
+    );
+    // The program still runs and prints what it printed.
+    let run = bench.run(&["run", "count.ahs"]);
+    assert_eq!(text(&run.stdout).trim(), "2", "{}", text(&run.stderr));
+    // A second pass adds nothing and changes nothing.
+    let out = bench.run(&["prove", "count.ahs", "--fix", "--json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["examples_added"], serde_json::json!([]));
+    assert_eq!(
+        std::fs::read_to_string(bench.dir.join("count.ahs")).unwrap(),
+        fixed
+    );
+}

@@ -810,11 +810,42 @@ fn planted_faults_are_told_truthfully() {
         ..ProveOptions::default()
     };
     let (mut planted, mut noticed, mut shown, mut silent, mut untried) = (0, 0, 0, 0, 0);
+    let (mut written, mut closed) = (0, 0);
     for round in 0..programs {
         let Some((_, source)) = make_program(&mut rng) else {
             continue;
         };
         let report = prove_source(&source, &opts);
+        // The `example` lines the report names: written into the text, each of them holds
+        // for the program as written, and no fault is left that an added line was for.
+        let (fixed, added) = crate::with_example_lines(&source, &report);
+        if !added.is_empty() {
+            written += added.len();
+            let again = prove_source(&fixed, &opts);
+            assert!(
+                again.error.is_none(),
+                "round {round} (seed {seed}): {:?}\nprogram:\n{fixed}",
+                again.error
+            );
+            for e in &again.examples {
+                assert!(
+                    e.ok || !added.iter().any(|(_, a)| *a == e.text),
+                    "round {round} (seed {seed}): the added line `{}` does not hold\nprogram:\n{fixed}",
+                    e.text
+                );
+            }
+            for f in &again.functions {
+                let was = report.functions.iter().find(|g| g.name == f.name);
+                if let (Some(now), Some(Some(then))) = (&f.faults, was.map(|g| &g.faults)) {
+                    assert_eq!(now.planted, then.planted, "round {round} (seed {seed})");
+                    assert!(
+                        now.noticed >= then.noticed,
+                        "round {round} (seed {seed}): an added line took a proof away\n{fixed}"
+                    );
+                    closed += now.by_example.saturating_sub(then.by_example);
+                }
+            }
+        }
         for f in &report.functions {
             let Some(faults) = &f.faults else {
                 assert!(
@@ -859,6 +890,6 @@ fn planted_faults_are_told_truthfully() {
         }
     }
     eprintln!(
-        "fault fuzz: {planted} faults planted, {noticed} noticed by a line, {shown} shown by a call, {silent} with no call ({untried} of them not tried)"
+        "fault fuzz: {planted} faults planted, {noticed} noticed by a line, {shown} shown by a call, {silent} with no call ({untried} of them not tried); {written} `example` lines written back, {closed} faults noticed by them"
     );
 }

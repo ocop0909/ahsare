@@ -15,6 +15,7 @@ ahsare check main.ahs     # before the first run: errors, and four mistakes that
 ahsare run main.ahs       # an error prints the values on its line, the calls that led there and a `fix:` line
 ahsare prove main.ahs     # settles `ensures` and loop lines for every input
 ahsare prove main.ahs --faults   # when all is proved: do the lines say enough?
+ahsare prove main.ahs --fix      # the same, and writes the missing `example` lines into the file
 ```
 
 - Read the whole error. The values are already in it (`= here: xs = [1, 2, 3], i = 3`), so do not add `print` lines and run again.
