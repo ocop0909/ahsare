@@ -497,6 +497,10 @@ pub(crate) struct Compiled {
     /// (`fault.rs`).
     pub(crate) debug: Arc<[crate::fault::LineName]>,
     /// The machine code made for the instruction lists (`vmjit.rs`).
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
     pub(crate) jit: crate::vmjit::Arena,
 }
 

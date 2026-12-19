@@ -41,6 +41,11 @@ mod off {
         pub(crate) fn called(&self, _hot: usize) -> bool {
             false
         }
+
+        #[inline(always)]
+        pub(crate) fn heated(&self, _heat: usize, _hot: usize) -> bool {
+            false
+        }
     }
 
     /// The machine code of one program: none, in this build.

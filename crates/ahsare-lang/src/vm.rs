@@ -1712,6 +1712,10 @@ pub(crate) fn compile_all(code: &mut Compiled) {
 
 impl VmCode {
     /// How many instructions the list has.
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
     pub(crate) fn len(&self) -> usize {
         self.ops.len()
     }
@@ -1917,6 +1921,10 @@ impl AhsareInterpreter {
     /// machine code that has no answer of its own for them (`vmjit.rs`): until the body is
     /// about to run an instruction outside them. `Ok(Some(pc))` is that instruction;
     /// `Ok(None)` says the body has ended, with `flow`.
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
     pub(crate) fn vm_step(
         &mut self,
         root: &VmCode,

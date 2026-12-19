@@ -48,6 +48,7 @@ pub enum Value {
     Secret(Box<Value>) = 9,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Value>() == 40);
 
 /// The model name and the field names of a record, in the order of the names. Every record
