@@ -39,6 +39,7 @@ use crate::vmjit::{
     ENTRY_CALLED, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::packed_option::ReservedValue as _;
 use cranelift_codegen::ir::{
     types, AbiParam, Block, InstBuilder, MemFlags, SigRef, Signature, Value as CValue,
 };
@@ -268,12 +269,15 @@ enum Phys {
 }
 
 /// The state of all places at one point of the list.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Debug)]
 struct St {
     ty: Vec<Ty>,
     phys: Vec<Phys>,
     /// For `Unk` and `U`: the kind to guess when a number is needed.
     hint: Vec<Ty>,
+    /// For `I`, `F` and `B`: the value, in the function being built. (A Bool is 0 or 1 in
+    /// 64 bits.) At the start of a block these are the block's parameters.
+    val: Vec<CValue>,
 }
 
 impl St {
@@ -282,6 +286,7 @@ impl St {
             ty: vec![Ty::Unk; n],
             phys: vec![Phys::Sync; n],
             hint: vec![Ty::Unk; n],
+            val: vec![CValue::reserved_value(); n],
         }
     }
 
@@ -296,6 +301,7 @@ impl St {
                 .iter()
                 .map(|k| if k.typed() { *k } else { Ty::Unk })
                 .collect(),
+            val: vec![CValue::reserved_value(); kinds.len()],
         }
     }
 
@@ -748,6 +754,7 @@ pub(crate) fn compile(
             f.dfg.num_insts()
         );
     }
+    let t1 = std::time::Instant::now();
     if let Err(err) = jit.define_function(id, &mut module.cctx) {
         if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
             eprintln!("ahsare jit: {err:?}");
@@ -755,8 +762,12 @@ pub(crate) fn compile(
         jit.clear_context(&mut module.cctx);
         return None;
     }
+    let t2 = std::time::Instant::now();
     jit.clear_context(&mut module.cctx);
     jit.finalize_definitions().ok()?;
+    if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
+        eprintln!("ahsare jit: define {:?} finalize {:?}", t2 - t1, t2.elapsed());
+    }
     let code = jit.get_finalized_function(id);
     // SAFETY: the function was compiled with the signature `sig`, which is this type in
     // the host's calling convention.
@@ -920,8 +931,6 @@ struct Cg<'a> {
     dn: CValue,
     /// The start of the script-level names.
     sp: Variable,
-    vi: Vec<Variable>,
-    vf: Vec<Variable>,
     leaders: Vec<bool>,
     candidates: Vec<bool>,
     blocks: HashMap<u32, Block>,
@@ -984,8 +993,6 @@ impl<'a> Cg<'a> {
         };
         let sp = var(&mut b, types::I64);
         let mode = var(&mut b, types::I64);
-        let vi = (0..nloc).map(|_| var(&mut b, types::I64)).collect();
-        let vf = (0..nloc).map(|_| var(&mut b, types::F64)).collect();
         let start = b
             .ins()
             .load(types::I64, MemFlags::trusted(), params[0], CTX_SCRIPT);
@@ -1035,8 +1042,6 @@ impl<'a> Cg<'a> {
             entry_pc: params[3],
             dn: params[4],
             sp,
-            vi,
-            vf,
             leaders,
             candidates,
             blocks,
@@ -1107,34 +1112,22 @@ impl<'a> Cg<'a> {
         self.b.ins().store(MemFlags::trusted(), tag, base, off);
     }
 
-    /// Reads the number or Bool the frame holds in `loc` into the place's register.
+    /// The number or Bool the frame holds in `loc`.
     fn load_payload(&mut self, loc: usize, ty: Ty) -> CValue {
         let (base, off) = self.addr(loc);
         match ty {
-            Ty::F => {
-                let v = self
-                    .b
-                    .ins()
-                    .load(types::F64, MemFlags::trusted(), base, off + PAYLOAD);
-                self.b.def_var(self.vf[loc], v);
-                v
-            }
-            Ty::B => {
-                let v = self
-                    .b
-                    .ins()
-                    .uload8(types::I64, MemFlags::trusted(), base, off + 1);
-                self.b.def_var(self.vi[loc], v);
-                v
-            }
-            _ => {
-                let v = self
-                    .b
-                    .ins()
-                    .load(types::I64, MemFlags::trusted(), base, off + PAYLOAD);
-                self.b.def_var(self.vi[loc], v);
-                v
-            }
+            Ty::F => self
+                .b
+                .ins()
+                .load(types::F64, MemFlags::trusted(), base, off + PAYLOAD),
+            Ty::B => self
+                .b
+                .ins()
+                .uload8(types::I64, MemFlags::trusted(), base, off + 1),
+            _ => self
+                .b
+                .ins()
+                .load(types::I64, MemFlags::trusted(), base, off + PAYLOAD),
         }
     }
 
@@ -1146,19 +1139,12 @@ impl<'a> Cg<'a> {
             (ty, _) => {
                 self.store_tag(loc, ty.tag());
                 let (base, off) = self.addr(loc);
+                let v = st.val[loc];
                 match ty {
-                    Ty::F => {
-                        let v = self.b.use_var(self.vf[loc]);
-                        self.b
-                            .ins()
-                            .store(MemFlags::trusted(), v, base, off + PAYLOAD);
-                    }
                     Ty::B => {
-                        let v = self.b.use_var(self.vi[loc]);
                         self.b.ins().istore8(MemFlags::trusted(), v, base, off + 1);
                     }
                     _ => {
-                        let v = self.b.use_var(self.vi[loc]);
                         self.b
                             .ins()
                             .store(MemFlags::trusted(), v, base, off + PAYLOAD);
@@ -1382,8 +1368,7 @@ impl<'a> Cg<'a> {
     /// The number or Bool in the place `loc`, for the operand `k`.
     fn read_loc(&mut self, st: &mut St, loc: usize, k: u32) -> Read {
         match st.ty[loc] {
-            Ty::I | Ty::B => Read::Val(st.ty[loc], self.b.use_var(self.vi[loc])),
-            Ty::F => Read::Val(Ty::F, self.b.use_var(self.vf[loc])),
+            Ty::I | Ty::B | Ty::F => Read::Val(st.ty[loc], st.val[loc]),
             Ty::U => Read::Unit,
             Ty::Unk => {
                 let kind = self.guess(k, st.hint[loc]);
@@ -1396,6 +1381,7 @@ impl<'a> Cg<'a> {
                 st.ty[loc] = kind;
                 st.hint[loc] = kind;
                 st.phys[loc] = Phys::Sync;
+                st.val[loc] = v;
                 Read::Val(kind, v)
             }
         }
@@ -1468,10 +1454,7 @@ impl<'a> Cg<'a> {
 
     /// `loc` holds the number or Bool `v` from here on (after [`Self::prep_write`]).
     fn write(&mut self, st: &mut St, loc: usize, ty: Ty, v: CValue) {
-        match ty {
-            Ty::F => self.b.def_var(self.vf[loc], v),
-            _ => self.b.def_var(self.vi[loc], v),
-        }
+        st.val[loc] = v;
         st.phys[loc] = match st.phys[loc] {
             Phys::UnitMem if st.ty[loc] != Ty::Unk => Phys::UnitMem,
             _ => Phys::Junk,
@@ -2711,6 +2694,26 @@ impl<'a> Cg<'a> {
         }
     }
 
+    /// What a way with the state `from` hands to a block that starts with `to`: the values
+    /// of the places the block knows the kind of.
+    fn args(&mut self, from: &St, to: &St) -> Vec<CValue> {
+        let mut args = Vec::new();
+        for loc in 0..self.nloc {
+            if !to.ty[loc].typed() {
+                continue;
+            }
+            args.push(if from.ty[loc] == to.ty[loc] {
+                from.val[loc]
+            } else if to.ty[loc] == Ty::F {
+                // A build that is thrown away (`ok` is false by now).
+                self.b.ins().f64const(0.0)
+            } else {
+                self.b.ins().iconst(types::I64, 0)
+            });
+        }
+        args
+    }
+
     /// The code that enters the block at `pc` from the instruction list: the frame must
     /// hold what the block starts with.
     fn stub(&mut self, pc: u32, st: &St, called: bool) {
@@ -2718,6 +2721,7 @@ impl<'a> Cg<'a> {
         self.b.switch_to_block(blk);
         let mode = self.b.ins().iconst(types::I64, called as i64);
         self.b.def_var(self.mode, mode);
+        let mut args = Vec::new();
         for loc in 0..self.nloc {
             match st.ty[loc] {
                 Ty::Unk => {}
@@ -2734,7 +2738,7 @@ impl<'a> Cg<'a> {
                     let cont = self.b.create_block();
                     self.b.ins().brif(wrong, self.refuse, &[], cont, &[]);
                     self.b.switch_to_block(cont);
-                    self.load_payload(loc, ty);
+                    args.push(self.load_payload(loc, ty));
                 }
             }
         }
@@ -2746,7 +2750,7 @@ impl<'a> Cg<'a> {
             }
         }
         let to = self.blocks[&pc];
-        self.b.ins().jump(to, &[]);
+        self.b.ins().jump(to, &args);
         self.entries
             .push((if called { ENTRY_CALLED } else { pc as u64 }, blk));
     }
@@ -2773,8 +2777,19 @@ impl<'a> Cg<'a> {
                     self.pc = pc;
                 }
                 match self.in_state(pc) {
-                    Some(st) => {
+                    Some(mut st) => {
+                        // What the block knows the kind of comes in as its parameters.
                         let blk = self.blocks[&pc];
+                        for loc in 0..self.nloc {
+                            if st.ty[loc].typed() {
+                                let ty = if st.ty[loc] == Ty::F {
+                                    types::F64
+                                } else {
+                                    types::I64
+                                };
+                                st.val[loc] = self.b.append_block_param(blk, ty);
+                            }
+                        }
                         self.b.switch_to_block(blk);
                         self.ins.insert(pc, st.clone());
                         started.push((pc, st.clone()));
@@ -2811,7 +2826,8 @@ impl<'a> Cg<'a> {
                         (Some(to), Some(next)) => {
                             let next = *next;
                             self.transition(&st, &to);
-                            self.b.ins().jump(next, &[]);
+                            let args = self.args(&st, &to);
+                            self.b.ins().jump(next, &args);
                         }
                         _ => {
                             // A block this build has not reached yet.
