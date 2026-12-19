@@ -103,26 +103,27 @@ d = json_decode('{"id": 7, "tags": ["a", "b"], "gone": null}')  # '...' has no {
 
 ## Coming from Python
 
+Written as in Python, these mean the same: `def`, `True` / `False` / `None` (`None` is the empty value `()`), `f"{x:.2f}"`, `x is None`, `elif`, `range(n)`, `len(xs)`, `xs.append(v)`, `d.get(k)`, `d.items()`, `for i, x in enumerate(xs)`, comprehensions (`[..]`, `{k: v for ..}`), `x if c else y`, default and named arguments (`def f(a, b=2)`, `f(1, b=3)`), `lambda` as the `key` of `sorted` / `min` / `max` / `xs.sort` and in `map` / `filter`, `sorted(xs, reverse=True)`, `try:` / `except ValueError as e:` (the handler takes every error, `e` is its message), `raise ValueError("..")`, `assert cond, "message"`, `match` / `case` (a value no case takes is an error), `7 // 2`, `xs[::-1]`, tuples (they are lists), `isinstance(x, int)`, `import math` with `math.sqrt(x)`, `global count`, type hints (not checked) and `"""descriptions"""`.
+
+What differs:
+
 | Python | Ahsare |
 | --- | --- |
-| `def f(x):` | `fn f(x):`, or `f(x) = ...` on one line |
-| `True`, `False`, `None` | `true`, `false`; a missing value is an error, handled with `else` |
-| `f"{x}"`, `f"{x:.2f}"`, `f"{s:>8}"`, `f"{s:>{w}}"` | the same without the `f`: `"{x}"`, `"{x:.2f}"`, `"{s:>8}"`, `"{s:>{w}}"`; also `fmt(x, ".2f")` |
-| `7 // 2` | `7 / 2` (Int / Int truncates); `//` starts a comment, like `#` |
-| `len(xs)`, `xs.append(v)` | `xs.len`, `xs.push(v)` |
-| `range(n)`, `range(a, b)` | `0..n`, `a..b` |
-| `d.get(k, default)` | `d[k] else default` |
-| `x if c else y` | the same |
-| `lambda x: x * 2`, `map`, `filter` | `[x * 2 for x in xs]`, `xs where it > 0` |
-| `sorted(ps, key=lambda p: p.score)` | `ps by it.score`; largest first `ps by -it.score`; `reversed(ps by it.name)` |
-| `", ".join(names)` | `names.join(", ")` |
-| `class P:` with fields | `model P(x, y)` and plain functions that take a `P` |
-| `try` / `except E as e` | `try:` / `except e:` (one kind of error, `e` is its message), or `value else fallback` |
-| `x: int = 3` | `let x: Int = 3` (`Int`, `Float`, `Bool`, `String`) |
-| `global count` | not needed: `count += 1` in a function updates the script's `count` |
-| `import m` | `import "m"` (a file path; see the specification) |
+| `7 / 2` is `3.5` | `7 / 2` is `3` (Int / Int cuts toward zero); `7 / 2.0` or `float(a) / b` divides |
+| `-7 % 3` is `2` | `-1`: a remainder has the sign of its left side |
+| `a or b` gives `a` or `b` | `and` / `or` give `true` or `false`: write `a if a else b` |
+| `'a\n'` | single quotes are raw text, without escapes: write `"a\n"` |
+| `d[1] = "x"` | a map's keys are text: `d[str(1)]` |
+| a dict keeps the order of insertion | a map is walked in the order of its keys |
+| `f = g`, `apply(g, x)`, `f = lambda x: ..` | a function is not a value: call it by its name; a `lambda` stands only where a built-in takes one |
+| `class P:` | `model P(x, y)` and plain functions that take a `P` |
+| `print(x, end="")` | a `print` is a whole line: build the line, print it once |
+| `try: .. finally:`, `*args`, `with`, `yield`, `s.add(v)` on a set | not there |
+| `import m` | only `math`, `json` and `typing` are known; a file of your own is `import "m"` |
 
-Functions have no default arguments and are not values. A function that changes a list, map or record it was given (`xs.push(v)`, `m[k] = v`, `p.x = v`) changes the caller's; `b = a` and the loop variable of `for row in grid:` are values of their own, so change an element as `grid[i][j] = v`. A loop stops with an error after 10000000 iterations, and calls nest 1000 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
+Shorter forms of its own: `xs where it > 0`, `ps by it.score` (largest first `ps by -it.score`), `d[k] else default`, `0..n`, `"{x}"` without the `f`.
+
+A function that changes a list, map or record it was given (`xs.push(v)`, `m[k] = v`, `p.x = v`) changes the caller's; `b = a` and the loop variable of `for row in grid:` are values of their own, so change an element as `grid[i][j] = v`. A loop stops with an error after 10000000 iterations, and calls nest 1000 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
 
 ## Files and JSON
 
@@ -180,4 +181,4 @@ error: List index 3 out of bounds (len=3)
 - `ahsare test file.ahs` prints the input that breaks a function, as a call to paste: `median([])`. Give parameters a type (`xs: List`, `n: Int`) so it can make input up.
 - `ahsare prove file.ahs` settles a line for every input, not only the ones it tried: `proved`, `FAILED` with the call that breaks it, or `open`. Type the parameters (`n: Int`, `xs: List[Int]`). A proved line is not checked again when the program runs.
 - At the head of a loop body, before its first statement: `invariant cond` (holds at the start of every pass and where the loop ends) and `decreases amount` (0 or more, smaller on every pass, so the loop ends). When a line after a loop stays `open`, say what the loop keeps in an `invariant` line.
-- There is no `assert`: write a `requires` or `ensures` line, or `if not ok: raise "message"` in the middle of a function.
+- `assert cond, "message"` stops with the message in the middle of a function; what the caller owes and what the function promises are `requires` and `ensures` lines.

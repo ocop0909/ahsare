@@ -15,6 +15,8 @@ mod error;
 mod eval;
 mod fault;
 mod formatter;
+mod habit_calls;
+mod habits;
 mod hints;
 mod interpreter;
 #[cfg(feature = "jit")]
@@ -141,6 +143,8 @@ mod v15_tests;
 mod v16_tests;
 #[cfg(test)]
 mod v20_tests;
+#[cfg(test)]
+mod v21_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

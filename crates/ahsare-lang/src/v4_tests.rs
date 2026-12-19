@@ -545,15 +545,13 @@ fn diagnostic(src: &str) -> String {
 fn habits_from_other_languages_get_the_ahsare_spelling() {
     // Syntax: the hint is part of the message, so the JSON report carries it too.
     for (src, hint) in [
-        ("def f(x):\n    return x\n", "a function starts with `fn`"),
         (
             "function f(x):\n    return x\n",
             "a function starts with `fn`",
         ),
         ("class A:\n    x = 1\n", "`model Name(field, field)`"),
-        ("import math\n", "need no import"),
-        ("from math import sqrt\n", "need no import"),
-        ("f = lambda x: x + 1\n", "no anonymous functions"),
+        ("import os\n", "need no import"),
+        ("from os import path\n", "need no import"),
         (
             "xs = [1]\nys = xs.map(x => x * 2)\n",
             "no anonymous functions",
@@ -561,21 +559,13 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
         ("x = 1\nx++\n", "write `x += 1`"),
         ("fn f(x) {\n    return x\n}\n", "there are no braces"),
         ("x = 1\nif x == 1 then\n    x\n", "a block starts with `:`"),
-        (
-            "try:\n    1 / 0\nexcept Exception as e:\n    e\n",
-            "write `except e:`",
-        ),
-        ("x = 1\nprint(x is 1)\n", "compare with `==`"),
-        ("x = 3\nprint(f\"{x}\")\n", "interpolates without a prefix"),
         ("print \"a\"\n", "`print` is a function"),
-        ("fn f(a, b=2):\n    return a\n", "no default values"),
         ("x = 5\nprint(\"{x:,}\")\n", "write `.2f` (decimal places)"),
         ("for (i = 0; i < 3; i += 1):\n    i\n", "`for i in 0..n:`"),
-        ("global x\n", "already sees the script's names"),
-        ("xs = [1]\ndel xs[0]\n", "`xs.pop(i)`"),
-        ("assert 1 == 1\n", "there is no `assert`"),
+        ("nonlocal x\n", "already sees the script's names"),
+        ("xs = [1]\ndel xs\n", "`xs.pop(i)`"),
         (
-            "fn f(x: int) -> int:\n    return x\n",
+            "fn f(x: string) -> string:\n    return x\n",
             "type names are capitalised",
         ),
         ("x = 1 ? 2 : 3\n", "`a if cond else b`"),
@@ -585,20 +575,16 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
     }
     // Names, methods and types: the first line is the engines' own, the hint is a help line.
     for (src, help) in [
-        ("x = True\n", "`true` / `false` in lower case"),
-        ("x = None\n", "there is no null value"),
-        ("for i in range(3): i\n", "`0..n`"),
-        ("x = math.pi\n", "`sqrt(x)`"),
+        ("x = TRUE\n", "`true` / `false` in lower case"),
+        ("x = null\n", "there is no null value"),
+        ("for i in xrange(3): i\n", "`0..n`"),
+        ("x = Math.PI\n", "`sqrt(x)`"),
         ("console.log(1)\n", "`print(a, b)`"),
         ("xs = [1, 2]\nxs.length\n", "`len(x)`"),
-        ("s = \" a \"\nprint(s.strip())\n", "`text.trim`"),
+        ("s = \" a \"\nprint(s.lstrip())\n", "`text.trim`"),
         (
-            "fn g(v):\n    return v.strip()\nprint(g(\" a \"))\n",
+            "fn g(v):\n    return v.rstrip()\nprint(g(\" a \"))\n",
             "`text.trim`",
-        ),
-        (
-            "m = {\"a\": 1}\nprint(m.get(\"a\"))\n",
-            "`m[key] else default`",
         ),
         ("x = \"5\"\nprint(x + 1)\n", "`str(n)`"),
     ] {
@@ -619,7 +605,7 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
         "{shown}"
     );
     // The JSON report gives the same help.
-    let report = crate::check_report("x = True\n", "main.ahs");
+    let report = crate::check_report("x = TRUE\n", "main.ahs");
     assert_eq!(report["ok"], false);
     assert!(report["diagnostics"][0]["help"]
         .as_str()
@@ -628,23 +614,20 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
 
 #[test]
 fn a_floor_division_from_python_is_not_read_as_a_comment() {
-    for src in [
-        "mid = (1 + 8) // 2\n",
-        "print(abs(-3), 7 // 2)\n",
-        "if 25 // 10:\n    1\n",
-    ] {
-        let e = err(src);
-        assert!(e.contains("`//` starts a comment"), "{src}\n{e}");
-        assert!(e.contains("Integer division is `/`"), "{src}\n{e}");
-    }
+    // After a value, `// 2` is the division rounded down (docs/DESIGN_V21.md).
+    assert_eq!(
+        out("mid = (1 + 8) // 2\nprint(mid, abs(-3), 7 // 2)\nif 25 // 10:\n    print(\"yes\")\n"),
+        ["4 3 3", "yes"]
+    );
     // Real comments stay comments: words after a number, a date, a comment on its own line.
     assert_eq!(
         out("x = 5 // 3 retries allowed\ny = 5 // 2024-01-01\n// 2 things\nu = \"a//b\" // ok\nprint(x, y, u)\n"),
         ["5 5 a//b"]
     );
-    // `total // count` cannot be told from a comment, so it is a warning in the report.
+    // `total // count` is a division when `count` is a name of the program; a word that is
+    // none cannot be told from a comment, so it stays one and the report warns.
     let report = crate::check_report(
-        "total = 10\ncount = 3\navg = total // count\nk = total // TODO\nj = total // a note\nprint(avg, k, j)\n",
+        "total = 10\ncount = 3\navg = total // count\nk = total // todo\nj = total // a note\nprint(avg, k, j)\n",
         "main.ahs",
     );
     assert_eq!(report["ok"], true);
@@ -654,7 +637,11 @@ fn a_floor_division_from_python_is_not_read_as_a_comment() {
         .iter()
         .map(|d| (d["line"].as_u64().unwrap(), d["kind"].as_str().unwrap()))
         .collect();
-    assert_eq!(warned, [(3, "comment_after_value")]);
+    assert_eq!(warned, [(4, "comment_after_value")]);
+    assert_eq!(
+        out("total = 10\ncount = 3\navg = total // count\nk = total // todo\nprint(avg, k)\n"),
+        ["3 10"]
+    );
 }
 
 #[test]

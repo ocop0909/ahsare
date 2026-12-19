@@ -1,0 +1,559 @@
+{
+ "count": {
+  "same": 27,
+  "different": 5,
+  "error": 78
+ },
+ "rows": [
+  {
+   "program": "all_reversed",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "and_or_value",
+   "result": "different",
+   "note": "prints 'true', Python 'yes'"
+  },
+  {
+   "program": "any_generator",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "assert",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"x\"). Hint: there is no `assert`: state it as a contract line at the top of the function (`requires cond` for what the caller owes, `ensures cond` for what the function promises), or write `if not cond: raise \"message\"`"
+  },
+  {
+   "program": "builtins_on_list",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "chained_assignment",
+   "result": "error",
+   "note": "error: Expected end of line, found Eq"
+  },
+  {
+   "program": "chained_compare",
+   "result": "error",
+   "note": "error: unknown symbol `True`"
+  },
+  {
+   "program": "class",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"P\"). Hint: a record is declared with `model Name(field, field)`"
+  },
+  {
+   "program": "comprehensions",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "conditional_value",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "conversions",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "counter",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+  },
+  {
+   "program": "counting_with_get",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "def_comprehension",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"g\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "def_default",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "defaultdict",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+  },
+  {
+   "program": "defaults_and_names",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "del_key",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"d\"). Hint: remove with a method: `xs.pop(i)`, `xs.remove(value)`, `m.remove(key)`"
+  },
+  {
+   "program": "dict_comprehension",
+   "result": "error",
+   "note": "error: Expected `}`, found Kw(For)"
+  },
+  {
+   "program": "dict_get_items",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_membership",
+   "result": "error",
+   "note": "error: Method `.get()` expects 2 argument(s), got 1"
+  },
+  {
+   "program": "dict_merge",
+   "result": "error",
+   "note": "error: Unexpected `|` (use `or` / `veya` or `||`)"
+  },
+  {
+   "program": "docstring",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "docstring_lines",
+   "result": "error",
+   "note": "error: Unterminated string literal"
+  },
+  {
+   "program": "early_return_none",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"find\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "elif",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "enumerate",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "enumerate_start",
+   "result": "error",
+   "note": "error: Function `enumerate` expects 1 argument(s), got 2"
+  },
+  {
+   "program": "except_as",
+   "result": "error",
+   "note": "error: `//` starts a comment, so `// 0` would be ignored. Integer division is `/` (`7 / 2` is `3`); start a comment with `#`"
+  },
+  {
+   "program": "f_string",
+   "result": "error",
+   "note": "error: Expected `)`, found Str([Lit(\"hi \"), Expr { src: \"name\", line: 2 }]). Hint: a string interpolates without a prefix: `\"{name}\"`, not `f\"{name}\"`"
+  },
+  {
+   "program": "filter_lambda",
+   "result": "error",
+   "note": "error: Expected `)`, found Ident(\"x\"). Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "floor_div_power",
+   "result": "error",
+   "note": "error: `//` starts a comment, so `// 2, 2 ** 10, 7 % 3)` would be ignored. Integer division is `/` (`7 / 2` is `3`); start a comment with `#`"
+  },
+  {
+   "program": "floor_division_negative",
+   "result": "error",
+   "note": "error: Expected `)`, found Eof"
+  },
+  {
+   "program": "for_key_in_dict",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "format_spec",
+   "result": "error",
+   "note": "error: Expected `)`, found Str([Expr { src: \"x:.2f\", line: 2 }, Lit(\"|\"), Expr { src: \"x:>10.1f\", line: 2 }, Lit(\"|\")]). Hint: a string interpolates without a prefix: `\"{name}\"`, not `f\"{name}\"`"
+  },
+  {
+   "program": "function_argument",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"apply\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "generator_sums",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "global",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"add\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "import_json",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"json\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+  },
+  {
+   "program": "import_math",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"math\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+  },
+  {
+   "program": "int_keys",
+   "result": "error",
+   "note": "error: Map key must be a string, found Int"
+  },
+  {
+   "program": "is_none",
+   "result": "error",
+   "note": "error: Expected `else` / `de\u011filse` in conditional expression `a if c else b`"
+  },
+  {
+   "program": "isinstance",
+   "result": "error",
+   "note": "error: Expected `)`, found Comma"
+  },
+  {
+   "program": "join_generator",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "join_map_str",
+   "result": "error",
+   "note": "error: unknown symbol `map`"
+  },
+  {
+   "program": "lambda_argument",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"apply\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "lambda_value",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"x\"). Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "len_append",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "list_methods",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "list_of_dicts_total",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "list_plus_in",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "main_guard",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"main\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "map_filter",
+   "result": "error",
+   "note": "error: Expected `)`, found Ident(\"n\"). Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "map_lambda",
+   "result": "error",
+   "note": "error: Expected `)`, found Ident(\"x\"). Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "match_alternatives",
+   "result": "error",
+   "note": "error: Unexpected `|` (use `or` / `veya` or `||`)"
+  },
+  {
+   "program": "match_case",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"x\"). Hint: there is no `match`: use `if` / `elif` / `else`"
+  },
+  {
+   "program": "math_pi",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"math\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+  },
+  {
+   "program": "max_key",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "max_key_get",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq"
+  },
+  {
+   "program": "mean_division",
+   "result": "different",
+   "note": "prints '2', Python '2.5'"
+  },
+  {
+   "program": "min_key",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "named_argument",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "negative_modulo",
+   "result": "different",
+   "note": "prints '-1 1', Python '2 -2'"
+  },
+  {
+   "program": "nested_dict_update",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "nested_function_calls",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"total\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "none_default",
+   "result": "error",
+   "note": "error: Expected `:`, found Ident(\"is\"). Hint: compare with `==` and `!=`; there is no `is`"
+  },
+  {
+   "program": "ord_chr",
+   "result": "error",
+   "note": "error: unknown symbol `ord`"
+  },
+  {
+   "program": "percent_format",
+   "result": "error",
+   "note": "error: A format needs a value in front of the `:`"
+  },
+  {
+   "program": "pop_extend",
+   "result": "error",
+   "note": "error: List has no method `.extend()`"
+  },
+  {
+   "program": "power_assign",
+   "result": "error",
+   "note": "error: Unexpected token in expression: Eq"
+  },
+  {
+   "program": "print_end",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq"
+  },
+  {
+   "program": "print_sep",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq"
+  },
+  {
+   "program": "raise_value_error",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "range_one",
+   "result": "error",
+   "note": "error: unknown symbol `range`"
+  },
+  {
+   "program": "range_step",
+   "result": "error",
+   "note": "error: unknown symbol `range`"
+  },
+  {
+   "program": "recursion",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"fact\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "repeat",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "return_pair",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "set_add",
+   "result": "error",
+   "note": "error: unknown symbol `set`"
+  },
+  {
+   "program": "set_literal",
+   "result": "error",
+   "note": "error: Expected `:`, found Comma"
+  },
+  {
+   "program": "set_of_list",
+   "result": "error",
+   "note": "error: unknown symbol `set`"
+  },
+  {
+   "program": "setdefault",
+   "result": "error",
+   "note": "error: Map has no method `.setdefault()`"
+  },
+  {
+   "program": "single_quote_escape",
+   "result": "different",
+   "note": "prints '[\"a\", \"b\"]\\n4', Python \"['a', 'b']\\n3\""
+  },
+  {
+   "program": "single_quotes",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "slice_step",
+   "result": "error",
+   "note": "error: Unexpected token in expression: Colon"
+  },
+  {
+   "program": "slices",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sort_key",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "sorted_items_key",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "sorted_key_lambda",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "sorted_key_reverse",
+   "result": "error",
+   "note": "error: Expected `)`, found Comma"
+  },
+  {
+   "program": "sorted_reverse",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq"
+  },
+  {
+   "program": "sorted_two_keys",
+   "result": "error",
+   "note": "error: Expected `)`, found Eq. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "split_join_reverse",
+   "result": "error",
+   "note": "error: Unexpected token in expression: Colon"
+  },
+  {
+   "program": "split_no_argument",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "star_args",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "string_format_width",
+   "result": "error",
+   "note": "error: Expected `)`, found Comma"
+  },
+  {
+   "program": "string_methods",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "strip_upper",
+   "result": "error",
+   "note": "error: String has no method `.strip()`"
+  },
+  {
+   "program": "sum_generator",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "swap",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "true_division",
+   "result": "different",
+   "note": "prints '3', Python '3.5'"
+  },
+  {
+   "program": "truthiness",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "try_finally",
+   "result": "error",
+   "note": "error: Expected end of line, found Colon. Hint: annotate with `let x: Int = 3`; the types are `Int`, `Float`, `Bool` and `String`"
+  },
+  {
+   "program": "tuple_list",
+   "result": "error",
+   "note": "error: Expected `)`, found Comma"
+  },
+  {
+   "program": "tuple_value",
+   "result": "error",
+   "note": "error: Expected `)`, found Comma"
+  },
+  {
+   "program": "type_hints",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "type_hints_generic",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"f\"). Hint: a function starts with `fn`: `fn name(a, b):`, or `name(a, b) = expr` on one line"
+  },
+  {
+   "program": "while_counter",
+   "result": "error",
+   "note": "error: unknown symbol `True`"
+  },
+  {
+   "program": "while_true",
+   "result": "error",
+   "note": "error: unknown symbol `True`"
+  },
+  {
+   "program": "zip",
+   "result": "same",
+   "note": ""
+  }
+ ]
+}

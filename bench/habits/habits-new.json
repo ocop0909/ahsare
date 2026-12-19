@@ -1,0 +1,559 @@
+{
+ "count": {
+  "same": 89,
+  "different": 6,
+  "error": 15
+ },
+ "rows": [
+  {
+   "program": "all_reversed",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "and_or_value",
+   "result": "different",
+   "note": "prints 'true', Python 'yes'"
+  },
+  {
+   "program": "any_generator",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "assert",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "builtins_on_list",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "chained_assignment",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "chained_compare",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "class",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"P\"). Hint: a record is declared with `model Name(field, field)`"
+  },
+  {
+   "program": "comprehensions",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "conditional_value",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "conversions",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "counter",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+  },
+  {
+   "program": "counting_with_get",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "def_comprehension",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "def_default",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "defaultdict",
+   "result": "error",
+   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+  },
+  {
+   "program": "defaults_and_names",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "del_key",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_comprehension",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_get_items",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_membership",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_merge",
+   "result": "error",
+   "note": "error: Unexpected `|` (use `or` / `veya` or `||`)"
+  },
+  {
+   "program": "docstring",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "docstring_lines",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "early_return_none",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "elif",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "enumerate",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "enumerate_start",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "except_as",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "f_string",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "filter_lambda",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "floor_div_power",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "floor_division_negative",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "for_key_in_dict",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "format_spec",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "function_argument",
+   "result": "error",
+   "note": "error: unknown symbol `f`"
+  },
+  {
+   "program": "generator_sums",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "global",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "import_json",
+   "result": "different",
+   "note": "prints '2 [1,2]', Python '2 [1, 2]'"
+  },
+  {
+   "program": "import_math",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "int_keys",
+   "result": "error",
+   "note": "error: Map key must be a string, found Int"
+  },
+  {
+   "program": "is_none",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "isinstance",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "join_generator",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "join_map_str",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "lambda_argument",
+   "result": "error",
+   "note": "error: A `lambda` stands where a built-in takes a function: `sorted(xs, key=lambda x: ..)`, `min`, `max`, `map(lambda x: .., xs)`, `filter`. Anywhere else, write a function with `def` and call it by its name. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "lambda_value",
+   "result": "error",
+   "note": "error: A `lambda` stands where a built-in takes a function: `sorted(xs, key=lambda x: ..)`, `min`, `max`, `map(lambda x: .., xs)`, `filter`. Anywhere else, write a function with `def` and call it by its name. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+  },
+  {
+   "program": "len_append",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "list_methods",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "list_of_dicts_total",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "list_plus_in",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "main_guard",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "map_filter",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "map_lambda",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "match_alternatives",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "match_case",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "math_pi",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "max_key",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "max_key_get",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "mean_division",
+   "result": "different",
+   "note": "prints '2', Python '2.5'"
+  },
+  {
+   "program": "min_key",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "named_argument",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "negative_modulo",
+   "result": "different",
+   "note": "prints '-1 1', Python '2 -2'"
+  },
+  {
+   "program": "nested_dict_update",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "nested_function_calls",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "none_default",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "ord_chr",
+   "result": "error",
+   "note": "error: unknown symbol `ord`"
+  },
+  {
+   "program": "percent_format",
+   "result": "error",
+   "note": "error: A format needs a value in front of the `:`"
+  },
+  {
+   "program": "pop_extend",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "power_assign",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "print_end",
+   "result": "error",
+   "note": "error: `print` always ends its line: build the whole line (`parts.join(\"\")`) and print it once"
+  },
+  {
+   "program": "print_sep",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "raise_value_error",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "range_one",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "range_step",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "recursion",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "repeat",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "return_pair",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "set_add",
+   "result": "error",
+   "note": "error: List has no method `.add()`"
+  },
+  {
+   "program": "set_literal",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "set_of_list",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "setdefault",
+   "result": "error",
+   "note": "error: Map has no method `.setdefault()`"
+  },
+  {
+   "program": "single_quote_escape",
+   "result": "different",
+   "note": "prints '[\"a\", \"b\"]\\n4', Python \"['a', 'b']\\n3\""
+  },
+  {
+   "program": "single_quotes",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "slice_step",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "slices",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sort_key",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sorted_items_key",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sorted_key_lambda",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sorted_key_reverse",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sorted_reverse",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sorted_two_keys",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "split_join_reverse",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "split_no_argument",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "star_args",
+   "result": "error",
+   "note": "error: Expected parameter identifier, found Star"
+  },
+  {
+   "program": "string_format_width",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "string_methods",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "strip_upper",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "sum_generator",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "swap",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "true_division",
+   "result": "different",
+   "note": "prints '3', Python '3.5'"
+  },
+  {
+   "program": "truthiness",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "try_finally",
+   "result": "error",
+   "note": "error: Expected end of line, found Colon. Hint: annotate with `let x: Int = 3`; the types are `Int`, `Float`, `Bool` and `String`"
+  },
+  {
+   "program": "tuple_list",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "tuple_value",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "type_hints",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "type_hints_generic",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "while_counter",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "while_true",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "zip",
+   "result": "same",
+   "note": ""
+  }
+ ]
+}

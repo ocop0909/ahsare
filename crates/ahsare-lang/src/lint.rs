@@ -593,7 +593,17 @@ fn one_edit_apart(a: &str, b: &str) -> bool {
 /// (`total // count`, `len(xs) // n`). Ordered by line.
 pub(crate) fn lint_source(source: &str) -> Vec<Json> {
     let mut out = Vec::new();
+    // Where the tail is made of the program's own names it is a floor division now
+    // (docs/DESIGN_V21.md), and nothing is dropped.
+    let divisions = if source.contains("//") {
+        crate::habits::floor_division_lines(source)
+    } else {
+        Default::default()
+    };
     for (index, text) in source.lines().enumerate() {
+        if divisions.contains(&(index + 1)) {
+            continue;
+        }
         let Some(at) = comment_start(text) else {
             continue;
         };
