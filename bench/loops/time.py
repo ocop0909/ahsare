@@ -8,6 +8,11 @@
         RUNS runs (default 5) of every program on both builds and on Python, one after another;
         prints the median wall time of each as a table; --json FILE also writes every
         single time to FILE
+
+    python3 bench/loops/time.py --native OLD_AHSARE NEW_AHSARE [RUNS]
+        compiles every program with `ahsare build` of both builds (clang is needed), then RUNS
+        runs (default 5) of the two binaries, of `NEW_AHSARE run` and of Python, one after
+        another; fails when a binary does not print what the Python twin prints; --json as above
 """
 import json
 import os
@@ -70,6 +75,51 @@ def measure(old, new, runs, json_path):
             json.dump(times, out, indent=1)
 
 
+def native(old, new, runs, json_path):
+    import tempfile
+
+    times = {}
+    print("| Program | Python | `ahsare run` | `ahsare build` before | `ahsare build` after | Speed-up | After / Python |")
+    print("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in NAMES:
+            binaries = {}
+            for key, ahsare in (("before", old), ("after", new)):
+                binaries[key] = os.path.join(tmp, f"{name}-{key}")
+                _, _, status = run([ahsare, "build", name + ".ahs", "-o", binaries[key]])
+                if status != 0:
+                    sys.exit(f"{name}: `{ahsare} build` exited with status {status}")
+            commands = (
+                ("python", [sys.executable, name + ".py"]),
+                ("run", [new, "run", "--no-return-value", name + ".ahs"]),
+                ("before", [binaries["before"]]),
+                ("after", [binaries["after"]]),
+            )
+            row = {key: [] for key, _ in commands}
+            outputs = set()
+            for _ in range(runs):
+                for key, command in commands:
+                    seconds, output, status = run(command)
+                    if status != 0:
+                        sys.exit(f"{name}: {key} exited with status {status}")
+                    row[key].append(round(seconds, 4))
+                    outputs.add(output)
+            if len(outputs) != 1:
+                sys.exit(f"{name}: the four runs did not print the same")
+            python, interp, before, after = (
+                statistics.median(row[key]) * 1000 for key, _ in commands
+            )
+            print(
+                f"| `{name}` | {python:.0f} ms | {interp:.0f} ms | {before:.0f} ms | {after:.0f} ms "
+                f"| {before / after:.1f}x | {after / python:.3f}x |",
+                flush=True,
+            )
+            times[name] = row
+    if json_path:
+        with open(json_path, "w") as out:
+            json.dump(times, out, indent=1)
+
+
 def main(args):
     json_path = None
     if "--json" in args:
@@ -78,6 +128,10 @@ def main(args):
         del args[at : at + 2]
     if len(args) == 2 and args[0] == "--check":
         sys.exit(1 if check(os.path.abspath(args[1])) else 0)
+    if len(args) in (3, 4) and args[0] == "--native":
+        runs = int(args[3]) if len(args) == 4 else 5
+        native(os.path.abspath(args[1]), os.path.abspath(args[2]), runs, json_path)
+        return
     if len(args) in (2, 3):
         runs = int(args[2]) if len(args) == 3 else 5
         measure(os.path.abspath(args[0]), os.path.abspath(args[1]), runs, json_path)

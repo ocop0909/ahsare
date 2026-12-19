@@ -71,6 +71,31 @@ NEGATIVE = [
         b"",
         "error: Integer overflow",
     ),
+    # The same errors from code the compiler keeps as plain C numbers beside a list.
+    (
+        "overflow-in-a-loop-beside-a-list",
+        "xs = [1]\ntotal = 9223372036854775800\nfor i in 0..10:\n    total += xs[0]\nprint(total)\n",
+        b"",
+        "error: Integer overflow",
+    ),
+    (
+        "float-division-by-zero",
+        'xs = ["a"]\nx = 2.5\nprint(xs[0])\nprint(x / (x - 2.5))\n',
+        b"a\n",
+        "error: Division by zero",
+    ),
+    (
+        "index-out-of-range-in-a-function",
+        "fn at(xs, i):\n    return xs[i]\nprint(at([1, 2], 1))\nprint(at([1, 2], 2))\n",
+        b"2\n",
+        "error: List index 2 out of bounds (len=2)",
+    ),
+    (
+        "error-after-a-caught-error",
+        'n = 0\ntry:\n    n = 5\n    raise "x"\nexcept e:\n    print(n, e)\nprint(n / (n - 5))\n',
+        b"5 x\n",
+        "error: Division by zero",
+    ),
     (
         "nested-else-keeps-overflow",
         'big = 9223372036854775807\nprint("x")\nprint((big + 1 else 0) else 5)\n',
@@ -180,9 +205,12 @@ def main():
         print("error: clang is required for native builds", file=sys.stderr)
         return 2
     tasks = sorted((ROOT / "bench" / "tokens" / "tasks").glob("*/main.ahs"))
-    programs = [(p, True, True, None) for p in tasks] + [
-        (ROOT / "examples" / e, False, True, None) for e in EXAMPLES
-    ]
+    loops = sorted((ROOT / "bench" / "loops").glob("*.ahs"))
+    programs = (
+        [(p, True, True, None) for p in tasks]
+        + [(ROOT / "examples" / e, False, True, None) for e in EXAMPLES]
+        + [(p, True, True, None) for p in loops]
+    )
 
     rows, failed = [], False
     with tempfile.TemporaryDirectory() as tmp:
@@ -215,7 +243,7 @@ def main():
         f"- rustc: `{first_line(['rustc', '--version'])}`",
         "- build profile: `ahsare build` (clang -std=c99 -O3 -g)",
         f"- programs: {len(rows)} (benchmark tasks: {len(tasks)}, examples: {len(EXAMPLES)}, "
-        f"negative: {len(NEGATIVE)})",
+        f"loop programs: {len(loops)}, negative: {len(NEGATIVE)})",
         "- success programs: exit 0 on both sides, byte-identical stdout",
         "- negative programs: exit 1 on both sides, the expected stdout and first `error:` line",
         f"- compiled, run and matched: {counts['matched']}",

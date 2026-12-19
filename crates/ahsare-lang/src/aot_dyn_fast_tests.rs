@@ -322,3 +322,37 @@ fn specialised_programs_stop_with_the_interpreters_error() {
         assert_same_run(src);
     }
 }
+
+/// A path in the system's temporary directory, written the way an Ahsare text literal takes
+/// it (forward slashes: a backslash would start an escape).
+fn temp_path(name: &str) -> String {
+    std::env::temp_dir()
+        .join(format!("ahsare_native_{}_{name}", std::process::id()))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+#[test]
+fn files_are_read_and_written_as_the_interpreter_does() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    let note = temp_path("note.txt");
+    let missing = temp_path("missing.txt");
+    let bytes = temp_path("bytes.bin");
+    std::fs::write(&bytes, [0xFFu8, 0xFE, b'a']).unwrap();
+    assert_same_run(&format!(
+        "fn save(path, text) uses FS:\n    return file_write(path, text)\nfn load(path) uses FS:\n    return file_read(path)\nprint(save(\"{note}\", \"bir\\niki ığüşöç\\n\"))\nt = load(\"{note}\")\nprint(t.len, t.lines)\nprint(save(\"{note}\", \"\"))\nprint(load(\"{note}\").len)\ntry:\n    print(load(\"{missing}\"))\nexcept e:\n    print(\"caught\")\nprint(load(\"{note}\") else \"other\")\n"
+    ));
+    // The system's own words for a missing file, and a failure `else` does not take.
+    assert_same_run(&format!(
+        "print(\"before\")\nprint(file_read(\"{missing}\") else \"other\")\n"
+    ));
+    assert_same_run(&format!("print(file_read(\"{bytes}\"))\n"));
+    assert_same_run("fn load(path) uses FS:\n    return file_read(path)\nprint(load(5))\n");
+    assert_same_run(&format!(
+        "fn save(path, text) uses FS:\n    return file_write(path, text)\nprint(save(\"{note}\", [1]))\n"
+    ));
+    let _ = std::fs::remove_file(&note);
+    let _ = std::fs::remove_file(&bytes);
+}

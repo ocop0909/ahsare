@@ -57,6 +57,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("csv", &[1]),
     ("matmul", &[2]),
     ("type", &[1]),
+    ("file_read", &[1]),
+    ("file_write", &[2]),
     (stdlib::UNPACK_FN, &[2]),
     (stdlib::PAIRS_FN, &[1]),
     (stdlib::CONTRACT_FN, &[4]),
@@ -258,6 +260,8 @@ enum VarKey {
 struct Reps {
     /// Set once nothing is left at `Bottom`: a name without an entry is then an `AV`.
     settled: bool,
+    /// Every name is an `AV`, whatever the tables say (the analysis was given up).
+    all_dyn: bool,
     locals: Vec<Rep>,
     globals: HashMap<String, Rep>,
     params: HashMap<String, Vec<Rep>>,
@@ -274,14 +278,23 @@ impl Reps {
     }
 
     fn local(&self, seq: usize) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
         self.locals.get(seq).copied().unwrap_or(self.missing())
     }
 
     fn global(&self, name: &str) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
         self.globals.get(name).copied().unwrap_or(self.missing())
     }
 
     fn param(&self, name: &str, i: usize) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
         self.params
             .get(name)
             .and_then(|p| p.get(i))
@@ -290,6 +303,9 @@ impl Reps {
     }
 
     fn result(&self, name: &str) -> Rep {
+        if self.all_dyn {
+            return Rep::Dyn;
+        }
         self.results.get(name).copied().unwrap_or(self.missing())
     }
 
@@ -349,6 +365,11 @@ impl Reps {
         self.results.values_mut().for_each(up);
     }
 }
+
+/// Passes of the representation analysis before it is given up (see [`emit_dynamic_c99`]).
+/// Programs settle in a handful; each pass raises at least one name, so the count is finite
+/// either way, and this bound keeps the compile time of a pathological program flat.
+const MAX_REP_PASSES: usize = 48;
 
 /// Emits a complete C99 translation unit for `program` (already checked).
 pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<String, LangError> {
@@ -428,12 +449,20 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
             next.settle();
         }
         em.reps = next;
-        if passes > 400 {
-            return Err(LangError::RuntimeError(
-                "internal error: the native compiler's type analysis did not settle".into(),
-            ));
+        if passes == MAX_REP_PASSES {
+            // A program this tangled is compiled with every name as an `AV`: always right,
+            // only slower. One more pass emits it.
+            em.reps = Reps {
+                all_dyn: true,
+                settled: true,
+                ..Reps::default()
+            };
+            break em.emit_pass()?;
         }
     };
+    if std::env::var_os("AHSARE_NATIVE_PASSES").is_some() {
+        eprintln!("native: {passes} passes");
+    }
 
     let mut model_tables = String::new();
     for m in &program.models {
@@ -593,7 +622,12 @@ fn c_double_expr(f: f64) -> String {
     if f.is_nan() {
         "(0.0 / 0.0)".to_string()
     } else if f.is_infinite() {
-        if f > 0.0 { "(1.0 / 0.0)" } else { "(-1.0 / 0.0)" }.to_string()
+        if f > 0.0 {
+            "(1.0 / 0.0)"
+        } else {
+            "(-1.0 / 0.0)"
+        }
+        .to_string()
     } else {
         format!("({})", c_double(f))
     }
@@ -1341,7 +1375,11 @@ impl<'p> Emitter<'p> {
         };
         let r = self.fresh("r");
         if ret.is_scalar() {
-            self.line(&format!("{} {r} = {};", ret.c_type(), self.coerce(value, ret)));
+            self.line(&format!(
+                "{} {r} = {};",
+                ret.c_type(),
+                self.coerce(value, ret)
+            ));
         } else {
             self.line(&format!("AV {r} = ahs_q_retain({});", value.av()));
         }
@@ -1965,7 +2003,14 @@ impl<'p> Emitter<'p> {
                     }
                     (UnaryOp::Neg, rep) => {
                         let t = self.owned(&format!("ahs_neg({})", v.av()));
-                        TV::new(t, if rep == Rep::Bottom { Rep::Bottom } else { Rep::Dyn })
+                        TV::new(
+                            t,
+                            if rep == Rep::Bottom {
+                                Rep::Bottom
+                            } else {
+                                Rep::Dyn
+                            },
+                        )
                     }
                 })
             }
@@ -2003,7 +2048,10 @@ impl<'p> Emitter<'p> {
                 self.close();
                 // Until the tables settle the result is as high as its branches so far.
                 let seen = t.rep.join(e.rep);
-                Ok(TV::new(r, if rep.is_scalar() { rep } else { seen.join(rep) }))
+                Ok(TV::new(
+                    r,
+                    if rep.is_scalar() { rep } else { seen.join(rep) },
+                ))
             }
             Expr::Call { name, args, .. } => self.emit_call(name, args),
             Expr::Print { args, .. } => {
@@ -2446,7 +2494,9 @@ impl<'p> Emitter<'p> {
             ("float", [Rep::Int]) => {
                 Some(self.scalar(Rep::Float, &format!("(double)({})", args[0].c)))
             }
-            ("abs", [Rep::Int]) => Some(self.scalar(Rep::Int, &format!("ahs_i_abs({})", args[0].c))),
+            ("abs", [Rep::Int]) => {
+                Some(self.scalar(Rep::Int, &format!("ahs_i_abs({})", args[0].c)))
+            }
             ("abs", [Rep::Float]) => Some(self.scalar(Rep::Float, &format!("fabs({})", args[0].c))),
             ("min", [Rep::Int, Rep::Int]) => Some(self.scalar(
                 Rep::Int,
@@ -2466,12 +2516,7 @@ impl<'p> Emitter<'p> {
         }
     }
 
-    fn emit_method(
-        &mut self,
-        target: &Expr,
-        method: &str,
-        args: &[Expr],
-    ) -> Result<TV, LangError> {
+    fn emit_method(&mut self, target: &Expr, method: &str, args: &[Expr]) -> Result<TV, LangError> {
         if stdlib::is_mutating_list_method(method) {
             // The statement is never calm here, so every argument has a reference of its own.
             let vals = self.emit_args(args)?;

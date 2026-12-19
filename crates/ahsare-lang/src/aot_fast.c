@@ -310,7 +310,210 @@ AHS_FN void ahs_qb_value(QB *b, AV v) {
     }
 }
 AHS_FN AV ahs_qb_finish(QB *b) {
-    AV v = ahs_str_new(b->p, b->len);
+    AV v;
+    if (b->len > (size_t)AHS_MAX_BUILT * 4) {
+        size_t n = b->len;
+        if (b->p != b->small) free(b->p);
+        ahs_fail("String too long (%zu bytes)", n);
+    }
+    v = ahs_str_new(b->p, b->len);
     if (b->p != b->small) free(b->p);
     return v;
+}
+
+/* ------------------------------------------------------------------ files */
+
+/* `file_read(path)` and `file_write(path, text)`. The words of a failure are the
+   interpreter's: "<name> failed for `<path>`: <what the system says> (os error <n>)". */
+#ifdef _WIN32
+#include <wchar.h>
+__declspec(dllimport) unsigned long __stdcall GetLastError(void);
+__declspec(dllimport) unsigned long __stdcall FormatMessageA(unsigned long, const void *,
+                                                             unsigned long, unsigned long, char *,
+                                                             unsigned long, va_list *);
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int, unsigned long, const char *,
+                                                        int, wchar_t *, int);
+#endif
+
+/* The system's own number for the failure that just happened. */
+static long ahs_file_errno(void) {
+#ifdef _WIN32
+    unsigned long code = GetLastError();
+    if (code) return (long)code;
+#endif
+    return (long)errno;
+}
+
+/* Fails with `<name> failed for `<path>`: <why>`; `why` NULL takes the system's words for
+   `code`. */
+static AHS_NORETURN void ahs_file_fail(const char *name, const AStr *path, const char *why,
+                                       long code) {
+    char sys[600];
+    char tail[40];
+    size_t name_len = strlen(name), why_len, tail_len = 0, n;
+    char *msg;
+    if (!why) {
+#ifdef _WIN32
+        /* 0x1000: from the system's table; 0x200: no inserts. */
+        unsigned long got =
+            FormatMessageA(0x1000UL | 0x200UL, NULL, (unsigned long)code, 0, sys, sizeof sys, NULL);
+        while (got && (sys[got - 1] == '\r' || sys[got - 1] == '\n' || sys[got - 1] == ' ' ||
+                       sys[got - 1] == '\t'))
+            got--;
+        sys[got] = '\0';
+        if (!got) snprintf(sys, sizeof sys, "OS Error %ld (FormatMessageW() returned error)", code);
+#else
+        snprintf(sys, sizeof sys, "%s", strerror((int)code));
+#endif
+        why = sys;
+        tail_len = (size_t)snprintf(tail, sizeof tail, " (os error %ld)", code);
+    }
+    why_len = strlen(why);
+    n = name_len + 13 + path->len + 3 + why_len + tail_len;
+    msg = (char *)malloc(n + 1);
+    if (!msg) ahs_fatal("out of memory");
+    n = 0;
+    memcpy(msg + n, name, name_len);
+    n += name_len;
+    memcpy(msg + n, " failed for `", 13);
+    n += 13;
+    memcpy(msg + n, path->data, path->len);
+    n += path->len;
+    memcpy(msg + n, "`: ", 3);
+    n += 3;
+    memcpy(msg + n, why, why_len);
+    n += why_len;
+    memcpy(msg + n, tail, tail_len);
+    n += tail_len;
+    msg[n] = '\0';
+    ahs_fail_msg(msg, n);
+}
+
+static const AStr *ahs_file_text_arg(AV v, const char *name) {
+    if (v.tag != AT_STR) ahs_fail("Expected string argument in `%s`, found %s", name, ahs_type_name(v));
+    return v.u.s;
+}
+
+static FILE *ahs_file_open(const char *name, const AStr *path, int writing) {
+    FILE *f;
+    if (memchr(path->data, '\0', path->len)) {
+#ifdef _WIN32
+        ahs_file_fail(name, path, "strings passed to WinAPI cannot contain NULs", 0);
+#else
+        ahs_file_fail(name, path, "file name contained an unexpected NUL byte", 0);
+#endif
+    }
+    errno = 0;
+#ifdef _WIN32
+    {
+        int wide = MultiByteToWideChar(65001U, 0, path->data, (int)path->len, NULL, 0);
+        wchar_t *w = (wchar_t *)malloc(((size_t)wide + 1) * sizeof(wchar_t));
+        if (!w) ahs_fatal("out of memory");
+        if (wide) MultiByteToWideChar(65001U, 0, path->data, (int)path->len, w, wide);
+        w[wide] = L'\0';
+        f = _wfopen(w, writing ? L"wb" : L"rb");
+        if (!f) {
+            long code = ahs_file_errno();
+            free(w);
+            ahs_file_fail(name, path, NULL, code);
+        }
+        free(w);
+    }
+#else
+    f = fopen(path->data, writing ? "wb" : "rb");
+    if (!f) ahs_file_fail(name, path, NULL, ahs_file_errno());
+#endif
+    return f;
+}
+
+/* Whether `p[0..n]` is well-formed UTF-8, by the rules Rust's text type keeps. */
+static int ahs_utf8_valid(const unsigned char *p, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = p[i], lo = 0x80, hi = 0xBF;
+        size_t more;
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        if (c >= 0xC2 && c <= 0xDF) {
+            more = 1;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            more = 2;
+            if (c == 0xE0) lo = 0xA0;
+            if (c == 0xED) hi = 0x9F;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            more = 3;
+            if (c == 0xF0) lo = 0x90;
+            if (c == 0xF4) hi = 0x8F;
+        } else {
+            return 0;
+        }
+        if (n - i <= more || p[i + 1] < lo || p[i + 1] > hi) return 0;
+        if (more >= 2 && (p[i + 2] & 0xC0) != 0x80) return 0;
+        if (more == 3 && (p[i + 3] & 0xC0) != 0x80) return 0;
+        i += more + 1;
+    }
+    return 1;
+}
+
+AHS_FN AV ahs_f_file_read(AV path_v) {
+    const AStr *path = ahs_file_text_arg(path_v, "file_read");
+    FILE *f = ahs_file_open("file_read", path, 0);
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    AV text;
+    for (;;) {
+        size_t got;
+        if (len == cap) {
+            size_t want = cap ? cap * 2 : 8192;
+            char *grown = (char *)realloc(buf, want);
+            if (!grown) {
+                free(buf);
+                fclose(f);
+                ahs_fatal("out of memory");
+            }
+            buf = grown;
+            cap = want;
+        }
+        errno = 0;
+        got = fread(buf + len, 1, cap - len, f);
+        len += got;
+        if (got == 0) {
+            if (ferror(f)) {
+                long code = ahs_file_errno();
+                free(buf);
+                fclose(f);
+                ahs_file_fail("file_read", path, NULL, code);
+            }
+            break;
+        }
+        if (len > (size_t)AHS_MAX_BUILT * 4) {
+            free(buf);
+            fclose(f);
+            ahs_fail("String too long (more than %zu bytes)", (size_t)AHS_MAX_BUILT * 4);
+        }
+    }
+    fclose(f);
+    if (!ahs_utf8_valid((const unsigned char *)buf, len)) {
+        free(buf);
+        ahs_file_fail("file_read", path, "stream did not contain valid UTF-8", 0);
+    }
+    text = ahs_str_new(buf ? buf : "", len);
+    free(buf);
+    return text;
+}
+
+AHS_FN AV ahs_f_file_write(AV path_v, AV text_v) {
+    const AStr *path = ahs_file_text_arg(path_v, "file_write");
+    const AStr *text = ahs_file_text_arg(text_v, "file_write");
+    FILE *f = ahs_file_open("file_write", path, 1);
+    errno = 0;
+    if ((text->len && fwrite(text->data, 1, text->len, f) != text->len) || fflush(f) != 0) {
+        long code = ahs_file_errno();
+        fclose(f);
+        ahs_file_fail("file_write", path, NULL, code);
+    }
+    fclose(f);
+    return ahs_bool(true);
 }

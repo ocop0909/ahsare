@@ -555,7 +555,16 @@ static void sb_put(SB *b, const char *s, size_t n) {
 static void sb_puts(SB *b, const char *s) { sb_put(b, s, strlen(s)); }
 static void sb_putc(SB *b, char c) { sb_put(b, &c, 1); }
 static AV sb_finish(SB *b) {
-    AV v = ahs_str_new(b->p ? b->p : "", b->len);
+    AV v;
+    if (b->len > (size_t)AHS_MAX_BUILT * 4) {
+        /* `ahs_str_new` would stop the program here with the buffer still allocated. */
+        size_t n = b->len;
+        free(b->p);
+        b->p = NULL;
+        b->len = b->cap = 0;
+        ahs_fail("String too long (%zu bytes)", n);
+    }
+    v = ahs_str_new(b->p ? b->p : "", b->len);
     free(b->p);
     b->p = NULL;
     b->len = b->cap = 0;

@@ -170,7 +170,10 @@ pub(crate) fn assert_same_run(src: &str) {
     match run.error {
         None => assert!(ok, "native run failed: {stderr}\n{src}"),
         Some(e) => {
-            assert!(!ok, "native run succeeded but the interpreter failed: {e:?}\n{src}");
+            assert!(
+                !ok,
+                "native run succeeded but the interpreter failed: {e:?}\n{src}"
+            );
             let text = e.format_diagnostic("diff.ahs", src);
             assert_eq!(
                 stderr.lines().next(),
