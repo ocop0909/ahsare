@@ -1624,9 +1624,7 @@ pub(crate) fn call_method(
         (Value::List(items), "index") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            let pos = items
-                .iter()
-                .position(|item| loosely_equal(&item, &args[0]));
+            let pos = items.iter().position(|item| loosely_equal(&item, &args[0]));
             Value::Int(pos.map_or(-1, |p| p as i64))
         }
         (Value::Str(s), "lines") => {
@@ -1763,11 +1761,7 @@ pub(crate) fn sequence_arith(
         | ("*", n @ Value::Int(_), Value::List(items)) => Some((|| {
             let count = repeat_count(n, "*")?;
             check_len(items.len().saturating_mul(count), "*")?;
-            let mut out = items.items().slice(0, 0);
-            for _ in 0..count {
-                out.extend_from(items.items());
-            }
-            Ok(Value::List(List::from_items(out)))
+            Ok(Value::List(List::from_items(items.items().times(count))))
         })()),
         ("+", Value::List(l), Value::List(r)) => Some((|| {
             check_len(l.len().saturating_add(r.len()), "+")?;

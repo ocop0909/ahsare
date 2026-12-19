@@ -2860,13 +2860,10 @@ impl AhsareInterpreter {
                     Op::IndexSet { root, val, idx, op } => {
                         // A number or a Bool for an item of a list, by a position it has.
                         let found = match (
-                            op,
                             peek(&self.script, slots, consts, val).and_then(plain_of),
                             int_of(&self.script, slots, consts, idx),
                         ) {
-                            (None, Some(rhs), Some(n)) => {
-                                usize::try_from(n).ok().map(|at| (rhs, at))
-                            }
+                            (Some(rhs), Some(n)) => usize::try_from(n).ok().map(|at| (rhs, at)),
                             _ => None,
                         };
                         if let Some((rhs, at)) = found {
@@ -2880,11 +2877,22 @@ impl AhsareInterpreter {
                             };
                             if let Some(Value::List(items)) = target {
                                 if at < items.len() {
-                                    items.items_mut().set_plain(at, rhs);
-                                    release_plain(slots, val);
-                                    release_plain(slots, idx);
-                                    pc += 1;
-                                    continue;
+                                    let stored = match op {
+                                        None => {
+                                            items.items_mut().set_plain(at, rhs);
+                                            true
+                                        }
+                                        // `xs[i] += n` on two numbers of the item's kind.
+                                        Some(cop) => {
+                                            items.items_mut().update_plain(at, cop.bin_op(), rhs)
+                                        }
+                                    };
+                                    if stored {
+                                        release_plain(slots, val);
+                                        release_plain(slots, idx);
+                                        pc += 1;
+                                        continue;
+                                    }
                                 }
                             }
                         }

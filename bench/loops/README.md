@@ -45,6 +45,17 @@ Since the eighteenth round the interpreter turns loops and functions that run of
 
 The seven programs whose time is in numbers, calls and index reads got 3.5 to 7 times faster. `strings` and `wordcount` did not move: their work is in the interpreter's text and map code. `AHSARE_JIT=0` gives the "Before" behaviour on the new build.
 
+## Lending calls and lists of plain numbers (nineteenth round)
+
+Two steps on the same path ([docs/DESIGN_V19.md](../../docs/DESIGN_V19.md)), each measured as above with fifteen runs against the main of its day: a call that lends a list item (`move(ps[i])`) is machine code, and a list of Ints, Floats or Bools holds plain numbers (8 bytes an item, 1 for a Bool) instead of 40-byte values. The two programs they were made for:
+
+| Program | Before | After | Python | Speed-up | After / Python | Times in |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `records` | 48.3 ms | 18.7 ms | 79.1 ms | 2.6x | 0.24x | `lending-calls.json` |
+| `sieve` | 283.7 ms | 31.2 ms | 767.6 ms | 9.1x | 0.04x | `plain-lists.json` |
+
+`sieve` also needs 12 MB where it needed 235 MB, and is ahead of the program clang builds from it. `matmul` went from 18.0 to 15.7 ms with the lists; the other eight are where the eighteenth round left them (both files hold all eleven).
+
 ## From 0.4.0-alpha.7 to 0.4.0-alpha.8
 
 The tables of the rounds each compare one step with the step before it, on different machines, and all of them measure builds made on the measuring machine. This one compares the two files people download: the published `0.4.0-alpha.7` Linux file (`ahsare 0.4.0-alpha.7 (commit ce81fc010fed)`) against the published `0.4.0-alpha.8` Linux file (`ahsare 0.4.0-alpha.8 (commit d785646c3a06)`), both downloaded from their release pages with their checksums verified, and CPython 3.13.18. Median wall time of fifteen runs (three passes of five), one after another on one Linux x86-64 machine with 4 cores. Every single time is in [alpha7-to-alpha8-published.json](alpha7-to-alpha8-published.json).

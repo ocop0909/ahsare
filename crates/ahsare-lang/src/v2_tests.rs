@@ -802,7 +802,7 @@ fn the_json_reader_agrees_with_serde_json() {
                     || (*x == 0.0 && n.as_f64() == Some(0.0))
             }
             (V::List(x), serde_json::Value::Array(y)) => {
-                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
+                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(&a, b))
             }
             (V::Map(x), serde_json::Value::Object(y)) => {
                 x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))

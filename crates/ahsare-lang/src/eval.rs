@@ -306,6 +306,24 @@ where
     )?)
 }
 
+/// What a comprehension walks: the numbers of a range, or the items of a list.
+enum CompSource {
+    Range(std::ops::Range<i64>),
+    Items(crate::list::IntoIter),
+}
+
+impl Iterator for CompSource {
+    type Item = Value;
+
+    #[inline]
+    fn next(&mut self) -> Option<Value> {
+        match self {
+            CompSource::Range(range) => range.next().map(Value::Int),
+            CompSource::Items(items) => items.next(),
+        }
+    }
+}
+
 /// The value of the place `steps` lead to from `root`, as an argument reads it.
 fn read_place(root: &Value, steps: &[PlaceStep<'_>]) -> Result<Value, LangError> {
     // Walked where it is stored: only the value at the end is copied.
@@ -1170,29 +1188,40 @@ impl AhsareInterpreter {
 
     #[inline(never)]
     fn eval_comp(&mut self, c: &CompEx, act: &mut Act<'_>, n1: usize) -> Result<Value, LangError> {
-        let elements = match self.eval(&c.iter, act, n1)? {
-            Value::List(items) => items,
-            other => List::new(stdlib::iteration_items(other)?),
+        // The numbers of a range are counted, not built into a list first.
+        let (count, elements) = if let Ex::Range(pair) = &c.iter {
+            if n1 >= MAX_EVAL_DEPTH {
+                return Err(nesting_error());
+            }
+            let (s, e) = self.range_bounds(pair, act, n1 + 1)?;
+            // Checked against the limit on built lists: the difference fits.
+            let count = if e > s { (e - s) as usize } else { 0 };
+            (count, CompSource::Range(s..e))
+        } else {
+            let items = match self.eval(&c.iter, act, n1)? {
+                Value::List(items) => items,
+                other => List::new(stdlib::iteration_items(other)?),
+            };
+            (items.len(), CompSource::Items(items.into_iter()))
         };
-        if elements.len() > MAX_LOOP_ITERATIONS {
+        if count > MAX_LOOP_ITERATIONS {
             return Err(loop_limit());
         }
         // A literal for every element needs the count alone: reading a literal cannot fail
         // below the limit on nesting, and the places are empty after the last element.
         if let (Ex::Const(item), None, [_]) = (&c.item, &c.cond, c.vars.as_ref()) {
             if n1 < MAX_EVAL_DEPTH {
-                if !elements.is_empty() {
+                if count != 0 {
                     clear(act.slots, c.lo, c.hi);
                 }
                 return Ok(Value::List(List::from_items(crate::list::Items::repeat(
-                    item,
-                    elements.len(),
+                    item, count,
                 ))));
             }
         }
         let mut out = crate::list::Builder::new(match c.cond {
             Some(_) => 0,
-            None => elements.len(),
+            None => count,
         });
         for element in elements {
             if let [var] = c.vars.as_ref() {
@@ -1256,6 +1285,20 @@ impl AhsareInterpreter {
         act: &mut Act<'_>,
         n1: usize,
     ) -> Result<Value, LangError> {
+        let (s, e) = self.range_bounds(pair, act, n1)?;
+        Ok(Value::List(List::from_items(crate::list::Items::Int(
+            (s..e).collect(),
+        ))))
+    }
+
+    /// The two ends of the range `pair`, whose nodes stand at nesting level `n1`; a range
+    /// of more numbers than a list may hold is an error.
+    fn range_bounds(
+        &mut self,
+        pair: &[Ex; 2],
+        act: &mut Act<'_>,
+        n1: usize,
+    ) -> Result<(i64, i64), LangError> {
         let s = extract_range_bound(&self.eval(&pair[0], act, n1)?)?;
         let e = extract_range_bound(&self.eval(&pair[1], act, n1)?)?;
         if e > s && (i128::from(e) - i128::from(s)) > stdlib::MAX_BUILT_LEN as i128 {
@@ -1264,9 +1307,7 @@ impl AhsareInterpreter {
                 stdlib::MAX_BUILT_LEN
             )));
         }
-        Ok(Value::List(List::from_items(crate::list::Items::Int(
-            (s..e).collect(),
-        ))))
+        Ok((s, e))
     }
 
     #[inline(never)]

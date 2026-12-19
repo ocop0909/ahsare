@@ -248,6 +248,37 @@ impl Items {
         }
     }
 
+    /// `items[at] op= rhs` for two numbers, where the item stands, when the plain rules
+    /// have an answer of the item's own kind (see `number_to`); `false` leaves the list as
+    /// it was.
+    #[inline(always)]
+    pub(crate) fn update_plain(&mut self, at: usize, op: crate::ast::BinOp, rhs: Plain) -> bool {
+        match self {
+            Items::Any(v) => crate::value::number_to(&mut v[at], op, rhs),
+            Items::Int(v) => match rhs {
+                Plain::I(y) => match crate::value::int_plain(op, v[at], y) {
+                    Some(Plain::I(n)) => {
+                        v[at] = n;
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
+            Items::Float(v) => {
+                let mut item = Value::Float(v[at]);
+                if !crate::value::number_to(&mut item, op, rhs) {
+                    return false;
+                }
+                if let Value::Float(f) = item {
+                    v[at] = f;
+                }
+                true
+            }
+            Items::Bool(_) => false,
+        }
+    }
+
     pub(crate) fn pop(&mut self) -> Option<Value> {
         match self {
             Items::Any(v) => v.pop(),
@@ -303,6 +334,26 @@ impl Items {
             Items::Int(v) => Items::Int(v[from..to].to_vec()),
             Items::Float(v) => Items::Float(v[from..to].to_vec()),
             Items::Bool(v) => Items::Bool(v[from..to].to_vec()),
+        }
+    }
+
+    /// The items `count` times over, as a list of the same kind.
+    pub(crate) fn times(&self, count: usize) -> Items {
+        if self.len() == 0 {
+            // Nothing to repeat, however often.
+            return self.slice(0, 0);
+        }
+        match self {
+            Items::Any(v) => {
+                let mut out = Vec::with_capacity(v.len() * count);
+                for _ in 0..count {
+                    out.extend(v.iter().cloned());
+                }
+                Items::Any(out)
+            }
+            Items::Int(v) => Items::Int(v.repeat(count)),
+            Items::Float(v) => Items::Float(v.repeat(count)),
+            Items::Bool(v) => Items::Bool(v.repeat(count)),
         }
     }
 
@@ -599,3 +650,169 @@ impl Iterator for ListIter<'_> {
 }
 
 impl ExactSizeIterator for ListIter<'_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::{Items, List};
+    use crate::value::{Plain, Value};
+
+    fn ints(values: &[i64]) -> Vec<Value> {
+        values.iter().map(|n| Value::Int(*n)).collect()
+    }
+
+    #[test]
+    fn a_list_of_one_plain_kind_keeps_the_numbers() {
+        assert!(List::new(ints(&[1, 2, 3])).is_plain());
+        assert!(List::new(vec![Value::Float(0.5), Value::Float(1.0)]).is_plain());
+        assert!(List::new(vec![Value::Bool(true)]).is_plain());
+        assert!(!List::new(vec![Value::Int(1), Value::Float(1.0)]).is_plain());
+        assert!(!List::new(vec![Value::Str("a".into())]).is_plain());
+        assert!(!List::new(Vec::new()).is_plain());
+    }
+
+    #[test]
+    fn an_empty_list_takes_the_kind_of_its_first_item() {
+        let mut list = List::new(Vec::new());
+        list.push(Value::Int(7));
+        assert!(list.is_plain());
+        list.push(Value::Int(8));
+        assert_eq!(list.to_vec(), ints(&[7, 8]));
+        // Another kind: whole values from here on, with the same items.
+        list.push(Value::Str("x".into()));
+        assert!(!list.is_plain());
+        assert_eq!(
+            list.to_vec(),
+            vec![Value::Int(7), Value::Int(8), Value::Str("x".into())]
+        );
+        // Emptied and filled again, a list of plain numbers takes the new kind.
+        let mut list = List::new(ints(&[1]));
+        list.items_mut().pop();
+        list.push(Value::Float(2.5));
+        assert!(list.is_plain());
+        assert_eq!(list.to_vec(), vec![Value::Float(2.5)]);
+    }
+
+    #[test]
+    fn lists_compare_item_by_item_whatever_they_keep() {
+        let plain = List::new(ints(&[1, 2]));
+        let mut whole = List::new(vec![Value::Int(1), Value::Str("x".into())]);
+        whole.items_mut().set(1, Value::Int(2));
+        assert!(plain.is_plain() && !whole.is_plain());
+        assert_eq!(plain, whole);
+        assert_eq!(whole, plain);
+        // An Int and a Float are different items, as in a list of whole values.
+        let floats = List::new(vec![Value::Float(1.0), Value::Float(2.0)]);
+        assert_ne!(plain, floats);
+        assert_ne!(
+            List::new(vec![Value::Float(f64::NAN)]),
+            List::new(vec![Value::Float(f64::NAN)])
+        );
+        // Empty lists are equal whatever they kept before.
+        let mut a = List::new(ints(&[1]));
+        let mut b = List::new(vec![Value::Bool(true)]);
+        a.items_mut().pop();
+        b.items_mut().pop();
+        assert_eq!(a, b);
+        assert_eq!(a, List::new(Vec::new()));
+    }
+
+    #[test]
+    fn a_shared_list_is_copied_before_it_changes() {
+        let mut a = List::new(ints(&[1, 2, 3]));
+        let b = a.clone();
+        assert!(a.same(&b));
+        a.items_mut().set_plain(0, Plain::I(9));
+        assert_eq!(a.to_vec(), ints(&[9, 2, 3]));
+        assert_eq!(b.to_vec(), ints(&[1, 2, 3]));
+        let mut c = b.clone();
+        c.values_mut()[1] = Value::Unit;
+        assert_eq!(b.to_vec(), ints(&[1, 2, 3]));
+        assert_eq!(c.to_vec(), vec![Value::Int(1), Value::Unit, Value::Int(3)]);
+    }
+
+    /// Every operation, in a random order, on lists of every kind: the items must be what
+    /// the same operations leave in a plain `Vec<Value>`.
+    #[test]
+    fn the_items_are_what_a_vec_of_values_would_hold() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |below: usize| -> usize {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let pick = |kind: usize, n: usize| -> Value {
+            match kind {
+                0 => Value::Int(n as i64 - 3),
+                1 => Value::Float(n as f64 * 0.5),
+                2 => Value::Bool(n.is_multiple_of(2)),
+                3 => Value::Str(format!("s{n}")),
+                _ => Value::Unit,
+            }
+        };
+        for _ in 0..400 {
+            // Mostly one kind, now and then another.
+            let home = next(4);
+            let mut model: Vec<Value> = (0..next(6)).map(|n| pick(home, n)).collect();
+            let mut items = Items::of(model.clone());
+            for _ in 0..40 {
+                let kind = if next(8) == 0 { next(5) } else { home };
+                let value = pick(kind, next(9));
+                match next(11) {
+                    0 | 1 => {
+                        items.push(value.clone());
+                        model.push(value);
+                    }
+                    2 if !model.is_empty() => {
+                        let at = next(model.len());
+                        items.set(at, value.clone());
+                        model[at] = value;
+                    }
+                    3 if !model.is_empty() => {
+                        let at = next(model.len());
+                        if let Some(plain) = crate::value::plain_of(&value) {
+                            items.set_plain(at, plain);
+                            model[at] = value;
+                        }
+                    }
+                    4 => assert_eq!(items.pop(), model.pop()),
+                    5 if !model.is_empty() => {
+                        let at = next(model.len());
+                        assert_eq!(items.remove(at), model.remove(at));
+                    }
+                    6 => {
+                        let at = next(model.len() + 1);
+                        items.insert(at, value.clone());
+                        model.insert(at, value);
+                    }
+                    7 => {
+                        items.reverse();
+                        model.reverse();
+                    }
+                    8 => {
+                        let to = next(model.len() + 1);
+                        let from = next(to + 1);
+                        items = items.slice(from, to);
+                        model = model[from..to].to_vec();
+                    }
+                    9 => {
+                        let other: Vec<Value> = (0..next(4)).map(|n| pick(kind, n)).collect();
+                        items.extend_from(&Items::of(other.clone()));
+                        model.extend(other);
+                    }
+                    _ => {
+                        let count = next(3);
+                        items = items.times(count);
+                        model = (0..count).flat_map(|_| model.clone()).collect();
+                    }
+                }
+                assert_eq!(items.to_vec(), model);
+                assert_eq!(items.len(), model.len());
+                assert!(items == Items::Any(model.clone()));
+                for (at, value) in model.iter().enumerate() {
+                    assert_eq!(items.get(at).as_ref(), Some(value));
+                }
+            }
+        }
+    }
+}

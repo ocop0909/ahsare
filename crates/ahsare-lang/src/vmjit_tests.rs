@@ -174,6 +174,26 @@ fn lending_calls() {
 }
 
 #[test]
+fn lists_of_plain_numbers() {
+    // Lists that keep only numbers or Bools: read, stored into and walked by position.
+    prints(
+        "n = 3000\nflags = [true for i in 0..n]\ncount = 0\nfor i in 2..n:\n    if flags[i]:\n        count += 1\n        j = i * i\n        while j < n:\n            flags[j] = false\n            j += i\nxs = [i * 3 % 17 for i in 0..200]\nfs = [i * 0.25 for i in 0..200]\ns = 0\nt = 0.0\nfor round in 0..30:\n    for i in 0..xs.len:\n        xs[i] = xs[i] + i % 5\n        fs[i] = fs[i] * 0.5 + xs[i]\n        s += xs[i]\n    for f in fs:\n        t += f\n    for x in xs:\n        s -= x / 2\non = 0\nfor f in flags:\n    if f:\n        on += 1\nprint(count, on, s, t, xs[7], fs[199], flags[2999])\n",
+        &["430 432 118335 446226.99999759067 64 236.0000000500586 true"],
+    );
+    // A list that gets an item of another kind, a shared list, rows that are replaced.
+    prints(
+        "xs = [i for i in 0..50]\nys = xs\nbs = [i % 2 == 0 for i in 0..50]\ngrid = [[(i + j) * 0.5 for j in 0..20] for i in 0..20]\ns = 0.0\nc = 0\nfor round in 0..60:\n    for i in 0..xs.len:\n        if round == 20 and i == 10:\n            xs[i] = 2.5\n        if round == 40 and i == 3:\n            bs[i] = 7\n        if round == 50 and i == 0:\n            xs.push(i)\n            bs.push(false)\n        s += xs[i]\n        if bs[i]:\n            c += 1\n    for i in 0..20:\n        for j in 0..20:\n            s += grid[i][j]\n        if round == 30:\n            grid[i][0] = i\n        if round == 45:\n            grid[i] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]\nprint(s, c, xs[10], ys[10], bs[3], xs.len, ys.len, grid[3][0], grid[3])\n",
+        &["308225 1520 2.5 10 7 51 50 1 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]"],
+    );
+    // Functions that change the list they are given, a list that grows from nothing,
+    // and an item no sum can take.
+    fails(
+        "fn fill(xs, v):\n    for i in 0..xs.len:\n        xs[i] = v\nfn total(xs):\n    t = 0\n    for x in xs:\n        t += x\n    return t\nacc = []\nhist = [0 for i in 0..10]\nfor i in 0..400:\n    acc.push(i % 7)\n    hist[i % 10] += 1\n    if i % 100 == 99:\n        hist[0] += 0.5\ngot = 0\nfor round in 0..50:\n    got += total(acc)\n    if round == 25:\n        fill(acc, 2)\n    if round == 40:\n        acc[3] = \"x\"\nprint(got)\n",
+        "Cannot apply `+` to Int and String",
+    );
+}
+
+#[test]
 fn texts_and_maps_between_numbers() {
     prints_either_way(
         "words = {}\ntext = \"\"\nn = 0\nfor i in 0..300:\n    key = \"k\" + str(i % 17)\n    words[key] = (words[key] else 0) + i\n    n += words[key] % 3\n    if i % 50 == 0:\n        text += key\nprint(n, words.len, text, words[\"k3\"])\n",

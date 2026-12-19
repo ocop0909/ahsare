@@ -30,8 +30,8 @@
 //!   the frame: the code tests that before it takes a place over.
 
 use crate::ast::BinOp;
-use crate::resolve::{Compiled, UnitInfo, VarRef};
 use crate::list::Items;
+use crate::resolve::{Compiled, UnitInfo, VarRef};
 use crate::value::{List, ListView, Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
@@ -426,6 +426,9 @@ impl Meta {
             // A second kind at the same site: no fast path there.
             Some(_) => Ty::Unk,
             None if met.typed() => met,
+            // Nothing a register holds; for a guess about how a list keeps its items
+            // (`Cg::guard_keep`) this says "whole values".
+            None if met == Ty::U => Ty::U,
             None => Ty::Unk,
         };
         self.guesses.insert(site, next);
@@ -1340,6 +1343,7 @@ impl<'a> Cg<'a> {
     fn keep_guess(&self, k: u32, seen: u8) -> Option<Keep> {
         match self.meta.guesses.get(&(self.pc << 8 | k)) {
             Some(ty) if ty.typed() => Some(Keep::Plain(*ty)),
+            Some(Ty::U) => Some(Keep::Values),
             Some(_) => None,
             None => match seen {
                 KEEP_VALUES => Some(Keep::Values),
@@ -1354,19 +1358,18 @@ impl<'a> Cg<'a> {
     /// Leaves, and notes the guess `k` as wrong with the kind met instead, unless the
     /// shared block at `shared` keeps its items as `keep`.
     fn guard_keep(&mut self, shared: CValue, keep: Keep, k: u32) {
-        let kind = self.b.ins().load(
-            types::I8,
-            MemFlags::trusted(),
-            shared,
-            layout().list_kind,
-        );
+        let kind = self
+            .b
+            .ins()
+            .load(types::I8, MemFlags::trusted(), shared, layout().list_kind);
         let wrong = self
             .b
             .ins()
             .icmp_imm(IntCC::NotEqual, kind, keep.code() as i64);
-        // One less than the kind is the tag of its plain items; for whole values that is
-        // `TAG_NONE`.
+        // One less than the kind is the tag of its plain items; whole values are noted
+        // with the tag of nothing.
         let met = self.b.ins().iadd_imm(kind, -1);
+        let met = self.b.ins().band_imm(met, TAG_UNIT as i64);
         self.miss_if(wrong, met, k);
     }
 
@@ -1907,13 +1910,22 @@ impl<'a> Cg<'a> {
             | Op::MapBump { .. }
             | Op::DepthChk { .. }
             | Op::ForInPrep { .. }
-            | Op::JmpHasG { .. }
-            | Op::IndexSet { op: Some(_), .. } => true,
+            | Op::JmpHasG { .. } => true,
             Op::Load { src, .. } | Op::SetG { src, .. } | Op::LetG { src, .. } => owns(src),
             Op::Index { a, .. } => {
                 a.kind() == TEMP || tag(a) != TAG_LIST || !Ty::of_tag(items(a)).typed()
             }
             Op::Len { a, .. } => a.kind() == TEMP || tag(a) != TAG_LIST,
+            Op::IndexSet {
+                root, op: Some(_), ..
+            } => {
+                tag(root) != TAG_LIST
+                    || !matches!(
+                        self.loc_of(root)
+                            .and_then(|loc| self.meta.keep.get(loc).copied()),
+                        Some(KEEP_INT | KEEP_FLOAT)
+                    )
+            }
             Op::IndexSet { root, .. } => tag(root) != TAG_LIST,
             Op::Field { a: root, .. } | Op::FieldSet { root, .. } => {
                 root.kind() != LOCAL || !self.meta.shapes.contains_key(&root.at())
@@ -2290,18 +2302,29 @@ impl<'a> Cg<'a> {
                 // another kind makes it a list of whole values, which `vm.rs` does; from
                 // then on the store is into whole values.
                 let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
-                let keep = match self.keep_guess(3, kept) {
-                    Some(Keep::Plain(ty)) if ty != tv => {
-                        if self.meta.guesses.contains_key(&(self.pc << 8 | 3)) {
-                            return self.step(st, None);
-                        }
-                        Keep::Values
-                    }
-                    Some(keep) => keep,
+                let (keep, sure) = match self.keep_guess(3, kept) {
+                    // Not a wrong guess: the first such store leaves to `vm.rs`, and the
+                    // list keeps whole values afterwards.
+                    Some(Keep::Plain(ty)) if ty != tv => (Keep::Values, false),
+                    Some(keep) => (keep, true),
                     None => return self.step(st, None),
                 };
                 let (ptr, len, shared) = self.list_of(loc, 2);
-                self.guard_keep(shared, keep, 3);
+                if sure {
+                    self.guard_keep(shared, keep, 3);
+                } else {
+                    let kind = self.b.ins().load(
+                        types::I8,
+                        MemFlags::trusted(),
+                        shared,
+                        layout().list_kind,
+                    );
+                    let plain = self
+                        .b
+                        .ins()
+                        .icmp_imm(IntCC::NotEqual, kind, KEEP_VALUES as i64);
+                    self.guard(plain);
+                }
                 self.guard_unshared(shared);
                 let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
                 self.guard(out);
@@ -2323,6 +2346,51 @@ impl<'a> Cg<'a> {
                         self.b.ins().store(MemFlags::trusted(), v, addr, 0);
                     }
                 }
+                self.take(st, val);
+                self.take(st, idx);
+                true
+            }
+            Op::IndexSet {
+                root,
+                val,
+                idx,
+                op: Some(cop),
+            } => {
+                // `xs[i] op= n` on a list of plain Ints or Floats, as `number_to` does it.
+                let Some(loc) = self.loc_of(root).filter(|_| root.kind() != TEMP) else {
+                    return self.step(st, None);
+                };
+                let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
+                let (true, Some(keep @ Keep::Plain(kind @ (Ty::I | Ty::F)))) = (
+                    self.heap_guess(st, loc, 2, TAG_LIST),
+                    self.keep_guess(3, kept),
+                ) else {
+                    return self.step(st, None);
+                };
+                let (Read::Val(tv, v), Read::Val(Ty::I, n)) =
+                    (self.read(st, val, 0), self.read(st, idx, 1))
+                else {
+                    return self.step(st, None);
+                };
+                let bop = cop.bin_op();
+                let ok = match (kind, tv) {
+                    (Ty::I, Ty::I) => true,
+                    (Ty::F, Ty::F) | (Ty::F, Ty::I) => bop != BinOp::Rem,
+                    _ => false,
+                };
+                if !ok {
+                    return self.step(st, None);
+                }
+                let (ptr, len, shared) = self.list_of(loc, 2);
+                self.guard_keep(shared, keep, 3);
+                self.guard_unshared(shared);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
+                self.guard(out);
+                let addr = self.kept_addr(ptr, n, keep);
+                let old = self.load_kept(addr, keep, kind);
+                let rhs = self.konst(val);
+                let (_, res) = self.arith(bop, (kind, old), (tv, v), rhs);
+                self.b.ins().store(MemFlags::trusted(), res, addr, 0);
                 self.take(st, val);
                 self.take(st, idx);
                 true
@@ -2708,8 +2776,7 @@ impl<'a> Cg<'a> {
         // An item moves out of whole values only; `vm.rs` turns a list of plain numbers
         // into one first.
         let kept = self.meta.keep.get(root).copied().unwrap_or(TAG_NONE);
-        if !self.heap_guess(st, root, 0, TAG_LIST)
-            || self.keep_guess(3, kept) != Some(Keep::Values)
+        if !self.heap_guess(st, root, 0, TAG_LIST) || self.keep_guess(3, kept) != Some(Keep::Values)
         {
             return self.step(st, None);
         }
@@ -2853,12 +2920,10 @@ impl<'a> Cg<'a> {
         let one = self.b.ins().icmp_imm(IntCC::Equal, both, 1);
         let only = self.b.ins().icmp_imm(IntCC::Equal, any, 1);
         let unshared = self.b.ins().band(one, only);
-        let kind = self.b.ins().load(
-            types::I8,
-            MemFlags::trusted(),
-            shared,
-            layout().list_kind,
-        );
+        let kind = self
+            .b
+            .ins()
+            .load(types::I8, MemFlags::trusted(), shared, layout().list_kind);
         let values = self
             .b
             .ins()
