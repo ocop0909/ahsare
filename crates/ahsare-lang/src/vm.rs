@@ -50,12 +50,24 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Src(u32);
 
-const LOCAL: u32 = 0;
-const TEMP: u32 = 1;
-const CONST: u32 = 2;
-const GLOBAL: u32 = 3;
+pub(crate) const LOCAL: u32 = 0;
+pub(crate) const TEMP: u32 = 1;
+pub(crate) const CONST: u32 = 2;
+pub(crate) const GLOBAL: u32 = 3;
 const KIND_SHIFT: u32 = 30;
 const AT_MASK: u32 = (1 << KIND_SHIFT) - 1;
+
+impl std::fmt::Debug for Src {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.kind() {
+            LOCAL => 'l',
+            TEMP => 't',
+            CONST => 'k',
+            _ => 'g',
+        };
+        write!(f, "{kind}{}", self.at())
+    }
+}
 
 impl Src {
     fn local(slot: u32) -> Src {
@@ -71,11 +83,11 @@ impl Src {
         Src(id | GLOBAL << KIND_SHIFT)
     }
     #[inline(always)]
-    fn kind(self) -> u32 {
+    pub(crate) fn kind(self) -> u32 {
         self.0 >> KIND_SHIFT
     }
     #[inline(always)]
-    fn at(self) -> usize {
+    pub(crate) fn at(self) -> usize {
         (self.0 & AT_MASK) as usize
     }
 }
@@ -155,8 +167,8 @@ const OUT_END: u8 = 0;
 const OUT_BREAK: u8 = 1;
 const OUT_NEXT: u8 = 2;
 
-#[derive(Clone, Copy)]
-enum Op {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Op {
     /// `dst = src`.
     Load {
         dst: u32,
@@ -473,10 +485,10 @@ struct Bump {
 
 /// One body as an instruction list.
 pub(crate) struct VmCode {
-    ops: Box<[Op]>,
+    pub(crate) ops: Box<[Op]>,
     /// Per instruction: the line of the innermost statement around it, 0 for none.
     lines: Box<[u32]>,
-    consts: Box<[Value]>,
+    pub(crate) consts: Box<[Value]>,
     /// Expressions left to `eval.rs`, each with its nesting level in the body.
     exs: Box<[(Ex, u32)]>,
     sts: Box<[(St, u32)]>,
@@ -487,15 +499,17 @@ pub(crate) struct VmCode {
     lits: Box<[Box<str>]>,
     fields: Box<[Arc<str>]>,
     handlers: Box<[Handler]>,
-    nslots: Slot,
+    pub(crate) nslots: Slot,
     /// Which body the list is: the function's number plus one, 0 for any other body. An
     /// error shows the names of this body only (`fault.rs`).
-    unit: u32,
+    pub(crate) unit: u32,
     /// The frame and the temporaries.
     pub(crate) frame: usize,
     /// The deepest nesting level, counted from the body's statements, of any node the list
     /// covers itself.
     pub(crate) dmax: usize,
+    /// The list as machine code, once it has run often enough (`vmjit.rs`).
+    pub(crate) jit: crate::vmjit::JitCell,
 }
 
 // ----- building -----------------------------------------------------------------------------
@@ -1650,6 +1664,7 @@ impl<'c> Builder<'c> {
             unit: 0,
             frame: self.max_top as usize,
             dmax: self.dmax + 1,
+            jit: crate::vmjit::JitCell::new(),
         })
     }
 }
@@ -1682,6 +1697,39 @@ pub(crate) fn compile_all(code: &mut Compiled) {
     code.top.vm = top;
     for (route, list) in code.routes.iter_mut().zip(routes) {
         route.unit.vm = list;
+    }
+    if std::env::var_os("AHSARE_VM_DUMP").is_some() {
+        for fc in code.fns.iter() {
+            if let Some(vc) = &fc.vm {
+                eprintln!("fn {} nparams={} {}", fc.name, fc.nparams, vc.dump());
+            }
+        }
+        if let Some(vc) = &code.top.vm {
+            eprintln!("script {}", vc.dump());
+        }
+    }
+}
+
+impl VmCode {
+    /// How many instructions the list has.
+    pub(crate) fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    /// The list as text, one instruction a line (a debugging aid).
+    pub(crate) fn dump(&self) -> String {
+        use std::fmt::Write;
+        let mut out = format!(
+            "nslots={} frame={} dmax={} consts={:?}\n",
+            self.nslots, self.frame, self.dmax, self.consts
+        );
+        for (pc, op) in self.ops.iter().enumerate() {
+            let _ = writeln!(out, "  {pc:4} L{:<4} {op:?}", self.lines[pc]);
+        }
+        for h in self.handlers.iter() {
+            let _ = writeln!(out, "  try {}..{} -> {}", h.start, h.end, h.target);
+        }
+        out
     }
 }
 
@@ -1854,15 +1902,47 @@ impl AhsareInterpreter {
     /// same loop: the called frame starts at the arguments, and [`VmFrame`] remembers where
     /// the caller goes on. So a call costs no native stack; any other call is made the way
     /// `eval.rs` makes it.
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn vm_run(
         &mut self,
         root: &VmCode,
         act: &mut Act<'_>,
         root_nest: usize,
     ) -> Result<Flow, LangError> {
+        self.vm_run_from::<false>(root, act, root_nest, 0)
+    }
+
+    /// Runs the one instruction at `pc` of the list `root` (with every call it makes), for
+    /// machine code that has no answer of its own for it (`vmjit.rs`). `Ok(Some(pc))` is
+    /// where the body goes on; `Ok(None)` says the body has ended, with `flow`.
+    pub(crate) fn vm_step(
+        &mut self,
+        root: &VmCode,
+        act: &mut Act<'_>,
+        root_nest: usize,
+        pc: usize,
+    ) -> Result<(Option<usize>, Flow), LangError> {
+        self.vm_step_at = usize::MAX;
+        let flow = self.vm_run_from::<true>(root, act, root_nest, pc)?;
+        let at = std::mem::replace(&mut self.vm_step_at, usize::MAX);
+        Ok(((at != usize::MAX).then_some(at), flow))
+    }
+
+    /// [`Self::vm_run`] from the instruction `start` on. With `STEP` the run ends as soon
+    /// as the body `root` itself has run one instruction and is not in the middle of a
+    /// call: `vm_step_at` then holds where it would go on.
+    fn vm_run_from<const STEP: bool>(
+        &mut self,
+        root: &VmCode,
+        act: &mut Act<'_>,
+        root_nest: usize,
+        start: usize,
+    ) -> Result<Flow, LangError> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if crate::stack::here_inline() < self.stack_floor {
+            // One instruction for machine code runs where its body already runs.
+            if !STEP && crate::stack::here_inline() < self.stack_floor {
                 crate::error::note_fault(root.lines[0] as usize);
                 return Err(crate::interpreter::stack_error());
             }
@@ -1881,7 +1961,11 @@ impl AhsareInterpreter {
         let mut slots: &mut [Value] = &mut act.slots[..];
         let mut ops = &*vc.ops;
         let mut consts = &*vc.consts;
-        let mut pc = 0usize;
+        let mut pc = start;
+        // With `STEP`: the instruction asked for has been started.
+        let mut stepped = false;
+        // The error in hand was noted for the running body where it was raised.
+        let mut noted = false;
         // Goes back to the calling body: the called frame's places are emptied.
         macro_rules! pop {
             () => {{
@@ -1981,6 +2065,55 @@ impl AhsareInterpreter {
                             }
                         }
                     }};
+                }
+                // A statement ended the running body with `flow` (its temporaries are
+                // emptied already): the run ends, or the caller goes on.
+                macro_rules! flow_out {
+                    ($flow:expr) => {{
+                        let flow = $flow;
+                        if self.vm_frames.len() == entry {
+                            return Ok(flow);
+                        }
+                        let val = match flow {
+                            Flow::Ret(val) | Flow::Val(val) => val,
+                            _ => Value::Unit,
+                        };
+                        let (fr, stored) = pop!();
+                        if let Err(err) = stored {
+                            pc = fr.pc as usize;
+                            break 'run err;
+                        }
+                        put(&mut slots[fr.dst as usize], val);
+                        pc = fr.pc as usize + 1;
+                        continue;
+                    }};
+                }
+                // The running body goes on at `pc` as machine code, as far as that gets.
+                macro_rules! native {
+                    () => {{
+                        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+                        {
+                            if !(STEP && self.vm_frames.len() == entry) {
+                                match crate::vmjit::enter(
+                                    self, code, vc, slots, info, pc, depth, nest,
+                                ) {
+                                    crate::vmjit::Enter::At(at) => pc = at,
+                                    crate::vmjit::Enter::Left(flow) => flow_out!(flow),
+                                    crate::vmjit::Enter::Err(err) => {
+                                        noted = true;
+                                        break 'run err;
+                                    }
+                                }
+                            }
+                        }
+                    }};
+                }
+                if STEP {
+                    if stepped && self.vm_frames.len() == entry {
+                        self.vm_step_at = pc;
+                        return Ok(Flow::Go);
+                    }
+                    stepped = true;
                 }
                 match ops[pc] {
                     Op::Load { dst, src } => {
@@ -2149,6 +2282,11 @@ impl AhsareInterpreter {
                             }
                             set_int(&mut slots[t as usize], passes + 1);
                             pc = to as usize;
+                            if passes as usize & self.jit_tick == self.jit_tick
+                                && vc.jit.called(self.jit_calls)
+                            {
+                                native!();
+                            }
                             continue;
                         }
                     }
@@ -2218,6 +2356,9 @@ impl AhsareInterpreter {
                                 ops = &*vc.ops;
                                 consts = &*vc.consts;
                                 pc = 0;
+                                if vc.jit.called(self.jit_calls) {
+                                    native!();
+                                }
                                 continue;
                             }
                             _ => {
@@ -2399,6 +2540,11 @@ impl AhsareInterpreter {
                         }
                         put(&mut slots[b + 2], Value::Int(1));
                         put(&mut slots[var as usize], Value::Int(curr));
+                        if vc.jit.called(self.jit_calls) {
+                            pc += 1;
+                            native!();
+                            continue;
+                        }
                     }
                     Op::ForNext { base, var, body } => {
                         let b = base as usize;
@@ -2412,6 +2558,11 @@ impl AhsareInterpreter {
                             set_int(&mut slots[b + 2], passes + 1);
                             put(&mut slots[var as usize], Value::Int(next));
                             pc = body as usize;
+                            if passes as usize & self.jit_tick == self.jit_tick
+                                && vc.jit.called(self.jit_calls)
+                            {
+                                native!();
+                            }
                             continue;
                         }
                     }
@@ -2421,6 +2572,14 @@ impl AhsareInterpreter {
                             tri!(Err(loop_limit()));
                         }
                         set_int(&mut slots[t as usize], passes + 1);
+                        // The first pass of a loop, and every so many after it.
+                        if (passes == 0 || passes as usize & self.jit_tick == self.jit_tick)
+                            && vc.jit.called(self.jit_calls)
+                        {
+                            pc += 1;
+                            native!();
+                            continue;
+                        }
                     }
                     Op::ForInPrep { base } => {
                         let b = base as usize;
@@ -2474,6 +2633,9 @@ impl AhsareInterpreter {
                             }
                             set_int(&mut slots[b + 1], at as i64 + 1);
                             pc = body as usize;
+                            if at & self.jit_tick == self.jit_tick && vc.jit.called(self.jit_calls) {
+                                native!();
+                            }
                             continue;
                         }
                     }
@@ -2808,21 +2970,7 @@ impl AhsareInterpreter {
                             Flow::Go => {}
                             flow => {
                                 clear(slots, vc.nslots, vc.frame as Slot);
-                                if self.vm_frames.len() == entry {
-                                    return Ok(flow);
-                                }
-                                let val = match flow {
-                                    Flow::Ret(val) | Flow::Val(val) => val,
-                                    _ => Value::Unit,
-                                };
-                                let (fr, stored) = pop!();
-                                if let Err(err) = stored {
-                                    pc = fr.pc as usize;
-                                    break 'run err;
-                                }
-                                put(&mut slots[fr.dst as usize], val);
-                                pc = fr.pc as usize + 1;
-                                continue;
+                                flow_out!(flow);
                             }
                         }
                     }
@@ -2849,13 +2997,16 @@ impl AhsareInterpreter {
             // The instruction at `pc` failed: a `try` of the running body goes on, or the
             // error goes to the calling body, at its call.
             loop {
-                if let Some(target) = self.vm_handler(vc, slots, pc, &err) {
-                    pc = target;
-                    break;
+                // Machine code that hands an error back has done this for the running body.
+                if !std::mem::take(&mut noted) {
+                    if let Some(target) = self.vm_handler(vc, slots, pc, &err) {
+                        pc = target;
+                        break;
+                    }
+                    clear(slots, vc.nslots, vc.frame as Slot);
+                    // The innermost statement is the first to see the error.
+                    self.note_frame(vc.lines[pc], depth as u32, vc.unit, slots);
                 }
-                clear(slots, vc.nslots, vc.frame as Slot);
-                // The innermost statement is the first to see the error.
-                self.note_frame(vc.lines[pc], depth as u32, vc.unit, slots);
                 if self.vm_frames.len() == entry {
                     return Err(err);
                 }

@@ -496,6 +496,8 @@ pub(crate) struct Compiled {
     /// Per source line, in line order: the names an error on that line shows the values of
     /// (`fault.rs`).
     pub(crate) debug: Arc<[crate::fault::LineName]>,
+    /// The machine code made for the instruction lists (`vmjit.rs`).
+    pub(crate) jit: crate::vmjit::Arena,
 }
 
 impl Compiled {
@@ -508,6 +510,7 @@ impl Compiled {
             views: Vec::new(),
             routes: Vec::new(),
             debug: Arc::from(Vec::new()),
+            jit: crate::vmjit::Arena::default(),
             top: Unit {
                 block: Block {
                     stmts: Box::new([]),
