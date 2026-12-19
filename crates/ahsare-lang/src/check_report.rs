@@ -550,6 +550,30 @@ fn last_line(stmts: &[Stmt]) -> usize {
 
 /// The function or route whose body holds `line`, or [`TOP`]. Helper functions the desugaring
 /// creates (`__...`) belong to the code they were lifted from.
+/// The warnings of [`check_report`] for a source that parses, as `(line, message, help)` in
+/// line order: likely mistakes that are no errors (a path without `return`, an assignment
+/// that hides a script name, ...). The text mode of `ahsare check` prints them.
+pub fn warnings(source: &str) -> Vec<(usize, String, String)> {
+    let Ok(program) = crate::lexer::lex(source).and_then(|tokens| crate::parser::parse(&tokens))
+    else {
+        return Vec::new();
+    };
+    let mut all = crate::lint::lint(&program, source);
+    all.extend(crate::lint::lint_source(source));
+    let mut out: Vec<(usize, String, String)> = all
+        .iter()
+        .map(|w| {
+            (
+                w["line"].as_u64().unwrap_or(0) as usize,
+                w["message"].as_str().unwrap_or_default().to_string(),
+                w["help"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    out.sort_by_key(|w| w.0);
+    out
+}
+
 fn symbol_at(program: &Program, line: usize) -> String {
     let functions = program
         .functions
@@ -701,7 +725,7 @@ fn check_bundle(bundle: &SourceBundle, opts: &CheckOptions) -> Json {
                 })
                 .collect();
             // Warnings come from the syntax alone, so they are complete whenever parsing is.
-            let mut warnings = crate::lint::lint(&program);
+            let mut warnings = crate::lint::lint(&program, source);
             warnings.extend(crate::lint::lint_source(source));
             warnings.sort_by_key(|w| w["line"].as_u64().unwrap_or(0));
             for mut w in warnings {

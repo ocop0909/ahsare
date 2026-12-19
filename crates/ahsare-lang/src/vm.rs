@@ -488,6 +488,9 @@ pub(crate) struct VmCode {
     fields: Box<[Arc<str>]>,
     handlers: Box<[Handler]>,
     nslots: Slot,
+    /// Which body the list is: the function's number plus one, 0 for any other body. An
+    /// error shows the names of this body only (`fault.rs`).
+    unit: u32,
     /// The frame and the temporaries.
     pub(crate) frame: usize,
     /// The deepest nesting level, counted from the body's statements, of any node the list
@@ -1644,6 +1647,7 @@ impl<'c> Builder<'c> {
             fields: self.fields.into(),
             handlers: self.handlers.into(),
             nslots: self.nslots,
+            unit: 0,
             frame: self.max_top as usize,
             dmax: self.dmax + 1,
         })
@@ -1669,8 +1673,11 @@ pub(crate) fn compile_all(code: &mut Compiled) {
         .iter()
         .map(|route| build(&code.fns, route.unit.nslots, &route.unit.block.stmts))
         .collect();
-    for (fc, list) in code.fns.iter_mut().zip(lists) {
-        fc.vm = list;
+    for (at, (fc, list)) in code.fns.iter_mut().zip(lists).enumerate() {
+        fc.vm = list.map(|mut list| {
+            list.unit = at as u32 + 1;
+            list
+        });
     }
     code.top.vm = top;
     for (route, list) in code.routes.iter_mut().zip(routes) {
@@ -2848,7 +2855,7 @@ impl AhsareInterpreter {
                 }
                 clear(slots, vc.nslots, vc.frame as Slot);
                 // The innermost statement is the first to see the error.
-                crate::error::note_fault(vc.lines[pc] as usize);
+                self.note_frame(vc.lines[pc], depth as u32, vc.unit, slots);
                 if self.vm_frames.len() == entry {
                     return Err(err);
                 }
@@ -2912,6 +2919,7 @@ impl AhsareInterpreter {
                 Some(m) if !h.recover_only || err.is_recoverable() => m,
                 _ => continue,
             };
+            crate::fault::caught(err, h.recover_only);
             crate::error::clear_fault();
             if let Some(slot) = h.err {
                 slots[slot as usize] = Value::Str(message);

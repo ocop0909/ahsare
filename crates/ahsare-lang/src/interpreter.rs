@@ -128,6 +128,11 @@ fn clear_frame(stack: &mut [Value], nslots: usize) {
 }
 
 impl AhsareInterpreter {
+    /// The names an error on each source line shows (`fault.rs`).
+    pub(crate) fn debug_table(&self) -> &Arc<[crate::fault::LineName]> {
+        &self.code.debug
+    }
+
     /// Lexes, parses, type/unit/secret checks, and initializes an [`AhsareInterpreter`].
     pub fn from_source(src: &str) -> Result<Self, LangError> {
         Self::from_source_internal(src, false).map_err(|(e, _)| e)
@@ -306,9 +311,9 @@ impl AhsareInterpreter {
 
     fn start_in(&mut self, code: &Compiled, stack: &mut Vec<Value>) -> Result<(), LangError> {
         for g in &code.globals {
-            let val = self
-                .host_expr(&g.init, code, stack)
-                .inspect_err(|_| crate::error::note_fault(g.line))?;
+            let val = self.host_expr(&g.init, code, stack).inspect_err(|_| {
+                crate::error::note_fault(g.line);
+            })?;
             self.vars.insert(g.name.clone(), val);
         }
         self.ovr = Some(std::mem::take(&mut self.vars));

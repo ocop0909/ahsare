@@ -69,6 +69,7 @@ fn cli_main() {
                     }
                     "--no-return-value" => show_return = false,
                     "--no-contracts" => ahsare_lang::set_contracts_checked(false),
+                    "--caught" => ahsare_lang::set_caught_reported(true),
                     other if file.is_none() => file = Some(other),
                     other => {
                         eprintln!("Error: Unexpected argument '{other}' for 'run'");

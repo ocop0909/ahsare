@@ -31,8 +31,17 @@ fn scratch(name: &str, source: &str) -> PathBuf {
 /// Runs `path` both ways; returns (interpreter, jit) after checking they agree.
 fn compare(path: &Path) -> (Output, Output) {
     let file = path.to_str().unwrap();
-    let plain = ahsare(&["run", file]);
-    let jit = ahsare(&["run", "--jit", file]);
+    // The interpreter adds the values it recorded on the error's way out (docs/DESIGN_V11.md);
+    // compiled code has none, so both runs print the report the two engines share.
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ahsare"))
+            .args(args)
+            .env("AHSARE_PLAIN_ERRORS", "1")
+            .output()
+            .expect("run ahsare")
+    };
+    let plain = run(&["run", file]);
+    let jit = run(&["run", "--jit", file]);
     assert_eq!(
         jit.stdout,
         plain.stdout,

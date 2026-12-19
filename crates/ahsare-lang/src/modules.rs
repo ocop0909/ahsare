@@ -1004,6 +1004,66 @@ impl SourceBundle {
         format!("{head}\n{location}{tail}")
     }
 
+    /// [`Self::format_diagnostic_at`], then what the interpreter recorded on the error's way out
+    /// (see [`crate::ProgramRun::fault`]) and a repair line (docs/DESIGN_V11.md):
+    ///
+    /// ```text
+    ///    = here, in `pick`: xs = [1, 2, 3], i = 3
+    ///    = called from line 6: `total += pick(k)`, where total = 6, k = 3
+    ///    = fix: `xs` has 3 items, so its indexes are 0 to 2 ...
+    /// ```
+    ///
+    /// The lines of the plain diagnostic stay as they are, except that a generic `help` line
+    /// is left out when the values show it would mislead.
+    pub fn format_repair(
+        &self,
+        err: &LangError,
+        line: Option<usize>,
+        fault: Option<&crate::Fault>,
+    ) -> String {
+        let plain = self.format_diagnostic_at(err, line);
+        if matches!(
+            err,
+            LangError::LexError { .. } | LangError::ParseError { .. }
+        ) {
+            return plain;
+        }
+        let place = |l: usize| {
+            let (file, local) = self.locate(l);
+            if file == self.entry() {
+                format!("line {local}")
+            } else {
+                format!("{file}:{local}")
+            }
+        };
+        let text = |l: usize| {
+            self.source
+                .split('\n')
+                .nth(l.saturating_sub(1))
+                .map(|t| t.strip_suffix('\r').unwrap_or(t))
+                .unwrap_or("")
+                .to_string()
+        };
+        let rep = crate::repair::repair(err, &self.source, line, fault, &place, &text);
+        if rep.lines.is_empty() {
+            return plain;
+        }
+        let mut out: Vec<String> = plain
+            .lines()
+            .filter(|l| !(rep.drop_help && l.starts_with("   = help: ")))
+            .map(str::to_string)
+            .collect();
+        for l in &rep.lines {
+            let l = self.demangle(l);
+            out.push(if l.starts_with(' ') {
+                format!("     {l}")
+            } else {
+                format!("   = {l}")
+            });
+        }
+        out.join("\n")
+    }
+
     /// The message of a broken contract line names that line (`... (line N); here ...`):
     /// in a program with imports `N` becomes the line in its own file.
     fn contract_line(&self, msg: &str) -> String {

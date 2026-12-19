@@ -484,7 +484,7 @@ impl AhsareInterpreter {
                 Ok(flow) => return Ok(flow),
                 Err(e) => {
                     // The innermost statement is the first to see the error.
-                    crate::error::note_fault(st.line as usize);
+                    self.note_stmt(st.line, act);
                     return Err(e);
                 }
             }
@@ -756,6 +756,7 @@ impl AhsareInterpreter {
             Some(m) if !t.recover_only || err.is_recoverable() => m,
             _ => return Err(err),
         };
+        crate::fault::caught(&err, t.recover_only);
         crate::error::clear_fault();
         // Output printed by the failed block before the error stays, as in Python.
         if let Some(slot) = t.err {
@@ -1168,6 +1169,10 @@ impl AhsareInterpreter {
                 }
             }
             let result = self.eval_comp_item(c, act, n1);
+            if result.is_err() {
+                // The element the error is about, before its places are emptied.
+                crate::fault::keep(&c.vars, act.slots);
+            }
             clear(act.slots, c.lo, c.hi);
             if let Some(value) = result? {
                 out.push(value);
