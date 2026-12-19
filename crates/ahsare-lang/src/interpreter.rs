@@ -651,7 +651,7 @@ impl AhsareInterpreter {
                 };
                 Ok(Some(crate::tools::call(tool_name, &args_json)?))
             }
-            crate::lookahead::AHEAD_FN => {
+            crate::lookahead::AHEAD_FN | crate::lookahead::AFTER_FN => {
                 crate::lookahead::ahead(args);
                 Ok(Some(Value::Unit))
             }

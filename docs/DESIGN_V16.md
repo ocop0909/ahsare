@@ -4,10 +4,11 @@
 > - **Okunanlar.** Yapay zekâ için çıktığını söyleyen diller (Vera, Zero, Mog, NanoLang, ilo, MoonBit), yerleşik dillerdeki fikirler (Unison, Gleam, Roc, Pkl, Koka, Flix, Bend) ve yapay zekâ kod araçları (Aider, Serena, dil sunucularının MCP araçları, Pydantic Monty, Anthropic ve Cloudflare'in kodla araç çağırma yazıları, yeni bir dili modelin ne kadar iyi yazdığını ölçen makaleler).
 > - **Çıkan sonuç.** Modelin tanımadığı bir dilde maliyet programın uzunluğunda değil, hata düzeltme turlarında ve beklemede. Kısa sözdizimi kazandırmıyor; hızlı ve kesin geri bildirim kazandırıyor.
 > - **Yapılan.** Bir yapay zekâ betiği çoğu zaman şunu yazar: bir liste al, her elemanı için bir araç çağır. Bu çağrılar birbirini beklemek zorunda değil, ama düz bir döngüde bekler. Ahsare artık döngü başlarken yapacağı okumaları önceden görüp sekizini birden yola çıkarıyor. Betiğe tek sözcük eklenmiyor: aynı `for` döngüsü, aynı çıktı.
-> - **Ölçülen kazanç.** On üçüncü turda modellerin yazdığı on betik (bu özellik yokken yazıldılar), her çağrının 100 ms sürdüğü sunucuda: 203 çağrılık iş 20,5 saniyeden 3,5 saniyeye, on betiğin toplamı 50,9 saniyeden 12,8 saniyeye indi. Aynı işler için modellerin yazdığı Python betikleri çağrıları tek tek yapıyor: 203 çağrılık iş 22,8 saniye. Resmî MCP örnek sunucusunda birer saniyelik on iki işlem 12,0 saniyeden 2,0 saniyeye indi.
+> - **Ölçülen kazanç.** On üçüncü turda modellerin yazdığı on betik (bu özellik yokken yazıldılar), her çağrının 100 ms sürdüğü sunucuda: 203 çağrılık iş 20,5 saniyeden 3,4 saniyeye, on betiğin toplamı 50,9 saniyeden 11,1 saniyeye indi. Aynı işler için modellerin yazdığı Python betikleri çağrıları tek tek yapıyor: 203 çağrılık iş 22,8 saniye. Resmî MCP örnek sunucusunda birer saniyelik on iki işlem 12,0 saniyeden 2,0 saniyeye indi.
 > - **Neden sonuç değişmez.** Önden istenen bir cevap, aracın adı ve tam aynı parametrelerle saklanır ve yalnız o adı ve o parametreleri taşıyan çağrıya verilir. Tahmin yanlışsa bir okuma boşa gider, program başka bir şey görmez. Bir şeyi değiştiren araç gerçekten çalıştığında bekleyen bütün cevaplar atılır. Yalnız sunucunun "salt okur" dediği (ya da araç dosyasının öyle saydığı) araçlar önden istenir.
 > - **Python'da neden yok.** Python betiği de bunu yapabilir, ama modelin iş parçacığı ya da `asyncio` kodu yazması gerekir; denemedeki yedi Python betiğinin hiçbiri yazmadı. Ahsare'de dilin kendisi yapıyor, çünkü betiğin dışarıya tek kapısı `tool` ve hangi aracın okuma olduğu biliniyor.
-> - **Eksik kalan.** Parametresi bir önceki çağrının cevabından gelen okumalar (önce kaydı al, içindeki müşteri numarasıyla müşteriyi al) önden istenemiyor; `while` ile sayfa sayfa okumada yalnız sayfa numarası birer artıyorsa sonraki sayfalar tahmin ediliyor.
+> - **Cevaba bağlı okumalar.** Önce kaydı alıp içindeki müşteri numarasıyla müşteriyi alan döngüde ikinci okuma, birincinin cevabı gelir gelmez yola çıkıyor (ikinci adımda eklendi).
+> - **Eksik kalan.** Bir cevaba bağlı okuma yalnız bir adım izleniyor (cevabın cevabı değil). `while` ile sayfa sayfa okumada yalnız sayfa numarası birer artıyorsa sonraki sayfalar tahmin ediliyor.
 
 Not released yet: in `main` after 0.4.0-alpha.8.
 
@@ -51,7 +52,8 @@ What the pass follows in a loop body, all from the text of the program:
 - names set on the way (`cid = c["id"]`), and a name's first value when it changes later (`page = 1` before a `while` that pages);
 - the program's own functions, three calls deep (`for c in cs: total += paid_total(c["id"])`);
 - conditions on the way to the call: `if`, `else`, `if ..: continue`, and a comprehension's own `if`. A condition made of the element and of names set before the loop is asked in front of the loop for every element, so a loop that calls the tool for one element in ten announces only those. A condition the pass cannot ask ahead (it calls a function of the program, or reads a name the loop changes) is left out, which only widens the guess;
-- `for x in list`, `for i in a..b`, `for k, v in map`, comprehensions, loops inside loops (the inner loop announces each time it starts).
+- `for x in list`, `for i in a..b`, `for k, v in map`, comprehensions, loops inside loops (the inner loop announces each time it starts);
+- a read that follows from another read's answer for the same element (`t = tool("desk.get_ticket", {"id": x["id"]})`, then `tool("desk.get_customer", {"id": t["customer_id"]})`). The second call is announced together with the first, with the value from the answer left open, and the host sends it as soon as the first answer is in, while the loop is still busy with earlier elements. This is followed one step deep, for whole values of the answer, and only when both calls stand at the same place in the body, so that the loop reaches both or neither.
 
 **Pages.** A `while` loop that asks for page 1, then page 2, cannot be announced, because each call follows from the answer before. The host notices two reads in a row that differ by one in one whole number and nothing else, and guesses the next pages: one ahead at first, then two, then at most half the window. The guesses after the last page are wasted reads (three at most).
 
@@ -67,7 +69,7 @@ What the pass follows in a loop body, all from the text of the program:
 - **The hidden call cannot fail.** It evaluates only names that are certainly set and written-out values; indexes and keys are looked up by the built-in, which skips an element in silence. Conditions are the program's own expressions and may fail (a missing key): they sit in a guard that takes the errors `a else b` takes, is not reported by `--caught`, and leaves the loop without a guess. If the checker refuses a program because of a hidden call, the program is parsed again without the pass. The hidden statements carry no source line, so an error report shows the same names as before.
 - **Errors come at the same place.** A failed read that was sent ahead is kept as its error and raised when the loop reaches that call. A server that stops answering stops the run at the call that waits for it, as before.
 
-What does differ: a read may reach the server earlier than the program reaches it, in another order than the program's, and up to seven reads (three for pages) may reach it that the program never uses, for instance after a `break`. A server that counts or bills reads sees those. A tool that is marked as a read but changes something (a "read" that marks a message as seen) must be listed under `changes` in the tools file, as it already had to be for plan runs.
+What does differ: a read may reach the server earlier than the program reaches it, in another order than the program's, and up to seven reads (three for pages) may reach it that the program never uses, for instance after a `break`. A loop that changes something on every pass loses its first window of reads to the first change; the host then stops reading ahead for that tool for the rest of the run. A server that counts or bills reads sees those. A tool that is marked as a read but changes something (a "read" that marks a message as seen) must be listed under `changes` in the tools file, as it already had to be for plan runs.
 
 ## Measurements
 
@@ -75,12 +77,12 @@ What does differ: a read may reach the server earlier than the program reaches i
 
 | Task | Python scripts | Ahsare, one call at a time | Ahsare, read-ahead |
 | :--- | :--- | :--- | :--- |
-| quarter | 22.79 (225) | 20.53 (203) | 3.47 (206) |
-| kitchen | 5.72 (56), 5.61 (55) | 5.29 (52), 5.29 (52), 5.29 (52) | 1.15 (53), 1.16 (53), 1.05 (53) |
-| top | 4.00 (39), 2.79 (27) | 2.87 (28), 1.05 (10), 1.05 (10) | 0.54 (28), 0.44 (12), 0.44 (13) |
-| close | 1.77 (17), 0.56 (5) | 1.45 (14), 2.56 (25), 5.49 (54) | 0.84 (16), 0.64 (26), 3.07 (56) |
+| quarter | 22.82 (225) | 20.54 (203) | 3.40 (206) |
+| kitchen | 5.71 (56), 5.61 (55) | 5.29 (52), 5.30 (52), 5.29 (52) | 1.15 (53), 1.15 (53), 1.05 (53) |
+| top | 4.01 (39), 2.78 (27) | 2.87 (28), 1.04 (10), 1.04 (10) | 0.54 (28), 0.44 (13), 0.44 (13) |
+| close | 1.77 (17), 0.56 (5) | 1.45 (14), 2.56 (25), 5.49 (54) | 0.84 (16), 0.64 (26), 1.45 (56) |
 
-All ten scripts print the same with and without read-ahead. Their sum goes from 50.9 s to 12.8 s (4.0 times); the least gain is 1.7 times. The weakest row, the third `close` script, asks for a ticket and then for the customer named in the ticket's answer: the second read depends on the first, and such reads are not announced (see Not done). The Python scripts make their calls one at a time, like Ahsare without read-ahead; a model could write concurrent Python, and none did. The numbers are for this server and this delay: with calls that take a millisecond there is nothing to gain, and a server that answers one call at a time gains nothing either.
+All ten scripts print the same with and without read-ahead. Their sum goes from 50.9 s to 11.1 s (4.6 times); the least gain is 1.7 times. The third `close` script asks for a ticket and then for the customer named in the ticket's answer; before reads that follow from an answer were added it took 3.07 s. The Python scripts make their calls one at a time, like Ahsare without read-ahead; a model could write concurrent Python, and none did. The numbers are for this server and this delay: with calls that take a millisecond there is nothing to gain, and a server that answers one call at a time gains nothing either.
 
 **A real server.** The MCP project's own reference server (`@modelcontextprotocol/server-everything`, built on the official TypeScript SDK) has a tool that takes a given number of seconds. Twelve calls of one second in a plain `for` loop: 12.0 s one at a time, 2.0 s with read-ahead. Sixty file reads through the reference filesystem server: the same output both ways, no gain (each read takes well under a millisecond).
 
@@ -88,13 +90,13 @@ All ten scripts print the same with and without read-ahead. Their sum goes from 
 
 ## Checks
 
-- Language crate: 309 tests (11 new in `v16_tests.rs`), with the native tests on. Command: 5 new tests in `tests/read_ahead_cli.rs` against the demo server with a delay and a log (several calls in the works at once, same output and same plan as one call at a time, a change throws away what was read before it, the call limit, a loop that ends early, the gateway), and one for page guessing.
-- 300 random tool scripts (loops, conditions, helper functions, early ends, failing calls, changes between reads) run one call at a time and with read-ahead, changes carried out, and 120 of them again against a server with a delay: output, error report, exit status and call count the same in all; every call the serial run made was made. The generator found one fault on the way (an answer that arrived before the call waited for it was dropped), fixed.
+- Language crate: 311 tests (13 new in `v16_tests.rs`), with the native tests on. Command: 7 new tests in `tests/read_ahead_cli.rs` against the demo server with a delay and a log (several calls in the works at once, same output and same plan as one call at a time, a change throws away what was read before it, the call limit, a loop that ends early, the gateway), and one for page guessing.
+- 300 random tool scripts (loops, conditions, helper functions, early ends, failing calls, changes between reads) run one call at a time and with read-ahead, changes carried out, and 120 of them again against a server with a delay: output, error report, exit status and call count the same in all; every call the serial run made was made. A second set of 300 with reads that follow from answers, 150 of them again with a delay: the same. The generator found one fault on the way (an answer that arrived before the call waited for it was dropped), fixed.
 - Programs without tools do not take the new path (the pass runs only when a host asks). Old build against new, error reports in the old form: 81 repository programs, 1000 random programs and 3708 edge programs, 0 different. Instructions of the eleven loop programs, new over old: 1.0000 on ten and 0.9905 on the eleventh (callgrind).
 
 ## Not done
 
-- **Reads that depend on a read.** `t = tool("get_ticket", ..)` then `tool("get_customer", {"id": t["customer_id"]})`: the second call could be sent as soon as the first answer arrives. This is the largest gap seen in the ten scripts.
+- **Longer chains.** A read that follows from an answer is followed one step; an answer of an answer is not, and neither is a value that is only part of a text (`"order-{t["id"]}"`).
 - **Cursor pages.** Pages named by a token from the last answer cannot be guessed.
 - **HTTP servers**, as before; and a server that answers one call at a time gains nothing.
 - **A trial with models.** The scripts measured are the ones models wrote before; no new sessions were run, because the feature asks nothing of the model.
@@ -102,13 +104,12 @@ All ten scripts print the same with and without read-ahead. Their sum goes from 
 
 ## Next candidates, ranked
 
-1. Reads that depend on a read (above), and the result of a planned change.
-2. Record and replay of tool calls (`run --record`, `--replay`): rework a script with no live calls, and tests with fixed answers.
-3. Function values with `|>` and `_` capture, default and named arguments, `match` with a check that every case is handled: the known gaps that make a model's Python habits fail.
-4. `example f(x) == ?` filled in by `ahsare test --update`, and `dbg`.
-5. Fixes a tool can apply in one step (`ahsare fix`, replacement spans in `check --json`), and offline search of the reference and examples (`ahsare doc <words>`).
-6. Lists of records printed as a table (header once, a row per line) where a model reads tool results.
-7. Pause and resume of a script at a tool call (a change waits for a person, the script goes on later).
+1. Record and replay of tool calls (`run --record`, `--replay`): rework a script with no live calls, and tests with fixed answers.
+2. Function values with `|>` and `_` capture, default and named arguments, `match` with a check that every case is handled: the known gaps that make a model's Python habits fail.
+3. `example f(x) == ?` filled in by `ahsare test --update`, and `dbg`.
+4. Fixes a tool can apply in one step (`ahsare fix`, replacement spans in `check --json`), and offline search of the reference and examples (`ahsare doc <words>`).
+5. Lists of records printed as a table (header once, a row per line) where a model reads tool results.
+6. Pause and resume of a script at a tool call (a change waits for a person, the script goes on later).
 
 ## Sources
 

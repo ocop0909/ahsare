@@ -31,8 +31,12 @@ fn run(src: &str, listen: bool) -> (Vec<String>, Option<String>, Vec<String>, He
     }
     if listen {
         let heard = heard.clone();
-        set_tool_lookahead(Some(Box::new(move |name, list| {
-            heard.borrow_mut().push((name.to_string(), list));
+        set_tool_lookahead(Some(Box::new(move |name, list, after| {
+            let name = match after {
+                Some((first, firsts)) => format!("{name} after {first} {}", firsts.join(" ")),
+                None => name.to_string(),
+            };
+            heard.borrow_mut().push((name, list));
         })));
     }
     let run = run_source(src);
@@ -243,7 +247,7 @@ fn an_error_on_the_loops_line_shows_the_same_names() {
     let src = "cfg = {\"st\": \"paid\"}\nm = {\"a\": 1}\nfor c in m[\"cs\"]:\n    tool(\"shop.orders\", {\"customer\": c[\"id\"], \"status\": cfg[\"st\"]})\n";
     let report = |listen: bool| {
         if listen {
-            set_tool_lookahead(Some(Box::new(|_, _| {})));
+            set_tool_lookahead(Some(Box::new(|_, _, _| {})));
         }
         let run = run_source(src);
         set_tool_lookahead(None);
@@ -260,4 +264,61 @@ fn an_error_on_the_loops_line_shows_the_same_names() {
     };
     assert_eq!(report(true), report(false));
     assert_eq!(report(true).1, Some(3));
+}
+
+#[test]
+fn a_call_that_follows_from_an_answer_is_announced_with_the_call_it_follows() {
+    // The ticket's answer names the customer the next call asks for.
+    let heard = announced(&format!(
+        "{HEAD}for c in cs:\n    t = tool(\"shop.ticket\", {{\"id\": c[\"id\"]}}) else ()\n    who = t[\"args\"][\"id\"]\n    cu = tool(\"shop.customer\", {{\"id\": who, \"city\": c[\"city\"], \"deep\": [t[\"items\"][0]]}})\n"
+    ));
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert_eq!(heard[0].0, "shop.ticket");
+    assert_eq!(
+        heard[1].0,
+        r#"shop.customer after shop.ticket {"id":"C1"} {"id":"C2"} {"id":"C3"}"#
+    );
+    assert_eq!(
+        heard[1].1[1],
+        r#"{"city":"Bursa","deep":[{"$answer":["items",0]}],"id":{"$answer":["args","id"]}}"#
+    );
+
+    // Keys taken where the answer is named, and a condition both calls stand under.
+    let heard = announced(&format!(
+        "{HEAD}for c in cs:\n    if c[\"city\"] == \"Izmir\":\n        who = tool(\"shop.ticket\", {{\"id\": c[\"id\"]}})[\"args\"]\n        tool(\"shop.customer\", {{\"id\": who[\"id\"]}})\n"
+    ));
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert_eq!(
+        heard[1],
+        (
+            r#"shop.customer after shop.ticket {"id":"C1"} {"id":"C3"}"#.to_string(),
+            vec![r#"{"id":{"$answer":["args","id"]}}"#.to_string(); 2]
+        )
+    );
+}
+
+#[test]
+fn a_call_the_loop_may_not_reach_after_the_first_is_not_announced() {
+    for rest in [
+        // Under a condition of its own.
+        "    if t[\"items\"].len > 5:\n        tool(\"shop.customer\", {\"id\": t[\"args\"][\"id\"]})\n",
+        // After a line that may leave the pass.
+        "    if t[\"items\"].len > 5:\n        continue\n    tool(\"shop.customer\", {\"id\": t[\"args\"][\"id\"]})\n",
+        // Part of a text, which the host cannot put together.
+        "    tool(\"shop.customer\", {\"id\": \"x-{t[\"args\"][\"id\"]}\"})\n",
+        // An answer of an answer.
+        "    u = tool(\"shop.customer\", {\"id\": t[\"args\"][\"id\"]})\n    tool(\"shop.city\", {\"name\": u[\"tool\"]})\n",
+    ] {
+        let src = format!("{HEAD}for c in cs:\n    t = tool(\"shop.ticket\", {{\"id\": c[\"id\"]}})\n{rest}");
+        let heard = announced(&src);
+        let after: Vec<&String> = heard
+            .iter()
+            .map(|h| &h.0)
+            .filter(|name| name.contains(" after ") && !name.starts_with("shop.customer after"))
+            .collect();
+        assert!(after.is_empty(), "{src}: {heard:?}");
+        let direct = heard.iter().filter(|h| h.0.contains(" after ")).count();
+        // Only the last body has a call that follows directly (`shop.customer`).
+        assert_eq!(direct, usize::from(rest.contains("u = tool")), "{src}: {heard:?}");
+    }
 }

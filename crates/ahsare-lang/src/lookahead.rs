@@ -43,7 +43,20 @@ const MAX_INLINE_DEPTH: usize = 3;
 /// Receives the calls a loop is about to make: the tool's name as the program wrote it and
 /// the arguments of each call as the text of a JSON object, in the loop's order. It is a
 /// hint: the host may ignore it, and it answers nothing.
-pub type ToolAheadHost = Box<dyn FnMut(&str, Vec<String>)>;
+///
+/// The third argument is given for calls that follow from the answer of another call the
+/// loop makes for the same element (`t = tool("get_ticket", ..)`, then
+/// `tool("get_customer", {"id": t["customer_id"]})`): that other tool's name and its
+/// arguments, one for each call. In the arguments of such a call, a value that comes from
+/// the answer is written `{"$answer": ["customer_id"]}`: the keys that lead to it.
+pub type ToolAheadHost = Box<dyn FnMut(&str, Vec<String>, Option<(&str, Vec<String>)>)>;
+
+/// The key that marks a value taken from another call's answer (see [`ToolAheadHost`]).
+pub const ANSWER_KEY: &str = "$answer";
+
+/// The hidden built-in for a call that follows from another call's answer:
+/// `__tool_after("server.tool", elements, arguments, wanted, "server.first", its arguments)`.
+pub(crate) const AFTER_FN: &str = "__tool_after";
 
 thread_local! {
     static HOST: RefCell<Option<ToolAheadHost>> = const { RefCell::new(None) };
@@ -82,12 +95,17 @@ pub(crate) fn without<T>(f: impl FnOnce() -> T) -> T {
 
 /// `__tool_ahead(name, elements, arguments, wanted)`: works out the arguments of each call
 /// and hands them to the host. `wanted` is `()` or one Bool per element: whether the loop
-/// reaches the call for that element. Never fails and answers `()`.
+/// reaches the call for that element. `__tool_after` has two more arguments: the tool whose
+/// answer the call follows from, and that tool's arguments. Never fails and answers `()`.
 #[cold]
 #[inline(never)]
 pub(crate) fn ahead(args: &[Value]) {
-    let [Value::Str(name), elements, template, wanted] = args else {
-        return;
+    let (name, elements, template, wanted, first) = match args {
+        [Value::Str(name), elements, template, wanted] => (name, elements, template, wanted, None),
+        [Value::Str(name), elements, template, wanted, Value::Str(first), first_args] => {
+            (name, elements, template, wanted, Some((first, first_args)))
+        }
+        _ => return,
     };
     let Some(elements) = elements_of(elements) else {
         return;
@@ -98,17 +116,26 @@ pub(crate) fn ahead(args: &[Value]) {
         // A list of another length was cut short or is no list of flags: nothing is known.
         _ => return,
     };
+    let json_of = |template: &Value, element: &Value| match build(template, Some(element)) {
+        Some(map @ Value::Map(_)) => crate::interpreter::json_encode_value(&map).ok(),
+        _ => None,
+    };
     let mut calls = Vec::new();
+    let mut firsts = Vec::new();
     for (i, element) in elements.iter().enumerate() {
         if wanted.is_some_and(|flags| flags[i] == Value::Bool(false)) {
             continue;
         }
-        let Some(map @ Value::Map(_)) = build(template, Some(element)) else {
+        let Some(json) = json_of(template, element) else {
             continue;
         };
-        if let Ok(json) = crate::interpreter::json_encode_value(&map) {
-            calls.push(json);
+        if let Some((_, first_args)) = first {
+            let Some(first_json) = json_of(first_args, element) else {
+                continue;
+            };
+            firsts.push(first_json);
         }
+        calls.push(json);
     }
     if calls.is_empty() {
         return;
@@ -117,7 +144,7 @@ pub(crate) fn ahead(args: &[Value]) {
     let Some(mut host) = HOST.with(|h| h.borrow_mut().take()) else {
         return;
     };
-    host(name, calls);
+    host(name, calls, first.map(|(tool, _)| (tool.as_str(), firsts)));
     HOST.with(|h| {
         let mut slot = h.borrow_mut();
         if slot.is_none() {
@@ -178,6 +205,12 @@ fn build(node: &Value, element: Option<&Value>) -> Option<Value> {
         "c" => rest.first().cloned(),
         // A path from the loop's element: `o["id"]` is `["p", "id"]`.
         "p" => walk(element?.clone(), rest),
+        // A value of another call's answer, left for the host: `{"$answer": [keys]}`.
+        "a" => {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert(ANSWER_KEY.to_string(), Value::list(rest.to_vec()));
+            Some(Value::Map(std::sync::Arc::new(map)))
+        }
         // A path from a name set before the loop: `cfg["region"]` is `["g", cfg, "region"]`.
         "g" => walk(rest.first()?.clone(), &rest[1..]),
         // A map: keys and nodes in turn.
@@ -239,6 +272,8 @@ enum T {
     Elem(Vec<Expr>),
     /// A name that is set before the loop, followed through keys.
     Name(String, Vec<Expr>),
+    /// The answer of the loop's call number `.0` for the same element, followed through keys.
+    Answer(usize, Vec<Expr>),
     Map(Vec<(String, T)>),
     List(Vec<T>),
     Text(Vec<T>),
@@ -248,7 +283,7 @@ enum T {
 impl T {
     fn uses_element(&self) -> bool {
         match self {
-            T::Elem(_) => true,
+            T::Elem(_) | T::Answer(..) => true,
             T::Lit(_) | T::Name(..) => false,
             T::Map(pairs) => pairs.iter().any(|(_, t)| t.uses_element()),
             T::List(items) | T::Text(items) => items.iter().any(T::uses_element),
@@ -276,7 +311,22 @@ impl T {
                 right: Box::new(Expr::IntLit(*n, line)),
                 line,
             }),
-            T::Map(_) | T::List(_) | T::Text(_) => None,
+            T::Map(_) | T::List(_) | T::Text(_) | T::Answer(..) => None,
+        }
+    }
+
+    /// Adds to `out` the calls whose answers this value needs.
+    fn answers(&self, out: &mut Vec<usize>) {
+        match self {
+            T::Answer(call, _) => {
+                if !out.contains(call) {
+                    out.push(*call);
+                }
+            }
+            T::Lit(_) | T::Elem(_) | T::Name(..) => {}
+            T::Map(pairs) => pairs.iter().for_each(|(_, t)| t.answers(out)),
+            T::List(items) | T::Text(items) => items.iter().for_each(|t| t.answers(out)),
+            T::Plus(inner, _) => inner.answers(out),
         }
     }
 
@@ -290,6 +340,7 @@ impl T {
         match self {
             T::Lit(e) => tagged("c", vec![e.clone()]),
             T::Elem(keys) => tagged("p", keys.clone()),
+            T::Answer(_, keys) => tagged("a", keys.clone()),
             T::Name(name, keys) => {
                 let mut rest = vec![Expr::Var(name.clone(), line)];
                 rest.extend(keys.iter().cloned());
@@ -325,6 +376,10 @@ struct Found {
     tool: String,
     args: T,
     when: Option<Vec<Expr>>,
+    /// The call whose answer the arguments need, for a call that follows from one.
+    after: Option<usize>,
+    /// Where in the body the call stands (see [`Pass::place`]).
+    place: (usize, usize),
 }
 
 struct Pass<'a> {
@@ -340,6 +395,11 @@ struct Pass<'a> {
     /// element and names set before the loop. A condition the pass cannot write so is left
     /// out, which only makes the guess wider.
     when: Vec<Expr>,
+    /// The block being scanned and how many of its `if ..: continue` lines are passed. A
+    /// call that follows from another call's answer is announced only when both stand at
+    /// the same place: then the loop reaches both or neither.
+    place: (usize, usize),
+    blocks: usize,
 }
 
 /// Writes the hidden calls into `program`. Does nothing unless a host asked for them.
@@ -445,6 +505,11 @@ fn hidden_calls(
     elements: &Expr,
     line: usize,
 ) -> Vec<Stmt> {
+    // What a call that follows from another call's answer says about that call.
+    let firsts: Vec<(String, Expr)> = found
+        .iter()
+        .map(|f| (f.tool.clone(), f.args.emit(line)))
+        .collect();
     found
         .into_iter()
         .map(|f| {
@@ -453,15 +518,24 @@ fn hidden_calls(
                 _ => None,
             };
             let guarded = wanted.is_some();
+            let mut args = vec![
+                Expr::StrLit(f.tool, line),
+                elements.clone(),
+                f.args.emit(line),
+                wanted.unwrap_or(Expr::UnitLit(line)),
+            ];
+            let name = match f.after.and_then(|i| firsts.get(i)) {
+                Some((first, first_args)) => {
+                    args.push(Expr::StrLit(first.clone(), line));
+                    args.push(first_args.clone());
+                    AFTER_FN
+                }
+                None => AHEAD_FN,
+            };
             let call = Stmt::Expr {
                 expr: Expr::Call {
-                    name: AHEAD_FN.to_string(),
-                    args: vec![
-                        Expr::StrLit(f.tool, line),
-                        elements.clone(),
-                        f.args.emit(line),
-                        wanted.unwrap_or(Expr::UnitLit(line)),
-                    ],
+                    name: name.to_string(),
+                    args,
                     line,
                 },
                 line,
@@ -585,6 +659,8 @@ fn for_loop(
         found: Vec::new(),
         element: var,
         when: Vec::new(),
+        place: (0, 0),
+        blocks: 0,
     };
     pass.stmts(body, &mut env);
     hidden_calls(pass.found, Some(var), iter, &elements, line)
@@ -647,6 +723,8 @@ fn comprehensions(
                 found: Vec::new(),
                 element: element.unwrap_or(""),
                 when: Vec::new(),
+                place: (0, 0),
+                blocks: 0,
             };
             if let Some(c) = cond {
                 pass.expr(c, &env);
@@ -725,6 +803,10 @@ fn to_t(e: &Expr, env: &Env) -> Option<T> {
                     keys.push(key);
                     Some(T::Name(name, keys))
                 }
+                T::Answer(call, mut keys) => {
+                    keys.push(key);
+                    Some(T::Answer(call, keys))
+                }
                 _ => None,
             }
         }
@@ -733,7 +815,11 @@ fn to_t(e: &Expr, env: &Env) -> Option<T> {
             to_t(&args[0], env)
         }
         Expr::Call { name, args, .. } if name == "str" && args.len() == 1 => {
-            Some(T::Text(vec![to_t(&args[0], env)?]))
+            match to_t(&args[0], env)? {
+                // The host fills in whole values of an answer, not parts of a text.
+                T::Answer(..) => None,
+                t => Some(T::Text(vec![t])),
+            }
         }
         Expr::MapLit(pairs, _) => pairs
             .iter()
@@ -752,7 +838,10 @@ fn to_t(e: &Expr, env: &Env) -> Option<T> {
             .iter()
             .map(|p| match p {
                 InterpPart::Lit(text) => Some(T::Lit(Expr::StrLit(text.clone(), *line))),
-                InterpPart::Expr(x) => to_t(x, env),
+                InterpPart::Expr(x) => match to_t(x, env)? {
+                    T::Answer(..) => None,
+                    t => Some(t),
+                },
             })
             .collect::<Option<Vec<_>>>()
             .map(T::Text),
@@ -771,6 +860,7 @@ fn to_t(e: &Expr, env: &Env) -> Option<T> {
                 n.checked_neg()?
             };
             match to_t(left, env)? {
+                T::Plus(inner, _) if matches!(*inner, T::Answer(..)) => None,
                 t @ (T::Elem(_) | T::Name(..) | T::Plus(..)) => Some(T::Plus(Box::new(t), n)),
                 _ => None,
             }
@@ -861,11 +951,14 @@ impl Pass<'_> {
     /// inside a `while` is its meaning on the first pass: a guess, as everything here is.
     fn stmts(&mut self, stmts: &[Stmt], env: &mut Env) {
         let depth = self.when.len();
+        let outer = self.place;
+        self.blocks += 1;
+        self.place = (self.blocks, 0);
         for s in stmts {
             match s {
                 Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
                     self.expr(value, env);
-                    let meaning = to_t(value, env);
+                    let meaning = to_t(value, env).or_else(|| self.answer_of(value, env));
                     env.vars.insert(name.clone(), meaning);
                 }
                 Stmt::CompoundAssign { name, value, .. } => {
@@ -917,6 +1010,11 @@ impl Pass<'_> {
                             _ => {}
                         }
                     }
+                    // What follows a branch that leaves is not reached by every element
+                    // that reached what stands before it.
+                    if leaves(then_body) || leaves(else_body) {
+                        self.place.1 += 1;
+                    }
                 }
                 Stmt::While { cond, body, .. } => {
                     self.expr(cond, env);
@@ -944,6 +1042,7 @@ impl Pass<'_> {
             }
         }
         self.when.truncate(depth);
+        self.place = outer;
     }
 
     /// `e` written with the loop's element and names set before the loop, when it is a
@@ -1051,23 +1150,85 @@ impl Pass<'_> {
         }
     }
 
-    fn note(&mut self, tool: &str, args: T) {
-        if let Some(same) = self
+    /// Notes a call the loop makes and answers its number among the calls noted.
+    fn note(&mut self, tool: &str, args: T) -> Option<usize> {
+        // A call whose arguments need an answer follows from exactly one call that needs
+        // none itself and stands at the same place in the body.
+        let mut needs = Vec::new();
+        args.answers(&mut needs);
+        let after = match needs.as_slice() {
+            [] => None,
+            [one] => {
+                let first = self.found.get(*one)?;
+                if first.after.is_some() || first.place != self.place {
+                    return None;
+                }
+                Some(*one)
+            }
+            _ => return None,
+        };
+        if let Some(at) = self
             .found
-            .iter_mut()
-            .find(|f| f.tool == tool && f.args == args)
+            .iter()
+            .position(|f| f.tool == tool && f.args == args)
         {
             // Reached on two ways: every element counts.
-            if same.when.as_ref() != Some(&self.when) {
-                same.when = None;
+            if self.found[at].when.as_ref() != Some(&self.when) {
+                self.found[at].when = None;
             }
-        } else if self.found.len() < MAX_PER_LOOP {
-            self.found.push(Found {
-                tool: tool.to_string(),
-                args,
-                when: Some(self.when.clone()),
-            });
+            return Some(at);
         }
+        if self.found.len() >= MAX_PER_LOOP {
+            return None;
+        }
+        self.found.push(Found {
+            tool: tool.to_string(),
+            args,
+            when: Some(self.when.clone()),
+            after,
+            place: self.place,
+        });
+        Some(self.found.len() - 1)
+    }
+
+    /// When `value` is a tool call the loop was noted to make, or keys of its answer
+    /// (`tool(..)["customer"]`, with or without `else`): what a name set to it means.
+    fn answer_of(&mut self, value: &Expr, env: &Env) -> Option<T> {
+        let mut keys = Vec::new();
+        let mut at = value;
+        loop {
+            match at {
+                Expr::Index { target, index, .. } => {
+                    match &**index {
+                        Expr::StrLit(..) => keys.push((**index).clone()),
+                        Expr::IntLit(n, _) if *n >= 0 => keys.push((**index).clone()),
+                        _ => return None,
+                    }
+                    at = target;
+                }
+                Expr::Call { name, args, .. } if name == ELSE_MARK && args.len() == 2 => {
+                    at = &args[0];
+                }
+                _ => break,
+            }
+        }
+        let Expr::Call { name, args, .. } = at else {
+            return None;
+        };
+        let (true, Some(Expr::StrLit(tool, _)), Some(given)) =
+            (name == "tool", args.first(), args.get(1))
+        else {
+            return None;
+        };
+        let t @ T::Map(_) = to_t(given, env)? else {
+            return None;
+        };
+        if !t.uses_element() {
+            return None;
+        }
+        let call = self.note(tool, t)?;
+        keys.reverse();
+        Some(T::Answer(call, keys))
     }
 
     /// Notes the tool calls in `e`, also those of the program's own functions it calls.
@@ -1079,7 +1240,7 @@ impl Pass<'_> {
                     {
                         if let Some(t @ T::Map(_)) = to_t(given, env) {
                             if t.uses_element() {
-                                self.note(tool, t);
+                                let _ = self.note(tool, t);
                             }
                         }
                     }

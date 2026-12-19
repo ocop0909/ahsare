@@ -160,6 +160,19 @@ pub struct ToolSet {
     unused: usize,
     /// The arguments of the last read of each tool that no loop announced.
     last_read: HashMap<String, J>,
+    /// Reads that follow from the answer of an announced read, by that read's tool and
+    /// arguments: sent as soon as the answer is in.
+    followers: HashMap<(String, String), Vec<Follow>>,
+    /// Tools whose announced reads a change cut short in this run: their loop changes
+    /// something on every pass, so reading ahead in it only wastes reads.
+    cut_short: HashSet<String>,
+}
+
+/// One read that follows from another read's answer: its tool and its arguments, in which a
+/// value of the answer is written `{"$answer": [keys]}`.
+struct Follow {
+    tool: Tool,
+    template: J,
 }
 
 /// One announced read that is not sent yet.
@@ -187,6 +200,9 @@ struct Batch {
     /// whole window; pages that were only guessed from two calls start at one and double
     /// each time a guess is taken.
     cap: usize,
+    /// Whether these reads follow from answers: they are sent in the order the answers
+    /// come in, so one that was sent earlier is not one the loop has passed.
+    follows: bool,
 }
 
 fn glob(pattern: &str, text: &str) -> bool {
@@ -369,6 +385,8 @@ impl ToolSet {
             peak: 0,
             unused: 0,
             last_read: HashMap::new(),
+            followers: HashMap::new(),
+            cut_short: HashSet::new(),
         })
     }
 
@@ -388,6 +406,7 @@ impl ToolSet {
         self.peak = 0;
         self.unused = 0;
         self.last_read.clear();
+        self.cut_short.clear();
     }
 
     /// How many approved changes an apply run has not made.
@@ -664,6 +683,11 @@ impl ToolSet {
         }
         if !tool.read_only {
             // What was read ahead was read before this change: none of it is given out.
+            for (name, batch) in &self.ahead {
+                if batch.cap == usize::MAX && !(batch.queue.is_empty() && batch.flying.is_empty()) {
+                    self.cut_short.insert(name.clone());
+                }
+            }
             self.forget_ahead();
         }
         let answer = self.ask(&tool, &args);
@@ -699,14 +723,22 @@ impl ToolSet {
     /// A program says which reads a loop is about to make: `name` with each of `calls` (the
     /// text of a JSON object), in the loop's order. Nothing is sent before the program makes
     /// the first of them, and nothing here can fail a run.
-    pub fn announce(&mut self, name: &str, calls: &[String]) {
+    ///
+    /// With `after`, the calls follow from the answers of another tool's calls (its name and
+    /// its arguments, one for each call): each is kept until that answer is in.
+    pub fn announce(&mut self, name: &str, calls: &[String], after: Option<(&str, &[String])>) {
         if self.limits.parallel <= 1 {
             return;
         }
         let Ok(tool) = self.resolve(name) else {
             return;
         };
-        if !tool.read_only || self.window(&tool) <= 1 {
+        if !tool.read_only || self.window(&tool) <= 1 || self.cut_short.contains(&tool.full_name())
+        {
+            return;
+        }
+        if let Some((first, first_calls)) = after {
+            self.announce_after(tool, calls, first, first_calls);
             return;
         }
         let full = tool.full_name();
@@ -750,8 +782,145 @@ impl ToolSet {
                 flying: HashMap::new(),
                 touched: self.calls,
                 cap: usize::MAX,
+                follows: false,
             },
         );
+    }
+
+    fn announce_after(
+        &mut self,
+        tool: Tool,
+        calls: &[String],
+        first: &str,
+        first_calls: &[String],
+    ) {
+        let Ok(first) = self.resolve(first) else {
+            return;
+        };
+        if !first.read_only || calls.len() != first_calls.len() {
+            return;
+        }
+        let first = first.full_name();
+        // A loop that starts again announces again.
+        let full = tool.full_name();
+        self.followers.retain(|(of, _), list| {
+            *of != first || list.iter().all(|f| f.tool.full_name() != full)
+        });
+        for (text, first_text) in calls.iter().zip(first_calls).take(MAX_ANNOUNCED) {
+            let (Ok(template), Ok(first_args)) = (
+                serde_json::from_str::<J>(text),
+                serde_json::from_str::<J>(first_text),
+            ) else {
+                continue;
+            };
+            let Some(object) = template.as_object() else {
+                continue;
+            };
+            // What comes from the answer has no kind yet.
+            let given: Vec<(String, ArgKind)> = object
+                .iter()
+                .map(|(k, v)| {
+                    let kind = if v.get(ahsare_lang::ANSWER_KEY).is_some() {
+                        ArgKind::Other
+                    } else {
+                        kind_of_json(v)
+                    };
+                    (k.clone(), kind)
+                })
+                .collect();
+            if !arg_problems(&tool, &given).is_empty() {
+                continue;
+            }
+            self.followers
+                .entry((first.clone(), first_args.to_string()))
+                .or_default()
+                .push(Follow {
+                    tool: tool.clone(),
+                    template,
+                });
+        }
+    }
+
+    /// Sends the reads that follow from answers that are in and not taken yet.
+    fn send_followers(&mut self) {
+        if self.followers.is_empty() {
+            return;
+        }
+        for client in self.clients.values_mut() {
+            client.poll();
+        }
+        // The answers that are in, oldest request first.
+        let mut ready: Vec<(u64, String, String, J)> = Vec::new();
+        for (full, batch) in &self.ahead {
+            let Some(client) = self.clients.get(&batch.tool.server) else {
+                continue;
+            };
+            for (key, flying) in &batch.flying {
+                if !self.followers.contains_key(&(full.clone(), key.clone())) {
+                    continue;
+                }
+                if let Some(Ok(result)) = client.early.get(&flying.id) {
+                    ready.push((flying.seq, full.clone(), key.clone(), result.clone()));
+                }
+            }
+        }
+        ready.sort_by_key(|r| r.0);
+        let timeout = self.limits.call_timeout;
+        for (_, full, key, result) in ready {
+            let Some(follows) = self.followers.remove(&(full, key)) else {
+                continue;
+            };
+            let Some(answer) = result_json(&result)
+                .ok()
+                .and_then(|text| serde_json::from_str::<J>(&text).ok())
+            else {
+                continue;
+            };
+            for follow in follows {
+                let Some(args) = fill(&follow.template, &answer) else {
+                    continue;
+                };
+                let window = self.window(&follow.tool);
+                let in_flight: usize = self.ahead.values().map(|b| b.flying.len()).sum();
+                let room = self.limits.max_calls.saturating_sub(self.calls) > in_flight;
+                let name = follow.tool.full_name();
+                let key = args.to_string();
+                let calls = self.calls;
+                let batch = self.ahead.entry(name).or_insert_with(|| Batch {
+                    tool: follow.tool.clone(),
+                    queue: VecDeque::new(),
+                    flying: HashMap::new(),
+                    touched: calls,
+                    cap: usize::MAX,
+                    follows: true,
+                });
+                if batch.flying.contains_key(&key) || batch.queue.iter().any(|g| g.key == key) {
+                    continue;
+                }
+                let Some(client) = self.clients.get_mut(&follow.tool.server) else {
+                    continue;
+                };
+                if !room || client.wanted.len() + 1 >= window {
+                    // No room now: it goes out when the loop takes one of its kind.
+                    batch.queue.push_back(Guess { key, args });
+                    continue;
+                }
+                let params = json!({ "name": follow.tool.name, "arguments": args });
+                let Ok(id) = client.post("tools/call", params) else {
+                    continue;
+                };
+                client.wanted.insert(id);
+                self.ahead_seq += 1;
+                batch.flying.insert(
+                    key,
+                    Flying {
+                        id,
+                        seq: self.ahead_seq,
+                        deadline: Instant::now() + timeout,
+                    },
+                );
+            }
+        }
     }
 
     /// Gives up the announced reads of one tool: answers that wait are thrown away.
@@ -770,6 +939,7 @@ impl ToolSet {
 
     /// Gives up every announced read.
     fn forget_ahead(&mut self) {
+        self.followers.clear();
         let names: Vec<String> = self.ahead.keys().cloned().collect();
         for full in names {
             self.forget_batch(&full);
@@ -784,6 +954,11 @@ impl ToolSet {
         let params = |name: &str, args: &J| json!({ "name": name, "arguments": args });
         let full = tool.full_name();
         let window = self.window(tool);
+        if !self.followers.is_empty() {
+            self.send_followers();
+            // The program makes this call now: what follows from it, it asks for itself.
+            self.followers.remove(&(full.clone(), args.to_string()));
+        }
         // A loop that ended early leaves reads nobody will take: they are given up once
         // the program has gone on for a while without them.
         let idle = 2 * self.limits.parallel + 8;
@@ -833,6 +1008,7 @@ impl ToolSet {
                     flying: HashMap::new(),
                     touched: self.calls,
                     cap: 1,
+                    follows: false,
                 },
             );
         }
@@ -868,7 +1044,7 @@ impl ToolSet {
         let stale: Vec<String> = batch
             .flying
             .iter()
-            .filter(|(_, f)| f.seq < older_than)
+            .filter(|(_, f)| f.seq < older_than && !batch.follows)
             .map(|(k, _)| k.clone())
             .collect();
         let mut gone = 0;
@@ -989,6 +1165,36 @@ const MAX_PARALLEL: usize = 32;
 const MAX_ANNOUNCED: usize = 4096;
 /// Most loops that read ahead at the same time.
 const MAX_BATCHES: usize = 8;
+
+/// `template` with every `{"$answer": [keys]}` replaced by the value those keys lead to in
+/// `answer`; `None` when the answer has no such value.
+fn fill(template: &J, answer: &J) -> Option<J> {
+    match template {
+        J::Object(map) => {
+            if let (1, Some(J::Array(keys))) = (map.len(), map.get(ahsare_lang::ANSWER_KEY)) {
+                let mut at = answer;
+                for key in keys {
+                    at = match key {
+                        J::String(k) => at.get(k.as_str())?,
+                        J::Number(n) => at.get(usize::try_from(n.as_u64()?).ok()?)?,
+                        _ => return None,
+                    };
+                }
+                return Some(at.clone());
+            }
+            map.iter()
+                .map(|(k, v)| Some((k.clone(), fill(v, answer)?)))
+                .collect::<Option<Map<String, J>>>()
+                .map(J::Object)
+        }
+        J::Array(items) => items
+            .iter()
+            .map(|v| fill(v, answer))
+            .collect::<Option<Vec<J>>>()
+            .map(J::Array),
+        other => Some(other.clone()),
+    }
+}
 
 /// How many pages after the last one asked for are guessed at most.
 const MAX_PAGES: i64 = 64;

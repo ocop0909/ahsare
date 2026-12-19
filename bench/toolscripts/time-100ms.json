@@ -21,7 +21,7 @@
    "script": "close-A3.ahs",
    "one_at_a_time_s": 5.49,
    "one_at_a_time_calls": 54,
-   "read_ahead_s": 3.07,
+   "read_ahead_s": 1.45,
    "read_ahead_calls": 56,
    "same_output": true
   },
@@ -45,9 +45,9 @@
   },
   {
    "script": "kitchen-A2.ahs",
-   "one_at_a_time_s": 5.29,
+   "one_at_a_time_s": 5.3,
    "one_at_a_time_calls": 52,
-   "read_ahead_s": 1.16,
+   "read_ahead_s": 1.15,
    "read_ahead_calls": 53,
    "same_output": true
   },
@@ -61,7 +61,7 @@
   },
   {
    "script": "kitchen-P1.py",
-   "python_s": 5.72,
+   "python_s": 5.71,
    "python_calls": 56
   },
   {
@@ -71,15 +71,15 @@
   },
   {
    "script": "quarter-A1.ahs",
-   "one_at_a_time_s": 20.53,
+   "one_at_a_time_s": 20.54,
    "one_at_a_time_calls": 203,
-   "read_ahead_s": 3.47,
+   "read_ahead_s": 3.4,
    "read_ahead_calls": 206,
    "same_output": true
   },
   {
    "script": "quarter-P1.py",
-   "python_s": 22.79,
+   "python_s": 22.82,
    "python_calls": 225
   },
   {
@@ -92,15 +92,15 @@
   },
   {
    "script": "top-A2.ahs",
-   "one_at_a_time_s": 1.05,
+   "one_at_a_time_s": 1.04,
    "one_at_a_time_calls": 10,
    "read_ahead_s": 0.44,
-   "read_ahead_calls": 12,
+   "read_ahead_calls": 13,
    "same_output": true
   },
   {
    "script": "top-A3.ahs",
-   "one_at_a_time_s": 1.05,
+   "one_at_a_time_s": 1.04,
    "one_at_a_time_calls": 10,
    "read_ahead_s": 0.44,
    "read_ahead_calls": 13,
@@ -108,12 +108,12 @@
   },
   {
    "script": "top-P1.py",
-   "python_s": 4.0,
+   "python_s": 4.01,
    "python_calls": 39
   },
   {
    "script": "top-P2.py",
-   "python_s": 2.79,
+   "python_s": 2.78,
    "python_calls": 27
   }
  ]
