@@ -10,7 +10,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::value::{eval_arith, eval_cmp, unshare, Value};
+use crate::list::Items;
+use crate::value::{eval_arith, eval_cmp, List, ListView, Value};
 use crate::LangError;
 
 /// Standard-library function names. Unlike the core built-ins, a program may define its own
@@ -119,7 +120,7 @@ fn contract_failed(args: &[Value]) -> LangError {
     if let (Some(Value::List(names)), Some(Value::List(values))) = (args.get(2), args.get(3)) {
         for (i, (name, value)) in names.iter().zip(values.iter()).enumerate() {
             msg.push_str(if i == 0 { "; here " } else { ", " });
-            msg.push_str(&format!("{name} = {}", brief(value)));
+            msg.push_str(&format!("{name} = {}", brief(&value)));
         }
     }
     err(msg)
@@ -494,7 +495,7 @@ fn slice_bounds(start: &Value, end: &Value, len: usize) -> Result<(usize, usize)
 /// string or the keys of a map (in sorted order).
 pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
     match v {
-        Value::List(items) => Ok(unshare(items)),
+        Value::List(items) => Ok(items.into_vec()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
         Value::Map(map) => Ok(map.keys().cloned().map(Value::Str).collect()),
         Value::Secret(_) => Err(LangError::SecretLeak(
@@ -571,7 +572,7 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         ) if dx == dy => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         (Value::List(x), Value::List(y)) => {
             for (l, r) in x.iter().zip(y.iter()) {
-                match total_order(l, r) {
+                match total_order(&l, &r) {
                     Ordering::Equal => continue,
                     other => return other,
                 }
@@ -586,7 +587,11 @@ fn has_nan_or_unorderable(v: &Value) -> bool {
     match v {
         Value::Float(f) => f.is_nan(),
         Value::Qty { raw, .. } => raw.is_nan(),
-        Value::List(items) => items.iter().any(has_nan_or_unorderable),
+        Value::List(items) => match items.view() {
+            ListView::Any(items) => items.iter().any(has_nan_or_unorderable),
+            ListView::Float(items) => items.iter().any(|f| f.is_nan()),
+            ListView::Int(_) | ListView::Bool(_) => false,
+        },
         other => rank(other).is_none(),
     }
 }
@@ -640,7 +645,19 @@ pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangErro
             )))
         }
     };
-    check_orderable(items, what)?;
+    // Whole numbers only: nothing to check, and the smallest or largest is the answer.
+    if let ListView::Int(numbers) = items.view() {
+        let best = if want_min {
+            numbers.iter().min()
+        } else {
+            numbers.iter().max()
+        };
+        if let Some(best) = best {
+            return Ok(Value::Int(*best));
+        }
+    }
+    let items = items.values();
+    check_orderable(&items, what)?;
     let mut best = items
         .first()
         .ok_or_else(|| err(format!("`{what}` of an empty list")))?;
@@ -1045,7 +1062,7 @@ pub(crate) fn call_function_checked(
                 Value::List(items) => {
                     let mut total = Value::Int(0);
                     for item in items.iter() {
-                        total = eval_arith("+", total, item.clone())?;
+                        total = eval_arith("+", total, item)?;
                     }
                     total
                 }
@@ -1064,7 +1081,11 @@ pub(crate) fn call_function_checked(
         "reversed" => {
             expect_arity(name, args, 1)?;
             match &args[0] {
-                Value::List(items) => Value::list(items.iter().rev().cloned().collect()),
+                Value::List(items) => {
+                    let mut out = items.items().clone();
+                    out.reverse();
+                    Value::List(List::from_items(out))
+                }
                 Value::Str(s) => Value::Str(s.chars().rev().collect()),
                 other => {
                     return Err(err(format!(
@@ -1166,8 +1187,11 @@ pub(crate) fn call_function_checked(
             for pair in pairs {
                 match pair {
                     Value::List(pair) if pair.len() == 2 => {
-                        keys.push(pair[0].clone());
-                        items.push(pair[1].clone());
+                        let mut pair = pair.into_vec();
+                        if let (Some(item), Some(key)) = (pair.pop(), pair.pop()) {
+                            keys.push(key);
+                            items.push(item);
+                        }
                     }
                     _ => return Err(err("`by` expects [key, element] pairs")),
                 }
@@ -1472,22 +1496,36 @@ fn parse_csv(text: &str) -> Result<Value, LangError> {
 
 /// `a @ b` / `matmul(a, b)`: product of two matrices given as lists of equal-length rows.
 fn matmul(a: &Value, b: &Value) -> Result<Value, LangError> {
-    fn rows<'v>(m: &'v Value, which: &str) -> Result<Vec<&'v [Value]>, LangError> {
+    fn rows<'v>(
+        m: &'v Value,
+        which: &str,
+    ) -> Result<Vec<std::borrow::Cow<'v, [Value]>>, LangError> {
         let Value::List(rows) = m else {
             return Err(err(format!(
                 "`matmul`: the {which} matrix must be a List of rows, found {}",
                 type_name(m)
             )));
         };
-        rows.iter()
-            .map(|r| match r {
-                Value::List(cells) => Ok(cells.as_slice()),
-                other => Err(err(format!(
-                    "`matmul`: a row of the {which} matrix is a {}, not a List",
-                    type_name(other)
-                ))),
-            })
-            .collect()
+        let no_row = |other: &Value| {
+            err(format!(
+                "`matmul`: a row of the {which} matrix is a {}, not a List",
+                type_name(other)
+            ))
+        };
+        match rows.view() {
+            ListView::Any(rows) => rows
+                .iter()
+                .map(|r| match r {
+                    Value::List(cells) => Ok(cells.values()),
+                    other => Err(no_row(other)),
+                })
+                .collect(),
+            // A list of plain numbers has no rows.
+            _ => match rows.first() {
+                Some(other) => Err(no_row(&other)),
+                None => Ok(Vec::new()),
+            },
+        }
     }
     let (left, right) = (rows(a, "left")?, rows(b, "right")?);
     let inner = right.len();
@@ -1548,12 +1586,12 @@ pub(crate) fn call_method(
         (Value::List(items), "join") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            Value::Str(render_join(items, str_arg(what, &args[0])?)?)
+            Value::Str(render_join(&items.values(), str_arg(what, &args[0])?)?)
         }
         (Value::List(items), "contains") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            Value::Bool(items.iter().any(|item| loosely_equal(item, &args[0])))
+            Value::Bool(items.iter().any(|item| loosely_equal(&item, &args[0])))
         }
         (Value::List(items), "count") => {
             arity(1)?;
@@ -1576,7 +1614,7 @@ pub(crate) fn call_method(
             let bounds: Vec<&Value> = args.iter().collect();
             reject_secrets(what, &bounds)?;
             let (s, e) = slice_bounds(&args[0], &args[1], items.len())?;
-            Value::list(items[s..e].to_vec())
+            Value::List(List::from_items(items.items().slice(s, e)))
         }
         (Value::List(items), "binary_search") => {
             arity(1)?;
@@ -1584,13 +1622,14 @@ pub(crate) fn call_method(
             let mut probe = items.to_vec();
             probe.push(args[0].clone());
             check_orderable(&probe, what)?;
-            let found = items.binary_search_by(|item| total_order(item, &args[0]));
+            probe.pop();
+            let found = probe.binary_search_by(|item| total_order(item, &args[0]));
             Value::Int(found.map_or(-1, |p| p as i64))
         }
         (Value::List(items), "index") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            let pos = items.iter().position(|item| loosely_equal(item, &args[0]));
+            let pos = items.iter().position(|item| loosely_equal(&item, &args[0]));
             Value::Int(pos.map_or(-1, |p| p as i64))
         }
         (Value::Str(s), "lines") => {
@@ -1641,7 +1680,7 @@ pub(crate) fn call_method(
             arity(1)?;
             reject_secrets(what, all)?;
             match &args[0] {
-                Value::List(items) => Value::Str(render_join(items, sep)?),
+                Value::List(items) => Value::Str(render_join(&items.values(), sep)?),
                 other => {
                     return Err(err(format!(
                         "`.join()` expects a List, found {}",
@@ -1727,17 +1766,13 @@ pub(crate) fn sequence_arith(
         | ("*", n @ Value::Int(_), Value::List(items)) => Some((|| {
             let count = repeat_count(n, "*")?;
             check_len(items.len().saturating_mul(count), "*")?;
-            let mut out = Vec::with_capacity(items.len() * count);
-            for _ in 0..count {
-                out.extend(items.iter().cloned());
-            }
-            Ok(Value::list(out))
+            Ok(Value::List(List::from_items(items.items().times(count))))
         })()),
         ("+", Value::List(l), Value::List(r)) => Some((|| {
             check_len(l.len().saturating_add(r.len()), "+")?;
-            let mut out = l.to_vec();
-            out.extend(r.iter().cloned());
-            Ok(Value::list(out))
+            let mut out = l.items().clone();
+            out.extend_from(r.items());
+            Ok(Value::List(List::from_items(out)))
         })()),
         // Elementwise: `[1, 2] * [3, 4]` is `[3, 8]` (`+` on lists stays concatenation).
         ("-" | "*" | "/" | "%", Value::List(l), Value::List(r)) => Some((|| {
@@ -1750,7 +1785,7 @@ pub(crate) fn sequence_arith(
             }
             l.iter()
                 .zip(r.iter())
-                .map(|(a, b)| crate::value::eval_arith(op, a.clone(), b.clone()))
+                .map(|(a, b)| crate::value::eval_arith(op, a, b))
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::list)
         })()),
@@ -1771,7 +1806,7 @@ pub(crate) fn mutate_list(
         return remove_from(slot, what, &args);
     }
     let items = match slot {
-        Value::List(items) => Arc::make_mut(items),
+        Value::List(items) => items.items_mut(),
         Value::Secret(_) => {
             return Err(LangError::SecretLeak(format!(
                 "Cannot call `{what}` on a secret value"
@@ -1793,7 +1828,9 @@ pub(crate) fn mutate_list(
         "push" | "append" => {
             expect_arity(what, &args, 1)?;
             check_len(items.len() + 1, what)?;
-            items.extend(args);
+            for arg in args {
+                items.push(arg);
+            }
             Ok(Value::Unit)
         }
         "pop" if args.len() == 1 => {
@@ -1832,15 +1869,28 @@ pub(crate) fn mutate_list(
         }
         "sort" => {
             expect_arity(what, &args, 0)?;
-            if items.iter().any(Value::contains_secret) {
-                return Err(LangError::SecretLeak(
-                    "Cannot sort a list that contains secret values".into(),
-                ));
+            match items {
+                Items::Any(items) => {
+                    if items.iter().any(Value::contains_secret) {
+                        return Err(LangError::SecretLeak(
+                            "Cannot sort a list that contains secret values".into(),
+                        ));
+                    }
+                    // Asked before anything is moved: a list that cannot be ordered stays
+                    // as it is (a `try` around the call used to find it empty afterwards).
+                    check_orderable(items, "sort")?;
+                    items.sort_by(total_order);
+                }
+                // The same order, on the numbers themselves.
+                Items::Int(items) => items.sort(),
+                Items::Bool(items) => items.sort(),
+                Items::Float(items) => {
+                    if items.iter().any(|f| f.is_nan()) {
+                        check_orderable(&[Value::Float(f64::NAN)], "sort")?;
+                    }
+                    items.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+                }
             }
-            // Asked before anything is moved: a list that cannot be ordered stays as it is
-            // (a `try` around the call used to find it empty afterwards).
-            check_orderable(items, "sort")?;
-            items.sort_by(total_order);
             Ok(Value::Unit)
         }
         "reverse" => {
@@ -1876,16 +1926,16 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
         }
         Value::List(items) => {
             expect_arity(what, args, 1)?;
-            if items.iter().any(Value::contains_secret) {
+            if items.iter().any(|item| item.contains_secret()) {
                 return Err(LangError::SecretLeak(
                     "Cannot search a list that contains secret values".into(),
                 ));
             }
             let pos = items
                 .iter()
-                .position(|item| loosely_equal(item, &args[0]))
+                .position(|item| loosely_equal(&item, &args[0]))
                 .ok_or_else(|| err("`.remove()`: value not found in list"))?;
-            Arc::make_mut(items).remove(pos);
+            items.items_mut().remove(pos);
             Ok(Value::Unit)
         }
         other => Err(err(format!(

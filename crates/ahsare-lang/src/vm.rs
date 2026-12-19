@@ -36,11 +36,12 @@ use crate::interpreter::{
     AhsareInterpreter, PlaceStep,
 };
 use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
+use crate::list::{ItemRef, Items};
 use crate::resolve::*;
 use crate::stdlib;
 use crate::value::{
     copy_of, eval_neg, eval_not, int_cmp, int_op, int_plain, number_cmp, number_op, number_plain,
-    number_to, plain_of, put, put_plain, truth, Value,
+    number_to, plain_of, put, put_plain, truth, List, Value,
 };
 use crate::LangError;
 use std::sync::Arc;
@@ -2475,7 +2476,7 @@ impl AhsareInterpreter {
                                     Some(Value::List(items)) => {
                                         position(i, items.len()).map(|at| {
                                             std::mem::replace(
-                                                &mut Arc::make_mut(items)[at],
+                                                &mut items.values_mut()[at],
                                                 Value::Unit,
                                             )
                                         })
@@ -2600,7 +2601,7 @@ impl AhsareInterpreter {
                         let b = base as usize;
                         let items = match std::mem::replace(&mut slots[b], Value::Unit) {
                             Value::List(items) => items,
-                            other => Arc::new(tri!(stdlib::iteration_items(other))),
+                            other => List::new(tri!(stdlib::iteration_items(other))),
                         };
                         slots[b] = Value::List(items);
                         put(&mut slots[b + 1], Value::Int(0));
@@ -2609,7 +2610,7 @@ impl AhsareInterpreter {
                         let b = base as usize;
                         let at = int_at(slots, b + 1) as usize;
                         let found = match &slots[b] {
-                            Value::List(items) => items.get(at),
+                            Value::List(items) => items.items().item(at),
                             _ => None,
                         };
                         let Some(found) = found else {
@@ -2619,9 +2620,9 @@ impl AhsareInterpreter {
                         if at >= MAX_LOOP_ITERATIONS {
                             break 'run loop_limit();
                         }
-                        match plain_of(found) {
-                            Some(item) => put_plain(&mut slots[var as usize], item),
-                            None => {
+                        match found {
+                            ItemRef::Plain(item) => put_plain(&mut slots[var as usize], item),
+                            ItemRef::Value(found) => {
                                 let item = found.clone();
                                 put(&mut slots[var as usize], item);
                             }
@@ -2632,16 +2633,16 @@ impl AhsareInterpreter {
                         let b = base as usize;
                         let at = int_at(slots, b + 1) as usize;
                         let found = match &slots[b] {
-                            Value::List(items) => items.get(at),
+                            Value::List(items) => items.items().item(at),
                             _ => None,
                         };
                         if let Some(found) = found {
                             if at >= MAX_LOOP_ITERATIONS {
                                 break 'run loop_limit();
                             }
-                            match plain_of(found) {
-                                Some(item) => put_plain(&mut slots[var as usize], item),
-                                None => {
+                            match found {
+                                ItemRef::Plain(item) => put_plain(&mut slots[var as usize], item),
+                                ItemRef::Value(found) => {
                                     let item = found.clone();
                                     put(&mut slots[var as usize], item);
                                 }
@@ -2663,20 +2664,24 @@ impl AhsareInterpreter {
                             int_of(&self.script, slots, consts, i),
                             int_of(&self.script, slots, consts, k),
                         ) {
-                            (Some(Value::List(rows)), Some(i), Some(k)) => {
-                                match position(i, rows.len()).map(|at| &rows[at]) {
-                                    Some(Value::List(row)) => {
-                                        position(k, row.len()).map(|at| &row[at])
+                            (Some(Value::List(rows)), Some(i), Some(k)) => match rows.items() {
+                                Items::Any(rows) => {
+                                    match position(i, rows.len()).map(|at| &rows[at]) {
+                                        Some(Value::List(row)) => match usize::try_from(k) {
+                                            Ok(at) => row.items().item(at),
+                                            Err(_) => None,
+                                        },
+                                        _ => None,
                                     }
-                                    _ => None,
                                 }
-                            }
+                                _ => None,
+                            },
                             _ => None,
                         };
                         if let Some(found) = found {
-                            match plain_of(found) {
-                                Some(val) => put_plain(&mut slots[dst as usize], val),
-                                None => {
+                            match found {
+                                ItemRef::Plain(val) => put_plain(&mut slots[dst as usize], val),
+                                ItemRef::Value(found) => {
                                     let val = found.clone();
                                     put(&mut slots[dst as usize], val);
                                 }
@@ -2691,9 +2696,10 @@ impl AhsareInterpreter {
                             peek(&self.script, slots, consts, a),
                             int_of(&self.script, slots, consts, i),
                         ) {
-                            (Some(Value::List(items)), Some(n)) => {
-                                position(n, items.len()).and_then(|at| plain_of(&items[at]))
-                            }
+                            (Some(Value::List(items)), Some(n)) => match usize::try_from(n) {
+                                Ok(at) => items.items().plain(at),
+                                Err(_) => None,
+                            },
                             _ => None,
                         };
                         if let Some(item) = item {
@@ -2854,13 +2860,10 @@ impl AhsareInterpreter {
                     Op::IndexSet { root, val, idx, op } => {
                         // A number or a Bool for an item of a list, by a position it has.
                         let found = match (
-                            op,
                             peek(&self.script, slots, consts, val).and_then(plain_of),
                             int_of(&self.script, slots, consts, idx),
                         ) {
-                            (None, Some(rhs), Some(n)) => {
-                                usize::try_from(n).ok().map(|at| (rhs, at))
-                            }
+                            (Some(rhs), Some(n)) => usize::try_from(n).ok().map(|at| (rhs, at)),
                             _ => None,
                         };
                         if let Some((rhs, at)) = found {
@@ -2874,11 +2877,22 @@ impl AhsareInterpreter {
                             };
                             if let Some(Value::List(items)) = target {
                                 if at < items.len() {
-                                    put_plain(&mut Arc::make_mut(items)[at], rhs);
-                                    release_plain(slots, val);
-                                    release_plain(slots, idx);
-                                    pc += 1;
-                                    continue;
+                                    let stored = match op {
+                                        None => {
+                                            items.items_mut().set_plain(at, rhs);
+                                            true
+                                        }
+                                        // `xs[i] += n` on two numbers of the item's kind.
+                                        Some(cop) => {
+                                            items.items_mut().update_plain(at, cop.bin_op(), rhs)
+                                        }
+                                    };
+                                    if stored {
+                                        release_plain(slots, val);
+                                        release_plain(slots, idx);
+                                        pc += 1;
+                                        continue;
+                                    }
                                 }
                             }
                         }
@@ -3054,7 +3068,7 @@ impl AhsareInterpreter {
         };
         match (target, at) {
             (Value::List(items), Some(at)) => {
-                Arc::make_mut(items)[at] = back;
+                items.items_mut().set(at, back);
                 Ok(())
             }
             // The call changed what the name holds: the store fails as it does in `eval.rs`.
@@ -3222,10 +3236,9 @@ impl AhsareInterpreter {
             peek(&self.script, slots, consts, a),
             peek(&self.script, slots, consts, i),
         ) {
-            (Some(Value::List(items)), Some(Value::Int(n))) => usize::try_from(*n)
-                .ok()
-                .and_then(|n| items.get(n))
-                .map(copy_of),
+            (Some(Value::List(items)), Some(Value::Int(n))) => {
+                usize::try_from(*n).ok().and_then(|n| items.get(n))
+            }
             (Some(Value::Map(map)), Some(Value::Str(key))) => map.get(key.as_str()).map(copy_of),
             _ => None,
         };
@@ -3313,7 +3326,7 @@ impl AhsareInterpreter {
                     match (target, held(act.slots, consts, idx)) {
                         (Value::List(items), Value::Int(i)) => {
                             if let Some(i) = usize::try_from(*i).ok().filter(|i| *i < items.len()) {
-                                put(&mut Arc::make_mut(items)[i], rhs);
+                                items.items_mut().set(i, rhs);
                                 release(act.slots, idx);
                                 return Ok(());
                             }
@@ -3342,7 +3355,7 @@ impl AhsareInterpreter {
                 match &mut act.slots[at] {
                     Value::List(items) => {
                         if let Some(i) = i.filter(|i| *i < items.len()) {
-                            put(&mut Arc::make_mut(items)[i], rhs);
+                            items.items_mut().set(i, rhs);
                             release(act.slots, idx);
                             return Ok(());
                         }

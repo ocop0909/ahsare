@@ -1,6 +1,7 @@
 //! Runtime values, dimensional algebra, and secret-taint propagation for Ahsare.
 
 use crate::ast::BinOp;
+pub use crate::list::{List, ListView};
 use crate::LangError;
 use ahsare_ast::DimVec;
 use std::collections::BTreeMap;
@@ -38,8 +39,9 @@ pub enum Value {
     /// Ordered heterogeneous list `[a, b, c]`.
     ///
     /// The items are shared: cloning a list copies a pointer, and the items are copied only
-    /// when a shared list is changed ([`Arc::make_mut`]). Programs still see value semantics.
-    List(Arc<Vec<Value>>) = 6,
+    /// when a shared list is changed. Programs still see value semantics. A list of plain
+    /// numbers keeps only the numbers (see [`List`]).
+    List(List) = 6,
     /// Ordered key-value map `{"a": 1}`. Shared and copied on write like [`Value::List`].
     Map(Arc<BTreeMap<String, Value>>) = 7,
     /// Instance of a user-defined `model` / `yapı` struct.
@@ -193,16 +195,10 @@ impl PartialEq for Record {
     }
 }
 
-/// Takes the contents out of a shared collection, copying them only when another value still
-/// shares them.
-pub(crate) fn unshare<T: Clone>(shared: Arc<T>) -> T {
-    Arc::try_unwrap(shared).unwrap_or_else(|still_shared| (*still_shared).clone())
-}
-
 impl Value {
     /// Builds a [`Value::List`] from its items.
     pub fn list(items: Vec<Value>) -> Self {
-        Value::List(Arc::new(items))
+        Value::List(List::new(items))
     }
 
     /// Builds a [`Value::Map`] from its entries.
@@ -219,7 +215,10 @@ impl Value {
     pub fn contains_secret(&self) -> bool {
         match self {
             Value::Secret(_) => true,
-            Value::List(items) => items.iter().any(|v| v.contains_secret()),
+            Value::List(items) => match items.view() {
+                ListView::Any(values) => values.iter().any(|v| v.contains_secret()),
+                _ => false,
+            },
             Value::Map(map) => map.values().any(|v| v.contains_secret()),
             Value::Model(record) => record.values().iter().any(|v| v.contains_secret()),
             _ => false,
@@ -317,7 +316,7 @@ impl fmt::Display for Value {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    fmt_nested_value(item, f)?;
+                    fmt_nested_value(&item, f)?;
                 }
                 f.write_str("]")
             }

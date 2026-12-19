@@ -110,8 +110,8 @@ pub(crate) fn ahead(args: &[Value]) {
     let Some(elements) = elements_of(elements) else {
         return;
     };
-    let wanted: Option<&[Value]> = match wanted {
-        Value::List(flags) if flags.len() == elements.len() => Some(flags),
+    let wanted = match wanted {
+        Value::List(flags) if flags.len() == elements.len() => Some(flags.values()),
         Value::Unit => None,
         // A list of another length was cut short or is no list of flags: nothing is known.
         _ => return,
@@ -123,7 +123,10 @@ pub(crate) fn ahead(args: &[Value]) {
     let mut calls = Vec::new();
     let mut firsts = Vec::new();
     for (i, element) in elements.iter().enumerate() {
-        if wanted.is_some_and(|flags| flags[i] == Value::Bool(false)) {
+        if wanted
+            .as_ref()
+            .is_some_and(|flags| flags[i] == Value::Bool(false))
+        {
             continue;
         }
         let Some(json) = json_of(template, element) else {
@@ -157,6 +160,10 @@ fn tag_of(node: &Value) -> Option<(&str, &[Value])> {
     let Value::List(items) = node else {
         return None;
     };
+    // A node starts with its tag, a text, so its list keeps whole values.
+    let crate::ListView::Any(items) = items.view() else {
+        return None;
+    };
     let (Value::Str(tag), rest) = items.split_first()? else {
         return None;
     };
@@ -187,11 +194,11 @@ fn elements_of(node: &Value) -> Option<Vec<Value>> {
                     .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
                     .collect(),
             ),
-            Value::List(items) => Some(items.iter().take(MAX_AHEAD).cloned().collect()),
+            Value::List(items) => Some(items.iter().take(MAX_AHEAD).collect()),
             _ => None,
         },
         _ => match build(node, None)? {
-            Value::List(items) => Some(items.iter().take(MAX_AHEAD).cloned().collect()),
+            Value::List(items) => Some(items.iter().take(MAX_AHEAD).collect()),
             _ => None,
         },
     }
