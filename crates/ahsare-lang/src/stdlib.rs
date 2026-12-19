@@ -66,6 +66,11 @@ pub(crate) fn set_fuel(steps: u64) {
     FUEL.with(|f| f.set(steps));
 }
 
+/// How many steps the calls on this thread may still take.
+pub(crate) fn fuel() -> u64 {
+    FUEL.with(|f| f.get())
+}
+
 fn take_fuel() -> Result<(), LangError> {
     FUEL.with(|f| match f.get() {
         0 => Err(LangError::RuntimeError(

@@ -201,7 +201,30 @@ sum_to(4)
 # 10
 ```
 
-`invariant cond` must hold at the start of every pass and where the loop ends; `decreases amount` names a whole number that is 0 or more and smaller on every pass, which is the reason a `while` loop ends. Both are checked when the program runs (`Invariant broken`, `Loop does not get closer to its end`) and proved by `ahsare prove`. Simple facts (a counter stays in its range) are found without a line.
+`invariant cond` must hold at the start of every pass and where the loop ends; `decreases amount` names a whole number that is 0 or more and smaller on every pass, which is the reason a `while` loop ends. Both are checked when the program runs (`Invariant broken`, `Loop does not get closer to its end`) and proved by `ahsare prove`. Simple facts are found without a line: a counter stays in its range, a count stays at or below the number of elements passed, a list keeps its length or grows with the counter.
+
+### `ahsare prove --faults`: do the lines say enough?
+
+```bash
+ahsare prove main.ahs --faults
+```
+
+```text
+function  proved  count_positive: for every List[Int] xs
+                  ensures result >= 0 and result <= len(xs)  (line 2)
+                  no such input stops it with an error
+                  faults: 3 of 6 planted faults are noticed by a line; these are not:
+                    line 5, `>` became `>=`: then count_positive([0]) returns 1, not 0
+                    line 5, `0` became `1`: then count_positive([1]) returns 0, not 1
+                    line 6, the statement was left out: then count_positive([1]) returns 0, not 1
+```
+
+- Every proved function is changed in small ways, one at a time, and proved again. A change after which every line is still proved shows that the lines allow a wrong function; the call printed with it was run on both bodies.
+- Close the ones that matter: write the call as an `example` line (`example count_positive([0]) == 0`), or the `ensures` line that tells the two apart. An `example` line counts as noticing.
+- `no call tried gives another result` usually means the change makes the same function. Leave it.
+- ``but no input meets the `requires` lines together`` under a proved function means its `requires` lines contradict each other and the proof is about no call at all.
+
+`ahsare skill` prints this working order with reference tables; `ahsare skill --install <dir>` writes it as a skill folder.
 
 ## 4. Engines
 

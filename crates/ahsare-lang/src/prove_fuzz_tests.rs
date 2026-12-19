@@ -663,3 +663,75 @@ fn leaving_out_proved_checks_changes_nothing() {
         "skip fuzz: {runs} runs compared ({too_long} too long), {with_proofs} of them with a check left out"
     );
 }
+
+/// `ahsare prove --faults` on random programs: every planted fault is counted once, as
+/// noticed or not, and a call that is said to tell a changed body from the original gives,
+/// run on the original program, the result the report says the original gives.
+#[test]
+fn planted_faults_are_told_truthfully() {
+    let programs: usize = std::env::var("AHSARE_PROVE_FUZZ")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if cfg!(debug_assertions) { 15 } else { 40 });
+    let seed: u64 = std::env::var("AHSARE_PROVE_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x5EED_0003);
+    let mut rng = Rng(seed | 1);
+    let opts = ProveOptions {
+        faults: true,
+        ..ProveOptions::default()
+    };
+    let (mut planted, mut noticed, mut shown, mut silent, mut untried) = (0, 0, 0, 0, 0);
+    for round in 0..programs {
+        let Some((_, source)) = make_program(&mut rng) else {
+            continue;
+        };
+        let report = prove_source(&source, &opts);
+        for f in &report.functions {
+            let Some(faults) = &f.faults else {
+                assert!(
+                    f.status != "proved" || f.no_input,
+                    "round {round} (seed {seed}): {source}"
+                );
+                continue;
+            };
+            assert_eq!(f.status, "proved");
+            assert_eq!(
+                faults.planted,
+                faults.noticed + faults.by_example + faults.unnoticed.len(),
+                "round {round} (seed {seed}): {faults:?}\nprogram:\n{source}"
+            );
+            planted += faults.planted;
+            noticed += faults.noticed;
+            for u in &faults.unnoticed {
+                let Some(witness) = &u.witness else {
+                    silent += 1;
+                    untried += usize::from(!u.tried);
+                    continue;
+                };
+                shown += 1;
+                let Some((call, rest)) = witness
+                    .strip_prefix("then ")
+                    .and_then(|w| w.split_once(" returns "))
+                else {
+                    continue;
+                };
+                let Some((is, was)) = rest.split_once(", not ") else {
+                    continue;
+                };
+                assert_ne!(is, was, "round {round} (seed {seed}): {witness}");
+                let (printed, error) = outcome(&format!("{source}\nprint({call})\n"), false);
+                assert!(
+                    error.is_none() && printed.last().map(String::as_str) == Some(was),
+                    "round {round} (seed {seed}): the report says `{witness}` of `{}` (line {}, {}), \
+                     but the program prints {printed:?} and ends with {error:?}.\nprogram:\n{source}",
+                    f.name, u.line, u.what
+                );
+            }
+        }
+    }
+    eprintln!(
+        "fault fuzz: {planted} faults planted, {noticed} noticed by a line, {shown} shown by a call, {silent} with no call ({untried} of them not tried)"
+    );
+}

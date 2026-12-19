@@ -15,6 +15,8 @@ mod error;
 mod eval;
 mod fault;
 mod formatter;
+mod habit_calls;
+mod habits;
 mod hints;
 mod interpreter;
 #[cfg(feature = "jit")]
@@ -31,6 +33,7 @@ mod native_run;
 pub mod packages;
 mod parser;
 mod prove;
+mod prove_faults;
 mod prove_report;
 mod prove_solver;
 mod repair;
@@ -67,7 +70,8 @@ pub use desugar::{set_contracts_checked, set_proved_known, set_proved_skipped, t
 pub use error::LangError;
 pub use fault::{set_caught_reported, CaughtError, Fault, FaultFrame, FaultValue, Role};
 pub use prove_report::{
-    prove_source, ProveOptions, ProveReport, ProvedFunction, ProvedLine, PROVE_REPORT_VERSION,
+    prove_source, FaultReport, ProveOptions, ProveReport, ProvedFunction, ProvedLine,
+    UnnoticedFault, PROVE_REPORT_VERSION,
 };
 
 /// Source line of the statement the last failed check or run on this thread stopped at,
@@ -138,6 +142,10 @@ mod v13_tests;
 mod v15_tests;
 #[cfg(test)]
 mod v16_tests;
+#[cfg(test)]
+mod v20_tests;
+#[cfg(test)]
+mod v21_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

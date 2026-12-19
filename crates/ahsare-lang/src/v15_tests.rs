@@ -523,3 +523,73 @@ fn the_proved_lines_survive_being_written_down() {
     assert_eq!(trusted, (vec!["1".into()], String::new()));
     assert!(worked_out.1.contains("Guarantee broken"), "{worked_out:?}");
 }
+
+/// The bodies of the fenced blocks of `doc` that are marked `lang`.
+fn fenced(doc: &str, lang: &str) -> Vec<String> {
+    let doc = doc.replace("\r\n", "\n");
+    let open = format!("```{lang}\n");
+    let mut out = Vec::new();
+    let mut rest = doc.as_str();
+    while let Some(start) = rest.find(&open) {
+        let body = &rest[start + open.len()..];
+        let end = body.find("```").expect("closing fence");
+        out.push(body[..end].to_string());
+        rest = &body[end + 3..];
+    }
+    out
+}
+
+/// The skill folder (`skills/ahsare`) tells a model what `prove` will say. Every program on
+/// its pages is run or proved here, so the pages cannot drift from the language.
+#[test]
+fn the_skill_pages_say_what_the_language_does() {
+    let page = include_str!("../../../skills/ahsare/SKILL.md");
+    let proving = include_str!("../../../skills/ahsare/references/proving.md");
+    let mut ran = 0;
+    for doc in [page, proving] {
+        for block in fenced(doc, "ahsare") {
+            let (code, expected) = block
+                .split_once("# output:\n")
+                .expect("an `# output:` part");
+            let expected: Vec<&str> = expected
+                .lines()
+                .map(|l| l.strip_prefix("# ").unwrap_or(l))
+                .collect();
+            assert_eq!(
+                run_until_error(code),
+                (
+                    expected.iter().map(|l| l.to_string()).collect(),
+                    String::new()
+                ),
+                "{code}"
+            );
+            ran += 1;
+        }
+    }
+    let mut proved_functions = 0;
+    for block in fenced(proving, "ahsare-prove") {
+        let (code, names) = block.rsplit_once("# proved: ").expect("a `# proved:` line");
+        let report = proved(code);
+        let named: Vec<&str> = names.split_whitespace().collect();
+        assert_eq!(
+            report
+                .functions
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            named,
+            "{code}"
+        );
+        for f in &report.functions {
+            assert_eq!(f.status, "proved", "{}: {f:?}\n{code}", f.name);
+            proved_functions += 1;
+        }
+    }
+    assert!(
+        ran >= 1 && proved_functions >= 10,
+        "{ran} run, {proved_functions} proved"
+    );
+    // The page's own example is proved as well.
+    let example = &fenced(page, "ahsare")[0];
+    assert_eq!(function(&proved(example), "largest").status, "proved");
+}

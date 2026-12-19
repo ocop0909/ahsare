@@ -836,8 +836,57 @@ fn smaller(value: &Value) -> Vec<Value> {
     }
 }
 
+/// Made-up arguments for `f`, `count` calls of them, from the types its parameters declare:
+/// the usual trouble makers first, then random values. The same seed gives the same
+/// arguments, as values of their own (two lists that look the same are two lists). `None`
+/// when a parameter has no type, or one that made-up input does not cover.
+pub(crate) fn sample_args(f: &FnDecl, count: usize, seed: u64) -> Option<Vec<Vec<Value>>> {
+    let mut kinds = Vec::with_capacity(f.params.len());
+    for p in &f.params {
+        kinds.push(annotated_kind(p.ty.as_ref()?).ok()?);
+    }
+    let mut rng = Rng::new(seed, &f.name);
+    let mut out = Vec::with_capacity(count);
+    for round in 0..count {
+        let mut args = Vec::with_capacity(kinds.len());
+        for (i, kind) in kinds.iter().enumerate() {
+            let edges = edge_values(kind);
+            // The first rounds walk the edge values, each parameter at its own pace.
+            if round < 24 && !edges.is_empty() {
+                args.push(edges[(round / (i + 1) + i) % edges.len()].clone());
+            } else {
+                args.push(random_value(kind, &mut rng));
+            }
+        }
+        // Every third round ties the numbers to a list: a number taken from the list (or
+        // one beside it) is what a search, a count or a position usually turns on.
+        if round >= 24 && round % 3 == 0 {
+            let from: Option<Vec<i64>> = args.iter().find_map(|a| match a {
+                Value::List(items) if !items.is_empty() => items
+                    .iter()
+                    .map(|v| match v {
+                        Value::Int(n) => Some(*n),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => None,
+            });
+            if let Some(from) = from {
+                for a in args.iter_mut() {
+                    if matches!(a, Value::Int(_)) && rng.below(4) != 0 {
+                        let near = [0, 0, 0, 1, -1][rng.below(5)];
+                        *a = Value::Int(from[rng.below(from.len())].saturating_add(near));
+                    }
+                }
+            }
+        }
+        out.push(args);
+    }
+    Some(out)
+}
+
 /// A value as it is written in a program.
-fn written(value: &Value) -> String {
+pub(crate) fn written(value: &Value) -> String {
     match value {
         Value::Str(s) => format!("{s:?}"),
         other => other.to_string(),
@@ -919,7 +968,7 @@ impl<'a> Hunt<'a> {
         res
     }
 
-    /// The plain result of a call (for tests that want the value).
+    /// The plain result of a call (for those that want the value).
     #[cfg(test)]
     pub(crate) fn run_plain(&mut self, args: &[Value]) -> Result<Value, LangError> {
         let name = self.name.to_string();
