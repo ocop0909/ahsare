@@ -31,11 +31,12 @@
 
 use crate::ast::BinOp;
 use crate::resolve::{Compiled, UnitInfo};
-use crate::value::Value;
-use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, TEMP};
+use crate::value::{Record, Shape, Value};
+use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
-    ahs_clear, ahs_step, Ctx, Metas, CTX_MISS_SITE, CTX_MISS_TAG, CTX_SCRIPT, CTX_SCRIPT_LEN,
-    KIND_SHIFT, K_REFUSED,
+    ahs_call_exit, ahs_clear, ahs_step, Ctx, Metas, CTX_INTERP, CTX_MISS_SITE, CTX_MISS_TAG,
+    CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN, CTX_SLOTS_END,
+    ENTRY_CALLED, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -48,7 +49,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Module as _};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The size of a place of the frame, and of a script-level name.
 const SIZE: i32 = 40;
@@ -58,6 +59,13 @@ const TAG_INT: u8 = 0;
 const TAG_FLOAT: u8 = 1;
 const TAG_BOOL: u8 = 2;
 const TAG_UNIT: u8 = 3;
+const TAG_LIST: u8 = 6;
+const TAG_MODEL: u8 = 8;
+/// No tag: nothing is known.
+const TAG_NONE: u8 = 255;
+/// Where the items of a shared list or record start in the block that holds them, after
+/// the two counts of its holders.
+const ARC_DATA: i32 = 16;
 
 const _: () = {
     assert!(std::mem::size_of::<Value>() == SIZE as usize);
@@ -70,6 +78,13 @@ pub(crate) struct Layout {
     pub(crate) ok: bool,
     /// The first byte of a script-level name that stands for nothing (`None`).
     none_tag: u8,
+    /// In the shared block of a list: where the address of its items and their number
+    /// stand.
+    vec_ptr: i32,
+    vec_len: i32,
+    /// In a record's `Value`: where the addresses of its shape and of its values stand.
+    rec_shape: i32,
+    rec_vals: i32,
 }
 
 pub(crate) fn layout() -> &'static Layout {
@@ -104,7 +119,64 @@ pub(crate) fn layout() -> &'static Layout {
             && byte(&no, 1) == 0
             && byte(&unit, 0) == TAG_UNIT
             && none_tag > 9;
-        Layout { ok, none_tag }
+        // A list: the `Value` holds the address of the shared block (two counts, then the
+        // `Vec`), and the `Vec` its three words in an order to find out.
+        let mut items: Vec<Value> = Vec::with_capacity(13);
+        items.extend([Value::Int(1), Value::Int(2), Value::Int(3), Value::Unit, Value::Unit]);
+        let shared = Arc::new(items);
+        let second = Arc::clone(&shared);
+        let vec_at = Arc::as_ptr(&shared) as usize;
+        let first_item = shared.as_ptr() as usize;
+        let list = Some(Value::List(shared));
+        // SAFETY: three initialised words of the `Vec`, read where `Arc::as_ptr` points.
+        let words: [usize; 3] = unsafe { std::ptr::read(vec_at as *const [usize; 3]) };
+        let find = |want: usize| words.iter().position(|w| *w == want);
+        let (ptr_at, len_at) = (find(first_item), find(5));
+        // SAFETY: the two counts in front of the `Vec`.
+        let counts: [usize; 2] =
+            unsafe { std::ptr::read((vec_at - ARC_DATA as usize) as *const [usize; 2]) };
+        let list_ok = byte(&list, 0) == TAG_LIST
+            && word(&list) as usize == vec_at - ARC_DATA as usize
+            && counts == [2, 1]
+            && ptr_at.is_some()
+            && len_at.is_some();
+        drop(second);
+        // A record: the addresses of the shared shape and of the shared values, and the
+        // number of values, in an order to find out.
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("a".to_string(), Value::Int(7));
+        fields.insert("b".to_string(), Value::Int(8));
+        let mut record = Record::new("P", fields);
+        let shape_at = Arc::as_ptr(record.shape()) as usize - ARC_DATA as usize;
+        let vals_at = record.values_mut().as_ptr() as usize - ARC_DATA as usize;
+        let model = Some(Value::Model(record));
+        // SAFETY: the three initialised words of the record.
+        let words: [usize; 3] = unsafe {
+            std::ptr::read_unaligned(
+                (&model as *const Option<Value> as *const u8).add(PAYLOAD as usize)
+                    as *const [usize; 3],
+            )
+        };
+        let find = |want: usize| words.iter().position(|w| *w == want);
+        let (shape_w, vals_w) = (find(shape_at), find(vals_at));
+        // SAFETY: the counts and the first value of the shared values.
+        let head: [usize; 2] = unsafe { std::ptr::read(vals_at as *const [usize; 2]) };
+        let first: u8 = unsafe { *((vals_at + ARC_DATA as usize) as *const u8) };
+        let model_ok = byte(&model, 0) == TAG_MODEL
+            && shape_w.is_some()
+            && vals_w.is_some()
+            && shape_w != vals_w
+            && head == [1, 1]
+            && first == TAG_INT;
+        let at = |w: Option<usize>, base: i32| base + 8 * w.unwrap_or(0) as i32;
+        Layout {
+            ok: ok && list_ok && model_ok,
+            none_tag,
+            vec_ptr: at(ptr_at, ARC_DATA),
+            vec_len: at(len_at, ARC_DATA),
+            rec_shape: at(shape_w, PAYLOAD),
+            rec_vals: at(vals_w, PAYLOAD),
+        }
     })
 }
 
@@ -143,12 +215,13 @@ impl Ty {
     }
 
     fn of(value: &Value) -> Ty {
-        match value {
-            Value::Int(_) => Ty::I,
-            Value::Float(_) => Ty::F,
-            Value::Bool(_) => Ty::B,
-            Value::Unit => Ty::U,
-            _ => Ty::Unk,
+        Ty::of_tag(tag_of_value(value))
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Ty::Unk => TAG_NONE,
+            ty => ty.tag(),
         }
     }
 
@@ -165,6 +238,21 @@ impl Ty {
         } else {
             other
         }
+    }
+}
+
+fn tag_of_value(value: &Value) -> u8 {
+    match value {
+        Value::Int(_) => TAG_INT,
+        Value::Float(_) => TAG_FLOAT,
+        Value::Bool(_) => TAG_BOOL,
+        Value::Unit => TAG_UNIT,
+        Value::Str(_) => 4,
+        Value::Qty { .. } => 5,
+        Value::List(_) => TAG_LIST,
+        Value::Map(_) => 7,
+        Value::Model(_) => TAG_MODEL,
+        Value::Secret(_) => 9,
     }
 }
 
@@ -242,6 +330,9 @@ pub(crate) struct Native {
     /// How often the code was asked to start where it cannot.
     pub(crate) wanted: AtomicU32,
     pub(crate) refused: AtomicU32,
+    /// The tag of what the list returns when every `return` gives the same kind of number,
+    /// Bool or nothing; [`TAG_NONE`] else.
+    pub(crate) ret: u8,
 }
 
 /// What is remembered about a list between its compilations.
@@ -255,6 +346,14 @@ pub(crate) struct Meta {
     roots: Vec<(u32, Vec<Ty>)>,
     /// Guesses that did not hold, by site: the kind met instead, `Unk` for no more guessing.
     guesses: HashMap<u32, Ty>,
+    /// Per place, from the frames the list was compiled in: the tag of what it held (when
+    /// it held anything), of the first item when that was a list, and of that item's first
+    /// item.
+    tags: Vec<u8>,
+    elem: Vec<u8>,
+    elem2: Vec<u8>,
+    /// Per place that held a record: its shape and the tags of its field values.
+    shapes: HashMap<usize, (Arc<Shape>, Vec<u8>)>,
 }
 
 impl Meta {
@@ -272,12 +371,51 @@ impl Meta {
     /// Notes that the list should start at `pc`, with the frame and the names as they are.
     pub(crate) fn root(&mut self, vc: &VmCode, slots: &[Value], script: &[Option<Value>], pc: u32) {
         let globals = self.globals.get_or_insert_with(|| globals_of(vc));
-        let mut kinds: Vec<Ty> = slots[..vc.frame].iter().map(Ty::of).collect();
-        for id in globals.iter() {
-            kinds.push(match script.get(*id as usize) {
-                Some(Some(val)) => Ty::of(val),
-                _ => Ty::Unk,
-            });
+        let nloc = vc.frame + globals.len();
+        let held = |loc: usize| -> Option<&Value> {
+            if loc < vc.frame {
+                slots.get(loc)
+            } else {
+                match script.get(globals[loc - vc.frame] as usize) {
+                    Some(Some(val)) => Some(val),
+                    _ => None,
+                }
+            }
+        };
+        let kinds: Vec<Ty> = (0..nloc)
+            .map(|loc| held(loc).map_or(Ty::Unk, Ty::of))
+            .collect();
+        self.tags.resize(nloc, TAG_NONE);
+        self.elem.resize(nloc, TAG_NONE);
+        self.elem2.resize(nloc, TAG_NONE);
+        for loc in 0..nloc {
+            let Some(val) = held(loc) else { continue };
+            if matches!(val, Value::Unit) {
+                continue;
+            }
+            self.tags[loc] = tag_of_value(val);
+            match val {
+                Value::List(items) => {
+                    if let Some(first) = items.first() {
+                        self.elem[loc] = tag_of_value(first);
+                        if let Value::List(inner) = first {
+                            if let Some(first) = inner.first() {
+                                self.elem2[loc] = tag_of_value(first);
+                            }
+                        }
+                    }
+                }
+                Value::Model(record) => {
+                    let shape = Arc::clone(record.shape());
+                    let tags = shape
+                        .fields
+                        .iter()
+                        .map(|f| record.get(f).map_or(TAG_NONE, tag_of_value))
+                        .collect();
+                    self.shapes.insert(loc, (shape, tags));
+                }
+                _ => {}
+            }
         }
         match self.roots.iter_mut().find(|(at, _)| *at == pc) {
             Some((_, old)) => {
@@ -315,6 +453,13 @@ fn globals_of(vc: &VmCode) -> Vec<u32> {
         if let Some(id) = id {
             add(id);
         }
+        if let Op::Index2 { x, .. } = op {
+            for src in vc.pairs[*x as usize] {
+                if src.kind() == GLOBAL {
+                    add(src.at() as u32);
+                }
+            }
+        }
     }
     out
 }
@@ -338,6 +483,13 @@ fn operands(op: &Op) -> ([Option<Src>; 3], Option<u32>) {
         Op::AddG { id, src } | Op::ArithG { id, src, .. } | Op::AddGK { id, src, .. } => {
             ([Some(src), None, None], Some(id))
         }
+        Op::Index { a, i, .. } => ([Some(a), Some(i), None], None),
+        Op::IndexSet { root, val, idx, .. } => ([Some(root), Some(val), Some(idx)], None),
+        Op::Len { a, .. } | Op::Neg { a, .. } | Op::Not { a, .. } | Op::Truth { a, .. } => {
+            ([Some(a), None, None], None)
+        }
+        Op::ChkG { id } => ([None, None, None], Some(id)),
+        Op::Ret { src, .. } | Op::RetVal { src, .. } => ([Some(src), None, None], None),
         _ => ([None, None, None], None),
     }
 }
@@ -423,7 +575,7 @@ impl Drop for Module {
 /// Compiles the list `vc` for the starts `meta` holds.
 pub(crate) fn compile(
     module: &mut Module,
-    _code: &Compiled,
+    code: &Compiled,
     vc: &VmCode,
     meta: &Meta,
 ) -> Option<Box<Native>> {
@@ -443,45 +595,49 @@ pub(crate) fn compile(
     for _ in 0..3 {
         clear_sig.params.push(AbiParam::new(ptr));
     }
+    let sigs = [sig.clone(), step_sig, clear_sig];
 
-    let t0 = std::time::Instant::now();
-    let mut rounds = 0;
     let mut back_prev: HashMap<u32, Vec<St>> = HashMap::new();
-    let mut done: Option<(Vec<u32>, u64)> = None;
+    let mut ret_prev = Ty::Unk;
+    let mut done: Option<(Vec<u32>, u64, Ty)> = None;
     for round in 0..12 {
-        rounds += 1;
         module.cctx.clear();
         module.cctx.func.signature = sig.clone();
         let b = FunctionBuilder::new(&mut module.cctx.func, &mut module.fctx);
-        let mut cg = Cg::new(b, vc, meta, &back_prev, round >= 8, &step_sig, &clear_sig);
+        let mut cg = Cg::new(b, code, vc, meta, &back_prev, round >= 8, ret_prev, &sigs);
         let ok = cg.build();
-        let entries = cg.entries.iter().map(|(pc, _)| *pc).collect::<Vec<_>>();
+        let entries = cg
+            .entries
+            .iter()
+            .filter(|(key, _)| *key < ENTRY_CALLED)
+            .map(|(key, _)| *key as u32)
+            .collect::<Vec<_>>();
         let script_len = cg.script_len();
+        let ret_now = cg.ret_now.unwrap_or(Ty::Unk);
         let back_now = std::mem::take(&mut cg.back_now);
         cg.b.seal_all_blocks();
         cg.b.finalize();
-        if ok {
-            done = Some((entries, script_len));
+        if ok && (ret_now == ret_prev || round >= 8) {
+            done = Some((entries, script_len, ret_now));
             break;
         }
         back_prev = back_now;
+        ret_prev = ret_now;
     }
-    let (entries, script_len) = done?;
+    let (entries, script_len, ret) = done?;
     if entries.is_empty() {
         return None;
     }
-    let t1 = std::time::Instant::now();
     let id = jit.declare_anonymous_function(&sig).ok()?;
-    if jit.define_function(id, &mut module.cctx).is_err() {
+    if let Err(err) = jit.define_function(id, &mut module.cctx) {
+        if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
+            eprintln!("ahsare jit: {err:?}");
+        }
         jit.clear_context(&mut module.cctx);
         return None;
     }
-    let t2 = std::time::Instant::now();
     jit.clear_context(&mut module.cctx);
     jit.finalize_definitions().ok()?;
-    if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
-        eprintln!("  rounds {rounds} build {:?} define {:?} finalize {:?}", t1 - t0, t2 - t1, t2.elapsed());
-    }
     let code = jit.get_finalized_function(id);
     // SAFETY: the function was compiled with the signature `sig`, which is this type in
     // the host's calling convention.
@@ -498,6 +654,7 @@ pub(crate) fn compile(
         stale: AtomicBool::new(false),
         wanted: AtomicU32::new(0),
         refused: AtomicU32::new(0),
+        ret: ret.code(),
     }))
 }
 
@@ -528,6 +685,7 @@ enum Later {
 
 struct Cg<'a> {
     b: FunctionBuilder<'a>,
+    code: &'a Compiled,
     vc: &'a VmCode,
     meta: &'a Meta,
     globals: &'a [u32],
@@ -552,11 +710,18 @@ struct Cg<'a> {
     back_prev: &'a HashMap<u32, Vec<St>>,
     back_now: HashMap<u32, Vec<St>>,
     careful: bool,
-    entries: Vec<(u32, Block)>,
+    /// The ways in: the instruction, or [`ENTRY_CALLED`] for a call from machine code.
+    entries: Vec<(u64, Block)>,
     dispatch: Block,
     refuse: Block,
+    self_sig: SigRef,
     step_sig: SigRef,
     clear_sig: SigRef,
+    /// 1 when the function was called by machine code, 0 when `vm.rs` entered it.
+    mode: Variable,
+    /// What the list's `return`s gave in the last build, and give in this one.
+    ret_prev: Ty,
+    ret_now: Option<Ty>,
     // The instruction being compiled.
     pre: Option<St>,
     exit: Option<Block>,
@@ -568,12 +733,13 @@ impl<'a> Cg<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
         mut b: FunctionBuilder<'a>,
+        code: &'a Compiled,
         vc: &'a VmCode,
         meta: &'a Meta,
         back_prev: &'a HashMap<u32, Vec<St>>,
         careful: bool,
-        step_sig: &Signature,
-        clear_sig: &Signature,
+        ret_prev: Ty,
+        sigs: &[Signature; 3],
     ) -> Cg<'a> {
         let globals: &[u32] = meta.globals.as_deref().unwrap_or(&[]);
         let nframe = vc.frame;
@@ -590,6 +756,7 @@ impl<'a> Cg<'a> {
             v
         };
         let sp = var(&mut b, types::I64);
+        let mode = var(&mut b, types::I64);
         let vi = (0..nloc).map(|_| var(&mut b, types::I64)).collect();
         let vf = (0..nloc).map(|_| var(&mut b, types::F64)).collect();
         let start = b
@@ -624,10 +791,12 @@ impl<'a> Cg<'a> {
             .filter(|pc| leaders[*pc as usize])
             .map(|pc| (pc, b.create_block()))
             .collect();
-        let step_sig = b.import_signature(step_sig.clone());
-        let clear_sig = b.import_signature(clear_sig.clone());
+        let self_sig = b.import_signature(sigs[0].clone());
+        let step_sig = b.import_signature(sigs[1].clone());
+        let clear_sig = b.import_signature(sigs[2].clone());
         Cg {
             b,
+            code,
             vc,
             meta,
             globals,
@@ -652,8 +821,12 @@ impl<'a> Cg<'a> {
             entries: Vec::new(),
             dispatch,
             refuse,
+            self_sig,
             step_sig,
             clear_sig,
+            mode,
+            ret_prev,
+            ret_now: None,
             pre: None,
             exit: None,
             pc: 0,
@@ -823,6 +996,159 @@ impl<'a> Cg<'a> {
         }
     }
 
+    /// Leaves to the instruction list, and notes the guess `k` of the instruction in hand
+    /// as wrong, unless the tag `tag` is `want`.
+    fn miss_unless(&mut self, tag: CValue, want: u8, k: u32) {
+        let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, want as i64);
+        self.miss_if(wrong, tag, k);
+    }
+
+    /// Leaves to the instruction list, and notes the guess `k` as wrong with the tag
+    /// `tag` met instead, when `wrong` is not zero.
+    fn miss_if(&mut self, wrong: CValue, tag: CValue, k: u32) {
+        let exit = self.exit_blk();
+        let miss = self.b.create_block();
+        self.b.set_cold_block(miss);
+        self.later.push(Later::Miss {
+            blk: miss,
+            site: self.pc << 8 | k,
+            tag,
+            exit,
+        });
+        let cont = self.b.create_block();
+        self.b.ins().brif(wrong, miss, &[], cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// Whether to guess, for the operand `k`, that the place `loc` holds a value with the
+    /// tag `tag`: it did when the list was compiled, and the guess has not failed here.
+    fn heap_guess(&self, st: &St, loc: usize, k: u32, tag: u8) -> bool {
+        st.ty[loc] == Ty::Unk
+            && self.meta.tags.get(loc) == Some(&tag)
+            && !self.meta.guesses.contains_key(&(self.pc << 8 | k))
+    }
+
+    /// The kind to guess, for the operand `k`, for an item whose tag was `seen` when the
+    /// list was compiled.
+    fn item_guess(&self, k: u32, seen: u8) -> Option<Ty> {
+        let kind = match self.meta.guesses.get(&(self.pc << 8 | k)) {
+            Some(kind) => *kind,
+            None => Ty::of_tag(seen),
+        };
+        kind.typed().then_some(kind)
+    }
+
+    /// The items of the list the place `loc` holds, guess `k`: where they start, how many
+    /// there are, and the shared block that holds them.
+    fn list_of(&mut self, loc: usize, k: u32) -> (CValue, CValue, CValue) {
+        let tag = self.tag_of(loc);
+        self.miss_unless(tag, TAG_LIST, k);
+        let (base, off) = self.addr(loc);
+        let shared = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), base, off + PAYLOAD);
+        self.list_at(shared)
+    }
+
+    fn list_at(&mut self, shared: CValue) -> (CValue, CValue, CValue) {
+        let lay = layout();
+        let ptr = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, lay.vec_ptr);
+        let len = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, lay.vec_len);
+        (ptr, len, shared)
+    }
+
+    /// The address of the item `n` of the items at `ptr`.
+    fn item_addr(&mut self, ptr: CValue, n: CValue) -> CValue {
+        let off = self.b.ins().imul_imm(n, SIZE as i64);
+        self.b.ins().iadd(ptr, off)
+    }
+
+    /// The number or Bool of the kind `ty` in the `Value` at `addr`.
+    fn load_item(&mut self, addr: CValue, ty: Ty) -> CValue {
+        match ty {
+            Ty::F => self
+                .b
+                .ins()
+                .load(types::F64, MemFlags::trusted(), addr, PAYLOAD),
+            Ty::B => self.b.ins().uload8(types::I64, MemFlags::trusted(), addr, 1),
+            _ => self
+                .b
+                .ins()
+                .load(types::I64, MemFlags::trusted(), addr, PAYLOAD),
+        }
+    }
+
+    fn store_item(&mut self, addr: CValue, ty: Ty, v: CValue, with_tag: bool) {
+        if with_tag {
+            let tag = self.b.ins().iconst(types::I8, ty.tag() as i64);
+            self.b.ins().store(MemFlags::trusted(), tag, addr, 0);
+        }
+        match ty {
+            Ty::B => {
+                self.b.ins().istore8(MemFlags::trusted(), v, addr, 1);
+            }
+            _ => {
+                self.b.ins().store(MemFlags::trusted(), v, addr, PAYLOAD);
+            }
+        }
+    }
+
+    /// Leaves unless the shared block at `shared` has one holder (and no weak one): only
+    /// then is it changed in place.
+    fn guard_unshared(&mut self, shared: CValue) {
+        let strong = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, 0);
+        let weak = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, 8);
+        let both = self.b.ins().band(strong, weak);
+        let any = self.b.ins().bor(strong, weak);
+        // Both counts are 1 exactly when their `and` and their `or` are.
+        let a = self.b.ins().icmp_imm(IntCC::NotEqual, both, 1);
+        let b = self.b.ins().icmp_imm(IntCC::NotEqual, any, 1);
+        let shared = self.b.ins().bor(a, b);
+        self.guard(shared);
+    }
+
+    /// The record the place `loc` holds, when it has the shape it had when the list was
+    /// compiled: the field `name`'s position, the tag its value had then, and the address
+    /// of the record's shared values. Guesses 0 and 1.
+    fn record_of(&mut self, st: &St, loc: usize, name: u32) -> Option<(usize, u8, CValue)> {
+        if !self.heap_guess(st, loc, 0, TAG_MODEL) || !self.heap_guess(st, loc, 1, TAG_MODEL) {
+            return None;
+        }
+        let (shape, tags) = self.meta.shapes.get(&loc)?;
+        let at = shape.find(&self.vc.fields[name as usize])?;
+        let seen = *tags.get(at)?;
+        let want = Arc::as_ptr(shape) as usize as i64 - ARC_DATA as i64;
+        let lay = layout();
+        let tag = self.tag_of(loc);
+        self.miss_unless(tag, TAG_MODEL, 0);
+        let (base, off) = self.addr(loc);
+        let has = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), base, off + lay.rec_shape);
+        let other = self.b.ins().icmp_imm(IntCC::NotEqual, has, want);
+        let none = self.b.ins().iconst(types::I8, TAG_NONE as i64);
+        self.miss_if(other, none, 1);
+        let vals = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), base, off + lay.rec_vals);
+        Some((at, seen, vals))
+    }
+
     /// The number or Bool in the place `loc`, for the operand `k`.
     fn read_loc(&mut self, st: &mut St, loc: usize, k: u32) -> Read {
         match st.ty[loc] {
@@ -835,19 +1161,7 @@ impl<'a> Cg<'a> {
                     return Read::No;
                 }
                 let tag = self.tag_of(loc);
-                let exit = self.exit_blk();
-                let miss = self.b.create_block();
-                self.b.set_cold_block(miss);
-                self.later.push(Later::Miss {
-                    blk: miss,
-                    site: self.pc << 8 | k,
-                    tag,
-                    exit,
-                });
-                let cont = self.b.create_block();
-                let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, kind.tag() as i64);
-                self.b.ins().brif(wrong, miss, &[], cont, &[]);
-                self.b.switch_to_block(cont);
+                self.miss_unless(tag, kind.tag(), k);
                 let v = self.load_payload(loc, kind);
                 st.ty[loc] = kind;
                 st.hint[loc] = kind;
@@ -1367,13 +1681,564 @@ impl<'a> Cg<'a> {
                 self.write(st, t as usize, Ty::I, more);
                 true
             }
-            Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => self.leave(st),
+            Op::Ret { src, .. } | Op::RetVal { src, .. } => self.ret(st, Some(src)),
+            Op::Out { .. } => self.ret(st, None),
+            Op::Call { rel, f, base, dst } => self.call(st, rel, f, base as usize, dst as usize),
+            Op::Index { dst, a, i } => {
+                let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
+                    return self.step(st, None);
+                };
+                let seen = self.meta.elem.get(loc).copied().unwrap_or(TAG_NONE);
+                let (true, Some(kind)) = (
+                    self.heap_guess(st, loc, 0, TAG_LIST),
+                    self.item_guess(2, seen),
+                ) else {
+                    return self.step(st, None);
+                };
+                let Read::Val(Ty::I, n) = self.read(st, i, 1) else {
+                    return self.step(st, None);
+                };
+                let (ptr, len, _) = self.list_of(loc, 0);
+                let out = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
+                self.guard(out);
+                let addr = self.item_addr(ptr, n);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                self.miss_unless(tag, kind.tag(), 2);
+                let v = self.load_item(addr, kind);
+                self.prep_write(st, dst as usize, false);
+                self.take(st, i);
+                self.write(st, dst as usize, kind, v);
+                true
+            }
+            Op::Index2 { dst, x, to } => {
+                let [a, i, k] = self.vc.pairs[x as usize];
+                let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
+                    return self.step(st, Some(to));
+                };
+                let seen = self.meta.elem2.get(loc).copied().unwrap_or(TAG_NONE);
+                let (true, true, Some(kind)) = (
+                    self.heap_guess(st, loc, 0, TAG_LIST),
+                    self.meta.elem.get(loc) == Some(&TAG_LIST)
+                        && !self.meta.guesses.contains_key(&(self.pc << 8 | 3)),
+                    self.item_guess(4, seen),
+                ) else {
+                    return self.step(st, Some(to));
+                };
+                let (Read::Val(Ty::I, i), Read::Val(Ty::I, k)) =
+                    (self.read(st, i, 1), self.read(st, k, 2))
+                else {
+                    return self.step(st, Some(to));
+                };
+                let (rows, nrows, _) = self.list_of(loc, 0);
+                let out = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, i, nrows);
+                self.guard(out);
+                let row = self.item_addr(rows, i);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), row, 0);
+                self.miss_unless(tag, TAG_LIST, 3);
+                let shared = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), row, PAYLOAD);
+                let (items, len, _) = self.list_at(shared);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, k, len);
+                self.guard(out);
+                let addr = self.item_addr(items, k);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                self.miss_unless(tag, kind.tag(), 4);
+                let v = self.load_item(addr, kind);
+                self.prep_write(st, dst as usize, false);
+                self.write(st, dst as usize, kind, v);
+                let there = self.edge(to, st.clone());
+                self.b.ins().jump(there, &[]);
+                false
+            }
+            Op::IndexSet {
+                root,
+                val,
+                idx,
+                op: None,
+            } => {
+                let Some(loc) = self.loc_of(root).filter(|_| root.kind() != TEMP) else {
+                    return self.step(st, None);
+                };
+                if !self.heap_guess(st, loc, 2, TAG_LIST) {
+                    return self.step(st, None);
+                }
+                let (Read::Val(tv, v), Read::Val(Ty::I, n)) =
+                    (self.read(st, val, 0), self.read(st, idx, 1))
+                else {
+                    return self.step(st, None);
+                };
+                let (ptr, len, shared) = self.list_of(loc, 2);
+                self.guard_unshared(shared);
+                let out = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
+                self.guard(out);
+                let addr = self.item_addr(ptr, n);
+                let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                let owns = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                self.guard(owns);
+                self.store_item(addr, tv, v, true);
+                self.take(st, val);
+                self.take(st, idx);
+                true
+            }
+            Op::Len { dst, a, .. } => {
+                let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
+                    return self.step(st, None);
+                };
+                if !self.heap_guess(st, loc, 0, TAG_LIST) {
+                    return self.step(st, None);
+                }
+                // With a secret about, the long way decides what a length may show.
+                let interp = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), self.ctx, CTX_INTERP);
+                let seen = self.b.ins().load(
+                    types::I8,
+                    MemFlags::trusted(),
+                    interp,
+                    INTERP_SECRETS as i32,
+                );
+                self.guard(seen);
+                let (_, len, _) = self.list_of(loc, 0);
+                self.prep_write(st, dst as usize, false);
+                self.write(st, dst as usize, Ty::I, len);
+                true
+            }
+            Op::ForInNext { base, var, exit } => self.for_in(st, base as usize, var, exit, false),
+            Op::ForInMore { base, var, body } => self.for_in(st, base as usize, var, body, true),
+            Op::ChkG { id } => {
+                let Some(g) = self.gloc(id) else {
+                    return self.step(st, None);
+                };
+                if st.ty[g] == Ty::Unk {
+                    let tag = self.tag_of(g);
+                    let none = self
+                        .b
+                        .ins()
+                        .icmp_imm(IntCC::Equal, tag, layout().none_tag as i64);
+                    self.guard(none);
+                }
+                true
+            }
+            Op::Neg { dst, a } => {
+                let v = match self.read(st, a, 0) {
+                    Read::Val(Ty::I, v) => {
+                        let min = self.b.ins().icmp_imm(IntCC::Equal, v, i64::MIN);
+                        self.guard(min);
+                        (Ty::I, self.b.ins().ineg(v))
+                    }
+                    Read::Val(Ty::F, v) => (Ty::F, self.b.ins().fneg(v)),
+                    _ => return self.step(st, None),
+                };
+                self.prep_write(st, dst as usize, false);
+                self.take(st, a);
+                self.write(st, dst as usize, v.0, v.1);
+                true
+            }
+            Op::Not { dst, a } => {
+                let Read::Val(Ty::B, v) = self.read(st, a, 0) else {
+                    return self.step(st, None);
+                };
+                let v = self.b.ins().bxor_imm(v, 1);
+                self.prep_write(st, dst as usize, false);
+                self.take(st, a);
+                self.write(st, dst as usize, Ty::B, v);
+                true
+            }
+            Op::Truth { dst, a } => {
+                let v = match self.read(st, a, 0) {
+                    Read::Val(Ty::B, v) => v,
+                    Read::Val(Ty::I, v) => {
+                        let set = self.b.ins().icmp_imm(IntCC::NotEqual, v, 0);
+                        self.b.ins().uextend(types::I64, set)
+                    }
+                    _ => return self.step(st, None),
+                };
+                self.prep_write(st, dst as usize, false);
+                self.take(st, a);
+                self.write(st, dst as usize, Ty::B, v);
+                true
+            }
+            Op::Field { dst, a, name } if a.kind() == LOCAL => {
+                let loc = a.at();
+                let Some((at, seen, vals)) = self.record_of(st, loc, name) else {
+                    return self.step(st, None);
+                };
+                let Some(kind) = self.item_guess(2, seen) else {
+                    return self.step(st, None);
+                };
+                let addr = self
+                    .b
+                    .ins()
+                    .iadd_imm(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
+                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                self.miss_unless(tag, kind.tag(), 2);
+                let v = self.load_item(addr, kind);
+                self.prep_write(st, dst as usize, false);
+                self.write(st, dst as usize, kind, v);
+                true
+            }
+            Op::FieldSet {
+                root,
+                val,
+                name,
+                op,
+            } if root.kind() == LOCAL => {
+                let loc = root.at();
+                let Read::Val(tv, v) = self.read(st, val, 3) else {
+                    return self.step(st, None);
+                };
+                let Some((at, seen, vals)) = self.record_of(st, loc, name) else {
+                    return self.step(st, None);
+                };
+                let addr = self
+                    .b
+                    .ins()
+                    .iadd_imm(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
+                match op {
+                    None => {
+                        self.guard_unshared(vals);
+                        let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        let owns = self
+                            .b
+                            .ins()
+                            .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                        self.guard(owns);
+                        self.store_item(addr, tv, v, true);
+                    }
+                    Some(cop) => {
+                        let bop = cop.bin_op();
+                        let kind = self.item_guess(2, seen);
+                        let ok = match (kind, tv) {
+                            (Some(Ty::I), Ty::I) => true,
+                            (Some(Ty::F), Ty::F | Ty::I) => bop != BinOp::Rem,
+                            _ => false,
+                        };
+                        let (true, Some(kind)) = (ok, kind) else {
+                            return self.step(st, None);
+                        };
+                        self.guard_unshared(vals);
+                        let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        self.miss_unless(tag, kind.tag(), 2);
+                        let cur = self.load_item(addr, kind);
+                        let (ty, r) = self.arith(bop, (kind, cur), (tv, v), self.konst(val));
+                        self.store_item(addr, ty, r, false);
+                    }
+                }
+                self.take(st, val);
+                true
+            }
             _ => {
                 let (alt, falls) = flow_of(&op);
                 debug_assert!(falls);
                 self.step(st, alt)
             }
         }
+    }
+
+    /// `for var in items`: the next item, when it is a number or a Bool. `more` is the end
+    /// of a pass (on to `to`, the body, when there is an item), else the start of the loop
+    /// (on to `to`, the exit, when there is none).
+    fn for_in(&mut self, st: &mut St, b: usize, var: u32, to: u32, more: bool) -> bool {
+        let seen = self.meta.elem.get(b).copied().unwrap_or(TAG_NONE);
+        let (true, Some(kind)) = (
+            self.heap_guess(st, b, 0, TAG_LIST),
+            self.item_guess(2, seen),
+        ) else {
+            return self.step(st, Some(to));
+        };
+        let Read::Val(Ty::I, at) = self.read_loc(st, b + 1, 1) else {
+            return self.step(st, Some(to));
+        };
+        let (ptr, len, _) = self.list_of(b, 0);
+        let has = self.b.ins().icmp(IntCC::UnsignedLessThan, at, len);
+        let on = if more {
+            let found = self.b.create_block();
+            let on = self.b.create_block();
+            self.b.ins().brif(has, found, &[], on, &[]);
+            self.b.switch_to_block(found);
+            Some(on)
+        } else {
+            self.branch(st, has, false, to);
+            None
+        };
+        let limit = crate::limits::MAX_LOOP_ITERATIONS as i64;
+        let full = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::SignedGreaterThanOrEqual, at, limit);
+        self.guard(full);
+        let addr = self.item_addr(ptr, at);
+        let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+        self.miss_unless(tag, kind.tag(), 2);
+        let v = self.load_item(addr, kind);
+        let mut found = st.clone();
+        self.prep_write(&mut found, var as usize, false);
+        self.write(&mut found, var as usize, kind, v);
+        let next = self.b.ins().iadd_imm(at, 1);
+        self.write(&mut found, b + 1, Ty::I, next);
+        match on {
+            Some(on) => {
+                let there = self.edge(to, found);
+                self.b.ins().jump(there, &[]);
+                self.b.switch_to_block(on);
+            }
+            None => *st = found,
+        }
+        true
+    }
+
+    /// The end of the body with a value (`None`: with nothing). For `vm.rs` the list goes
+    /// on at this very instruction. For machine code that called the function, the value
+    /// is handed over when it is a number, a Bool or nothing, and the frame is emptied.
+    fn ret(&mut self, st: &mut St, src: Option<Src>) -> bool {
+        let val = match src {
+            Some(src) => self.read(st, src, 0),
+            None => Read::Unit,
+        };
+        let (ty, v) = match val {
+            Read::Val(ty, v) => (ty, Some(v)),
+            Read::Unit => (Ty::U, None),
+            Read::No => {
+                self.ret_now = Some(Ty::Unk);
+                return self.leave(st);
+            }
+        };
+        self.ret_now = Some(match self.ret_now {
+            Some(old) if old != ty => Ty::Unk,
+            _ => ty,
+        });
+        let called = self.b.create_block();
+        let entered = self.b.create_block();
+        let mode = self.b.use_var(self.mode);
+        self.b.ins().brif(mode, called, &[], entered, &[]);
+        self.b.switch_to_block(entered);
+        self.leave(&mut st.clone());
+        self.b.switch_to_block(called);
+        let tag = self.b.ins().iconst(types::I64, ty.tag() as i64);
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), tag, self.ctx, CTX_RET_TAG);
+        if let Some(v) = v {
+            self.b
+                .ins()
+                .store(MemFlags::trusted(), v, self.ctx, CTX_RET_VAL);
+        }
+        if (0..self.nframe).any(|loc| st.ty[loc] == Ty::Unk) {
+            let f = self
+                .b
+                .ins()
+                .iconst(types::I64, ahs_clear as *const () as usize as i64);
+            let from = self.b.ins().iconst(types::I64, 0);
+            let to = self.b.ins().iconst(types::I64, self.nframe as i64);
+            self.b
+                .ins()
+                .call_indirect(self.clear_sig, f, &[self.slots, from, to]);
+        } else {
+            for loc in 0..self.nframe {
+                if !(st.ty[loc] == Ty::U && st.phys[loc] == Phys::UnitMem) {
+                    self.store_tag(loc, TAG_UNIT);
+                }
+            }
+        }
+        for loc in self.nframe..self.nloc {
+            self.flush_loc(st, loc);
+        }
+        let done = self
+            .b
+            .ins()
+            .iconst(types::I64, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().return_(&[done]);
+        false
+    }
+
+    /// A call of the function `f` with the arguments at `base..`: straight into its
+    /// machine code when it has some and `vm.rs` would run its list in the same loop, else
+    /// through `vm.rs`.
+    fn call(&mut self, st: &mut St, rel: u16, f: u32, base: usize, dst: usize) -> bool {
+        let fc = &self.code.fns[f as usize];
+        let Some(list) = &fc.vm else {
+            return self.step(st, None);
+        };
+        let hint = if f + 1 == self.vc.unit {
+            self.ret_prev
+        } else {
+            match list.jit.native() {
+                Some(nat) => Ty::of_tag(nat.ret),
+                None => Ty::Unk,
+            }
+        };
+        // Without anything known, an Int is the first guess; a wrong one is noted where
+        // the value is read.
+        let hint = if hint.typed() {
+            hint
+        } else if hint == Ty::U {
+            Ty::Unk
+        } else {
+            Ty::I
+        };
+        self.prep_write(st, dst, false);
+        self.flush(st);
+        // As `vm.rs` decides: room for one more call, for the nesting of the called body
+        // and for its frame.
+        let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
+        let deep = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            depth,
+            crate::limits::MAX_CALL_DEPTH as i64 - 1,
+        );
+        let nest = self.b.ins().ushr_imm(self.dn, 32);
+        let nested = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            nest,
+            crate::limits::MAX_EVAL_DEPTH as i64 - rel as i64 - list.dmax as i64,
+        );
+        let end = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
+        let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
+        let room = self.b.ins().isub(end, frame);
+        let tight = self.b.ins().icmp_imm(
+            IntCC::SignedLessThan,
+            room,
+            list.frame as i64 * SIZE as i64,
+        );
+        let cell = self.b.ins().iconst(
+            types::I64,
+            &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
+        );
+        let func = self.b.ins().load(types::I64, MemFlags::trusted(), cell, 0);
+        let none = self.b.ins().icmp_imm(IntCC::Equal, func, 0);
+        let slow = self.b.ins().bor(deep, nested);
+        let slow = self.b.ins().bor(slow, tight);
+        let slow = self.b.ins().bor(slow, none);
+        let (direct, through, after) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+        self.b.ins().brif(slow, through, &[], direct, &[]);
+
+        self.b.switch_to_block(direct);
+        let info = self
+            .b
+            .ins()
+            .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
+        let entry = self.b.ins().iconst(types::I64, ENTRY_CALLED as i64);
+        let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
+        let call = self
+            .b
+            .ins()
+            .call_indirect(self.self_sig, func, &[self.ctx, frame, info, entry, dn]);
+        let out = self.b.inst_results(call)[0];
+        let (returned, other) = (self.b.create_block(), self.b.create_block());
+        let plain = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().brif(plain, returned, &[], other, &[]);
+        self.b.switch_to_block(returned);
+        // The value goes into its place as a whole `Value`: the tag, the eight bytes of a
+        // number, and the byte of a Bool.
+        let tag = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_TAG);
+        let val = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_VAL);
+        let (dbase, doff) = self.addr(dst);
+        self.b.ins().istore8(MemFlags::trusted(), tag, dbase, doff);
+        self.b
+            .ins()
+            .istore8(MemFlags::trusted(), val, dbase, doff + 1);
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), val, dbase, doff + PAYLOAD);
+        self.b.ins().jump(after, &[]);
+        self.b.switch_to_block(other);
+        let fix = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_call_exit as *const () as usize as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            fix,
+            &[self.ctx, out, vc, self.slots, pc, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(through);
+        let step = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            step,
+            &[self.ctx, vc, self.slots, self.info, pc, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(after);
+        let sp = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+        self.b.def_var(self.sp, sp);
+        // The frame below the arguments is as it was. The arguments and what stood behind
+        // them are empty, the answer is in its place, and any name may have changed.
+        for loc in 0..self.nloc {
+            if loc == dst {
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+                st.hint[loc] = hint;
+            } else if loc >= self.nframe {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            } else if loc >= base {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::U;
+                st.phys[loc] = Phys::UnitMem;
+            }
+        }
+        true
     }
 
     fn bin(&mut self, st: &mut St, op: BinOp, dst: usize, a: Src, b: Src) -> bool {
@@ -1464,9 +2329,11 @@ impl<'a> Cg<'a> {
 
     /// The code that enters the block at `pc` from the instruction list: the frame must
     /// hold what the block starts with.
-    fn stub(&mut self, pc: u32, st: &St) {
+    fn stub(&mut self, pc: u32, st: &St, called: bool) {
         let blk = self.b.create_block();
         self.b.switch_to_block(blk);
+        let mode = self.b.ins().iconst(types::I64, called as i64);
+        self.b.def_var(self.mode, mode);
         for loc in 0..self.nloc {
             match st.ty[loc] {
                 Ty::Unk => {}
@@ -1492,7 +2359,8 @@ impl<'a> Cg<'a> {
         }
         let to = self.blocks[&pc];
         self.b.ins().jump(to, &[]);
-        self.entries.push((pc, blk));
+        self.entries
+            .push((if called { ENTRY_CALLED } else { pc as u64 }, blk));
     }
 
     /// Walks the list once and builds the function; `false` when a loop left other kinds
@@ -1578,6 +2446,13 @@ impl<'a> Cg<'a> {
                     self.b
                         .ins()
                         .store(MemFlags::trusted(), tag, self.ctx, CTX_MISS_TAG);
+                    let vc = self
+                        .b
+                        .ins()
+                        .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+                    self.b
+                        .ins()
+                        .store(MemFlags::trusted(), vc, self.ctx, CTX_MISS_VC);
                     self.b.ins().jump(exit, &[]);
                 }
             }
@@ -1585,7 +2460,10 @@ impl<'a> Cg<'a> {
         // The ways in from the instruction list.
         for (pc, st) in started {
             if self.candidates[pc as usize] {
-                self.stub(pc, &st);
+                self.stub(pc, &st, false);
+                if pc == 0 && self.vc.unit != 0 {
+                    self.stub(pc, &st, true);
+                }
             }
         }
         self.b.switch_to_block(self.refuse);
@@ -1611,8 +2489,8 @@ impl<'a> Cg<'a> {
         self.b.switch_to_block(table);
         let entry_pc = self.entry_pc;
         let mut switch = Switch::new();
-        for (pc, blk) in self.entries.iter() {
-            switch.set_entry(*pc as u128, *blk);
+        for (key, blk) in self.entries.iter() {
+            switch.set_entry(*key as u128, *blk);
         }
         switch.emit(&mut self.b, entry_pc, self.refuse);
         self.ok
