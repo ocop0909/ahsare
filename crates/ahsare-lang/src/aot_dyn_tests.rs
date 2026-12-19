@@ -618,6 +618,18 @@ fn native_v22_programs_match_the_interpreter() {
 }
 
 #[test]
+fn native_v24_programs_match_the_interpreter() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for (src, expected) in crate::v24_tests::NATIVE_PROGRAMS {
+        let (ok, lines, stderr) = native_output(src);
+        assert!(ok && !stderr.contains("Sanitizer"), "{stderr}\n{src}");
+        assert_eq!(lines, *expected, "{src}");
+    }
+}
+
+#[test]
 fn native_benchmark_tasks_match_expected_output() {
     if !native_toolchain_ready() {
         return;

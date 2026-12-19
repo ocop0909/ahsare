@@ -16,6 +16,7 @@ mod eval;
 mod fault;
 mod formatter;
 mod habit_calls;
+mod habit_lift;
 mod habits;
 mod hints;
 mod interpreter;
@@ -152,6 +153,8 @@ mod v21_tests;
 mod v22_tests;
 #[cfg(test)]
 mod v23_tests;
+#[cfg(test)]
+mod v24_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

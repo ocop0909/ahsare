@@ -1,0 +1,1754 @@
+//! Functions as values, functions inside functions and classes, written as in Python and
+//! read as what Ahsare already has (docs/DESIGN_V24.md).
+//!
+//! Ahsare has no function values, no closures and no classes, and it gains none here. Each
+//! of the three is rewritten, before the checker and every engine, into plain functions,
+//! records and texts:
+//!
+//! - A function inside a function becomes a function of the program. The names of the
+//!   outer function it reads are given to it as leading parameters at every call
+//!   ("lambda lifting"). A list or a map it changes is the outer function's, because a
+//!   function changes what it is given; setting an outer name (`nonlocal`) is not there.
+//! - A function used as a value is its name as a text, or, when it reads names of the
+//!   function it was written in, a list of that name and those values. A call of a value
+//!   (`f(x)`, `ops[key](a, b)`) goes through `__py_call<n>`, a function written here for
+//!   the program that tries each function the program uses as a value.
+//! - A class is a `model` whose fields are the names its methods set on `self`, a function
+//!   per method that takes the record first, and a function that makes the record and runs
+//!   `__init__`. A method call is a call of that function; a function changes the record it
+//!   is given, so a method changes the object it is called on.
+//!
+//! As everywhere in the habit passes, only a program that was an error reads differently.
+
+use crate::ast::{BinOp, Expr, FnDecl, ModelDecl, ModelFieldDecl, ParamDecl, Program, Stmt};
+use crate::habit_calls::Signature;
+use crate::LangError;
+use ahsare_ast::CapabilityMask;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// What the parser writes for a call of a value that is not a name: `__py_apply(value, args..)`.
+pub(crate) const APPLY: &str = "__py_apply";
+
+/// A function declared inside the function whose head is on `outer_line`.
+pub(crate) struct Nested {
+    pub outer_line: usize,
+    pub decl: FnDecl,
+}
+
+/// A `class` as written.
+pub(crate) struct ClassDecl {
+    pub name: String,
+    pub bases: Vec<String>,
+    /// The methods, each with the parameters and defaults of its head (`self` included).
+    pub methods: Vec<(FnDecl, Option<Signature>)>,
+    /// Names set at the head of the class, with their values and lines.
+    pub fields: Vec<(String, Option<Expr>, usize)>,
+    pub dataclass: bool,
+    pub line: usize,
+}
+
+/// One class's function for a method name.
+#[derive(Clone)]
+pub(crate) struct Method {
+    pub class: String,
+    pub function: String,
+    /// The parameters after `self`.
+    pub sig: Signature,
+}
+
+/// What the classes of a program became.
+#[derive(Default)]
+pub(crate) struct Classes {
+    /// Every class that is a model now, with the classes it inherits from.
+    pub parents: HashMap<String, Vec<String>>,
+    /// Classes made by a function (`__py_new_<Name>`): those with an `__init__`.
+    pub constructed: HashSet<String>,
+    /// Classes that only name a kind of error (`class Missing(Exception): pass`).
+    pub errors: HashSet<String>,
+    /// The functions behind each method name.
+    pub methods: BTreeMap<String, Vec<Method>>,
+}
+
+impl Classes {
+    /// `name` and every class that inherits from it.
+    pub(crate) fn family(&self, name: &str) -> Vec<&str> {
+        let mut out: Vec<&str> = self
+            .parents
+            .iter()
+            .filter(|(class, parents)| *class == name || parents.iter().any(|p| p == name))
+            .map(|(class, _)| class.as_str())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+}
+
+fn parse_error<T>(line: usize, msg: String) -> Result<T, LangError> {
+    Err(LangError::ParseError { line, msg })
+}
+
+fn call(name: &str, args: Vec<Expr>, line: usize) -> Expr {
+    Expr::Call {
+        name: name.to_string(),
+        args,
+        line,
+    }
+}
+
+fn var(name: &str, line: usize) -> Expr {
+    Expr::Var(name.to_string(), line)
+}
+
+fn text(value: &str, line: usize) -> Expr {
+    Expr::StrLit(value.to_string(), line)
+}
+
+fn eq(left: Expr, right: Expr, line: usize) -> Expr {
+    Expr::Binary {
+        op: BinOp::Eq,
+        left: Box::new(left),
+        right: Box::new(right),
+        line,
+    }
+}
+
+fn param(name: &str) -> ParamDecl {
+    ParamDecl {
+        name: name.to_string(),
+        ty: None,
+    }
+}
+
+fn function(name: String, params: Vec<ParamDecl>, body: Vec<Stmt>, line: usize) -> FnDecl {
+    FnDecl {
+        name,
+        params,
+        return_type: None,
+        capabilities: CapabilityMask::PURE,
+        body,
+        line,
+    }
+}
+
+fn is_error_name(name: &str) -> bool {
+    name == "Exception"
+        || name == "BaseException"
+        || (name.len() > 5 && (name.ends_with("Error") || name.ends_with("Exception")))
+}
+
+/// Methods the language or the habit passes have for lists, maps and texts: a class's
+/// method of one of these names is found by looking at the value it is called on.
+pub(crate) fn is_plain_method(name: &str) -> bool {
+    crate::stdlib::is_mutating_list_method(name)
+        || matches!(
+            name,
+            "get"
+                | "keys"
+                | "values"
+                | "items"
+                | "join"
+                | "split"
+                | "upper"
+                | "lower"
+                | "trim"
+                | "strip"
+                | "lstrip"
+                | "rstrip"
+                | "contains"
+                | "index"
+                | "count"
+                | "find"
+                | "rfind"
+                | "replace"
+                | "slice"
+                | "starts_with"
+                | "ends_with"
+                | "startswith"
+                | "endswith"
+                | "update"
+                | "copy"
+                | "clear"
+                | "extend"
+                | "add"
+                | "discard"
+                | "union"
+                | "intersection"
+                | "difference"
+                | "read"
+                | "write"
+                | "close"
+                | "flush"
+                | "readline"
+                | "readlines"
+                | "setdefault"
+                | "popleft"
+                | "appendleft"
+                | "len"
+                | "lines"
+                | "chars"
+                | "repeat"
+                | "format"
+        )
+}
+
+fn each_stmt(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
+    for s in stmts {
+        f(s);
+        match s {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                each_stmt(then_body, f);
+                each_stmt(else_body, f);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => each_stmt(body, f),
+            Stmt::Try { body, handler, .. } => {
+                each_stmt(body, f);
+                each_stmt(handler, f);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The names a body sets: assigned, a loop's variable, an error's name.
+fn assigned(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    each_stmt(stmts, &mut |s| match s {
+        Stmt::Let { name, .. } | Stmt::Assign { name, .. } | Stmt::CompoundAssign { name, .. } => {
+            out.insert(name.clone());
+        }
+        Stmt::For { var, .. } => {
+            out.insert(var.clone());
+        }
+        Stmt::Try {
+            err_name: Some(name),
+            ..
+        } => {
+            out.insert(name.clone());
+        }
+        _ => {}
+    });
+}
+
+/// The names a body reads as values or calls, and the variables its comprehensions bind.
+fn names_in(body: &mut [Stmt], read: &mut BTreeSet<String>, bound: &mut BTreeSet<String>) {
+    crate::desugar::walk_stmts(body, &mut |e| match e {
+        Expr::Var(name, _) => {
+            read.insert(name.clone());
+        }
+        Expr::Call { name, .. } => {
+            read.insert(name.clone());
+        }
+        Expr::ListComp { vars, .. } => bound.extend(vars.iter().cloned()),
+        _ => {}
+    });
+}
+
+/// A function as a value: its name, or the name with the values it reads from where it
+/// was written.
+fn function_value(name: &str, captures: &[String], line: usize) -> Expr {
+    if captures.is_empty() {
+        return text(name, line);
+    }
+    let mut items = vec![text(name, line)];
+    items.extend(captures.iter().map(|c| var(c, line)));
+    Expr::ListLit(items, line)
+}
+
+/// Turns the classes into models and functions. Runs before the calls of the program are
+/// read, so that `Name(..)` and `value.method(..)` find their parameters.
+pub(crate) fn declare_classes(
+    program: &mut Program,
+    classes: Vec<ClassDecl>,
+    sigs: &mut Vec<Signature>,
+) -> Result<Classes, LangError> {
+    let mut out = Classes::default();
+    let mut fields_of: HashMap<String, Vec<(String, Option<Expr>)>> = HashMap::new();
+    let mut table_of: HashMap<String, BTreeMap<String, Method>> = HashMap::new();
+    for class in classes {
+        let line = class.line;
+        if class
+            .bases
+            .iter()
+            .any(|b| is_error_name(b) || out.errors.contains(b))
+        {
+            out.errors.insert(class.name);
+            continue;
+        }
+        if out.parents.contains_key(&class.name)
+            || program.models.iter().any(|m| m.name == class.name)
+        {
+            return parse_error(line, format!("`{}` is declared twice", class.name));
+        }
+        let mut fields: Vec<(String, Option<Expr>)> = Vec::new();
+        let mut table: BTreeMap<String, Method> = BTreeMap::new();
+        let mut ancestors: Vec<String> = Vec::new();
+        let add_field =
+            |fields: &mut Vec<(String, Option<Expr>)>, name: &str, default: Option<Expr>| {
+                if !fields.iter().any(|(have, _)| have == name) {
+                    fields.push((name.to_string(), default));
+                }
+            };
+        for base in class.bases.iter().filter(|b| *b != "object") {
+            let (Some(base_fields), Some(base_table)) = (fields_of.get(base), table_of.get(base))
+            else {
+                return parse_error(
+                    line,
+                    format!(
+                        "The class `{}` inherits from `{base}`, which is not a class declared above it",
+                        class.name
+                    ),
+                );
+            };
+            for (name, default) in base_fields {
+                add_field(&mut fields, name, default.clone());
+            }
+            table.extend(base_table.clone());
+            ancestors.push(base.clone());
+            ancestors.extend(out.parents.get(base).cloned().unwrap_or_default());
+        }
+        let inherited = table.clone();
+        for (name, default, _) in &class.fields {
+            // A dataclass's field without a value must be given; any other name set at
+            // the head of a class is a field every object starts with.
+            let default = match default {
+                Some(d) => Some(d.clone()),
+                None if class.dataclass => None,
+                None => Some(Expr::UnitLit(line)),
+            };
+            // The class's own first value stands in place of the one it inherits.
+            match fields.iter_mut().find(|(have, _)| have == name) {
+                Some(have) => have.1 = default,
+                None => fields.push((name.clone(), default)),
+            }
+        }
+        for (mut decl, sig) in class.methods {
+            let Some(this) = decl.params.first().map(|p| p.name.clone()) else {
+                return parse_error(
+                    decl.line,
+                    format!(
+                        "The method `{}` of `{}` takes no `self`: a method's first parameter is the object it is called on",
+                        decl.name, class.name
+                    ),
+                );
+            };
+            // Every name a method sets on `self` is a field.
+            each_stmt(&decl.body, &mut |s| {
+                if let Stmt::FieldAssign { target, field, .. } = s {
+                    if matches!(target, Expr::Var(n, _) if *n == this) {
+                        add_field(&mut fields, field, Some(Expr::UnitLit(line)));
+                    }
+                }
+            });
+            // `super().method(..)`: the method of the class above.
+            crate::desugar::walk_stmts(&mut decl.body, &mut |e| {
+                let Expr::MethodCall {
+                    target,
+                    method,
+                    args,
+                    line,
+                } = e
+                else {
+                    return;
+                };
+                if !matches!(&**target, Expr::Call { name, args, .. } if name == "super" && args.is_empty())
+                {
+                    return;
+                }
+                *e = match inherited.get(method.as_str()) {
+                    Some(above) => {
+                        let mut all = vec![var(&this, *line)];
+                        all.append(args);
+                        call(&above.function, all, *line)
+                    }
+                    // `super().__init__()` above a class without one: nothing to run.
+                    None => Expr::UnitLit(*line),
+                };
+            });
+            let function_name = format!("__py_c_{}_{}", class.name, decl.name);
+            let method_name = std::mem::replace(&mut decl.name, function_name.clone());
+            let params: Vec<String> = decl.params[1..].iter().map(|p| p.name.clone()).collect();
+            let defaults = match sig {
+                Some(sig) if sig.defaults.len() == params.len() + 1 => sig.defaults[1..].to_vec(),
+                _ => vec![None; params.len()],
+            };
+            table.insert(
+                method_name,
+                Method {
+                    class: class.name.clone(),
+                    function: function_name.clone(),
+                    sig: Signature {
+                        name: function_name,
+                        params,
+                        defaults,
+                        python: true,
+                    },
+                },
+            );
+            program.functions.push(decl);
+        }
+        program.models.push(ModelDecl {
+            name: class.name.clone(),
+            fields: fields
+                .iter()
+                .map(|(name, default)| ModelFieldDecl {
+                    name: name.clone(),
+                    ty: None,
+                    default: default.clone(),
+                    line,
+                })
+                .collect(),
+            line,
+        });
+        match table.get("__init__") {
+            // `Name(a, b)`: a record with every field at its first value, given to
+            // `__init__` with the arguments.
+            Some(init) => {
+                let this = "__py_self";
+                let mut args = vec![var(this, line)];
+                args.extend(init.sig.params.iter().map(|p| var(p, line)));
+                let body = vec![
+                    Stmt::Assign {
+                        name: this.to_string(),
+                        value: Expr::ModelInit {
+                            name: class.name.clone(),
+                            fields: Vec::new(),
+                            line,
+                        },
+                        line,
+                    },
+                    Stmt::Expr {
+                        expr: call(&init.function, args, line),
+                        line,
+                    },
+                    Stmt::Return {
+                        value: Some(var(this, line)),
+                        line,
+                    },
+                ];
+                program.functions.push(function(
+                    format!("__py_new_{}", class.name),
+                    init.sig.params.iter().map(|p| param(p)).collect(),
+                    body,
+                    line,
+                ));
+                sigs.push(Signature {
+                    name: class.name.clone(),
+                    params: init.sig.params.clone(),
+                    defaults: init.sig.defaults.clone(),
+                    python: true,
+                });
+                out.constructed.insert(class.name.clone());
+            }
+            // Without `__init__` the model's own `Name(a, b)` makes the record; the
+            // fields can be given by name as well.
+            None => sigs.push(Signature {
+                name: class.name.clone(),
+                params: fields.iter().map(|(name, _)| name.clone()).collect(),
+                defaults: fields.iter().map(|(_, default)| default.clone()).collect(),
+                python: true,
+            }),
+        }
+        for (method, how) in &table {
+            let all = out.methods.entry(method.clone()).or_default();
+            all.retain(|m| m.class != class.name);
+            all.push(Method {
+                class: class.name.clone(),
+                ..how.clone()
+            });
+        }
+        out.parents.insert(class.name.clone(), ancestors);
+        fields_of.insert(class.name.clone(), fields);
+        table_of.insert(class.name, table);
+    }
+    Ok(out)
+}
+
+/// The function a method call is: the class's own when one class has a method of that
+/// name and no list, map or text does; otherwise a function that looks at the value.
+pub(crate) fn method_function(
+    classes: &Classes,
+    method: &str,
+    argc: usize,
+    wanted: &mut BTreeSet<(String, usize)>,
+) -> Option<String> {
+    let all = classes.methods.get(method)?;
+    if all.len() == 1 && !is_plain_method(method) {
+        return Some(all[0].function.clone());
+    }
+    wanted.insert((method.to_string(), argc));
+    Some(format!("__py_m_{method}_{argc}"))
+}
+
+/// The function `__py_m_<method>_<n>(self, a1, ..)`: the class's method for a record of a
+/// class that has one, and otherwise `otherwise`, the call a list, map or text takes.
+pub(crate) fn method_dispatcher(classes: &Classes, method: &str, argc: usize) -> FnDecl {
+    let line = 0;
+    let this = "__py_self";
+    let args: Vec<String> = (1..=argc).map(|i| format!("__py_a{i}")).collect();
+    let arg_values = || args.iter().map(|a| var(a, line)).collect::<Vec<_>>();
+    let mut body = vec![Stmt::Assign {
+        name: "__py_t".to_string(),
+        value: call("type", vec![var(this, line)], line),
+        line,
+    }];
+    for m in classes.methods.get(method).into_iter().flatten() {
+        let mut all = vec![var(this, line)];
+        all.extend(arg_values());
+        // A method called with fewer arguments than it has gets its defaults.
+        all.extend(
+            m.sig
+                .defaults
+                .iter()
+                .skip(argc)
+                .map(|d| d.clone().unwrap_or(Expr::UnitLit(line))),
+        );
+        if all.len() != m.sig.params.len() + 1 {
+            continue;
+        }
+        body.push(Stmt::If {
+            cond: eq(var("__py_t", line), text(&m.class, line), line),
+            then_body: vec![Stmt::Return {
+                value: Some(call(&m.function, all, line)),
+                line,
+            }],
+            else_body: Vec::new(),
+            line,
+        });
+    }
+    if is_plain_method(method) {
+        let plain = Expr::MethodCall {
+            target: Box::new(var(this, line)),
+            method: method.to_string(),
+            args: arg_values(),
+            line,
+        };
+        if crate::stdlib::is_mutating_list_method(method) && method != "pop" {
+            body.push(Stmt::Expr { expr: plain, line });
+        } else {
+            body.push(Stmt::Return {
+                value: Some(plain),
+                line,
+            });
+        }
+    } else {
+        body.push(Stmt::Raise {
+            value: Expr::Binary {
+                op: BinOp::Add,
+                left: Box::new(text(
+                    &format!("No class has a method `.{method}()` with {argc} argument(s) for a value of type "),
+                    line,
+                )),
+                right: Box::new(var("__py_t", line)),
+                line,
+            },
+            line,
+        });
+    }
+    let mut params = vec![param(this)];
+    params.extend(args.iter().map(|a| param(a)));
+    function(format!("__py_m_{method}_{argc}"), params, body, line)
+}
+
+/// A function of the library that can stand as a value, with its number of arguments.
+fn library_arity(name: &str) -> Option<usize> {
+    Some(match name {
+        "len" | "str" | "int" | "float" | "abs" | "sum" | "sorted" | "reversed" | "type"
+        | "any" | "all" | "round" | "floor" | "ceil" | "sqrt" => 1,
+        "min" | "max" | "gcd" | "lcm" | "pow" | "zip" => 2,
+        _ => return None,
+    })
+}
+
+/// A function the program uses as a value.
+pub(crate) struct Candidate {
+    /// How many values it carries from where it was written.
+    captures: usize,
+    /// Its parameters after those, with their defaults.
+    params: usize,
+    defaults: Vec<Option<Expr>>,
+}
+
+/// The rest of the work, after the calls of the program are read: functions inside
+/// functions, `lambda` values, functions as values, calls of values.
+pub(crate) fn lift_values(
+    program: &mut Program,
+    sigs: &[Signature],
+    classes: &Classes,
+    mut candidates: BTreeMap<String, Candidate>,
+    lifts: bool,
+) -> Result<(), LangError> {
+    let is_built_in = |name: &str| {
+        crate::stdlib::is_stdlib_function(name)
+            || crate::resolve::is_interp_builtin(name)
+            || crate::pyrt::is_builtin(name)
+            || matches!(name, "fmt" | "print")
+    };
+    // One look over the program settles whether anything here applies to it: a program
+    // that only calls what it declares and what the language has is left as it is.
+    let known: HashSet<String> = program
+        .functions
+        .iter()
+        .map(|f| f.name.clone())
+        .chain(program.models.iter().map(|m| m.name.clone()))
+        .collect();
+    let mut applies = lifts;
+    if !applies {
+        crate::desugar::walk_program_exprs(program, &mut |e| match e {
+            Expr::Var(name, _) => applies |= known.contains(name.as_str()),
+            Expr::Call { name, .. } => {
+                applies |=
+                    name.starts_with("__") || !(known.contains(name.as_str()) || is_built_in(name))
+            }
+            _ => {}
+        });
+    }
+    if !applies {
+        return Ok(());
+    }
+    lift_lambdas(program, &mut candidates);
+
+    // Names that are variables somewhere in the program: a function's name that is also
+    // one of these is left alone.
+    let mut bound: BTreeSet<String> = BTreeSet::new();
+    let mut read: BTreeSet<String> = BTreeSet::new();
+    assigned(&program.top_stmts, &mut bound);
+    names_in(&mut program.top_stmts, &mut read, &mut bound);
+    for f in &mut program.functions {
+        bound.extend(f.params.iter().map(|p| p.name.clone()));
+        assigned(&f.body, &mut bound);
+        names_in(&mut f.body, &mut read, &mut bound);
+    }
+    bound.extend(program.globals.iter().map(|g| g.name.clone()));
+    let declared: HashMap<String, usize> = program
+        .functions
+        .iter()
+        .map(|f| (f.name.clone(), f.params.len()))
+        .collect();
+    let models: HashSet<String> = program.models.iter().map(|m| m.name.clone()).collect();
+    let defaults_of = |name: &str, sigs: &[Signature]| {
+        sigs.iter()
+            .find(|s| s.name == name)
+            .map(|s| s.defaults.clone())
+    };
+    let mut arities: BTreeSet<usize> = BTreeSet::new();
+    crate::desugar::walk_program_exprs(program, &mut |e| match e {
+        Expr::Var(name, line) if !bound.contains(name.as_str()) => {
+            if let Some(params) = declared.get(name.as_str()) {
+                if !name.starts_with("__") {
+                    let defaults = defaults_of(name, sigs)
+                        .filter(|d| d.len() == *params)
+                        .unwrap_or_else(|| vec![None; *params]);
+                    candidates.entry(name.clone()).or_insert(Candidate {
+                        captures: 0,
+                        params: *params,
+                        defaults,
+                    });
+                    *e = text(name, *line);
+                }
+            } else if let Some(params) = library_arity(name) {
+                candidates.entry(name.clone()).or_insert(Candidate {
+                    captures: 0,
+                    params,
+                    defaults: vec![None; params],
+                });
+                *e = text(name, *line);
+            }
+        }
+        Expr::Call { name, args, .. } if name == APPLY => {
+            arities.insert(args.len().saturating_sub(1));
+            *name = format!("__py_call{}", args.len().saturating_sub(1));
+        }
+        Expr::Call { name, .. } if classes.constructed.contains(name.as_str()) => {
+            *name = format!("__py_new_{name}");
+        }
+        Expr::Call { name, args, line }
+            if bound.contains(name.as_str())
+                && !declared.contains_key(name.as_str())
+                && !models.contains(name.as_str())
+                && !is_built_in(name)
+                && !name.starts_with("__") =>
+        {
+            arities.insert(args.len());
+            args.insert(0, var(name, *line));
+            *name = format!("__py_call{}", args.len() - 1);
+        }
+        _ => {}
+    });
+    // `raise Missing("text")` for a class that only names a kind of error.
+    if !classes.errors.is_empty() {
+        crate::desugar::walk_program_stmts(program, &mut |s| {
+            let Stmt::Raise { value, line } = s else {
+                return;
+            };
+            if let Expr::Call { name, args, .. } = value {
+                if classes.errors.contains(name.as_str()) {
+                    *value = match args.first() {
+                        Some(message) => message.clone(),
+                        None => text(name, *line),
+                    };
+                }
+            }
+        });
+    }
+    for n in arities {
+        program.functions.push(call_dispatcher(n, &candidates));
+    }
+    Ok(())
+}
+
+/// `__py_call<n>(f, a1, ..)`: the call of whichever function the value `f` names.
+fn call_dispatcher(n: usize, candidates: &BTreeMap<String, Candidate>) -> FnDecl {
+    let line = 0;
+    let f = "__py_f";
+    let args: Vec<String> = (1..=n).map(|i| format!("__py_a{i}")).collect();
+    let mut plain = Vec::new();
+    let mut carrying = Vec::new();
+    for (name, c) in candidates {
+        // The arguments given, then the defaults of the parameters that got none.
+        let required = c.defaults.iter().filter(|d| d.is_none()).count();
+        if n > c.params || n < required.min(c.params) {
+            continue;
+        }
+        if c.defaults.iter().skip(n).any(Option::is_none) {
+            continue;
+        }
+        let mut all: Vec<Expr> = (1..=c.captures)
+            .map(|i| Expr::Index {
+                target: Box::new(var(f, line)),
+                index: Box::new(Expr::IntLit(i as i64, line)),
+                line,
+            })
+            .collect();
+        all.extend(args.iter().map(|a| var(a, line)));
+        all.extend(c.defaults.iter().skip(n).flatten().cloned());
+        let named = if c.captures == 0 {
+            var(f, line)
+        } else {
+            Expr::Index {
+                target: Box::new(var(f, line)),
+                index: Box::new(Expr::IntLit(0, line)),
+                line,
+            }
+        };
+        let branch = Stmt::If {
+            cond: eq(named, text(name, line), line),
+            then_body: vec![Stmt::Return {
+                value: Some(call(name, all, line)),
+                line,
+            }],
+            else_body: Vec::new(),
+            line,
+        };
+        if c.captures == 0 {
+            plain.push(branch);
+        } else {
+            carrying.push(branch);
+        }
+    }
+    let kind = |name: &str| {
+        eq(
+            call("type", vec![var(f, line)], line),
+            text(name, line),
+            line,
+        )
+    };
+    let no_function = Stmt::Raise {
+        value: Expr::Binary {
+            op: BinOp::Add,
+            left: Box::new(text(
+                &format!(
+                    "A value is called with {n} argument(s) that is no function taking that many: "
+                ),
+                line,
+            )),
+            right: Box::new(call("str", vec![var(f, line)], line)),
+            line,
+        },
+        line,
+    };
+    let body = vec![
+        Stmt::If {
+            cond: kind("String"),
+            then_body: plain,
+            else_body: vec![Stmt::If {
+                cond: kind("List"),
+                then_body: carrying,
+                else_body: Vec::new(),
+                line,
+            }],
+            line,
+        },
+        no_function,
+    ];
+    let mut params = vec![param(f)];
+    params.extend(args.iter().map(|a| param(a)));
+    function(format!("__py_call{n}"), params, body, line)
+}
+
+/// Functions declared inside functions become functions of the program. Runs before the
+/// calls of the program are read, so that a call of one finds its parameters by name.
+pub(crate) fn lift_nested(
+    program: &mut Program,
+    nested: Vec<Nested>,
+    sigs: &mut [Signature],
+    candidates: &mut BTreeMap<String, Candidate>,
+) -> Result<(), LangError> {
+    let mut groups: BTreeMap<usize, Vec<FnDecl>> = BTreeMap::new();
+    for n in nested {
+        groups.entry(n.outer_line).or_default().push(n.decl);
+    }
+    for (outer_line, mut inner) in groups {
+        let Some(at) = program
+            .functions
+            .iter()
+            .position(|f| f.line == outer_line && !f.name.starts_with("__py_new_"))
+        else {
+            return parse_error(
+                inner[0].line,
+                format!(
+                    "The function `{}` is written inside a function that is itself inside a function: write it one level up",
+                    inner[0].name
+                ),
+            );
+        };
+        let mut outer_names: BTreeSet<String> = program.functions[at]
+            .params
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        assigned(&program.functions[at].body, &mut outer_names);
+        let bare: Vec<String> = inner.iter().map(|f| f.name.clone()).collect();
+        // What each inner function reads of the outer one.
+        let mut reads: Vec<BTreeSet<String>> = Vec::new();
+        let mut own: Vec<BTreeSet<String>> = Vec::new();
+        for f in &mut inner {
+            let mut mine: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+            assigned(&f.body, &mut mine);
+            let mut read = BTreeSet::new();
+            names_in(&mut f.body, &mut read, &mut mine);
+            reads.push(read);
+            own.push(mine);
+        }
+        let mut captures: Vec<BTreeSet<String>> = reads
+            .iter()
+            .zip(&own)
+            .map(|(read, mine)| {
+                read.iter()
+                    .filter(|n| outer_names.contains(*n) && !mine.contains(*n))
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+        // An inner function that calls another one hands on what that one reads.
+        loop {
+            let mut grew = false;
+            for i in 0..inner.len() {
+                for (j, name) in bare.iter().enumerate() {
+                    if i == j || !reads[i].contains(name) {
+                        continue;
+                    }
+                    let more: Vec<String> = captures[j]
+                        .iter()
+                        .filter(|c| !captures[i].contains(*c) && !own[i].contains(*c))
+                        .cloned()
+                        .collect();
+                    grew |= !more.is_empty();
+                    captures[i].extend(more);
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let lifted: Vec<String> = inner
+            .iter()
+            .map(|f| format!("__py_n_{}_{}", f.name, f.line))
+            .collect();
+        let captured: Vec<Vec<String>> = captures
+            .iter()
+            .map(|c| c.iter().cloned().collect())
+            .collect();
+        let rename = |body: &mut [Stmt], local: &BTreeSet<String>| {
+            crate::desugar::walk_stmts(body, &mut |e| match e {
+                Expr::Call { name, args, line } => {
+                    if let Some(k) = bare.iter().position(|b| b == name) {
+                        if !local.contains(name.as_str()) {
+                            let mut all: Vec<Expr> =
+                                captured[k].iter().map(|c| var(c, *line)).collect();
+                            all.append(args);
+                            *args = all;
+                            *name = lifted[k].clone();
+                        }
+                    }
+                }
+                Expr::Var(name, line) => {
+                    if let Some(k) = bare.iter().position(|b| b == name) {
+                        if !local.contains(name.as_str()) {
+                            *e = function_value(&lifted[k], &captured[k], *line);
+                        }
+                    }
+                }
+                _ => {}
+            });
+        };
+        // A name the outer function also assigns is its variable, not the inner function.
+        let mut outer_set = BTreeSet::new();
+        assigned(&program.functions[at].body, &mut outer_set);
+        rename(&mut program.functions[at].body, &outer_set);
+        for (f, mine) in inner.iter_mut().zip(&own) {
+            let mut set: BTreeSet<String> = BTreeSet::new();
+            assigned(&f.body, &mut set);
+            set.extend(
+                mine.iter()
+                    .filter(|n| f.params.iter().any(|p| p.name == **n))
+                    .cloned(),
+            );
+            rename(&mut f.body, &set);
+        }
+        for (k, mut f) in inner.into_iter().enumerate() {
+            let params = f.params.len();
+            let defaults = match sigs
+                .iter_mut()
+                .find(|s| s.name == f.name && s.params.len() == params)
+            {
+                // The call's own names and defaults stay, after what is carried.
+                Some(sig) => {
+                    let defaults = sig.defaults.clone();
+                    sig.name = lifted[k].clone();
+                    let mut all = captured[k].clone();
+                    all.append(&mut sig.params);
+                    sig.params = all;
+                    let mut all = vec![None; captured[k].len()];
+                    all.append(&mut sig.defaults);
+                    sig.defaults = all;
+                    defaults
+                }
+                None => vec![None; params],
+            };
+            candidates.insert(
+                lifted[k].clone(),
+                Candidate {
+                    captures: captured[k].len(),
+                    params,
+                    defaults,
+                },
+            );
+            let mut all: Vec<ParamDecl> = captured[k].iter().map(|c| param(c)).collect();
+            all.append(&mut f.params);
+            f.params = all;
+            f.name = lifted[k].clone();
+            program.functions.push(f);
+        }
+    }
+    Ok(())
+}
+
+/// A `lambda` that no built-in took becomes a function of the program, and stands where it
+/// was written as that function's value.
+fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candidate>) {
+    let mut made: Vec<FnDecl> = Vec::new();
+    let mut count = 0usize;
+    let mut one = |body: &mut [Stmt], locals: &BTreeSet<String>, made: &mut Vec<FnDecl>| {
+        crate::desugar::walk_stmts(body, &mut |e| {
+            let Some((params, value)) = crate::habit_calls::lambda_parts(e) else {
+                return;
+            };
+            let line = match e {
+                Expr::Call { line, .. } => *line,
+                _ => 0,
+            };
+            let mut value = value;
+            let mut read = BTreeSet::new();
+            let mut inside: BTreeSet<String> = params.iter().cloned().collect();
+            let mut holder = [Stmt::Expr {
+                expr: value.clone(),
+                line,
+            }];
+            names_in(&mut holder, &mut read, &mut inside);
+            let captures: Vec<String> = read
+                .iter()
+                .filter(|n| locals.contains(*n) && !inside.contains(*n))
+                .cloned()
+                .collect();
+            count += 1;
+            let name = format!("__py_lambda_{count}");
+            candidates.insert(
+                name.clone(),
+                Candidate {
+                    captures: captures.len(),
+                    params: params.len(),
+                    defaults: vec![None; params.len()],
+                },
+            );
+            let mut all: Vec<ParamDecl> = captures.iter().map(|c| param(c)).collect();
+            all.extend(params.iter().map(|p| param(p)));
+            let returned = std::mem::replace(&mut value, Expr::UnitLit(line));
+            made.push(function(
+                name.clone(),
+                all,
+                vec![Stmt::Return {
+                    value: Some(returned),
+                    line,
+                }],
+                line,
+            ));
+            *e = function_value(&name, &captures, line);
+        });
+    };
+    // The script's names are read by every function: nothing is carried from there.
+    one(&mut program.top_stmts, &BTreeSet::new(), &mut made);
+    for f in &mut program.functions {
+        let mut locals: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        assigned(&f.body, &mut locals);
+        let mut read = BTreeSet::new();
+        names_in(&mut f.body, &mut read, &mut locals);
+        one(&mut f.body, &locals, &mut made);
+    }
+    program.functions.extend(made);
+}
+
+/// A name set inside a block and read after it lives to the end of its function, as in
+/// Python. In Ahsare a name set in a block ends with the block, so such a read was an
+/// unknown symbol; here the function sets the name to `()` at its start, and a loop whose
+/// variable is read after the loop hands it on through a plain name. Only the functions in
+/// `python` (and the script, with `script` set) are read this way. A name the script has
+/// is left alone: a function reads the script's.
+pub(crate) fn keep_block_names(program: &mut Program, python: &HashSet<&str>, script: bool) {
+    let mut script_names: BTreeSet<String> = BTreeSet::new();
+    assigned(&program.top_stmts, &mut script_names);
+    script_names.extend(program.globals.iter().map(|g| g.name.clone()));
+    for f in &mut program.functions {
+        let ours = python.contains(f.name.as_str())
+            || f.name.starts_with("__py_c_")
+            || f.name.starts_with("__py_n_");
+        if !ours {
+            continue;
+        }
+        let mut names = BTreeSet::new();
+        assigned(&f.body, &mut names);
+        names.retain(|n| !script_names.contains(n) && !f.params.iter().any(|p| p.name == *n));
+        keep_in(&mut f.body, names, f.line);
+    }
+    if script {
+        let mut names = BTreeSet::new();
+        assigned(&program.top_stmts, &mut names);
+        names.retain(|n| !program.globals.iter().any(|g| g.name == *n));
+        keep_in(&mut program.top_stmts, names, 0);
+    }
+}
+
+fn keep_in(body: &mut Vec<Stmt>, names: BTreeSet<String>, line: usize) {
+    if names.is_empty() {
+        return;
+    }
+    // A loop's variable and an error's name are new names each time: they are handed on
+    // through a plain name only where a read asks for it.
+    let mut fresh: BTreeSet<String> = BTreeSet::new();
+    each_stmt(body, &mut |s| match s {
+        Stmt::For { var, .. } => {
+            fresh.insert(var.clone());
+        }
+        Stmt::Try {
+            err_name: Some(name),
+            ..
+        } => {
+            fresh.insert(name.clone());
+        }
+        _ => {}
+    });
+    let mut need: BTreeSet<String> = BTreeSet::new();
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    late_reads(body, &mut defined, &names, &mut need);
+    if need.is_empty() {
+        return;
+    }
+    let handed: BTreeSet<String> = need.intersection(&fresh).cloned().collect();
+    if !handed.is_empty() {
+        hand_on(body, &handed);
+    }
+    // `a, b = ..` and `for a, b in ..` declare their names: those kept here are set.
+    lets_assign(body, &need);
+    for name in need.into_iter().rev() {
+        body.insert(
+            0,
+            Stmt::Assign {
+                name,
+                value: Expr::UnitLit(line),
+                line,
+            },
+        );
+    }
+}
+
+/// `for i in xs:` as `for __for_i in xs:` with `i = __for_i` as its first line, for each
+/// loop variable in `names`; the same for the name of a caught error.
+fn hand_on(stmts: &mut [Stmt], names: &BTreeSet<String>) {
+    for s in stmts {
+        match s {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                hand_on(then_body, names);
+                hand_on(else_body, names);
+            }
+            Stmt::While { body, .. } => hand_on(body, names),
+            Stmt::For {
+                var, body, line, ..
+            } => {
+                hand_on(body, names);
+                if names.contains(var.as_str()) {
+                    let hidden = format!("__for_{var}");
+                    let name = std::mem::replace(var, hidden.clone());
+                    body.insert(
+                        0,
+                        Stmt::Assign {
+                            name,
+                            value: Expr::Var(hidden, *line),
+                            line: *line,
+                        },
+                    );
+                }
+            }
+            Stmt::Try {
+                body,
+                err_name,
+                handler,
+                line,
+                ..
+            } => {
+                hand_on(body, names);
+                hand_on(handler, names);
+                if let Some(name) = err_name {
+                    if names.contains(name.as_str()) {
+                        let hidden = format!("__for_{name}");
+                        let name = std::mem::replace(name, hidden.clone());
+                        handler.insert(
+                            0,
+                            Stmt::Assign {
+                                name,
+                                value: Expr::Var(hidden, *line),
+                                line: *line,
+                            },
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The names of `names` that a statement reads where no assignment in sight has set them.
+/// `defined` holds the names set so far in this block and the blocks around it.
+fn late_reads(
+    stmts: &mut [Stmt],
+    defined: &mut BTreeSet<String>,
+    names: &BTreeSet<String>,
+    need: &mut BTreeSet<String>,
+) {
+    fn read(
+        e: &mut Expr,
+        defined: &BTreeSet<String>,
+        names: &BTreeSet<String>,
+        need: &mut BTreeSet<String>,
+    ) {
+        crate::desugar::walk_expr(e, &mut |x| {
+            if let Expr::Var(n, _) = x {
+                if names.contains(n.as_str()) && !defined.contains(n.as_str()) {
+                    need.insert(n.clone());
+                }
+            }
+        });
+    }
+    for s in stmts {
+        match s {
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                read(value, defined, names, need);
+                defined.insert(name.clone());
+            }
+            Stmt::CompoundAssign { name, value, .. } => {
+                read(value, defined, names, need);
+                if names.contains(name.as_str()) && !defined.contains(name.as_str()) {
+                    need.insert(name.clone());
+                }
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => {
+                read(target, defined, names, need);
+                read(index, defined, names, need);
+                read(value, defined, names, need);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                read(target, defined, names, need);
+                read(value, defined, names, need);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                read(cond, defined, names, need);
+                let mut one = defined.clone();
+                late_reads(then_body, &mut one, names, need);
+                let mut other = defined.clone();
+                late_reads(else_body, &mut other, names, need);
+                // A name set on both ways lives on.
+                defined.extend(one.intersection(&other).cloned());
+            }
+            Stmt::While { cond, body, .. } => {
+                read(cond, defined, names, need);
+                late_reads(body, &mut defined.clone(), names, need);
+            }
+            Stmt::For {
+                var, iter, body, ..
+            } => {
+                read(iter, defined, names, need);
+                let mut inside = defined.clone();
+                inside.insert(var.clone());
+                late_reads(body, &mut inside, names, need);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    read(v, defined, names, need);
+                }
+            }
+            Stmt::Expr { expr, .. } | Stmt::Raise { value: expr, .. } => {
+                read(expr, defined, names, need)
+            }
+            Stmt::Try {
+                body,
+                err_name,
+                handler,
+                ..
+            } => {
+                late_reads(body, &mut defined.clone(), names, need);
+                let mut inside = defined.clone();
+                inside.extend(err_name.iter().cloned());
+                late_reads(handler, &mut inside, names, need);
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+}
+
+/// The function behind `print(x)`, `str(x)` and `f"{x}"` in a program whose classes say
+/// how they are shown: `__str__` (or `__repr__`) of the value's class, and any other value
+/// as it is.
+pub(crate) const SHOWN: &str = "__py_shown";
+
+/// Whether any class of the program has `__str__` or `__repr__`.
+pub(crate) fn has_shown(classes: &Classes) -> bool {
+    classes.methods.contains_key("__str__") || classes.methods.contains_key("__repr__")
+}
+
+/// `__py_shown(v)`.
+pub(crate) fn shown_function(classes: &Classes) -> FnDecl {
+    let line = 0;
+    let v = "__py_v";
+    let mut body = vec![Stmt::Assign {
+        name: "__py_t".to_string(),
+        value: call("type", vec![var(v, line)], line),
+        line,
+    }];
+    let mut seen: HashSet<&str> = HashSet::new();
+    for method in ["__str__", "__repr__"] {
+        for m in classes.methods.get(method).into_iter().flatten() {
+            if !seen.insert(m.class.as_str()) || !m.sig.params.is_empty() {
+                continue;
+            }
+            body.push(Stmt::If {
+                cond: eq(var("__py_t", line), text(&m.class, line), line),
+                then_body: vec![Stmt::Return {
+                    value: Some(call(&m.function, vec![var(v, line)], line)),
+                    line,
+                }],
+                else_body: Vec::new(),
+                line,
+            });
+        }
+    }
+    body.push(Stmt::Return {
+        value: Some(var(v, line)),
+        line,
+    });
+    function(SHOWN.to_string(), vec![param(v)], body, line)
+}
+
+/// The name a place starts from (`shelf` of `shelf.boxes[i]`), when every step of it is a
+/// field or an index by a name or a literal.
+fn place_root(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Var(name, _) => Some(name),
+        Expr::FieldAccess { target, .. } => place_root(target),
+        Expr::Index { target, index, .. }
+            if matches!(**index, Expr::Var(..) | Expr::IntLit(..) | Expr::StrLit(..)) =>
+        {
+            place_root(target)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a loop body may change what `name` holds, without giving the name a new value.
+fn may_change(body: &mut [Stmt], name: &str, own: &HashSet<String>) -> bool {
+    let mut set = BTreeSet::new();
+    assigned(body, &mut set);
+    if set.contains(name) {
+        return false;
+    }
+    let mut changes = false;
+    each_stmt(body, &mut |s| match s {
+        Stmt::IndexAssign { target, .. } | Stmt::FieldAssign { target, .. } => {
+            changes |= place_root(target) == Some(name);
+        }
+        _ => {}
+    });
+    crate::desugar::walk_stmts(body, &mut |e| match e {
+        Expr::Call { name: f, args, .. }
+            if f.starts_with("__py_c_")
+                || f.starts_with("__py_m_")
+                || f.starts_with("__py_n_")
+                || f.starts_with("__py_call")
+                || f == APPLY
+                || own.contains(f.as_str()) =>
+        {
+            changes |= args.iter().any(|a| place_root(a) == Some(name));
+        }
+        Expr::MethodCall { target, method, .. }
+            if crate::stdlib::is_mutating_list_method(method) =>
+        {
+            changes |= place_root(target) == Some(name);
+        }
+        _ => {}
+    });
+    changes
+}
+
+/// In a program with classes, `for item in items:` whose body changes `item` (a method that
+/// sets a field, `item.count += 1`, `item.tags.append(..)`) changes the element of the
+/// list, as in Python: the loop goes over the places of the list and puts each element
+/// back at the end of its turn. In Ahsare the loop's variable is a copy, so without this
+/// the change would be lost without a word.
+pub(crate) fn write_back_loops(program: &mut Program) {
+    let own: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
+    for f in &mut program.functions {
+        write_back(&mut f.body, &own);
+    }
+    write_back(&mut program.top_stmts, &own);
+}
+
+fn write_back(stmts: &mut [Stmt], own: &HashSet<String>) {
+    for s in stmts.iter_mut() {
+        match s {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                write_back(then_body, own);
+                write_back(else_body, own);
+            }
+            Stmt::While { body, .. } => write_back(body, own),
+            Stmt::Try { body, handler, .. } => {
+                write_back(body, own);
+                write_back(handler, own);
+            }
+            Stmt::For {
+                var: name,
+                iter,
+                body,
+                line,
+            } => {
+                write_back(body, own);
+                let line = *line;
+                if name.starts_with("__") || place_root(iter).is_none() {
+                    continue;
+                }
+                if !may_change(body, name, own) {
+                    continue;
+                }
+                let at = format!("__at_{name}");
+                let put = Stmt::IndexAssign {
+                    target: iter.clone(),
+                    index: var(&at, line),
+                    op: None,
+                    value: var(name, line),
+                    line,
+                };
+                put_before_jumps(body, &put, true);
+                body.insert(
+                    0,
+                    Stmt::Assign {
+                        name: name.clone(),
+                        value: Expr::Index {
+                            target: Box::new(iter.clone()),
+                            index: Box::new(var(&at, line)),
+                            line,
+                        },
+                        line,
+                    },
+                );
+                body.push(put);
+                *iter = Expr::Range {
+                    start: Box::new(Expr::IntLit(0, line)),
+                    end: Box::new(call("len", vec![iter.clone()], line)),
+                    line,
+                };
+                *name = at;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Puts `put` before every `return`, and before every `break` and `continue` of this loop.
+fn put_before_jumps(stmts: &mut Vec<Stmt>, put: &Stmt, own_loop: bool) {
+    let mut i = 0;
+    while i < stmts.len() {
+        let jumps = match &mut stmts[i] {
+            Stmt::Return { .. } => true,
+            Stmt::Break { .. } | Stmt::Continue { .. } => own_loop,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                put_before_jumps(then_body, put, own_loop);
+                put_before_jumps(else_body, put, own_loop);
+                false
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                put_before_jumps(body, put, false);
+                false
+            }
+            Stmt::Try { body, handler, .. } => {
+                put_before_jumps(body, put, own_loop);
+                put_before_jumps(handler, put, own_loop);
+                false
+            }
+            _ => false,
+        };
+        if jumps {
+            stmts.insert(i, put.clone());
+            i += 1;
+        }
+        i += 1;
+    }
+}
+
+/// Whether evaluating `e` again gives the same value and does nothing else: names,
+/// literals, arithmetic, fields and indexes of those.
+fn is_pure(e: &Expr) -> bool {
+    match e {
+        Expr::Var(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..) => true,
+        Expr::Unary { expr, .. } => is_pure(expr),
+        Expr::Binary { left, right, .. } => is_pure(left) && is_pure(right),
+        Expr::FieldAccess { target, .. } => is_pure(target),
+        Expr::Index { target, index, .. } => is_pure(target) && is_pure(index),
+        _ => false,
+    }
+}
+
+fn bin(op: BinOp, left: Expr, right: Expr, line: usize) -> Expr {
+    Expr::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+        line,
+    }
+}
+
+/// `a // b` for a whole-number literal `b` and a pure `a`, as arithmetic every engine runs
+/// in place (docs/DESIGN_V24.md): `(a - a % b) / b`, less one when the remainder's sign is
+/// not the divisor's. Exact for Int, never overflows where the division itself does not,
+/// and for a Float `a` the same steps Python takes. `None` for any other `//`.
+pub(crate) fn floor_div(a: &Expr, b: &Expr, line: usize) -> Option<Expr> {
+    let divisor = match b {
+        Expr::IntLit(n, _) => *n,
+        Expr::Unary {
+            op: crate::ast::UnaryOp::Neg,
+            expr,
+            ..
+        } => match **expr {
+            Expr::IntLit(n, _) => n.checked_neg()?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if divisor == 0 || !is_pure(a) {
+        return None;
+    }
+    let rem = || bin(BinOp::Rem, a.clone(), b.clone(), line);
+    let whole = bin(
+        BinOp::Div,
+        bin(BinOp::Sub, a.clone(), rem(), line),
+        b.clone(),
+        line,
+    );
+    let off_sign = bin(
+        if divisor > 0 { BinOp::Lt } else { BinOp::Gt },
+        rem(),
+        Expr::IntLit(0, line),
+        line,
+    );
+    Some(bin(
+        BinOp::Sub,
+        whole,
+        Expr::Cond {
+            cond: Box::new(off_sign),
+            then_expr: Box::new(Expr::IntLit(1, line)),
+            else_expr: Box::new(Expr::IntLit(0, line)),
+            line,
+        },
+        line,
+    ))
+}
+
+/// In the functions written with `def` (and the script of a program that has any):
+/// `for i, x in enumerate(xs):` walks the places of `xs` in place of a list of pairs, and
+/// `m[k] = m.get(k, d) + n` is the store the engines add to in place
+/// (docs/DESIGN_V24.md).
+pub(crate) fn fast_loops(program: &mut Program, python: &HashSet<&str>) {
+    let mut count = 0usize;
+    for f in &mut program.functions {
+        if python.contains(f.name.as_str())
+            || f.name.starts_with("__py_c_")
+            || f.name.starts_with("__py_n_")
+        {
+            fast_in(&mut f.body, &mut count);
+        }
+    }
+    if !python.is_empty() {
+        fast_in(&mut program.top_stmts, &mut count);
+    }
+}
+
+fn fast_in(stmts: &mut [Stmt], count: &mut usize) {
+    for s in stmts.iter_mut() {
+        match s {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                fast_in(then_body, count);
+                fast_in(else_body, count);
+            }
+            Stmt::While { body, .. } => fast_in(body, count),
+            Stmt::Try { body, handler, .. } => {
+                fast_in(body, count);
+                fast_in(handler, count);
+            }
+            Stmt::For { body, .. } => fast_in(body, count),
+            Stmt::IndexAssign {
+                target,
+                index,
+                op: None,
+                value,
+                line,
+            } => bump_get(target, index, value, *line),
+            _ => {}
+        }
+        if let Some(new) = enumerate_loop(s, count) {
+            *s = new;
+        }
+    }
+}
+
+/// `m[k] = m.get(k, d) + n` as `m[k] = (m[k] else d) + n`.
+fn bump_get(target: &Expr, index: &Expr, value: &mut Expr, line: usize) {
+    let (Expr::Var(m, _), Expr::Var(k, _)) = (target, index) else {
+        return;
+    };
+    let Expr::Binary {
+        op: BinOp::Add | BinOp::Sub,
+        left,
+        right,
+        ..
+    } = value
+    else {
+        return;
+    };
+    if !matches!(**right, Expr::IntLit(..)) {
+        return;
+    }
+    let Expr::MethodCall {
+        target: on,
+        method,
+        args,
+        ..
+    } = &**left
+    else {
+        return;
+    };
+    let same = matches!(&**on, Expr::Var(n, _) if n == m)
+        && matches!(args.first(), Some(Expr::Var(n, _)) if n == k);
+    if method != "get" || args.len() != 2 || !same || !is_pure(&args[1]) {
+        return;
+    }
+    let default = args[1].clone();
+    **left = call(
+        crate::desugar::ELSE_MARK,
+        vec![
+            Expr::Index {
+                target: Box::new(var(m, line)),
+                index: Box::new(var(k, line)),
+                line,
+            },
+            default,
+        ],
+        line,
+    );
+}
+
+/// The loop the parser makes of `for a, b in enumerate(xs):` (or `enumerate(xs, start)`)
+/// as one over the places of `xs`.
+fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
+    let Stmt::For {
+        var: item,
+        iter,
+        body,
+        line,
+    } = s
+    else {
+        return None;
+    };
+    let line = *line;
+    let Expr::Call { name, args, .. } = iter else {
+        return None;
+    };
+    if name != crate::stdlib::PAIRS_FN || args.len() != 1 {
+        return None;
+    }
+    let (seq, start) = match &args[0] {
+        Expr::Call { name, args, .. } if name == "enumerate" && args.len() == 1 => {
+            (args[0].clone(), None)
+        }
+        Expr::Call { name, args, .. }
+            if name == "__py_enumerate"
+                && args.len() == 2
+                && matches!(args[1], Expr::IntLit(..) | Expr::Var(..)) =>
+        {
+            (args[0].clone(), Some(args[1].clone()))
+        }
+        _ => return None,
+    };
+    // The two names the parser unpacks the pair into, first in the body.
+    let picked = |s: &Stmt, at: i64| -> Option<String> {
+        let Stmt::Let { name, value, .. } = s else {
+            return None;
+        };
+        let Expr::Index { target, index, .. } = value else {
+            return None;
+        };
+        let Expr::Call { name: f, args, .. } = &**target else {
+            return None;
+        };
+        let ok = f == crate::stdlib::UNPACK_FN
+            && matches!(args.first(), Some(Expr::Var(n, _)) if n == item)
+            && matches!(args.get(1), Some(Expr::IntLit(2, _)))
+            && matches!(**index, Expr::IntLit(i, _) if i == at);
+        ok.then(|| name.clone())
+    };
+    if body.len() < 2 {
+        return None;
+    }
+    let (Some(i_name), Some(x_name)) = (picked(&body[0], 0), picked(&body[1], 1)) else {
+        return None;
+    };
+    // The item is read nowhere else.
+    let mut rest: Vec<Stmt> = body.drain(2..).collect();
+    let mut read = BTreeSet::new();
+    let mut bound = BTreeSet::new();
+    names_in(&mut rest, &mut read, &mut bound);
+    if read.contains(item.as_str()) {
+        body.append(&mut rest);
+        return None;
+    }
+    *count += 1;
+    let seq_name = format!("__en_s{count}");
+    let at = format!("__en_k{count}");
+    let position = match start {
+        Some(start) => bin(BinOp::Add, var(&at, line), start, line),
+        None => var(&at, line),
+    };
+    let mut inner = vec![
+        Stmt::Let {
+            name: i_name,
+            ty: None,
+            value: position,
+            line,
+        },
+        Stmt::Let {
+            name: x_name,
+            ty: None,
+            value: Expr::Index {
+                target: Box::new(var(&seq_name, line)),
+                index: Box::new(var(&at, line)),
+                line,
+            },
+            line,
+        },
+    ];
+    inner.append(&mut rest);
+    // A loop of one turn holds the sequence: `break` in the body ends both.
+    Some(Stmt::For {
+        var: seq_name.clone(),
+        iter: Expr::ListLit(vec![call("__py_seq", vec![seq], line)], line),
+        body: vec![Stmt::For {
+            var: at,
+            iter: Expr::Range {
+                start: Box::new(Expr::IntLit(0, line)),
+                end: Box::new(call("len", vec![var(&seq_name, line)], line)),
+                line,
+            },
+            body: inner,
+            line,
+        }],
+        line,
+    })
+}
+
+fn lets_assign(stmts: &mut [Stmt], names: &BTreeSet<String>) {
+    for s in stmts.iter_mut() {
+        match s {
+            Stmt::Let {
+                name,
+                ty: None,
+                value,
+                line,
+            } if names.contains(name.as_str()) => {
+                let value = std::mem::replace(value, Expr::UnitLit(*line));
+                *s = Stmt::Assign {
+                    name: std::mem::take(name),
+                    value,
+                    line: *line,
+                };
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                lets_assign(then_body, names);
+                lets_assign(else_body, names);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => lets_assign(body, names),
+            Stmt::Try { body, handler, .. } => {
+                lets_assign(body, names);
+                lets_assign(handler, names);
+            }
+            _ => {}
+        }
+    }
+}

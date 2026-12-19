@@ -516,9 +516,11 @@ any([0, "", 3])
             "true"
         ]
     );
-    assert!(err("model M(a)\nif M(1): \"m\"\n")
-        .contains("Expected a condition (Bool, number, String, List or Map), found Model"));
-    assert!(err("all([M(1)])\nmodel M(a)\n").contains("usable as conditions"));
+    // A record is true and the empty value is false (docs/DESIGN_V24.md).
+    assert_eq!(
+        out("model M(a)\nif M(1): \"m\"\nall([M(1)])\nif not (): \"none\"\n"),
+        ["m", "true", "none"]
+    );
     assert!(err("if secret(1): \"s\"\n").contains("secret"));
 }
 

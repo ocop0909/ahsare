@@ -31,6 +31,9 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         loop_head: false,
         fn_name: None,
         def_lines: crate::habits::def_lines(written),
+        fn_line: 0,
+        nested: Vec::new(),
+        classes: Vec::new(),
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -57,6 +60,9 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         loop_head: false,
         fn_name: None,
         def_lines: Vec::new(),
+        fn_line: 0,
+        nested: Vec::new(),
+        classes: Vec::new(),
         plain_words: Vec::new(),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -99,6 +105,12 @@ struct Parser<'a> {
     /// The lines on which a function is declared with `def`: a line that only calls such a
     /// function shows nothing, as in Python (docs/DESIGN_V22.md).
     def_lines: Vec<usize>,
+    /// The line of the function whose body is being parsed.
+    fn_line: usize,
+    /// Functions declared inside a function, and classes (docs/DESIGN_V24.md): both become
+    /// plain functions once the file is parsed (`habit_lift.rs`).
+    nested: Vec<crate::habit_lift::Nested>,
+    classes: Vec<crate::habit_lift::ClassDecl>,
     /// Only the declarations are wanted: no pass runs over them (the helper functions of
     /// `habit_calls.rs` are read this way).
     raw: bool,
@@ -382,6 +394,17 @@ impl<'a> Parser<'a> {
                     }
                     globals.extend(self.parse_global_var(false, line)?);
                 }
+                // `class Name:` and `@dataclass` above one (docs/DESIGN_V24.md).
+                TokenKind::Ident(s)
+                    if s == "class"
+                        && matches!(self.peek_n(1), TokenKind::Ident(_))
+                        && matches!(self.peek_n(2), TokenKind::Colon | TokenKind::LParen) =>
+                {
+                    self.parse_class(false)?;
+                }
+                TokenKind::At if self.at_decorator() => {
+                    self.parse_decorated()?;
+                }
                 TokenKind::Ident(s)
                     if (s == "import" || s == "al")
                         && matches!(self.peek_n(1), TokenKind::Str(_)) =>
@@ -475,7 +498,9 @@ impl<'a> Parser<'a> {
         if self.raw {
             return Ok(program);
         }
-        crate::habit_calls::finish(&mut program, &self.sigs)?;
+        let nested = std::mem::take(&mut self.nested);
+        let classes = std::mem::take(&mut self.classes);
+        crate::habit_calls::finish(&mut program, &mut self.sigs, nested, classes)?;
         crate::desugar::run(&mut program, std::mem::take(&mut self.methods))?;
         Ok(program)
     }
@@ -854,6 +879,7 @@ impl<'a> Parser<'a> {
             self.expect_kind(&TokenKind::Colon, ":")?;
             self.fn_head = true;
             self.fn_name = Some(name.clone());
+            self.fn_line = line;
             let body = self.parse_stmt_block();
             self.fn_head = false;
             self.fn_name = None;
@@ -1349,6 +1375,14 @@ impl<'a> Parser<'a> {
         if self.at_with() {
             return self.parse_with();
         }
+        // A function declared inside a function (docs/DESIGN_V24.md).
+        if self.fn_name.is_some()
+            && matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn))
+            && matches!(self.peek_n(1), TokenKind::Ident(_))
+            && matches!(self.peek_n(2), TokenKind::LParen)
+        {
+            return self.parse_nested_fn();
+        }
         if self.at_repeat() {
             return Ok(vec![self.parse_repeat()?]);
         }
@@ -1611,6 +1645,190 @@ impl<'a> Parser<'a> {
             Some((Some(true), _)) => call(crate::pyrt::ERR_FN, vec![whole]),
             Some((None, f)) => call(crate::habit_calls::FWRITE_FN, vec![f.clone(), whole]),
         }
+    }
+
+    #[inline(never)]
+    fn parse_value_call(&mut self, callee: Expr, line: usize) -> Result<Expr, LangError> {
+        self.advance();
+        let mut args = vec![callee];
+        args.extend(self.parse_arg_list()?);
+        self.expect_kind(&TokenKind::RParen, ")")?;
+        Ok(Expr::Call {
+            name: crate::habit_lift::APPLY.to_string(),
+            args,
+            line,
+        })
+    }
+
+    /// `def helper(x):` inside a function: kept aside with the function it stands in, and
+    /// no statement of that function's body.
+    #[inline(never)]
+    fn parse_nested_fn(&mut self) -> Result<Vec<Stmt>, LangError> {
+        let outer = (
+            self.fn_name.take(),
+            self.fn_line,
+            self.loops,
+            self.loop_head,
+        );
+        self.loops = 0;
+        self.loop_head = false;
+        let decl = self.parse_fn_decl();
+        (self.fn_name, self.fn_line, self.loops, self.loop_head) = outer;
+        self.fn_head = false;
+        let decl = decl?;
+        self.nested.push(crate::habit_lift::Nested {
+            outer_line: self.fn_line,
+            decl,
+        });
+        Ok(Vec::new())
+    }
+
+    fn at_decorator(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::At) && matches!(self.peek_n(1), TokenKind::Ident(_))
+    }
+
+    /// `@dataclass` and the class under it. No other decorator is taken.
+    #[inline(never)]
+    fn parse_decorated(&mut self) -> Result<(), LangError> {
+        let line = self.line();
+        self.advance();
+        let mut name = self.expect_ident("the decorator's name")?;
+        while matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            name = self.expect_ident("the decorator's name")?;
+        }
+        if matches!(self.peek_kind(), TokenKind::LParen) {
+            self.advance();
+            self.parse_arg_list()?;
+            self.expect_kind(&TokenKind::RParen, ")")?;
+        }
+        self.consume_newline_or_eof()?;
+        self.skip_newlines();
+        let at_class = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "class");
+        if name != "dataclass" || !at_class {
+            return Err(LangError::ParseError {
+                line,
+                msg: format!(
+                    "The decorator `@{name}` is not there: `@dataclass` above a `class` is the only one"
+                ),
+            });
+        }
+        self.parse_class(true)
+    }
+
+    /// `class Name:` / `class Name(Base):` with its methods and the names set at its head.
+    #[inline(never)]
+    fn parse_class(&mut self, dataclass: bool) -> Result<(), LangError> {
+        let line = self.line();
+        self.advance();
+        let name = self.expect_ident("class")?;
+        let mut bases = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::LParen) {
+            self.advance();
+            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                let mut base = self.expect_ident("the base class")?;
+                while matches!(self.peek_kind(), TokenKind::Dot) {
+                    self.advance();
+                    base = self.expect_ident("the base class")?;
+                }
+                bases.push(base);
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect_kind(&TokenKind::RParen, ")")?;
+        }
+        self.expect_kind(&TokenKind::Colon, ":")?;
+        let mut class = crate::habit_lift::ClassDecl {
+            name,
+            bases,
+            methods: Vec::new(),
+            fields: Vec::new(),
+            dataclass,
+            line,
+        };
+        if !matches!(self.peek_kind(), TokenKind::Newline) {
+            // `class Missing(Exception): pass`
+            self.parse_stmt_line()?;
+            self.classes.push(class);
+            return Ok(());
+        }
+        self.skip_newlines();
+        self.expect_kind(&TokenKind::Indent, "indented class block")?;
+        self.skip_newlines();
+        while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
+            let at = self.line();
+            match self.peek_kind().clone() {
+                TokenKind::Kw(Keyword::Fn) => {
+                    let decl = self.parse_fn_decl()?;
+                    // A method is called on a value, never by its bare name.
+                    let sig = self.sigs.pop();
+                    class.methods.push((decl, sig));
+                }
+                TokenKind::At => {
+                    return Err(LangError::ParseError {
+                        line: at,
+                        msg: "A decorator inside a class (`@property`, `@staticmethod`) is not there: write a method that takes `self`, or a plain function outside the class".into(),
+                    });
+                }
+                TokenKind::Ident(word) if word == "pass" => {
+                    self.advance();
+                    self.consume_newline_or_eof()?;
+                }
+                TokenKind::Str(_) => {
+                    self.advance();
+                    self.consume_newline_or_eof()?;
+                }
+                TokenKind::Ident(field) => {
+                    self.advance();
+                    // `x: int`, `y: int = 0`, `LIMIT = 5`.
+                    if matches!(self.peek_kind(), TokenKind::Colon) {
+                        self.advance();
+                        let mut depth = 0usize;
+                        loop {
+                            match self.peek_kind() {
+                                TokenKind::LBracket | TokenKind::LParen => depth += 1,
+                                TokenKind::RBracket | TokenKind::RParen => {
+                                    depth = depth.saturating_sub(1)
+                                }
+                                TokenKind::Eq | TokenKind::Newline | TokenKind::Eof
+                                    if depth == 0 =>
+                                {
+                                    break
+                                }
+                                TokenKind::Eof => break,
+                                _ => {}
+                            }
+                            self.advance();
+                        }
+                    }
+                    let default = if matches!(self.peek_kind(), TokenKind::Eq) {
+                        self.advance();
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    };
+                    self.consume_newline_or_eof()?;
+                    if !field.starts_with("__") {
+                        class.fields.push((field, default, at));
+                    }
+                }
+                other => {
+                    return Err(LangError::ParseError {
+                        line: at,
+                        msg: format!("Unexpected {other:?} in a class: a class holds methods (`def name(self, ..):`) and names with their first values"),
+                    });
+                }
+            }
+            self.skip_newlines();
+        }
+        if matches!(self.peek_kind(), TokenKind::Dedent) {
+            self.advance();
+        }
+        self.classes.push(class);
+        Ok(())
     }
 
     /// Whether the line is `with value as name:` (or `with value:`): the word `with`, not
@@ -2170,6 +2388,20 @@ impl<'a> Parser<'a> {
         let line = self.line();
         if let Some(jump) = self.parse_loop_jump(line)? {
             return Ok(vec![jump]);
+        }
+        // `nonlocal count`: an inner function cannot set a name of the outer one.
+        if self.fn_name.is_some()
+            && matches!(self.peek_kind(), TokenKind::Ident(s) if s == "nonlocal")
+            && matches!(self.peek_n(1), TokenKind::Ident(_))
+            && matches!(
+                self.peek_n(2),
+                TokenKind::Newline | TokenKind::Comma | TokenKind::Dedent | TokenKind::Eof
+            )
+        {
+            return Err(LangError::ParseError {
+                line,
+                msg: "`nonlocal` is not there: a function inside a function reads the outer one's names and changes its lists and maps, but cannot set its names. Keep the value in a list or a map of the outer function (`state = {\"count\": 0}`), or return the new value".into(),
+            });
         }
         // `pass` / `geç` alone on a line does nothing: the body of a block left empty on
         // purpose. Anywhere else the words are ordinary names.
@@ -3387,6 +3619,16 @@ impl<'a> Parser<'a> {
                         };
                     }
                 }
+                // `ops[key](a, b)`, `make()(x)`: what the value before the bracket holds is
+                // called (docs/DESIGN_V24.md).
+                TokenKind::LParen
+                    if matches!(
+                        expr,
+                        Expr::Index { .. } | Expr::Call { .. } | Expr::MethodCall { .. }
+                    ) =>
+                {
+                    expr = self.parse_value_call(expr, line)?;
+                }
                 _ => break,
             }
         }
@@ -3700,6 +3942,9 @@ impl<'a> Parser<'a> {
                         loop_head: false,
                         fn_name: None,
                         def_lines: Vec::new(),
+                        fn_line: 0,
+                        nested: Vec::new(),
+                        classes: Vec::new(),
                         plain_words: Vec::new(),
                         examples: Vec::new(),
                         example_fns: Vec::new(),
@@ -3763,6 +4008,9 @@ impl<'a> Parser<'a> {
             loop_head: false,
             fn_name: None,
             def_lines: Vec::new(),
+            fn_line: 0,
+            nested: Vec::new(),
+            classes: Vec::new(),
             plain_words: Vec::new(),
             examples: Vec::new(),
             example_fns: Vec::new(),

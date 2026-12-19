@@ -26,15 +26,16 @@ nested `def`, tuple keys):
 
 | build | same as Python | prints something else | stops with an error |
 | --- | --- | --- | --- |
-| `main` before the twenty-second round (`habits-main.json`) | 94 | 8 | 72 |
-| twenty-second round (`habits-new.json`) | 144 | 8 | 22 |
+| `main` before the twenty-second round | 94 | 8 | 72 |
+| twenty-second round | 144 | 8 | 22 |
+| twenty-fourth round (`habits-new.json`; [docs/DESIGN_V24.md](../../docs/DESIGN_V24.md)) | 156 | 8 | 10 |
 
 The eight that print something else are differences Ahsare keeps (Int division, the sign of
 a remainder, the value of `and` / `or`, escapes in single quotes, the spacing of
 `json.dumps`, the rounding of `{:.1f}` at a half, a list reached through a second name);
-they are in the suite on purpose. The 22 that stop name what is not taken: `class` (6), a
-function as a value (5), a nested `def` (2), `*args` (2), Int and tuple map keys (2), `|` on
-dicts and sets (2), `defaultdict`, `Counter`, `re`.
+they are in the suite on purpose. The 10 that stop name what is not taken: `*args` (2), Int
+and tuple map keys (2), `|` on dicts and sets (2), `nonlocal`, `defaultdict`, `Counter`,
+`re`.
 
 The programs are a list of habits, not a sample of what models write; the design notes also
 give the count for whole programs that models wrote.

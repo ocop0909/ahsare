@@ -14,6 +14,7 @@
 //! program's own function or method of one of these names keeps its meaning.
 
 use crate::ast::{BinOp, Expr, FnDecl, Program, Stmt, UnaryOp};
+use crate::habit_lift::{self, ClassDecl, Classes, Nested};
 use crate::pyrt;
 use crate::LangError;
 use ahsare_ast::CapabilityMask;
@@ -52,6 +53,8 @@ pub(crate) const FWRITE_FN: &str = "__py_fwrite";
 /// Names the token pass writes for what has no single function behind it; [`Rewriter`]
 /// turns each into the call that does it.
 pub(crate) const NOP: &str = "__py_nop";
+/// `threading.Thread(target=main)`: the function itself; `.start()` calls it.
+pub(crate) const THREAD: &str = "__py_thread";
 pub(crate) const STDIN_READ: &str = "__py_stdin_read";
 pub(crate) const STDIN_LINE: &str = "__py_stdin_line";
 pub(crate) const STDIN_LINES: &str = "__py_stdin_lines";
@@ -82,6 +85,16 @@ fn __py_range(a, b, s):
         out.push(i)
         i += s
     return out
+
+fn __py_seq(x):
+    t = type(x)
+    if t == "List":
+        return x
+    if t == "String":
+        return x.chars
+    if t == "Map":
+        return x.keys
+    return enumerate(x)
 
 fn __py_enumerate(xs, start):
     return [[p[0] + start, p[1]] for p in enumerate(xs)]
@@ -228,6 +241,16 @@ fn as_named(e: &Expr) -> Option<(&str, &Expr)> {
     }
 }
 
+/// The parameters and the value of a `lambda`, for the pass that makes it a function.
+pub(crate) fn lambda_parts(e: &Expr) -> Option<(Vec<String>, Expr)> {
+    as_lambda(e).map(|(params, body)| {
+        (
+            params.into_iter().map(str::to_string).collect(),
+            body.clone(),
+        )
+    })
+}
+
 fn as_lambda(e: &Expr) -> Option<(Vec<&str>, &Expr)> {
     match e {
         Expr::Call { name, args, .. } if name == LAMBDA => match args.as_slice() {
@@ -308,6 +331,17 @@ struct Rewriter<'a> {
     fresh: usize,
     /// Names the program gives a map and never a list: `stock = {}`, `seen = dict()`.
     maps: HashSet<String>,
+    /// What the classes of the program became.
+    classes: &'a Classes,
+    /// The method names and argument counts that need a function looking at the value.
+    dispatch: BTreeSet<(String, usize)>,
+    /// Set while the functions for those are read: a method there is a list's, a map's
+    /// or a text's.
+    plain_methods: bool,
+    /// Set once a `threading.Thread(target=..)` is read: `.start()` calls the function.
+    threads: bool,
+    /// Set when a class of the program has `__str__` or `__repr__`.
+    shown: bool,
 }
 
 impl Rewriter<'_> {
@@ -590,12 +624,51 @@ impl Rewriter<'_> {
     }
 
     fn rewrite(&mut self, e: &mut Expr) -> Result<(), LangError> {
+        // A class with `__str__`: what is printed or made a text goes through it.
+        if self.shown {
+            let wrap = |x: &mut Expr, line: usize| {
+                if !matches!(
+                    x,
+                    Expr::StrLit(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrInterp(..)
+                ) && as_named(x).is_none()
+                {
+                    let inner = std::mem::replace(x, Expr::UnitLit(line));
+                    *x = call(habit_lift::SHOWN, vec![inner], line);
+                }
+            };
+            match e {
+                Expr::Call { name, args, line }
+                    if name == "str"
+                        && args.len() == 1
+                        && !self.user.contains_key(name.as_str()) =>
+                {
+                    args.iter_mut().for_each(|x| wrap(x, *line));
+                }
+                Expr::StrInterp(parts, line) => {
+                    for p in parts {
+                        if let crate::ast::InterpPart::Expr(x) = p {
+                            wrap(x, *line);
+                        }
+                    }
+                }
+                Expr::Print { args, line } => {
+                    args.iter_mut().for_each(|x| wrap(x, *line));
+                }
+                _ => {}
+            }
+        }
         match e {
             Expr::Call { name, .. } if name == NAMED || name == LAMBDA => Ok(()),
             Expr::Call { name, args, line } => {
                 let line = *line;
                 if let Some(sig) = self.user.get(name.as_str()) {
                     return Self::bind(sig, args, line);
+                }
+                if name == FLOOR_DIV_FN && args.len() == 2 {
+                    if let Some(fast) = habit_lift::floor_div(&args[0], &args[1], line) {
+                        *e = fast;
+                        return Ok(());
+                    }
                 }
                 let named: Vec<(String, Expr)> = args
                     .iter()
@@ -673,7 +746,7 @@ impl Rewriter<'_> {
                         Some(call(ENUMERATE_FN, vec![list.clone(), start], line))
                     }
                     ("isinstance", [value, kinds]) if named.is_empty() => {
-                        Some(is_instance(value, kinds, line)?)
+                        Some(is_instance(value, kinds, self.classes, line)?)
                     }
                     ("list" | "tuple", [value]) if named.is_empty() => {
                         Some(list_of(value.clone(), line))
@@ -724,7 +797,12 @@ impl Rewriter<'_> {
                     ("exit" | "quit", [status]) if named.is_empty() => {
                         Some(call(pyrt::EXIT_FN, vec![status.clone()], line))
                     }
-                    (NOP, _) => Some(Expr::UnitLit(line)),
+                    // Stays a call until the lines that show a value are settled.
+                    (NOP, [_, ..]) => Some(call(NOP, Vec::new(), line)),
+                    (THREAD, []) if get("target").is_some() && only(&["target"]) => {
+                        self.threads = true;
+                        get("target").cloned()
+                    }
                     (STDIN_READ, []) => {
                         Some(call(pyrt::STDIN_FN, vec![Expr::IntLit(0, line)], line))
                     }
@@ -804,7 +882,50 @@ impl Rewriter<'_> {
                 line,
             } => {
                 let line = *line;
+                // A method of a class of the program (docs/DESIGN_V24.md).
+                if !self.plain_methods {
+                    if let Some(all) = self.classes.methods.get(method.as_str()) {
+                        // A name a list, a map or a text has too is settled by the value
+                        // when the program runs; the defaults are given there.
+                        let named = args.iter().any(|a| as_named(a).is_some());
+                        let settled = !habit_lift::is_plain_method(method) || named;
+                        if let ([only], true) = (all.as_slice(), settled) {
+                            Self::bind(&only.sig, args, line)?;
+                        } else if let Some((key, _)) = args.iter().find_map(as_named) {
+                            return parse_error(
+                                line,
+                                format!(
+                                    "`.{method}()` is a method of more than one class: give `{key}` by its place"
+                                ),
+                            );
+                        }
+                        if let Some(function) = habit_lift::method_function(
+                            self.classes,
+                            method,
+                            args.len(),
+                            &mut self.dispatch,
+                        ) {
+                            let mut all = vec![(**target).clone()];
+                            all.append(args);
+                            *e = call(&function, all, line);
+                            return Ok(());
+                        }
+                    }
+                }
                 let own = self.user.contains_key(method.as_str());
+                if self.threads && args.is_empty() && !own {
+                    match method.as_str() {
+                        "start" => {
+                            *e = call(habit_lift::APPLY, vec![(**target).clone()], line);
+                            return Ok(());
+                        }
+                        "join" => {
+                            *e = call(NOP, Vec::new(), line);
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some((key, _)) = args.iter().find_map(as_named) {
                     return parse_error(
                         line,
@@ -878,8 +999,31 @@ fn list_of(value: Expr, line: usize) -> Expr {
 }
 
 /// `isinstance(x, int)`, `isinstance(x, (int, float))`.
-fn is_instance(value: &Expr, kinds: &Expr, line: usize) -> Result<Expr, LangError> {
+fn is_instance(
+    value: &Expr,
+    kinds: &Expr,
+    classes: &Classes,
+    line: usize,
+) -> Result<Expr, LangError> {
+    let is_type = |name: &str| Expr::Binary {
+        op: BinOp::Eq,
+        left: Box::new(call("type", vec![value.clone()], line)),
+        right: Box::new(Expr::StrLit(name.to_string(), line)),
+        line,
+    };
     let one = |kind: &Expr| -> Result<Expr, LangError> {
+        // A class of the program: the class itself or one that inherits from it.
+        if let Expr::Var(k, _) = kind {
+            let family = classes.family(k);
+            if let Some((first, rest)) = family.split_first() {
+                return Ok(rest.iter().fold(is_type(first), |test, name| Expr::Binary {
+                    op: BinOp::Or,
+                    left: Box::new(test),
+                    right: Box::new(is_type(name)),
+                    line,
+                }));
+            }
+        }
         let name = match kind {
             Expr::Var(k, _) => match k.as_str() {
                 "int" => "Int",
@@ -971,7 +1115,17 @@ fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
 
 /// Runs over a parsed program: resolves named arguments and defaults, turns the calls this
 /// file knows into what the language has, and adds the helper functions that are used.
-pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), LangError> {
+pub(crate) fn finish(
+    program: &mut Program,
+    sigs: &mut Vec<Signature>,
+    nested: Vec<Nested>,
+    classes: Vec<ClassDecl>,
+) -> Result<(), LangError> {
+    let lifts = !nested.is_empty() || !classes.is_empty();
+    let classes = habit_lift::declare_classes(program, classes, sigs)?;
+    let mut candidates = std::collections::BTreeMap::new();
+    habit_lift::lift_nested(program, nested, sigs, &mut candidates)?;
+    let sigs: &[Signature] = sigs;
     let mut user: HashMap<&str, &Signature> = HashMap::new();
     for sig in sigs {
         // Two functions of one name (a method of two models): neither is resolved by name.
@@ -981,6 +1135,11 @@ pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), La
         user,
         fresh: 0,
         maps: map_names(program),
+        classes: &classes,
+        dispatch: BTreeSet::new(),
+        plain_methods: false,
+        threads: false,
+        shown: habit_lift::has_shown(&classes),
     };
     let mut failed: Option<LangError> = None;
     crate::desugar::walk_program_exprs(program, &mut |e| {
@@ -992,6 +1151,42 @@ pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), La
     });
     if let Some(err) = failed {
         return Err(err);
+    }
+    if rewriter.shown {
+        rewriter.shown = false;
+        program.functions.push(habit_lift::shown_function(&classes));
+    }
+    if !classes.parents.is_empty() {
+        habit_lift::write_back_loops(program);
+    }
+    // The functions that find a method by the value it is called on.
+    rewriter.plain_methods = true;
+    for (method, argc) in std::mem::take(&mut rewriter.dispatch) {
+        let mut f = habit_lift::method_dispatcher(&classes, &method, argc);
+        let mut failed: Option<LangError> = None;
+        crate::desugar::walk_stmts(&mut f.body, &mut |e| {
+            if failed.is_none() {
+                if let Err(err) = rewriter.rewrite(e) {
+                    failed = Some(err);
+                }
+            }
+        });
+        if let Some(err) = failed {
+            return Err(err);
+        }
+        program.functions.push(f);
+    }
+    habit_lift::lift_values(program, sigs, &classes, candidates, lifts)?;
+    {
+        let python: HashSet<&str> = sigs
+            .iter()
+            .filter(|s| s.python)
+            .map(|s| s.name.as_str())
+            .collect();
+        habit_lift::fast_loops(program, &python);
+        if lifts || !python.is_empty() {
+            habit_lift::keep_block_names(program, &python, true);
+        }
     }
     // A line that only calls a function declared with `def`, or one of the helpers of this
     // file, shows nothing: in Python a call line never prints what the call gives back.
@@ -1026,7 +1221,9 @@ pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), La
         let Expr::Call { name, line, .. } = e else {
             return;
         };
-        if name.starts_with("__py_") {
+        if name == NOP {
+            *e = Expr::UnitLit(*line);
+        } else if name.starts_with("__py_") {
             wanted.insert(name.clone());
         } else if name == LAMBDA && stray.is_none() {
             stray = Some(LangError::ParseError {
@@ -1056,7 +1253,37 @@ pub(crate) fn finish(program: &mut Program, sigs: &[Signature]) -> Result<(), La
         }
         return Ok(());
     }
-    let helpers = prelude(&wanted)?;
+    let mut helpers = prelude(&wanted)?;
+    // A helper calls built-ins (`fmt`, `len`); a function of the program with such a name
+    // would be called in its place, so the program's own goes by another name.
+    if program.contracts.is_empty() && program.examples.is_empty() {
+        let mut called: HashSet<String> = HashSet::new();
+        for h in &mut helpers {
+            crate::desugar::walk_stmts(&mut h.body, &mut |e| {
+                if let Expr::Call { name, .. } = e {
+                    if !name.starts_with("__") {
+                        called.insert(name.clone());
+                    }
+                }
+            });
+        }
+        called.retain(|name| program.functions.iter().any(|f| f.name == *name));
+        if !called.is_empty() {
+            let own = |name: &str| format!("{name}__own");
+            for f in &mut program.functions {
+                if called.contains(&f.name) {
+                    f.name = own(&f.name);
+                }
+            }
+            crate::desugar::walk_program_exprs(program, &mut |e| {
+                if let Expr::Call { name, .. } = e {
+                    if called.contains(name.as_str()) {
+                        *name = own(name);
+                    }
+                }
+            });
+        }
+    }
     let with_files: HashSet<String> = helpers
         .iter()
         .filter(|f| f.capabilities.contains(CapabilityMask::FS))

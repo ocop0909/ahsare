@@ -278,7 +278,9 @@ impl Value {
     }
 
     /// The truth of a control-flow condition: a Bool, a number other than zero, or a
-    /// non-empty String, List or Map is true.
+    /// non-empty String, List or Map is true. The empty value `()` is false and a record
+    /// is true, so that `if not found:` and `if node:` read as they do in Python
+    /// (docs/DESIGN_V24.md).
     pub fn as_bool(&self) -> Result<bool, LangError> {
         match self {
             Value::Bool(b) => Ok(*b),
@@ -287,6 +289,8 @@ impl Value {
             Value::Str(s) => Ok(!s.is_empty()),
             Value::List(items) => Ok(!items.is_empty()),
             Value::Map(map) => Ok(!map.is_empty()),
+            Value::Unit => Ok(false),
+            Value::Model(_) => Ok(true),
             Value::Secret(_) => Err(LangError::SecretLeak(
                 "Cannot branch on secret value".into(),
             )),
