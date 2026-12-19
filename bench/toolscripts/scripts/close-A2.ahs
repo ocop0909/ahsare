@@ -1,0 +1,26 @@
+items = []
+pg = 1
+going = true
+while going:
+    r = tool("desk.search_tickets", {"status": "open", "priority": "low", "page": pg})
+    for t in r["items"]:
+        items.push(t)
+    if r["next_page"] == ():
+        going = false
+    else:
+        pg = r["next_page"]
+print("fetched", items.len)
+cand = items where it["status"] == "open" and it["priority"] == "low" and it["opened"] < "2026-06-01"
+odd = items where it["opened"].len != 10
+print("cand", cand.len, "odd dates", odd.len)
+seg = {}
+for t in cand:
+    cid = t["customer_id"]
+    if not seg.contains(cid):
+        c = tool("desk.get_customer", {"id": cid})
+        seg[cid] = c["segment"]
+sel = cand where seg[it["customer_id"]] == "inactive"
+ids = [t["id"] for t in sel].sorted
+print(ids.len, ids.join(" "))
+for i in ids:
+    tool("desk.close_ticket", {"id": i, "note": "closed: inactive customer"})

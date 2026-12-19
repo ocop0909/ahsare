@@ -31,6 +31,19 @@ An empty session of the harness is 141,846 tokens; "above empty" subtracts that.
 | close P (2) | 4, 5 | 19.4, 22.1 | 148,551, 150,860 | 6,705, 9,014 | 21, 43 |
 | close A (2, then 1) | 9, 6, 8 | 32.6, 27.1, 34.1 | 150,461, 149,562, 150,394 | 8,615, 7,716, 8,548 | 37, 56, 169 |
 
+## With a delay per call (read-ahead, Dec 19 2026)
+
+The sessions above ran against a server that answers at once, so a script's time was the model's time. A server in front of a web API takes time per call. `DESK_DELAY_MS=100` makes every call of `server.py` take 100 ms and answers calls side by side. `scripts/` holds the scripts the sessions wrote (ten Ahsare, seven Python), unchanged; `python3 bench/toolscripts/time_delay.py target/release/ahsare 100 out.json` runs them: the Ahsare scripts one call at a time and with read-ahead (`docs/DESIGN_V16.md`), where a loop's reads are asked for up to eight at a time without a word in the script. Median of three runs, seconds (calls the server got); `time-100ms.json` has every row.
+
+| Task | Python scripts | Ahsare, one call at a time | Ahsare, read-ahead |
+| :--- | :--- | :--- | :--- |
+| quarter | 22.79 (225) | 20.53 (203) | 3.47 (206) |
+| kitchen | 5.72 (56), 5.61 (55) | 5.29 (52), 5.29 (52), 5.29 (52) | 1.15 (53), 1.16 (53), 1.05 (53) |
+| top | 4.00 (39), 2.79 (27) | 2.87 (28), 1.05 (10), 1.05 (10) | 0.54 (28), 0.44 (12), 0.44 (13) |
+| close | 1.77 (17), 0.56 (5) | 1.45 (14), 2.56 (25), 5.49 (54) | 0.84 (16), 0.64 (26), 3.07 (56) |
+
+Every Ahsare script prints the same both ways. The Python scripts make their calls one at a time; a model could write threads or `asyncio`, and none of these did. With no delay there is nothing to gain, and a server that answers one call at a time gains nothing.
+
 ## What the direct way stands for
 
 The sessions had a shell, not an MCP client, so a direct tool call was one `desk` command, and the brief forbade scripts, loops and pipes. The tool list in that brief is the JSON an MCP client puts in a model's context. Several calls could be sent in one step, as clients allow. The token figure is the session's total at its end; a client charges for the held context again on every step, which this figure does not show.

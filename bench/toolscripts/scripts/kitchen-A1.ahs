@@ -1,0 +1,33 @@
+kitchen = []
+pg = 1
+while pg != ():
+    r = tool("desk.list_products", {"category": "kitchen", "page": pg})
+    for p in r["items"]:
+        if p["category"] == "kitchen":
+            kitchen.push(p["id"])
+    pg = r["next_page"]
+orders = []
+pg = 1
+while pg != ():
+    r = tool("desk.list_orders", {"status": "paid", "from": "2026-11-01", "to": "2026-11-30", "page": pg})
+    for o in r["items"]:
+        if o["status"] == "paid" and o["date"][0..10] >= "2026-11-01" and o["date"][0..10] <= "2026-11-30":
+            orders.push(o["id"])
+    pg = r["next_page"]
+qty = {}
+n = 0
+for id in orders:
+    o = tool("desk.get_order", {"id": id})
+    has = false
+    for it2 in o["items"]:
+        if it2["product_id"] in kitchen:
+            qty[it2["product_id"]] = (qty[it2["product_id"]] else 0) + it2["quantity"]
+            has = true
+    if has:
+        n += 1
+rows = [{"id": k, "q": v} for k, v in qty]
+top = rows by [-it["q"], it["id"]]
+for r2 in top[0..min(5, top.len)]:
+    "{r2["id"]} {r2["q"]}"
+"orders {n}"
+print(kitchen.len, "kitchen products;", orders.len, "orders")

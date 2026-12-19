@@ -32,6 +32,7 @@ pub(crate) struct MethodDecl {
 /// Runs every pass, in order.
 pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(), LangError> {
     let value_dispatchers = resolve_methods(program, methods)?;
+    crate::lookahead::plan(program);
     declare_on_first_assign(program);
     lift_fallbacks(program);
     resolve_properties(program);

@@ -1,0 +1,44 @@
+fn all_customers() uses Tools:
+    out = []
+    page = 1
+    while true:
+        r = tool("desk.search_customers", {"city": "Izmir", "page": page})
+        for c in r["items"]:
+            out.push(c)
+        if r["next_page"] == ():
+            return out
+        page = r["next_page"]
+
+fn paid_total(cid) uses Tools:
+    total = 0.0
+    page = 1
+    while true:
+        r = tool("desk.list_orders", {"customer_id": cid, "status": "paid", "page": page})
+        for o in r["items"]:
+            if o["status"] == "paid" and o["customer_id"] == cid:
+                total += o["total"]
+        if r["next_page"] == ():
+            return total
+        page = r["next_page"]
+
+fn open_tickets(cid) uses Tools:
+    n = 0
+    page = 1
+    while true:
+        r = tool("desk.search_tickets", {"customer_id": cid, "status": "open", "page": page})
+        for t in r["items"]:
+            if t["status"] == "open" and t["customer_id"] == cid:
+                n += 1
+        if r["next_page"] == ():
+            return n
+        page = r["next_page"]
+
+custs = all_customers()
+custs = custs where it["city"] == "Izmir"
+rows = []
+for c in custs:
+    rows.push({"id": c["id"], "total": paid_total(c["id"])})
+top = (rows by [-it["total"], it["id"]])[0..min(6, rows.len)]
+print(custs.len, "customers")
+for r in top:
+    "{r["id"]} {r["total"]:.2f} {open_tickets(r["id"])}"

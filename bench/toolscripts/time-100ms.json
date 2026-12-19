@@ -1,0 +1,120 @@
+{
+ "delay_ms": 100,
+ "rows": [
+  {
+   "script": "close-A1.ahs",
+   "one_at_a_time_s": 1.45,
+   "one_at_a_time_calls": 14,
+   "read_ahead_s": 0.84,
+   "read_ahead_calls": 16,
+   "same_output": true
+  },
+  {
+   "script": "close-A2.ahs",
+   "one_at_a_time_s": 2.56,
+   "one_at_a_time_calls": 25,
+   "read_ahead_s": 0.64,
+   "read_ahead_calls": 26,
+   "same_output": true
+  },
+  {
+   "script": "close-A3.ahs",
+   "one_at_a_time_s": 5.49,
+   "one_at_a_time_calls": 54,
+   "read_ahead_s": 3.07,
+   "read_ahead_calls": 56,
+   "same_output": true
+  },
+  {
+   "script": "close-P1.py",
+   "python_s": 1.77,
+   "python_calls": 17
+  },
+  {
+   "script": "close-P2.py",
+   "python_s": 0.56,
+   "python_calls": 5
+  },
+  {
+   "script": "kitchen-A1.ahs",
+   "one_at_a_time_s": 5.29,
+   "one_at_a_time_calls": 52,
+   "read_ahead_s": 1.15,
+   "read_ahead_calls": 53,
+   "same_output": true
+  },
+  {
+   "script": "kitchen-A2.ahs",
+   "one_at_a_time_s": 5.29,
+   "one_at_a_time_calls": 52,
+   "read_ahead_s": 1.16,
+   "read_ahead_calls": 53,
+   "same_output": true
+  },
+  {
+   "script": "kitchen-A3.ahs",
+   "one_at_a_time_s": 5.29,
+   "one_at_a_time_calls": 52,
+   "read_ahead_s": 1.05,
+   "read_ahead_calls": 53,
+   "same_output": true
+  },
+  {
+   "script": "kitchen-P1.py",
+   "python_s": 5.72,
+   "python_calls": 56
+  },
+  {
+   "script": "kitchen-P2.py",
+   "python_s": 5.61,
+   "python_calls": 55
+  },
+  {
+   "script": "quarter-A1.ahs",
+   "one_at_a_time_s": 20.53,
+   "one_at_a_time_calls": 203,
+   "read_ahead_s": 3.47,
+   "read_ahead_calls": 206,
+   "same_output": true
+  },
+  {
+   "script": "quarter-P1.py",
+   "python_s": 22.79,
+   "python_calls": 225
+  },
+  {
+   "script": "top-A1.ahs",
+   "one_at_a_time_s": 2.87,
+   "one_at_a_time_calls": 28,
+   "read_ahead_s": 0.54,
+   "read_ahead_calls": 28,
+   "same_output": true
+  },
+  {
+   "script": "top-A2.ahs",
+   "one_at_a_time_s": 1.05,
+   "one_at_a_time_calls": 10,
+   "read_ahead_s": 0.44,
+   "read_ahead_calls": 12,
+   "same_output": true
+  },
+  {
+   "script": "top-A3.ahs",
+   "one_at_a_time_s": 1.05,
+   "one_at_a_time_calls": 10,
+   "read_ahead_s": 0.44,
+   "read_ahead_calls": 13,
+   "same_output": true
+  },
+  {
+   "script": "top-P1.py",
+   "python_s": 4.0,
+   "python_calls": 39
+  },
+  {
+   "script": "top-P2.py",
+   "python_s": 2.79,
+   "python_calls": 27
+  }
+ ]
+}

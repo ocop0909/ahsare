@@ -1,0 +1,14 @@
+out = []
+pg = 1
+while true:
+    r = tool("desk.search_customers", {"page": pg})
+    for c in r["items"]:
+        out.push(c)
+    if r["next_page"] == ():
+        break
+    pg = r["next_page"]
+print(out.len, "all")
+cities = {}
+for c in out:
+    cities[c["city"]] = (cities[c["city"]] else 0) + 1
+print(cities)

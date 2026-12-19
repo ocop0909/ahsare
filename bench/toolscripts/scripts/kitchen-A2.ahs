@@ -1,0 +1,44 @@
+kitchen = []
+pg = 1
+while pg != ():
+    r = tool("desk.list_products", {"category": "kitchen", "page": pg})
+    for p in r["items"]:
+        if p["category"] == "kitchen":
+            kitchen.push(p["id"])
+    pg = r["next_page"]
+print("kitchen", kitchen.len)
+orders = []
+pg = 1
+while pg != ():
+    r = tool("desk.list_orders", {"status": "paid", "from": "2026-11-01", "to": "2026-11-30", "page": pg})
+    if pg == 1:
+        print("total", r["total"], r["items"][0])
+    for o in r["items"]:
+        orders.push(o)
+    pg = r["next_page"]
+print("listed", orders.len)
+qty = {}
+n = 0
+seen = {}
+for o in orders:
+    if seen.contains(o["id"]):
+        continue
+    seen[o["id"]] = 1
+    if o["status"] != "paid" or o["date"][0..7] != "2026-11":
+        continue
+    full = tool("desk.get_order", {"id": o["id"]})
+    if full["status"] != "paid":
+        continue
+    has = false
+    for it2 in full["items"]:
+        if it2["product_id"] in kitchen:
+            qty[it2["product_id"]] = (qty[it2["product_id"]] else 0) + it2["quantity"]
+            has = true
+    if has:
+        n += 1
+print("checked", seen.len, "dates", min([o["date"] for o in orders]), max([o["date"] for o in orders]))
+rows = [{"id": k, "q": v} for k, v in qty]
+top = rows by [-it["q"], it["id"]]
+for r in top[0..min(5, top.len)]:
+    "{r["id"]} {r["q"]}"
+"orders {n}"
