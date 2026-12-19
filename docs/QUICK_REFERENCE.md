@@ -153,6 +153,7 @@ ahsare run --caught file.ahs    # also reports the runtime errors a `try` block 
 ahsare test file.ahs            # runs `example` lines and looks for inputs that break `ensures` lines
 ahsare prove file.ahs           # proves `ensures` and loop lines for every input, or prints the call that breaks one
 ahsare prove file.ahs --faults  # also: which small faults in a proved function no line notices, each with a call
+ahsare prove file.ahs --fix     # the same, and writes the `example` lines that notice them into the file
 ahsare fmt file.ahs             # canonical layout
 ```
 

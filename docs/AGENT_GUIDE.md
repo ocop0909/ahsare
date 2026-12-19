@@ -246,6 +246,7 @@ function  proved  count_positive: for every List[Int] xs
                     line 6, the statement was left out: then count_positive([1]) returns 0, not 1
 ```
 
+- `ahsare prove main.ahs --fix` does the same and writes the `example` line for each unnoticed fault into the file (under `add: example ...` the report names the line without writing it). Read what it added: a line states what the function does today, so a wrong function gets its wrong answer written down.
 - Every proved function is changed in small ways, one at a time, and proved again. A change after which every line is still proved shows that the lines allow a wrong function; the call printed with it was run on both bodies.
 - Close the ones that matter: write the call as an `example` line (`example count_positive([0]) == 0`), or the `ensures` line that tells the two apart. An `example` line counts as noticing.
 - `no call tried gives another result` usually means the change makes the same function. Leave it.
