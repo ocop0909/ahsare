@@ -224,7 +224,8 @@ index_of([4, 5, 6], 6)
 ```
 
 - `all([cond for x in xs])` and `all([cond for j in a..b])` say `cond` of every element or position; `any([..])` says it of at least one; `xs == xs.sorted` says the list is in ascending order. They are proved in `requires`, `ensures` and `invariant` lines.
-- In a loop, say what holds of the part already passed, in terms of the counter: `invariant all([xs[j] != target for j in 0..i])`. For that the loop needs a counter: write `for i in 0..len(xs)`, not `for x in xs`.
+- A `for x in xs:` loop that returns or breaks on `if cond:` needs no loop line: that none of the elements passed met `cond` is found by `ahsare prove` itself, so `ensures result == any([x == t for x in xs])` is proved for the plain search.
+- Any other loop says what holds of the part already passed, in terms of a counter: `for i in 0..len(xs)` and `invariant all([xs[j] != target for j in 0..i])`.
 - A binary search takes `requires xs == xs.sorted` and one line per side: `invariant all([xs[j] < target for j in 0..lo])` and `invariant all([xs[j] > target for j in hi..len(xs)])`.
 - A function that builds a list says what each element is: `invariant all([out[j] == 2 * j for j in 0..len(out)])`. From that, `ensures result == result.sorted` is proved without more.
 - The line itself must be readable everywhere: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])` reads one past the end and is reported as `FAILED`; the range is `0..len(xs) - 1`.

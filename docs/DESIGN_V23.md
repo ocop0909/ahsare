@@ -150,15 +150,31 @@ Limits of the machinery: at most 48 rules and 160 spelled-out positions per path
 ## What it does not do
 
 - Lists of whole numbers only. A line about every element of a list of text, Floats or records stays open (and is checked when the program runs).
-- A `for x in xs` loop has no name for "how far it is", so "none of the elements passed was the target" cannot be written as a line there. Write the search with a counter (`for i in 0..len(xs)`) and `invariant all([xs[j] != target for j in 0..i])`.
+- A `for x in xs` loop has no name for "how far it is", so "none of the elements passed was the target" cannot be written as a line there. Since the step below, it is found for a loop that leaves on `if cond:`; any other such loop needs a counter (`for i in 0..len(xs)`) and `invariant all([xs[j] != target for j in 0..i])`.
 - It cannot say that a list holds the same elements as before (the result of a sort or a shuffle is a rearrangement of its input). `xs == xs.sorted` says the order, not the content.
 - Nested statements (`all([all([..]) ..])`) are read, and proofs that need them are often missed.
 
 ## Not done
 
-- The fact "none so far" found by itself for `for x in xs: if cond: return ..`, which would prove `contains` as people write it.
 - Rearrangement ("same elements"), which a proved sort needs.
 - The example line written back by `--faults` itself, a measure found by itself, faults in text and Float code (from round twenty, still open).
+
+## Added after this round: a walk that leaves early
+
+The search people write most is not the one with a counter:
+
+```text
+fn contains(xs: List[Int], t: Int) -> Bool:
+    ensures result == any([x == t for x in xs])
+    for x in xs:
+        if x == t:
+            return true
+    return false
+```
+
+It is now proved as written. For a `for x in xs` loop, the condition of every `if` that returns or breaks becomes a candidate fact: "none of the elements passed met it", a rule over the positions from 0 up to the hidden count of elements passed (the same rule as for a written line, made by `rule_over`). Like every found fact it must hold when the loop is reached (nothing passed yet) and be kept by every pass that goes on; a pass that skips the test with `continue`, or a condition that reads a name the loop changes, drops it. Where the loop ends without leaving early, the count is the length, so the fact speaks of every element. Proved this way: `contains`, `all_small` (`result == all([x <= cap for x in xs])`), a search that counts its own position (`first_neg`), a flag set before a `break`. A walk that breaks and returns `false` anyway gets its counterexample as before.
+
+Checked: lang tests 400 (two new), the random generator writes such walks (with `continue`, `return` and `break`), seed 9202, 600 programs: 255 proved functions none broken, 508 lines about every element written and 187 proved, 2,320 runs the same with and without the proved checks.
 
 ## Prior art
 

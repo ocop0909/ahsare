@@ -467,3 +467,83 @@ fn planted_faults_in_a_search_are_noticed_by_the_lines_about_every_element() {
     assert!(faults.noticed > fewer.noticed, "{faults:?} {fewer:?}");
     assert!(faults.noticed + 2 >= faults.planted, "{faults:?}");
 }
+
+/// A search written as `for x in xs`, with no line about the loop: what the loop passed
+/// is found by itself.
+const WALKS: &str = "\
+fn contains(xs: List[Int], t: Int) -> Bool:
+    ensures result == any([x == t for x in xs])
+    for x in xs:
+        if x == t:
+            return true
+    return false
+
+fn first_neg(xs: List[Int]) -> Int:
+    ensures result >= -1 and result < len(xs)
+    ensures result == -1 or xs[result] < 0
+    ensures result != -1 or all([x >= 0 for x in xs])
+    i = 0
+    for x in xs:
+        if x < 0:
+            return i
+        i += 1
+    return -1
+
+fn all_small(xs: List[Int], cap: Int) -> Bool:
+    ensures result == all([x <= cap for x in xs])
+    for x in xs:
+        if x > cap:
+            return false
+    return true
+
+fn found_flag(xs: List[Int], t: Int) -> Bool:
+    ensures result or all([x != t for x in xs])
+    found = false
+    for x in xs:
+        if x == t:
+            found = true
+            break
+    return found
+";
+
+#[test]
+fn a_walk_that_leaves_early_is_proved_without_a_loop_line() {
+    all_proved(WALKS, &["contains", "first_neg", "all_small", "found_flag"]);
+}
+
+#[test]
+fn what_a_walk_skips_or_changes_is_not_taken_for_none_so_far() {
+    let src = "\
+fn skips(xs: List[Int], t: Int) -> Bool:
+    ensures result or all([x != t for x in xs])
+    n = 0
+    for x in xs:
+        n += 1
+        if n == 2:
+            continue
+        if x == t:
+            return true
+    return false
+
+fn moves(xs: List[Int], t: Int) -> Bool:
+    ensures result or all([x != t for x in xs])
+    for x in xs:
+        if x == t:
+            return true
+        t += 1
+    return false
+
+fn leaves_quietly(xs: List[Int], t: Int) -> Bool:
+    ensures result == any([x == t for x in xs])
+    for x in xs:
+        if x == t:
+            break
+    return false
+";
+    let report = proved(src);
+    for name in ["skips", "moves"] {
+        let f = function(&report, name);
+        assert_ne!(f.status, "proved", "{name}: {f:?}");
+    }
+    assert_eq!(function(&report, "leaves_quietly").status, "failed");
+}
