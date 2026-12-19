@@ -549,7 +549,10 @@ fn habits_from_other_languages_get_the_ahsare_spelling() {
             "function f(x):\n    return x\n",
             "a function starts with `fn`",
         ),
-        ("class A:\n    x = 1\n", "`model Name(field, field)`"),
+        (
+            "class A extends B:\n    x = 1\n",
+            "`model Name(field, field)`",
+        ),
         ("import random\n", "need no import"),
         ("from random import choice\n", "need no import"),
         (

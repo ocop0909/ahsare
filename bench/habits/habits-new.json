@@ -1,8 +1,8 @@
 {
  "count": {
-  "same": 144,
+  "same": 156,
   "different": 8,
-  "error": 22
+  "error": 10
  },
  "rows": [
   {
@@ -47,28 +47,28 @@
   },
   {
    "program": "class",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"P\"). Hint: a record is declared with `model Name(field, field)`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "class_list_field",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"Stack\"). Hint: a record is declared with `model Name(field, field)`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "class_method",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"Counter\"). Hint: a record is declared with `model Name(field, field)`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "class_two_objects",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"Account\"). Hint: a record is declared with `model Name(field, field)`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "closure_counter",
    "result": "error",
-   "note": "error: Unexpected token in expression: Kw(Fn)"
+   "note": "error: `nonlocal` is not there: a function inside a function reads the outer one's names and changes its lists and maps, but cannot set its names. Keep the value in a list or a map of the outer function (`state = {\"count\": 0}`), or return the new value. Hint: a function already sees the script's names; `total += x` updates one, and a name declared with `var` at the top can be assigned"
   },
   {
    "program": "comprehensions",
@@ -97,8 +97,8 @@
   },
   {
    "program": "dataclass",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"dataclasses\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "def_comprehension",
@@ -212,8 +212,8 @@
   },
   {
    "program": "exception_class",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"ParseError\"). Hint: a record is declared with `model Name(field, field)`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "f_string",
@@ -252,18 +252,18 @@
   },
   {
    "program": "function_argument",
-   "result": "error",
-   "note": "error: unknown symbol `f`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "function_in_dict",
-   "result": "error",
-   "note": "error: Expected `)`, found LParen"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "function_passed_twice",
-   "result": "error",
-   "note": "error: A `lambda` stands where a built-in takes a function: `sorted(xs, key=lambda x: ..)`, `min`, `max`, `map(lambda x: .., xs)`, `filter`. Anywhere else, write a function with `def` and call it by its name. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "generator_sums",
@@ -327,13 +327,13 @@
   },
   {
    "program": "lambda_argument",
-   "result": "error",
-   "note": "error: A `lambda` stands where a built-in takes a function: `sorted(xs, key=lambda x: ..)`, `min`, `max`, `map(lambda x: .., xs)`, `filter`. Anywhere else, write a function with `def` and call it by its name. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "lambda_value",
-   "result": "error",
-   "note": "error: A `lambda` stands where a built-in takes a function: `sorted(xs, key=lambda x: ..)`, `min`, `max`, `map(lambda x: .., xs)`, `filter`. Anywhere else, write a function with `def` and call it by its name. Hint: there are no anonymous functions: use `[expr for x in xs]`, `xs where cond` and `xs by key` (the element is `it`) or a named function"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "len_append",
@@ -432,8 +432,8 @@
   },
   {
    "program": "nested_function",
-   "result": "error",
-   "note": "error: Unexpected token in expression: Kw(Fn)"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "nested_function_calls",

@@ -358,9 +358,11 @@ fn bound_names(tokens: &[Token]) -> HashSet<&str> {
         let declared = matches!(
             prev,
             Some(TokenKind::Kw(
-                Keyword::Fn | Keyword::Let | Keyword::Var | Keyword::For | Keyword::Model
+                Keyword::Let | Keyword::Var | Keyword::For | Keyword::Model
             ))
-        ) || matches!(prev, Some(TokenKind::Ident(p)) if p == "def" || p == "mut" || p == "as");
+        ) || (matches!(prev, Some(TokenKind::Kw(Keyword::Fn)))
+            && matches!(next, Some(TokenKind::LParen)))
+            || matches!(prev, Some(TokenKind::Ident(p)) if p == "def" || p == "mut" || p == "as");
         // `a, b = ..` at the start of a line and `for a, b in ..`: every name of the list.
         let listed = (starts_line(tokens, i) || matches!(prev, Some(TokenKind::Kw(Keyword::For))))
             && matches!(next, Some(TokenKind::Comma))
@@ -490,6 +492,8 @@ fn is_known_module(name: &str) -> bool {
             | "heapq"
             | "collections"
             | "bisect"
+            | "threading"
+            | "dataclasses"
     )
 }
 
@@ -497,7 +501,7 @@ fn is_known_module(name: &str) -> bool {
 fn is_outside_module(name: &str) -> bool {
     matches!(
         name,
-        "sys" | "os" | "time" | "heapq" | "collections" | "bisect"
+        "sys" | "os" | "time" | "heapq" | "collections" | "bisect" | "threading"
     )
 }
 
@@ -549,6 +553,9 @@ fn outside_name(tokens: &[Token], at: usize) -> Option<(usize, &'static str, boo
         ("bisect", "insort" | "insort_right") => ("insort", false),
         ("bisect", "insort_left") => ("insort_left", false),
         ("collections", "deque") => ("deque", false),
+        // `threading.Thread(target=main).start()` under a larger stack: the call of `main`.
+        ("threading", "stack_size") => (NOP, false),
+        ("threading", "Thread") => (crate::habit_calls::THREAD, false),
         _ => return None,
     };
     Some((3, name, value))
@@ -563,6 +570,86 @@ fn is_error_type(name: &str) -> bool {
 
 fn tok(kind: TokenKind, line: usize) -> Token {
     Token { kind, line }
+}
+
+/// `for i, (name, n) in enumerate(pairs):` as `for i, __p1 in enumerate(pairs):` with
+/// `name, n = __p1` as the first line of the body. `None` when no loop is written so.
+fn unnest_loop_names(tokens: &[Token]) -> Option<Vec<Token>> {
+    let nested_head = |at: usize| -> Option<(usize, usize)> {
+        // The loop's `in`, and the end of its line when the body follows indented.
+        let end = line_end(tokens, at);
+        let mut depth = 0usize;
+        let mut word = None;
+        for (k, t) in tokens.iter().enumerate().take(end).skip(at + 1) {
+            match &t.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth = depth.saturating_sub(1),
+                TokenKind::Ident(w) if depth == 0 && w == "in" => {
+                    word = Some(k);
+                    break;
+                }
+                TokenKind::Ident(_) | TokenKind::Comma => {}
+                _ => return None,
+            }
+        }
+        let word = word?;
+        let whole =
+            is(tokens.get(at + 1), &TokenKind::LParen) && closing(tokens, at + 1) == Some(word - 1);
+        let any = tokens[at + 1..word]
+            .iter()
+            .any(|t| matches!(t.kind, TokenKind::LParen));
+        let body_follows = is(tokens.get(end.wrapping_sub(1)), &TokenKind::Colon)
+            && is(tokens.get(end + 1), &TokenKind::Indent);
+        (any && !whole && body_follows).then_some((word, end))
+    };
+    if !tokens.iter().enumerate().any(|(i, t)| {
+        matches!(t.kind, TokenKind::Kw(Keyword::For))
+            && starts_line(tokens, i)
+            && nested_head(i).is_some()
+    }) {
+        return None;
+    }
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len() + 16);
+    let mut count = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = &tokens[i];
+        let head = if matches!(t.kind, TokenKind::Kw(Keyword::For)) && starts_line(tokens, i) {
+            nested_head(i)
+        } else {
+            None
+        };
+        let Some((word, end)) = head else {
+            out.push(t.clone());
+            i += 1;
+            continue;
+        };
+        let line = t.line;
+        out.push(t.clone());
+        let mut unpack: Vec<Token> = Vec::new();
+        let mut k = i + 1;
+        while k < word {
+            if is(tokens.get(k), &TokenKind::LParen) {
+                let close = closing(tokens, k).unwrap_or(word - 1).min(word - 1);
+                count += 1;
+                let hidden = format!("__p{count}");
+                out.push(tok(TokenKind::Ident(hidden.clone()), line));
+                unpack.extend(tokens[k + 1..close].iter().cloned());
+                unpack.push(tok(TokenKind::Eq, line));
+                unpack.push(tok(TokenKind::Ident(hidden), line));
+                unpack.push(tok(TokenKind::Newline, line));
+                k = close + 1;
+            } else {
+                out.push(tokens[k].clone());
+                k += 1;
+            }
+        }
+        // The rest of the head, its line's end and the indent, then the unpacking lines.
+        out.extend(tokens[word..=end + 1].iter().cloned());
+        out.append(&mut unpack);
+        i = end + 2;
+    }
+    Some(out)
 }
 
 /// Rewrites the tokens of a program (or, with `inline`, of an expression inside a string)
@@ -599,6 +686,18 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
     if !tokens.iter().any(trigger) {
         return tokens.to_vec();
     }
+    let unnested;
+    let tokens = match if inline {
+        None
+    } else {
+        unnest_loop_names(tokens)
+    } {
+        Some(changed) => {
+            unnested = changed;
+            &unnested[..]
+        }
+        None => tokens,
+    };
     let bound = bound_names(tokens);
     let free = |word: &str| !bound.contains(word);
     // A model the program declares is a type of its own, whatever its name.
@@ -651,6 +750,14 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
             {
                 out.push(tok(TokenKind::Kw(Keyword::Fn), line));
             }
+            // `fn = table.get(name)`: the word is a name wherever no function's head follows.
+            TokenKind::Kw(Keyword::Fn)
+                if !(ident(tokens.get(i + 1)).is_some()
+                    && is(tokens.get(i + 2), &TokenKind::LParen))
+                    && !is(tokens.get(i + 1), &TokenKind::LParen) =>
+            {
+                out.push(tok(TokenKind::Ident("fn".into()), line));
+            }
             TokenKind::Ident(w) if w == "True" && free("True") => {
                 out.push(tok(TokenKind::Kw(Keyword::True), line));
             }
@@ -681,7 +788,7 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
                             | TokenKind::Str(_)
                             | TokenKind::Int(_)
                             | TokenKind::Float(_)
-                            | TokenKind::Kw(Keyword::True | Keyword::False)
+                            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Fn)
                     )
                     && !starts_line(tokens, i) =>
             {
@@ -728,11 +835,16 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
             TokenKind::Ident(w)
                 if (w == "import" || w == "from")
                     && at_start
-                    && depth_indent == 0
                     && ident(tokens.get(i + 1)).is_some_and(is_known_module)
                     && free(w) =>
             {
-                i = line_end(tokens, i) + 1;
+                if depth_indent == 0 {
+                    i = line_end(tokens, i) + 1;
+                } else {
+                    // Inside a block the line stays, as one that does nothing.
+                    out.push(tok(TokenKind::Ident("pass".into()), line));
+                    i = line_end(tokens, i);
+                }
                 continue;
             }
             // `sys.argv`, `sys.exit(1)`, `sys.stdout.write(s)`, `os.path.exists(p)`,

@@ -1183,10 +1183,10 @@ AHS_FN AV ahs_cmp(int op, AV a, AV b) {
 static int ahs_loose_eq(AV a, AV b) { return ahs_cmp(AHS_EQ, a, b).u.b; }
 
 /* The truth of a condition: a Bool, a number other than zero, or a non-empty String, List or
-   Map is true. */
+   Map is true; the empty value `()` is false and a record is true. */
 static int ahs_has_truth(AV v) {
     return v.tag == AT_BOOL || v.tag == AT_INT || v.tag == AT_FLOAT || v.tag == AT_STR ||
-           v.tag == AT_LIST || v.tag == AT_MAP;
+           v.tag == AT_LIST || v.tag == AT_MAP || v.tag == AT_UNIT || v.tag == AT_MODEL;
 }
 
 AHS_FN bool ahs_truth(AV v) {
@@ -1203,6 +1203,10 @@ AHS_FN bool ahs_truth(AV v) {
         return v.u.l->len != 0;
     case AT_MAP:
         return v.u.m->len != 0;
+    case AT_UNIT:
+        return false;
+    case AT_MODEL:
+        return true;
     default:
         ahs_fail("Expected a condition (Bool, number, String, List or Map), found %s",
                  ahs_type_name(v));

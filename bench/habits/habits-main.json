@@ -1,8 +1,8 @@
 {
  "count": {
-  "same": 94,
+  "same": 144,
   "different": 8,
-  "error": 72
+  "error": 22
  },
  "rows": [
   {
@@ -88,7 +88,7 @@
   {
    "program": "counter",
    "result": "error",
-   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "note": "error: unknown symbol `Counter`"
   },
   {
    "program": "counting_with_get",
@@ -113,7 +113,7 @@
   {
    "program": "defaultdict",
    "result": "error",
-   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "note": "error: unknown symbol `defaultdict`"
   },
   {
    "program": "defaults_and_names",
@@ -127,8 +127,8 @@
   },
   {
    "program": "deque_queue",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"collections\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "dict_comprehension",
@@ -157,18 +157,18 @@
   },
   {
    "program": "dict_pop",
-   "result": "error",
-   "note": "error: Map has no method `.pop()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "dict_pop_in_loop",
-   "result": "error",
-   "note": "error: Map has no method `.pop()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "divmod",
-   "result": "error",
-   "note": "error: unknown symbol `divmod`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "docstring",
@@ -197,8 +197,8 @@
   },
   {
    "program": "enumerate_file_lines",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "enumerate_start",
@@ -222,8 +222,8 @@
   },
   {
    "program": "file_missing_except",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "filter_lambda",
@@ -277,8 +277,8 @@
   },
   {
    "program": "heapq_basic",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"heapq\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "import_json",
@@ -292,8 +292,8 @@
   },
   {
    "program": "input_line",
-   "result": "error",
-   "note": "error: unknown symbol `input`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "int_keys",
@@ -322,8 +322,8 @@
   },
   {
    "program": "json_load_file",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "lambda_argument",
@@ -402,8 +402,8 @@
   },
   {
    "program": "max_three",
-   "result": "error",
-   "note": "error: `max` takes no argument named `default`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "mean_division",
@@ -447,53 +447,53 @@
   },
   {
    "program": "open_append",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "open_close",
-   "result": "error",
-   "note": "error: unknown symbol `open`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "open_encoding",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "open_read_split",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "ord_arith",
-   "result": "error",
-   "note": "error: unknown symbol `chr`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "ord_chr",
-   "result": "error",
-   "note": "error: unknown symbol `ord`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "os_path_exists",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"os\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "percent_format",
-   "result": "error",
-   "note": "error: A format needs a value in front of the `:`"
+   "result": "different",
+   "note": "prints '3.14 2.6 a', Python '3.14 2.5 a'"
   },
   {
    "program": "percent_tuple",
-   "result": "error",
-   "note": "error: Cannot apply `%` to String and List"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "percent_width",
-   "result": "error",
-   "note": "error: Cannot apply `%` to String and List"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "pop_extend",
@@ -507,13 +507,13 @@
   },
   {
    "program": "print_end",
-   "result": "error",
-   "note": "error: `print` always ends its line: build the whole line (`parts.join(\"\")`) and print it once"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "print_end_loop",
-   "result": "error",
-   "note": "error: `print` always ends its line: build the whole line (`parts.join(\"\")`) and print it once"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "print_sep",
@@ -522,8 +522,8 @@
   },
   {
    "program": "print_stderr",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"sys\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "raise_value_error",
@@ -547,18 +547,18 @@
   },
   {
    "program": "read_splitlines",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "readline",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "readlines",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "recursion",
@@ -577,8 +577,8 @@
   },
   {
    "program": "set_add",
-   "result": "error",
-   "note": "error: List has no method `.add()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "set_literal",
@@ -597,23 +597,23 @@
   },
   {
    "program": "set_update_discard",
-   "result": "error",
-   "note": "error: List has no method `.add()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "setdefault",
-   "result": "error",
-   "note": "error: Map has no method `.setdefault()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "setdefault_append",
-   "result": "error",
-   "note": "error: Map has no method `.setdefault()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "setdefault_count",
-   "result": "error",
-   "note": "error: Map has no method `.setdefault()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "single_quote_escape",
@@ -692,33 +692,33 @@
   },
   {
    "program": "stdin_lines",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"sys\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "stdin_read",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"sys\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "stdout_write",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"sys\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "stdout_write_join",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"sys\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "str_checks",
-   "result": "error",
-   "note": "error: String has no method `.isdigit()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "str_format_method",
-   "result": "error",
-   "note": "error: Empty `{}` interpolation in string"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "str_join_numbers",
@@ -727,8 +727,8 @@
   },
   {
    "program": "str_pad",
-   "result": "error",
-   "note": "error: String has no method `.zfill()`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "string_format_width",
@@ -757,33 +757,33 @@
   },
   {
    "program": "sys_argv",
-   "result": "error",
-   "note": "Error: Unexpected argument 'one' for 'run'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "sys_argv_default",
-   "result": "error",
-   "note": "Error: Unexpected argument 'one' for 'run'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "sys_exit_code",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"sys\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "sys_exit_in_function",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"sys\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "sys_exit_message",
-   "result": "different",
-   "note": "prints '', Python 'start'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "time_elapsed",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"time\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "true_division",
@@ -797,13 +797,13 @@
   },
   {
    "program": "try_finally",
-   "result": "error",
-   "note": "error: Expected end of line, found Colon. Hint: annotate with `let x: Int = 3`; the types are `Int`, `Float`, `Bool` and `String`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "try_finally_return",
-   "result": "error",
-   "note": "error: Expected end of line, found Colon. Hint: annotate with `let x: Int = 3`; the types are `Int`, `Float`, `Bool` and `String`"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "tuple_key",
@@ -847,28 +847,28 @@
   },
   {
    "program": "with_open_in_function",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "with_open_lines",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "with_open_read",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "with_open_write_loop",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "write_join",
-   "result": "error",
-   "note": "error: Expected end of line, found Ident(\"open\")"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "zip",

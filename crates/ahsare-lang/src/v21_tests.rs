@@ -275,10 +275,6 @@ fn what_is_not_taken_says_so() {
             "`len` takes no argument named `key`",
         ),
         (
-            "f = lambda x: x + 1\n",
-            "A `lambda` stands where a built-in takes a function",
-        ),
-        (
             "x = 3\nmatch x:\n    case 1:\n        print(1)\n",
             "No `case` of the `match` on line 2 takes 3; add the case, or `case _:`",
         ),
