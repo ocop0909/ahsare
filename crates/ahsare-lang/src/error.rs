@@ -221,14 +221,19 @@ thread_local! {
 }
 
 /// Records `line` as the origin of the error being raised, unless one is recorded already.
+/// `false`: the line is that of a `requires` check, which is not where the fault lies.
 #[cold]
 #[inline(never)]
-pub(crate) fn note_fault(line: usize) {
+pub(crate) fn note_fault(line: usize) -> bool {
+    if CALLER_FAULT.with(std::cell::Cell::get) == line {
+        return false;
+    }
     FAULT_LINE.with(|l| {
-        if l.get() == 0 && CALLER_FAULT.with(std::cell::Cell::get) != line {
+        if l.get() == 0 {
             l.set(line);
         }
     });
+    true
 }
 
 /// A `requires` line on `line` failed: the origin of the error is the statement that made
@@ -236,6 +241,7 @@ pub(crate) fn note_fault(line: usize) {
 #[cold]
 #[inline(never)]
 pub(crate) fn blame_caller(line: usize) {
+    crate::fault::clear();
     FAULT_LINE.with(|l| l.set(0));
     CALLER_FAULT.with(|l| l.set(line));
 }
@@ -244,6 +250,7 @@ pub(crate) fn blame_caller(line: usize) {
 #[cold]
 #[inline(never)]
 pub(crate) fn clear_fault() {
+    crate::fault::clear();
     FAULT_LINE.with(|l| l.set(0));
     CALLER_FAULT.with(|l| l.set(0));
 }

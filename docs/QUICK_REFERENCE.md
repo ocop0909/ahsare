@@ -126,7 +126,7 @@ Functions have no default arguments and are not values. A function that changes 
 
 ## Files and JSON
 
-- `file_read("name")` gives a file's text and `file_write("name", text)` writes one. `text.lines` gives the lines; `line.split` splits on whitespace and `line.split(",")` on a separator.
+- `file_read("name")` gives a file's text and `file_write("name", text)` writes one. `text.lines` gives the lines; `line.split` splits on whitespace and `line.split(",")` on a separator; `word.chars` gives the characters as a list, `word[i]` one of them and `word[a..b]` a part (both ends are written: `word[3..word.len]`).
 - A function that reads or writes a file says so, and so does every function that calls it: `fn load(name) uses FS:`. Code outside functions needs nothing.
 - A missing file is caught by `try:` / `except e:`, not by `else`.
 - `json_decode(text)` gives lists, maps, Int, Float, String and Bool; `json_encode(v)` writes JSON on one line.
@@ -136,13 +136,33 @@ Functions have no default arguments and are not values. A function that changes 
 ## Checking a program
 
 ```text
-ahsare check file.ahs --json    # every error at once, with a `help` field for each
-ahsare run file.ahs             # an uncaught error names its line
+ahsare check file.ahs           # errors, then warnings for mistakes that raise no error
+ahsare check file.ahs --json    # the same for tools: every error at once, with a `help` field for each
+ahsare run file.ahs             # an uncaught error prints its line, the values and a `fix:` line
+ahsare run --caught file.ahs    # also reports the runtime errors a `try` block took
 ahsare test file.ahs            # runs `example` lines and looks for inputs that break `ensures` lines
 ahsare fmt file.ahs             # canonical layout
 ```
 
 When a name or spelling from another language is used, the error says what Ahsare writes instead.
+
+## Reading an error
+
+```text
+error: List index 3 out of bounds (len=3)
+  --> main.ahs:3
+   |
+ 3 |     return xs[i]
+   | ^^^
+   = here, in `pick`: xs = [1, 2, 3], i = 3
+   = called from line 6: `total += pick(k)`, where k = 3
+   = fix: `xs` has 3 items, so its indexes are 0 to 2 (`[-1]` is the last); `i` was 3, one past the end. ...
+```
+
+- `here` gives the value of every name on the failing line, of the loop variables around it and of the function's parameters, at the moment of the error. `called from` does the same for each call that led there. So there is no need to add `print` lines and run again: the values are in the report.
+- `fix` is worked out from those values and the program text: the closest key a map does have, the fields a model does have, the function that ended without `return` when a value is `()`.
+- `ahsare check` warns about four mistakes that raise no error by themselves: a function that returns a value on one path and reaches its end on another (the call gives `()`); a function whose last line is a value and has no `return` (the value is printed, not returned); `name = value` inside a function that read the script's `name` before (it makes a local, the script's variable keeps its value); and a line that is only a call of a function which returns a value and changes what it is given, such as `take(parser)` (the result is printed: write `_ = take(parser)`). Run `check` before the first `run`.
+- `try:` / `except e:` takes every kind of error, also a bad index or a missing key in the code it wraps, and `e` is only the message. When the output shows such a message, `ahsare run --caught file.ahs` prints the full report (line, values, `fix`) for each of them on stderr.
 
 ## Contract lines
 

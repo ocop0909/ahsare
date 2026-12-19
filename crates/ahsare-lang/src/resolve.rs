@@ -341,6 +341,8 @@ pub(crate) struct ForIn {
 pub(crate) struct UnitInfo {
     pub(crate) caps: CapabilityMask,
     pub(crate) fn_name: Option<Box<str>>,
+    /// The function's number plus one, 0 for any other body (see `VmCode::unit`).
+    pub(crate) unit: u32,
 }
 
 pub(crate) struct LentParam {
@@ -491,6 +493,9 @@ pub(crate) struct Compiled {
     pub(crate) host: UnitInfo,
     /// The caller a field's default is: defaults are pure.
     pub(crate) model_default: UnitInfo,
+    /// Per source line, in line order: the names an error on that line shows the values of
+    /// (`fault.rs`).
+    pub(crate) debug: Arc<[crate::fault::LineName]>,
 }
 
 impl Compiled {
@@ -502,6 +507,7 @@ impl Compiled {
             globals: Vec::new(),
             views: Vec::new(),
             routes: Vec::new(),
+            debug: Arc::from(Vec::new()),
             top: Unit {
                 block: Block {
                     stmts: Box::new([]),
@@ -514,10 +520,12 @@ impl Compiled {
             host: UnitInfo {
                 caps: CapabilityMask(!0),
                 fn_name: None,
+                unit: 0,
             },
             model_default: UnitInfo {
                 caps: CapabilityMask::PURE,
                 fn_name: Some("<model default>".into()),
+                unit: 0,
             },
         }
     }
@@ -617,6 +625,14 @@ struct Resolver<'p, 'n> {
     /// Every field name the program writes, kept once: a record finds a field by the very
     /// text its model declared (`Shape::find`).
     field_names: NameMap<Arc<str>>,
+    /// The line of the statement being resolved, 0 outside statements.
+    line: u32,
+    /// The body being resolved: a function's number plus one, 0 for any other.
+    unit: u32,
+    /// The `for` variables around the statement being resolved.
+    loop_vars: Vec<(&'p str, Slot)>,
+    /// What becomes [`Compiled::debug`].
+    debug: Vec<crate::fault::LineName>,
 }
 
 /// The functions [`crate::interpreter`] runs itself, before the library.
@@ -681,6 +697,10 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
         in_fn: false,
         dets: Vec::new(),
         field_names: NameMap::default(),
+        line: 0,
+        unit: 0,
+        loop_vars: Vec::new(),
+        debug: Vec::new(),
     };
     let fns = fn_decls
         .iter()
@@ -775,6 +795,7 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
         vm: None,
     };
 
+    let mut debug = std::mem::take(&mut r.debug);
     let mut compiled = Compiled::empty();
     compiled.fns = fns;
     compiled.fn_index = fn_index;
@@ -783,6 +804,8 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
     compiled.views = views;
     compiled.routes = routes;
     compiled.top = top;
+    debug.sort_by_key(|e| (e.0, e.3));
+    compiled.debug = Arc::from(debug);
     crate::vm::compile_all(&mut compiled);
     compiled
 }
@@ -794,6 +817,9 @@ impl<'p> Resolver<'p, '_> {
         self.caps = caps;
         self.in_fn = in_fn;
         self.dets.clear();
+        self.line = 0;
+        self.unit = 0;
+        self.loop_vars.clear();
     }
 
     fn ex_unit(&mut self, expr: &'p Expr, ovr: bool, caps: CapabilityMask, in_fn: bool) -> ExUnit {
@@ -818,6 +844,7 @@ impl<'p> Resolver<'p, '_> {
 
     fn function(&mut self, func: &'p FnDecl, sig: &FnSig) -> FnCode {
         self.begin(false, func.capabilities, true);
+        self.unit = self.fn_index.get(&func.name).map_or(0, |at| at + 1);
         self.scope.push();
         for param in &func.params {
             self.scope.declare(&param.name);
@@ -849,6 +876,7 @@ impl<'p> Resolver<'p, '_> {
             info: UnitInfo {
                 caps: func.capabilities,
                 fn_name: Some(func.name.as_str().into()),
+                unit: self.unit,
             },
             lent,
             vm: None,
@@ -873,9 +901,31 @@ impl<'p> Resolver<'p, '_> {
     }
 
     fn stmt(&mut self, stmt: &'p Stmt, tail: bool) -> St {
-        St {
-            line: stmt.line() as u32,
-            kind: self.stmt_kind(stmt, tail),
+        let line = stmt.line() as u32;
+        let outer = std::mem::replace(&mut self.line, line);
+        for at in 0..self.loop_vars.len() {
+            let (name, slot) = self.loop_vars[at];
+            self.note_name(name, VarRef::Local(slot), crate::fault::LOOP_VAR);
+        }
+        let kind = self.stmt_kind(stmt, tail);
+        self.line = outer;
+        St { line, kind }
+    }
+
+    /// The statement being resolved names `name`: an error on its line shows the value.
+    fn note_name(&mut self, name: &str, place: VarRef, role: u8) {
+        if self.line == 0 || name.starts_with("__") {
+            return;
+        }
+        let (line, unit) = (self.line, self.unit);
+        let seen = self
+            .debug
+            .iter()
+            .rev()
+            .take_while(|e| e.0 == line && e.4 == unit)
+            .any(|e| &*e.1 == name);
+        if !seen {
+            self.debug.push((line, name.into(), place, role, unit));
         }
     }
 
@@ -1093,27 +1143,33 @@ impl<'p> Resolver<'p, '_> {
     /// A loop's body: the loop variable lives in the same block as the body's own names.
     fn loop_body(&mut self, var: &'p str, body: &'p [Stmt]) -> (Slot, Block) {
         self.scope.push();
-        let var = self.scope.declare(var);
+        let slot = self.scope.declare(var);
+        self.loop_vars.push((var, slot));
         let stmts = self.stmts(body, false);
+        self.loop_vars.pop();
         let (lo, hi) = self.scope.pop();
-        (var, Block { stmts, lo, hi })
+        (slot, Block { stmts, lo, hi })
     }
 
     /// Where a name is read.
     fn var(&mut self, name: &str) -> VarRef {
-        match self.scope.resolve(name) {
+        let place = match self.scope.resolve(name) {
             Some(slot) => VarRef::Local(slot),
             None if self.ovr => VarRef::Ovr(self.names.id(name)),
             None => VarRef::Global(self.names.id(name)),
-        }
+        };
+        self.note_name(name, place, crate::fault::ON_LINE);
+        place
     }
 
     /// Where a name is changed: never the view-state map, which only the host fills.
     fn place_var(&mut self, name: &str) -> VarRef {
-        match self.scope.resolve(name) {
+        let place = match self.scope.resolve(name) {
             Some(slot) => VarRef::Local(slot),
             None => VarRef::Global(self.names.id(name)),
-        }
+        };
+        self.note_name(name, place, crate::fault::ON_LINE);
+        place
     }
 
     fn place(&mut self, expr: &'p Expr) -> Place {

@@ -13,6 +13,7 @@ mod desugar;
 mod effects;
 mod error;
 mod eval;
+mod fault;
 mod formatter;
 mod hints;
 mod interpreter;
@@ -26,6 +27,7 @@ mod lower;
 mod modules;
 pub mod packages;
 mod parser;
+mod repair;
 mod resolve;
 mod run;
 mod scopes;
@@ -44,7 +46,8 @@ pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
 pub use aot::{compile_general_native, emit_general_c99, AotBuildReport, NativeBackend};
 pub use check_report::{
     capabilities, check_report, check_report_file, check_report_file_with, check_report_with,
-    diff_reports, CheckOptions, CAPABILITIES_SCHEMA, CHECK_REPORT_VERSION, VERIFY_REPORT_VERSION,
+    diff_reports, warnings, CheckOptions, CAPABILITIES_SCHEMA, CHECK_REPORT_VERSION,
+    VERIFY_REPORT_VERSION,
 };
 pub use contracts::{
     test_source, Counterexample, ExampleResult, FunctionResult, TestOptions, TestReport,
@@ -52,11 +55,17 @@ pub use contracts::{
 };
 pub use desugar::set_contracts_checked;
 pub use error::LangError;
+pub use fault::{set_caught_reported, CaughtError, Fault, FaultFrame, FaultValue, Role};
 
 /// Source line of the statement the last failed check or run on this thread stopped at,
 /// when it is known (see [`ProgramRun::error_line`]).
 pub fn last_error_line() -> Option<usize> {
     error::fault_line()
+}
+/// What the interpreter recorded about the last uncaught error on this thread: the values of
+/// the failing line and the calls that led to it (see [`ProgramRun::fault`]).
+pub fn last_fault() -> Option<Fault> {
+    fault::take()
 }
 pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;
@@ -95,6 +104,9 @@ mod v2_tests;
 
 #[cfg(test)]
 mod v10_tests;
+
+#[cfg(test)]
+mod v11_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

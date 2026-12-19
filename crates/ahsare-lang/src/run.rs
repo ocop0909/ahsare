@@ -16,6 +16,12 @@ pub struct ProgramRun {
     /// The source line the error came from, when it is known: the statement that failed at
     /// run time, or the statement the checker rejected.
     pub error_line: Option<usize>,
+    /// What the interpreter recorded about the error on its way out: the values the failing
+    /// line worked with and the calls that led to it (see [`crate::SourceBundle::format_repair`]).
+    pub fault: Option<crate::Fault>,
+    /// Runtime errors a `try` block took, when [`crate::set_caught_reported`] is on, and how
+    /// many more there were.
+    pub caught: (Vec<crate::CaughtError>, usize),
 }
 
 /// Runs `source` (one file, its imports already joined) on the interpreter.
@@ -28,6 +34,8 @@ pub fn run_source(source: &str) -> ProgramRun {
                 return_value: Value::Unit,
                 error: Some(e),
                 error_line: crate::error::fault_line(),
+                fault: crate::fault::take(),
+                caught: crate::fault::take_caught(),
             }
         }
     };
@@ -53,10 +61,13 @@ pub fn run_source(source: &str) -> ProgramRun {
         None => (Value::Unit, None),
     };
     let error_line = error.as_ref().and_then(|_| crate::error::fault_line());
+    let fault = error.as_ref().and_then(|_| crate::fault::take());
     ProgramRun {
         stdout: interp.logs().to_vec(),
         return_value,
         error,
         error_line,
+        fault,
+        caught: crate::fault::take_caught(),
     }
 }

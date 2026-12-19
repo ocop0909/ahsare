@@ -106,8 +106,9 @@ pub fn jit_run(source: &str, filename: &str) -> Result<JitOutcome, LangError> {
     crate::error::clear_fault();
     let tokens = lex(source)?;
     let program = parse(&tokens)?;
-    check_program(&program)
-        .inspect_err(|_| crate::error::note_fault(crate::checker::last_checked_line()))?;
+    check_program(&program).inspect_err(|_| {
+        crate::error::note_fault(crate::checker::last_checked_line());
+    })?;
     let started = Instant::now();
     let compiled =
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&program))) {

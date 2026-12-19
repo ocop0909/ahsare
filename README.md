@@ -88,6 +88,7 @@ acc.withdraw(500)
   - capabilities (`uses FS`).
 
   `ahsare check --json` gives agents machine-readable diagnostics without running the code (several independent errors at once, an id per instance, diffs between saved reports that never call an unchecked error fixed). `ahsare verify` checks a program, runs its cases each in a fresh directory and returns one JSON record whose `ok` always agrees with the exit code. `ahsare rule dedup` turns examples and a few decisions into a verified deduplication program. `ahsare mcp` serves the same check, and the build's capabilities, to MCP clients. The interpreter and checker also run in a browser as an import-free WebAssembly module (`scripts/build_web.sh`), tested offline against the desktop build.
+- **An error says what to change.** An uncaught error prints the values of the failing line (`= here:`), the calls that led there with their values (`= called from line N:`) and a repair line worked out from them (`= fix:`); `ahsare check` warns about four mistakes that raise no error, and `ahsare run --caught` shows the errors a `try` took ([docs/DESIGN_V11.md](docs/DESIGN_V11.md); in `main`, after 0.4.0-alpha.8).
 - **A function says what it needs, and the language looks for the input that breaks it.** Contract lines stand at the head of a function, with no library and no test file ([docs/DESIGN_V10.md](docs/DESIGN_V10.md); in `main`, after 0.4.0-alpha.8):
 
   ```text
@@ -247,6 +248,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
   - Başka dillerden gelen alışkanlıklar (`def`, `True`, `None`, `xs.length`, `lambda`, `x++`) hata iletisinde Ahsare yazımıyla karşılanır; yakalanmayan hata satır numarasını söyler.
   - Tek sayfalık başvuru: [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md) (`ahsare guide` yazdırır, testlerde çalıştırılır).
 - **Güvence:**
+  - Onarım satırlı hatalar (ana kodda, 0.4.0-alpha.8'den sonra): yakalanmayan hata, satırdaki değerleri (`= here:`), oraya götüren çağrıları (`= called from line N:`) ve bu değerlerden çıkarılan onarım satırını (`= fix:`) yazar; `ahsare check` hata vermeyen dört yanlışı uyarır, `ahsare run --caught` `dene` bloğunun yuttuğu hataları gösterir ([docs/DESIGN_V11.md](docs/DESIGN_V11.md)).
   - Koşul satırları (ana kodda, 0.4.0-alpha.8'den sonra): işlevin başına `gerektirir` (çağıranın borcu) ve `sağlar` (işlevin borcu) yazılır; tutmayan satır programı durdurur ve işlevi, koşulu, değerleri söyler; `dene` bunu yutmaz. `ahsare test` ayrı test dosyası olmadan `örnek` satırlarını çalıştırır ve bir işlevi bozan girdiyi arayıp yapıştırılabilir bir çağrı olarak yazar (`ortanca([])`). Ayrıntı: [docs/DESIGN_V10.md](docs/DESIGN_V10.md).
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
   - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, iç içe `it` ve yazım hatası uyarıları.

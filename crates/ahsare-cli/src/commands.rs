@@ -42,7 +42,8 @@ pub fn print_help() {
     println!("Usage:");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
     println!(
-        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           --no-contracts: leave the `requires` / `ensures` lines unchecked.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
+        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           --no-contracts: leave the `requires` / `ensures` lines unchecked.
+                                           --caught: also report, on stderr, the runtime errors a `try` took.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
     );
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
@@ -173,7 +174,19 @@ pub fn cmd_check(file_path: &str) -> Result<()> {
             }
             _ => None,
         };
-        CliError::Diagnostic(bundle.format_diagnostic_at(&e, line))
+        if plain_errors() {
+            return CliError::Diagnostic(bundle.format_diagnostic_at(&e, line));
+        }
+        // The script's own statements have run: an error of theirs knows its line and values.
+        let line = line.or_else(ahsare_lang::last_error_line);
+        let mut text = bundle.format_repair(&e, line, ahsare_lang::last_fault().as_ref());
+        for (line, message, help) in ahsare_lang::warnings(source) {
+            let (file, local) = bundle.locate(line);
+            text.push_str(&format!(
+                "\nwarning: {message}\n  --> {file}:{local}\n   = help: {help}"
+            ));
+        }
+        CliError::Diagnostic(text)
     })?;
     let sem_hex = interp.semantic_hash().to_hex();
     let module = interp.lower_to_binary_ast("check_mod");
@@ -181,6 +194,16 @@ pub fn cmd_check(file_path: &str) -> Result<()> {
     println!("Check passed for '{file_path}'");
     println!("  Semantic Hash: 0x{sem_hex}");
     println!("  Functions: {}", module.functions.len());
+    // Likely mistakes that are no errors, the same ones `--json` lists as warnings.
+    let listed = if plain_errors() {
+        Vec::new()
+    } else {
+        ahsare_lang::warnings(source)
+    };
+    for (line, message, help) in listed {
+        let (file, local) = bundle.locate(line);
+        println!("warning: {message}\n  --> {file}:{local}\n   = help: {help}");
+    }
     Ok(())
 }
 
@@ -394,6 +417,12 @@ impl Default for RunOptions {
     }
 }
 
+/// `AHSARE_PLAIN_ERRORS=1`: an uncaught error prints its message and line only, without the
+/// values, the calls and the repair line (docs/DESIGN_V11.md).
+fn plain_errors() -> bool {
+    std::env::var_os("AHSARE_PLAIN_ERRORS").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Executes a general-purpose Ahsare program using the interpreter.
 pub fn cmd_run(file_path: &str, opts: RunOptions) -> Result<()> {
     let bundle = load_program(file_path)?;
@@ -402,10 +431,21 @@ pub fn cmd_run(file_path: &str, opts: RunOptions) -> Result<()> {
     for log in &run.stdout {
         println!("{log}");
     }
+    // `--caught`: the runtime errors a `try` block took, which the program's output hides.
+    for c in &run.caught.0 {
+        let text = bundle.format_repair(&c.error, c.line, c.fault.as_ref());
+        let text = text.strip_prefix("error: ").unwrap_or(&text);
+        eprintln!("caught by `try`: {text}");
+    }
+    if run.caught.1 > 0 {
+        eprintln!("… and {} more errors caught by `try`", run.caught.1);
+    }
     if let Some(e) = &run.error {
-        return Err(CliError::Diagnostic(
-            bundle.format_diagnostic_at(e, run.error_line),
-        ));
+        return Err(CliError::Diagnostic(if plain_errors() {
+            bundle.format_diagnostic_at(e, run.error_line)
+        } else {
+            bundle.format_repair(e, run.error_line, run.fault.as_ref())
+        }));
     }
     if opts.show_return && run.return_value != Value::Unit {
         println!(
