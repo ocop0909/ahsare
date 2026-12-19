@@ -333,6 +333,27 @@ pub(crate) enum Op {
         a: Src,
         x: u32,
     },
+    /// Goes on at `to` unless `a` holds a list of whole values whose item `i` is a list:
+    /// what [`Op::Index2`] needs, asked before the second index of `a[i][k]` is worked out.
+    RowChk {
+        a: Src,
+        i: Src,
+        to: u32,
+    },
+    /// `name[i][k] = val` (or `op= val`) for the operands `pairs[x]` holds: the list, `i`
+    /// and `k`.
+    IndexSet2 {
+        val: Src,
+        x: u32,
+        op: Option<CompoundOp>,
+    },
+    /// `name.push(val)`; `exs[x]` is the whole node, for the method's written name when
+    /// the name holds no list or the list is full.
+    Push {
+        root: Src,
+        val: Src,
+        x: u32,
+    },
     AddTo {
         dst: u32,
         src: Src,
@@ -563,6 +584,17 @@ struct Builder<'c> {
 
 fn trivial(e: &Ex) -> bool {
     matches!(e, Ex::Const(_) | Ex::Local(_) | Ex::Global(_))
+}
+
+/// Whether working out `e` changes nothing: names, literals and operators on them. It may
+/// still fail (a division by zero, a name that stands for nothing).
+fn pure(e: &Ex) -> bool {
+    match e {
+        Ex::Const(_) | Ex::Local(_) | Ex::Global(_) => true,
+        Ex::Neg(inner) => pure(inner),
+        Ex::Bin(_, pair) => pure(&pair[0]) && pure(&pair[1]),
+        _ => false,
+    }
 }
 
 /// Whether the statements hold a call that can change a place of the frame.
@@ -906,6 +938,45 @@ impl<'c> Builder<'c> {
                             let x = (self.pairs.len() - 1) as u32;
                             self.emit(Op::Index2 { dst, x, to: done });
                         }
+                    } else if let (Some(a), true, true) = (a, pure(inner), pure(&pair[1])) {
+                        // `dp[i - 1][k]`: the first index, then a look whether the row is
+                        // there, then the second index, then the item. Without the row,
+                        // the general instructions run in the tree walker's order: the
+                        // row is read (and may fail) before the second index is worked out.
+                        if let VarRef::Global(id) = *var {
+                            self.emit(Op::ChkG { id });
+                        }
+                        let (slow, general) = (self.label(), self.label());
+                        let i = self.last(inner, n1 + 1);
+                        self.emit(Op::RowChk { a, i, to: slow });
+                        let tk = self.alloc();
+                        self.into(&pair[1], n1, tk);
+                        let k = Src::temp(tk);
+                        self.pairs.push([a, i, k]);
+                        let x = (self.pairs.len() - 1) as u32;
+                        self.emit(Op::Index2 { dst, x, to: done });
+                        self.emit(Op::Jmp { to: general });
+                        self.place(slow);
+                        let tr = self.alloc();
+                        self.emit(Op::Index { dst: tr, a, i });
+                        self.into(&pair[1], n1, tk);
+                        self.emit(Op::Index {
+                            dst,
+                            a: Src::temp(tr),
+                            i: k,
+                        });
+                        self.emit(Op::Jmp { to: done });
+                        self.place(general);
+                        self.emit(Op::Index { dst: tr, a, i });
+                        self.emit(Op::Index {
+                            dst,
+                            a: Src::temp(tr),
+                            i: k,
+                        });
+                        self.place(done);
+                        self.native += 1;
+                        self.top = mark;
+                        return;
                     }
                 }
                 let a = self.first(&pair[0], n1, trivial(&pair[1]));
@@ -958,6 +1029,28 @@ impl<'c> Builder<'c> {
                 self.exs.push((e.clone(), lvl as u32));
                 let x = (self.exs.len() - 1) as u32;
                 self.emit(Op::Len { dst, a, x });
+            }
+            Ex::MutMethod(m)
+                if self.map.is_none()
+                    && m.args.len() == 1
+                    && matches!(&*m.method, "push" | "append") =>
+            {
+                // `xs.push(v)` on a name: the argument first, then the name is looked at.
+                let root = match m.place.as_ref() {
+                    Some(place) if place.steps.is_empty() => match place.root {
+                        Some(VarRef::Local(slot)) => Src::local(slot),
+                        Some(VarRef::Global(id)) => Src::global(id),
+                        _ => return self.tree(e, lvl, dst),
+                    },
+                    _ => return self.tree(e, lvl, dst),
+                };
+                let val = self.last(&m.args[0], n1);
+                self.exs.push((e.clone(), lvl as u32));
+                let x = (self.exs.len() - 1) as u32;
+                self.emit(Op::Push { root, val, x });
+                let unit = self.konst(&Value::Unit);
+                self.emit(Op::Load { dst, src: unit });
+                self.native += 1;
             }
             Ex::CallFn(c) if self.map.is_none() => {
                 let fns = self.fns;
@@ -1480,6 +1573,28 @@ impl<'c> Builder<'c> {
                 self.place(done);
                 self.native += 1;
             }
+            StKind::IndexSet(s)
+                if self.map.is_none()
+                    && matches!(&*s.place.steps, [StepEx::Index(_)])
+                    && matches!(s.place.root, Some(VarRef::Local(_) | VarRef::Global(_))) =>
+            {
+                // `grid[i][k] = v`: the value first, then `k`, then `i`, as the tree
+                // walker works them out; the place is looked at after all three.
+                let root = match s.place.root {
+                    Some(VarRef::Local(slot)) => Src::local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => Src::local(0),
+                };
+                if let [StepEx::Index(inner)] = &*s.place.steps {
+                    let val = self.first(&s.value, n1, trivial(&s.index) && trivial(inner));
+                    let k = self.first(&s.index, n1, trivial(inner));
+                    let i = self.last(inner, n1);
+                    self.pairs.push([root, i, k]);
+                    let x = (self.pairs.len() - 1) as u32;
+                    self.emit(Op::IndexSet2 { val, x, op: s.op });
+                    self.native += 1;
+                }
+            }
             StKind::FieldSet(s) if s.place.steps.is_empty() => {
                 let root = match s.place.root {
                     Some(VarRef::Local(slot)) => Src::local(slot),
@@ -1583,7 +1698,8 @@ impl<'c> Builder<'c> {
                 | Op::JmpCmpNot { to, .. }
                 | Op::JmpHasG { to, .. }
                 | Op::MapBump { to, .. }
-                | Op::Index2 { to, .. } => *to = at(*to),
+                | Op::Index2 { to, .. }
+                | Op::RowChk { to, .. } => *to = at(*to),
                 Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } => *exit = at(*exit),
                 Op::ForNext { body, .. } | Op::ForInMore { body, .. } => *body = at(*body),
                 _ => {}
@@ -2686,6 +2802,27 @@ impl AhsareInterpreter {
                                     put(&mut slots[dst as usize], val);
                                 }
                             }
+                            release_plain(slots, i);
+                            release_plain(slots, k);
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::RowChk { a, i, to } => {
+                        let row = match (
+                            peek(&self.script, slots, consts, a),
+                            int_of(&self.script, slots, consts, i),
+                        ) {
+                            (Some(Value::List(rows)), Some(i)) => match rows.items() {
+                                Items::Any(rows) => matches!(
+                                    position(i, rows.len()).map(|at| &rows[at]),
+                                    Some(Value::List(_))
+                                ),
+                                _ => false,
+                            },
+                            _ => false,
+                        };
+                        if !row {
                             pc = to as usize;
                             continue;
                         }
@@ -2983,6 +3120,124 @@ impl AhsareInterpreter {
                     Op::DepthChk { f } => {
                         if depth + 1 >= MAX_CALL_DEPTH {
                             tri!(Err(depth_error(&code.fns[f as usize].name)));
+                        }
+                    }
+                    Op::IndexSet2 { val, x, op } => {
+                        let [root, i, k] = vc.pairs[x as usize];
+                        // A number or a Bool is stored as it is; anything else as a value.
+                        let plain = peek(&self.script, slots, consts, val).and_then(plain_of);
+                        let at = match (
+                            int_of(&self.script, slots, consts, i),
+                            int_of(&self.script, slots, consts, k),
+                        ) {
+                            (Some(i), Some(k)) => {
+                                usize::try_from(i).ok().zip(usize::try_from(k).ok())
+                            }
+                            _ => None,
+                        };
+                        let mut item = match plain {
+                            Some(_) => None,
+                            None => Some(tri!(self.take(slots, consts, val))),
+                        };
+                        let mut stored = false;
+                        if let Some((i, k)) = at {
+                            let target = if root.kind() == GLOBAL {
+                                match self.script.get_mut(root.at()) {
+                                    Some(Some(target)) => Some(target),
+                                    _ => None,
+                                }
+                            } else {
+                                slots.get_mut(root.at())
+                            };
+                            // The row `i` of a list of lists, and a position `k` it has.
+                            let row = match target {
+                                Some(Value::List(rows)) if !rows.is_plain() && i < rows.len() => {
+                                    match rows.items_mut() {
+                                        Items::Any(rows) => match &mut rows[i] {
+                                            Value::List(row) if k < row.len() => Some(row),
+                                            _ => None,
+                                        },
+                                        _ => None,
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let Some(row) = row {
+                                stored = match (op, plain) {
+                                    (None, Some(plain)) => {
+                                        row.items_mut().set_plain(k, plain);
+                                        true
+                                    }
+                                    (Some(cop), Some(plain)) => {
+                                        row.items_mut().update_plain(k, cop.bin_op(), plain)
+                                    }
+                                    (None, None) => match item.take() {
+                                        Some(item) => {
+                                            row.items_mut().set(k, item);
+                                            true
+                                        }
+                                        None => false,
+                                    },
+                                    (Some(_), None) => false,
+                                };
+                            }
+                        }
+                        if stored {
+                            if plain.is_some() {
+                                release_plain(slots, val);
+                            }
+                            release_plain(slots, i);
+                            release_plain(slots, k);
+                        } else {
+                            let rhs = match (plain, item) {
+                                (Some(plain), _) => {
+                                    release_plain(slots, val);
+                                    crate::value::value_of(plain)
+                                }
+                                (None, Some(item)) => item,
+                                (None, None) => Value::Unit,
+                            };
+                            tri!(self.vm_index_set2(root, i, k, rhs, op, &mut sub!(), consts));
+                        }
+                    }
+                    Op::Push { root, val, x } => {
+                        // A number or a Bool goes in as it is; anything else as a value.
+                        let plain = peek(&self.script, slots, consts, val).and_then(plain_of);
+                        let item = match plain {
+                            Some(_) => None,
+                            None => Some(tri!(self.take(slots, consts, val))),
+                        };
+                        let target = if root.kind() == GLOBAL {
+                            match self.script.get_mut(root.at()) {
+                                Some(Some(target)) => Some(target),
+                                _ => None,
+                            }
+                        } else {
+                            slots.get_mut(root.at())
+                        };
+                        match target {
+                            Some(Value::List(items)) if items.len() < stdlib::MAX_BUILT_LEN => {
+                                match (plain, item) {
+                                    (Some(plain), _) => items.items_mut().push_plain(plain),
+                                    (None, Some(item)) => items.items_mut().push(item),
+                                    (None, None) => {}
+                                }
+                                if plain.is_some() {
+                                    release_plain(slots, val);
+                                }
+                            }
+                            _ => {
+                                let item = match (plain, item) {
+                                    (Some(plain), _) => {
+                                        release_plain(slots, val);
+                                        crate::value::value_of(plain)
+                                    }
+                                    (None, Some(item)) => item,
+                                    (None, None) => Value::Unit,
+                                };
+                                let (ex, _) = &vc.exs[x as usize];
+                                tri!(self.vm_push(root, item, ex, &mut sub!()));
+                            }
                         }
                     }
                     Op::Len { dst, a, x } => {
@@ -3304,6 +3559,58 @@ impl AhsareInterpreter {
             }
             _ => field_of(held(slots, consts, a), field),
         }
+    }
+
+    /// `name[i][k] = rhs` (or `op= rhs`) in every case the instruction itself does not
+    /// finish: `k` is read, then `i`, and the place is walked as the tree walker walks it.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn vm_index_set2(
+        &mut self,
+        root: Src,
+        i: Src,
+        k: Src,
+        rhs: Value,
+        op: Option<CompoundOp>,
+        act: &mut Act<'_>,
+        consts: &[Value],
+    ) -> Result<(), LangError> {
+        let k = self.take(act.slots, consts, k)?;
+        let var = if root.kind() == GLOBAL {
+            VarRef::Global(root.at() as u32)
+        } else {
+            VarRef::Local(root.at() as Slot)
+        };
+        let i = self.take(act.slots, consts, i)?;
+        let steps = [PlaceStep::Index(i), PlaceStep::Index(k)];
+        self.mutate_place(var, &steps, act, op.is_none(), |slot| {
+            store_in_slot(slot, op, rhs)
+        })
+    }
+
+    /// `name.push(item)` where the name holds no list, or a list that is full: the method's
+    /// own code says what is wrong, as it does for the tree walker.
+    #[inline(never)]
+    fn vm_push(
+        &mut self,
+        root: Src,
+        item: Value,
+        ex: &Ex,
+        act: &mut Act<'_>,
+    ) -> Result<(), LangError> {
+        let method: &str = match ex {
+            Ex::MutMethod(m) => &m.method,
+            _ => "push",
+        };
+        let var = if root.kind() == GLOBAL {
+            VarRef::Global(root.at() as u32)
+        } else {
+            VarRef::Local(root.at() as Slot)
+        };
+        self.mutate_place(var, &[], act, false, |slot| {
+            stdlib::mutate_list(slot, method, vec![item])
+        })
+        .map(|_| ())
     }
 
     /// `root[idx] = val`, or `root[idx] op= val`.

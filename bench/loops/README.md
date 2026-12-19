@@ -56,6 +56,14 @@ Two steps on the same path ([docs/DESIGN_V19.md](../../docs/DESIGN_V19.md)), eac
 
 `sieve` also needs 12 MB where it needed 235 MB, and is ahead of the program clang builds from it. `matmul` went from 18.0 to 15.7 ms with the lists; the other eight are where the eighteenth round left them (both files hold all eleven).
 
+A third step made `xs.push(v)`, `grid[i][k] = v` and reads like `dp[i - 1][k]` instructions and machine code. None of the eleven programs here has these in a hot loop, so three programs were written for them in [`bench/fill`](../fill) (`python3 bench/loops/time.py --dir bench/fill OLD NEW 15`):
+
+| Program | What it does | Before | After | Python | Speed-up | After / Python |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `append` | three lists filled by `push`, 3000000 items | 357.2 ms | 37.7 ms | 367.9 ms | 9.5x | 0.10x |
+| `grid` | 40 passes over two 200 x 200 grids | 512.0 ms | 32.0 ms | 367.3 ms | 16.0x | 0.09x |
+| `table` | longest common subsequence, a 1501 x 1501 table | 593.9 ms | 48.2 ms | 702.7 ms | 12.3x | 0.07x |
+
 ## From 0.4.0-alpha.7 to 0.4.0-alpha.8
 
 The tables of the rounds each compare one step with the step before it, on different machines, and all of them measure builds made on the measuring machine. This one compares the two files people download: the published `0.4.0-alpha.7` Linux file (`ahsare 0.4.0-alpha.7 (commit ce81fc010fed)`) against the published `0.4.0-alpha.8` Linux file (`ahsare 0.4.0-alpha.8 (commit d785646c3a06)`), both downloaded from their release pages with their checksums verified, and CPython 3.13.18. Median wall time of fifteen runs (three passes of five), one after another on one Linux x86-64 machine with 4 cores. Every single time is in [alpha7-to-alpha8-published.json](alpha7-to-alpha8-published.json).

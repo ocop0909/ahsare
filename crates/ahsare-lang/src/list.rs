@@ -196,6 +196,17 @@ impl Items {
         }
     }
 
+    /// [`Self::push`] for a number or a Bool.
+    #[inline(always)]
+    pub(crate) fn push_plain(&mut self, value: Plain) {
+        match (&mut *self, value) {
+            (Items::Int(v), Plain::I(n)) => v.push(n),
+            (Items::Float(v), Plain::F(f)) => v.push(f),
+            (Items::Bool(v), Plain::B(b)) => v.push(b),
+            (_, value) => self.push(crate::value::value_of(value)),
+        }
+    }
+
     /// [`Self::push`] for a list that is empty or of another kind than `value`.
     #[cold]
     fn push_other(&mut self, value: Value) {
