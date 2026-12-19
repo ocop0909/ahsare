@@ -532,7 +532,10 @@ fn kind_of(value: &Value) -> Option<Kind> {
         Value::Bool(_) => Kind::Bool,
         Value::Str(_) => Kind::Str,
         Value::List(items) => Kind::List(Box::new(
-            items.first().and_then(kind_of).unwrap_or(Kind::Any),
+            items
+                .first()
+                .and_then(|first| kind_of(&first))
+                .unwrap_or(Kind::Any),
         )),
         Value::Map(map) => Kind::Map(Box::new(
             map.values().next().and_then(kind_of).unwrap_or(Kind::Any),
@@ -785,6 +788,7 @@ fn smaller(value: &Value) -> Vec<Value> {
             out
         }
         Value::List(items) => {
+            let items = items.values();
             let n = items.len();
             if n == 0 {
                 return Vec::new();
@@ -1343,7 +1347,7 @@ pub(crate) fn test_source_but(
                 result.ok = matches!(parts.first(), Some(Value::Bool(true)));
                 if !result.ok {
                     if let (Some(l), Some(r)) = (parts.get(1), parts.get(2)) {
-                        result.sides = Some((written(l), written(r)));
+                        result.sides = Some((written(&l), written(&r)));
                     }
                 }
             }

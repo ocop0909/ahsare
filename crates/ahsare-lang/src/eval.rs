@@ -26,7 +26,7 @@ use crate::tracer::{format_trace_value, TraceEvent, MAX_TRACE_EVENTS};
 use crate::ui::UiNode;
 use crate::value::{
     copy_of, eval_arith, eval_cmp, eval_neg, eval_not, int_cmp, int_op, number_op, put, truth,
-    unshare, Record, Value,
+    List, Record, Value,
 };
 use crate::LangError;
 use std::collections::BTreeMap;
@@ -165,7 +165,7 @@ pub(crate) fn walk_place<'v>(
                 Value::List(items) => {
                     let i = extract_list_index(idx_val)?;
                     let pos = stdlib::resolve_index(i, items.len(), "List")?;
-                    curr = &mut Arc::make_mut(items)[pos];
+                    curr = &mut items.values_mut()[pos];
                 }
                 Value::Map(map) => {
                     let key = extract_map_key_str(idx_val)?;
@@ -271,6 +271,39 @@ impl<T> Few<T> {
     fn into_iter(self) -> impl Iterator<Item = T> {
         self.first.into_iter().chain(self.rest)
     }
+}
+
+/// Runs `f` on the place `steps` lead to from `curr` ([`walk_place`]). An item of a list
+/// of plain numbers is no `Value` of its own: `f` gets a copy, and what it leaves there is
+/// stored back, so the list stays a list of plain numbers when the kind is kept.
+pub(crate) fn with_place<F, R>(
+    curr: &mut Value,
+    steps: &[PlaceStep<'_>],
+    insert_last_map_key: bool,
+    f: F,
+) -> Result<R, LangError>
+where
+    F: FnOnce(&mut Value) -> Result<R, LangError>,
+{
+    let Some((last @ PlaceStep::Index(idx_val), head)) = steps.split_last() else {
+        return f(walk_place(curr, steps, insert_last_map_key)?);
+    };
+    let parent = walk_place(curr, head, false)?;
+    if let Value::List(items) = parent {
+        if items.is_plain() {
+            let i = extract_list_index(idx_val)?;
+            let pos = stdlib::resolve_index(i, items.len(), "List")?;
+            let mut item = items.get(pos).unwrap_or(Value::Unit);
+            let res = f(&mut item);
+            items.items_mut().set(pos, item);
+            return res;
+        }
+    }
+    f(walk_place(
+        parent,
+        std::slice::from_ref(last),
+        insert_last_map_key,
+    )?)
 }
 
 /// The value of the place `steps` lead to from `root`, as an argument reads it.
@@ -445,7 +478,7 @@ impl AhsareInterpreter {
             VarRef::Local(slot) => &mut act.slots[slot as usize],
             VarRef::Global(id) | VarRef::Ovr(id) => self.global_mut(id)?,
         };
-        f(walk_place(curr, steps, insert_last_map_key)?)
+        with_place(curr, steps, insert_last_map_key, f)
     }
 
     /// Evaluates the index expressions of a place, in order.
@@ -686,7 +719,7 @@ impl AhsareInterpreter {
                     (Some(Value::List(items)), Value::Int(i)) => {
                         if let Ok(i) = usize::try_from(*i) {
                             if i < items.len() {
-                                put(&mut Arc::make_mut(items)[i], rhs);
+                                items.items_mut().set(i, rhs);
                                 // An Int owns nothing.
                                 std::mem::forget(idx_val);
                                 return Ok(());
@@ -834,13 +867,13 @@ impl AhsareInterpreter {
         // original items).
         let items = match iter_val {
             Value::List(items) => items,
-            other => Arc::new(stdlib::iteration_items(other)?),
+            other => List::new(stdlib::iteration_items(other)?),
         };
         for (iterations, item) in items.iter().enumerate() {
             if iterations >= MAX_LOOP_ITERATIONS {
                 return Err(loop_limit());
             }
-            put(&mut act.slots[f.var as usize], copy_of(item));
+            put(&mut act.slots[f.var as usize], item);
             let flow = self.exec_stmts(&f.body.stmts, act, n1)?;
             clear(act.slots, f.body.lo, f.body.hi);
             match flow {
@@ -949,7 +982,7 @@ impl AhsareInterpreter {
                         (Some(Value::List(items)), Some(Value::Int(i))) => {
                             if let Some(item) = usize::try_from(*i).ok().and_then(|i| items.get(i))
                             {
-                                return Ok(copy_of(item));
+                                return Ok(item);
                             }
                         }
                         (Some(Value::Map(map)), Some(Value::Str(key))) => {
@@ -1128,17 +1161,19 @@ impl AhsareInterpreter {
         act: &mut Act<'_>,
         n1: usize,
     ) -> Result<Value, LangError> {
-        let mut out = Vec::with_capacity(items.len());
+        let mut out = crate::list::Builder::new(items.len());
         for item in items {
             out.push(self.eval(item, act, n1)?);
         }
-        Ok(Value::list(out))
+        Ok(Value::List(out.finish()))
     }
 
     #[inline(never)]
     fn eval_comp(&mut self, c: &CompEx, act: &mut Act<'_>, n1: usize) -> Result<Value, LangError> {
-        let source = self.eval(&c.iter, act, n1)?;
-        let elements = stdlib::iteration_items(source)?;
+        let elements = match self.eval(&c.iter, act, n1)? {
+            Value::List(items) => items,
+            other => List::new(stdlib::iteration_items(other)?),
+        };
         if elements.len() > MAX_LOOP_ITERATIONS {
             return Err(loop_limit());
         }
@@ -1149,13 +1184,16 @@ impl AhsareInterpreter {
                 if !elements.is_empty() {
                     clear(act.slots, c.lo, c.hi);
                 }
-                return Ok(Value::list(vec![item.clone(); elements.len()]));
+                return Ok(Value::List(List::from_items(crate::list::Items::repeat(
+                    item,
+                    elements.len(),
+                ))));
             }
         }
-        let mut out = match c.cond {
-            Some(_) => Vec::new(),
-            None => Vec::with_capacity(elements.len()),
-        };
+        let mut out = crate::list::Builder::new(match c.cond {
+            Some(_) => 0,
+            None => elements.len(),
+        });
         for element in elements {
             if let [var] = c.vars.as_ref() {
                 put(&mut act.slots[*var as usize], element);
@@ -1163,7 +1201,7 @@ impl AhsareInterpreter {
                 let width = Value::Int(c.vars.len() as i64);
                 let unpacked = stdlib::call_function(stdlib::UNPACK_FN, &[element, width])?;
                 if let Some(Value::List(values)) = unpacked {
-                    for (var, value) in c.vars.iter().zip(unshare(values)) {
+                    for (var, value) in c.vars.iter().zip(values.into_vec()) {
                         act.slots[*var as usize] = value;
                     }
                 }
@@ -1178,7 +1216,7 @@ impl AhsareInterpreter {
                 out.push(value);
             }
         }
-        Ok(Value::list(out))
+        Ok(Value::List(out.finish()))
     }
 
     fn eval_comp_item(
@@ -1226,7 +1264,9 @@ impl AhsareInterpreter {
                 stdlib::MAX_BUILT_LEN
             )));
         }
-        Ok(Value::list((s..e).map(Value::Int).collect()))
+        Ok(Value::List(List::from_items(crate::list::Items::Int(
+            (s..e).collect(),
+        ))))
     }
 
     #[inline(never)]

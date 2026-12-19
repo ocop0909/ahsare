@@ -23,6 +23,7 @@ mod json_numbers;
 mod lexer;
 pub mod limits;
 mod lint;
+mod list;
 mod lookahead;
 mod lower;
 mod modules;
@@ -93,7 +94,7 @@ pub use tools::{
 };
 pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
-pub use value::{Record, Value};
+pub use value::{List, ListView, Record, Value};
 
 #[cfg(test)]
 mod aot_dyn_tests;

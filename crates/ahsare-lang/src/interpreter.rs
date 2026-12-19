@@ -809,10 +809,15 @@ pub(crate) fn read_step(value: &Value, step: &PlaceStep<'_>) -> Result<Value, La
 /// for every other step, a failing one included.
 pub(crate) fn stored_step<'v>(value: &'v Value, step: &PlaceStep<'_>) -> Option<&'v Value> {
     match (step, value) {
-        (PlaceStep::Index(Value::Int(i)), Value::List(items)) => {
-            let pos = stdlib::resolve_index(*i, items.len(), "List").ok()?;
-            items.get(pos)
-        }
+        // An item of a list of plain numbers is not a value stored on its own: it is
+        // copied, as the other steps that make a value are.
+        (PlaceStep::Index(Value::Int(i)), Value::List(items)) => match items.items() {
+            crate::list::Items::Any(items) => {
+                let pos = stdlib::resolve_index(*i, items.len(), "List").ok()?;
+                items.get(pos)
+            }
+            _ => None,
+        },
         (PlaceStep::Index(Value::Str(key)), Value::Map(map)) => map.get(key),
         (PlaceStep::Field(field), Value::Model(record)) => record.get(field),
         (PlaceStep::Field(field), Value::Map(map)) => map.get(*field),
@@ -853,7 +858,7 @@ pub(crate) fn append_in_place(left: &mut Value, right: &Value) -> bool {
         (Value::List(l), Value::List(r))
             if l.len().saturating_add(r.len()) <= stdlib::MAX_BUILT_LEN =>
         {
-            Arc::make_mut(l).extend(r.iter().cloned());
+            l.items_mut().extend_from(r.items());
             true
         }
         _ => false,
@@ -865,7 +870,7 @@ pub(crate) fn append_in_place(left: &mut Value, right: &Value) -> bool {
 /// holder shows whether a change happened.
 pub(crate) fn same_collection(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::List(x), Value::List(y)) => Arc::ptr_eq(x, y),
+        (Value::List(x), Value::List(y)) => x.same(y),
         (Value::Map(x), Value::Map(y)) => Arc::ptr_eq(x, y),
         (Value::Model(x), Value::Model(y)) => x.same(y),
         // Any other value cannot be changed in place.
@@ -878,7 +883,7 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
         Value::List(items) => {
             let i = extract_list_index(&index)?;
             let pos = stdlib::resolve_index(i, items.len(), "List")?;
-            Ok(items[pos].clone())
+            Ok(items.get(pos).unwrap_or(Value::Unit))
         }
         Value::Str(s) => {
             let i = extract_list_index(&index)?;
@@ -1072,7 +1077,7 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
         Value::List(items) => {
             let mut arr = Vec::with_capacity(items.len());
             for item in items.iter() {
-                arr.push(value_to_json(item)?);
+                arr.push(value_to_json(&item)?);
             }
             Ok(serde_json::Value::Array(arr))
         }
@@ -1207,7 +1212,7 @@ pub(crate) fn field_of(value: &Value, field: &str) -> Result<Value, LangError> {
             .ok_or_else(|| LangError::RuntimeError(format!("Key `{field}` not found in map"))),
         Value::List(items) => items
             .iter()
-            .map(|item| field_of(item, field))
+            .map(|item| field_of(&item, field))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::list),
         Value::Secret(_) => Err(LangError::SecretLeak(

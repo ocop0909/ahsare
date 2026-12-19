@@ -66,7 +66,7 @@ fn put(v: &Value, width: usize, out: &mut String) {
                     out.push_str(&format!("… {} more", items.len() - i));
                     break;
                 }
-                put(item, width / 2, out);
+                put(&item, width / 2, out);
             }
             out.push(']');
             if items.len() > 3 {

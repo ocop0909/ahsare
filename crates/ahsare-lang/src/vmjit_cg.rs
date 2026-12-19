@@ -31,7 +31,8 @@
 
 use crate::ast::BinOp;
 use crate::resolve::{Compiled, UnitInfo, VarRef};
-use crate::value::{Record, Shape, Value};
+use crate::list::Items;
+use crate::value::{List, ListView, Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
     ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_step, Ctx, Metas, CTX_INTERP, CTX_MISS_SITE,
@@ -64,6 +65,11 @@ const TAG_LIST: u8 = 6;
 const TAG_MODEL: u8 = 8;
 /// No tag: nothing is known.
 const TAG_NONE: u8 = 255;
+/// How a list keeps its items: the first byte of `Items`.
+const KEEP_VALUES: u8 = 0;
+const KEEP_INT: u8 = 1;
+const KEEP_FLOAT: u8 = 2;
+const KEEP_BOOL: u8 = 3;
 /// Where the items of a shared list or record start in the block that holds them, after
 /// the two counts of its holders.
 const ARC_DATA: i32 = 16;
@@ -79,8 +85,9 @@ pub(crate) struct Layout {
     pub(crate) ok: bool,
     /// The first byte of a script-level name that stands for nothing (`None`).
     none_tag: u8,
-    /// In the shared block of a list: where the address of its items and their number
-    /// stand.
+    /// In the shared block of a list: where the kind of its items (`Items`), the address
+    /// of the items and their number stand.
+    list_kind: i32,
     vec_ptr: i32,
     vec_len: i32,
     /// In a record's `Value`: where the addresses of its shape and of its values stand.
@@ -121,33 +128,64 @@ pub(crate) fn layout() -> &'static Layout {
             && byte(&unit, 0) == TAG_UNIT
             && none_tag > 9;
         // A list: the `Value` holds the address of the shared block (two counts, then the
-        // `Vec`), and the `Vec` its three words in an order to find out.
-        let mut items: Vec<Value> = Vec::with_capacity(13);
-        items.extend([
+        // kind of the items in one byte, then, at the next word, the `Vec`), and the `Vec`
+        // its three words in an order to find out. The same for every kind of items.
+        let probe = |items: Items, first_item: usize, kind: u8| -> Option<(usize, usize)> {
+            let list = List::from_items(items);
+            let second = list.clone();
+            let at = list.block() as usize;
+            let value = Some(Value::List(list));
+            // SAFETY: the kind byte and the three initialised words of the `Vec`, read
+            // where the shared block keeps the items.
+            let (found, words): (u8, [usize; 3]) = unsafe {
+                (
+                    *(at as *const u8),
+                    std::ptr::read((at + 8) as *const [usize; 3]),
+                )
+            };
+            let find = |want: usize| words.iter().position(|w| *w == want);
+            // SAFETY: the two counts in front of the items.
+            let counts: [usize; 2] =
+                unsafe { std::ptr::read((at - ARC_DATA as usize) as *const [usize; 2]) };
+            let ok = byte(&value, 0) == TAG_LIST
+                && word(&value) as usize == at - ARC_DATA as usize
+                && counts == [2, 1]
+                && found == kind;
+            drop(second);
+            match (ok, find(first_item), find(5)) {
+                (true, Some(ptr_at), Some(len_at)) => Some((ptr_at, len_at)),
+                _ => None,
+            }
+        };
+        let mut values: Vec<Value> = Vec::with_capacity(13);
+        values.extend([
             Value::Int(1),
             Value::Int(2),
             Value::Int(3),
             Value::Unit,
             Value::Unit,
         ]);
-        let shared = Arc::new(items);
-        let second = Arc::clone(&shared);
-        let vec_at = Arc::as_ptr(&shared) as usize;
-        let first_item = shared.as_ptr() as usize;
-        let list = Some(Value::List(shared));
-        // SAFETY: three initialised words of the `Vec`, read where `Arc::as_ptr` points.
-        let words: [usize; 3] = unsafe { std::ptr::read(vec_at as *const [usize; 3]) };
-        let find = |want: usize| words.iter().position(|w| *w == want);
-        let (ptr_at, len_at) = (find(first_item), find(5));
-        // SAFETY: the two counts in front of the `Vec`.
-        let counts: [usize; 2] =
-            unsafe { std::ptr::read((vec_at - ARC_DATA as usize) as *const [usize; 2]) };
-        let list_ok = byte(&list, 0) == TAG_LIST
-            && word(&list) as usize == vec_at - ARC_DATA as usize
-            && counts == [2, 1]
-            && ptr_at.is_some()
-            && len_at.is_some();
-        drop(second);
+        let mut ints: Vec<i64> = Vec::with_capacity(13);
+        ints.extend([1, 2, 3, 4, 5]);
+        let mut floats: Vec<f64> = Vec::with_capacity(13);
+        floats.extend([1.0, 2.0, 3.0, 4.0, 5.0]);
+        let mut bools: Vec<bool> = Vec::with_capacity(13);
+        bools.extend([true, false, true, false, true]);
+        let (a, b, c, d) = (
+            values.as_ptr() as usize,
+            ints.as_ptr() as usize,
+            floats.as_ptr() as usize,
+            bools.as_ptr() as usize,
+        );
+        let found = probe(Items::Any(values), a, KEEP_VALUES);
+        let list_ok = found.is_some()
+            && probe(Items::Int(ints), b, KEEP_INT) == found
+            && probe(Items::Float(floats), c, KEEP_FLOAT) == found
+            && probe(Items::Bool(bools), d, KEEP_BOOL) == found;
+        let (ptr_at, len_at) = match found {
+            Some((ptr_at, len_at)) => (Some(ptr_at), Some(len_at)),
+            None => (None, None),
+        };
         // A record: the addresses of the shared shape and of the shared values, and the
         // number of values, in an order to find out.
         let mut fields = std::collections::BTreeMap::new();
@@ -179,8 +217,9 @@ pub(crate) fn layout() -> &'static Layout {
         Layout {
             ok: ok && list_ok && model_ok,
             none_tag,
-            vec_ptr: at(ptr_at, ARC_DATA),
-            vec_len: at(len_at, ARC_DATA),
+            list_kind: ARC_DATA,
+            vec_ptr: at(ptr_at, ARC_DATA + 8),
+            vec_len: at(len_at, ARC_DATA + 8),
             rec_shape: at(shape_w, PAYLOAD),
             rec_vals: at(vals_w, PAYLOAD),
         }
@@ -370,6 +409,10 @@ pub(crate) struct Meta {
     tags: Vec<u8>,
     elem: Vec<u8>,
     elem2: Vec<u8>,
+    /// Per place that held a list: how it kept its items, and how its first item did when
+    /// that was a list (`KEEP_*`).
+    keep: Vec<u8>,
+    keep2: Vec<u8>,
     /// Per place that held a record: its shape and the tags of its field values.
     shapes: HashMap<usize, (Arc<Shape>, Vec<u8>)>,
     /// The address of the [`UnitInfo`] the list ran with when it was last compiled.
@@ -416,6 +459,17 @@ impl Meta {
         self.tags.resize(nloc, TAG_NONE);
         self.elem.resize(nloc, TAG_NONE);
         self.elem2.resize(nloc, TAG_NONE);
+        self.keep.resize(nloc, TAG_NONE);
+        self.keep2.resize(nloc, TAG_NONE);
+        // How a list keeps its items, and the tag of its items as far as one look tells.
+        let seen = |list: &List| -> (u8, u8) {
+            match list.view() {
+                ListView::Any(items) => (KEEP_VALUES, items.first().map_or(TAG_NONE, tag_of_value)),
+                ListView::Int(_) => (KEEP_INT, TAG_INT),
+                ListView::Float(_) => (KEEP_FLOAT, TAG_FLOAT),
+                ListView::Bool(_) => (KEEP_BOOL, TAG_BOOL),
+            }
+        };
         for loc in 0..nloc {
             let Some(val) = held(loc) else { continue };
             if matches!(val, Value::Unit) {
@@ -424,12 +478,16 @@ impl Meta {
             self.tags[loc] = tag_of_value(val);
             match val {
                 Value::List(items) => {
-                    if let Some(first) = items.first() {
-                        self.elem[loc] = tag_of_value(first);
-                        if let Value::List(inner) = first {
-                            if let Some(first) = inner.first() {
-                                self.elem2[loc] = tag_of_value(first);
-                            }
+                    let (keep, first) = seen(items);
+                    self.keep[loc] = keep;
+                    if first != TAG_NONE {
+                        self.elem[loc] = first;
+                    }
+                    if let ListView::Any([Value::List(inner), ..]) = items.view() {
+                        let (keep, first) = seen(inner);
+                        self.keep2[loc] = keep;
+                        if first != TAG_NONE {
+                            self.elem2[loc] = first;
                         }
                     }
                 }
@@ -855,6 +913,26 @@ const MODE_ENTERED: i64 = 0;
 const MODE_CALLED: i64 = 1;
 const MODE_LENT: i64 = 2;
 
+/// How a list keeps its items, as far as the generated code relies on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Keep {
+    /// Whole values, 40 bytes each; the kind of an item is tested where it is read.
+    Values,
+    /// Only Ints, Floats (8 bytes each) or Bools (1 byte each).
+    Plain(Ty),
+}
+
+impl Keep {
+    fn code(self) -> u8 {
+        match self {
+            Keep::Values => KEEP_VALUES,
+            Keep::Plain(Ty::I) => KEEP_INT,
+            Keep::Plain(Ty::F) => KEEP_FLOAT,
+            Keep::Plain(_) => KEEP_BOOL,
+        }
+    }
+}
+
 /// What reading an operand gave.
 enum Read {
     /// A number or a Bool, in a register.
@@ -1254,6 +1332,76 @@ impl<'a> Cg<'a> {
     fn item_addr(&mut self, ptr: CValue, n: CValue) -> CValue {
         let off = self.b.ins().imul_imm(n, SIZE as i64);
         self.b.ins().iadd(ptr, off)
+    }
+
+    /// How to expect the list at the guess `k` to keep its items, when `seen` is how the
+    /// list in that place kept them when the list was compiled: whole values
+    /// ([`Keep::Values`]) or plain numbers of one kind. `None`: no fast path here.
+    fn keep_guess(&self, k: u32, seen: u8) -> Option<Keep> {
+        match self.meta.guesses.get(&(self.pc << 8 | k)) {
+            Some(ty) if ty.typed() => Some(Keep::Plain(*ty)),
+            Some(_) => None,
+            None => match seen {
+                KEEP_VALUES => Some(Keep::Values),
+                KEEP_INT => Some(Keep::Plain(Ty::I)),
+                KEEP_FLOAT => Some(Keep::Plain(Ty::F)),
+                KEEP_BOOL => Some(Keep::Plain(Ty::B)),
+                _ => None,
+            },
+        }
+    }
+
+    /// Leaves, and notes the guess `k` as wrong with the kind met instead, unless the
+    /// shared block at `shared` keeps its items as `keep`.
+    fn guard_keep(&mut self, shared: CValue, keep: Keep, k: u32) {
+        let kind = self.b.ins().load(
+            types::I8,
+            MemFlags::trusted(),
+            shared,
+            layout().list_kind,
+        );
+        let wrong = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::NotEqual, kind, keep.code() as i64);
+        // One less than the kind is the tag of its plain items; for whole values that is
+        // `TAG_NONE`.
+        let met = self.b.ins().iadd_imm(kind, -1);
+        self.miss_if(wrong, met, k);
+    }
+
+    /// The address of the item `n` of items kept as `keep` at `ptr`.
+    fn kept_addr(&mut self, ptr: CValue, n: CValue, keep: Keep) -> CValue {
+        match keep {
+            Keep::Values => self.item_addr(ptr, n),
+            Keep::Plain(Ty::B) => self.b.ins().iadd(ptr, n),
+            Keep::Plain(_) => {
+                let off = self.b.ins().ishl_imm(n, 3);
+                self.b.ins().iadd(ptr, off)
+            }
+        }
+    }
+
+    /// The number or Bool of the kind `ty` at `addr` in items kept as `keep`.
+    fn load_kept(&mut self, addr: CValue, keep: Keep, ty: Ty) -> CValue {
+        match keep {
+            Keep::Values => self.load_item(addr, ty),
+            Keep::Plain(Ty::F) => self.b.ins().load(types::F64, MemFlags::trusted(), addr, 0),
+            Keep::Plain(Ty::B) => self
+                .b
+                .ins()
+                .uload8(types::I64, MemFlags::trusted(), addr, 0),
+            Keep::Plain(_) => self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0),
+        }
+    }
+
+    /// The kind of number an item of the list has, for the guess `k` about one item of a
+    /// list of whole values whose first item had the tag `seen`.
+    fn kept_kind(&self, keep: Keep, k: u32, seen: u8) -> Option<Ty> {
+        match keep {
+            Keep::Plain(ty) => Some(ty),
+            Keep::Values => self.item_guess(k, seen),
+        }
     }
 
     /// The number or Bool of the kind `ty` in the `Value` at `addr`.
@@ -2039,22 +2187,29 @@ impl<'a> Cg<'a> {
                     return self.step(st, None);
                 };
                 let seen = self.meta.elem.get(loc).copied().unwrap_or(TAG_NONE);
-                let (true, Some(kind)) = (
+                let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
+                let (true, Some(keep)) = (
                     self.heap_guess(st, loc, 0, TAG_LIST),
-                    self.item_guess(2, seen),
+                    self.keep_guess(3, kept),
                 ) else {
+                    return self.step(st, None);
+                };
+                let Some(kind) = self.kept_kind(keep, 2, seen) else {
                     return self.step(st, None);
                 };
                 let Read::Val(Ty::I, n) = self.read(st, i, 1) else {
                     return self.step(st, None);
                 };
-                let (ptr, len, _) = self.list_of(loc, 0);
+                let (ptr, len, shared) = self.list_of(loc, 0);
+                self.guard_keep(shared, keep, 3);
                 let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
                 self.guard(out);
-                let addr = self.item_addr(ptr, n);
-                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
-                self.miss_unless(tag, kind.tag(), 2);
-                let v = self.load_item(addr, kind);
+                let addr = self.kept_addr(ptr, n, keep);
+                if keep == Keep::Values {
+                    let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                    self.miss_unless(tag, kind.tag(), 2);
+                }
+                let v = self.load_kept(addr, keep, kind);
                 self.prep_write(st, dst as usize, false);
                 self.take(st, i);
                 self.write(st, dst as usize, kind, v);
@@ -2066,12 +2221,17 @@ impl<'a> Cg<'a> {
                     return self.step(st, Some(to));
                 };
                 let seen = self.meta.elem2.get(loc).copied().unwrap_or(TAG_NONE);
-                let (true, true, Some(kind)) = (
+                let kept = self.meta.keep2.get(loc).copied().unwrap_or(TAG_NONE);
+                let (true, true, Some(Keep::Values), Some(keep)) = (
                     self.heap_guess(st, loc, 0, TAG_LIST),
                     self.meta.elem.get(loc) == Some(&TAG_LIST)
                         && !self.meta.guesses.contains_key(&(self.pc << 8 | 3)),
-                    self.item_guess(4, seen),
+                    self.keep_guess(5, self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE)),
+                    self.keep_guess(6, kept),
                 ) else {
+                    return self.step(st, Some(to));
+                };
+                let Some(kind) = self.kept_kind(keep, 4, seen) else {
                     return self.step(st, Some(to));
                 };
                 let (Read::Val(Ty::I, i), Read::Val(Ty::I, k)) =
@@ -2079,7 +2239,8 @@ impl<'a> Cg<'a> {
                 else {
                     return self.step(st, Some(to));
                 };
-                let (rows, nrows, _) = self.list_of(loc, 0);
+                let (rows, nrows, outer) = self.list_of(loc, 0);
+                self.guard_keep(outer, Keep::Values, 5);
                 let out = self
                     .b
                     .ins()
@@ -2093,12 +2254,15 @@ impl<'a> Cg<'a> {
                     .ins()
                     .load(types::I64, MemFlags::trusted(), row, PAYLOAD);
                 let (items, len, _) = self.list_at(shared);
+                self.guard_keep(shared, keep, 6);
                 let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, k, len);
                 self.guard(out);
-                let addr = self.item_addr(items, k);
-                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
-                self.miss_unless(tag, kind.tag(), 4);
-                let v = self.load_item(addr, kind);
+                let addr = self.kept_addr(items, k, keep);
+                if keep == Keep::Values {
+                    let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                    self.miss_unless(tag, kind.tag(), 4);
+                }
+                let v = self.load_kept(addr, keep, kind);
                 self.prep_write(st, dst as usize, false);
                 self.write(st, dst as usize, kind, v);
                 let there = self.edge(to, st.clone());
@@ -2122,18 +2286,43 @@ impl<'a> Cg<'a> {
                 else {
                     return self.step(st, None);
                 };
+                // A list of plain numbers takes a number of its kind in place. One of
+                // another kind makes it a list of whole values, which `vm.rs` does; from
+                // then on the store is into whole values.
+                let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
+                let keep = match self.keep_guess(3, kept) {
+                    Some(Keep::Plain(ty)) if ty != tv => {
+                        if self.meta.guesses.contains_key(&(self.pc << 8 | 3)) {
+                            return self.step(st, None);
+                        }
+                        Keep::Values
+                    }
+                    Some(keep) => keep,
+                    None => return self.step(st, None),
+                };
                 let (ptr, len, shared) = self.list_of(loc, 2);
+                self.guard_keep(shared, keep, 3);
                 self.guard_unshared(shared);
                 let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, n, len);
                 self.guard(out);
-                let addr = self.item_addr(ptr, n);
-                let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
-                let owns = self
-                    .b
-                    .ins()
-                    .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
-                self.guard(owns);
-                self.store_item(addr, tv, v, true);
+                let addr = self.kept_addr(ptr, n, keep);
+                match keep {
+                    Keep::Values => {
+                        let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        let owns =
+                            self.b
+                                .ins()
+                                .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                        self.guard(owns);
+                        self.store_item(addr, tv, v, true);
+                    }
+                    Keep::Plain(Ty::B) => {
+                        self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
+                    }
+                    Keep::Plain(_) => {
+                        self.b.ins().store(MemFlags::trusted(), v, addr, 0);
+                    }
+                }
                 self.take(st, val);
                 self.take(st, idx);
                 true
@@ -2299,16 +2488,21 @@ impl<'a> Cg<'a> {
     /// (on to `to`, the exit, when there is none).
     fn for_in(&mut self, st: &mut St, b: usize, var: u32, to: u32, more: bool) -> bool {
         let seen = self.meta.elem.get(b).copied().unwrap_or(TAG_NONE);
-        let (true, Some(kind)) = (
+        let kept = self.meta.keep.get(b).copied().unwrap_or(TAG_NONE);
+        let (true, Some(keep)) = (
             self.heap_guess(st, b, 0, TAG_LIST),
-            self.item_guess(2, seen),
+            self.keep_guess(3, kept),
         ) else {
+            return self.step(st, Some(to));
+        };
+        let Some(kind) = self.kept_kind(keep, 2, seen) else {
             return self.step(st, Some(to));
         };
         let Read::Val(Ty::I, at) = self.read_loc(st, b + 1, 1) else {
             return self.step(st, Some(to));
         };
-        let (ptr, len, _) = self.list_of(b, 0);
+        let (ptr, len, shared) = self.list_of(b, 0);
+        self.guard_keep(shared, keep, 3);
         let has = self.b.ins().icmp(IntCC::UnsignedLessThan, at, len);
         let on = if more {
             let found = self.b.create_block();
@@ -2326,10 +2520,12 @@ impl<'a> Cg<'a> {
             .ins()
             .icmp_imm(IntCC::SignedGreaterThanOrEqual, at, limit);
         self.guard(full);
-        let addr = self.item_addr(ptr, at);
-        let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
-        self.miss_unless(tag, kind.tag(), 2);
-        let v = self.load_item(addr, kind);
+        let addr = self.kept_addr(ptr, at, keep);
+        if keep == Keep::Values {
+            let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+            self.miss_unless(tag, kind.tag(), 2);
+        }
+        let v = self.load_kept(addr, keep, kind);
         let mut found = st.clone();
         self.prep_write(&mut found, var as usize, false);
         self.write(&mut found, var as usize, kind, v);
@@ -2509,7 +2705,12 @@ impl<'a> Cg<'a> {
         let (Some(root), Some(list)) = (root, &fc.vm) else {
             return self.step(st, None);
         };
-        if !self.heap_guess(st, root, 0, TAG_LIST) {
+        // An item moves out of whole values only; `vm.rs` turns a list of plain numbers
+        // into one first.
+        let kept = self.meta.keep.get(root).copied().unwrap_or(TAG_NONE);
+        if !self.heap_guess(st, root, 0, TAG_LIST)
+            || self.keep_guess(3, kept) != Some(Keep::Values)
+        {
             return self.step(st, None);
         }
         let Read::Val(Ty::I, idx) = self.read(st, idx_src, 1) else {
@@ -2537,6 +2738,7 @@ impl<'a> Cg<'a> {
             }
         }
         let (ptr, len, shared) = self.list_of(root, 0);
+        self.guard_keep(shared, Keep::Values, 3);
         self.guard_unshared(shared);
         let outside = self
             .b
@@ -2651,6 +2853,17 @@ impl<'a> Cg<'a> {
         let one = self.b.ins().icmp_imm(IntCC::Equal, both, 1);
         let only = self.b.ins().icmp_imm(IntCC::Equal, any, 1);
         let unshared = self.b.ins().band(one, only);
+        let kind = self.b.ins().load(
+            types::I8,
+            MemFlags::trusted(),
+            shared,
+            layout().list_kind,
+        );
+        let values = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::Equal, kind, KEEP_VALUES as i64);
+        let unshared = self.b.ins().band(unshared, values);
         let next = self.b.create_block();
         self.b.ins().brif(unshared, next, &[], fix, &[done]);
         self.b.switch_to_block(next);
