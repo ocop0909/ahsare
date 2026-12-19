@@ -33,14 +33,14 @@ An empty session of the harness is 141,846 tokens; "above empty" subtracts that.
 
 ## With a delay per call (read-ahead, Dec 19 2026)
 
-The sessions above ran against a server that answers at once, so a script's time was the model's time. A server in front of a web API takes time per call. `DESK_DELAY_MS=100` makes every call of `server.py` take 100 ms and answers calls side by side. `scripts/` holds the scripts the sessions wrote (ten Ahsare, seven Python), unchanged; `python3 bench/toolscripts/time_delay.py target/release/ahsare 100 out.json` runs them: the Ahsare scripts one call at a time and with read-ahead (`docs/DESIGN_V16.md`), where a loop's reads are asked for up to eight at a time without a word in the script. Median of three runs, seconds (calls the server got); `time-100ms.json` has every row.
+The sessions above ran against a server that answers at once, so a script's time was the model's time. A server in front of a web API takes time per call. `DESK_DELAY_MS=100` makes every call of `server.py` take 100 ms and answers calls side by side. `scripts/` holds the scripts the sessions wrote (ten Ahsare, seven Python), unchanged; `python3 bench/toolscripts/time_delay.py target/release/ahsare 100 out.json` runs them: the Ahsare scripts one call at a time and with read-ahead (`docs/DESIGN_V16.md`), where a loop's reads are asked for up to eight at a time without a word in the script (and a read that follows from another read's answer is sent as soon as that answer is in). Median of three runs, seconds (calls the server got); `time-100ms.json` has every row.
 
 | Task | Python scripts | Ahsare, one call at a time | Ahsare, read-ahead |
 | :--- | :--- | :--- | :--- |
-| quarter | 22.79 (225) | 20.53 (203) | 3.47 (206) |
-| kitchen | 5.72 (56), 5.61 (55) | 5.29 (52), 5.29 (52), 5.29 (52) | 1.15 (53), 1.16 (53), 1.05 (53) |
-| top | 4.00 (39), 2.79 (27) | 2.87 (28), 1.05 (10), 1.05 (10) | 0.54 (28), 0.44 (12), 0.44 (13) |
-| close | 1.77 (17), 0.56 (5) | 1.45 (14), 2.56 (25), 5.49 (54) | 0.84 (16), 0.64 (26), 3.07 (56) |
+| quarter | 22.82 (225) | 20.54 (203) | 3.40 (206) |
+| kitchen | 5.71 (56), 5.61 (55) | 5.29 (52), 5.30 (52), 5.29 (52) | 1.15 (53), 1.15 (53), 1.05 (53) |
+| top | 4.01 (39), 2.78 (27) | 2.87 (28), 1.04 (10), 1.04 (10) | 0.54 (28), 0.44 (13), 0.44 (13) |
+| close | 1.77 (17), 0.56 (5) | 1.45 (14), 2.56 (25), 5.49 (54) | 0.84 (16), 0.64 (26), 1.45 (56) |
 
 Every Ahsare script prints the same both ways. The Python scripts make their calls one at a time; a model could write threads or `asyncio`, and none of these did. With no delay there is nothing to gain, and a server that answers one call at a time gains nothing.
 

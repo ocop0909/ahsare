@@ -287,3 +287,70 @@ fn the_gateway_reads_ahead_too() {
     assert!(peak >= 2, "{peak}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_read_that_follows_from_an_answer_is_sent_when_the_answer_is_in() {
+    // The first order of each customer names the customer whose notes are read next.
+    let script = "cs = tool(\"shop.list_customers\", {})\n\
+                  n = 0\n\
+                  for c in cs:\n    \
+                      first = tool(\"shop.list_orders\", {\"customer\": c[\"id\"]})[0] else {\"customer\": \"C1\"}\n    \
+                      notes = tool(\"shop.get_notes\", {\"customer\": first[\"customer\"]})\n    \
+                      n += notes.len + 1\n\
+                  print(n)\n";
+    // Whether two `get_notes` calls were ever in the works together.
+    let notes_together = |dir: &Path| {
+        let log = std::fs::read_to_string(dir.join("calls.log")).unwrap_or_default();
+        let mut open = 0;
+        let mut most = 0;
+        for line in log.lines() {
+            let mut words = line.split(' ');
+            match (words.next(), words.next(), words.next()) {
+                (Some("start"), _, Some("get_notes")) => open += 1,
+                (Some("end"), Some("get_notes"), _) => open -= 1,
+                _ => {}
+            }
+            most = most.max(open);
+        }
+        most > 1
+    };
+    let dir = workdir("follow", "{}");
+    let one = run(&dir, script, &[], true);
+    assert!(one.ok, "{}", one.stderr);
+    assert_eq!(one.stdout, "24\n");
+    assert!(!notes_together(&dir));
+    let ahead = run(&dir, script, &[], false);
+    assert!(ahead.ok, "{}", ahead.stderr);
+    assert_eq!(ahead.stdout, one.stdout);
+    assert!(
+        notes_together(&dir),
+        "the notes were read one after another"
+    );
+    let sorted = |calls: &[String]| {
+        let mut calls = calls.to_vec();
+        calls.sort();
+        calls
+    };
+    assert_eq!(sorted(&ahead.calls), sorted(&one.calls), "no read more");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_loop_that_changes_something_on_every_pass_stops_reading_ahead() {
+    let script = "cs = tool(\"shop.list_customers\", {})\n\
+                  for k in 0..3:\n    \
+                      for c in cs:\n        \
+                          os = tool(\"shop.list_orders\", {\"customer\": c[\"id\"]})\n        \
+                          tool(\"shop.add_note\", {\"customer\": c[\"id\"], \"text\": \"{k}: {os.len}\"})\n\
+                  print(tool(\"shop.get_notes\", {\"customer\": \"C2\"}))\n";
+    let dir = workdir("cut", "{}");
+    let one = run(&dir, script, &["--writes", "allow"], true);
+    let ahead = run(&dir, script, &["--writes", "allow"], false);
+    assert!(one.ok && ahead.ok, "{}\n{}", one.stderr, ahead.stderr);
+    assert_eq!(one.stdout, "[\"0: 1\", \"1: 1\", \"2: 1\"]\n");
+    assert_eq!(ahead.stdout, one.stdout);
+    // The first pass of the first loop sent a window ahead; after that nothing was.
+    let more = ahead.calls.len() - one.calls.len();
+    assert!(more <= 7, "{more} reads were not used");
+    let _ = std::fs::remove_dir_all(&dir);
+}

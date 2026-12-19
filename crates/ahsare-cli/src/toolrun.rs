@@ -124,8 +124,11 @@ pub fn cmd_run_tools(file_path: &str, opts: ToolRun) -> Result<()> {
     }
     if set.borrow().limits.parallel > 1 {
         let set = set.clone();
-        ahsare_lang::set_tool_lookahead(Some(Box::new(move |name, calls| {
-            set.borrow_mut().announce(name, &calls);
+        ahsare_lang::set_tool_lookahead(Some(Box::new(move |name, calls, after| {
+            let after = after
+                .as_ref()
+                .map(|(first, firsts)| (*first, firsts.as_slice()));
+            set.borrow_mut().announce(name, &calls, after);
         })));
     }
     ahsare_lang::set_file_access(!opts.sandbox);
@@ -237,9 +240,15 @@ fn run_piped(file_path: &str) -> Result<()> {
         })
     })));
     // The reads a loop is about to make go to the gateway as a line that needs no answer.
-    ahsare_lang::set_tool_lookahead(Some(Box::new(move |name, calls| {
+    ahsare_lang::set_tool_lookahead(Some(Box::new(move |name, calls, after| {
+        let line = match after {
+            Some((first, firsts)) => {
+                json!({"ahead": name, "calls": calls, "after": first, "after_calls": firsts})
+            }
+            None => json!({"ahead": name, "calls": calls}),
+        };
         let mut stdout = std::io::stdout().lock();
-        let _ = writeln!(stdout, "{}", json!({"ahead": name, "calls": calls}));
+        let _ = writeln!(stdout, "{line}");
         let _ = stdout.flush();
     })));
     ahsare_lang::set_file_access(false);
@@ -542,12 +551,22 @@ impl Gateway {
                 msg.get("ahead").and_then(J::as_str),
                 msg.get("calls").and_then(J::as_array),
             ) {
-                let calls: Vec<String> = calls
-                    .iter()
-                    .filter_map(J::as_str)
-                    .map(str::to_string)
-                    .collect();
-                self.set.announce(name, &calls);
+                let texts = |list: &[J]| -> Vec<String> {
+                    list.iter()
+                        .filter_map(J::as_str)
+                        .map(str::to_string)
+                        .collect()
+                };
+                let calls = texts(calls);
+                let firsts = msg
+                    .get("after_calls")
+                    .and_then(J::as_array)
+                    .map(|l| texts(l));
+                let after = match (msg.get("after").and_then(J::as_str), &firsts) {
+                    (Some(first), Some(firsts)) => Some((first, firsts.as_slice())),
+                    _ => None,
+                };
+                self.set.announce(name, &calls, after);
                 continue;
             }
             let (Some(name), Some(args)) = (
