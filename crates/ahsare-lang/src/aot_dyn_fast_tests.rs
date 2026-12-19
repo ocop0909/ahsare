@@ -356,3 +356,137 @@ fn files_are_read_and_written_as_the_interpreter_does() {
     let _ = std::fs::remove_file(&note);
     let _ = std::fs::remove_file(&bytes);
 }
+
+/// One function per kind of mistake, each called with a value of the wrong kind inside a
+/// `try` that prints the message: the built program words every one as the interpreter does.
+const WORDING: &str = r#"model P:
+    x: Int
+fn up(a):
+    return a.upper()
+fn has(a, b):
+    return a.contains(b)
+fn cut(a, b):
+    return a.split(b)
+fn rep(a, b):
+    return a.repeat(b)
+fn times(a, b):
+    return a * b
+fn plus(a, b):
+    return a + b
+fn below(a, b):
+    return a < b
+fn at(a, b):
+    return a[b]
+fn span(a, b):
+    return [i for i in a..b]
+fn put(a, b):
+    a[b] = 1
+    return a
+fn got(a, b):
+    return a.get(b, 0)
+fn drop_key(a, b):
+    a.remove(b)
+    return a
+fn show(tag, text):
+    print(tag, text)
+try:
+    show("up", up(5))
+except e:
+    show("up", e)
+try:
+    show("up", up(P(1)))
+except e:
+    show("up", e)
+try:
+    show("up", up([1]))
+except e:
+    show("up", e)
+try:
+    show("has", has("ab", 5))
+except e:
+    show("has", e)
+try:
+    show("has", has({"a": 1}, 5))
+except e:
+    show("has", e)
+try:
+    show("cut", cut("a b", true))
+except e:
+    show("cut", e)
+try:
+    show("rep", rep("ab", 1.5))
+except e:
+    show("rep", e)
+try:
+    show("rep", rep("ab", 9223372036854775807))
+except e:
+    show("rep", e)
+try:
+    show("times", times("ab", 9223372036854775807))
+except e:
+    show("times", e)
+try:
+    show("times", times([1, 2, 3], 9223372036854775807))
+except e:
+    show("times", e)
+try:
+    show("times", times([1, 2, 3], 6148914691236517206))
+except e:
+    show("times", e)
+try:
+    show("plus", plus([0 for i in 0..300], [0 for i in 0..300]).len)
+except e:
+    show("plus", e)
+try:
+    show("below", below(true, false))
+except e:
+    show("below", e)
+try:
+    show("below", below("a", 1))
+except e:
+    show("below", e)
+try:
+    show("at", at({"a": 1}, 1))
+except e:
+    show("at", e)
+try:
+    show("at", at(5, 1))
+except e:
+    show("at", e)
+try:
+    show("span", span(0, 1.5))
+except e:
+    show("span", e)
+try:
+    show("span", span("a", 3))
+except e:
+    show("span", e)
+try:
+    show("put", put(5, 0))
+except e:
+    show("put", e)
+try:
+    show("put", put(P(1), 0))
+except e:
+    show("put", e)
+try:
+    show("put", put({"a": 1}, 0))
+except e:
+    show("put", e)
+try:
+    show("got", got({"a": 1}, 0))
+except e:
+    show("got", e)
+try:
+    show("drop", drop_key({"a": 1}, 0))
+except e:
+    show("drop", e)
+"#;
+
+#[test]
+fn mistakes_of_kind_are_worded_as_the_interpreter_words_them() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    assert_same_run(WORDING);
+}

@@ -1142,6 +1142,8 @@ AHS_FN AV ahs_cmp(int op, AV a, AV b) {
     }
     if (op == AHS_EQ) return ahs_bool(ahs_struct_eq(a, b));
     if (op == AHS_NE) return ahs_bool(!ahs_struct_eq(a, b));
+    if (a.tag == AT_BOOL && b.tag == AT_BOOL)
+        ahs_fail("Cannot apply `%s` to booleans", ahs_cmp_names[op]);
     ahs_fail("Cannot compare %s and %s with `%s`", ahs_type_name(a), ahs_type_name(b),
              ahs_cmp_names[op]);
 }
@@ -1472,6 +1474,12 @@ static AV ahs_key(AV k) {
     return k;
 }
 
+/* The key of `m[k]` and of `m.contains(k)`, which the interpreter words in lower case. */
+static AV ahs_index_key(AV k) {
+    if (k.tag != AT_STR) ahs_fail("Map key must be a string, found %s", ahs_type_name(k));
+    return k;
+}
+
 /* `{k: v}` literal entry and `m[k] = v` on a fresh map (key type checked). */
 AHS_FN void ahs_map_insert(AV map, AV key, AV val) { ahs_map_set(map, ahs_key(key), val); }
 
@@ -1558,7 +1566,7 @@ AHS_FN AV ahs_index(AV t, AV i) {
         return ahs_str_new(t.u.s->data + off, (size_t)utf8_len((unsigned char)t.u.s->data[off]));
     }
     case AT_MAP:
-        if (!ahs_map_find(t.u.m, ahs_key(i).u.s, &pos))
+        if (!ahs_map_find(t.u.m, ahs_index_key(i).u.s, &pos))
             ahs_fail("Key `%s` not found in map", i.u.s->data);
         return ahs_retain(t.u.m->vals[pos]);
     default:
@@ -1576,7 +1584,7 @@ AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
         return &slot->u.l->items[pos];
     }
     if (slot->tag == AT_MAP) {
-        ahs_key(i);
+        ahs_index_key(i);
         ahs_own(slot);
         if (!ahs_map_find(slot->u.m, i.u.s, &pos)) {
             if (!insert) ahs_fail("Key `%s` not found in map", i.u.s->data);
@@ -1585,7 +1593,7 @@ AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
         }
         return &slot->u.m->vals[pos];
     }
-    ahs_fail("Cannot index-assign into %s", ahs_type_name(*slot));
+    ahs_fail("Cannot index into %s", ahs_type_name(*slot));
 }
 
 /* ---------------------------------------------------------------- lent arguments
@@ -1650,13 +1658,20 @@ AHS_FN void ahs_lend_back(AV *place, AV kept, AV back, const char *root, const c
 
 /* ---------------------------------------------------------------- arithmetic */
 
+/* Stops when `each * count` elements are over the limit, with the count the interpreter
+   prints (one that does not fit shows as the largest size). */
+static void ahs_check_product(size_t each, size_t count, const char *what) {
+    size_t total = (count && each > SIZE_MAX / count) ? SIZE_MAX : each * count;
+    if (total > AHS_MAX_BUILT)
+        ahs_fail("`%s` would build %zu elements (limit %zu)", what, total, (size_t)AHS_MAX_BUILT);
+}
+
 static AV ahs_repeat_str(AStr *s, AV n) {
     SB b = {NULL, 0, 0};
     int64_t k, count;
-    if (n.tag != AT_INT) ahs_fail("`*` needs an Int count, found %s", ahs_type_name(n));
+    if (n.tag != AT_INT) ahs_fail("`repeat` needs an Int count, found %s", ahs_type_name(n));
     count = n.u.i < 0 ? 0 : n.u.i;
-    if ((size_t)count > 0 && utf8_count(s->data, s->len) * (size_t)count > AHS_MAX_BUILT)
-        ahs_fail("`repeat` would build too many elements (limit %zu)", AHS_MAX_BUILT);
+    ahs_check_product(utf8_count(s->data, s->len), (size_t)count, "repeat");
     for (k = 0; k < count; k++) sb_put(&b, s->data, s->len);
     return sb_finish(&b);
 }
@@ -1667,8 +1682,7 @@ static AV ahs_repeat_list(AList *l, AV n) {
     AV out;
     if (n.tag != AT_INT) ahs_fail("`*` needs an Int count, found %s", ahs_type_name(n));
     count = n.u.i < 0 ? 0 : n.u.i;
-    if ((size_t)count > 0 && l->len * (size_t)count > AHS_MAX_BUILT)
-        ahs_fail("`*` would build too many elements (limit %zu)", AHS_MAX_BUILT);
+    ahs_check_product(l->len, (size_t)count, "*");
     out = ahs_list_new(l->len * (size_t)count);
     for (k = 0; k < count; k++)
         for (j = 0; j < l->len; j++) ahs_list_push_move(out, ahs_retain(l->items[j]));
@@ -1743,7 +1757,9 @@ AHS_FN AV ahs_arith(char op, AV a, AV b) {
     if (op == '+' && a.tag == AT_LIST && b.tag == AT_LIST) {
         AV out = ahs_list_copy(a.u.l);
         size_t k;
-        if (a.u.l->len + b.u.l->len > AHS_MAX_BUILT) ahs_fail("`+` would build too many elements");
+        if (a.u.l->len + b.u.l->len > AHS_MAX_BUILT)
+            ahs_fail("`+` would build %zu elements (limit %zu)", a.u.l->len + b.u.l->len,
+                     (size_t)AHS_MAX_BUILT);
         for (k = 0; k < b.u.l->len; k++) ahs_list_push_move(out, ahs_retain(b.u.l->items[k]));
         return out;
     }
@@ -1851,7 +1867,7 @@ AHS_FN AV ahs_iter(AV v) {
 }
 
 AHS_FN int64_t ahs_range_bound(AV v) {
-    if (v.tag != AT_INT) ahs_fail("Range bound must be an Int, found %s", ahs_type_name(v));
+    if (v.tag != AT_INT) ahs_fail("Range bounds must be integers, found %s", ahs_type_name(v));
     return v.u.i;
 }
 
@@ -1884,7 +1900,11 @@ static AList *ahs_need_list(AV v, const char *what) {
 }
 
 static AStr *ahs_need_str(AV v, const char *what) {
-    if (v.tag != AT_STR) ahs_fail("`%s` expects a String argument, found %s", what, ahs_type_name(v));
+    if (v.tag != AT_STR) {
+        if (strncmp(what, "Str.", 4) == 0)
+            ahs_fail("Expected string argument in `%s`, found %s", what, ahs_type_name(v));
+        ahs_fail("`%s` expects a String argument, found %s", what, ahs_type_name(v));
+    }
     return v.u.s;
 }
 
@@ -3380,7 +3400,9 @@ static AV ahs_case_map(AStr *s, int upper) {
 /* ---------------------------------------------------------------- methods */
 
 AHS_FN AHS_NORETURN void ahs_no_method(AV t, const char *m) {
-    ahs_fail("%s has no method `.%s()`", ahs_type_name(t), m);
+    /* The interpreter's words: a list, a map and a text are named bare. */
+    const char *lead = (t.tag == AT_LIST || t.tag == AT_MAP || t.tag == AT_STR) ? "" : "Type ";
+    ahs_fail("%s%s has no method `.%s()`", lead, ahs_type_name(t), m);
 }
 
 static AV ahs_slice_bound(AV v, size_t len, size_t dflt, size_t *out) {
@@ -3456,7 +3478,7 @@ AHS_FN AV ahs_m_contains(AV t, AV x) {
             if (ahs_loose_eq(t.u.l->items[k], x)) return ahs_bool(true);
         return ahs_bool(false);
     case AT_MAP:
-        return ahs_bool(ahs_map_find(t.u.m, ahs_key(x).u.s, &pos));
+        return ahs_bool(ahs_map_find(t.u.m, ahs_index_key(x).u.s, &pos));
     case AT_STR: {
         AStr *n = ahs_need_str(x, "Str.contains");
         return ahs_bool(ahs_memmem(t.u.s->data, t.u.s->len, n->data, n->len) != NULL);

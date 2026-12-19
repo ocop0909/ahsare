@@ -5,6 +5,7 @@
 > - **Şimdi.** On bir ölçüm programının hepsi Python'dan hızlı: en azı 3,6 kat (sözlükte kelime sayma), en çoğu 83 kat (tamsayı döngüsü). Yedi programda önceki derleyiciye göre 2 ila 214 kat hızlanma var; yalnız tamsayı kullanan dört program zaten hızlıydı ve aynı kaldı.
 > - **Nasıl.** İkinci bir derleyici yazılmadı. Var olan derleyici, programın tamamına bakıp her değişkenin hep tamsayı, hep ondalık ya da hep doğru/yanlış olduğunu çıkarıyor ve onları düz makine sayısı olarak tutuyor; listeden ve kayıttan okurken kopya çıkarmıyor; sözlük artık anahtarı doğrudan buluyor.
 > - **Çıktı aynı.** Derlenmiş program yorumlayıcıyla aynı çıktıyı verir, aynı sınırlarda aynı iletiyle durur. Bilinen farklar "Differences that remain" başlığında tek tek yazılı; hiçbiri bu turda doğmadı.
+> - **Hata metinleri.** Derlenmiş program dokuz tür yanlışta (olmayan yöntem, yanlış türde anahtar, aralık sınırı, tekrar sayısı gibi) yorumlayıcıdan başka sözcüklerle hata veriyordu; bu eskiden beri böyleydi, bu turdaki tarama buldu ve dokuzu da yorumlayıcının sözcüklerine getirildi.
 > - **Dosya okuma ve yazma** (`file_read`, `file_write`) artık derleniyor; yapay zekâ denemesindeki altı görev programının altısı da derlenip gizli testlerin tamamını geçiyor.
 > - **Nerede çalışır.** Linux, macOS ve Windows'ta, makinede `clang` kuruluysa. Tarayıcıda yalnız yorumlayıcı vardır. `ahsare run` (yorumlayıcı) hiçbir yerde değişmedi.
 > - **Derlenmeyenler.** `secret` değerler, `view`/`route` bildirimleri, `table_*` ve `tensor_t158_bench` yerleşikleri. Bunları kullanan program derleme sırasında açık bir iletiyle reddedilir ve yorumlayıcıyla çalışır.
@@ -70,6 +71,24 @@ Both are compiled now, with the interpreter's messages: ``file_read failed for `
 
 With them, the six task programs of the agent trial (maze, leaderboard, calculator, primes, inventory, build order), which read their input from a file, all compile.
 
+### 6. Nine mistakes worded as the interpreter words them
+
+Comparing the two engines on programs that catch an error and print it showed that the built program had its own wording for nine kinds of mistake, and had had it before this round. A sweep of 3132 calls, each with a value of the wrong kind inside a `try`, printed a different line in 1199 of them. The runtime now says what the interpreter says:
+
+| Mistake | Built program said | Now, as the interpreter |
+| :--- | :--- | :--- |
+| a method a number or record does not have | ``Int has no method `.upper()` `` | ``Type Int has no method `.upper()` `` |
+| a range bound that is not an `Int` | `Range bound must be an Int, found Float` | `Range bounds must be integers, found Float` |
+| `n[0] = 1` where `n` is not a list or map | `Cannot index-assign into Int` | `Cannot index into Int` |
+| `m[5]`, `m.contains(5)` on a map | `Map key must be a String, found Int` | `Map key must be a string, found Int` |
+| `"ab".contains(5)`, `"a b".split(true)` | `` `Str.contains` expects a String argument, found Int `` | ``Expected string argument in `Str.contains`, found Int`` |
+| `"ab".repeat(1.5)` | `` `*` needs an Int count, found Float `` | `` `repeat` needs an Int count, found Float `` |
+| a text or list repeated past the limit | `` `repeat` would build too many elements (limit 10000000) `` | `` `repeat` would build 18446744073709551614 elements (limit 10000000) `` |
+| two lists joined past the limit | `` `+` would build too many elements `` | `` `+` would build N elements (limit 10000000) `` |
+| `true < false` | ``Cannot compare Bool and Bool with `<` `` | ``Cannot apply `<` to booleans`` |
+
+After the change the sweep prints the same 3132 lines on both engines. A program that printed one of the old lines from a built executable prints the interpreter's line now; that is the one visible change to built programs in this round.
+
 ## Measurements
 
 One Linux x86-64 machine, 4 cores, clang 18.1.3, CPython 3.13.18, release builds made on that machine. Median wall time of fifteen runs (three passes of five, the four engines one after another), whole process including start-up. "Before" is `ahsare build` of main at `ccefc31`. Reproduce one pass with `python3 bench/loops/time.py --native OLD_AHSARE NEW_AHSARE 5`; it fails if a binary prints something else than the Python twin.
@@ -115,22 +134,23 @@ The interpreter itself was timed old against new on the eleven programs (fifteen
 
 ## What was checked
 
-- **The crate's tests** with the native tests required (`AHSARE_REQUIRE_CLANG=1 cargo test -p ahsare-lang`): 257 passed. The native differential tests build with `-Werror` and run under AddressSanitizer and UndefinedBehaviorSanitizer on Linux.
-- **New tests** (`aot_dyn_fast_tests.rs`): 9 programs and 21 failing programs written for the new paths (a number that turns into a text half-way, a parameter that is `Int` in one call and `Float` in another, overflow in every operator, a variable changed inside a `try` that fails, an `else` around every kind of read, recursion to the call limit, the loop limit inside a comprehension), and the file built-ins. Each compares every printed line and the first line of the error with the interpreter.
+- **The crate's tests** with the native tests required (`AHSARE_REQUIRE_CLANG=1 cargo test -p ahsare-lang`): all 280 passed. The native differential tests build with `-Werror` and run under AddressSanitizer and UndefinedBehaviorSanitizer on Linux.
+- **New tests** (`aot_dyn_fast_tests.rs`): 9 programs and 21 failing programs written for the new paths (a number that turns into a text half-way, a parameter that is `Int` in one call and `Float` in another, overflow in every operator, a variable changed inside a `try` that fails, an `else` around every kind of read, recursion to the call limit, the loop limit inside a comprehension), the file built-ins, and one program with a call for each of the nine wordings above. Each compares every printed line and the first line of the error with the interpreter.
 - **`scripts/native_equivalence.py`** now also builds the eleven loop programs and four more failing programs: 56 programs, 54 matched, 2 not compiled (as before: `tensor_t158_bench`, `secret`), 0 mismatched.
-- **Random programs**, interpreter against built program (exit status, every line, first error line): FUZZ_SUMMARY
+- **Random programs**, interpreter against built program (exit status, every line, first error line): 1650 programs from the generator of the earlier rounds. 1000 ran on the build before the file built-ins and the wording change, 300 after the file built-ins, 150 more under AddressSanitizer and UndefinedBehaviorSanitizer (no report), 200 on the final build. About one in nine is refused by the checker or uses `secret` and is not built. Of the 1482 that were built and finished, 8 differed (and one more did not finish under the sanitizers), and every one of them is the text length limit of the next section (a text doubled in a loop: the built program stops at 40 MB, the interpreter runs out of memory).
+- **Edge programs** of the ninth round (written to sit on limits and type mistakes): a sample of 740, of which 373 are built. 66 printed a different line, all of them one of the nine wordings above, and all of them the same on the build before this round. After the change, on the final build: 371 the same, 0 different, 2 that finish on neither engine in the time allowed.
+- **Mistakes of kind:** the sweep of 3132 calls described above, 0 lines different.
 - **Not checked here:** macOS and Windows beyond the automatic tests of the pull request; `gcc` (the generated C is C99 with two clang/gcc built-ins, and only clang is tested).
 
 ## Differences that remain
 
-None of these was introduced by this round; the first three were found by it. They hold for main before it as well.
+None of these was introduced by this round; the first two were found by it. They hold for main before it as well.
 
 1. **Text has a length limit only when built.** A text over 40,000,000 bytes stops a built program with `String too long (N bytes)`; the interpreter goes on until memory runs out (or stops with another error first). Found by random programs that double a text in a loop.
 2. **A declared script variable read before its line through a function.** `var first = peek()` above `var later = 5`, where `peek` reads `later`: the interpreter stops with ``unknown symbol `later` ``, a built program reads 0.
-3. **`n = 5` then `n[0] = 1`.** The interpreter says `Cannot index into Int`, a built program `Cannot index-assign into Int`.
-4. **The report after the error line.** A built program prints the `error:` line only. The source line, `= here:`, `= called from` and `= fix:` (eleventh round) are the interpreter's. To repair a program, run it with `ahsare run`.
-5. **Expression nesting** (20000) is bounded by the interpreter alone, as before.
-6. **Files:** a file over 40,000,000 bytes is refused by the text limit above; on Windows an empty path may be reported with other words than the interpreter's.
+3. **The report after the error line.** A built program prints the `error:` line only. The source line, `= here:`, `= called from` and `= fix:` (eleventh round) are the interpreter's. To repair a program, run it with `ahsare run`.
+4. **Expression nesting** (20000) is bounded by the interpreter alone, as before.
+5. **Files:** a file over 40,000,000 bytes is refused by the text limit above; on Windows an empty path may be reported with other words than the interpreter's.
 
 ## Where it runs
 
