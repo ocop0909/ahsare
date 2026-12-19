@@ -281,6 +281,9 @@ pub(crate) struct Unit {
     pub params: Vec<(String, String)>,
     /// Functions it calls that were not known to be free of errors when it was analysed.
     pub waits_on: HashSet<String>,
+    /// The `requires` lines contradict each other: no input meets them, and everything
+    /// said about the function is said about no call at all.
+    pub no_input: bool,
 }
 
 /// How a parameter is told to the solver, so a model can be turned back into arguments.
@@ -500,10 +503,17 @@ struct Cand {
     k: i128,
 }
 
+/// The hidden name of "how many elements the `for var in list` loop has passed".
+fn each_position(var: &str) -> String {
+    format!("#{var}")
+}
+
 #[derive(Clone, Debug)]
 enum Term {
     /// The value a name holds at the loop head.
     Name(String),
+    /// The length of the list a name holds at the loop head.
+    Len(String),
     /// A value that the loop does not change.
     Fixed(Lin),
 }
@@ -662,6 +672,12 @@ impl<'p> Prover<'p> {
         };
         prover.find_mutators();
         prover
+    }
+
+    /// Takes over which functions an earlier analysis of the same program found free of
+    /// errors, so that one function can be read again alone.
+    pub fn trust_error_free(&mut self, names: impl IntoIterator<Item = String>) {
+        self.error_free.extend(names);
     }
 
     /// Whether the function has been analysed and found free of errors.
@@ -1226,6 +1242,9 @@ impl<'p> Prover<'p> {
             st.pc.push(c);
         }
         self.quiet -= 1;
+        if !lines.requires.is_empty() && matches!(self.query(&st.pc, &Form::False), Sat::Unsat) {
+            self.unit.no_input = true;
+        }
         self.following.push(f.name.clone());
         let out = self.block(body, st);
         self.following.pop();
@@ -2165,6 +2184,11 @@ impl<'p> Prover<'p> {
                     _ => self.fresh_opaque(),
                 };
                 st.vars.insert((*var).to_string(), v);
+                // How many elements have been passed: no program can write this name, and
+                // the facts a loop is found to keep may speak of it.
+                if let (Some(_), Some(c)) = (list, counter) {
+                    st.vars.insert(each_position(var), SVal::Int(c.clone()));
+                }
             }
             LoopKind::While { .. } => {}
         }
@@ -2177,6 +2201,10 @@ impl<'p> Prover<'p> {
                 Term::Fixed(l) => l.clone(),
                 Term::Name(n) => match st.vars.get(n) {
                     Some(SVal::Int(l)) => l.clone(),
+                    _ => return None,
+                },
+                Term::Len(n) => match st.vars.get(n) {
+                    Some(SVal::List { len, .. }) => len.clone(),
                     _ => return None,
                 },
             };
@@ -2208,13 +2236,23 @@ impl<'p> Prover<'p> {
         }
         let counter_name = match kind {
             LoopKind::Range { var, .. } => Some((*var).to_string()),
+            LoopKind::Each { var, list: Some(_) } => Some(each_position(var)),
             _ => None,
         };
         if let (Some(n), Some(f)) = (&counter_name, first) {
             moving.retain(|(m, _)| m != n);
             moving.push((n.clone(), f.clone()));
         }
-        if moving.is_empty() || moving.len() > 6 {
+        // Lists the loop changes: their lengths when the loop is reached.
+        let mut lists: Vec<(String, Lin)> = Vec::new();
+        for n in changes {
+            if let Some(SVal::List { len, .. }) = st.vars.get(n) {
+                if lists.len() < 3 {
+                    lists.push((n.clone(), len.clone()));
+                }
+            }
+        }
+        if (moving.is_empty() && lists.is_empty()) || moving.len() > 6 {
             return Vec::new();
         }
         // Values the loop leaves alone.
@@ -2296,6 +2334,27 @@ impl<'p> Prover<'p> {
             }
         }
         cands.truncate(240);
+        for (n, len0) in &lists {
+            for sign in [1i128, -1] {
+                // The list is no longer, and no shorter, than when the loop was reached.
+                cands.push(Cand {
+                    terms: vec![(sign, Term::Len(n.clone())), (-sign, fix(len0))],
+                    k: 0,
+                });
+                // It grows as a number moves: one element a pass, say.
+                for (m, m0) in moving.iter().take(4) {
+                    cands.push(Cand {
+                        terms: vec![
+                            (sign, Term::Len(n.clone())),
+                            (-sign, fix(len0)),
+                            (-sign, name(m)),
+                            (sign, fix(m0)),
+                        ],
+                        k: 0,
+                    });
+                }
+            }
+        }
         self.quiet += 1;
         let reserve = self.unit_budget / 3;
         // Those that hold when the loop is reached.
@@ -3082,11 +3141,10 @@ impl<'p> Prover<'p> {
                 SVal::Int(q)
             };
         }
-        let sym = if rem { Sym::Rem } else { Sym::Div };
-        let v = Lin::var(self.app(st, sym, vec![a.clone(), b.clone()]));
-        // What holds whatever the divisor: the result is no further from zero than `a`; the
-        // remainder is on a's side of zero and closer to it than `b`; the quotient of two
-        // numbers that are not negative is not negative.
+        // The quotient and the remainder of the same two numbers are unknowns of their own,
+        // tied by `a == q * b + r`.
+        let q = Lin::var(self.app(st, Sym::Div, vec![a.clone(), b.clone()]));
+        let r = Lin::var(self.app(st, Sym::Rem, vec![a.clone(), b.clone()]));
         let mut facts = Vec::new();
         let imply = |when: Option<Form>, then: Vec<Option<Form>>, facts: &mut Vec<Form>| {
             let Some(when) = when else { return };
@@ -3099,50 +3157,60 @@ impl<'p> Prover<'p> {
             }
             facts.push(Form::or(vec![when.not(), Form::and(all)]));
         };
+        // What holds whatever the divisor: neither is further from zero than `a`; the
+        // remainder is on a's side of zero and closer to it than `b`; the quotient of two
+        // numbers that are not negative is not negative.
         let neg_a = a.neg();
-        imply(
-            Form::le(&zero, a),
-            vec![
-                neg_a.as_ref().and_then(|na| Form::le(na, &v)),
-                Form::le(&v, a),
-            ],
-            &mut facts,
-        );
-        imply(
-            Form::le(a, &zero),
-            vec![
-                Form::le(a, &v),
-                neg_a.as_ref().and_then(|na| Form::le(&v, na)),
-            ],
-            &mut facts,
-        );
-        if rem {
-            let neg_b = b.neg();
-            imply(Form::le(&zero, a), vec![Form::le(&zero, &v)], &mut facts);
-            imply(Form::le(a, &zero), vec![Form::le(&v, &zero)], &mut facts);
+        for v in [&q, &r] {
             imply(
-                Form::lt(&zero, b),
+                Form::le(&zero, a),
                 vec![
-                    Form::lt(&v, b),
-                    neg_b.as_ref().and_then(|nb| Form::lt(nb, &v)),
+                    neg_a.as_ref().and_then(|na| Form::le(na, v)),
+                    Form::le(v, a),
                 ],
                 &mut facts,
             );
             imply(
-                Form::lt(b, &zero),
+                Form::le(a, &zero),
                 vec![
-                    neg_b.as_ref().and_then(|nb| Form::lt(&v, nb)),
-                    Form::lt(b, &v),
+                    Form::le(a, v),
+                    neg_a.as_ref().and_then(|na| Form::le(v, na)),
                 ],
                 &mut facts,
             );
-        } else {
-            let both = match (Form::le(&zero, a), Form::lt(&zero, b)) {
-                (Some(x), Some(y)) => Some(Form::and(vec![x, y])),
-                _ => None,
-            };
-            imply(both, vec![Form::le(&zero, &v)], &mut facts);
         }
+        let neg_b = b.neg();
+        imply(Form::le(&zero, a), vec![Form::le(&zero, &r)], &mut facts);
+        imply(Form::le(a, &zero), vec![Form::le(&r, &zero)], &mut facts);
+        imply(
+            Form::lt(&zero, b),
+            vec![
+                Form::lt(&r, b),
+                neg_b.as_ref().and_then(|nb| Form::lt(nb, &r)),
+            ],
+            &mut facts,
+        );
+        imply(
+            Form::lt(b, &zero),
+            vec![
+                neg_b.as_ref().and_then(|nb| Form::lt(&r, nb)),
+                Form::lt(b, &r),
+            ],
+            &mut facts,
+        );
+        let both = match (Form::le(&zero, a), Form::lt(&zero, b)) {
+            (Some(x), Some(y)) => Some(Form::and(vec![x, y])),
+            _ => None,
+        };
+        imply(both, vec![Form::le(&zero, &q)], &mut facts);
+        if let Some(whole) = self
+            .product(st, &q, b)
+            .and_then(|qb| qb.add(&r))
+            .and_then(|sum| Form::eq(a, &sum))
+        {
+            facts.push(whole);
+        }
+        let v = if rem { r } else { q };
         st.pc.extend(facts);
         if rem {
             SVal::Int(v)

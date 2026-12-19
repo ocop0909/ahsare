@@ -148,6 +148,7 @@ ahsare run file.ahs             # an uncaught error prints its line, the values 
 ahsare run --caught file.ahs    # also reports the runtime errors a `try` block took
 ahsare test file.ahs            # runs `example` lines and looks for inputs that break `ensures` lines
 ahsare prove file.ahs           # proves `ensures` and loop lines for every input, or prints the call that breaks one
+ahsare prove file.ahs --faults  # also: which small faults in a proved function no line notices, each with a call
 ahsare fmt file.ahs             # canonical layout
 ```
 

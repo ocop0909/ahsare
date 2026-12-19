@@ -53,13 +53,13 @@ pub fn print_help() {
     println!("  ahsare mcp --tools <config.json>         MCP gateway: two tools (ahsare_tools, ahsare_run) in place of every tool behind it");
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
-                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)"
+                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)\n  ahsare skill [proving|errors]            Print the skill page for coding agents (working order, what `prove`\n                                           says and what to do then); `--install <dir>` writes it as an Agent\n                                           Skills folder, for example `ahsare skill --install .claude/skills`"
     );
     println!(
         "  ahsare test <file.ahs> [--json] [--seed N] [--calls N]\n                                           Run the `example` lines, then look for input that breaks a\n                                           function with `requires` / `ensures` lines (a counterexample)"
     );
     println!(
-        "  ahsare prove <file.ahs> [--json] [--strict] [--seed N] [--calls N]\n                                           Prove the `requires` / `ensures` lines and the loop lines\n                                           (`invariant`, `decreases`) of every function for every input, or\n                                           print the call that breaks one. What is neither proved nor broken\n                                           is tested as `ahsare test` does and reported as open\n                                           (--strict: exit status 1 for an open function too)"
+        "  ahsare prove <file.ahs> [--json] [--strict] [--faults] [--seed N] [--calls N]\n                                           Prove the `requires` / `ensures` lines and the loop lines\n                                           (`invariant`, `decreases`) of every function for every input, or\n                                           print the call that breaks one. What is neither proved nor broken\n                                           is tested as `ahsare test` does and reported as open\n                                           (--strict: exit status 1 for an open function too)\n                                           --faults: plant small faults in every proved function, one at a\n                                           time, and list those no line notices, with a call that shows\n                                           the difference"
     );
     println!(
         "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)\n                                           (--no-contracts: without the contract checks;\n                                           --all-checks: keep the checks of proved lines)"
@@ -251,6 +251,66 @@ pub fn cmd_test(file_path: &str, opts: &ahsare_lang::TestOptions, json: bool) ->
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// The pages of the skill folder (`skills/ahsare`, in the Agent Skills layout): the page a
+/// model reads when it works on Ahsare, and its two references.
+const SKILL_PAGES: &[(&str, &str, &str)] = &[
+    (
+        "",
+        "SKILL.md",
+        include_str!("../../../skills/ahsare/SKILL.md"),
+    ),
+    (
+        "proving",
+        "references/proving.md",
+        include_str!("../../../skills/ahsare/references/proving.md"),
+    ),
+    (
+        "errors",
+        "references/errors.md",
+        include_str!("../../../skills/ahsare/references/errors.md"),
+    ),
+];
+
+/// `ahsare skill`: prints the skill page for models that write Ahsare; `ahsare skill proving`
+/// and `ahsare skill errors` print its references; `ahsare skill --install <dir>` writes the
+/// folder `<dir>/ahsare` (for example `.claude/skills`), replacing an older copy.
+pub fn cmd_skill(args: &[String]) -> Result<()> {
+    match args {
+        [] => {
+            print!("{}", SKILL_PAGES[0].2);
+            Ok(())
+        }
+        [flag, dir] if flag == "--install" => {
+            let root = Path::new(dir).join("ahsare");
+            for (_, file, text) in SKILL_PAGES {
+                let path = root.join(file);
+                let written = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&path, text));
+                if let Err(e) = written {
+                    eprintln!("Error: cannot write {}: {e}", path.display());
+                    std::process::exit(1);
+                }
+                println!("{}", path.display());
+            }
+            Ok(())
+        }
+        [name] if SKILL_PAGES.iter().any(|p| p.0 == name) => {
+            let page = SKILL_PAGES
+                .iter()
+                .find(|p| p.0 == name)
+                .expect("just found");
+            print!("{}", page.2);
+            Ok(())
+        }
+        _ => {
+            eprintln!("Usage: ahsare skill [proving|errors] | ahsare skill --install <dir>");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// `ahsare prove`: proves the contract and loop lines of every function for every input,

@@ -67,6 +67,43 @@ pub struct ProvedFunction {
     pub reason: Option<String>,
     /// What would let more be proved.
     pub hints: Vec<String>,
+    /// With `--faults`, for a proved function: what its lines notice of planted faults.
+    pub faults: Option<FaultReport>,
+    /// The `requires` lines contradict each other: no input meets them, so what is proved
+    /// is proved of no call at all.
+    pub no_input: bool,
+}
+
+/// What the lines of one proved function notice when its body is changed in small ways.
+#[derive(Clone, Debug)]
+pub struct FaultReport {
+    /// How many faults were planted, one at a time.
+    pub planted: usize,
+    /// How many of them left some line unproved (or took the "no error" claim away).
+    pub noticed: usize,
+    /// How many more, with every line still proved, break an `example` line that holds for
+    /// the function as written.
+    pub by_example: usize,
+    /// The faults after which every line is still proved.
+    pub unnoticed: Vec<UnnoticedFault>,
+}
+
+/// A change of the body no line of the function notices.
+#[derive(Clone, Debug)]
+pub struct UnnoticedFault {
+    /// Source line of the change.
+    pub line: usize,
+    /// The imported file it is in (`None`: the file that was given).
+    pub file: Option<String>,
+    /// What was changed: `` `<` became `<=` ``.
+    pub what: String,
+    /// Whether calls were tried to tell the changed body from the original. They are not
+    /// when the function prints, reads or uses tools, takes input that cannot be made up,
+    /// or the script does not end within the test budget.
+    pub tried: bool,
+    /// A call that gives another result with the change than without it, when one was
+    /// found: the proof that the lines say too little.
+    pub witness: Option<String>,
 }
 
 /// The result of [`prove_source`].
@@ -377,6 +414,8 @@ pub(crate) fn proved_lines(program: &Program) -> ProvedLines {
 pub struct ProveOptions {
     /// How the functions that are not proved are called with made-up input.
     pub test: TestOptions,
+    /// Whether faults are planted in the proved functions to see what their lines notice.
+    pub faults: bool,
 }
 
 /// The program with the marker calls of its contract and loop lines left in place.
@@ -499,12 +538,21 @@ pub fn prove_source(source: &str, opts: &ProveOptions) -> ProveReport {
                 ),
             ));
         }
+        if opts.faults {
+            plant_all(&marked, &mut report, opts);
+        }
         crate::error::clear_fault();
         return report;
     }
-    // The running program, to try what the solver proposes.
+    // The running program, to try what the solver proposes. Its calls are bounded by the
+    // step budget, like the calls of `ahsare test`.
     desugar::set_contracts_checked(true);
-    let mut interp = match AhsareInterpreter::from_source_keeping_output(source) {
+    desugar::set_steps_counted(true);
+    crate::stdlib::set_fuel(opts.test.steps.saturating_mul(50));
+    let started = AhsareInterpreter::from_source_keeping_output(source);
+    desugar::set_steps_counted(false);
+    crate::stdlib::set_fuel(u64::MAX);
+    let mut interp = match started {
         Ok(interp) => interp,
         Err((e, _)) => {
             report.error = Some((e, crate::error::fault_line()));
@@ -572,8 +620,403 @@ pub fn prove_source(source: &str, opts: &ProveOptions) -> ProveReport {
             test.and_then(|t| t.reason.clone()),
         ));
     }
+    if opts.faults {
+        plant_all(&marked, &mut report, opts);
+    }
     crate::error::clear_fault();
     report
+}
+
+/// Most faults planted in one function.
+const MOST_FAULTS: usize = 40;
+/// Calls tried to tell a changed body from the original.
+const WITNESS_CALLS: usize = 400;
+/// Steps one such call may take, and all the calls for one fault together: a function that
+/// loops long is tried on fewer inputs, not for longer.
+const WITNESS_CALL_STEPS: u64 = 20_000;
+const WITNESS_STEPS: u64 = 600_000;
+
+/// A planted fault after which every line of the function is still proved.
+struct Unnoticed {
+    /// Which function of the report (and, by name, of the program).
+    function: usize,
+    /// The place of the fault.
+    fault: crate::prove_faults::Fault,
+    /// The changed body.
+    body: Vec<crate::ast::Stmt>,
+}
+
+/// Plants faults in every proved function of `report`, one at a time, and asks of each
+/// changed body what was asked of the original. A fault is noticed when a line is no longer
+/// proved (or the "no error" or "in range" claim is gone); for the others a call is looked
+/// for on which the changed body does something else than the original.
+fn plant_all(marked: &Program, report: &mut ProveReport, opts: &ProveOptions) {
+    let free: Vec<String> = report
+        .functions
+        .iter()
+        .filter(|f| f.no_error)
+        .map(|f| f.name.clone())
+        .collect();
+    let mut open = Vec::new();
+    for at in 0..report.functions.len() {
+        let original = &report.functions[at];
+        if original.status != "proved" || original.no_input {
+            continue;
+        }
+        let Some(index) = marked
+            .functions
+            .iter()
+            .position(|f| f.name == original.name)
+        else {
+            continue;
+        };
+        let places = crate::prove_faults::places(&marked.functions[index].body);
+        let chosen = crate::prove_faults::spread(places.len(), MOST_FAULTS);
+        let mut found = FaultReport {
+            planted: chosen.len(),
+            noticed: 0,
+            by_example: 0,
+            unnoticed: Vec::new(),
+        };
+        for k in chosen {
+            let mut changed = marked.clone();
+            crate::prove_faults::plant(&mut changed.functions[index].body, k);
+            let mut prover = Prover::new(&changed);
+            prover.trust_error_free(free.iter().filter(|n| **n != original.name).cloned());
+            let unit = prover.function(&changed.functions[index]);
+            let s = summarise(
+                String::new(),
+                0,
+                &unit,
+                original.has_requires,
+                None,
+                0,
+                None,
+            );
+            if s.status == "proved"
+                && s.lines.len() == original.lines.len()
+                && (s.no_error || !original.no_error)
+                && (s.in_range || !original.in_range)
+            {
+                open.push(Unnoticed {
+                    function: at,
+                    fault: places[k].clone(),
+                    body: std::mem::take(&mut changed.functions[index].body),
+                });
+            } else {
+                found.noticed += 1;
+            }
+        }
+        report.functions[at].faults = Some(found);
+    }
+    let witnesses = witnesses(marked, report, &open, opts);
+    for (u, told) in open.into_iter().zip(witnesses) {
+        if let Some(faults) = &mut report.functions[u.function].faults {
+            if matches!(told, Told::Example) {
+                faults.by_example += 1;
+                continue;
+            }
+            faults.unnoticed.push(UnnoticedFault {
+                line: u.fault.line,
+                file: None,
+                what: u.fault.what,
+                tried: !matches!(told, Told::Untried),
+                witness: match told {
+                    Told::Differs(call) => Some(call),
+                    _ => None,
+                },
+            });
+        }
+    }
+}
+
+/// The name the changed body number `n` runs under, beside the original.
+fn fault_name(n: usize) -> String {
+    format!("__fault_{n}")
+}
+
+/// The name of the function that calls `name` and gives back what it returned together with
+/// what it left in its arguments.
+fn probe_name(name: &str) -> String {
+    format!("__probe_{name}")
+}
+
+/// Whether a call of `f` can come back to `f` through another function. The changed body
+/// runs beside the original under a name of its own; that is the same program only when the
+/// function is reached again through nothing but its own calls of itself.
+fn comes_back(program: &Program, f: &crate::ast::FnDecl) -> bool {
+    let callees = |f: &crate::ast::FnDecl| -> Vec<String> {
+        let mut body = f.body.clone();
+        let mut names = Vec::new();
+        desugar::walk_stmts(&mut body, &mut |e| {
+            if let crate::ast::Expr::Call { name, .. } = e {
+                names.push(name.clone());
+            }
+        });
+        names
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut todo: Vec<String> = callees(f).into_iter().filter(|n| *n != f.name).collect();
+    while let Some(name) = todo.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let Some(g) = program.functions.iter().find(|g| g.name == name) else {
+            continue;
+        };
+        for callee in callees(g) {
+            if callee == f.name {
+                return true;
+            }
+            todo.push(callee);
+        }
+    }
+    false
+}
+
+/// What running a changed body beside the original told about it.
+#[derive(Clone, Debug)]
+enum Told {
+    /// Nothing could be run.
+    Untried,
+    /// Every call tried gave what the original gives.
+    Same,
+    /// A call that gives something else, in words.
+    Differs(String),
+    /// An `example` line that holds for the original does not hold for the changed body.
+    Example,
+}
+
+/// For every fault no line notices: whether an `example` line notices it, and otherwise a
+/// call on which the changed body does something else than the original.
+///
+/// All changed bodies run in one program, each under a name of its own beside the original,
+/// so the script is run once however many faults there are.
+fn witnesses(
+    marked: &Program,
+    report: &ProveReport,
+    open: &[Unnoticed],
+    opts: &ProveOptions,
+) -> Vec<Told> {
+    let mut found = vec![Told::Untried; open.len()];
+    let mut arena = marked.clone();
+    let mut probes = String::new();
+    let mut probed: HashSet<&str> = HashSet::new();
+    // Per fault: whether its changed body is in the program, whether calls can be made up
+    // for it, and the `example` lines that call the function (as written, and changed).
+    let mut twinned = vec![false; open.len()];
+    let mut callable = vec![false; open.len()];
+    let mut examples: Vec<Vec<(String, String)>> = vec![Vec::new(); open.len()];
+    let calls = |f: &crate::ast::FnDecl, callee: &str| {
+        let mut body = f.body.clone();
+        let mut calls = false;
+        desugar::walk_stmts(&mut body, &mut |e| {
+            calls |= matches!(e, crate::ast::Expr::Call { name, .. } if name == callee);
+        });
+        calls
+    };
+    let renamed = |f: &crate::ast::FnDecl, from: &str, to: &str, name: String| {
+        let mut changed = f.clone();
+        desugar::walk_stmts(&mut changed.body, &mut |e| {
+            if let crate::ast::Expr::Call { name: called, .. } = e {
+                if called == from {
+                    *called = to.to_string();
+                }
+            }
+        });
+        changed.name = name;
+        changed
+    };
+    for (n, u) in open.iter().enumerate() {
+        let name = report.functions[u.function].name.as_str();
+        let Some(f) = marked.functions.iter().find(|f| f.name == name) else {
+            continue;
+        };
+        if comes_back(marked, f) {
+            continue;
+        }
+        twinned[n] = true;
+        let twin = fault_name(n);
+        let mut changed = f.clone();
+        changed.body = u.body.clone();
+        arena
+            .functions
+            .push(renamed(&changed, name, &twin, twin.clone()));
+        for example in &marked.functions {
+            if example.name.starts_with(desugar::EXAMPLE_FN_PREFIX) && calls(example, name) {
+                let copy = format!("{twin}{}", example.name);
+                arena
+                    .functions
+                    .push(renamed(example, name, &twin, copy.clone()));
+                examples[n].push((example.name.clone(), copy));
+            }
+        }
+        if f.capabilities != ahsare_ast::CapabilityMask::PURE
+            || crate::contracts::sample_args(f, 1, 0).is_none()
+        {
+            continue;
+        }
+        callable[n] = true;
+        let params: Vec<String> = (0..f.params.len()).map(|i| format!("p{i}")).collect();
+        let params = params.join(", ");
+        let mut probe = |called: &str| {
+            probes.push_str(&format!(
+                "fn {}({params}):\n    r = {called}({params})\n    return [r, {params}]\n",
+                probe_name(called)
+            ));
+        };
+        if probed.insert(name) {
+            probe(name);
+        }
+        probe(&twin);
+    }
+    if !twinned.contains(&true) {
+        return found;
+    }
+    let Ok(parsed) = crate::lexer::lex(&probes).and_then(|t| crate::parser::parse(&t)) else {
+        return found;
+    };
+    arena.functions.extend(parsed.functions);
+    desugar::set_steps_counted(true);
+    desugar::weave(&mut arena);
+    crate::stdlib::set_fuel(opts.test.steps.saturating_mul(50));
+    let started = AhsareInterpreter::from_program(arena);
+    desugar::set_steps_counted(false);
+    crate::stdlib::set_fuel(u64::MAX);
+    let Ok(mut interp) = started else {
+        return found;
+    };
+    interp.clear_logs();
+    // Whether an `example` function says its line holds.
+    let holds = |interp: &mut AhsareInterpreter, name: &str| {
+        crate::error::clear_fault();
+        crate::stdlib::set_fuel(opts.test.steps);
+        let result = interp.eval_fn(name, &[]);
+        crate::stdlib::set_fuel(u64::MAX);
+        interp.clear_logs();
+        matches!(&result, Ok(crate::Value::List(items)) if matches!(items.first(), Some(crate::Value::Bool(true))))
+    };
+    for (n, u) in open.iter().enumerate() {
+        if !twinned[n] {
+            continue;
+        }
+        if examples[n]
+            .iter()
+            .any(|(written, changed)| holds(&mut interp, written) && !holds(&mut interp, changed))
+        {
+            found[n] = Told::Example;
+            continue;
+        }
+        if !callable[n] {
+            continue;
+        }
+        let name = report.functions[u.function].name.as_str();
+        let Some(f) = marked.functions.iter().find(|f| f.name == name) else {
+            continue;
+        };
+        let twin = fault_name(n);
+        // The same arguments twice, as values of their own: a call may change a list.
+        let (Some(ours), Some(theirs)) = (
+            crate::contracts::sample_args(f, WITNESS_CALLS, opts.test.seed),
+            crate::contracts::sample_args(f, WITNESS_CALLS, opts.test.seed),
+        ) else {
+            continue;
+        };
+        let (here, there) = (probe_name(name), probe_name(&twin));
+        let mut left = WITNESS_STEPS;
+        let mut call = |interp: &mut AhsareInterpreter, name: &str, args: &[crate::Value]| {
+            crate::error::clear_fault();
+            let allowed = left.min(WITNESS_CALL_STEPS).min(opts.test.steps);
+            crate::stdlib::set_fuel(allowed);
+            let result = interp.eval_fn(name, args);
+            left -= allowed - crate::stdlib::fuel().min(allowed);
+            crate::stdlib::set_fuel(u64::MAX);
+            interp.clear_logs();
+            (result, left == 0)
+        };
+        for (a, b) in ours.iter().zip(&theirs) {
+            let (was, spent) = call(&mut interp, &here, a);
+            if spent {
+                break;
+            }
+            // An input the `requires` lines turn away says nothing.
+            if matches!(&was, Err(LangError::RuntimeError(m)) if m.starts_with(crate::error::REQUIRES_FAILED))
+            {
+                continue;
+            }
+            let (is, spent) = call(&mut interp, &there, b);
+            if spent {
+                break;
+            }
+            let (Some(was), Some(is)) = (outcome(&was, &twin, name), outcome(&is, &twin, name))
+            else {
+                continue;
+            };
+            // From here on a call has been tried.
+            found[n] = Told::Same;
+            if let Some(differs) = difference(f, &was, &is) {
+                found[n] = Told::Differs(format!("then {} {differs}", written_call(name, a)));
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// How a probed call came out: what the function returned and what it left in its
+/// arguments, or the words of how it stopped. `None` when the call says nothing about the
+/// function (it ran into the step budget or a size limit).
+fn outcome(
+    result: &Result<crate::Value, LangError>,
+    twin: &str,
+    name: &str,
+) -> Option<Result<Vec<String>, String>> {
+    match result {
+        Ok(crate::Value::List(items)) => {
+            Some(Ok(items.iter().map(crate::contracts::written).collect()))
+        }
+        Ok(_) => None,
+        Err(LangError::Raised(m)) => Some(Err(format!("raises {m:?}"))),
+        Err(e) => {
+            let message = match e {
+                LangError::RuntimeError(m) => m.clone(),
+                other => other.to_string(),
+            };
+            if message.starts_with(crate::error::TEST_BUDGET)
+                || (crate::error::unrecoverable_message(&message)
+                    && !crate::error::contract_message(&message))
+            {
+                return None;
+            }
+            let head = message.split("; here").next().unwrap_or(&message);
+            Some(Err(format!("stops with `{}`", head.replace(twin, name))))
+        }
+    }
+}
+
+/// What the changed body did differently, in words; `None` when it did the same.
+fn difference(
+    f: &crate::ast::FnDecl,
+    was: &Result<Vec<String>, String>,
+    is: &Result<Vec<String>, String>,
+) -> Option<String> {
+    match (was, is) {
+        (Ok(was), Ok(is)) => {
+            if was.first() != is.first() {
+                return Some(format!("returns {}, not {}", is.first()?, was.first()?));
+            }
+            let at = (1..was.len().min(is.len())).find(|&i| was[i] != is[i])?;
+            Some(format!(
+                "leaves `{}` as {}, not {}",
+                f.params.get(at - 1)?.name,
+                is[at],
+                was[at]
+            ))
+        }
+        (Ok(was), Err(is)) => Some(format!("{is}; it returned {}", was.first()?)),
+        (Err(was), Ok(is)) => Some(format!("returns {}; the function {was}", is.first()?)),
+        (Err(was), Err(is)) => (was != is).then(|| format!("{is}; the function {was}")),
+    }
 }
 
 /// The verdict on one function from its goals.
@@ -673,6 +1116,8 @@ fn summarise(
         calls,
         reason,
         hints,
+        faults: None,
+        no_input: unit.no_input && status == "proved",
     }
 }
 
@@ -735,6 +1180,12 @@ impl ProveReport {
                 c.message = bundle.relocate_message(&c.message);
                 c.note = c.note.as_deref().map(|n| bundle.demangle(n));
             }
+            if let Some(faults) = &mut f.faults {
+                for u in &mut faults.unnoticed {
+                    (u.line, u.file) = place(u.line);
+                    u.witness = u.witness.as_deref().map(|w| bundle.demangle(w));
+                }
+            }
         }
     }
 
@@ -796,6 +1247,47 @@ impl ProveReport {
                                 " (unless a number leaves 64 bits)"
                             }
                         ));
+                    }
+                    if f.no_input {
+                        out.push_str(&format!(
+                            "{pad}but no input meets the `requires` lines together, so this says nothing about any call: check them\n"
+                        ));
+                    }
+                    if let Some(faults) = f.faults.as_ref().filter(|x| x.planted > 0) {
+                        let examples = match faults.by_example {
+                            0 => String::new(),
+                            n => format!(", {n} more by an `example` line"),
+                        };
+                        if faults.unnoticed.is_empty() && faults.by_example == 0 {
+                            out.push_str(&format!(
+                                "{pad}faults: all {} planted faults are noticed by a line\n",
+                                faults.planted
+                            ));
+                        } else if faults.unnoticed.is_empty() {
+                            out.push_str(&format!(
+                                "{pad}faults: all {} planted faults are noticed: {} by a line{examples}\n",
+                                faults.planted, faults.noticed
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "{pad}faults: {} of {} planted faults are noticed by a line{examples}; these are not:\n",
+                                faults.noticed, faults.planted
+                            ));
+                            for u in &faults.unnoticed {
+                                let shown = match &u.witness {
+                                    Some(w) => w.clone(),
+                                    None if u.tried => {
+                                        "no call tried gives another result".to_string()
+                                    }
+                                    None => "no call could be tried on it".to_string(),
+                                };
+                                out.push_str(&format!(
+                                    "{pad}  {}, {}: {shown}\n",
+                                    locate(&u.file, u.line),
+                                    u.what
+                                ));
+                            }
+                        }
                     }
                 }
                 "failed" => {
@@ -930,6 +1422,32 @@ impl ProveReport {
                 }
                 if !f.hints.is_empty() {
                     o["hints"] = json!(f.hints);
+                }
+                if f.no_input {
+                    o["no_input"] = json!(true);
+                }
+                if let Some(faults) = &f.faults {
+                    let not_noticed: Vec<serde_json::Value> = faults
+                        .unnoticed
+                        .iter()
+                        .map(|u| {
+                            let mut o =
+                                json!({ "line": u.line, "change": u.what, "tried": u.tried });
+                            if let Some(file) = &u.file {
+                                o["file"] = json!(file);
+                            }
+                            if let Some(w) = &u.witness {
+                                o["witness"] = json!(w);
+                            }
+                            o
+                        })
+                        .collect();
+                    o["faults"] = json!({
+                        "planted": faults.planted,
+                        "noticed": faults.noticed,
+                        "noticed_by_example": faults.by_example,
+                        "not_noticed": not_noticed,
+                    });
                 }
                 o
             })

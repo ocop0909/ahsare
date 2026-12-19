@@ -200,3 +200,55 @@ fn help_names_the_command_and_the_option() {
     );
     assert!(printed.contains("--all-checks"), "{printed}");
 }
+
+#[test]
+fn the_skill_folder_is_printed_and_installed() {
+    let bench = Bench::new("skill");
+    let page = text(&bench.run(&["skill"]).stdout);
+    assert!(page.starts_with("---\nname: ahsare\n"), "{page}");
+    assert!(text(&bench.run(&["skill", "proving"]).stdout).contains("# Getting a line proved"));
+    assert!(text(&bench.run(&["skill", "errors"]).stdout).contains("# Errors and what to write"));
+    let out = bench.run(&["skill", "--install", "skills"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let root = bench.dir.join("skills").join("ahsare");
+    assert_eq!(
+        std::fs::read_to_string(root.join("SKILL.md"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        page
+    );
+    assert!(root.join("references").join("proving.md").is_file());
+    assert!(root.join("references").join("errors.md").is_file());
+    assert_eq!(bench.run(&["skill", "nothing"]).status.code(), Some(1));
+}
+
+#[test]
+fn planted_faults_are_listed_with_the_call_that_shows_them() {
+    let bench = Bench::new("faults");
+    bench.write(
+        "count.ahs",
+        "fn count_positive(xs: List[Int]) -> Int:\n    ensures result >= 0 and result <= len(xs)\n    n = 0\n    for x in xs:\n        if x > 0:\n            n += 1\n    return n\n",
+    );
+    let plain = text(&bench.run(&["prove", "count.ahs"]).stdout);
+    assert!(!plain.contains("faults"), "{plain}");
+    let out = bench.run(&["prove", "count.ahs", "--faults"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let printed = text(&out.stdout);
+    assert!(
+        printed.contains("faults: 3 of 6 planted faults are noticed by a line; these are not:"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(
+            "line 6, the statement was left out: then count_positive([1]) returns 0, not 1"
+        ),
+        "{printed}"
+    );
+    let json = text(
+        &bench
+            .run(&["prove", "count.ahs", "--faults", "--json"])
+            .stdout,
+    );
+    assert!(json.contains("\"not_noticed\""), "{json}");
+    assert!(text(&bench.run(&["--help"]).stdout).contains("--faults"));
+}
