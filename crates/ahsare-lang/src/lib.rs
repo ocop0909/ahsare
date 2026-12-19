@@ -29,6 +29,9 @@ mod modules;
 mod native_run;
 pub mod packages;
 mod parser;
+mod prove;
+mod prove_report;
+mod prove_solver;
 mod repair;
 mod resolve;
 mod run;
@@ -56,9 +59,12 @@ pub use contracts::{
     test_source, Counterexample, ExampleResult, FunctionResult, TestOptions, TestReport,
     TEST_REPORT_VERSION,
 };
-pub use desugar::set_contracts_checked;
+pub use desugar::{set_contracts_checked, set_proved_known, set_proved_skipped, take_proved_found};
 pub use error::LangError;
 pub use fault::{set_caught_reported, CaughtError, Fault, FaultFrame, FaultValue, Role};
+pub use prove_report::{
+    prove_source, ProveOptions, ProveReport, ProvedFunction, ProvedLine, PROVE_REPORT_VERSION,
+};
 
 /// Source line of the statement the last failed check or run on this thread stopped at,
 /// when it is known (see [`ProgramRun::error_line`]).
@@ -102,6 +108,8 @@ mod fuzz_tests;
 mod jit_tests;
 
 #[cfg(test)]
+mod prove_fuzz_tests;
+#[cfg(test)]
 mod sharing_tests;
 
 #[cfg(test)]
@@ -121,6 +129,9 @@ mod v11_tests;
 
 #[cfg(test)]
 mod v13_tests;
+
+#[cfg(test)]
+mod v15_tests;
 #[cfg(test)]
 mod v16_tests;
 #[cfg(test)]

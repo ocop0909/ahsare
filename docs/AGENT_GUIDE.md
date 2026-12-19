@@ -166,6 +166,43 @@ ahsare test main.ahs            # or --json: one record, exit 0 exactly when not
 - A line is evaluated on every call. `requires xs == xs.sorted` or `ensures len(xs where it < v) == result` walks the whole list each time; on a function that is called in a loop over large input this decides the running time (a binary search becomes a linear one). Keep such lines while you test, then drop them or run with `--no-contracts`; keep the cheap ones (`result >= 0 and result <= len(xs)`).
 - "300 calls, no counterexample" is evidence, not proof. It does not replace the expected output of the task: use `ahsare verify` for that.
 
+### `ahsare prove`: a line settled for every input
+
+```bash
+ahsare prove main.ahs           # or --json; exit 0 exactly when nothing failed (--strict: and nothing is open)
+```
+
+```text
+function  proved  clamp: for every Int x, lo, hi that meets `requires`
+                  ensures result >= lo and result <= hi  (line 3)
+                  no such input stops it with an error
+function  FAILED  bad_abs: counterexample bad_abs(-4)
+                  Guarantee broken: `bad_abs` ensures result >= 0 (line 11); here result = -1 (line 14)
+```
+
+- `proved` holds for every input of the declared types that meets the `requires` lines. Such a line needs no more of your attention, and `ahsare run` no longer checks it.
+- `FAILED` comes with a call that was run and broke the line: paste it, fix the function, prove again.
+- `open` means neither: the report says which line is open and why. Type the parameters (`n: Int`, `flag: Bool`, `xs: List[Int]`); lines about text, Floats, maps and records stay open, and so do most products of two unknown numbers.
+- `no such input stops it with an error` is a second claim: no index, division, `pop` or call in the function can fail. `(unless a number leaves 64 bits)` is added when that could not be ruled out. The size limits of the language (call depth, loop passes, list and text sizes) are not part of either claim.
+- A line after a loop often stays open until the loop says what it keeps. Put that at the head of the loop body:
+
+```ahsare
+fn sum_to(n: Int) -> Int:
+    requires n >= 0
+    ensures result * 2 == n * (n + 1)
+    total = 0
+    for i in 0..n:
+        invariant total * 2 == i * (i + 1)
+        total += i + 1
+    return total
+
+sum_to(4)
+# output:
+# 10
+```
+
+`invariant cond` must hold at the start of every pass and where the loop ends; `decreases amount` names a whole number that is 0 or more and smaller on every pass, which is the reason a `while` loop ends. Both are checked when the program runs (`Invariant broken`, `Loop does not get closer to its end`) and proved by `ahsare prove`. Simple facts (a counter stays in its range) are found without a line.
+
 ## 4. Engines
 
 - `ahsare run` (interpreter) runs every program.

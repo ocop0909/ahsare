@@ -198,6 +198,12 @@ fn message_hint(msg: &str) -> Option<&'static str> {
     if msg.starts_with(crate::error::REQUIRES_FAILED) {
         return Some("the call on the marked line passes a value the function does not accept: fix the call, or test the value before it. No `try` and no `else` takes this error");
     }
+    if msg.starts_with(crate::error::INVARIANT_FAILED) {
+        return Some("the loop's own `invariant` line does not hold at the head of this pass (or where the loop ended): the pass before it broke it, or the loop was reached with it already false");
+    }
+    if msg.starts_with(crate::error::DECREASES_FAILED) {
+        return Some("a `decreases` line names an amount that is 0 or more and gets smaller on every pass; here it did not, so nothing shows that the loop ends");
+    }
     if msg.starts_with(crate::error::ENSURES_FAILED) {
         return Some("the function returned something its own `ensures` line rules out: the fault is in its body (the marked line is where it returned), not in the caller");
     }

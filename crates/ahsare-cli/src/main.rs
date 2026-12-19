@@ -61,6 +61,7 @@ fn cli_main() {
             Ok(())
         }
         "run" => {
+            run_auto::set_proofs_used(true);
             let mut jit = false;
             let mut require_jit = false;
             let mut show_return = true;
@@ -127,6 +128,7 @@ fn cli_main() {
                     }
                     "--no-return-value" => show_return = false,
                     "--no-contracts" => run_auto::set_contracts_checked(false),
+                    "--all-checks" => run_auto::set_proofs_used(false),
                     "--caught" => {
                         caught = true;
                         ahsare_lang::set_caught_reported(true)
@@ -184,10 +186,12 @@ fn cli_main() {
         }
         // Started by `ahsare run` to build a program beside itself (see `run_auto.rs`).
         "__build-cache" => {
+            run_auto::set_proofs_used(true);
             let mut file = None;
             for arg in &args[2..] {
                 match arg.as_str() {
                     "--no-contracts" => run_auto::set_contracts_checked(false),
+                    "--all-checks" => run_auto::set_proofs_used(false),
                     other => file = Some(other),
                 }
             }
@@ -370,6 +374,7 @@ fn cli_main() {
             Ok(())
         }
         "build" => {
+            run_auto::set_proofs_used(true);
             let mut file_path = None;
             let mut out_path = None;
             let mut i = 2;
@@ -386,6 +391,10 @@ fn cli_main() {
                     }
                     "--no-contracts" => {
                         ahsare_lang::set_contracts_checked(false);
+                        i += 1;
+                    }
+                    "--all-checks" => {
+                        run_auto::set_proofs_used(false);
                         i += 1;
                     }
                     other => {
@@ -459,6 +468,51 @@ fn cli_main() {
                 None => require_arg(&args, args.len(), "test", "<file.ahs> [--json]").to_string(),
             };
             commands::cmd_test(&file, &opts, json)
+        }
+        "prove" => {
+            let mut json = false;
+            let mut strict = false;
+            let mut opts = ahsare_lang::ProveOptions::default();
+            let mut file = None;
+            let mut i = 2;
+            while i < args.len() {
+                let number = |i: usize| -> u64 {
+                    match args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                        Some(n) if n >= 1 => n,
+                        _ => {
+                            eprintln!("Error: '{}' needs an integer >= 1", args[i]);
+                            std::process::exit(1);
+                        }
+                    }
+                };
+                match args[i].as_str() {
+                    "--json" => json = true,
+                    "--strict" => strict = true,
+                    "--seed" => {
+                        opts.test.seed = number(i);
+                        i += 1;
+                    }
+                    "--calls" => {
+                        opts.test.calls = number(i) as usize;
+                        i += 1;
+                    }
+                    "--steps" => {
+                        opts.test.steps = number(i);
+                        i += 1;
+                    }
+                    other if file.is_none() => file = Some(other.to_string()),
+                    other => {
+                        eprintln!("Error: Unexpected argument '{other}' for 'prove'");
+                        std::process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            let file = match file {
+                Some(f) => f,
+                None => require_arg(&args, args.len(), "prove", "<file.ahs> [--json]").to_string(),
+            };
+            commands::cmd_prove(&file, &opts, json, strict)
         }
         "trace" => {
             let file = require_arg(&args, 2, "trace", "<file.ahs>");

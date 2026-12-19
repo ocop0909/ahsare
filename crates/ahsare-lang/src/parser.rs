@@ -3,8 +3,8 @@
 use crate::ast::*;
 use crate::desugar::{MethodDecl, ENSURES_MARK, REQUIRES_MARK, SHOW_MARK};
 use crate::lexer::{
-    lex_inline_expr, Keyword, StrPart, Token, TokenKind, ENSURES_WORDS, EXAMPLE_WORDS,
-    REQUIRES_WORDS,
+    lex_inline_expr, Keyword, StrPart, Token, TokenKind, DECREASES_WORDS, ENSURES_WORDS,
+    EXAMPLE_WORDS, INVARIANT_WORDS, REQUIRES_WORDS,
 };
 use crate::stdlib;
 use crate::value::resolve_unit_name;
@@ -23,6 +23,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         methods: Vec::new(),
         last_fn_value: false,
         fn_head: false,
+        loop_head: false,
         fn_name: None,
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
@@ -68,6 +69,9 @@ struct Parser<'a> {
     /// Whether the line being parsed is in the head of a function body, where contract lines
     /// stand: no statement of the body has been parsed yet.
     fn_head: bool,
+    /// Whether the line being parsed is in the head of a loop body, where `invariant` and
+    /// `decreases` lines stand.
+    loop_head: bool,
     /// The function whose body is being parsed.
     fn_name: Option<String>,
     /// Contract words the program declares as functions of its own: they stay ordinary names.
@@ -83,6 +87,10 @@ enum ContractKind {
     Requires,
     Ensures,
     Example,
+    /// `invariant cond` at the head of a loop body.
+    Invariant,
+    /// `decreases amount` at the head of a loop body.
+    Decreases,
 }
 
 /// Contract words (`requires`, `ensures`, `example` and their Turkish forms) that the program
@@ -98,6 +106,8 @@ fn declared_contract_words(tokens: &[Token]) -> Vec<String> {
             .iter()
             .chain(&ENSURES_WORDS)
             .chain(&EXAMPLE_WORDS)
+            .chain(&INVARIANT_WORDS)
+            .chain(&DECREASES_WORDS)
             .any(|w| w == word);
         if !is_word {
             continue;
@@ -654,7 +664,16 @@ impl<'a> Parser<'a> {
             "Bool" | "bool" | "Mantık" => Ok(TypeAnn::Bool),
             "Str" | "String" | "Metin" => Ok(TypeAnn::Str),
             "Unit" | "Birim" => Ok(TypeAnn::Unit),
-            "List" | "Liste" => Ok(TypeAnn::List),
+            "List" | "Liste" => {
+                // `List[Int]`: what the list holds, for `ahsare prove` and `ahsare test`.
+                if matches!(self.peek_kind(), TokenKind::LBracket) {
+                    self.advance();
+                    let inner = self.parse_type_ann()?;
+                    self.expect_kind(&TokenKind::RBracket, "]")?;
+                    return Ok(TypeAnn::ListOf(Box::new(inner)));
+                }
+                Ok(TypeAnn::List)
+            }
             "Map" | "Harita" | "Sözlük" => Ok(TypeAnn::Map),
             other => {
                 if let Some((dim, _)) = resolve_unit_name(other) {
@@ -793,6 +812,10 @@ impl<'a> Parser<'a> {
             ContractKind::Ensures
         } else if EXAMPLE_WORDS.contains(&word.as_str()) {
             ContractKind::Example
+        } else if INVARIANT_WORDS.contains(&word.as_str()) {
+            ContractKind::Invariant
+        } else if DECREASES_WORDS.contains(&word.as_str()) {
+            ContractKind::Decreases
         } else {
             return None;
         };
@@ -853,12 +876,16 @@ impl<'a> Parser<'a> {
             ContractKind::Requires => &REQUIRES_WORDS,
             ContractKind::Ensures => &ENSURES_WORDS,
             ContractKind::Example => &EXAMPLE_WORDS,
+            ContractKind::Invariant => &INVARIANT_WORDS,
+            ContractKind::Decreases => &DECREASES_WORDS,
         };
         let text = contract_text(line, last, words)
             .unwrap_or_else(|| format!("the condition on line {line}"));
         let mark = match kind {
             ContractKind::Requires => REQUIRES_MARK,
             ContractKind::Ensures => ENSURES_MARK,
+            ContractKind::Invariant => crate::prove::INVARIANT_MARK,
+            ContractKind::Decreases => crate::prove::DECREASES_MARK,
             ContractKind::Example => {
                 self.add_example(cond, text, line);
                 return Ok(Vec::new());
@@ -1113,8 +1140,26 @@ impl<'a> Parser<'a> {
     /// A loop body: the only place `break` and `continue` are statements.
     fn parse_loop_body(&mut self) -> Result<Vec<Stmt>, LangError> {
         self.loops += 1;
+        // Only a body on lines of its own has a head for `invariant` / `decreases` lines.
+        let outer = self.loop_head;
+        self.loop_head = matches!(self.peek_kind(), TokenKind::Newline);
         let body = self.parse_stmt_block();
+        self.loop_head = outer;
         self.loops -= 1;
+        if let Ok(stmts) = &body {
+            let mark = |s: &Stmt| {
+                matches!(s, Stmt::Expr { expr: Expr::Call { name, .. }, .. }
+                    if name == crate::prove::INVARIANT_MARK || name == crate::prove::DECREASES_MARK)
+            };
+            if !stmts.is_empty() && stmts.iter().all(mark) {
+                return Err(LangError::ParseError {
+                    line: stmts[0].line(),
+                    msg: "The loop has `invariant` / `decreases` lines and no body: write the \
+                          statements of the loop under them"
+                        .to_string(),
+                });
+            }
+        }
         body
     }
 
@@ -1182,10 +1227,34 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt_line(&mut self) -> Result<Vec<Stmt>, LangError> {
         if self.fn_head {
-            if let Some(kind) = self.contract_word() {
+            if let Some(
+                kind @ (ContractKind::Requires | ContractKind::Ensures | ContractKind::Example),
+            ) = self.contract_word()
+            {
                 return self.parse_contract_line(kind);
             }
             self.fn_head = false;
+        }
+        if self.loop_head {
+            if let Some(kind @ (ContractKind::Invariant | ContractKind::Decreases)) =
+                self.contract_word()
+            {
+                return self.parse_contract_line(kind);
+            }
+            self.loop_head = false;
+        }
+        if let Some(ContractKind::Invariant | ContractKind::Decreases) = self.contract_word() {
+            let word = match self.peek_kind() {
+                TokenKind::Ident(w) => w.clone(),
+                _ => String::new(),
+            };
+            return Err(LangError::ParseError {
+                line: self.line(),
+                msg: format!(
+                    "`{word}` lines stand at the head of a loop body, each on a line of its \
+                     own before the loop's first statement"
+                ),
+            });
         }
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "try" || s == "dene")
             && matches!(self.peek_n(1), TokenKind::Colon)
@@ -2695,6 +2764,7 @@ impl<'a> Parser<'a> {
                         methods: Vec::new(),
                         last_fn_value: false,
                         fn_head: false,
+                        loop_head: false,
                         fn_name: None,
                         plain_words: Vec::new(),
                         examples: Vec::new(),
@@ -2754,6 +2824,7 @@ impl<'a> Parser<'a> {
             methods: Vec::new(),
             last_fn_value: false,
             fn_head: false,
+            loop_head: false,
             fn_name: None,
             plain_words: Vec::new(),
             examples: Vec::new(),

@@ -1,0 +1,202 @@
+//! `ahsare prove` and the checks `ahsare run` / `ahsare build` leave out for proved lines,
+//! through the real binary (docs/DESIGN_V15.md).
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+struct Bench {
+    dir: PathBuf,
+}
+
+impl Bench {
+    fn new(name: &str) -> Bench {
+        let dir = std::env::temp_dir().join(format!("ahsare_prove_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Bench { dir }
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.join(name), text).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ahsare"))
+            .current_dir(&self.dir)
+            .args(args)
+            .env("AHSARE_CACHE_DIR", self.dir.join("cache"))
+            .env("AHSARE_NATIVE", "0")
+            .env("AHSARE_PLAIN_ERRORS", "1")
+            .output()
+            .expect("ahsare runs")
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+const GOOD: &str = "fn clamp(x: Int, lo: Int, hi: Int) -> Int:
+    requires lo <= hi
+    ensures result >= lo and result <= hi
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+fn halvings(n: Int) -> Int:
+    requires n >= 1
+    count = 0
+    while n > 1:
+        invariant n >= 1 and count >= 0
+        decreases n
+        n = n / 2
+        count += 1
+    return count
+
+print(clamp(7, 1, 5), halvings(1000))
+";
+
+const BAD: &str = "fn bad_abs(x: Int) -> Int:
+    ensures result >= 0
+    if x > 5:
+        return x
+    return x + 3
+";
+
+const OPEN: &str = "fn area(w: Int, h: Int) -> Int:
+    requires w >= 2 and h >= 2 and w <= 1000 and h <= 1000
+    ensures result % w == 0
+    return w * h
+";
+
+#[test]
+fn prove_reports_what_holds_for_every_input() {
+    let bench = Bench::new("good");
+    bench.write("good.ahs", GOOD);
+    let out = bench.run(&["prove", "good.ahs"]);
+    let printed = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{printed}{}", text(&out.stderr));
+    assert!(
+        printed.contains("function  proved  clamp: for every Int x, lo, hi that meets `requires`"),
+        "{printed}"
+    );
+    assert!(printed.contains("decreases n  (line 15)"), "{printed}");
+    assert!(
+        printed.trim_end().ends_with("2 proved, 0 failed, 0 open"),
+        "{printed}"
+    );
+
+    let out = bench.run(&["prove", "good.ahs", "--json"]);
+    let record: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one JSON record");
+    assert_eq!(record["kind"], "prove");
+    assert_eq!(record["ok"], true);
+    assert_eq!(record["proved"], 2);
+    assert_eq!(record["functions"][0]["status"], "proved");
+}
+
+#[test]
+fn a_broken_line_is_shown_as_a_call_and_fails_the_command() {
+    let bench = Bench::new("bad");
+    bench.write("bad.ahs", BAD);
+    let out = bench.run(&["prove", "bad.ahs"]);
+    let printed = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{printed}");
+    assert!(
+        printed.contains("function  FAILED  bad_abs: counterexample bad_abs(-"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("Guarantee broken: `bad_abs` ensures result >= 0"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn an_open_function_fails_only_with_strict() {
+    let bench = Bench::new("open");
+    bench.write("open.ahs", OPEN);
+    let out = bench.run(&["prove", "open.ahs"]);
+    let printed = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{printed}");
+    assert!(printed.contains("function  open    area"), "{printed}");
+    assert_eq!(
+        bench.run(&["prove", "open.ahs", "--strict"]).status.code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_run_prints_the_same_with_and_without_the_proved_checks() {
+    let bench = Bench::new("run");
+    bench.write("good.ahs", GOOD);
+    let trusted = bench.run(&["run", "good.ahs"]);
+    let again = bench.run(&["run", "good.ahs"]);
+    let checked = bench.run(&["run", "--all-checks", "good.ahs"]);
+    assert_eq!(text(&trusted.stdout), "5 9\n");
+    for other in [&again, &checked] {
+        assert_eq!(text(&other.stdout), text(&trusted.stdout));
+        assert_eq!(text(&other.stderr), text(&trusted.stderr));
+        assert_eq!(other.status.code(), trusted.status.code());
+    }
+    // The proved lines of this text are kept beside the built programs, so the second run
+    // did not prove them again.
+    let kept = std::fs::read_dir(bench.dir.join("cache"))
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "proved"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(kept, 1);
+
+    // A line that is wrong for some input keeps its check.
+    bench.write(
+        "bad.ahs",
+        &format!("{BAD}\nprint(bad_abs(9))\nprint(bad_abs(-8))\n"),
+    );
+    let out = bench.run(&["run", "bad.ahs"]);
+    assert_eq!(text(&out.stdout), "9\n");
+    assert!(
+        text(&out.stderr).contains("Guarantee broken"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn the_jit_takes_a_program_whose_lines_are_all_proved() {
+    let bench = Bench::new("jit");
+    bench.write("good.ahs", GOOD);
+    let out = bench.run(&["run", "--jit", "--require-jit", "good.ahs"]);
+    // Where this build has no JIT the flag is refused by name; otherwise the program runs.
+    let err = text(&out.stderr);
+    if err.contains("built without") || err.contains("not available") {
+        return;
+    }
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(text(&out.stdout), "5 9\n");
+    // With every check kept, the checks call into the dynamic runtime and the JIT declines.
+    let out = bench.run(&["run", "--jit", "--require-jit", "--all-checks", "good.ahs"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+}
+
+#[test]
+fn help_names_the_command_and_the_option() {
+    let bench = Bench::new("help");
+    let out = bench.run(&["help"]);
+    let printed = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(
+        printed.contains("ahsare prove <file.ahs> [--json] [--strict]"),
+        "{printed}"
+    );
+    assert!(printed.contains("--all-checks"), "{printed}");
+}

@@ -574,6 +574,25 @@ fn native_v10_programs_match_the_interpreter() {
     }
 }
 
+/// Loop lines (docs/DESIGN_V15.md) built into a native program: the lines that hold change
+/// nothing, a broken one stops the program with the interpreter's message.
+#[test]
+fn native_loop_lines_match_the_interpreter() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for (src, expected) in crate::v15_tests::NATIVE_PROGRAMS {
+        let (ok, lines, stderr) = native_output(src);
+        assert!(ok && !stderr.contains("Sanitizer"), "{stderr}\n{src}");
+        assert_eq!(lines, *expected, "{src}");
+    }
+    for (src, printed, message) in crate::v15_tests::NATIVE_ERRORS {
+        let (lines, first) = native_result(src);
+        assert_eq!(lines, *printed, "{src}");
+        assert_eq!(first, format!("error: {message}"), "{src}");
+    }
+}
+
 #[test]
 fn native_benchmark_tasks_match_expected_output() {
     if !native_toolchain_ready() {

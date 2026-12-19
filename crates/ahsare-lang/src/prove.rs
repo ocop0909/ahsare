@@ -1,0 +1,3813 @@
+//! The analysis behind `ahsare prove` (see `docs/DESIGN_V15.md`): it reads a function the
+//! way the interpreter would run it, but on names instead of values, and asks the solver in
+//! [`crate::prove_solver`] whether a contract line can be false.
+//!
+//! - A whole number is a sum of unknowns ([`Lin`]); a condition is a formula over them. Every
+//!   other value (a text, a float, a map, a record) is only a name: nothing is known about it
+//!   but which name it is.
+//! - A function is followed along every path. Where paths join their states are merged, so
+//!   the number of paths does not double with every `if`.
+//! - A loop is cut at its head: the names it changes become unknown there, and only what its
+//!   `invariant` lines say (and what [`Prover::infer`] can show by itself) is kept.
+//! - A call of a function with contract lines is not followed: the caller owes the `requires`
+//!   lines and gets the `ensures` lines. A small function without lines is followed.
+//!
+//! What it claims: [`GoalStatus::Proved`] means the solver found no whole numbers that break
+//! the line, on any path; the claim is about inputs of the declared types, and about runs
+//! that come back (a run that stops with an error or does not end breaks no `ensures` line).
+//! [`GoalStatus::Refuted`] is only a candidate: the caller runs the program on it before
+//! showing it. Everything this file does not understand makes a value unknown, which can
+//! cost a proof and never makes one.
+
+use crate::ast::{BinOp, CompoundOp, Expr, FnDecl, Program, Stmt, TypeAnn, UnaryOp};
+use crate::desugar::{ENSURES_MARK, REQUIRES_MARK};
+use crate::prove_solver::{solve_counting, Form, Lin, Sat, Var};
+use crate::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+/// Marker call the parser leaves for an `invariant` / `değişmez` line at the head of a loop.
+pub(crate) const INVARIANT_MARK: &str = "__invariant";
+/// The same for a `decreases` / `azalır` line.
+pub(crate) const DECREASES_MARK: &str = "__decreases";
+
+const I64_MIN: i128 = i64::MIN as i128;
+const I64_MAX: i128 = i64::MAX as i128;
+/// More elements than any list or text can have: a value takes 16 bytes or more, and no
+/// machine this runs on addresses more than 2^57 bytes.
+const MAX_LEN: i128 = 1 << 52;
+
+/// Work the solver may spend on one question.
+const QUERY_BUDGET: u64 = 40_000;
+/// Work the solver may spend on one function.
+const UNIT_BUDGET: u64 = 1_500_000;
+/// Statements one function may take to follow (a loop body counts again for every round of
+/// [`Prover::infer`]).
+const STEP_BUDGET: u64 = 40_000;
+/// Depth to which functions without contract lines are followed.
+const INLINE_DEPTH: usize = 3;
+
+/// What a list is known to hold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Elem {
+    Int,
+    Any,
+}
+
+/// A value, as far as it is known.
+#[derive(Clone, Debug)]
+enum SVal {
+    Int(Lin),
+    Bool(Form),
+    /// A list at one moment: `id` names its contents, `len` is its length.
+    List {
+        id: u32,
+        len: Lin,
+        elem: Elem,
+    },
+    /// Any other value; equal names are the same value.
+    Opaque(Var),
+}
+
+/// A function of the theory the solver does not know: its results are unknowns, and equal
+/// arguments give equal results.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Sym {
+    /// An element of the list with this id.
+    Sel(u32),
+    /// Length of a value that is only a name.
+    Len,
+    Mul,
+    Div,
+    Rem,
+    /// `a == b` on values that are only names: 1 or 0.
+    Same,
+}
+
+/// One thing a path assumes, with the unknowns it speaks of.
+#[derive(Debug)]
+struct Fact {
+    form: Form,
+    vars: Vec<Var>,
+}
+
+/// Everything a path assumes, in the order it was learned. Paths that split share what they
+/// knew before, so copying a path costs its length and not its content.
+#[derive(Clone, Debug, Default)]
+struct Pc(Vec<Rc<Fact>>);
+
+impl Pc {
+    fn of(forms: Vec<Form>) -> Pc {
+        let mut pc = Pc::default();
+        pc.extend(forms);
+        pc
+    }
+
+    fn push(&mut self, form: Form) {
+        let mut vars = Vec::new();
+        form.vars(&mut vars);
+        vars.sort_unstable();
+        vars.dedup();
+        self.0.push(Rc::new(Fact { form, vars }));
+    }
+
+    fn extend(&mut self, forms: impl IntoIterator<Item = Form>) {
+        for f in forms {
+            self.push(f);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn last(&self) -> Option<&Form> {
+        self.0.last().map(|f| &f.form)
+    }
+
+    fn pop(&mut self) {
+        self.0.pop();
+    }
+
+    fn forms(&self) -> impl Iterator<Item = &Form> {
+        self.0.iter().map(|f| &f.form)
+    }
+
+    /// The first `n` facts.
+    fn prefix(&self, n: usize) -> Pc {
+        Pc(self.0[..n].to_vec())
+    }
+
+    /// The facts after the first `n`.
+    fn suffix(&self, n: usize) -> Vec<Form> {
+        self.0[n..].iter().map(|f| f.form.clone()).collect()
+    }
+
+    /// Takes the facts after the first `n` out.
+    fn split_off(&mut self, n: usize) -> Vec<Form> {
+        self.0
+            .split_off(n)
+            .into_iter()
+            .map(|f| match Rc::try_unwrap(f) {
+                Ok(fact) => fact.form,
+                Err(shared) => shared.form.clone(),
+            })
+            .collect()
+    }
+}
+
+/// What one path knows.
+#[derive(Clone, Debug)]
+struct State {
+    vars: HashMap<String, SVal>,
+    /// Everything assumed on the way here.
+    pc: Pc,
+    /// Applications of [`Sym`]s whose "equal arguments, equal result" facts are in `pc`.
+    apps: Vec<(Sym, Vec<Lin>, Var)>,
+    /// Parameters that still hold the value the caller passed: two of them may be one list.
+    shared: Vec<String>,
+}
+
+impl State {
+    fn empty() -> State {
+        State {
+            vars: HashMap::new(),
+            pc: Pc::default(),
+            apps: Vec::new(),
+            shared: Vec::new(),
+        }
+    }
+}
+
+/// What a block of statements leaves behind.
+#[derive(Default)]
+struct Out {
+    normal: Vec<State>,
+    returns: Vec<(State, SVal, usize)>,
+    breaks: Vec<State>,
+    continues: Vec<State>,
+}
+
+/// What kind of claim a goal is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum GoalKind {
+    /// An `ensures` line holds where the function returns.
+    Ensures,
+    /// A call meets a `requires` line of the function it calls.
+    Requires,
+    /// An index is inside the list.
+    Index,
+    /// A divisor is not zero.
+    DivZero,
+    /// A list that is popped is not empty.
+    Pop,
+    /// A whole number stays within 64 bits.
+    Overflow,
+    /// The numbers a contract or loop line computes when it is checked stay within 64 bits
+    /// (the line is the goal's `decl_line`). A line is read over all whole numbers, so this
+    /// is asked apart: where it is not proved, checking the line can stop the program, and
+    /// the check may not be left out.
+    LineFits,
+    /// An `invariant` line holds when the loop is reached.
+    InvEntry,
+    /// An `invariant` line holds again after a pass.
+    InvKept,
+    /// A `decreases` line: the amount is not negative when a pass starts.
+    Bounded,
+    /// A `decreases` line: the amount is smaller after a pass.
+    Decreases,
+    /// A call passes values of the kinds the parameters of the called function declare.
+    ArgKinds,
+    /// A `return` gives a value of the kind the function declares.
+    RetKind,
+}
+
+impl GoalKind {
+    /// Whether a `try` block or `a else b` takes the error of this goal.
+    fn catchable(self) -> bool {
+        matches!(self, GoalKind::Index | GoalKind::DivZero | GoalKind::Pop)
+    }
+}
+
+/// What the solver said about a goal.
+#[derive(Clone, Debug)]
+pub(crate) enum GoalStatus {
+    Proved,
+    /// Inputs that may break it (to be run before they are shown).
+    Refuted(Vec<Vec<Value>>),
+    Unknown,
+}
+
+/// One claim about a function, summed over the paths it was met on.
+#[derive(Clone, Debug)]
+pub(crate) struct Goal {
+    pub kind: GoalKind,
+    /// The contract or loop line as written (empty for a goal no line states).
+    pub text: String,
+    /// Source line of that contract or loop line (0 when there is none).
+    pub decl_line: usize,
+    /// Source line the goal arises on: the `return`, the call, the operation, the loop.
+    /// Goals on different lines are different goals; the report itself names the line of
+    /// the contract or loop line, so this one is only read when a goal is printed.
+    #[allow(dead_code)]
+    pub line: usize,
+    /// The function whose `requires` line a [`GoalKind::Requires`] goal is about.
+    pub callee: Option<String>,
+    pub status: GoalStatus,
+}
+
+/// What the analysis found for one function (or for the statements of the script).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Unit {
+    /// Function name; empty for the top level of the script.
+    pub name: String,
+    pub goals: Vec<Goal>,
+    /// Why the analysis stopped, when it did: nothing is claimed then.
+    pub gave_up: Option<String>,
+    /// An operation was met whose failure cannot be ruled out here (on a value that is only
+    /// a name, or in a function that was not followed).
+    pub may_fail: bool,
+    /// A `raise` can be reached.
+    pub raises: bool,
+    /// What would let more be proved, in the order it was noticed.
+    pub hints: Vec<String>,
+    /// `while` loops with no `decreases` line.
+    pub open_loops: Vec<usize>,
+    /// Loops with no `invariant` line: the line of each and the names it changes.
+    pub plain_loops: Vec<(usize, Vec<String>)>,
+    /// The function calls itself, or a function that was not followed.
+    pub calls_unknown: bool,
+    /// The parameters and their declared kinds, for the report ("for every Int x").
+    pub params: Vec<(String, String)>,
+    /// Functions it calls that were not known to be free of errors when it was analysed.
+    pub waits_on: HashSet<String>,
+}
+
+/// How a parameter is told to the solver, so a model can be turned back into arguments.
+#[derive(Clone, Debug)]
+enum ParamSym {
+    Int(Var),
+    Bool(Var),
+    List {
+        id: u32,
+        len: Var,
+        elem: Elem,
+    },
+    /// Text: a name, with a length.
+    Str(Var),
+    Float,
+    Map,
+    Unknown,
+}
+
+/// One enclosing `try` block or `a else b`.
+#[derive(Default)]
+struct Catch {
+    /// The ways the body can fail, as far as they are known.
+    fails: Vec<Form>,
+    /// The body can also fail in a way that is not known.
+    unknown: bool,
+}
+
+/// One contract or loop line: its condition, its text as written, its source line.
+pub(crate) type Line<'p> = (&'p Expr, &'p str, usize);
+
+/// The contract lines of one function, taken out of its body.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Lines<'p> {
+    pub requires: Vec<Line<'p>>,
+    pub ensures: Vec<Line<'p>>,
+}
+
+fn marked<'p>(s: &'p Stmt, a: &str, b: &str) -> Option<(bool, Line<'p>)> {
+    let Stmt::Expr {
+        expr: Expr::Call { name, args, .. },
+        line,
+    } = s
+    else {
+        return None;
+    };
+    let first = name == a;
+    if !first && name != b {
+        return None;
+    }
+    let cond = args.first()?;
+    let text = match args.get(1) {
+        Some(Expr::StrLit(t, _)) => t.as_str(),
+        _ => "",
+    };
+    Some((first, (cond, text, *line)))
+}
+
+/// Splits the marker calls at the head of a function body from its statements.
+pub(crate) fn split_lines(body: &[Stmt]) -> (Lines<'_>, &[Stmt]) {
+    let mut lines = Lines::default();
+    let mut at = 0;
+    for s in body {
+        let Some((is_requires, line)) = marked(s, REQUIRES_MARK, ENSURES_MARK) else {
+            break;
+        };
+        if is_requires {
+            lines.requires.push(line);
+        } else {
+            lines.ensures.push(line);
+        }
+        at += 1;
+    }
+    (lines, &body[at..])
+}
+
+/// The `invariant` and `decreases` lines at the head of a loop body, and the rest of it.
+pub(crate) fn loop_lines(body: &[Stmt]) -> (Vec<Line<'_>>, Vec<Line<'_>>, &[Stmt]) {
+    let mut invariants = Vec::new();
+    let mut measures = Vec::new();
+    let mut at = 0;
+    for s in body {
+        let Some((is_invariant, line)) = marked(s, INVARIANT_MARK, DECREASES_MARK) else {
+            break;
+        };
+        if is_invariant {
+            invariants.push(line);
+        } else {
+            measures.push(line);
+        }
+        at += 1;
+    }
+    (invariants, measures, &body[at..])
+}
+
+/// Whether `e` is plain arithmetic on whole numbers: literals, the name `var`, names that
+/// hold whole numbers, `+`, `-`, `*` and a minus sign. Such an expression gives a whole
+/// number or stops the program with an overflow; it cannot fail any other way.
+fn plain_int(e: &Expr, var: &str, st: &State) -> bool {
+    match e {
+        Expr::IntLit(..) => true,
+        Expr::Var(n, _) => n == var || matches!(st.vars.get(n), Some(SVal::Int(_))),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+            ..
+        } => plain_int(expr, var, st),
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            left,
+            right,
+            ..
+        } => plain_int(left, var, st) && plain_int(right, var, st),
+        _ => false,
+    }
+}
+
+/// Built-in functions that change none of their arguments and whose result is not followed.
+const PURE_CALLS: &[&str] = &[
+    "sum",
+    "sorted",
+    "reversed",
+    "int",
+    "float",
+    "str",
+    "round",
+    "floor",
+    "ceil",
+    "sqrt",
+    "pow",
+    "__pow",
+    "fmt",
+    "__fmt",
+    "gcd",
+    "lcm",
+    "even",
+    "odd",
+    "digits",
+    "type",
+    "counts",
+    "zip",
+    "enumerate",
+    "any",
+    "all",
+    "contains",
+    "keys",
+    "values",
+    "join",
+    "split",
+    "trim",
+    "upper",
+    "lower",
+    "replace",
+    "starts_with",
+    "ends_with",
+    "lines",
+    "chars",
+    "index",
+    "find",
+    "count",
+    "json_encode",
+    "json_decode",
+    "range",
+    "__pairs",
+    "__unpack",
+    "__by",
+    "first",
+    "last",
+    "has",
+    "items",
+];
+
+/// Built-in functions this file gives a meaning to.
+const KNOWN_CALLS: &[&str] = &["len", "abs", "min", "max", "int"];
+
+/// Methods of a list, map or text that leave it as it was.
+const PURE_METHODS: &[&str] = &[
+    "len",
+    "contains",
+    "join",
+    "index",
+    "find",
+    "count",
+    "sorted",
+    "reversed",
+    "sum",
+    "keys",
+    "values",
+    "split",
+    "trim",
+    "upper",
+    "lower",
+    "replace",
+    "starts_with",
+    "ends_with",
+    "lines",
+    "chars",
+    "get",
+    "has",
+    "first",
+    "last",
+    "items",
+    "copy",
+    "abs",
+    "min",
+    "max",
+    "str",
+    "int",
+    "float",
+    "round",
+];
+
+/// A candidate fact about a loop: `sum(coef * term) + k <= 0`.
+#[derive(Clone, Debug)]
+struct Cand {
+    terms: Vec<(i128, Term)>,
+    k: i128,
+}
+
+#[derive(Clone, Debug)]
+enum Term {
+    /// The value a name holds at the loop head.
+    Name(String),
+    /// A value that the loop does not change.
+    Fixed(Lin),
+}
+
+/// The three kinds of loop.
+enum LoopKind<'p> {
+    While {
+        cond: &'p Expr,
+    },
+    /// `for var in from..to`
+    Range {
+        var: &'p str,
+        from: Lin,
+        to: Lin,
+    },
+    /// `for var in list`; `None` when what is walked is not a list that is known.
+    Each {
+        var: &'p str,
+        list: Option<(u32, Lin, Elem)>,
+    },
+}
+
+impl<'p> LoopKind<'p> {
+    fn var(&self) -> Option<&'p str> {
+        match self {
+            LoopKind::While { .. } => None,
+            LoopKind::Range { var, .. } | LoopKind::Each { var, .. } => Some(var),
+        }
+    }
+
+    /// Whether the loop variable has a value where the loop ends.
+    fn var_at_exit(&self) -> bool {
+        !matches!(self, LoopKind::Each { .. })
+    }
+}
+
+/// The analysis of one program.
+pub(crate) struct Prover<'p> {
+    program: &'p Program,
+    fns: HashMap<&'p str, &'p FnDecl>,
+    lines: HashMap<&'p str, Lines<'p>>,
+    /// Per function: whether it may change the list, map or record passed as each parameter.
+    mutates: HashMap<&'p str, Vec<bool>>,
+    /// Per function: the kind of value it returns, when every `return` agrees.
+    ret_kinds: HashMap<String, Option<TypeAnn>>,
+    next_var: Var,
+    next_list: u32,
+    app_vars: HashMap<(Sym, Vec<Lin>), Var>,
+    /// The unit being analysed.
+    unit: Unit,
+    goals: BTreeMap<(GoalKind, usize, usize, String), Goal>,
+    params: Vec<(String, ParamSym)>,
+    /// Above zero: goals are assumed without being asked (a trial run of a loop body, a
+    /// contract line that is only read).
+    quiet: u32,
+    /// Side conditions of the condition being read, when they belong to the goal itself.
+    side: Option<Vec<Form>>,
+    /// "The numbers the condition being read computes fit 64 bits", collected while it is
+    /// read. Never assumed: a line that is proved may not be run at all.
+    side_range: Vec<Form>,
+    /// The same, for the contract or loop line read last.
+    line_range: Form,
+    catches: Vec<Catch>,
+    solver_left: u64,
+    /// What `solver_left` was when the unit began.
+    unit_budget: u64,
+    steps_left: u64,
+    /// Functions being followed (no function is followed inside itself).
+    following: Vec<String>,
+    /// The values on entry of the function whose contract is being read, for `old(..)`.
+    entry: Vec<HashMap<String, SVal>>,
+    /// Whether overflow of whole numbers is asked about.
+    pub overflow_goals: bool,
+    /// Solver work left for the whole program, when the caller bounds it (a run that proves
+    /// before it starts must not wait long); a unit takes its own budget out of this.
+    pub program_left: Option<u64>,
+    /// Functions already analysed that no input stops with an error.
+    error_free: HashSet<String>,
+}
+
+impl Unit {
+    /// Whether every contract and loop line of the unit is proved.
+    pub fn lines_proved(&self) -> bool {
+        self.gave_up.is_none()
+            && self
+                .goals
+                .iter()
+                .filter(|g| {
+                    matches!(
+                        g.kind,
+                        GoalKind::Ensures
+                            | GoalKind::InvEntry
+                            | GoalKind::InvKept
+                            | GoalKind::Bounded
+                            | GoalKind::Decreases
+                    )
+                })
+                .all(|g| matches!(g.status, GoalStatus::Proved))
+    }
+
+    /// Whether no input can stop the unit with an error: every index, divisor, `pop` and
+    /// call is proved fine, nothing in it fails in a way that is not followed, and every
+    /// line of its own is proved (a broken line is an error too).
+    pub fn error_free(&self) -> bool {
+        self.lines_proved()
+            && !self.may_fail
+            && !self.raises
+            && self
+                .goals
+                .iter()
+                .filter(|g| {
+                    matches!(
+                        g.kind,
+                        GoalKind::Index | GoalKind::DivZero | GoalKind::Pop | GoalKind::Requires
+                    )
+                })
+                .all(|g| matches!(g.status, GoalStatus::Proved))
+    }
+}
+
+impl<'p> Prover<'p> {
+    /// Sets up the analysis of `program`, whose bodies still hold the marker calls of their
+    /// contract and loop lines.
+    pub fn new(program: &'p Program) -> Self {
+        let mut fns = HashMap::new();
+        let mut lines = HashMap::new();
+        for f in &program.functions {
+            fns.insert(f.name.as_str(), f);
+            lines.insert(f.name.as_str(), split_lines(&f.body).0);
+        }
+        let mut prover = Prover {
+            program,
+            fns,
+            lines,
+            mutates: HashMap::new(),
+            ret_kinds: HashMap::new(),
+            next_var: 0,
+            next_list: 0,
+            app_vars: HashMap::new(),
+            unit: Unit::default(),
+            goals: BTreeMap::new(),
+            params: Vec::new(),
+            quiet: 0,
+            side: None,
+            side_range: Vec::new(),
+            line_range: Form::True,
+            catches: Vec::new(),
+            solver_left: UNIT_BUDGET,
+            unit_budget: UNIT_BUDGET,
+            steps_left: STEP_BUDGET,
+            following: Vec::new(),
+            entry: Vec::new(),
+            overflow_goals: true,
+            program_left: None,
+            error_free: HashSet::new(),
+        };
+        prover.find_mutators();
+        prover
+    }
+
+    /// Whether the function has been analysed and found free of errors.
+    pub fn is_error_free(&self, name: &str) -> bool {
+        self.error_free.contains(name)
+    }
+
+    /// The contract lines of a function of the program.
+    pub fn lines_of(&self, name: &str) -> Lines<'p> {
+        self.lines.get(name).cloned().unwrap_or_default()
+    }
+
+    // ----- which parameters a function may change -----
+
+    fn find_mutators(&mut self) {
+        let program = self.program;
+        for f in &program.functions {
+            self.mutates
+                .insert(f.name.as_str(), vec![false; f.params.len()]);
+        }
+        loop {
+            let mut changed = false;
+            for f in &program.functions {
+                let mut hit = HashSet::new();
+                self.changed_roots(&f.body, &mut hit);
+                let Some(flags) = self.mutates.get_mut(f.name.as_str()) else {
+                    continue;
+                };
+                for (i, p) in f.params.iter().enumerate() {
+                    if hit.contains(&p.name) && !flags[i] {
+                        flags[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Names whose list, map or record the statements may change in place.
+    fn changed_roots(&self, stmts: &[Stmt], out: &mut HashSet<String>) {
+        for s in stmts {
+            match s {
+                Stmt::IndexAssign {
+                    target,
+                    index,
+                    value,
+                    ..
+                } => {
+                    if let Some(r) = root_name(target) {
+                        out.insert(r.to_string());
+                    }
+                    self.changed_in_expr(index, out);
+                    self.changed_in_expr(value, out);
+                }
+                Stmt::FieldAssign { target, value, .. } => {
+                    if let Some(r) = root_name(target) {
+                        out.insert(r.to_string());
+                    }
+                    self.changed_in_expr(value, out);
+                }
+                Stmt::Let { value, .. }
+                | Stmt::Assign { value, .. }
+                | Stmt::CompoundAssign { value, .. }
+                | Stmt::Raise { value, .. } => self.changed_in_expr(value, out),
+                Stmt::Expr { expr, .. } => self.changed_in_expr(expr, out),
+                Stmt::Return { value, .. } => {
+                    if let Some(v) = value {
+                        self.changed_in_expr(v, out);
+                    }
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.changed_in_expr(cond, out);
+                    self.changed_roots(then_body, out);
+                    self.changed_roots(else_body, out);
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.changed_in_expr(cond, out);
+                    self.changed_roots(body, out);
+                }
+                Stmt::For { iter, body, .. } => {
+                    self.changed_in_expr(iter, out);
+                    self.changed_roots(body, out);
+                }
+                Stmt::Try { body, handler, .. } => {
+                    self.changed_roots(body, out);
+                    self.changed_roots(handler, out);
+                }
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            }
+        }
+    }
+
+    fn changed_in_expr(&self, e: &Expr, out: &mut HashSet<String>) {
+        visit(e, &mut |e| match e {
+            Expr::MethodCall { target, method, .. } => {
+                if !PURE_METHODS.contains(&method.as_str()) {
+                    if let Some(r) = root_name(target) {
+                        out.insert(r.to_string());
+                    }
+                }
+            }
+            Expr::Call { name, args, .. } => {
+                if is_mark(name) || name == "old" || name == "eski" {
+                    return;
+                }
+                let flags = self.mutates.get(name.as_str());
+                let builtin_pure = flags.is_none()
+                    && (PURE_CALLS.contains(&name.as_str())
+                        || KNOWN_CALLS.contains(&name.as_str()));
+                for (i, a) in args.iter().enumerate() {
+                    let may = match flags {
+                        Some(f) => f.get(i).copied().unwrap_or(true),
+                        None => !builtin_pure,
+                    };
+                    if may {
+                        if let Some(r) = root_name(a) {
+                            out.insert(r.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+
+    // ----- unknowns -----
+
+    fn fresh(&mut self) -> Var {
+        let v = self.next_var;
+        self.next_var += 1;
+        v
+    }
+
+    /// A whole number about which nothing is known but that it fits 64 bits.
+    fn fresh_int(&mut self, st: &mut State) -> Lin {
+        let v = self.fresh();
+        let lin = Lin::var(v);
+        self.assume_range(st, &lin);
+        lin
+    }
+
+    fn assume_range(&mut self, st: &mut State, lin: &Lin) {
+        if let (Some(lo), Some(hi)) = (
+            Form::le(&Lin::konst(I64_MIN), lin),
+            Form::le(lin, &Lin::konst(I64_MAX)),
+        ) {
+            st.pc.push(lo);
+            st.pc.push(hi);
+        }
+    }
+
+    /// The formula "the 0-or-1 unknown `v` is 1".
+    fn is_one(v: Var) -> Form {
+        Form::Eq(Lin {
+            terms: vec![(v, 1)],
+            k: -1,
+        })
+    }
+
+    fn zero_or_one(st: &mut State, v: Var) {
+        st.pc.push(Form::Le(Lin {
+            terms: vec![(v, -1)],
+            k: 0,
+        }));
+        st.pc.push(Form::Le(Lin {
+            terms: vec![(v, 1)],
+            k: -1,
+        }));
+    }
+
+    /// A condition about which nothing is known.
+    fn fresh_bool(&mut self, st: &mut State) -> Form {
+        let v = self.fresh();
+        Self::zero_or_one(st, v);
+        Self::is_one(v)
+    }
+
+    fn fresh_opaque(&mut self) -> SVal {
+        SVal::Opaque(self.fresh())
+    }
+
+    /// A list about which only the kind of its elements is known.
+    fn fresh_list(&mut self, st: &mut State, elem: Elem) -> SVal {
+        let len = Lin::var(self.fresh());
+        if let (Some(lo), Some(hi)) = (
+            Form::le(&Lin::konst(0), &len),
+            Form::le(&len, &Lin::konst(MAX_LEN)),
+        ) {
+            st.pc.push(lo);
+            st.pc.push(hi);
+        }
+        let id = self.next_list;
+        self.next_list += 1;
+        SVal::List { id, len, elem }
+    }
+
+    /// A value of unknown content and the same kind as `like`.
+    fn havoc_like(&mut self, st: &mut State, like: &SVal) -> SVal {
+        match like {
+            SVal::Int(_) => SVal::Int(self.fresh_int(st)),
+            SVal::Bool(_) => SVal::Bool(self.fresh_bool(st)),
+            SVal::List { elem, .. } => self.fresh_list(st, *elem),
+            SVal::Opaque(_) => self.fresh_opaque(),
+        }
+    }
+
+    /// The result of applying `sym` to `args`, with the fact that equal arguments give
+    /// equal results against every application this path already has.
+    fn app(&mut self, st: &mut State, sym: Sym, args: Vec<Lin>) -> Var {
+        if let Some((_, _, v)) = st.apps.iter().find(|(s, a, _)| *s == sym && *a == args) {
+            return *v;
+        }
+        let key = (sym.clone(), args.clone());
+        let v = match self.app_vars.get(&key) {
+            Some(v) => *v,
+            None => {
+                let v = self.fresh();
+                self.app_vars.insert(key, v);
+                v
+            }
+        };
+        let mut facts = Vec::new();
+        let mut seen = 0;
+        for (s, other_args, other) in &st.apps {
+            if *s != sym || other_args.len() != args.len() {
+                continue;
+            }
+            seen += 1;
+            if seen > 24 {
+                break;
+            }
+            // The arguments differ somewhere, or the results are the same.
+            let mut parts = Vec::new();
+            let mut ok = true;
+            for (a, b) in args.iter().zip(other_args) {
+                match a.sub(b) {
+                    Some(d) => parts.push(Form::Ne(d)),
+                    None => ok = false,
+                }
+            }
+            if !ok {
+                continue;
+            }
+            if let Some(same) = Form::eq(&Lin::var(v), &Lin::var(*other)) {
+                parts.push(same);
+                facts.push(Form::or(parts));
+            }
+        }
+        st.pc.extend(facts);
+        st.apps.push((sym, args, v));
+        v
+    }
+
+    // ----- goals -----
+
+    fn give_up(&mut self, why: impl Into<String>) {
+        if self.unit.gave_up.is_none() {
+            self.unit.gave_up = Some(why.into());
+        }
+    }
+
+    fn hint(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.quiet == 0 && !self.unit.hints.contains(&text) && self.unit.hints.len() < 6 {
+            self.unit.hints.push(text);
+        }
+    }
+
+    /// An operation that may fail in a way that is not followed.
+    fn may_fail(&mut self) {
+        if let Some(c) = self.catches.last_mut() {
+            c.unknown = true;
+        } else if self.quiet == 0 && self.side.is_none() {
+            self.unit.may_fail = true;
+        }
+    }
+
+    /// Whether `pc` and the negation of `goal` can hold together.
+    fn query(&mut self, pc: &Pc, goal: &Form) -> Sat {
+        if pc.forms().any(|f| matches!(f, Form::False)) {
+            return Sat::Unsat;
+        }
+        let negated = goal.not();
+        if matches!(negated, Form::False) {
+            return Sat::Unsat;
+        }
+        // Only what shares an unknown with the goal, directly or through other facts, can
+        // matter to it.
+        let mut wanted: HashSet<Var> = HashSet::new();
+        let mut buf = Vec::new();
+        negated.vars(&mut buf);
+        wanted.extend(buf.drain(..));
+        let mut taken = vec![false; pc.len()];
+        loop {
+            let mut grew = false;
+            for (i, fact) in pc.0.iter().enumerate() {
+                if !taken[i] && fact.vars.iter().any(|v| wanted.contains(v)) {
+                    taken[i] = true;
+                    wanted.extend(fact.vars.iter().copied());
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut forms: Vec<Form> = pc
+            .forms()
+            .zip(&taken)
+            .filter(|(_, t)| **t)
+            .map(|(f, _)| f.clone())
+            .collect();
+        let whole = forms.len() == pc.len();
+        forms.push(negated.clone());
+        let budget = QUERY_BUDGET.min(self.solver_left);
+        if budget == 0 {
+            return Sat::Unknown;
+        }
+        let (answer, used) = solve_counting(&forms, budget);
+        self.solver_left = self.solver_left.saturating_sub(used.max(1));
+        if std::env::var_os("AHSARE_PROVE_TRACE").is_some() {
+            eprintln!(
+                "query: {} of {} facts, work {used}, {}",
+                forms.len() - 1,
+                pc.len(),
+                match &answer {
+                    Sat::Unsat => "unsat",
+                    Sat::Sat(_) => "sat",
+                    Sat::Unknown => "unknown",
+                }
+            );
+        }
+        match answer {
+            Sat::Sat(model) if whole => Sat::Sat(model),
+            Sat::Sat(_) => {
+                // The rest of the path may rule the model out, or the path may be impossible.
+                let mut all: Vec<Form> = pc.forms().cloned().collect();
+                all.push(negated);
+                let budget = QUERY_BUDGET.min(self.solver_left);
+                let (answer, used) = solve_counting(&all, budget);
+                self.solver_left = self.solver_left.saturating_sub(used.max(1));
+                if std::env::var_os("AHSARE_PROVE_TRACE").is_some() {
+                    eprintln!(
+                        "  whole path: {} facts, work {used}, {}",
+                        pc.len(),
+                        match &answer {
+                            Sat::Unsat => "unsat",
+                            Sat::Sat(_) => "sat",
+                            Sat::Unknown => "unknown",
+                        }
+                    );
+                }
+                answer
+            }
+            other => other,
+        }
+    }
+
+    /// Whether `goal` follows from what the path knows.
+    fn holds(&mut self, st: &State, goal: &Form) -> bool {
+        matches!(self.query(&st.pc, goal), Sat::Unsat)
+    }
+
+    /// A goal of the function: asked, recorded, and assumed from here on (the run that goes
+    /// on is the one in which it held).
+    #[allow(clippy::too_many_arguments)]
+    fn oblige(
+        &mut self,
+        st: &mut State,
+        kind: GoalKind,
+        goal: Form,
+        text: &str,
+        decl_line: usize,
+        line: usize,
+        callee: Option<&str>,
+    ) {
+        if let Some(side) = &mut self.side {
+            // Part of the condition being read: whoever reads it assumes or asks the whole
+            // of it, so nothing is assumed here. The line is read over all whole numbers;
+            // whether its own sums fit 64 bits is asked apart. Where the line is checked
+            // inside a `try` or an `else`, failing to read it is one more way into the
+            // fallback.
+            if !matches!(goal, Form::True) {
+                if kind.catchable() {
+                    if let Some(c) = self.catches.last_mut() {
+                        c.fails.push(goal.not());
+                    }
+                }
+                if kind == GoalKind::Overflow {
+                    self.side_range.push(goal);
+                } else {
+                    side.push(goal);
+                }
+            }
+            return;
+        }
+        if kind.catchable() && !self.catches.is_empty() {
+            if let Some(c) = self.catches.last_mut() {
+                if !matches!(goal, Form::True) {
+                    c.fails.push(goal.not());
+                }
+            }
+            st.pc.push(goal);
+            return;
+        }
+        // The loop lines of a function that is being followed are the business of that
+        // function's own analysis, which reads them for every input.
+        let loop_line = matches!(
+            kind,
+            GoalKind::InvEntry | GoalKind::InvKept | GoalKind::Bounded | GoalKind::Decreases
+        );
+        if self.quiet > 0
+            || (kind == GoalKind::Overflow && !self.overflow_goals)
+            || (loop_line && self.following.len() > 1)
+        {
+            st.pc.push(goal);
+            return;
+        }
+        let status = match self.query(&st.pc, &goal) {
+            Sat::Unsat => GoalStatus::Proved,
+            Sat::Sat(model) => match self.inputs(&model, st) {
+                Some(args) => GoalStatus::Refuted(vec![args]),
+                None => GoalStatus::Unknown,
+            },
+            Sat::Unknown => GoalStatus::Unknown,
+        };
+        self.record(kind, status, text, decl_line, line, callee);
+        st.pc.push(goal);
+    }
+
+    /// Adds what was found about a goal to what is known of it from other paths.
+    fn record(
+        &mut self,
+        kind: GoalKind,
+        status: GoalStatus,
+        text: &str,
+        decl_line: usize,
+        line: usize,
+        callee: Option<&str>,
+    ) {
+        let key = (kind, decl_line, line, text.to_string());
+        match self.goals.get_mut(&key) {
+            Some(g) => {
+                let old = std::mem::replace(&mut g.status, GoalStatus::Unknown);
+                g.status = match (old, status) {
+                    (GoalStatus::Refuted(mut a), GoalStatus::Refuted(b)) => {
+                        if a.len() < 4 {
+                            a.extend(b);
+                        }
+                        GoalStatus::Refuted(a)
+                    }
+                    (GoalStatus::Refuted(a), _) | (_, GoalStatus::Refuted(a)) => {
+                        GoalStatus::Refuted(a)
+                    }
+                    (GoalStatus::Proved, GoalStatus::Proved) => GoalStatus::Proved,
+                    _ => GoalStatus::Unknown,
+                };
+            }
+            None => {
+                self.goals.insert(
+                    key,
+                    Goal {
+                        kind,
+                        text: text.to_string(),
+                        decl_line,
+                        line,
+                        callee: callee.map(str::to_string),
+                        status,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Arguments for the function being analysed, read from a model of the solver.
+    fn inputs(&self, model: &HashMap<Var, i128>, st: &State) -> Option<Vec<Value>> {
+        let int =
+            |v: &Var| -> Option<i64> { i64::try_from(model.get(v).copied().unwrap_or(0)).ok() };
+        let mut args = Vec::with_capacity(self.params.len());
+        for (_, sym) in &self.params {
+            args.push(match sym {
+                ParamSym::Int(v) => Value::Int(int(v)?),
+                ParamSym::Bool(v) => Value::Bool(model.get(v).copied().unwrap_or(0) == 1),
+                ParamSym::List { id, len, elem } => {
+                    let n = int(len)?;
+                    if !(0..=48).contains(&n) {
+                        return None;
+                    }
+                    let mut items = vec![Value::Int(0); n as usize];
+                    if *elem == Elem::Int {
+                        for (sym, args, v) in &st.apps {
+                            if *sym != Sym::Sel(*id) {
+                                continue;
+                            }
+                            let Some(at) = args.first().and_then(|a| a.eval(model)) else {
+                                continue;
+                            };
+                            if (0..i128::from(n)).contains(&at) {
+                                items[at as usize] = Value::Int(int(v)?);
+                            }
+                        }
+                    }
+                    Value::list(items)
+                }
+                ParamSym::Str(code) => {
+                    let mut n = 0;
+                    for (sym, args, v) in &st.apps {
+                        if *sym == Sym::Len && args.first() == Some(&Lin::var(*code)) {
+                            n = int(v)?;
+                        }
+                    }
+                    if !(0..=48).contains(&n) {
+                        return None;
+                    }
+                    Value::Str("a".repeat(n as usize))
+                }
+                ParamSym::Float => Value::Float(0.0),
+                ParamSym::Map => Value::map(BTreeMap::new()),
+                ParamSym::Unknown => Value::Int(0),
+            });
+        }
+        Some(args)
+    }
+
+    // ----- one unit -----
+
+    /// Analyses one function. Its `requires` lines are assumed, its `ensures` lines are the
+    /// goals at every `return`.
+    pub fn function(&mut self, f: &'p FnDecl) -> Unit {
+        self.begin(&f.name);
+        let (lines, body) = split_lines(&f.body);
+        let has_lines = !lines.requires.is_empty() || !lines.ensures.is_empty();
+        let mut st = State::empty();
+        for p in &f.params {
+            let (val, sym, kind) = self.param(&mut st, p.ty.as_ref());
+            if matches!(sym, ParamSym::Unknown) && p.ty.is_none() && has_lines {
+                self.hint(format!(
+                    "parameter `{0}` has no type, so nothing is known about it: write `{0}: Int` (or `Bool`, `List`, `List[Int]`)",
+                    p.name
+                ));
+            }
+            self.unit.params.push((p.name.clone(), kind));
+            if matches!(val, SVal::List { .. } | SVal::Opaque(_)) {
+                st.shared.push(p.name.clone());
+            }
+            st.vars.insert(p.name.clone(), val);
+            self.params.push((p.name.clone(), sym));
+        }
+        self.entry.push(st.vars.clone());
+        // The caller owes the `requires` lines: here they are known.
+        self.quiet += 1;
+        for (cond, _, _) in &lines.requires {
+            let c = self.contract_cond(cond, &mut st, None);
+            st.pc.push(c);
+        }
+        self.quiet -= 1;
+        self.following.push(f.name.clone());
+        let out = self.block(body, st);
+        self.following.pop();
+        let mut returns = out.returns;
+        // Reaching the end of the body returns `()`.
+        for st in out.normal {
+            let unit = self.fresh_opaque();
+            returns.push((st, unit, f.line));
+        }
+        for (mut st, value, line) in returns {
+            if let Some(declared) = &f.return_type {
+                let status = if kind_matches(declared, &value) {
+                    GoalStatus::Proved
+                } else {
+                    GoalStatus::Unknown
+                };
+                self.record(GoalKind::RetKind, status, "", 0, line, None);
+            }
+            for (cond, text, decl) in &lines.ensures {
+                let goal = self.contract_cond(cond, &mut st, Some(&value));
+                self.owe_range(&st, *decl, line);
+                self.oblige(&mut st, GoalKind::Ensures, goal, text, *decl, line, None);
+            }
+        }
+        self.entry.pop();
+        self.finish()
+    }
+
+    /// Analyses statements that belong to no function (the script itself).
+    pub fn script(&mut self, stmts: &'p [Stmt]) -> Unit {
+        self.begin("");
+        let mut st = State::empty();
+        let program = self.program;
+        for g in &program.globals {
+            let v = self.eval(&g.init, &mut st);
+            st.vars.insert(g.name.clone(), v);
+        }
+        self.entry.push(HashMap::new());
+        // The script is a unit like a function: what it calls is followed from it.
+        self.following.push(String::new());
+        let _ = self.block(stmts, st);
+        self.following.pop();
+        self.entry.pop();
+        self.finish()
+    }
+
+    fn begin(&mut self, name: &str) {
+        self.unit = Unit {
+            name: name.to_string(),
+            ..Unit::default()
+        };
+        self.goals.clear();
+        self.params.clear();
+        self.quiet = 0;
+        self.side = None;
+        self.catches.clear();
+        self.solver_left = UNIT_BUDGET.min(self.program_left.unwrap_or(u64::MAX));
+        self.unit_budget = self.solver_left;
+        self.steps_left = STEP_BUDGET;
+        self.following.clear();
+        self.entry.clear();
+    }
+
+    fn finish(&mut self) -> Unit {
+        if self.solver_left == 0 || self.steps_left == 0 {
+            self.give_up("it is too large to follow in the work `prove` allows itself");
+        }
+        if let Some(left) = &mut self.program_left {
+            *left = left.saturating_sub(self.unit_budget - self.solver_left);
+        }
+        let mut unit = std::mem::take(&mut self.unit);
+        unit.goals = std::mem::take(&mut self.goals).into_values().collect();
+        if !unit.name.is_empty() {
+            if unit.error_free() {
+                self.error_free.insert(unit.name.clone());
+            } else {
+                self.error_free.remove(&unit.name);
+            }
+        }
+        unit
+    }
+
+    /// The value of a parameter of the given declared type.
+    fn param(&mut self, st: &mut State, ty: Option<&TypeAnn>) -> (SVal, ParamSym, String) {
+        match ty {
+            Some(TypeAnn::Int64) => {
+                let lin = self.fresh_int(st);
+                let v = lin.terms[0].0;
+                (SVal::Int(lin), ParamSym::Int(v), "Int".into())
+            }
+            Some(TypeAnn::Bool) => {
+                let v = self.fresh();
+                Self::zero_or_one(st, v);
+                (
+                    SVal::Bool(Self::is_one(v)),
+                    ParamSym::Bool(v),
+                    "Bool".into(),
+                )
+            }
+            Some(TypeAnn::List | TypeAnn::ListOf(_)) => {
+                let elem = match ty {
+                    Some(TypeAnn::ListOf(inner)) if **inner == TypeAnn::Int64 => Elem::Int,
+                    _ => Elem::Any,
+                };
+                let len_var = self.next_var;
+                let val = self.fresh_list(st, elem);
+                let id = match &val {
+                    SVal::List { id, .. } => *id,
+                    _ => 0,
+                };
+                let sym = ParamSym::List {
+                    id,
+                    len: len_var,
+                    elem,
+                };
+                let kind = if elem == Elem::Int {
+                    "List[Int]"
+                } else {
+                    "List"
+                };
+                (val, sym, kind.into())
+            }
+            Some(TypeAnn::Str) => {
+                let v = self.fresh();
+                (SVal::Opaque(v), ParamSym::Str(v), "String".into())
+            }
+            Some(TypeAnn::Float64) => (self.fresh_opaque(), ParamSym::Float, "Float".into()),
+            Some(TypeAnn::Map) => (self.fresh_opaque(), ParamSym::Map, "Map".into()),
+            Some(_) => (self.fresh_opaque(), ParamSym::Unknown, "value".into()),
+            None => (self.fresh_opaque(), ParamSym::Unknown, String::new()),
+        }
+    }
+
+    // ----- statements -----
+
+    /// One statement read on one path. It costs more where much is known already: every
+    /// branch copies what is known, so a very long function would otherwise take time that
+    /// grows with the square of its length.
+    fn step(&mut self, known: usize) -> bool {
+        if self.steps_left == 0 || self.solver_left == 0 || self.unit.gave_up.is_some() {
+            return false;
+        }
+        self.steps_left = self.steps_left.saturating_sub(1 + known as u64 / 128);
+        true
+    }
+
+    fn block(&mut self, stmts: &'p [Stmt], st: State) -> Out {
+        let mut out = Out::default();
+        let mut live = vec![st];
+        for s in stmts {
+            if live.is_empty() {
+                break;
+            }
+            let mut next = Vec::new();
+            for st in live {
+                let base = st.pc.len();
+                let o = self.stmt(s, st);
+                out.returns.extend(o.returns);
+                out.breaks.extend(o.breaks);
+                out.continues.extend(o.continues);
+                if let Some(merged) = self.merge(base, o.normal) {
+                    next.push(merged);
+                }
+            }
+            live = next;
+        }
+        out.normal = live;
+        out
+    }
+
+    /// One state for several that left the same statement. `base` is how much of their
+    /// assumptions they share.
+    fn merge(&mut self, base: usize, mut states: Vec<State>) -> Option<State> {
+        if states.len() <= 1 {
+            return states.pop();
+        }
+        let shortest = states.iter().map(|s| s.pc.len()).min().unwrap_or(0);
+        let base = base.min(shortest);
+        let mut merged = State {
+            vars: HashMap::new(),
+            pc: states[0].pc.prefix(base),
+            apps: Vec::new(),
+            shared: states[0].shared.clone(),
+        };
+        // The applications every state has known since before they split.
+        let common = states.iter().map(|s| s.apps.len()).min().unwrap_or(0);
+        for i in 0..common {
+            let a = &states[0].apps[i];
+            if states.iter().all(|s| s.apps[i] == *a) {
+                merged.apps.push(a.clone());
+            } else {
+                break;
+            }
+        }
+        merged
+            .shared
+            .retain(|n| states.iter().all(|s| s.shared.contains(n)));
+        let mut cases: Vec<Vec<Form>> = states.iter().map(|s| s.pc.suffix(base)).collect();
+        let mut names: Vec<String> = states[0]
+            .vars
+            .keys()
+            .filter(|n| states.iter().all(|s| s.vars.contains_key(*n)))
+            .cloned()
+            .collect();
+        names.sort();
+        for name in names {
+            let vals: Vec<SVal> = states.iter().map(|s| s.vars[&name].clone()).collect();
+            let joined = self.join(&mut merged, &vals, &mut cases);
+            merged.vars.insert(name, joined);
+        }
+        let either = Form::or(cases.into_iter().map(Form::and).collect());
+        merged.pc.push(either);
+        Some(merged)
+    }
+
+    /// One value for the values a name has in several states; `cases[i]` gets what ties the
+    /// new value to the one of state `i`.
+    fn join(&mut self, merged: &mut State, vals: &[SVal], cases: &mut [Vec<Form>]) -> SVal {
+        match &vals[0] {
+            SVal::Int(first) => {
+                let mut lins = Vec::new();
+                for v in vals {
+                    match v {
+                        SVal::Int(l) => lins.push(l),
+                        _ => return self.fresh_opaque(),
+                    }
+                }
+                if lins.iter().all(|l| *l == first) {
+                    return SVal::Int(first.clone());
+                }
+                let m = Lin::var(self.fresh());
+                let mut ties = Vec::new();
+                for l in &lins {
+                    match Form::eq(&m, l) {
+                        Some(f) => ties.push(f),
+                        None => return SVal::Int(self.fresh_int(merged)),
+                    }
+                }
+                for (f, case) in ties.into_iter().zip(cases.iter_mut()) {
+                    case.push(f);
+                }
+                SVal::Int(m)
+            }
+            SVal::Bool(first) => {
+                let mut forms = Vec::new();
+                for v in vals {
+                    match v {
+                        SVal::Bool(f) => forms.push(f),
+                        _ => return self.fresh_opaque(),
+                    }
+                }
+                if forms.iter().all(|f| *f == first) {
+                    return SVal::Bool(first.clone());
+                }
+                let v = self.fresh();
+                let is = Self::is_one(v);
+                let is_not = Form::Eq(Lin::var(v));
+                for (f, case) in forms.iter().zip(cases.iter_mut()) {
+                    case.push(Form::or(vec![
+                        Form::and(vec![is.clone(), (*f).clone()]),
+                        Form::and(vec![is_not.clone(), f.not()]),
+                    ]));
+                }
+                SVal::Bool(is)
+            }
+            SVal::List { id, len, elem } => {
+                let mut same = true;
+                let mut elems = *elem;
+                let mut lens = Vec::new();
+                for v in vals {
+                    match v {
+                        SVal::List {
+                            id: i,
+                            len: l,
+                            elem: e,
+                        } => {
+                            same &= i == id && l == len;
+                            if e != elem {
+                                elems = Elem::Any;
+                            }
+                            lens.push(l);
+                        }
+                        _ => return self.fresh_opaque(),
+                    }
+                }
+                if same {
+                    return vals[0].clone();
+                }
+                let joined = self.fresh_list(merged, elems);
+                if let SVal::List { len: m, .. } = &joined {
+                    for (l, case) in lens.iter().zip(cases.iter_mut()) {
+                        if let Some(f) = Form::eq(m, l) {
+                            case.push(f);
+                        }
+                    }
+                }
+                joined
+            }
+            SVal::Opaque(first) => {
+                let mut codes = Vec::new();
+                for v in vals {
+                    match v {
+                        SVal::Opaque(c) => codes.push(*c),
+                        _ => return self.fresh_opaque(),
+                    }
+                }
+                if codes.iter().all(|c| c == first) {
+                    return SVal::Opaque(*first);
+                }
+                let m = self.fresh();
+                for (c, case) in codes.iter().zip(cases.iter_mut()) {
+                    if let Some(f) = Form::eq(&Lin::var(m), &Lin::var(*c)) {
+                        case.push(f);
+                    }
+                }
+                SVal::Opaque(m)
+            }
+        }
+    }
+
+    fn stmt(&mut self, s: &'p Stmt, mut st: State) -> Out {
+        let mut out = Out::default();
+        if !self.step(st.pc.len()) {
+            return out;
+        }
+        match s {
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                let v = self.eval(value, &mut st);
+                self.bind(&mut st, name, v, matches!(s, Stmt::Let { .. }));
+                out.normal.push(st);
+            }
+            Stmt::CompoundAssign {
+                name,
+                op,
+                value,
+                line,
+            } => {
+                let right = self.eval(value, &mut st);
+                let left = match st.vars.get(name) {
+                    Some(v) => v.clone(),
+                    None => self.fresh_opaque(),
+                };
+                let v = self.binary(op.bin_op(), left, right, &mut st, *line);
+                self.bind(&mut st, name, v, false);
+                out.normal.push(st);
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                op,
+                value,
+                line,
+            } => {
+                self.index_assign(target, index, *op, value, *line, &mut st);
+                out.normal.push(st);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                let _ = self.eval(value, &mut st);
+                if let Some(root) = root_name(target) {
+                    self.changed(&mut st, root);
+                }
+                out.normal.push(st);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let c = self.cond(cond, &mut st);
+                let mut yes = st.clone();
+                yes.pc.push(c.clone());
+                let mut no = st;
+                no.pc.push(c.not());
+                for (branch, body) in [(yes, then_body), (no, else_body)] {
+                    if matches!(branch.pc.last(), Some(Form::False)) {
+                        continue;
+                    }
+                    let o = self.block(body, branch);
+                    out.normal.extend(o.normal);
+                    out.returns.extend(o.returns);
+                    out.breaks.extend(o.breaks);
+                    out.continues.extend(o.continues);
+                }
+            }
+            Stmt::While { cond, body, line } => {
+                let (invariants, measures, rest) = loop_lines(body);
+                self.cut_loop(
+                    LoopKind::While { cond },
+                    rest,
+                    *line,
+                    st,
+                    &mut out,
+                    invariants,
+                    measures,
+                );
+            }
+            Stmt::For {
+                var,
+                iter,
+                body,
+                line,
+            } => {
+                let (invariants, measures, rest) = loop_lines(body);
+                let kind = match iter {
+                    Expr::Range { start, end, .. } => {
+                        let a = self.eval(start, &mut st);
+                        let b = self.eval(end, &mut st);
+                        match (a, b) {
+                            (SVal::Int(from), SVal::Int(to)) => LoopKind::Range { var, from, to },
+                            _ => {
+                                self.may_fail();
+                                LoopKind::Each { var, list: None }
+                            }
+                        }
+                    }
+                    _ => match self.eval(iter, &mut st) {
+                        SVal::List { id, len, elem } => LoopKind::Each {
+                            var,
+                            list: Some((id, len, elem)),
+                        },
+                        _ => {
+                            self.may_fail();
+                            LoopKind::Each { var, list: None }
+                        }
+                    },
+                };
+                self.cut_loop(kind, rest, *line, st, &mut out, invariants, measures);
+            }
+            Stmt::Return { value, line } => {
+                let v = match value {
+                    Some(e) => self.eval(e, &mut st),
+                    None => self.fresh_opaque(),
+                };
+                out.returns.push((st, v, *line));
+            }
+            Stmt::Expr { expr, .. } => {
+                if let Expr::Call { name, .. } = expr {
+                    if is_mark(name) {
+                        // A contract or loop line that is not at a head has no meaning; the
+                        // parser refuses it.
+                        out.normal.push(st);
+                        return out;
+                    }
+                }
+                let _ = self.eval(expr, &mut st);
+                out.normal.push(st);
+            }
+            Stmt::Try { body, handler, .. } => {
+                self.catches.push(Catch::default());
+                let mut names = HashSet::new();
+                assigned(body, &mut names);
+                self.changed_roots(body, &mut names);
+                let before = st.clone();
+                let o = self.block(body, st);
+                let caught = self.catches.pop().unwrap_or_default();
+                out.normal.extend(o.normal);
+                out.returns.extend(o.returns);
+                out.breaks.extend(o.breaks);
+                out.continues.extend(o.continues);
+                // The handler starts from wherever the body failed: what the body may have
+                // changed by then is not known.
+                let mut h = before;
+                let mut names: Vec<String> = names.into_iter().collect();
+                names.sort();
+                for n in names {
+                    if let Some(old) = h.vars.get(&n).cloned() {
+                        let v = self.havoc_like(&mut h, &old);
+                        h.vars.insert(n, v);
+                    }
+                }
+                let reachable = caught.unknown || !caught.fails.is_empty();
+                if !caught.unknown {
+                    h.pc.push(Form::or(caught.fails));
+                }
+                if reachable {
+                    let o = self.block(handler, h);
+                    out.normal.extend(o.normal);
+                    out.returns.extend(o.returns);
+                    out.breaks.extend(o.breaks);
+                    out.continues.extend(o.continues);
+                }
+            }
+            Stmt::Raise { value, .. } => {
+                let _ = self.eval(value, &mut st);
+                if let Some(c) = self.catches.last_mut() {
+                    c.unknown = true;
+                } else if self.quiet == 0 {
+                    self.unit.raises = true;
+                }
+            }
+            Stmt::Break { .. } => out.breaks.push(st),
+            Stmt::Continue { .. } => out.continues.push(st),
+        }
+        out
+    }
+
+    fn bind(&mut self, st: &mut State, name: &str, v: SVal, declares: bool) {
+        if !declares && !st.vars.contains_key(name) {
+            // A name of the script: what it holds is never relied on.
+            return;
+        }
+        st.shared.retain(|n| n != name);
+        st.vars.insert(name.to_string(), v);
+    }
+
+    /// The list, map or record `name` holds was changed in place, in a way that is not
+    /// followed: its contents are unknown now, and so are those of every parameter that may
+    /// be the same object.
+    fn changed(&mut self, st: &mut State, name: &str) {
+        let Some(old) = st.vars.get(name).cloned() else {
+            return;
+        };
+        let v = self.havoc_like(st, &old);
+        st.vars.insert(name.to_string(), v);
+        self.shared_changed(st, name);
+    }
+
+    fn shared_changed(&mut self, st: &mut State, name: &str) {
+        if !st.shared.iter().any(|n| n == name) {
+            return;
+        }
+        for other in st.shared.clone() {
+            if other == name {
+                continue;
+            }
+            if let Some(old) = st.vars.get(&other).cloned() {
+                let v = self.havoc_like(st, &old);
+                st.vars.insert(other, v);
+            }
+        }
+    }
+
+    fn index_assign(
+        &mut self,
+        target: &'p Expr,
+        index: &'p Expr,
+        op: Option<CompoundOp>,
+        value: &'p Expr,
+        line: usize,
+        st: &mut State,
+    ) {
+        let Expr::Var(name, _) = target else {
+            let _ = self.eval(index, st);
+            let _ = self.eval(value, st);
+            if let Some(root) = root_name(target) {
+                self.changed(st, root);
+            }
+            self.may_fail();
+            return;
+        };
+        let idx = self.eval(index, st);
+        let mut val = self.eval(value, st);
+        let cur = st.vars.get(name).cloned();
+        let (Some(SVal::List { id, len, elem }), SVal::Int(i)) = (cur, &idx) else {
+            self.changed(st, name);
+            self.may_fail();
+            return;
+        };
+        let at = self.list_index(st, &len, i, line);
+        if let Some(op) = op {
+            let old = self.select(st, id, elem, &at);
+            val = self.binary(op.bin_op(), old, val, st, line);
+        }
+        let new_id = self.next_list;
+        self.next_list += 1;
+        // What was read of the old list holds for the new one away from `at`.
+        let known: Vec<(Vec<Lin>, Var)> = st
+            .apps
+            .iter()
+            .filter(|(s, _, _)| *s == Sym::Sel(id))
+            .take(12)
+            .map(|(_, a, v)| (a.clone(), *v))
+            .collect();
+        for (args, old) in known {
+            let Some(j) = args.first().cloned() else {
+                continue;
+            };
+            let new = self.app(st, Sym::Sel(new_id), vec![j.clone()]);
+            if let (Some(d), Some(same)) = (j.sub(&at), Form::eq(&Lin::var(new), &Lin::var(old))) {
+                st.pc.push(Form::or(vec![Form::Eq(d), same]));
+            }
+        }
+        let new_elem = match (&val, elem) {
+            (SVal::Int(_), Elem::Int) => Elem::Int,
+            _ => Elem::Any,
+        };
+        let slot = self.app(st, Sym::Sel(new_id), vec![at]);
+        self.tie(st, slot, &val, new_elem);
+        st.vars.insert(
+            name.clone(),
+            SVal::List {
+                id: new_id,
+                len,
+                elem: new_elem,
+            },
+        );
+        self.shared_changed(st, name);
+    }
+
+    /// The element slot `slot` holds `val`.
+    fn tie(&mut self, st: &mut State, slot: Var, val: &SVal, elem: Elem) {
+        let f = match val {
+            SVal::Int(v) if elem == Elem::Int => Form::eq(&Lin::var(slot), v),
+            SVal::Opaque(c) => Form::eq(&Lin::var(slot), &Lin::var(*c)),
+            _ => None,
+        };
+        if let Some(f) = f {
+            st.pc.push(f);
+        }
+    }
+
+    /// The position `i` means in a list of length `len` (a negative index counts from the
+    /// end), with the goal that it is inside the list.
+    fn list_index(&mut self, st: &mut State, len: &Lin, i: &Lin, line: usize) -> Lin {
+        let inside = match (
+            i.add(len).and_then(|s| Form::le(&Lin::konst(0), &s)),
+            Form::lt(i, len),
+        ) {
+            (Some(lo), Some(hi)) => Form::and(vec![lo, hi]),
+            _ => self.fresh_bool(st),
+        };
+        self.oblige(st, GoalKind::Index, inside, "", 0, line, None);
+        match Form::le(&Lin::konst(0), i) {
+            Some(Form::True) => i.clone(),
+            Some(f) if self.holds(st, &f) => i.clone(),
+            Some(f) => {
+                let at = Lin::var(self.fresh());
+                let from_end = i.add(len);
+                if let (Some(same), Some(shifted)) =
+                    (Form::eq(&at, i), from_end.and_then(|e| Form::eq(&at, &e)))
+                {
+                    st.pc.push(Form::or(vec![
+                        Form::and(vec![f.clone(), same]),
+                        Form::and(vec![f.not(), shifted]),
+                    ]));
+                }
+                at
+            }
+            None => Lin::var(self.fresh()),
+        }
+    }
+
+    /// The element at position `at` of the list `id`.
+    fn select(&mut self, st: &mut State, id: u32, elem: Elem, at: &Lin) -> SVal {
+        let v = self.app(st, Sym::Sel(id), vec![at.clone()]);
+        match elem {
+            Elem::Int => {
+                let lin = Lin::var(v);
+                self.assume_range(st, &lin);
+                SVal::Int(lin)
+            }
+            Elem::Any => SVal::Opaque(v),
+        }
+    }
+
+    // ----- loops -----
+
+    /// Names of the enclosing function that the statements may change.
+    fn loop_changes(&self, body: &'p [Stmt], st: &State) -> Vec<String> {
+        let mut names = HashSet::new();
+        assigned(body, &mut names);
+        self.changed_roots(body, &mut names);
+        let mut names: Vec<String> = names
+            .into_iter()
+            .filter(|n| st.vars.contains_key(n))
+            .collect();
+        // A parameter that may be the same object as a changed one changes with it.
+        if names.iter().any(|n| st.shared.contains(n)) {
+            for n in &st.shared {
+                if !names.contains(n) {
+                    names.push(n.clone());
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    /// The condition of an `invariant` line at a loop head. In a `for x in list` loop a line
+    /// that names `x` is about the passes only: it is owed and known where `in_pass` holds.
+    fn invariant_at(
+        &mut self,
+        kind: &LoopKind<'p>,
+        line: &Line<'p>,
+        st: &mut State,
+        in_pass: Option<&Form>,
+    ) -> Form {
+        let names_var = match kind.var() {
+            Some(v) if !kind.var_at_exit() => mentions(line.0, v),
+            _ => false,
+        };
+        match (names_var, in_pass) {
+            (true, Some(g)) => {
+                let g = g.clone();
+                let inner =
+                    self.guarded(st, g.clone(), |me, st| me.contract_cond(line.0, st, None));
+                Form::or(vec![g.not(), inner])
+            }
+            (true, None) => Form::True,
+            _ => self.contract_cond(line.0, st, None),
+        }
+    }
+
+    /// "The counter `c` is inside the loop's range": a pass starts there.
+    fn in_pass(kind: &LoopKind<'p>, c: Option<&Lin>) -> Option<Form> {
+        match (kind, c) {
+            (LoopKind::Range { to, .. }, Some(c)) => Form::lt(c, to),
+            (
+                LoopKind::Each {
+                    list: Some((_, len, _)),
+                    ..
+                },
+                Some(c),
+            ) => Form::lt(c, len),
+            _ => None,
+        }
+    }
+
+    /// A loop, cut at its head.
+    #[allow(clippy::too_many_arguments)]
+    fn cut_loop(
+        &mut self,
+        kind: LoopKind<'p>,
+        body: &'p [Stmt],
+        line: usize,
+        st: State,
+        out: &mut Out,
+        invariants: Vec<Line<'p>>,
+        measures: Vec<Line<'p>>,
+    ) {
+        let saved_var = kind.var().and_then(|v| st.vars.get(v).cloned());
+        let changes = self.loop_changes(body, &st);
+        // The counter of a `for` loop: its value at the head of the first pass.
+        let first = match &kind {
+            LoopKind::Range { from, .. } => Some(from.clone()),
+            LoopKind::Each { list: Some(_), .. } => Some(Lin::konst(0)),
+            _ => None,
+        };
+        // 1. The `invariant` lines hold when the loop is reached.
+        {
+            let mut at_entry = st.clone();
+            self.bind_loop_var(&kind, &mut at_entry, first.as_ref());
+            let guard = Self::in_pass(&kind, first.as_ref());
+            for l in &invariants {
+                let goal = self.invariant_at(&kind, l, &mut at_entry, guard.as_ref());
+                self.owe_range(&at_entry, l.2, line);
+                self.oblige(
+                    &mut at_entry,
+                    GoalKind::InvEntry,
+                    goal,
+                    l.1,
+                    l.2,
+                    line,
+                    None,
+                );
+            }
+        }
+        // 2. Facts the loop keeps without being told.
+        let found = self.infer(&kind, body, &st, &changes, first.as_ref(), &invariants);
+        // 3. The head of some pass: what the loop changes is unknown, the facts hold.
+        let before: HashMap<String, SVal> = st.vars.clone();
+        let (mut head, counter) = self.loop_head(&kind, &st, &changes, first.as_ref());
+        self.quiet += 1;
+        let guard = Self::in_pass(&kind, counter.as_ref());
+        for l in &invariants {
+            let c = self.invariant_at(&kind, l, &mut head, guard.as_ref());
+            head.pc.push(c);
+        }
+        self.quiet -= 1;
+        for c in &found {
+            if let Some(f) = self.instantiate(c, &head) {
+                head.pc.push(f);
+            }
+        }
+        // 4. The loop ends here...
+        let (mut pass, mut exit) = (head.clone(), head);
+        match &kind {
+            LoopKind::While { cond } => {
+                let c = self.cond(cond, &mut pass);
+                // The condition is read the same way on the way out.
+                exit.pc = pass.pc.clone();
+                exit.apps = pass.apps.clone();
+                exit.pc.push(c.not());
+                pass.pc.push(c);
+            }
+            _ => {
+                if let Some(more) = Self::in_pass(&kind, counter.as_ref()) {
+                    exit.pc.push(more.not());
+                    pass.pc.push(more);
+                }
+            }
+        }
+        // 5. ...or one more pass runs and must leave the facts as it found them.
+        let mut starts: Vec<(Lin, Line<'p>)> = Vec::new();
+        for m in &measures {
+            match self.amount(m.0, &mut pass) {
+                Some((at_start, side)) => {
+                    self.owe_range(&pass, m.2, line);
+                    if let Some(low) = Form::le(&Lin::konst(0), &at_start) {
+                        let goal = Form::and(vec![side, low]);
+                        self.oblige(&mut pass, GoalKind::Bounded, goal, m.1, m.2, line, None);
+                    }
+                    starts.push((at_start, *m));
+                }
+                None => self.hint(format!(
+                    "the `decreases` line of the loop on line {line} is not a whole number here"
+                )),
+            }
+        }
+        let o = self.block(body, pass);
+        out.returns.extend(o.returns);
+        let mut ends = o.normal;
+        ends.extend(o.continues);
+        for mut end in ends {
+            // Every name the pass changed must still be of the kind it had: the head assumed so.
+            for n in &changes {
+                let kept = match (before.get(n), end.vars.get(n)) {
+                    (Some(SVal::Int(_)), Some(SVal::Int(_)))
+                    | (Some(SVal::Bool(_)), Some(SVal::Bool(_)))
+                    | (Some(SVal::Opaque(_)), _)
+                    | (None, _) => true,
+                    (Some(SVal::List { elem: was, .. }), Some(SVal::List { elem: is, .. })) => {
+                        *was == Elem::Any || *is == Elem::Int
+                    }
+                    _ => false,
+                };
+                if !kept {
+                    self.give_up(format!(
+                        "`{n}` changes its kind of value inside the loop on line {line}"
+                    ));
+                }
+            }
+            let next = counter.as_ref().and_then(|c| c.add_const(1));
+            self.bind_loop_var(&kind, &mut end, next.as_ref());
+            let guard = Self::in_pass(&kind, next.as_ref());
+            for l in &invariants {
+                let goal = self.invariant_at(&kind, l, &mut end, guard.as_ref());
+                self.owe_range(&end, l.2, line);
+                self.oblige(&mut end, GoalKind::InvKept, goal, l.1, l.2, line, None);
+            }
+            for (at_start, m) in &starts {
+                if let Some((now, side)) = self.amount(m.0, &mut end) {
+                    self.owe_range(&end, m.2, line);
+                    if let Some(less) = Form::lt(&now, at_start) {
+                        let goal = Form::and(vec![side, less]);
+                        self.oblige(&mut end, GoalKind::Decreases, goal, m.1, m.2, line, None);
+                    }
+                }
+            }
+        }
+        if matches!(kind, LoopKind::While { .. }) && measures.is_empty() && self.quiet == 0 {
+            self.unit.open_loops.push(line);
+        }
+        if invariants.is_empty()
+            && self.quiet == 0
+            && self.following.len() <= 1
+            && !self.unit.plain_loops.iter().any(|l| l.0 == line)
+        {
+            let counter = kind.var();
+            let names: Vec<String> = changes
+                .iter()
+                .filter(|n| Some(n.as_str()) != counter)
+                .cloned()
+                .collect();
+            self.unit.plain_loops.push((line, names));
+        }
+        // 6. After the loop: it ended at its head, or a `break` left it.
+        let mut after = vec![exit];
+        after.extend(o.breaks);
+        for mut s in after {
+            match (kind.var(), &saved_var) {
+                (Some(v), Some(old)) => {
+                    s.vars.insert(v.to_string(), old.clone());
+                }
+                (Some(v), None) => {
+                    s.vars.remove(v);
+                }
+                _ => {}
+            }
+            out.normal.push(s);
+        }
+    }
+
+    /// The state at the head of some pass: every name the loop changes holds an unknown
+    /// value of its kind, and the counter of a `for` loop is somewhere in its range.
+    fn loop_head(
+        &mut self,
+        kind: &LoopKind<'p>,
+        st: &State,
+        changes: &[String],
+        first: Option<&Lin>,
+    ) -> (State, Option<Lin>) {
+        let mut head = st.clone();
+        for n in changes {
+            if let Some(old) = head.vars.get(n).cloned() {
+                let v = self.havoc_like(&mut head, &old);
+                head.vars.insert(n.clone(), v);
+            }
+        }
+        let counter = first.map(|_| Lin::var(self.fresh()));
+        if let Some(c) = &counter {
+            let (from, to) = match kind {
+                LoopKind::Range { from, to, .. } => (from.clone(), to.clone()),
+                LoopKind::Each {
+                    list: Some((_, len, _)),
+                    ..
+                } => (Lin::konst(0), len.clone()),
+                LoopKind::Each { list: None, .. } | LoopKind::While { .. } => {
+                    (Lin::konst(0), Lin::konst(0))
+                }
+            };
+            // from <= c, and c <= to unless the loop never runs (then c == from).
+            if let (Some(lo), Some(hi), Some(same)) =
+                (Form::le(&from, c), Form::le(c, &to), Form::eq(c, &from))
+            {
+                head.pc.push(lo);
+                head.pc.push(Form::or(vec![hi, same]));
+            }
+        }
+        self.bind_loop_var(kind, &mut head, counter.as_ref());
+        (head, counter)
+    }
+
+    fn bind_loop_var(&mut self, kind: &LoopKind<'p>, st: &mut State, counter: Option<&Lin>) {
+        match kind {
+            LoopKind::Range { var, .. } => {
+                let v = match counter {
+                    Some(c) => SVal::Int(c.clone()),
+                    None => SVal::Int(self.fresh_int(st)),
+                };
+                st.vars.insert((*var).to_string(), v);
+            }
+            LoopKind::Each { var, list } => {
+                let v = match (list, counter) {
+                    (Some((id, _, elem)), Some(c)) => self.select(st, *id, *elem, c),
+                    _ => self.fresh_opaque(),
+                };
+                st.vars.insert((*var).to_string(), v);
+            }
+            LoopKind::While { .. } => {}
+        }
+    }
+
+    fn instantiate(&self, c: &Cand, st: &State) -> Option<Form> {
+        let mut sum = Lin::konst(c.k);
+        for (coef, term) in &c.terms {
+            let lin = match term {
+                Term::Fixed(l) => l.clone(),
+                Term::Name(n) => match st.vars.get(n) {
+                    Some(SVal::Int(l)) => l.clone(),
+                    _ => return None,
+                },
+            };
+            sum = sum.add_scaled(&lin, *coef)?;
+        }
+        Some(Form::Le(sum))
+    }
+
+    /// Facts about the whole numbers a loop changes that hold at the head of every pass,
+    /// found by trying a fixed set of shapes: every candidate that holds when the loop is
+    /// reached is assumed at the head, the body is followed once, and the candidates it does
+    /// not keep are dropped, until none is dropped (the "Houdini" scheme of Flanagan and
+    /// Leino). What is left is proved, not guessed: each one holds on entry and is kept by
+    /// every pass that starts with all of them.
+    fn infer(
+        &mut self,
+        kind: &LoopKind<'p>,
+        body: &'p [Stmt],
+        st: &State,
+        changes: &[String],
+        first: Option<&Lin>,
+        invariants: &[Line<'p>],
+    ) -> Vec<Cand> {
+        let mut moving: Vec<(String, Lin)> = Vec::new();
+        for n in changes {
+            if let Some(SVal::Int(l)) = st.vars.get(n) {
+                moving.push((n.clone(), l.clone()));
+            }
+        }
+        let counter_name = match kind {
+            LoopKind::Range { var, .. } => Some((*var).to_string()),
+            _ => None,
+        };
+        if let (Some(n), Some(f)) = (&counter_name, first) {
+            moving.retain(|(m, _)| m != n);
+            moving.push((n.clone(), f.clone()));
+        }
+        if moving.is_empty() || moving.len() > 6 {
+            return Vec::new();
+        }
+        // Values the loop leaves alone.
+        let mut fixed: Vec<Lin> = vec![Lin::konst(0), Lin::konst(1)];
+        let add_fixed = |l: Lin, fixed: &mut Vec<Lin>| {
+            if !fixed.contains(&l) && fixed.len() < 12 {
+                fixed.push(l);
+            }
+        };
+        match kind {
+            LoopKind::Range { from, to, .. } => {
+                add_fixed(from.clone(), &mut fixed);
+                add_fixed(to.clone(), &mut fixed);
+            }
+            LoopKind::Each {
+                list: Some((_, len, _)),
+                ..
+            } => add_fixed(len.clone(), &mut fixed),
+            _ => {}
+        }
+        let mut names: Vec<&String> = st.vars.keys().collect();
+        names.sort();
+        for n in names {
+            if changes.contains(n) || Some(n) == counter_name.as_ref() {
+                continue;
+            }
+            match &st.vars[n] {
+                SVal::Int(l) => add_fixed(l.clone(), &mut fixed),
+                SVal::List { len, .. } => add_fixed(len.clone(), &mut fixed),
+                _ => {}
+            }
+        }
+        for (_, at_entry) in &moving {
+            add_fixed(at_entry.clone(), &mut fixed);
+        }
+        let name = |n: &String| Term::Name(n.clone());
+        let fix = |l: &Lin| Term::Fixed(l.clone());
+        let mut cands: Vec<Cand> = Vec::new();
+        for (n, _) in &moving {
+            for f in &fixed {
+                for sign in [1i128, -1] {
+                    // n <= f  and  n >= f
+                    cands.push(Cand {
+                        terms: vec![(sign, name(n)), (-sign, fix(f))],
+                        k: 0,
+                    });
+                }
+            }
+        }
+        for (i, (a, a0)) in moving.iter().enumerate() {
+            for (b, b0) in moving.iter().skip(i + 1) {
+                for sign in [1i128, -1] {
+                    // a <= b, a >= b
+                    cands.push(Cand {
+                        terms: vec![(sign, name(a)), (-sign, name(b))],
+                        k: 0,
+                    });
+                    // a - a0 <= b - b0 and the reverse: the two move together.
+                    cands.push(Cand {
+                        terms: vec![
+                            (sign, name(a)),
+                            (-sign, fix(a0)),
+                            (-sign, name(b)),
+                            (sign, fix(b0)),
+                        ],
+                        k: 0,
+                    });
+                    // a - a0 <= -(b - b0) and the reverse: what one gains the other loses.
+                    cands.push(Cand {
+                        terms: vec![
+                            (sign, name(a)),
+                            (-sign, fix(a0)),
+                            (sign, name(b)),
+                            (-sign, fix(b0)),
+                        ],
+                        k: 0,
+                    });
+                }
+            }
+        }
+        cands.truncate(240);
+        self.quiet += 1;
+        let reserve = self.unit_budget / 3;
+        // Those that hold when the loop is reached.
+        let mut at_entry = st.clone();
+        self.bind_loop_var(kind, &mut at_entry, first);
+        let mut kept: Vec<Cand> = Vec::new();
+        for c in cands {
+            if self.solver_left < reserve {
+                break;
+            }
+            if let Some(f) = self.instantiate(&c, &at_entry) {
+                if self.holds(&at_entry, &f) {
+                    kept.push(c);
+                }
+            }
+        }
+        // Those that every pass keeps.
+        let mut settled = false;
+        for _round in 0..8 {
+            if kept.is_empty() || self.solver_left < reserve || self.steps_left < 500 {
+                break;
+            }
+            let (mut head, counter) = self.loop_head(kind, st, changes, first);
+            let guard = Self::in_pass(kind, counter.as_ref());
+            for l in invariants {
+                let c = self.invariant_at(kind, l, &mut head, guard.as_ref());
+                head.pc.push(c);
+            }
+            for c in &kept {
+                if let Some(f) = self.instantiate(c, &head) {
+                    head.pc.push(f);
+                }
+            }
+            match kind {
+                LoopKind::While { cond } => {
+                    let c = self.cond(cond, &mut head);
+                    head.pc.push(c);
+                }
+                _ => {
+                    if let Some(more) = guard {
+                        head.pc.push(more);
+                    }
+                }
+            }
+            let o = self.block(body, head);
+            let mut ends = o.normal;
+            ends.extend(o.continues);
+            let next = counter.as_ref().and_then(|c| c.add_const(1));
+            let before = kept.len();
+            for mut end in ends {
+                self.bind_loop_var(kind, &mut end, next.as_ref());
+                let mut still = Vec::with_capacity(kept.len());
+                for c in kept {
+                    let ok = match self.instantiate(&c, &end) {
+                        Some(f) => self.holds(&end, &f),
+                        None => false,
+                    };
+                    if ok {
+                        still.push(c);
+                    }
+                }
+                kept = still;
+            }
+            if kept.len() == before {
+                settled = true;
+                break;
+            }
+        }
+        self.quiet -= 1;
+        if settled {
+            kept
+        } else {
+            Vec::new()
+        }
+    }
+
+    // ----- expressions -----
+
+    /// A condition as a formula.
+    fn cond(&mut self, e: &'p Expr, st: &mut State) -> Form {
+        match self.eval(e, st) {
+            SVal::Bool(f) => f,
+            _ => {
+                self.may_fail();
+                self.fresh_bool(st)
+            }
+        }
+    }
+
+    /// Asks whether the numbers the line read last computes fit 64 bits where it is checked.
+    /// Nothing is assumed from it.
+    fn owe_range(&mut self, st: &State, decl_line: usize, line: usize) {
+        let goal = std::mem::replace(&mut self.line_range, Form::True);
+        if matches!(goal, Form::True) || self.quiet > 0 || self.following.len() > 1 {
+            return;
+        }
+        let status = match self.query(&st.pc, &goal) {
+            Sat::Unsat => GoalStatus::Proved,
+            _ => GoalStatus::Unknown,
+        };
+        self.record(GoalKind::LineFits, status, "", decl_line, line, None);
+    }
+
+    /// The amount of a `decreases` line, with what reading it needs. Read like a condition:
+    /// nothing is assumed, because a proved line may not be run.
+    fn amount(&mut self, e: &'p Expr, st: &mut State) -> Option<(Lin, Form)> {
+        let outer = self.side.replace(Vec::new());
+        let range_from = self.side_range.len();
+        let v = self.eval(e, st);
+        let side = std::mem::replace(&mut self.side, outer).unwrap_or_default();
+        self.line_range = Form::and(self.side_range.split_off(range_from));
+        match v {
+            SVal::Int(a) => Some((a, Form::and(side))),
+            _ => None,
+        }
+    }
+
+    /// The condition of a contract or loop line. What reading it needs (an index inside its
+    /// list, a divisor that is not zero) is part of the condition. `result` is the value an
+    /// `ensures` line calls `result`.
+    fn contract_cond(&mut self, e: &'p Expr, st: &mut State, result: Option<&SVal>) -> Form {
+        let saved = (st.vars.remove("result"), st.vars.remove("sonuç"));
+        if let Some(r) = result {
+            st.vars.insert("result".to_string(), r.clone());
+            st.vars.insert("sonuç".to_string(), r.clone());
+        }
+        let outer = self.side.replace(Vec::new());
+        let range_from = self.side_range.len();
+        let c = self.cond(e, st);
+        let side = std::mem::replace(&mut self.side, outer).unwrap_or_default();
+        self.line_range = Form::and(self.side_range.split_off(range_from));
+        st.vars.remove("result");
+        st.vars.remove("sonuç");
+        if let Some(v) = saved.0 {
+            st.vars.insert("result".to_string(), v);
+        }
+        if let Some(v) = saved.1 {
+            st.vars.insert("sonuç".to_string(), v);
+        }
+        let mut parts = side;
+        parts.push(c);
+        Form::and(parts)
+    }
+
+    /// Runs `inner` with `guard` assumed; what it adds to the path is kept only under the
+    /// guard.
+    fn guarded<T>(
+        &mut self,
+        st: &mut State,
+        guard: Form,
+        inner: impl FnOnce(&mut Self, &mut State) -> T,
+    ) -> T {
+        let n = st.pc.len();
+        st.pc.push(guard.clone());
+        let side_from = self.side.as_ref().map(Vec::len);
+        let range_from = self.side_range.len();
+        let catch_from = self.catches.last().map(|c| c.fails.len());
+        let result = inner(self, st);
+        let extras = st.pc.split_off(n + 1);
+        st.pc.pop();
+        if !extras.is_empty() {
+            st.pc.push(Form::or(vec![guard.not(), Form::and(extras)]));
+        }
+        // A side condition met under the guard is owed only where the guard holds, and a
+        // failure met under it happens only there.
+        if let (Some(from), Some(side)) = (side_from, &mut self.side) {
+            for s in side.iter_mut().skip(from) {
+                *s = Form::or(vec![guard.not(), s.clone()]);
+            }
+        }
+        for s in self.side_range.iter_mut().skip(range_from) {
+            *s = Form::or(vec![guard.not(), s.clone()]);
+        }
+        if let (Some(from), Some(c)) = (catch_from, self.catches.last_mut()) {
+            for f in c.fails.iter_mut().skip(from) {
+                *f = Form::and(vec![guard.clone(), f.clone()]);
+            }
+        }
+        result
+    }
+
+    fn eval(&mut self, e: &'p Expr, st: &mut State) -> SVal {
+        match e {
+            Expr::IntLit(n, _) => SVal::Int(Lin::konst(i128::from(*n))),
+            Expr::BoolLit(b, _) => SVal::Bool(if *b { Form::True } else { Form::False }),
+            Expr::FloatLit(..) | Expr::StrLit(..) | Expr::UnitLit(_) | Expr::QtyLit { .. } => {
+                self.fresh_opaque()
+            }
+            Expr::StrInterp(parts, _) => {
+                for p in parts {
+                    if let crate::ast::InterpPart::Expr(inner) = p {
+                        let _ = self.eval(inner, st);
+                    }
+                }
+                self.fresh_opaque()
+            }
+            Expr::Var(name, _) => match st.vars.get(name) {
+                Some(v) => v.clone(),
+                // A name of the script: it may hold anything, and something else next time.
+                None => self.fresh_opaque(),
+            },
+            Expr::Unary { op, expr, line } => {
+                let v = self.eval(expr, st);
+                match (op, v) {
+                    (UnaryOp::Neg, SVal::Int(l)) => {
+                        let zero = SVal::Int(Lin::konst(0));
+                        self.binary(BinOp::Sub, zero, SVal::Int(l), st, *line)
+                    }
+                    (UnaryOp::Not, SVal::Bool(f)) => SVal::Bool(f.not()),
+                    (UnaryOp::Not, _) => {
+                        self.may_fail();
+                        SVal::Bool(self.fresh_bool(st))
+                    }
+                    (UnaryOp::Neg, _) => {
+                        self.may_fail();
+                        self.fresh_opaque()
+                    }
+                }
+            }
+            Expr::Binary {
+                op: op @ (BinOp::And | BinOp::Or),
+                left,
+                right,
+                ..
+            } => {
+                let l = self.cond(left, st);
+                let guard = if *op == BinOp::And {
+                    l.clone()
+                } else {
+                    l.not()
+                };
+                let r = self.guarded(st, guard, |me, st| me.cond(right, st));
+                SVal::Bool(if *op == BinOp::And {
+                    Form::and(vec![l, r])
+                } else {
+                    Form::or(vec![l, r])
+                })
+            }
+            Expr::Binary {
+                op,
+                left,
+                right,
+                line,
+            } => {
+                let l = self.eval(left, st);
+                let r = self.eval(right, st);
+                self.binary(*op, l, r, st, *line)
+            }
+            Expr::Cond {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                let c = self.cond(cond, st);
+                let a = self.guarded(st, c.clone(), |me, st| me.eval(then_expr, st));
+                let b = self.guarded(st, c.not(), |me, st| me.eval(else_expr, st));
+                self.choose(st, &c, a, b)
+            }
+            Expr::Call { name, args, line } => self.call(name, args, *line, st),
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+                line,
+            } => self.method(target, method, args, *line, st),
+            Expr::Index {
+                target,
+                index,
+                line,
+            } => {
+                if let Expr::Range { start, end, .. } = &**index {
+                    let _ = self.eval(target, st);
+                    let _ = self.eval(start, st);
+                    let _ = self.eval(end, st);
+                    self.may_fail();
+                    return self.fresh_list(st, Elem::Any);
+                }
+                let t = self.eval(target, st);
+                let i = self.eval(index, st);
+                match (t, i) {
+                    (SVal::List { id, len, elem }, SVal::Int(i)) => {
+                        let at = self.list_index(st, &len, &i, *line);
+                        self.select(st, id, elem, &at)
+                    }
+                    _ => {
+                        self.may_fail();
+                        self.fresh_opaque()
+                    }
+                }
+            }
+            Expr::ListLit(items, _) => {
+                let vals: Vec<SVal> = items.iter().map(|i| self.eval(i, st)).collect();
+                let elem = if !vals.is_empty() && vals.iter().all(|v| matches!(v, SVal::Int(_))) {
+                    Elem::Int
+                } else {
+                    Elem::Any
+                };
+                let id = self.next_list;
+                self.next_list += 1;
+                if vals.len() <= 16 {
+                    for (k, v) in vals.iter().enumerate() {
+                        let slot = self.app(st, Sym::Sel(id), vec![Lin::konst(k as i128)]);
+                        self.tie(st, slot, v, elem);
+                    }
+                }
+                SVal::List {
+                    id,
+                    len: Lin::konst(vals.len() as i128),
+                    elem,
+                }
+            }
+            Expr::ListComp {
+                item,
+                vars,
+                iter,
+                cond: None,
+                line,
+            } if self.side.is_none()
+                && matches!(&**iter, Expr::Range { .. })
+                && vars.len() == 1
+                && plain_int(item, &vars[0], st) =>
+            {
+                // `[item for i in a..b]` with plain arithmetic as the item: a list of whole
+                // numbers, as long as the range. Nothing in it can fail; a number that
+                // leaves 64 bits stops the program.
+                let Expr::Range { start, end, .. } = &**iter else {
+                    return self.fresh_opaque();
+                };
+                let (from, to) = (self.eval(start, st), self.eval(end, st));
+                let out = self.fresh_list(st, Elem::Int);
+                match (&from, &to, &out) {
+                    (SVal::Int(a), SVal::Int(b), SVal::List { len, .. }) => {
+                        let zero = Lin::konst(0);
+                        if let Some(span) = b.sub(a) {
+                            let parts = (
+                                Form::le(&span, &zero),
+                                Form::eq(len, &zero),
+                                Form::le(&zero, &span),
+                                Form::eq(len, &span),
+                            );
+                            if let (Some(none), Some(empty), Some(some), Some(full)) = parts {
+                                st.pc.push(Form::or(vec![
+                                    Form::and(vec![none, empty]),
+                                    Form::and(vec![some, full]),
+                                ]));
+                            }
+                        }
+                    }
+                    _ => self.may_fail(),
+                }
+                if self.overflow_goals
+                    && self.quiet == 0
+                    && !matches!(&**item, Expr::IntLit(..) | Expr::Var(..))
+                {
+                    self.record(GoalKind::Overflow, GoalStatus::Unknown, "", 0, *line, None);
+                }
+                out
+            }
+            Expr::ListComp { iter, .. } => {
+                // The item and the filter are not followed: whatever they call may fail or
+                // change what it is given.
+                let len = match &**iter {
+                    Expr::Range { .. } => None,
+                    other => match self.eval(other, st) {
+                        SVal::List { len, .. } => Some(len),
+                        _ => None,
+                    },
+                };
+                self.forget_mentions(e, st);
+                self.may_fail();
+                let out = self.fresh_list(st, Elem::Any);
+                if let (Some(len), SVal::List { len: n, .. }) = (len, &out) {
+                    if let Some(f) = Form::le(n, &len) {
+                        st.pc.push(f);
+                    }
+                }
+                out
+            }
+            Expr::Print { args, .. } => {
+                for a in args {
+                    let _ = self.eval(a, st);
+                }
+                self.fresh_opaque()
+            }
+            Expr::Secret { expr, .. } => {
+                let _ = self.eval(expr, st);
+                self.fresh_opaque()
+            }
+            Expr::MapLit(entries, _) => {
+                for (k, v) in entries {
+                    let _ = self.eval(k, st);
+                    let _ = self.eval(v, st);
+                }
+                self.fresh_opaque()
+            }
+            Expr::Range { start, end, .. } => {
+                let _ = self.eval(start, st);
+                let _ = self.eval(end, st);
+                self.fresh_opaque()
+            }
+            Expr::FieldAccess { target, .. } => {
+                let _ = self.eval(target, st);
+                self.may_fail();
+                self.fresh_opaque()
+            }
+            Expr::ModelInit { fields, .. } => {
+                for (_, v) in fields {
+                    let _ = self.eval(v, st);
+                }
+                self.fresh_opaque()
+            }
+        }
+    }
+
+    /// Every list, map or record named in `e` may have been changed by what `e` calls.
+    fn forget_mentions(&mut self, e: &Expr, st: &mut State) {
+        let mut calls = false;
+        let mut names = Vec::new();
+        visit(e, &mut |e| match e {
+            Expr::Call { name, .. } => {
+                if !PURE_CALLS.contains(&name.as_str()) && !KNOWN_CALLS.contains(&name.as_str()) {
+                    calls = true;
+                }
+            }
+            Expr::MethodCall { method, .. } => {
+                if !PURE_METHODS.contains(&method.as_str()) {
+                    calls = true;
+                }
+            }
+            Expr::Var(n, _) => names.push(n.clone()),
+            _ => {}
+        });
+        if calls {
+            for n in names {
+                if matches!(st.vars.get(&n), Some(SVal::List { .. } | SVal::Opaque(_))) {
+                    self.changed(st, &n);
+                }
+            }
+        }
+    }
+
+    /// `a` where `c` holds, `b` where it does not.
+    fn choose(&mut self, st: &mut State, c: &Form, a: SVal, b: SVal) -> SVal {
+        let either = |st: &mut State, fa: Option<Form>, fb: Option<Form>| {
+            if let (Some(fa), Some(fb)) = (fa, fb) {
+                st.pc.push(Form::or(vec![
+                    Form::and(vec![c.clone(), fa]),
+                    Form::and(vec![c.not(), fb]),
+                ]));
+                true
+            } else {
+                false
+            }
+        };
+        match (a, b) {
+            (SVal::Int(a), SVal::Int(b)) => {
+                if a == b {
+                    return SVal::Int(a);
+                }
+                let m = Lin::var(self.fresh());
+                if either(st, Form::eq(&m, &a), Form::eq(&m, &b)) {
+                    SVal::Int(m)
+                } else {
+                    SVal::Int(self.fresh_int(st))
+                }
+            }
+            (SVal::Bool(a), SVal::Bool(b)) => SVal::Bool(Form::or(vec![
+                Form::and(vec![c.clone(), a]),
+                Form::and(vec![c.not(), b]),
+            ])),
+            (SVal::Opaque(a), SVal::Opaque(b)) => {
+                let m = self.fresh();
+                either(
+                    st,
+                    Form::eq(&Lin::var(m), &Lin::var(a)),
+                    Form::eq(&Lin::var(m), &Lin::var(b)),
+                );
+                SVal::Opaque(m)
+            }
+            (
+                SVal::List {
+                    id: i1,
+                    len: l1,
+                    elem: e1,
+                },
+                SVal::List {
+                    id: i2,
+                    len: l2,
+                    elem: e2,
+                },
+            ) => {
+                if i1 == i2 && l1 == l2 {
+                    return SVal::List {
+                        id: i1,
+                        len: l1,
+                        elem: e1,
+                    };
+                }
+                let elem = if e1 == e2 { e1 } else { Elem::Any };
+                let out = self.fresh_list(st, elem);
+                if let SVal::List { len: m, .. } = &out {
+                    either(st, Form::eq(m, &l1), Form::eq(m, &l2));
+                }
+                out
+            }
+            _ => self.fresh_opaque(),
+        }
+    }
+
+    /// The number that stands for a value in [`Sym::Same`].
+    fn code(v: &SVal) -> Option<Lin> {
+        match v {
+            SVal::Int(l) => Some(l.clone()),
+            SVal::Opaque(c) => Some(Lin::var(*c)),
+            _ => None,
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, l: SVal, r: SVal, st: &mut State, line: usize) -> SVal {
+        match (op, &l, &r) {
+            (BinOp::Add | BinOp::Sub, SVal::Int(a), SVal::Int(b)) => {
+                let sum = if op == BinOp::Add { a.add(b) } else { a.sub(b) };
+                match sum {
+                    Some(s) => self.in_range(st, s, line),
+                    None => SVal::Int(self.fresh_int(st)),
+                }
+            }
+            (BinOp::Mul, SVal::Int(a), SVal::Int(b)) => {
+                let product = match (a.as_const(), b.as_const()) {
+                    (Some(c), _) => b.scale(c),
+                    (_, Some(c)) => a.scale(c),
+                    _ => self.product(st, a, b),
+                };
+                match product {
+                    Some(p) => self.in_range(st, p, line),
+                    None => SVal::Int(self.fresh_int(st)),
+                }
+            }
+            (BinOp::Div | BinOp::Rem, SVal::Int(a), SVal::Int(b)) => {
+                self.divide(op == BinOp::Rem, a, b, st, line)
+            }
+            (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, SVal::Int(a), SVal::Int(b)) => {
+                let f = match op {
+                    BinOp::Lt => Form::lt(a, b),
+                    BinOp::Le => Form::le(a, b),
+                    BinOp::Gt => Form::lt(b, a),
+                    _ => Form::le(b, a),
+                };
+                SVal::Bool(f.unwrap_or_else(|| self.fresh_bool(st)))
+            }
+            (BinOp::Eq | BinOp::Ne, SVal::Int(a), SVal::Int(b)) => {
+                let f = Form::eq(a, b).unwrap_or_else(|| self.fresh_bool(st));
+                SVal::Bool(if op == BinOp::Eq { f } else { f.not() })
+            }
+            (BinOp::Eq | BinOp::Ne, SVal::Bool(a), SVal::Bool(b)) => {
+                let same = Form::or(vec![
+                    Form::and(vec![a.clone(), b.clone()]),
+                    Form::and(vec![a.not(), b.not()]),
+                ]);
+                SVal::Bool(if op == BinOp::Eq { same } else { same.not() })
+            }
+            (BinOp::Eq | BinOp::Ne, _, _) => {
+                // Values that are only names: the same two names compare the same way every
+                // time, and nothing more is known (a float may differ from itself).
+                let f = match (Self::code(&l), Self::code(&r)) {
+                    (Some(a), Some(b)) => {
+                        let v = self.app(st, Sym::Same, vec![a, b]);
+                        Self::zero_or_one(st, v);
+                        Self::is_one(v)
+                    }
+                    _ => self.fresh_bool(st),
+                };
+                SVal::Bool(if op == BinOp::Eq { f } else { f.not() })
+            }
+            (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, _, _) => {
+                self.may_fail();
+                SVal::Bool(self.fresh_bool(st))
+            }
+            (BinOp::And | BinOp::Or, _, _) => SVal::Bool(self.fresh_bool(st)),
+            (
+                BinOp::Add,
+                SVal::List {
+                    len: a, elem: e1, ..
+                },
+                SVal::List {
+                    len: b, elem: e2, ..
+                },
+            ) => {
+                let elem = if e1 == e2 { *e1 } else { Elem::Any };
+                let sum = a.add(b);
+                let out = self.fresh_list(st, elem);
+                if let (SVal::List { len, .. }, Some(sum)) = (&out, sum) {
+                    if let Some(f) = Form::eq(len, &sum) {
+                        st.pc.push(f);
+                    }
+                }
+                out
+            }
+            _ => {
+                self.may_fail();
+                self.fresh_opaque()
+            }
+        }
+    }
+
+    /// `a * b` multiplied out: every product of two unknowns becomes one unknown of its own
+    /// (the same one for the same two), so `i * (i + 1)` and `(i + 1) * (i + 2)` are told
+    /// apart by sums the solver knows, and a square is known not to be negative.
+    fn product(&mut self, st: &mut State, a: &Lin, b: &Lin) -> Option<Lin> {
+        if a.terms.len() * b.terms.len() > 16 {
+            let (x, y) = if a <= b { (a, b) } else { (b, a) };
+            let v = self.app(st, Sym::Mul, vec![x.clone(), y.clone()]);
+            return Some(Lin::var(v));
+        }
+        // (sum(ai*xi) + ka) * (sum(bj*yj) + kb)
+        let mut out = Lin::konst(a.k.checked_mul(b.k)?);
+        out = out.add_scaled(
+            &Lin {
+                terms: a.terms.clone(),
+                k: 0,
+            },
+            b.k,
+        )?;
+        out = out.add_scaled(
+            &Lin {
+                terms: b.terms.clone(),
+                k: 0,
+            },
+            a.k,
+        )?;
+        for &(x, ca) in &a.terms {
+            for &(y, cb) in &b.terms {
+                let (lo, hi) = if x <= y { (x, y) } else { (y, x) };
+                let known = st
+                    .apps
+                    .iter()
+                    .any(|(s, args, _)| *s == Sym::Mul && args[..] == [Lin::var(lo), Lin::var(hi)]);
+                let m = self.app(st, Sym::Mul, vec![Lin::var(lo), Lin::var(hi)]);
+                if !known {
+                    self.product_facts(st, lo, hi, m);
+                }
+                out = out.add_scaled(&Lin::var(m), ca.checked_mul(cb)?)?;
+            }
+        }
+        Some(out)
+    }
+
+    /// What is known of `m = x * y` whatever the two are: its sign follows theirs, and it is
+    /// no closer to zero than either unless one of them is zero.
+    fn product_facts(&mut self, st: &mut State, x: Var, y: Var, m: Var) {
+        let (x, y, m, zero) = (Lin::var(x), Lin::var(y), Lin::var(m), Lin::konst(0));
+        let mut push = |when: Vec<Option<Form>>, then: Vec<Option<Form>>| {
+            let mut parts = Vec::new();
+            for w in when {
+                match w {
+                    Some(w) => parts.push(w.not()),
+                    None => return,
+                }
+            }
+            let mut all = Vec::new();
+            for t in then {
+                match t {
+                    Some(t) => all.push(t),
+                    None => return,
+                }
+            }
+            parts.push(Form::and(all));
+            st.pc.push(Form::or(parts));
+        };
+        if x == y {
+            // A square: not negative, and at least as far from zero as its root.
+            let neg = x.neg();
+            push(
+                vec![],
+                vec![
+                    Form::le(&zero, &m),
+                    Form::le(&x, &m),
+                    neg.as_ref().and_then(|n| Form::le(n, &m)),
+                ],
+            );
+            return;
+        }
+        let one = Lin::konst(1);
+        push(
+            vec![Form::le(&zero, &x), Form::le(&zero, &y)],
+            vec![Form::le(&zero, &m)],
+        );
+        push(
+            vec![Form::le(&x, &zero), Form::le(&y, &zero)],
+            vec![Form::le(&zero, &m)],
+        );
+        push(
+            vec![Form::le(&zero, &x), Form::le(&y, &zero)],
+            vec![Form::le(&m, &zero)],
+        );
+        push(
+            vec![Form::le(&x, &zero), Form::le(&zero, &y)],
+            vec![Form::le(&m, &zero)],
+        );
+        push(
+            vec![Form::le(&one, &x), Form::le(&one, &y)],
+            vec![Form::le(&x, &m), Form::le(&y, &m)],
+        );
+    }
+
+    /// A whole number that has just been computed: it fits 64 bits, or the program stopped.
+    fn in_range(&mut self, st: &mut State, value: Lin, line: usize) -> SVal {
+        if let Some(k) = value.as_const() {
+            if (I64_MIN..=I64_MAX).contains(&k) {
+                return SVal::Int(value);
+            }
+        }
+        if let (Some(lo), Some(hi)) = (
+            Form::le(&Lin::konst(I64_MIN), &value),
+            Form::le(&value, &Lin::konst(I64_MAX)),
+        ) {
+            let fits = Form::and(vec![lo, hi]);
+            self.oblige(st, GoalKind::Overflow, fits, "", 0, line, None);
+        }
+        SVal::Int(value)
+    }
+
+    /// `a / b` or `a % b` on whole numbers: the quotient is cut toward zero and the
+    /// remainder has the sign of `a`.
+    fn divide(&mut self, rem: bool, a: &Lin, b: &Lin, st: &mut State, line: usize) -> SVal {
+        let nonzero = match b.as_const() {
+            Some(0) => Form::False,
+            Some(_) => Form::True,
+            None => Form::Ne(b.clone()),
+        };
+        self.oblige(st, GoalKind::DivZero, nonzero, "", 0, line, None);
+        if let (Some(x), Some(y)) = (a.as_const(), b.as_const()) {
+            if y != 0 && !(x == I64_MIN && y == -1) {
+                let v = if rem { x % y } else { x / y };
+                return SVal::Int(Lin::konst(v));
+            }
+        }
+        if rem && b.as_const().is_none_or(|c| c == -1) {
+            // The smallest number has no remainder by -1 either: the run stops there.
+            let lowest = a.add_const(-I64_MIN).map(Form::Ne);
+            let minus_one = b.add_const(1).map(Form::Ne);
+            let fits = match (lowest, minus_one) {
+                (Some(x), Some(y)) => Form::or(vec![x, y]),
+                _ => Form::False,
+            };
+            self.oblige(st, GoalKind::Overflow, fits, "", 0, line, None);
+        }
+        let zero = Lin::konst(0);
+        if let Some(c) = b.as_const().filter(|c| *c != 0 && c.abs() < (1 << 40)) {
+            // a == c*q + r, with r between 0 and |c|-1 on the side of a's sign.
+            let q = Lin::var(self.fresh());
+            let r = Lin::var(self.fresh());
+            let m = c.abs() - 1;
+            let whole = q
+                .scale(c)
+                .and_then(|cq| cq.add(&r))
+                .and_then(|s| Form::eq(a, &s));
+            let pos = (
+                Form::le(&zero, a),
+                Form::le(&zero, &r),
+                Form::le(&r, &Lin::konst(m)),
+            );
+            let neg = (
+                Form::lt(a, &zero),
+                Form::le(&r, &zero),
+                Form::le(&Lin::konst(-m), &r),
+            );
+            if let (Some(w), (Some(p1), Some(p2), Some(p3)), (Some(n1), Some(n2), Some(n3))) =
+                (whole, pos, neg)
+            {
+                st.pc.push(w);
+                st.pc.push(Form::or(vec![
+                    Form::and(vec![p1, p2, p3]),
+                    Form::and(vec![n1, n2, n3]),
+                ]));
+            }
+            if rem {
+                return SVal::Int(r);
+            }
+            return if c == -1 {
+                self.in_range(st, q, line)
+            } else {
+                SVal::Int(q)
+            };
+        }
+        let sym = if rem { Sym::Rem } else { Sym::Div };
+        let v = Lin::var(self.app(st, sym, vec![a.clone(), b.clone()]));
+        // What holds whatever the divisor: the result is no further from zero than `a`; the
+        // remainder is on a's side of zero and closer to it than `b`; the quotient of two
+        // numbers that are not negative is not negative.
+        let mut facts = Vec::new();
+        let imply = |when: Option<Form>, then: Vec<Option<Form>>, facts: &mut Vec<Form>| {
+            let Some(when) = when else { return };
+            let mut all = Vec::new();
+            for t in then {
+                match t {
+                    Some(t) => all.push(t),
+                    None => return,
+                }
+            }
+            facts.push(Form::or(vec![when.not(), Form::and(all)]));
+        };
+        let neg_a = a.neg();
+        imply(
+            Form::le(&zero, a),
+            vec![
+                neg_a.as_ref().and_then(|na| Form::le(na, &v)),
+                Form::le(&v, a),
+            ],
+            &mut facts,
+        );
+        imply(
+            Form::le(a, &zero),
+            vec![
+                Form::le(a, &v),
+                neg_a.as_ref().and_then(|na| Form::le(&v, na)),
+            ],
+            &mut facts,
+        );
+        if rem {
+            let neg_b = b.neg();
+            imply(Form::le(&zero, a), vec![Form::le(&zero, &v)], &mut facts);
+            imply(Form::le(a, &zero), vec![Form::le(&v, &zero)], &mut facts);
+            imply(
+                Form::lt(&zero, b),
+                vec![
+                    Form::lt(&v, b),
+                    neg_b.as_ref().and_then(|nb| Form::lt(nb, &v)),
+                ],
+                &mut facts,
+            );
+            imply(
+                Form::lt(b, &zero),
+                vec![
+                    neg_b.as_ref().and_then(|nb| Form::lt(&v, nb)),
+                    Form::lt(b, &v),
+                ],
+                &mut facts,
+            );
+        } else {
+            let both = match (Form::le(&zero, a), Form::lt(&zero, b)) {
+                (Some(x), Some(y)) => Some(Form::and(vec![x, y])),
+                _ => None,
+            };
+            imply(both, vec![Form::le(&zero, &v)], &mut facts);
+        }
+        st.pc.extend(facts);
+        if rem {
+            SVal::Int(v)
+        } else {
+            // The smallest number divided by -1 does not fit.
+            self.in_range(st, v, line)
+        }
+    }
+
+    fn call(&mut self, name: &'p str, args: &'p [Expr], line: usize, st: &mut State) -> SVal {
+        let user = self.fns.contains_key(name);
+        match (name, args) {
+            ("old" | "eski", [inner]) if !user && !self.entry.is_empty() => {
+                // The value on entry: read with the names as they were then.
+                let entry = self.entry.last().cloned().unwrap_or_default();
+                let now = std::mem::replace(&mut st.vars, entry);
+                self.quiet += 1;
+                let v = self.eval(inner, st);
+                self.quiet -= 1;
+                st.vars = now;
+                return v;
+            }
+            ("len", [x]) if !user => {
+                return match self.eval(x, st) {
+                    SVal::List { len, .. } => SVal::Int(len),
+                    SVal::Opaque(c) => {
+                        self.may_fail();
+                        let v = Lin::var(self.app(st, Sym::Len, vec![Lin::var(c)]));
+                        if let (Some(lo), Some(hi)) = (
+                            Form::le(&Lin::konst(0), &v),
+                            Form::le(&v, &Lin::konst(MAX_LEN)),
+                        ) {
+                            st.pc.push(lo);
+                            st.pc.push(hi);
+                        }
+                        SVal::Int(v)
+                    }
+                    _ => {
+                        self.may_fail();
+                        self.fresh_opaque()
+                    }
+                };
+            }
+            ("abs", [x]) if !user => {
+                return match self.eval(x, st) {
+                    SVal::Int(a) => {
+                        let zero = Lin::konst(0);
+                        let nonneg = Form::le(&zero, &a).unwrap_or(Form::True);
+                        let negated = self.guarded(st, nonneg.not(), |me, st| {
+                            me.binary(BinOp::Sub, SVal::Int(zero), SVal::Int(a.clone()), st, line)
+                        });
+                        self.choose(st, &nonneg, SVal::Int(a), negated)
+                    }
+                    _ => {
+                        self.may_fail();
+                        self.fresh_opaque()
+                    }
+                };
+            }
+            ("min" | "max", _) if !user && args.len() >= 2 => {
+                let vals: Vec<SVal> = args.iter().map(|a| self.eval(a, st)).collect();
+                let mut lins = Vec::new();
+                for v in &vals {
+                    match v {
+                        SVal::Int(l) => lins.push(l.clone()),
+                        _ => {
+                            self.may_fail();
+                            return self.fresh_opaque();
+                        }
+                    }
+                }
+                let m = Lin::var(self.fresh());
+                let mut one_of = Vec::new();
+                for l in &lins {
+                    let bound = if name == "min" {
+                        Form::le(&m, l)
+                    } else {
+                        Form::le(l, &m)
+                    };
+                    if let (Some(b), Some(e)) = (bound, Form::eq(&m, l)) {
+                        st.pc.push(b);
+                        one_of.push(e);
+                    }
+                }
+                st.pc.push(Form::or(one_of));
+                return SVal::Int(m);
+            }
+            ("int", [x]) if !user => {
+                return match self.eval(x, st) {
+                    SVal::Int(l) => SVal::Int(l),
+                    _ => {
+                        self.may_fail();
+                        SVal::Int(self.fresh_int(st))
+                    }
+                };
+            }
+            _ => {}
+        }
+        let vals: Vec<SVal> = args.iter().map(|a| self.eval(a, st)).collect();
+        let Some(&callee) = self.fns.get(name) else {
+            self.may_fail();
+            if PURE_CALLS.contains(&name) {
+                return match name {
+                    "sorted" | "reversed" => match vals.first() {
+                        Some(SVal::List { len, elem, .. }) => {
+                            let (len, elem) = (len.clone(), *elem);
+                            let out = self.fresh_list(st, elem);
+                            if let SVal::List { len: n, .. } = &out {
+                                if let Some(f) = Form::eq(n, &len) {
+                                    st.pc.push(f);
+                                }
+                            }
+                            out
+                        }
+                        _ => self.fresh_opaque(),
+                    },
+                    "even" | "odd" | "contains" | "any" | "all" | "starts_with" | "ends_with"
+                    | "has" => SVal::Bool(self.fresh_bool(st)),
+                    _ => self.fresh_opaque(),
+                };
+            }
+            // Something this file does not know: it may change what it is given.
+            for a in args {
+                if let Some(root) = root_name(a) {
+                    if matches!(st.vars.get(root), Some(SVal::List { .. } | SVal::Opaque(_))) {
+                        self.changed(st, root);
+                    }
+                }
+            }
+            return self.fresh_opaque();
+        };
+        let lines = self.lines_of(name);
+        let has_lines = !lines.requires.is_empty() || !lines.ensures.is_empty();
+        let lifted = name.starts_with("__else_");
+        let active = self.following.iter().any(|f| f == name);
+        if callee.params.len() != vals.len() {
+            self.may_fail();
+            return self.fresh_opaque();
+        }
+        if self.quiet == 0 {
+            let fits = callee
+                .params
+                .iter()
+                .zip(&vals)
+                .all(|(p, v)| p.ty.as_ref().is_none_or(|t| kind_matches(t, v)));
+            let status = if fits && self.side.is_none() {
+                GoalStatus::Proved
+            } else {
+                GoalStatus::Unknown
+            };
+            self.record(GoalKind::ArgKinds, status, "", 0, line, Some(name));
+        }
+        if !has_lines && !active && self.following.len() < INLINE_DEPTH + usize::from(lifted) + 1 {
+            return self.follow(callee, args, vals, st);
+        }
+        // Not followed: the caller owes the `requires` lines and gets the `ensures` lines.
+        if self.quiet == 0 && (!has_lines || active) {
+            self.unit.calls_unknown = true;
+        }
+        // The body of the called function is not read here: it may stop with an error of
+        // its own unless its own analysis has ruled that out.
+        if !self.error_free.contains(name) {
+            self.may_fail();
+            if self.quiet == 0 {
+                self.unit.waits_on.insert(name.to_string());
+            }
+        }
+        let mut frame: HashMap<String, SVal> = HashMap::new();
+        for (p, v) in callee.params.iter().zip(&vals) {
+            frame.insert(p.name.clone(), v.clone());
+        }
+        let caller = std::mem::replace(&mut st.vars, frame);
+        let caller_shared = std::mem::take(&mut st.shared);
+        for (cond, text, decl) in &lines.requires {
+            let goal = self.contract_cond(cond, st, None);
+            self.owe_range(st, *decl, line);
+            self.oblige(st, GoalKind::Requires, goal, text, *decl, line, Some(name));
+        }
+        let entry = st.vars.clone();
+        // What the callee may change is unknown after the call.
+        let flags = self.mutates.get(name).cloned().unwrap_or_default();
+        let mut changed_args = Vec::new();
+        for (i, p) in callee.params.iter().enumerate() {
+            if flags.get(i).copied().unwrap_or(true) {
+                if let Some(old) = st.vars.get(&p.name).cloned() {
+                    if matches!(old, SVal::List { .. } | SVal::Opaque(_)) {
+                        let v = self.havoc_like(st, &old);
+                        st.vars.insert(p.name.clone(), v.clone());
+                        changed_args.push((i, v));
+                    }
+                }
+            }
+        }
+        let result = self.result_of(callee, st);
+        // An `ensures` line speaks of the parameters as they are at the `return`: a
+        // function that assigns to one of them is not read here.
+        let mut reassigned = HashSet::new();
+        assigned(&callee.body, &mut reassigned);
+        if !callee.params.iter().any(|p| reassigned.contains(&p.name)) {
+            self.entry.push(entry);
+            self.quiet += 1;
+            for (cond, _, _) in &lines.ensures {
+                let c = self.contract_cond(cond, st, Some(&result));
+                st.pc.push(c);
+            }
+            self.quiet -= 1;
+            self.entry.pop();
+        }
+        st.vars = caller;
+        st.shared = caller_shared;
+        for (i, v) in changed_args {
+            if let Some(root) = root_name(&args[i]) {
+                if matches!(args[i], Expr::Var(..)) {
+                    st.vars.insert(root.to_string(), v);
+                    self.shared_changed(st, root);
+                } else {
+                    self.changed(st, root);
+                }
+            }
+        }
+        result
+    }
+
+    /// The value a call of `callee` gives, as far as its declared or seen kind tells.
+    fn result_of(&mut self, callee: &'p FnDecl, st: &mut State) -> SVal {
+        let kind = match &callee.return_type {
+            Some(t) => Some(t.clone()),
+            None => self.seen_kind(callee),
+        };
+        match kind {
+            Some(TypeAnn::Int64) => SVal::Int(self.fresh_int(st)),
+            Some(TypeAnn::Bool) => SVal::Bool(self.fresh_bool(st)),
+            Some(TypeAnn::List) => self.fresh_list(st, Elem::Any),
+            Some(TypeAnn::ListOf(inner)) => {
+                let elem = if *inner == TypeAnn::Int64 {
+                    Elem::Int
+                } else {
+                    Elem::Any
+                };
+                self.fresh_list(st, elem)
+            }
+            _ => self.fresh_opaque(),
+        }
+    }
+
+    /// The kind of value every `return` of `f` gives, found by following `f` once with
+    /// nothing asked.
+    fn seen_kind(&mut self, f: &'p FnDecl) -> Option<TypeAnn> {
+        if let Some(k) = self.ret_kinds.get(&f.name) {
+            return k.clone();
+        }
+        self.ret_kinds.insert(f.name.clone(), None);
+        if self.following.len() > INLINE_DEPTH + 2 {
+            return None;
+        }
+        let mut st = State::empty();
+        for p in &f.params {
+            let (v, _, _) = self.param(&mut st, p.ty.as_ref());
+            st.vars.insert(p.name.clone(), v);
+        }
+        self.quiet += 1;
+        self.following.push(f.name.clone());
+        let (_, body) = split_lines(&f.body);
+        let saved_catches = std::mem::take(&mut self.catches);
+        let saved_side = self.side.take();
+        self.entry.push(st.vars.clone());
+        let out = self.block(body, st);
+        self.entry.pop();
+        self.side = saved_side;
+        self.catches = saved_catches;
+        self.following.pop();
+        self.quiet -= 1;
+        let mut kind: Option<TypeAnn> = None;
+        let mut agree = !out.returns.is_empty() && out.normal.is_empty();
+        for (_, v, _) in &out.returns {
+            let k = match v {
+                SVal::Int(_) => TypeAnn::Int64,
+                SVal::Bool(_) => TypeAnn::Bool,
+                SVal::List {
+                    elem: Elem::Int, ..
+                } => TypeAnn::ListOf(Box::new(TypeAnn::Int64)),
+                SVal::List { .. } => TypeAnn::List,
+                SVal::Opaque(_) => {
+                    agree = false;
+                    break;
+                }
+            };
+            match &kind {
+                None => kind = Some(k),
+                Some(seen) if *seen == k => {}
+                Some(_) => agree = false,
+            }
+        }
+        let kind = if agree { kind } else { None };
+        self.ret_kinds.insert(f.name.clone(), kind.clone());
+        kind
+    }
+
+    /// Follows a function without contract lines: its body is read with the arguments, and
+    /// its `return`s are merged into one value.
+    fn follow(
+        &mut self,
+        callee: &'p FnDecl,
+        args: &'p [Expr],
+        vals: Vec<SVal>,
+        st: &mut State,
+    ) -> SVal {
+        const RESULT: &str = "\u{0}result";
+        let mut frame: HashMap<String, SVal> = HashMap::new();
+        let mut shared = Vec::new();
+        for (p, v) in callee.params.iter().zip(&vals) {
+            if matches!(v, SVal::List { .. } | SVal::Opaque(_)) {
+                shared.push(p.name.clone());
+            }
+            frame.insert(p.name.clone(), v.clone());
+        }
+        let caller = std::mem::replace(&mut st.vars, frame);
+        let caller_shared = std::mem::replace(&mut st.shared, shared);
+        let base = st.pc.len();
+        let inner = std::mem::replace(st, State::empty());
+        self.following.push(callee.name.clone());
+        self.entry.push(inner.vars.clone());
+        let (_, body) = split_lines(&callee.body);
+        let out = self.block(body, inner);
+        self.entry.pop();
+        self.following.pop();
+        let mut ends: Vec<State> = Vec::new();
+        for (mut s, v, _) in out.returns {
+            s.vars.clear();
+            s.vars.insert(RESULT.to_string(), v);
+            ends.push(s);
+        }
+        for mut s in out.normal {
+            let unit = self.fresh_opaque();
+            s.vars.clear();
+            s.vars.insert(RESULT.to_string(), unit);
+            ends.push(s);
+        }
+        let Some(mut merged) = self.merge(base, ends) else {
+            // No path comes back: nothing after the call runs.
+            *st = State {
+                vars: caller,
+                pc: Pc::of(vec![Form::False]),
+                apps: Vec::new(),
+                shared: caller_shared,
+            };
+            return self.fresh_opaque();
+        };
+        let result = match merged.vars.remove(RESULT) {
+            Some(v) => v,
+            None => self.fresh_opaque(),
+        };
+        merged.vars = caller;
+        merged.shared = caller_shared;
+        *st = merged;
+        // What the callee may have changed in place.
+        let flags = self
+            .mutates
+            .get(callee.name.as_str())
+            .cloned()
+            .unwrap_or_default();
+        for (i, a) in args.iter().enumerate() {
+            if flags.get(i).copied().unwrap_or(true) {
+                if let Some(root) = root_name(a) {
+                    if matches!(st.vars.get(root), Some(SVal::List { .. } | SVal::Opaque(_))) {
+                        self.changed(st, root);
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// Gives the name `name` a new list (of a known length, or unknown).
+    fn set_list(&mut self, st: &mut State, name: &str, len: Option<Lin>, elem: Elem) {
+        let v = match len {
+            Some(len) => {
+                let id = self.next_list;
+                self.next_list += 1;
+                SVal::List { id, len, elem }
+            }
+            None => self.fresh_list(st, elem),
+        };
+        st.vars.insert(name.to_string(), v);
+        self.shared_changed(st, name);
+    }
+
+    fn method(
+        &mut self,
+        target: &'p Expr,
+        method: &'p str,
+        args: &'p [Expr],
+        line: usize,
+        st: &mut State,
+    ) -> SVal {
+        let vals: Vec<SVal> = args.iter().map(|a| self.eval(a, st)).collect();
+        let Expr::Var(name, _) = target else {
+            let _ = self.eval(target, st);
+            if !PURE_METHODS.contains(&method) {
+                if let Some(root) = root_name(target) {
+                    self.changed(st, root);
+                }
+            }
+            self.may_fail();
+            return self.fresh_opaque();
+        };
+        let cur = st.vars.get(name).cloned();
+        let Some(SVal::List { id, len, elem }) = cur else {
+            if !PURE_METHODS.contains(&method) {
+                self.changed(st, name);
+            }
+            self.may_fail();
+            return match method {
+                "contains" | "has" | "starts_with" | "ends_with" => SVal::Bool(self.fresh_bool(st)),
+                _ => self.fresh_opaque(),
+            };
+        };
+        match method {
+            "push" | "append" => {
+                let new_elem = match (vals.first(), elem) {
+                    (Some(SVal::Int(_)), Elem::Int) => Elem::Int,
+                    _ => Elem::Any,
+                };
+                let Some(new_len) = len.add_const(1) else {
+                    self.set_list(st, name, None, new_elem);
+                    return self.fresh_opaque();
+                };
+                // What was read of the list still holds: the new list has the old one in front.
+                let new_id = self.next_list;
+                self.next_list += 1;
+                let known: Vec<(Vec<Lin>, Var)> = st
+                    .apps
+                    .iter()
+                    .filter(|(s, _, _)| *s == Sym::Sel(id))
+                    .take(12)
+                    .map(|(_, a, v)| (a.clone(), *v))
+                    .collect();
+                for (a, old) in known {
+                    let new = self.app(st, Sym::Sel(new_id), a);
+                    if let Some(f) = Form::eq(&Lin::var(new), &Lin::var(old)) {
+                        st.pc.push(f);
+                    }
+                }
+                let slot = self.app(st, Sym::Sel(new_id), vec![len.clone()]);
+                if let Some(v) = vals.first() {
+                    self.tie(st, slot, v, new_elem);
+                }
+                st.vars.insert(
+                    name.clone(),
+                    SVal::List {
+                        id: new_id,
+                        len: new_len,
+                        elem: new_elem,
+                    },
+                );
+                self.shared_changed(st, name);
+                self.fresh_opaque()
+            }
+            "pop" if vals.is_empty() => {
+                let goal = Form::lt(&Lin::konst(0), &len).unwrap_or(Form::True);
+                self.oblige(st, GoalKind::Pop, goal, "", 0, line, None);
+                let last = len.add_const(-1);
+                let v = match &last {
+                    Some(at) => self.select(st, id, elem, at),
+                    None => self.fresh_opaque(),
+                };
+                self.set_list(st, name, last, elem);
+                v
+            }
+            "pop" => {
+                let v = match vals.first() {
+                    Some(SVal::Int(i)) => {
+                        let at = self.list_index(st, &len, i, line);
+                        self.select(st, id, elem, &at)
+                    }
+                    _ => {
+                        self.may_fail();
+                        self.fresh_opaque()
+                    }
+                };
+                self.set_list(st, name, len.add_const(-1), elem);
+                v
+            }
+            "sort" | "reverse" => {
+                self.set_list(st, name, Some(len), elem);
+                self.fresh_opaque()
+            }
+            "insert" => {
+                self.may_fail();
+                let new_elem = match (vals.get(1), elem) {
+                    (Some(SVal::Int(_)), Elem::Int) => Elem::Int,
+                    _ => Elem::Any,
+                };
+                self.set_list(st, name, len.add_const(1), new_elem);
+                self.fresh_opaque()
+            }
+            "remove" => {
+                self.may_fail();
+                self.set_list(st, name, len.add_const(-1), elem);
+                self.fresh_opaque()
+            }
+            m if PURE_METHODS.contains(&m) => {
+                self.may_fail();
+                match m {
+                    "contains" | "has" => SVal::Bool(self.fresh_bool(st)),
+                    "len" => SVal::Int(len),
+                    _ => self.fresh_opaque(),
+                }
+            }
+            _ => {
+                self.may_fail();
+                self.set_list(st, name, None, Elem::Any);
+                self.fresh_opaque()
+            }
+        }
+    }
+}
+
+/// Whether a value is known to be of the declared kind, for the kinds the analysis relies
+/// on (a declared `Float`, `String`, `Map` or record is never relied on).
+fn kind_matches(declared: &TypeAnn, v: &SVal) -> bool {
+    match declared {
+        TypeAnn::Int64 => matches!(v, SVal::Int(_)),
+        TypeAnn::Bool => matches!(v, SVal::Bool(_)),
+        TypeAnn::List => matches!(v, SVal::List { .. }),
+        TypeAnn::ListOf(inner) if **inner == TypeAnn::Int64 => {
+            matches!(
+                v,
+                SVal::List {
+                    elem: Elem::Int,
+                    ..
+                }
+            )
+        }
+        TypeAnn::ListOf(_) => matches!(v, SVal::List { .. }),
+        _ => true,
+    }
+}
+
+pub(crate) fn is_mark(name: &str) -> bool {
+    name == REQUIRES_MARK
+        || name == ENSURES_MARK
+        || name == INVARIANT_MARK
+        || name == DECREASES_MARK
+}
+
+/// The name at the bottom of `xs`, `xs[i]`, `p.items`, `p.items[0].tags`.
+fn root_name(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Var(n, _) => Some(n),
+        Expr::Index { target, .. } | Expr::FieldAccess { target, .. } => root_name(target),
+        _ => None,
+    }
+}
+
+/// Whether `e` reads the name `var`.
+fn mentions(e: &Expr, var: &str) -> bool {
+    let mut found = false;
+    visit(e, &mut |e| {
+        if matches!(e, Expr::Var(n, _) if n == var) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Calls `f` on `e` and on every expression inside it.
+pub(crate) fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    match e {
+        Expr::Unary { expr, .. } | Expr::Secret { expr, .. } => visit(expr, f),
+        Expr::Binary { left, right, .. } => {
+            visit(left, f);
+            visit(right, f);
+        }
+        Expr::Call { args, .. } | Expr::Print { args, .. } | Expr::ListLit(args, _) => {
+            args.iter().for_each(|a| visit(a, f));
+        }
+        Expr::Cond {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            visit(cond, f);
+            visit(then_expr, f);
+            visit(else_expr, f);
+        }
+        Expr::ListComp {
+            item, iter, cond, ..
+        } => {
+            visit(item, f);
+            visit(iter, f);
+            if let Some(c) = cond {
+                visit(c, f);
+            }
+        }
+        Expr::MapLit(entries, _) => entries.iter().for_each(|(k, v)| {
+            visit(k, f);
+            visit(v, f);
+        }),
+        Expr::Range { start, end, .. } => {
+            visit(start, f);
+            visit(end, f);
+        }
+        Expr::Index { target, index, .. } => {
+            visit(target, f);
+            visit(index, f);
+        }
+        Expr::FieldAccess { target, .. } => visit(target, f),
+        Expr::MethodCall { target, args, .. } => {
+            visit(target, f);
+            args.iter().for_each(|a| visit(a, f));
+        }
+        Expr::ModelInit { fields, .. } => fields.iter().for_each(|(_, v)| visit(v, f)),
+        Expr::StrInterp(parts, _) => parts.iter().for_each(|p| {
+            if let crate::ast::InterpPart::Expr(inner) = p {
+                visit(inner, f);
+            }
+        }),
+        Expr::IntLit(..)
+        | Expr::FloatLit(..)
+        | Expr::BoolLit(..)
+        | Expr::StrLit(..)
+        | Expr::UnitLit(_)
+        | Expr::QtyLit { .. }
+        | Expr::Var(..) => {}
+    }
+}
+
+/// Names the statements assign to.
+fn assigned(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Let { name, .. }
+            | Stmt::Assign { name, .. }
+            | Stmt::CompoundAssign { name, .. } => {
+                out.insert(name.clone());
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                assigned(then_body, out);
+                assigned(else_body, out);
+            }
+            Stmt::While { body, .. } => assigned(body, out),
+            Stmt::For { var, body, .. } => {
+                out.insert(var.clone());
+                assigned(body, out);
+            }
+            Stmt::Try {
+                body,
+                handler,
+                err_name,
+                ..
+            } => {
+                assigned(body, out);
+                assigned(handler, out);
+                if let Some(n) = err_name {
+                    out.insert(n.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}

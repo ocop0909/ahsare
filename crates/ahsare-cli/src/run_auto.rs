@@ -42,6 +42,8 @@ const STALE_BUILD: Duration = Duration::from_secs(15 * 60);
 const NO_COMPILER_FOR: Duration = Duration::from_secs(10 * 60);
 /// A program that could not be built is tried again after this long.
 const REFUSAL_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Proved lines that no run has asked for in this long are worked out again when needed.
+const PROOFS_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The cache keeps at most this many built programs and this many bytes.
 const MAX_ENTRIES: usize = 300;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -68,6 +70,60 @@ pub fn set_contracts_checked(checked: bool) {
 
 fn contracts_checked() -> bool {
     !CONTRACTS_OFF.load(Ordering::SeqCst)
+}
+
+/// `--all-checks` was given: lines that are proved keep their run-time check.
+static PROOFS_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Whether the contract and loop lines that `ahsare prove` proves are left unchecked when
+/// the program runs (they are, unless `--all-checks` is given).
+pub fn set_proofs_used(used: bool) {
+    PROOFS_OFF.store(!used, Ordering::SeqCst);
+}
+
+fn proofs_used() -> bool {
+    !PROOFS_OFF.load(Ordering::SeqCst)
+}
+
+/// Loads a program that is about to run or be built. From here on the language leaves out
+/// the checks of proved lines (unless `--all-checks`), and it is handed the proved lines an
+/// earlier run of the same text kept, so that this run does not prove them again. Loading
+/// itself parses the program once to find its imports; nothing is proved for that.
+pub(crate) fn load_for_run(file_path: &str) -> Result<SourceBundle> {
+    ahsare_lang::set_proved_skipped(false);
+    let bundle = load_program(file_path)?;
+    use_proofs(&bundle);
+    Ok(bundle)
+}
+
+/// The second half of [`load_for_run`], for a program that was loaded another way.
+pub(crate) fn use_proofs(bundle: &SourceBundle) {
+    if !proofs_used() || !contracts_checked() {
+        return;
+    }
+    let known = Entry::of(&bundle.source)
+        .and_then(|(entry, _)| std::fs::read_to_string(entry.proved()).ok());
+    ahsare_lang::set_proved_known(known);
+    ahsare_lang::set_proved_skipped(true);
+}
+
+/// Keeps the proved lines the language worked out while it parsed the program, if it did.
+fn keep_proofs(bundle: &SourceBundle) {
+    let Some(found) = ahsare_lang::take_proved_found() else {
+        return;
+    };
+    let Some((entry, _)) = Entry::of(&bundle.source) else {
+        return;
+    };
+    if create_cache_dir(&entry.dir).is_err() {
+        return;
+    }
+    let temp = entry
+        .dir
+        .join(format!("tmp-{}-{}.proved", entry.key, std::process::id()));
+    if std::fs::write(&temp, found).is_ok() && std::fs::rename(&temp, entry.proved()).is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
 }
 
 /// `AHSARE_NATIVE`: `0` (also `off`, `no`) keeps `ahsare run` on the interpreter; `eager`
@@ -106,7 +162,7 @@ fn trace(engine: &str, how: &str) {
 
 /// `ahsare run <file>`.
 pub fn cmd_run(file_path: &str, opts: RunOptions, engine: Engine) -> Result<()> {
-    let bundle = load_program(file_path)?;
+    let bundle = load_for_run(file_path)?;
     let setting = native_setting();
     let engine = match engine {
         Engine::Auto if matches!(setting.as_str(), "0" | "off" | "no" | "false") => {
@@ -124,6 +180,7 @@ pub fn cmd_run(file_path: &str, opts: RunOptions, engine: Engine) -> Result<()> 
 fn interpret(bundle: &SourceBundle, opts: RunOptions, how: &str) -> Result<()> {
     trace("interpreter", how);
     let run = ahsare_lang::run_source(&bundle.source);
+    keep_proofs(bundle);
     report_run(bundle, &run, opts)
 }
 
@@ -199,6 +256,7 @@ impl Entry {
         hasher.update(b"ahsare run cache 1\0");
         hasher.update(stamp.as_bytes());
         hasher.update(&[0, u8::from(contracts_checked())]);
+        hasher.update(&[0, u8::from(proofs_used())]);
         hasher.update(source.as_bytes());
         let key = hasher.finalize().to_hex()[..32].to_string();
         Some((Entry { dir, key }, exe))
@@ -222,6 +280,12 @@ impl Entry {
     /// worth building: the next run of the same text builds at once.
     fn seen(&self) -> PathBuf {
         self.file("seen")
+    }
+
+    /// The contract and loop lines of this program that are proved, so that they are proved
+    /// once and not at every run.
+    fn proved(&self) -> PathBuf {
+        self.file("proved")
     }
 
     /// Present while some process builds this program.
@@ -385,6 +449,10 @@ fn prune(dir: &Path) {
             if age > REFUSAL_FOR {
                 let _ = std::fs::remove_file(&path);
             }
+        } else if ext == "proved" {
+            if age > PROOFS_FOR {
+                let _ = std::fs::remove_file(&path);
+            }
         } else if ext == "bin" || ext == "exe" {
             let bytes = item.metadata().map(|m| m.len()).unwrap_or(0);
             programs.push((age, bytes, path));
@@ -419,11 +487,12 @@ fn builds_under_way(dir: &Path) -> usize {
 /// The hidden command a run starts to build a program beside itself:
 /// `ahsare __build-cache [--no-contracts] <file.ahs>`. It prints nothing.
 pub fn cmd_build_cache(file_path: &str) -> Result<()> {
-    let bundle = load_program(file_path)?;
+    let bundle = load_for_run(file_path)?;
     let Some((entry, _)) = Entry::of(&bundle.source) else {
         return Ok(());
     };
     let _ = build_into_cache(file_path, &bundle, &entry, false);
+    keep_proofs(&bundle);
     Ok(())
 }
 
@@ -434,6 +503,9 @@ fn spawn_builder(exe: &Path, file_path: &str) -> Option<Child> {
     cmd.arg("__build-cache");
     if !contracts_checked() {
         cmd.arg("--no-contracts");
+    }
+    if !proofs_used() {
+        cmd.arg("--all-checks");
     }
     cmd.arg(file_path)
         .stdin(Stdio::null())
@@ -555,6 +627,7 @@ fn run_kept(
     match wait.recv_timeout(hedge_after()) {
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let run = ahsare_lang::run_source(&bundle.source);
+            keep_proofs(bundle);
             // Asked before the built program is told to stop: stopping it ends its thread
             // too, and that is not a failure of the built program.
             let why = match wait.try_recv() {
@@ -636,6 +709,7 @@ fn race(
     };
 
     let run = ahsare_lang::run_source(&bundle.source);
+    keep_proofs(bundle);
     let took = started.elapsed();
 
     if spawned.is_ok() {

@@ -31,6 +31,9 @@ impl StaticType {
             TypeAnn::Str => StaticType::Str,
             TypeAnn::Unit => StaticType::Unit,
             TypeAnn::List => StaticType::List(Box::new(StaticType::Unknown)),
+            // The element type is for `ahsare prove` and `ahsare test`; the checker treats the
+            // list as it treats any other.
+            TypeAnn::ListOf(_) => StaticType::List(Box::new(StaticType::Unknown)),
             TypeAnn::Map => StaticType::Map,
             TypeAnn::Model(name) => StaticType::Model(name.clone()),
             TypeAnn::Qty(d) => StaticType::Qty(*d),

@@ -99,6 +99,13 @@ pub(crate) const REQUIRES_FAILED: &str = "Requirement not met";
 /// See [`REQUIRES_FAILED`].
 pub(crate) const ENSURES_FAILED: &str = "Guarantee broken";
 
+/// How the message of a broken loop line starts: an `invariant` / `değişmez` line that does
+/// not hold at the head of a pass (or where the loop ends), a `decreases` / `azalır` amount
+/// that is negative or did not get smaller. Like a broken contract line, no handler takes it.
+pub(crate) const INVARIANT_FAILED: &str = "Invariant broken";
+/// See [`INVARIANT_FAILED`].
+pub(crate) const DECREASES_FAILED: &str = "Loop does not get closer to its end";
+
 /// How the error starts that stops one call made by `ahsare test` when it has run its step
 /// budget. Like a broken contract line, no handler in the program takes it.
 pub(crate) const TEST_BUDGET: &str = "Test step budget exceeded";
@@ -110,6 +117,8 @@ pub(crate) const TEST_BUDGET: &str = "Test step budget exceeded";
 pub(crate) fn contract_message(msg: &str) -> bool {
     msg.starts_with(REQUIRES_FAILED)
         || msg.starts_with(ENSURES_FAILED)
+        || msg.starts_with(INVARIANT_FAILED)
+        || msg.starts_with(DECREASES_FAILED)
         || msg.starts_with(TEST_BUDGET)
 }
 
