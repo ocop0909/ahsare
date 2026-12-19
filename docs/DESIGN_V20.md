@@ -147,6 +147,23 @@ skills/ahsare/references/errors.md      error messages and what to write instead
 
 The pages are held to what they say: every `ahsare` block in them is run and its `# output:` compared, and every block marked as proved is given to `prove` and must come back proved for the functions it names.
 
+### `--fix`: the line written for you (added after this round)
+
+Each unnoticed fault whose witness differs in the returned value now comes with the line that notices it, and `ahsare prove file.ahs --fix` writes those lines into the file:
+
+```text
+$ ahsare prove count.ahs --faults
+                    line 5, `>` became `>=`: then count_positive([0]) returns 1, not 0
+                        add: example count_positive([0]) == 0
+$ ahsare prove count.ahs --fix
+                  faults: all 6 planted faults are noticed: 3 by a line, 3 more by an `example` line
+added 2 `example` lines to count.ahs:
+  count_positive: example count_positive([0]) == 0
+  count_positive: example count_positive([1]) == 1
+```
+
+The lines go after the contract lines the function has, in its own spelling (`örnek` in a function written with the Turkish words), at most six per function and only in the given file. The file is proved again after the write; an added line that does not hold is taken out, and a text that would not load is not written. A fault that shows only in what a call leaves in a list gets no line: an `example` line compares a returned value. The line states what the function does today, so it pins behaviour down; whether that behaviour is right is still the writer's call. In the random test of planted faults, 400 programs: 65 lines were written back, every one held, and 106 faults were noticed by them afterwards.
+
 ## How it is built
 
 - `prove_faults.rs` walks a function body and numbers the places a fault can be planted; with a number it makes that one change.
@@ -178,7 +195,6 @@ The three random tests stay in the test suite.
 ## Not done
 
 - Lines about all elements of a list (`all x in xs: x >= 0`), still the largest gap: sorted input and "not found" need them, and with them more faults could be noticed by a line.
-- Turning an unnoticed fault into the `example` line by itself (`ahsare prove --faults --fix`).
 - A measure found by itself, so that `decreases` is needed as rarely as `invariant`.
 - Faults in text and Float code, which would need those in the analysis first.
 
