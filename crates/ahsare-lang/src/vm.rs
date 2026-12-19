@@ -1910,34 +1910,37 @@ impl AhsareInterpreter {
         act: &mut Act<'_>,
         root_nest: usize,
     ) -> Result<Flow, LangError> {
-        self.vm_run_from::<false>(root, act, root_nest, 0)
+        self.vm_run_from::<false>(root, act, root_nest, 0, 0)
     }
 
-    /// Runs the one instruction at `pc` of the list `root` (with every call it makes), for
-    /// machine code that has no answer of its own for it (`vmjit.rs`). `Ok(Some(pc))` is
-    /// where the body goes on; `Ok(None)` says the body has ended, with `flow`.
+    /// Runs the instructions `pc..stop` of the list `root` (with every call they make), for
+    /// machine code that has no answer of its own for them (`vmjit.rs`): until the body is
+    /// about to run an instruction outside them. `Ok(Some(pc))` is that instruction;
+    /// `Ok(None)` says the body has ended, with `flow`.
     pub(crate) fn vm_step(
         &mut self,
         root: &VmCode,
         act: &mut Act<'_>,
         root_nest: usize,
         pc: usize,
+        stop: usize,
     ) -> Result<(Option<usize>, Flow), LangError> {
         self.vm_step_at = usize::MAX;
-        let flow = self.vm_run_from::<true>(root, act, root_nest, pc)?;
+        let flow = self.vm_run_from::<true>(root, act, root_nest, pc, stop)?;
         let at = std::mem::replace(&mut self.vm_step_at, usize::MAX);
         Ok(((at != usize::MAX).then_some(at), flow))
     }
 
     /// [`Self::vm_run`] from the instruction `start` on. With `STEP` the run ends as soon
-    /// as the body `root` itself has run one instruction and is not in the middle of a
-    /// call: `vm_step_at` then holds where it would go on.
+    /// as the body `root` itself has run an instruction, is not in the middle of a call
+    /// and would go on outside `start..stop`: `vm_step_at` then holds where.
     pub(crate) fn vm_run_from<const STEP: bool>(
         &mut self,
         root: &VmCode,
         act: &mut Act<'_>,
         root_nest: usize,
         start: usize,
+        stop: usize,
     ) -> Result<Flow, LangError> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2109,7 +2112,7 @@ impl AhsareInterpreter {
                     }};
                 }
                 if STEP {
-                    if stepped && self.vm_frames.len() == entry {
+                    if stepped && self.vm_frames.len() == entry && (pc < start || pc >= stop) {
                         self.vm_step_at = pc;
                         return Ok(Flow::Go);
                     }

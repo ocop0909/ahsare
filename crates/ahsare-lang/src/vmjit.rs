@@ -255,7 +255,8 @@ mod on {
         Err(LangError),
     }
 
-    /// Runs one instruction for machine code: [`AhsareInterpreter::vm_step`].
+    /// Runs the instructions `pc..stop` for machine code (`at` holds `pc` in its low half,
+    /// `stop` in its high half): [`AhsareInterpreter::vm_step`].
     ///
     /// # Safety
     ///
@@ -265,9 +266,10 @@ mod on {
         vc: *const VmCode,
         slots: *mut Value,
         info: *const UnitInfo,
-        pc: u64,
+        at: u64,
         dn: u64,
     ) -> u64 {
+        let (pc, stop) = (at & 0xffff_ffff, at >> 32);
         // SAFETY: `enter` made `ctx` from live borrows it does not use while the machine
         // code runs; `slots..slots_end` is the frame and the free stack behind it.
         let (interp, code, vc, info) =
@@ -281,7 +283,7 @@ mod on {
             info,
             depth: (dn & 0xffff_ffff) as usize,
         };
-        let res = interp.vm_step(vc, &mut act, (dn >> 32) as usize, pc as usize);
+        let res = interp.vm_step(vc, &mut act, (dn >> 32) as usize, pc as usize, stop as usize);
         // SAFETY: as above.
         unsafe {
             (*ctx).script = interp.script.as_mut_ptr();
@@ -373,7 +375,7 @@ mod on {
                             info: &fc.info,
                             depth: depth + 1,
                         };
-                        match interp.vm_run_from::<false>(list, &mut callee, n1, at) {
+                        match interp.vm_run_from::<false>(list, &mut callee, n1, at, 0) {
                             Ok(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
                             Ok(_) => Ok(Value::Unit),
                             Err(err) => Err(err),

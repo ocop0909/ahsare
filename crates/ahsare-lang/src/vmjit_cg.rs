@@ -515,6 +515,86 @@ fn flow_of(op: &Op) -> (Option<u32>, bool) {
     }
 }
 
+/// What an instruction gains as machine code, and what a hand-over to `vm.rs` costs, in
+/// rough units of time.
+const GAIN: i64 = 10;
+const GAIN_CALL: i64 = 40;
+const HAND_OVER: i64 = 70;
+/// How often a loop is taken to run for one run of what is around it.
+const PASSES: i64 = 8;
+
+/// Decides which loops of a list that was just built should stay with `vm.rs`: those whose
+/// instructions gain less as machine code than the hand-overs inside them cost. `stepped`
+/// holds the runs handed over, `reached` the blocks the build reached and `banned` what
+/// was decided before. `None` when nothing new is to be left out.
+fn bans(
+    vc: &VmCode,
+    stepped: &[(u32, u32)],
+    reached: &HashMap<u32, St>,
+    banned: &[bool],
+) -> Option<Vec<bool>> {
+    let n = vc.ops.len();
+    // Per instruction: what it gains or costs where it stands.
+    let mut worth = vec![0i64; n];
+    let mut live = false;
+    for pc in 0..n {
+        if reached.contains_key(&(pc as u32)) {
+            live = true;
+        }
+        if live && !banned[pc] {
+            worth[pc] = match vc.ops[pc] {
+                Op::Call { .. } => GAIN_CALL,
+                Op::Clear { .. } | Op::RangeChk { .. } | Op::ChkG { .. } | Op::Jmp { .. } => 2,
+                Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => 0,
+                _ => GAIN,
+            };
+        }
+        if !flow_of(&vc.ops[pc]).1 {
+            live = false;
+        }
+    }
+    for (from, to) in stepped {
+        for w in &mut worth[*from as usize..*to as usize] {
+            *w = 0;
+        }
+        worth[*from as usize] = -HAND_OVER;
+    }
+    // The loops, inner ones first.
+    let mut loops: Vec<(usize, usize)> = Vec::new();
+    for (pc, op) in vc.ops.iter().enumerate() {
+        if let (Some(to), _) = flow_of(op) {
+            if to as usize <= pc {
+                loops.push((to as usize, pc));
+            }
+        }
+    }
+    loops.sort_by_key(|(from, to)| to - from);
+    loops.dedup();
+    let mut out = banned.to_vec();
+    let mut changed = false;
+    // Per instruction: its worth with the loops inside counted as often as they run.
+    let mut total = worth.clone();
+    for (from, to) in loops {
+        if out[from] {
+            continue;
+        }
+        // A loop inside that is left out ends the machine code of a pass there.
+        let cut = (from..=to).find(|pc| out[*pc]).unwrap_or(to + 1);
+        let score: i64 = total[from..cut].iter().sum::<i64>() - if cut <= to { HAND_OVER } else { 0 };
+        if score < 0 {
+            for pc in from..=to {
+                out[pc] = true;
+            }
+            changed = true;
+        } else {
+            for w in &mut total[from..=to] {
+                *w *= PASSES;
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
 /// The JIT module of one program and what belongs to it.
 pub(crate) struct Module {
     jit: Option<JITModule>,
@@ -599,13 +679,29 @@ pub(crate) fn compile(
 
     let mut back_prev: HashMap<u32, Vec<St>> = HashMap::new();
     let mut ret_prev = Ty::Unk;
+    let mut banned = vec![false; vc.ops.len() + 1];
     let mut done: Option<(Vec<u32>, u64, Ty)> = None;
-    for round in 0..12 {
+    for round in 0..16 {
         module.cctx.clear();
         module.cctx.func.signature = sig.clone();
         let b = FunctionBuilder::new(&mut module.cctx.func, &mut module.fctx);
-        let mut cg = Cg::new(b, code, vc, meta, &back_prev, round >= 8, ret_prev, &sigs);
-        let ok = cg.build();
+        let mut cg = Cg::new(
+            b,
+            code,
+            vc,
+            meta,
+            &back_prev,
+            round >= 12,
+            ret_prev,
+            &banned,
+            &sigs,
+        );
+        let mut ok = cg.build();
+        let more = if ok {
+            bans(vc, &cg.stepped, &cg.ins, &banned)
+        } else {
+            None
+        };
         let entries = cg
             .entries
             .iter()
@@ -614,14 +710,28 @@ pub(crate) fn compile(
             .collect::<Vec<_>>();
         let script_len = cg.script_len();
         let ret_now = cg.ret_now.unwrap_or(Ty::Unk);
+        if ok && std::env::var_os("AHSARE_JIT_TRACE").is_some() {
+            eprintln!(
+                "ahsare jit: unit {} round {round}, left to the list: {:?}",
+                vc.unit,
+                cg.stepped
+            );
+        }
         let back_now = std::mem::take(&mut cg.back_now);
         cg.b.seal_all_blocks();
         cg.b.finalize();
-        if ok && (ret_now == ret_prev || round >= 8) {
+        if let Some(more) = more {
+            // Stretches that cost more as machine code than they gain: build without.
+            banned = more;
+            back_prev = HashMap::new();
+            ok = false;
+        } else {
+            back_prev = back_now;
+        }
+        if ok && (ret_now == ret_prev || round >= 12) {
             done = Some((entries, script_len, ret_now));
             break;
         }
-        back_prev = back_now;
         ret_prev = ret_now;
     }
     let (entries, script_len, ret) = done?;
@@ -656,6 +766,107 @@ pub(crate) fn compile(
         refused: AtomicU32::new(0),
         ret: ret.code(),
     }))
+}
+
+/// The multiplier and the shift that divide by `d` (not 0, 1, -1 or a power of two): the
+/// high half of `n * m`, corrected by `n` when `m` and `d` differ in sign, shifted right by
+/// `s`, plus its own sign bit, is `n / d` rounded toward zero (Warren, "Hacker's Delight",
+/// signed division by constants).
+fn magic(d: i64) -> (i64, u32) {
+    const TWO63: u64 = 1 << 63;
+    let ad = d.unsigned_abs();
+    let t = TWO63 + ((d as u64) >> 63);
+    let anc = t - 1 - t % ad;
+    let mut p = 63;
+    let mut q1 = TWO63 / anc;
+    let mut r1 = TWO63 - q1 * anc;
+    let mut q2 = TWO63 / ad;
+    let mut r2 = TWO63 - q2 * ad;
+    loop {
+        p += 1;
+        q1 = q1.wrapping_mul(2);
+        r1 = r1.wrapping_mul(2);
+        if r1 >= anc {
+            q1 = q1.wrapping_add(1);
+            r1 -= anc;
+        }
+        q2 = q2.wrapping_mul(2);
+        r2 = r2.wrapping_mul(2);
+        if r2 >= ad {
+            q2 = q2.wrapping_add(1);
+            r2 -= ad;
+        }
+        let delta = ad - r2;
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break;
+        }
+    }
+    let m = q2.wrapping_add(1) as i64;
+    (if d < 0 { m.wrapping_neg() } else { m }, p - 64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::magic;
+
+    /// What `Cg::div_const` computes, in plain arithmetic.
+    fn div_model(n: i64, d: i64) -> i64 {
+        let abs = d.unsigned_abs();
+        if d == 1 {
+            return n;
+        }
+        if abs.is_power_of_two() {
+            let s = abs.trailing_zeros();
+            let bias = ((n >> 63) as u64 >> (64 - s)) as i64;
+            let q = n.wrapping_add(bias) >> s;
+            return if d < 0 { q.wrapping_neg() } else { q };
+        }
+        let (m, s) = magic(d);
+        let mut q = ((n as i128 * m as i128) >> 64) as i64;
+        if d > 0 && m < 0 {
+            q = q.wrapping_add(n);
+        } else if d < 0 && m > 0 {
+            q = q.wrapping_sub(n);
+        }
+        q >>= s;
+        q.wrapping_add(((q as u64) >> 63) as i64)
+    }
+
+    #[test]
+    fn division_by_a_literal_is_the_processors_division() {
+        let mut divisors: Vec<i64> = (2..=300).collect();
+        divisors.extend([
+            641, 997, 1000, 1024, 4095, 4096, 4097, 65535, 65536, 1_000_003, 1 << 31, (1 << 31) - 1,
+            (1 << 31) + 1, 1 << 32, 3_000_000_000, 1 << 62, (1 << 62) + 1, i64::MAX, i64::MAX - 1,
+        ]);
+        let negs: Vec<i64> = divisors.iter().map(|d| -d).collect();
+        divisors.extend(negs);
+        divisors.push(i64::MIN);
+        divisors.push(i64::MIN + 1);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut values = vec![
+            0, 1, -1, 2, -2, 3, -3, 7, -7, 12, 13, 14, 255, 256, 257, -255, -256, -257, i64::MAX,
+            i64::MAX - 1, i64::MIN, i64::MIN + 1, 1 << 32, -(1 << 32), (1 << 62) - 1, 1 << 62,
+        ];
+        for _ in 0..2000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            values.push(state as i64);
+            values.push((state >> 40) as i64 - (1 << 23));
+        }
+        for d in divisors {
+            for n in values.iter().copied() {
+                if n == i64::MIN && d == -1 {
+                    continue;
+                }
+                assert_eq!(div_model(n, d), n / d, "{n} / {d}");
+                for near in [d.wrapping_mul(3), d.wrapping_mul(3).wrapping_add(1), d.wrapping_sub(1)] {
+                    assert_eq!(div_model(near, d), near / d, "{near} / {d}");
+                }
+            }
+        }
+    }
 }
 
 /// What reading an operand gave.
@@ -719,6 +930,12 @@ struct Cg<'a> {
     clear_sig: SigRef,
     /// 1 when the function was called by machine code, 0 when `vm.rs` entered it.
     mode: Variable,
+    /// The runs of instructions left to `vm.rs`: the first and the one after the last.
+    stepped: Vec<(u32, u32)>,
+    /// The instructions before this one are part of a run already compiled.
+    skip: u32,
+    /// The instructions machine code leaves at, for good (see [`bans`]).
+    banned: &'a [bool],
     /// What the list's `return`s gave in the last build, and give in this one.
     ret_prev: Ty,
     ret_now: Option<Ty>,
@@ -739,6 +956,7 @@ impl<'a> Cg<'a> {
         back_prev: &'a HashMap<u32, Vec<St>>,
         careful: bool,
         ret_prev: Ty,
+        banned: &'a [bool],
         sigs: &[Signature; 3],
     ) -> Cg<'a> {
         let globals: &[u32] = meta.globals.as_deref().unwrap_or(&[]);
@@ -825,6 +1043,9 @@ impl<'a> Cg<'a> {
             step_sig,
             clear_sig,
             mode,
+            stepped: Vec::new(),
+            skip: 0,
+            banned,
             ret_prev,
             ret_now: None,
             pre: None,
@@ -1315,7 +1536,16 @@ impl<'a> Cg<'a> {
                             let min = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
                             self.guard(min);
                         }
-                        Some(_) => {}
+                        Some(d) => {
+                            // A literal divisor: multiplications and shifts in place of
+                            // the processor's slow division.
+                            let q = self.div_const(a, d);
+                            if op == BinOp::Div {
+                                return (Ty::I, q);
+                            }
+                            let back = self.b.ins().imul_imm(q, d);
+                            return (Ty::I, self.b.ins().isub(a, back));
+                        }
                         None => {
                             let zero = self.b.ins().icmp_imm(IntCC::Equal, b, 0);
                             self.guard(zero);
@@ -1347,6 +1577,36 @@ impl<'a> Cg<'a> {
             }
         };
         (Ty::F, v)
+    }
+
+    /// `n / d` for a literal `d` that is neither 0 nor -1, rounded toward zero.
+    fn div_const(&mut self, n: CValue, d: i64) -> CValue {
+        if d == 1 {
+            return n;
+        }
+        let abs = d.unsigned_abs();
+        if abs.is_power_of_two() {
+            // A negative `n` is rounded up: add `2^s - 1` first.
+            let s = abs.trailing_zeros() as i64;
+            let sign = self.b.ins().sshr_imm(n, 63);
+            let bias = self.b.ins().ushr_imm(sign, 64 - s);
+            let sum = self.b.ins().iadd(n, bias);
+            let q = self.b.ins().sshr_imm(sum, s);
+            return if d < 0 { self.b.ins().ineg(q) } else { q };
+        }
+        let (m, s) = magic(d);
+        let mul = self.b.ins().iconst(types::I64, m);
+        let mut q = self.b.ins().smulhi(n, mul);
+        if d > 0 && m < 0 {
+            q = self.b.ins().iadd(q, n);
+        } else if d < 0 && m > 0 {
+            q = self.b.ins().isub(q, n);
+        }
+        if s > 0 {
+            q = self.b.ins().sshr_imm(q, s as i64);
+        }
+        let sign = self.b.ins().ushr_imm(q, 63);
+        self.b.ins().iadd(q, sign)
     }
 
     /// Whether `a op b` holds, for a comparison of two numbers.
@@ -1398,17 +1658,23 @@ impl<'a> Cg<'a> {
     /// Has `vm.rs` run the instruction in hand, and goes on where it says: at the next
     /// instruction, at `alt`, or in the instruction list.
     fn step(&mut self, st: &mut St, alt: Option<u32>) -> bool {
+        let (stop, alts, falls) = self.run_from(alt);
+        self.stepped.push((self.pc, stop));
+        self.skip = stop;
         self.flush(st);
         let f = self.b.ins().iconst(types::I64, ahs_step as *const () as usize as i64);
         let vc = self
             .b
             .ins()
             .iconst(types::I64, self.vc as *const VmCode as usize as i64);
-        let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+        let range = self
+            .b
+            .ins()
+            .iconst(types::I64, self.pc as i64 | (stop as i64) << 32);
         let call = self.b.ins().call_indirect(
             self.step_sig,
             f,
-            &[self.ctx, vc, self.slots, self.info, pc, self.dn],
+            &[self.ctx, vc, self.slots, self.info, range, self.dn],
         );
         let at = self.b.inst_results(call)[0];
         let sp = self
@@ -1418,14 +1684,13 @@ impl<'a> Cg<'a> {
         self.b.def_var(self.sp, sp);
         self.kill(st);
         let next = self.b.create_block();
-        let other = self.b.create_block();
-        let on = self
-            .b
-            .ins()
-            .icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
-        self.b.ins().brif(on, next, &[], other, &[]);
-        self.b.switch_to_block(other);
-        if let Some(to) = alt {
+        if falls {
+            let other = self.b.create_block();
+            let on = self.b.ins().icmp_imm(IntCC::Equal, at, stop as i64);
+            self.b.ins().brif(on, next, &[], other, &[]);
+            self.b.switch_to_block(other);
+        }
+        for to in alts {
             let there = self.edge(to, st.clone());
             let away = self.b.create_block();
             let jumped = self.b.ins().icmp_imm(IntCC::Equal, at, to as i64);
@@ -1434,7 +1699,108 @@ impl<'a> Cg<'a> {
         }
         self.b.ins().return_(&[at]);
         self.b.switch_to_block(next);
-        true
+        falls
+    }
+
+    /// The run of instructions `vm.rs` is given in one go, from the instruction in hand
+    /// (which may also go on at `alt`): the instruction after the run, where else the run
+    /// may go on, and whether it may go on after its last instruction. Instructions that
+    /// follow are part of the run when they would be handed over one by one anyway, or
+    /// stand right before such an instruction: every hand-over costs more than a few
+    /// instructions run by the list.
+    fn run_from(&self, alt: Option<u32>) -> (u32, Vec<u32>, bool) {
+        let ops = &self.vc.ops;
+        let n = ops.len() as u32;
+        let mut alts: Vec<u32> = alt.into_iter().collect();
+        let mut end = self.pc + 1;
+        if !flow_of(&ops[self.pc as usize]).1 {
+            return (end, alts, false);
+        }
+        let plain = |at: u32| {
+            at < n
+                && !self.leaders[at as usize]
+                && !self.banned[at as usize]
+                && flow_of(&ops[at as usize]) == (None, true)
+        };
+        loop {
+            if end >= n || self.leaders[end as usize] || self.banned[end as usize] {
+                break;
+            }
+            let op = &ops[end as usize];
+            if matches!(op, Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. }) {
+                break;
+            }
+            let sure = |at: u32| {
+                at < n
+                    && !self.leaders[at as usize]
+                    && !self.banned[at as usize]
+                    && self.sure_step(&ops[at as usize])
+            };
+            let take = sure(end)
+                || (plain(end) && (sure(end + 1) || (plain(end + 1) && sure(end + 2))));
+            if !take {
+                break;
+            }
+            let (to, falls) = flow_of(op);
+            if let Some(to) = to {
+                if !alts.contains(&to) {
+                    alts.push(to);
+                }
+            }
+            end += 1;
+            if !falls {
+                return (end, alts, false);
+            }
+        }
+        (end, alts, true)
+    }
+
+    /// Whether the instruction is handed to `vm.rs` whatever the frame holds: there is no
+    /// fast path for it, or what it works on was no number, Bool or list of them when the
+    /// list was compiled.
+    fn sure_step(&self, op: &Op) -> bool {
+        let tag = |src: Src| {
+            self.loc_of(src)
+                .and_then(|loc| self.meta.tags.get(loc).copied())
+                .unwrap_or(TAG_NONE)
+        };
+        let owns = |src: Src| {
+            if src.kind() == CONST {
+                tag_of_value(&self.vc.consts[src.at()]) > TAG_UNIT
+            } else {
+                let tag = tag(src);
+                tag > TAG_UNIT && tag != TAG_NONE
+            }
+        };
+        let items = |src: Src| {
+            self.loc_of(src)
+                .and_then(|loc| self.meta.elem.get(loc).copied())
+                .unwrap_or(TAG_NONE)
+        };
+        match *op {
+            Op::Tree { .. }
+            | Op::TreeSt { .. }
+            | Op::CallB { .. }
+            | Op::StrNew { .. }
+            | Op::StrAdd { .. }
+            | Op::MapBump { .. }
+            | Op::CallMove { .. }
+            | Op::DepthChk { .. }
+            | Op::ForInPrep { .. }
+            | Op::JmpHasG { .. }
+            | Op::IndexSet { op: Some(_), .. } => true,
+            Op::Load { src, .. } | Op::SetG { src, .. } | Op::LetG { src, .. } => owns(src),
+            Op::Index { a, .. } => {
+                a.kind() == TEMP || tag(a) != TAG_LIST || !Ty::of_tag(items(a)).typed()
+            }
+            Op::Len { a, .. } => a.kind() == TEMP || tag(a) != TAG_LIST,
+            Op::IndexSet { root, .. } => tag(root) != TAG_LIST,
+            Op::Field { a: root, .. } | Op::FieldSet { root, .. } => {
+                root.kind() != LOCAL || !self.meta.shapes.contains_key(&root.at())
+            }
+            Op::Call { f, .. } => self.code.fns[f as usize].vm.is_none(),
+            _ => false,
+        }
     }
 
     /// Leaves to the instruction list at the instruction in hand, for good.
@@ -2091,7 +2457,16 @@ impl<'a> Cg<'a> {
         } else {
             Ty::I
         };
-        self.prep_write(st, dst, false);
+        // The answer will be stored over what its place holds, which must be nothing to
+        // free; until the call is over the place keeps its value, as the list has it.
+        if st.ty[dst] == Ty::Unk {
+            let tag = self.tag_of(dst);
+            let owns = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+            self.guard(owns);
+        }
         self.flush(st);
         // As `vm.rs` decides: room for one more call, for the nesting of the called body
         // and for its frame.
@@ -2351,10 +2726,14 @@ impl<'a> Cg<'a> {
                     self.b.ins().brif(wrong, self.refuse, &[], cont, &[]);
                     self.b.switch_to_block(cont);
                     self.load_payload(loc, ty);
-                    if st.phys[loc] == Phys::UnitMem {
-                        self.store_tag(loc, TAG_UNIT);
-                    }
                 }
+            }
+        }
+        // Only now, with nothing left that could refuse: where the block expects the
+        // frame to hold nothing for a value it has in a register, the frame is emptied.
+        for loc in 0..self.nloc {
+            if st.ty[loc].typed() && st.phys[loc] == Phys::UnitMem {
+                self.store_tag(loc, TAG_UNIT);
             }
         }
         let to = self.blocks[&pc];
@@ -2395,9 +2774,17 @@ impl<'a> Cg<'a> {
                     None => continue,
                 }
             }
+            if pc < self.skip {
+                continue;
+            }
             let Some(mut st) = cur.take() else {
                 continue;
             };
+            if self.banned[pc as usize] {
+                // A stretch that is quicker as a list: machine code goes no further.
+                self.leave(&mut st);
+                continue;
+            }
             if self.op(&mut st) {
                 cur = Some(st);
             }
@@ -2459,7 +2846,7 @@ impl<'a> Cg<'a> {
         }
         // The ways in from the instruction list.
         for (pc, st) in started {
-            if self.candidates[pc as usize] {
+            if self.candidates[pc as usize] && !self.banned[pc as usize] {
                 self.stub(pc, &st, false);
                 if pc == 0 && self.vc.unit != 0 {
                     self.stub(pc, &st, true);
