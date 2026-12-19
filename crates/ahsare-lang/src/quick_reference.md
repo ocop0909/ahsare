@@ -183,5 +183,6 @@ error: List index 3 out of bounds (len=3)
 - A call with written-out arguments that breaks a `requires` line is reported by `ahsare check` before anything runs.
 - `ahsare test file.ahs` prints the input that breaks a function, as a call to paste: `median([])`. Give parameters a type (`xs: List`, `n: Int`) so it can make input up.
 - `ahsare prove file.ahs` settles a line for every input, not only the ones it tried: `proved`, `FAILED` with the call that breaks it, or `open`. Type the parameters (`n: Int`, `xs: List[Int]`). A proved line is not checked again when the program runs.
+- A line may speak of every element: `all([x != t for x in xs])`, `all([xs[j] < t for j in 0..lo])`, `any([x == t for x in xs])`, `xs == xs.sorted`. `ahsare prove` proves these for lists of whole numbers; in a loop say it of the part passed (`invariant all([xs[j] != t for j in 0..i])`, with a counter `i`).
 - At the head of a loop body, before its first statement: `invariant cond` (holds at the start of every pass and where the loop ends) and `decreases amount` (0 or more, smaller on every pass, so the loop ends). When a line after a loop stays `open`, say what the loop keeps in an `invariant` line.
 - `assert cond, "message"` stops with the message in the middle of a function; what the caller owes and what the function promises are `requires` and `ensures` lines.

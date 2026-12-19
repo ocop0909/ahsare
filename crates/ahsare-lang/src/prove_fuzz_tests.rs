@@ -156,6 +156,10 @@ fn block(
                     let c = bool_expr(rng, sc, 1);
                     out.push_str(&format!("{pad}    invariant {c}\n"));
                 }
+                if let (Some(xs), true) = (&sc.list, rng.chance(3)) {
+                    let c = every_element(rng, xs, &sc.ints);
+                    out.push_str(&format!("{pad}    invariant {c}\n"));
+                }
                 if rng.chance(3) {
                     out.push_str(&format!("{pad}    decreases 7 - {k}\n"));
                 }
@@ -186,6 +190,66 @@ fn block(
             9 if indent > 1 => {
                 let e = int_expr(rng, sc, 1);
                 out.push_str(&format!("{pad}return {e}\n"));
+            }
+            10 if depth > 0 && *loops < 2 => {
+                // A list built here: what the loop pushes, what is said of every element
+                // of it on the way, and a read of it afterwards.
+                *loops += 1;
+                let (ys, b) = (format!("ys{loops}"), format!("b{loops}"));
+                let bound = int_expr(rng, sc, 1);
+                out.push_str(&format!(
+                    "{pad}{ys} = []\n{pad}for {b} in 0..min({bound}, 6):\n"
+                ));
+                sc.ints.push(b.clone());
+                if rng.chance(2) {
+                    out.push_str(&format!("{pad}    invariant len({ys}) == {b}\n"));
+                }
+                if rng.chance(2) {
+                    let c = match rng.below(5) {
+                        0 => format!("all([{ys}[j] == 2 * j for j in 0..len({ys})])"),
+                        1 => format!("len({ys}) == 0 or {ys}[len({ys}) - 1] <= {b}"),
+                        _ => every_element(rng, &ys, &sc.ints),
+                    };
+                    out.push_str(&format!("{pad}    invariant {c}\n"));
+                }
+                if rng.chance(3) {
+                    out.push_str(&format!("{pad}    invariant {ys} == {ys}.sorted\n"));
+                }
+                let pushed = match rng.below(8) {
+                    0 | 1 => format!("2 * {b}"),
+                    2 => format!("{b} + 1"),
+                    3 => "\"s\"".to_string(),
+                    4 => "0 - 1".to_string(),
+                    _ => int_expr(rng, sc, 1),
+                };
+                out.push_str(&format!("{pad}    {ys}.push({pushed})\n"));
+                match rng.below(8) {
+                    0 => out.push_str(&format!("{pad}    if len({ys}) > 2: {ys}.pop()\n")),
+                    1 => {
+                        let e = int_expr(rng, sc, 1);
+                        out.push_str(&format!("{pad}    {ys}[0] = {e}\n"));
+                    }
+                    2 => {
+                        let e = int_expr(rng, sc, 1);
+                        out.push_str(&format!("{pad}    if {b} == 3: {ys}.push({e})\n"));
+                    }
+                    _ => {}
+                }
+                sc.ints.pop();
+                let target = sc.ints[rng.below(sc.ints.len())].clone();
+                match rng.below(4) {
+                    0 => out.push_str(&format!("{pad}{target} = len({ys})\n")),
+                    1 => out.push_str(&format!(
+                        "{pad}if len({ys}) > 2:\n{pad}    {target} = {ys}[1] - {ys}[len({ys}) - 1]\n"
+                    )),
+                    2 => {
+                        let e = int_expr(rng, sc, 1);
+                        out.push_str(&format!("{pad}{target} = {ys}[{e}]\n"));
+                    }
+                    _ => out.push_str(&format!(
+                        "{pad}if len({ys}) > 1:\n{pad}    {target} = {ys}[0] + 1\n"
+                    )),
+                }
             }
             _ => {
                 let target = sc.ints[rng.below(sc.ints.len())].clone();
@@ -255,6 +319,9 @@ fn make_fn(rng: &mut Rng, index: usize, callees: &[(String, usize)]) -> Made {
         callees: callees.to_vec(),
     };
     let mut requires = Vec::new();
+    if has_list && rng.chance(3) {
+        requires.push(every_element(rng, "xs", &sc.ints));
+    }
     for _ in 0..rng.below(3) {
         requires.push(match rng.below(5) {
             0 if has_list => "len(xs) > 0".to_string(),
@@ -278,6 +345,31 @@ fn make_fn(rng: &mut Rng, index: usize, callees: &[(String, usize)]) -> Made {
         requires,
         body,
         ensures: Vec::new(),
+    }
+}
+
+/// A statement about every element of the list `xs`: some hold for many lists, some for
+/// few, some cannot be read for every list (an index one past the end).
+fn every_element(rng: &mut Rng, xs: &str, ints: &[String]) -> String {
+    let n = if ints.is_empty() {
+        "0".to_string()
+    } else {
+        ints[rng.below(ints.len())].clone()
+    };
+    let op = rng.pick(&["<=", ">=", "!=", "<", "=="]);
+    match rng.below(12) {
+        9 => format!("any([v {op} {n} for v in {xs}])"),
+        10 => format!("not any([{xs}[j] {op} {n} for j in 0..len({xs})])"),
+        11 => format!("any([{xs}[j] {op} j for j in {n}..len({xs})])"),
+        0 => format!("all([v {op} {n} for v in {xs}])"),
+        1 => format!("all([v >= 0 for v in {xs}])"),
+        2 => format!("{xs} == {xs}.sorted"),
+        3 => format!("all([{xs}[j] {op} {n} for j in 0..len({xs})])"),
+        4 => format!("all([{xs}[j] <= {xs}[j + 1] for j in 0..len({xs}) - 1])"),
+        5 => format!("all([{xs}[j] {op} j for j in 0..min({n}, len({xs}))])"),
+        6 => format!("all([{xs}[j] {op} 0 for j in {n}..len({xs})])"),
+        7 => format!("not all([v {op} {n} for v in {xs}])"),
+        _ => format!("all([{xs}[j + 1] >= {xs}[j] for j in 0..len({xs})])"),
     }
 }
 
@@ -326,7 +418,13 @@ fn args_for(rng: &mut Rng, f: &Made, wild: bool) -> Vec<Value> {
             "Bool" => Value::Bool(rng.chance(2)),
             _ => {
                 let n = rng.below(6);
-                Value::list((0..n).map(|_| Value::Int(int_value(rng, wild))).collect())
+                let mut items: Vec<i64> = (0..n).map(|_| int_value(rng, wild)).collect();
+                match rng.below(4) {
+                    0 => items.sort_unstable(),
+                    1 => items.iter_mut().for_each(|v| *v = (*v).rem_euclid(5)),
+                    _ => {}
+                }
+                Value::list(items.into_iter().map(Value::Int).collect())
             }
         })
         .collect()
@@ -362,6 +460,22 @@ fn guess_ensures(rng: &mut Rng, f: &Made, samples: &[(Vec<Value>, i64)]) -> Vec<
                 cands.push(format!("len({p}) == old(len({p}))"));
                 cands.push(format!("len({p}) >= old(len({p}))"));
                 cands.push(format!("result == 0 or len({p}) > 0"));
+                for op in ["<=", ">=", "!=", "<"] {
+                    cands.push(format!("all([v {op} result for v in {p}])"));
+                    cands.push(format!("not all([v {op} result for v in {p}])"));
+                    cands.push(format!("all([{p}[j] {op} 3 for j in 0..len({p})])"));
+                }
+                cands.push(format!("{p} == {p}.sorted"));
+                cands.push(format!("result == 0 or {p} == {p}.sorted"));
+                cands.push(format!(
+                    "all([{p}[j] <= {p}[j + 1] for j in 0..len({p}) - 1])"
+                ));
+                cands.push(format!("all([{p}[j] <= {p}[j + 1] for j in 0..len({p})])"));
+                cands.push(format!("all([{p}[j - 1] != result for j in 0..len({p})])"));
+                cands.push(format!("all([v == 0 for v in {p}]) or result != 0"));
+                cands.push(format!(
+                    "all([all([{p}[i] <= {p}[j] for j in i..len({p})]) for i in 0..len({p})])"
+                ));
             }
         }
     }
@@ -481,6 +595,8 @@ fn proved_lines_hold_on_every_input_tried() {
         .unwrap_or(0x5EED_0001);
     let mut rng = Rng(seed | 1);
     let (mut proved, mut failed, mut open, mut no_error, mut skipped) = (0, 0, 0, 0, 0);
+    // Lines about every element (`all([..])`, `xs == xs.sorted`): written, and proved.
+    let (mut every, mut every_proved) = (0, 0);
     for round in 0..programs {
         let Some((fns, source)) = make_program(&mut rng) else {
             skipped += 1;
@@ -514,6 +630,17 @@ fn proved_lines_hold_on_every_input_tried() {
             }
             if pf.no_error {
                 no_error += 1;
+            }
+            for l in &pf.lines {
+                if l.text.contains("all([")
+                    || l.text.contains("any([")
+                    || l.text.contains(".sorted")
+                {
+                    every += 1;
+                    if l.status == "proved" {
+                        every_proved += 1;
+                    }
+                }
             }
             let Some(f) = fns.iter().find(|f| f.name == pf.name) else {
                 continue;
@@ -576,7 +703,7 @@ fn proved_lines_hold_on_every_input_tried() {
         }
     }
     eprintln!(
-        "prove fuzz: {programs} programs ({skipped} skipped): {proved} functions proved, {failed} failed, {open} open, {no_error} free of errors"
+        "prove fuzz: {programs} programs ({skipped} skipped): {proved} functions proved, {failed} failed, {open} open, {no_error} free of errors; lines about every element: {every} written, {every_proved} proved"
     );
     assert!(
         skipped * 2 < programs.max(1),
