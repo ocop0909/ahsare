@@ -36,7 +36,7 @@ fn interpreter_output(src: &str) -> Option<Vec<String>> {
 /// Whether the native tests can run here: wherever clang is, Linux, macOS and Windows alike.
 /// With `AHSARE_REQUIRE_CLANG=1` (set by the CI test jobs) a missing toolchain is a failure,
 /// never a silent skip. Any other value, including the empty string, does not require it.
-fn native_toolchain_ready() -> bool {
+pub(crate) fn native_toolchain_ready() -> bool {
     let ready = clang_available();
     if !ready && clang_required(std::env::var("AHSARE_REQUIRE_CLANG").ok().as_deref()) {
         panic!("AHSARE_REQUIRE_CLANG is set but clang is not available on this host");
@@ -77,11 +77,17 @@ fn scratch_dir() -> PathBuf {
 fn native_output(src: &str) -> (bool, Vec<String>, String) {
     let c =
         emit_general_c99(src, "diff.ahs").unwrap_or_else(|e| panic!("emit failed: {e:?}\n{src}"));
+    native_output_of(src, &c)
+}
+
+/// Compiles the C translation unit `c` (emitted for `src`); returns (succeeded, stdout lines,
+/// stderr).
+fn native_output_of(src: &str, c: &str) -> (bool, Vec<String>, String) {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = scratch_dir();
     let c_path = dir.join(format!("p{n}.c"));
     let bin = dir.join(format!("p{n}{}", std::env::consts::EXE_SUFFIX));
-    std::fs::write(&c_path, &c).unwrap();
+    std::fs::write(&c_path, c).unwrap();
     let mut cmd = Command::new("clang");
     cmd.args(["-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror"]);
     if cfg!(target_os = "linux") {
@@ -140,7 +146,43 @@ fn run_binary(bin: &Path) -> (bool, Vec<String>, String) {
 /// Asserts the native binary behaves like the interpreter: same lines on success, and a
 /// clean `error:` exit (no sanitizer report) when the interpreter fails.
 fn assert_same(src: &str) {
-    let (ok, lines, stderr) = native_output(src);
+    assert_same_as(src, native_output(src));
+}
+
+/// A program compiled by the dynamic backend (also where the typed backend would take it)
+/// against `ahsare run`: the same lines, also before an error, and the same first line of the
+/// error. No sanitizer report on the way.
+pub(crate) fn assert_same_run(src: &str) {
+    let tokens = crate::lexer::lex(src).unwrap_or_else(|e| panic!("lex failed: {e:?}\n{src}"));
+    let program =
+        crate::parser::parse(&tokens).unwrap_or_else(|e| panic!("parse failed: {e:?}\n{src}"));
+    crate::checker::check_program(&program)
+        .unwrap_or_else(|e| panic!("check failed: {e:?}\n{src}"));
+    let c = crate::aot_dyn::emit_dynamic_c99(&program, "diff.ahs")
+        .unwrap_or_else(|e| panic!("emit failed: {e:?}\n{src}"));
+    let (ok, lines, stderr) = native_output_of(src, &c);
+    assert!(
+        !stderr.contains("Sanitizer") && !stderr.contains("runtime error"),
+        "sanitizer report:\n{stderr}\n{src}"
+    );
+    let run = crate::run_source(src);
+    assert_eq!(lines, run.stdout, "\n{src}");
+    match run.error {
+        None => assert!(ok, "native run failed: {stderr}\n{src}"),
+        Some(e) => {
+            assert!(!ok, "native run succeeded but the interpreter failed: {e:?}\n{src}");
+            let text = e.format_diagnostic("diff.ahs", src);
+            assert_eq!(
+                stderr.lines().next(),
+                text.lines().next(),
+                "the two engines stop with different errors\n{src}"
+            );
+        }
+    }
+}
+
+fn assert_same_as(src: &str, native: (bool, Vec<String>, String)) {
+    let (ok, lines, stderr) = native;
     assert!(
         !stderr.contains("Sanitizer") && !stderr.contains("runtime error"),
         "sanitizer report:\n{stderr}\n{src}"

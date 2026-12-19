@@ -82,6 +82,9 @@ pub use value::{Record, Value};
 mod aot_dyn_tests;
 
 #[cfg(test)]
+mod aot_fast_tests;
+
+#[cfg(test)]
 mod case_map_tests;
 
 #[cfg(test)]

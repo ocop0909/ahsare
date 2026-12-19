@@ -69,11 +69,18 @@ typedef struct AList {
     AV *items;
 } AList;
 
+/* A map keeps its keys in the order they were added and a hash table of their positions, so a
+   lookup, a change and a new key each cost the same however large the map is. The order a
+   program sees is the bytewise order of the keys: `ahs_map_sort` puts the entries in that
+   order before anything reads them in sequence, and `sorted` says they already are. */
 typedef struct AMap {
     size_t rc;
     size_t len, cap;
-    AV *keys; /* AT_STR values, sorted bytewise */
+    AV *keys; /* AT_STR values; in bytewise order when `sorted` */
     AV *vals;
+    uint32_t *idx; /* positions + 1 by key hash (0: free); NULL until a larger map is searched */
+    size_t idx_cap; /* a power of two, at least twice `len` */
+    int sorted;
 } AMap;
 
 typedef struct AModel {
@@ -91,6 +98,8 @@ typedef struct AQty {
     int dim[7];
     char *label;
 } AQty;
+
+static void ahs_map_sort(AMap *m);
 
 #define AHS_IMMORTAL (((size_t)1) << (sizeof(size_t) * 8 - 2))
 #define AHS_MAX_BUILT ((size_t)10000000)
@@ -342,6 +351,7 @@ static void ahs_free_obj(AV v) {
         }
         free(v.u.m->keys);
         free(v.u.m->vals);
+        free(v.u.m->idx);
         free(v.u.m);
         break;
     case AT_MODEL:
@@ -516,6 +526,9 @@ AHS_FN AV ahs_map_new(void) {
     m->cap = 4;
     m->keys = (AV *)ahs_alloc(sizeof(AV) * m->cap);
     m->vals = (AV *)ahs_alloc(sizeof(AV) * m->cap);
+    m->idx = NULL;
+    m->idx_cap = 0;
+    m->sorted = 1;
     v.tag = AT_MAP;
     v.u.m = m;
     return v;
@@ -862,10 +875,18 @@ static void sb_put_value(SB *b, AV v, int nested) {
     case AT_UNIT:
         sb_puts(b, "()");
         break;
-    case AT_INT:
-        snprintf(tmp, sizeof tmp, "%lld", (long long)v.u.i);
-        sb_puts(b, tmp);
+    case AT_INT: {
+        /* The digits by hand: `snprintf` was a third of the time of a loop that builds text. */
+        uint64_t u = v.u.i < 0 ? (uint64_t)0 - (uint64_t)v.u.i : (uint64_t)v.u.i;
+        size_t n = sizeof tmp;
+        do {
+            tmp[--n] = (char)('0' + u % 10);
+            u /= 10;
+        } while (u);
+        if (v.u.i < 0) tmp[--n] = '-';
+        sb_put(b, tmp + n, sizeof tmp - n);
         break;
+    }
     case AT_FLOAT:
         sb_put_float(b, v.u.f);
         break;
@@ -887,6 +908,7 @@ static void sb_put_value(SB *b, AV v, int nested) {
         sb_putc(b, ']');
         break;
     case AT_MAP:
+        ahs_map_sort(v.u.m);
         sb_putc(b, '{');
         for (k = 0; k < v.u.m->len; k++) {
             if (k) sb_puts(b, ", ");
@@ -1025,6 +1047,8 @@ static int ahs_struct_eq(AV a, AV b) {
         return 1;
     case AT_MAP:
         if (a.u.m->len != b.u.m->len) return 0;
+        ahs_map_sort(a.u.m);
+        ahs_map_sort(b.u.m);
         for (k = 0; k < a.u.m->len; k++) {
             if (!ahs_struct_eq(a.u.m->keys[k], b.u.m->keys[k])) return 0;
             if (!ahs_struct_eq(a.u.m->vals[k], b.u.m->vals[k])) return 0;
@@ -1271,6 +1295,7 @@ static AV ahs_map_copy(AMap *src) {
         m->vals[k] = ahs_retain(src->vals[k]);
     }
     m->len = src->len;
+    m->sorted = src->sorted;
     return out;
 }
 
@@ -1312,22 +1337,97 @@ AHS_FN void ahs_own(AV *slot) {
 
 /* ---------------------------------------------------------------- maps */
 
+/* Maps this small are searched entry by entry and have no table. */
+#define AHS_MAP_SMALL 8
+
+static uint32_t ahs_key_hash(const AStr *key) {
+    uint32_t h = 2166136261u;
+    size_t k;
+    for (k = 0; k < key->len; k++) h = (h ^ (unsigned char)key->data[k]) * 16777619u;
+    return h;
+}
+
+static int ahs_key_eq(const AStr *a, const AStr *b) {
+    return a == b || (a->len == b->len && memcmp(a->data, b->data, a->len) == 0);
+}
+
+/* Builds the table of positions for the entries as they stand. */
+static void ahs_map_index(AMap *m) {
+    size_t cap = 32, k, mask;
+    while (cap < m->len * 2 + 2) cap *= 2;
+    free(m->idx);
+    m->idx = (uint32_t *)ahs_alloc(sizeof(uint32_t) * cap);
+    memset(m->idx, 0, sizeof(uint32_t) * cap);
+    m->idx_cap = cap;
+    mask = cap - 1;
+    for (k = 0; k < m->len; k++) {
+        size_t i = ahs_key_hash(m->keys[k].u.s) & mask;
+        while (m->idx[i]) i = (i + 1) & mask;
+        m->idx[i] = (uint32_t)(k + 1);
+    }
+}
+
+/* The position of `key`, when the map has it. */
 static int ahs_map_find(AMap *m, const AStr *key, size_t *pos) {
-    size_t lo = 0, hi = m->len;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        int c = ahs_str_cmp(m->keys[mid].u.s, (AStr *)key);
-        if (c == 0) {
-            *pos = mid;
+    size_t i, mask;
+    if (m->len <= AHS_MAP_SMALL) {
+        for (i = 0; i < m->len; i++)
+            if (ahs_key_eq(m->keys[i].u.s, key)) {
+                *pos = i;
+                return 1;
+            }
+        return 0;
+    }
+    if (!m->idx) ahs_map_index(m);
+    mask = m->idx_cap - 1;
+    for (i = ahs_key_hash(key) & mask; m->idx[i]; i = (i + 1) & mask)
+        if (ahs_key_eq(m->keys[m->idx[i] - 1].u.s, key)) {
+            *pos = m->idx[i] - 1;
             return 1;
         }
-        if (c < 0)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    *pos = lo;
     return 0;
+}
+
+/* Puts the entries in the bytewise order of their keys (a merge sort of the positions; the
+   keys of a map differ, so the order is unique). */
+static void ahs_map_sort(AMap *m) {
+    uint32_t *a, *b, *t;
+    AV *keys, *vals;
+    size_t n = m->len, width, lo;
+    if (m->sorted) return;
+    a = (uint32_t *)ahs_alloc(sizeof(uint32_t) * n);
+    b = (uint32_t *)ahs_alloc(sizeof(uint32_t) * n);
+    for (lo = 0; lo < n; lo++) a[lo] = (uint32_t)lo;
+    for (width = 1; width < n; width *= 2) {
+        for (lo = 0; lo < n; lo += 2 * width) {
+            size_t mid = lo + width < n ? lo + width : n;
+            size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            size_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi)
+                b[k++] = ahs_str_cmp(m->keys[a[j]].u.s, m->keys[a[i]].u.s) < 0 ? a[j++] : a[i++];
+            while (i < mid) b[k++] = a[i++];
+            while (j < hi) b[k++] = a[j++];
+        }
+        t = a;
+        a = b;
+        b = t;
+    }
+    keys = (AV *)ahs_alloc(sizeof(AV) * m->cap);
+    vals = (AV *)ahs_alloc(sizeof(AV) * m->cap);
+    for (lo = 0; lo < n; lo++) {
+        keys[lo] = m->keys[a[lo]];
+        vals[lo] = m->vals[a[lo]];
+    }
+    free(a);
+    free(b);
+    free(m->keys);
+    free(m->vals);
+    m->keys = keys;
+    m->vals = vals;
+    free(m->idx);
+    m->idx = NULL;
+    m->idx_cap = 0;
+    m->sorted = 1;
 }
 
 /* Inserts or replaces `key` -> `val` (both borrowed) in an owned map. */
@@ -1343,11 +1443,19 @@ AHS_FN void ahs_map_set(AV map, AV key, AV val) {
         m->keys = (AV *)ahs_realloc(m->keys, sizeof(AV) * m->cap);
         m->vals = (AV *)ahs_realloc(m->vals, sizeof(AV) * m->cap);
     }
-    memmove(m->keys + pos + 1, m->keys + pos, sizeof(AV) * (m->len - pos));
-    memmove(m->vals + pos + 1, m->vals + pos, sizeof(AV) * (m->len - pos));
-    m->keys[pos] = ahs_retain(key);
-    m->vals[pos] = ahs_retain(val);
+    if (m->sorted && m->len && ahs_str_cmp(m->keys[m->len - 1].u.s, key.u.s) > 0) m->sorted = 0;
+    m->keys[m->len] = ahs_retain(key);
+    m->vals[m->len] = ahs_retain(val);
     m->len++;
+    if (m->idx) {
+        if (m->len * 2 + 2 > m->idx_cap) {
+            ahs_map_index(m);
+        } else {
+            size_t mask = m->idx_cap - 1, i = ahs_key_hash(key.u.s) & mask;
+            while (m->idx[i]) i = (i + 1) & mask;
+            m->idx[i] = (uint32_t)m->len;
+        }
+    }
 }
 
 static AV ahs_key(AV k) {
@@ -1405,7 +1513,11 @@ AHS_FN AV ahs_field(AV m, const char *field) {
         for (k = 0; k < m.u.l->len; k++) ahs_list_push_move(out, ahs_field(m.u.l->items[k], field));
         return out;
     }
-    return ahs_retain(m.u.d->vals[ahs_field_pos(m, field)]);
+    {
+        /* The position first: `ahs_field_pos` stops the program when `m` is not a record. */
+        size_t at = ahs_field_pos(m, field);
+        return ahs_retain(m.u.d->vals[at]);
+    }
 }
 
 AHS_FN AV *ahs_place_field(AV *slot, const char *field) {
@@ -1720,6 +1832,7 @@ AHS_FN AV ahs_iter(AV v) {
         }
         return out;
     case AT_MAP:
+        ahs_map_sort(v.u.m);
         out = ahs_list_new(v.u.m->len);
         for (k = 0; k < v.u.m->len; k++) ahs_list_push_move(out, ahs_retain(v.u.m->keys[k]));
         return out;
@@ -2431,6 +2544,7 @@ AHS_FN AV ahs_f___pairs(AV v) {
     size_t k;
     AV out;
     if (v.tag != AT_MAP) return ahs_retain(v);
+    ahs_map_sort(v.u.m);
     out = ahs_list_new(v.u.m->len);
     for (k = 0; k < v.u.m->len; k++) {
         AV pair = ahs_list_new(2);
@@ -2840,6 +2954,7 @@ static void ahs_json_put(SB *b, AV v) {
         sb_putc(b, ']');
         break;
     case AT_MAP:
+        ahs_map_sort(v.u.m);
         sb_putc(b, '{');
         for (k = 0; k < v.u.m->len; k++) {
             if (k) sb_putc(b, ',');
@@ -3287,6 +3402,7 @@ AHS_FN AV ahs_m_values(AV t) {
     AV out;
     size_t k;
     if (t.tag != AT_MAP) ahs_no_method(t, "values");
+    ahs_map_sort(t.u.m);
     out = ahs_list_new(t.u.m->len);
     for (k = 0; k < t.u.m->len; k++) ahs_list_push_move(out, ahs_retain(t.u.m->vals[k]));
     return out;
@@ -3296,6 +3412,7 @@ AHS_FN AV ahs_m_items(AV t) {
     AV out;
     size_t k;
     if (t.tag != AT_MAP) ahs_no_method(t, "items");
+    ahs_map_sort(t.u.m);
     out = ahs_list_new(t.u.m->len);
     for (k = 0; k < t.u.m->len; k++) {
         AV pair = ahs_list_new(2);
@@ -3634,6 +3751,10 @@ AHS_FN AV ahs_mm_remove(AV *slot, AV x) {
         memmove(m->keys + pos, m->keys + pos + 1, sizeof(AV) * (m->len - pos - 1));
         memmove(m->vals + pos, m->vals + pos + 1, sizeof(AV) * (m->len - pos - 1));
         m->len--;
+        /* The positions after `pos` moved: the table is built again when next needed. */
+        free(m->idx);
+        m->idx = NULL;
+        m->idx_cap = 0;
         return ahs_unit();
     }
     if (slot->tag != AT_LIST)
