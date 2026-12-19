@@ -153,6 +153,27 @@ fn lists_and_records() {
 }
 
 #[test]
+fn lending_calls() {
+    // The item of a list moves into the call and back: from a function and from the
+    // script, with other arguments and an answer, records and lists as items.
+    prints(
+        "model P(x, v)\nfn move(p):\n    p.x += p.v\n    if p.x > 100 or p.x < 0:\n        p.v = -p.v\nfn push(by, p):\n    p.x += by\n    return p.x\nfn grow(row):\n    row.push(row.len)\n    row[0] += 1\nfn drive(ps, n):\n    s = 0\n    for t in 0..n:\n        for i in 0..ps.len:\n            move(ps[i])\n            s += push(t % 3, ps[i])\n    return s\nps = [P(i % 100, i % 7 - 3) for i in 0..30]\nrows = [[i] for i in 0..10]\ns = drive(ps, 40)\nfor t in 0..60:\n    for i in 0..rows.len:\n        grow(rows[i])\n    move(ps[t % 30])\nprint(s, ps[0], ps[29].x, rows[3].len, rows[9][0])\n",
+        &["57548 P { v: -3, x: 117 } 36 61 69"],
+    );
+    // The called function changes the list the item came from, and fails now and then.
+    prints_either_way(
+        "model P(x, v)\nps = [P(i, 1) for i in 0..20]\nseen = 0\nfn touch(p):\n    p.x += 1\n    seen += 1\n    if seen % 97 == 0:\n        ps.push(P(0, 0))\n    if seen % 131 == 0:\n        ps = [P(5, 5), P(6, 6), P(7, 7)]\n    if seen % 211 == 0:\n        return 1 / (p.x - p.x)\n    return p.x\nn = 0\nbad = 0\nfor t in 0..60:\n    for i in 0..20:\n        try:\n            n += touch(ps[i])\n        except e:\n            bad += 1\nprint(n, bad, seen, ps.len, ps[0], ps[2])\n",
+        &["47660 5 1200 32 P { v: 1, x: 60 } P { v: 1, x: 62 }"],
+    );
+    // A shared list, a parameter that is given a new value, and a position the list
+    // does not have.
+    fails(
+        "model P(x, v)\nfn step(p):\n    p.x += 1\nfn swap(p):\n    p = P(9, 9)\nfn inc(x):\n    x += 1\nps = [P(i, 0) for i in 0..8]\nold = ps\nxs = [0 for i in 0..8]\nfor t in 0..300:\n    step(ps[t % 8])\n    swap(ps[t % 8])\n    inc(xs[t % 8])\n    if t == 150:\n        xs[3] = 0.5\nprint(ps[0].x, old[0].x, xs)\nfor t in 0..300:\n    step(ps[t % 9])\n",
+        "List index 8 out of bounds (len=8)",
+    );
+}
+
+#[test]
 fn texts_and_maps_between_numbers() {
     prints_either_way(
         "words = {}\ntext = \"\"\nn = 0\nfor i in 0..300:\n    key = \"k\" + str(i % 17)\n    words[key] = (words[key] else 0) + i\n    n += words[key] % 3\n    if i % 50 == 0:\n        text += key\nprint(n, words.len, text, words[\"k3\"])\n",

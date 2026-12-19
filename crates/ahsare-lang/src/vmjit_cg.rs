@@ -30,13 +30,13 @@
 //!   the frame: the code tests that before it takes a place over.
 
 use crate::ast::BinOp;
-use crate::resolve::{Compiled, UnitInfo};
+use crate::resolve::{Compiled, UnitInfo, VarRef};
 use crate::value::{Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
-    ahs_call_exit, ahs_clear, ahs_step, Ctx, Metas, CTX_INTERP, CTX_MISS_SITE, CTX_MISS_TAG,
-    CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN, CTX_SLOTS_END, ENTRY_CALLED,
-    INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
+    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_step, Ctx, Metas, CTX_INTERP, CTX_MISS_SITE,
+    CTX_MISS_TAG, CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN, CTX_SLOTS_END,
+    ENTRY_CALLED, ENTRY_LENT, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -372,6 +372,8 @@ pub(crate) struct Meta {
     elem2: Vec<u8>,
     /// Per place that held a record: its shape and the tags of its field values.
     shapes: HashMap<usize, (Arc<Shape>, Vec<u8>)>,
+    /// The address of the [`UnitInfo`] the list ran with when it was last compiled.
+    info: usize,
 }
 
 impl Meta {
@@ -387,7 +389,15 @@ impl Meta {
     }
 
     /// Notes that the list should start at `pc`, with the frame and the names as they are.
-    pub(crate) fn root(&mut self, vc: &VmCode, slots: &[Value], script: &[Option<Value>], pc: u32) {
+    pub(crate) fn root(
+        &mut self,
+        vc: &VmCode,
+        slots: &[Value],
+        script: &[Option<Value>],
+        info: &UnitInfo,
+        pc: u32,
+    ) {
+        self.info = info as *const UnitInfo as usize;
         let globals = self.globals.get_or_insert_with(|| globals_of(vc));
         let nloc = vc.frame + globals.len();
         let held = |loc: usize| -> Option<&Value> {
@@ -453,6 +463,15 @@ impl Meta {
     }
 }
 
+/// The place of the lent parameter of `fc`, when the function has one and never gives it
+/// a new value: then the item a lending call moved in is in that place when the body ends.
+fn lent_place_of(fc: &crate::resolve::FnCode) -> Option<usize> {
+    match fc.lent.as_deref()? {
+        [param] if param.det.is_none() => Some(param.index as usize),
+        _ => None,
+    }
+}
+
 /// The script-level names the fast paths of a list touch.
 fn globals_of(vc: &VmCode) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
@@ -476,6 +495,11 @@ fn globals_of(vc: &VmCode) -> Vec<u32> {
                 if src.kind() == GLOBAL {
                     add(src.at() as u32);
                 }
+            }
+        }
+        if let Op::CallMove { x, .. } = op {
+            if let VarRef::Global(id) = vc.lends[*x as usize].root {
+                add(id);
             }
         }
     }
@@ -561,7 +585,7 @@ fn bans(
         }
         if live && !banned[pc] {
             worth[pc] = match vc.ops[pc] {
-                Op::Call { .. } => GAIN_CALL,
+                Op::Call { .. } | Op::CallMove { .. } => GAIN_CALL,
                 Op::Clear { .. } | Op::RangeChk { .. } | Op::ChkG { .. } | Op::Jmp { .. } => 2,
                 Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => 0,
                 _ => GAIN,
@@ -825,6 +849,12 @@ fn magic(d: i64) -> (i64, u32) {
     (if d < 0 { m.wrapping_neg() } else { m }, p - 64)
 }
 
+/// How a compiled list was entered: by `vm.rs`, by a call from machine code, or by a
+/// lending call from machine code (the lent parameter outlives the return).
+const MODE_ENTERED: i64 = 0;
+const MODE_CALLED: i64 = 1;
+const MODE_LENT: i64 = 2;
+
 /// What reading an operand gave.
 enum Read {
     /// A number or a Bool, in a register.
@@ -882,7 +912,7 @@ struct Cg<'a> {
     self_sig: SigRef,
     step_sig: SigRef,
     clear_sig: SigRef,
-    /// 1 when the function was called by machine code, 0 when `vm.rs` entered it.
+    /// How the function was entered: [`MODE_ENTERED`], [`MODE_CALLED`] or [`MODE_LENT`].
     mode: Variable,
     /// The runs of instructions left to `vm.rs`: the first and the one after the last.
     stepped: Vec<(u32, u32)>,
@@ -1727,7 +1757,6 @@ impl<'a> Cg<'a> {
             | Op::StrNew { .. }
             | Op::StrAdd { .. }
             | Op::MapBump { .. }
-            | Op::CallMove { .. }
             | Op::DepthChk { .. }
             | Op::ForInPrep { .. }
             | Op::JmpHasG { .. }
@@ -1742,6 +1771,7 @@ impl<'a> Cg<'a> {
                 root.kind() != LOCAL || !self.meta.shapes.contains_key(&root.at())
             }
             Op::Call { f, .. } => self.code.fns[f as usize].vm.is_none(),
+            Op::CallMove { x, .. } => self.lend_direct(x).is_none(),
             _ => false,
         }
     }
@@ -2003,6 +2033,7 @@ impl<'a> Cg<'a> {
             Op::Ret { src, .. } | Op::RetVal { src, .. } => self.ret(st, Some(src)),
             Op::Out { .. } => self.ret(st, None),
             Op::Call { rel, f, base, dst } => self.call(st, rel, f, base as usize, dst as usize),
+            Op::CallMove { x, base, dst } => self.call_move(st, x, base as usize, dst as usize),
             Op::Index { dst, a, i } => {
                 let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
                     return self.step(st, None);
@@ -2351,22 +2382,26 @@ impl<'a> Cg<'a> {
                 .ins()
                 .store(MemFlags::trusted(), v, self.ctx, CTX_RET_VAL);
         }
-        if (0..self.nframe).any(|loc| st.ty[loc] == Ty::Unk) {
-            let f = self
-                .b
-                .ins()
-                .iconst(types::I64, ahs_clear as *const () as usize as i64);
-            let from = self.b.ins().iconst(types::I64, 0);
-            let to = self.b.ins().iconst(types::I64, self.nframe as i64);
-            self.b
-                .ins()
-                .call_indirect(self.clear_sig, f, &[self.slots, from, to]);
-        } else {
-            for loc in 0..self.nframe {
-                if !(st.ty[loc] == Ty::U && st.phys[loc] == Phys::UnitMem) {
-                    self.store_tag(loc, TAG_UNIT);
-                }
+        match self.lent_place() {
+            Some(lent) => {
+                // A lending caller takes the item back from the parameter's place.
+                let (kept, plain, tail) = (
+                    self.b.create_block(),
+                    self.b.create_block(),
+                    self.b.create_block(),
+                );
+                let mode = self.b.use_var(self.mode);
+                let lending = self.b.ins().icmp_imm(IntCC::Equal, mode, MODE_LENT);
+                self.b.ins().brif(lending, kept, &[], plain, &[]);
+                self.b.switch_to_block(kept);
+                self.empty_frame(st, Some(lent));
+                self.b.ins().jump(tail, &[]);
+                self.b.switch_to_block(plain);
+                self.empty_frame(st, None);
+                self.b.ins().jump(tail, &[]);
+                self.b.switch_to_block(tail);
             }
+            None => self.empty_frame(st, None),
         }
         for loc in self.nframe..self.nloc {
             self.flush_loc(st, loc);
@@ -2377,6 +2412,362 @@ impl<'a> Cg<'a> {
             .iconst(types::I64, (K_RET << KIND_SHIFT) as i64);
         self.b.ins().return_(&[done]);
         false
+    }
+
+    /// Empties the frame at the end of a called body; the place `keep` keeps what it holds.
+    fn empty_frame(&mut self, st: &St, keep: Option<usize>) {
+        let unknown = (0..self.nframe).any(|loc| Some(loc) != keep && st.ty[loc] == Ty::Unk);
+        if unknown {
+            let f = self
+                .b
+                .ins()
+                .iconst(types::I64, ahs_clear as *const () as usize as i64);
+            let ranges = match keep {
+                Some(keep) => [(0, keep), (keep + 1, self.nframe)],
+                None => [(0, self.nframe), (0, 0)],
+            };
+            for (lo, hi) in ranges {
+                if lo < hi {
+                    let from = self.b.ins().iconst(types::I64, lo as i64);
+                    let to = self.b.ins().iconst(types::I64, hi as i64);
+                    self.b
+                        .ins()
+                        .call_indirect(self.clear_sig, f, &[self.slots, from, to]);
+                }
+            }
+        } else {
+            for loc in 0..self.nframe {
+                if Some(loc) != keep && !(st.ty[loc] == Ty::U && st.phys[loc] == Phys::UnitMem) {
+                    self.store_tag(loc, TAG_UNIT);
+                }
+            }
+        }
+        if let Some(keep) = keep {
+            self.flush_loc(st, keep);
+        }
+    }
+
+    /// The place of this function's lent parameter, when a lending call can be made
+    /// straight into its machine code: it has one lent parameter and never gives it a new
+    /// value (see `lent_back` in `vm.rs`).
+    fn lent_place(&self) -> Option<usize> {
+        let fc = self.code.fns.get((self.vc.unit as usize).checked_sub(1)?)?;
+        lent_place_of(fc)
+    }
+
+    /// For the lending call `lends[x]`: the place its item has in the called frame, when
+    /// machine code may make the call itself, as [`Self::call_move`] does.
+    fn lend_direct(&self, x: u32) -> Option<usize> {
+        let lend = self.vc.lends.get(x as usize)?;
+        let fc = self.code.fns.get(lend.f as usize)?;
+        fc.vm.as_ref()?;
+        let place = lent_place_of(fc)?;
+        if place + 1 != lend.argc as usize || fc.nparams != lend.argc as usize {
+            return None;
+        }
+        // `vm.rs` makes the call in its own loop only for a caller that may use what the
+        // function uses.
+        let caller = match (self.vc.unit as usize).checked_sub(1) {
+            Some(f) => &self.code.fns.get(f)?.info,
+            // SAFETY: the body's own `UnitInfo`, noted by `Meta::root` for the compilation
+            // that is running; the generated code tests that it runs with the same one.
+            None => unsafe { (self.meta.info as *const UnitInfo).as_ref()? },
+        };
+        if caller.fn_name.is_some() && !fc.info.caps.missing_from(caller.caps).is_pure() {
+            return None;
+        }
+        // The index is read again after the call: nothing the call can change.
+        if lend.idx.kind() == GLOBAL {
+            return None;
+        }
+        match lend.root {
+            VarRef::Local(_) => {}
+            VarRef::Global(id) => {
+                self.gloc(id)?;
+            }
+            VarRef::Ovr(_) => return None,
+        }
+        Some(place)
+    }
+
+    /// A lending call (`Op::CallMove`): the item `root[idx]` of a list moves into the last
+    /// argument, the function runs as machine code, and the item moves back. The plain
+    /// case only: an unshared list, a position it has, and a function with machine code
+    /// that returns; `vm.rs` or [`ahs_lend_exit`] does every other case.
+    fn call_move(&mut self, st: &mut St, x: u32, base: usize, dst: usize) -> bool {
+        let Some(place) = self.lend_direct(x) else {
+            return self.step(st, None);
+        };
+        let lend = &self.vc.lends[x as usize];
+        let (f, rel, idx_src) = (lend.f, lend.rel, lend.idx);
+        let root = match lend.root {
+            VarRef::Local(slot) => Some(slot as usize),
+            VarRef::Global(id) => self.gloc(id),
+            VarRef::Ovr(_) => None,
+        };
+        let fc = &self.code.fns[f as usize];
+        let (Some(root), Some(list)) = (root, &fc.vm) else {
+            return self.step(st, None);
+        };
+        if !self.heap_guess(st, root, 0, TAG_LIST) {
+            return self.step(st, None);
+        }
+        let Read::Val(Ty::I, idx) = self.read(st, idx_src, 1) else {
+            return self.step(st, None);
+        };
+        let last = base + place;
+        if self.vc.unit == 0 {
+            // The caller `Self::lend_direct` asked about.
+            let other = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::NotEqual, self.info, self.meta.info as i64);
+            self.guard(other);
+        }
+        // The answer and the item are stored over what their places hold, which must be
+        // nothing to free.
+        for loc in [dst, last] {
+            if st.ty[loc] == Ty::Unk {
+                let tag = self.tag_of(loc);
+                let owns = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+                self.guard(owns);
+            }
+        }
+        let (ptr, len, shared) = self.list_of(root, 0);
+        self.guard_unshared(shared);
+        let outside = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
+        self.guard(outside);
+        self.flush(st);
+        // As `vm.rs` decides: room for one more call, for the nesting of the called body
+        // and for its frame.
+        let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
+        let deep = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            depth,
+            crate::limits::MAX_CALL_DEPTH as i64 - 1,
+        );
+        let nest = self.b.ins().ushr_imm(self.dn, 32);
+        let nested = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            nest,
+            crate::limits::MAX_EVAL_DEPTH as i64 - rel as i64 - list.dmax as i64,
+        );
+        let end = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
+        let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
+        let room = self.b.ins().isub(end, frame);
+        let tight =
+            self.b
+                .ins()
+                .icmp_imm(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
+        let cell = self.b.ins().iconst(
+            types::I64,
+            &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
+        );
+        let func = self.b.ins().load(types::I64, MemFlags::trusted(), cell, 0);
+        let none = self.b.ins().icmp_imm(IntCC::Equal, func, 0);
+        let slow = self.b.ins().bor(deep, nested);
+        let slow = self.b.ins().bor(slow, tight);
+        let slow = self.b.ins().bor(slow, none);
+        let (direct, through, after, fix) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.set_cold_block(fix);
+        self.b.set_cold_block(through);
+        let fix_out = self.b.append_block_param(fix, types::I64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+        self.b.ins().brif(slow, through, &[], direct, &[]);
+
+        self.b.switch_to_block(direct);
+        // The item moves into the last argument and leaves nothing behind.
+        let item = self.item_addr(ptr, idx);
+        let arg = self.b.ins().iadd_imm(self.slots, last as i64 * SIZE as i64);
+        self.move_value(item, arg);
+        let info = self
+            .b
+            .ins()
+            .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
+        let entry = self.b.ins().iconst(types::I64, ENTRY_LENT as i64);
+        let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
+        let call =
+            self.b
+                .ins()
+                .call_indirect(self.self_sig, func, &[self.ctx, frame, info, entry, dn]);
+        let out = self.b.inst_results(call)[0];
+        let returned = self.b.create_block();
+        let plain = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().brif(plain, returned, &[], fix, &[out]);
+
+        self.b.switch_to_block(returned);
+        // The item goes back in place when the list is still one that is changed in
+        // place and has the position; the call may have changed what the name holds.
+        let sp = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+        self.b.def_var(self.sp, sp);
+        let done = self
+            .b
+            .ins()
+            .iconst(types::I64, (K_RET << KIND_SHIFT) as i64);
+        let tag = self.tag_of(root);
+        let is_list = self.b.ins().icmp_imm(IntCC::Equal, tag, TAG_LIST as i64);
+        let next = self.b.create_block();
+        self.b.ins().brif(is_list, next, &[], fix, &[done]);
+        self.b.switch_to_block(next);
+        let (rbase, roff) = self.addr(root);
+        let shared = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), rbase, roff + PAYLOAD);
+        let strong = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, 0);
+        let weak = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, 8);
+        let both = self.b.ins().band(strong, weak);
+        let any = self.b.ins().bor(strong, weak);
+        let one = self.b.ins().icmp_imm(IntCC::Equal, both, 1);
+        let only = self.b.ins().icmp_imm(IntCC::Equal, any, 1);
+        let unshared = self.b.ins().band(one, only);
+        let next = self.b.create_block();
+        self.b.ins().brif(unshared, next, &[], fix, &[done]);
+        self.b.switch_to_block(next);
+        let (ptr, len, _) = self.list_at(shared);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+        let next = self.b.create_block();
+        self.b.ins().brif(inside, next, &[], fix, &[done]);
+        self.b.switch_to_block(next);
+        let item = self.item_addr(ptr, idx);
+        let held = self.b.ins().load(types::I8, MemFlags::trusted(), item, 0);
+        let free = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThanOrEqual, held, TAG_UNIT as i64);
+        let next = self.b.create_block();
+        self.b.ins().brif(free, next, &[], fix, &[done]);
+        self.b.switch_to_block(next);
+        self.move_value(arg, item);
+        // The answer goes into its place as a whole `Value`, as in `Self::call`.
+        let tag = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_TAG);
+        let val = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_VAL);
+        let (dbase, doff) = self.addr(dst);
+        self.b.ins().istore8(MemFlags::trusted(), tag, dbase, doff);
+        self.b
+            .ins()
+            .istore8(MemFlags::trusted(), val, dbase, doff + 1);
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), val, dbase, doff + PAYLOAD);
+        self.b.ins().jump(after, &[]);
+
+        self.b.switch_to_block(fix);
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_lend_exit as *const () as usize as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            f,
+            &[self.ctx, fix_out, vc, self.slots, pc, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(through);
+        let step = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        let range = self
+            .b
+            .ins()
+            .iconst(types::I64, self.pc as i64 | (self.pc as i64 + 1) << 32);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            step,
+            &[self.ctx, vc, self.slots, self.info, range, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(after);
+        let sp = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+        self.b.def_var(self.sp, sp);
+        // As after `Self::call`; the index, when it was a temporary, is read and empty.
+        self.take(st, idx_src);
+        for loc in 0..self.nloc {
+            if loc == dst {
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+                st.hint[loc] = Ty::Unk;
+            } else if loc >= self.nframe {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            } else if loc >= base {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::U;
+                st.phys[loc] = Phys::UnitMem;
+            }
+        }
+        true
+    }
+
+    /// Moves the `Value` at `from` to `to` (which holds nothing to free); `from` is empty
+    /// afterwards.
+    fn move_value(&mut self, from: CValue, to: CValue) {
+        for word in 0..SIZE / 8 {
+            let w = self
+                .b
+                .ins()
+                .load(types::I64, MemFlags::trusted(), from, word * 8);
+            self.b.ins().store(MemFlags::trusted(), w, to, word * 8);
+        }
+        let unit = self.b.ins().iconst(types::I8, TAG_UNIT as i64);
+        self.b.ins().store(MemFlags::trusted(), unit, from, 0);
     }
 
     /// A call of the function `f` with the arguments at `base..`: straight into its
@@ -2670,10 +3061,15 @@ impl<'a> Cg<'a> {
 
     /// The code that enters the block at `pc` from the instruction list: the frame must
     /// hold what the block starts with.
-    fn stub(&mut self, pc: u32, st: &St, called: bool) {
+    fn stub(&mut self, pc: u32, st: &St, mode: i64) {
         let blk = self.b.create_block();
         self.b.switch_to_block(blk);
-        let mode = self.b.ins().iconst(types::I64, called as i64);
+        let key = match mode {
+            MODE_ENTERED => pc as u64,
+            MODE_CALLED => ENTRY_CALLED,
+            _ => ENTRY_LENT,
+        };
+        let mode = self.b.ins().iconst(types::I64, mode);
         self.b.def_var(self.mode, mode);
         let mut args = Vec::new();
         for (loc, &ty) in st.ty.iter().enumerate().take(self.nloc) {
@@ -2705,8 +3101,7 @@ impl<'a> Cg<'a> {
         }
         let to = self.blocks[&pc];
         self.b.ins().jump(to, &args);
-        self.entries
-            .push((if called { ENTRY_CALLED } else { pc as u64 }, blk));
+        self.entries.push((key, blk));
     }
 
     /// Walks the list once and builds the function; `false` when a loop left other kinds
@@ -2826,9 +3221,12 @@ impl<'a> Cg<'a> {
         // The ways in from the instruction list.
         for (pc, st) in started {
             if self.candidates[pc as usize] && !self.banned[pc as usize] {
-                self.stub(pc, &st, false);
+                self.stub(pc, &st, MODE_ENTERED);
                 if pc == 0 && self.vc.unit != 0 {
-                    self.stub(pc, &st, true);
+                    self.stub(pc, &st, MODE_CALLED);
+                    if self.lent_place().is_some() {
+                        self.stub(pc, &st, MODE_LENT);
+                    }
                 }
             }
         }
