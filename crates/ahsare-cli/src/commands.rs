@@ -45,7 +45,7 @@ pub fn print_help() {
         "                                           A program that runs for a while is built in the background (C through\n                                           clang) and kept; from then on the built program answers, with the same\n                                           output. Without clang, and for a program that cannot be built or writes\n                                           files, the interpreter answers. An error is always the interpreter's report.\n                                           --interp: the interpreter only. AHSARE_NATIVE=0 does the same for every run.\n                                           --native: build now if needed, then run the built program and nothing else."
     );
     println!(
-        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           --no-contracts: leave the `requires` / `ensures` lines unchecked.
+        "                                           --jit: compile integer/bool programs to machine code in memory\n                                           (Cranelift, no clang); other programs run on the interpreter.\n                                           --require-jit: fail instead of falling back.\n                                           --no-return-value: omit the `Return value:` line.\n                                           --no-contracts: leave the `requires` / `ensures` lines unchecked.\n                                           --all-checks: also check the lines `ahsare prove` proves (they are left\n                                           out by default: a proved line cannot fail).
                                            --caught: also report, on stderr, the runtime errors a `try` took.\n                                           AHSARE_JIT_TIMING=1 prints compile and run time to stderr"
     );
     println!("  ahsare run --tools <config.json> [--sandbox] [--plan <file>|--apply <file>] [--writes allow|plan|deny] <file.ahs>\n                                           Run a tool script: `tool(\"server.name\", {{..}})` calls the tools of the\n                                           MCP servers in the tools file. Calls are checked against the tools\n                                           before anything runs. Tools that change something are only planned\n                                           (`--plan` writes the plan, `--apply` carries out exactly that plan).\n                                           --sandbox: no file built-ins and no imports\n                                           --record <tape>: also write every call and its answer to a file\n                                           --replay <tape>: answer from that file; without `--tools` no server\n                                           is started, with it only the calls the tape lacks go out");
@@ -59,7 +59,10 @@ pub fn print_help() {
         "  ahsare test <file.ahs> [--json] [--seed N] [--calls N]\n                                           Run the `example` lines, then look for input that breaks a\n                                           function with `requires` / `ensures` lines (a counterexample)"
     );
     println!(
-        "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)\n                                           (--no-contracts: without the contract checks)"
+        "  ahsare prove <file.ahs> [--json] [--strict] [--seed N] [--calls N]\n                                           Prove the `requires` / `ensures` lines and the loop lines\n                                           (`invariant`, `decreases`) of every function for every input, or\n                                           print the call that breaks one. What is neither proved nor broken\n                                           is tested as `ahsare test` does and reported as open\n                                           (--strict: exit status 1 for an open function too)"
+    );
+    println!(
+        "  ahsare build <file.ahs> -o <out>         Compile to standalone native binary (-O3 -g)\n                                           (--no-contracts: without the contract checks;\n                                           --all-checks: keep the checks of proved lines)"
     );
     println!(
         "  ahsare trace <file.ahs>                  Execute with call-tree & microsecond profiling"
@@ -245,6 +248,50 @@ pub fn cmd_test(file_path: &str, opts: &ahsare_lang::TestOptions, json: bool) ->
     }
     print!("{}", report.to_text());
     if !report.ok() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// `ahsare prove`: proves the contract and loop lines of every function for every input,
+/// or shows the input that breaks one (see [`ahsare_lang::prove_source`]). What is neither
+/// proved nor broken is tested as `ahsare test` does. The report goes to stdout; the exit
+/// status is 1 when something failed or the program did not start, and with `strict` also
+/// when a function is left open.
+pub fn cmd_prove(
+    file_path: &str,
+    opts: &ahsare_lang::ProveOptions,
+    json: bool,
+    strict: bool,
+) -> Result<()> {
+    let bundle = load_program(file_path)?;
+    let mut report = ahsare_lang::prove_source(&bundle.source, opts);
+    report.relocate(&bundle);
+    let passed = report.ok() && !(strict && report.open() > 0);
+    if json {
+        let mut out = report.to_json();
+        out["file"] = serde_json::json!(file_path);
+        if let Some((e, line)) = &report.error {
+            let (file, local) = line.map_or((bundle.entry(), 0), |l| bundle.locate(l));
+            out["error"] = serde_json::json!({
+                "message": bundle.format_diagnostic_at(e, *line).lines().next().unwrap_or_default(),
+                "file": file,
+                "line": local,
+            });
+        }
+        let text = serde_json::to_string_pretty(&out)
+            .map_err(|e| CliError::InvalidArgs(format!("cannot encode the prove report: {e}")))?;
+        println!("{text}");
+        if !passed {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if let Some((e, line)) = &report.error {
+        return Err(CliError::Diagnostic(bundle.format_diagnostic_at(e, *line)));
+    }
+    print!("{}", report.to_text());
+    if !passed {
         std::process::exit(1);
     }
     Ok(())
@@ -489,7 +536,7 @@ pub fn cmd_run_jit(file_path: &str, opts: RunOptions) -> Result<()> {
         use ahsare_lang::{jit_run, JitOutcome};
         use std::io::Write;
 
-        let bundle = load_program(file_path)?;
+        let bundle = crate::run_auto::load_for_run(file_path)?;
         match jit_run(bundle.source.as_str(), file_path) {
             Err(e) => Err(CliError::Diagnostic(
                 bundle.format_diagnostic_at(&e, ahsare_lang::last_error_line()),
@@ -558,7 +605,7 @@ fn backend_line(actual: &str, compile_us: Option<u128>, reason: Option<&str>) ->
 
 /// Compiles a general-purpose Ahsare source file to a standalone native binary (`-O3 -g`).
 pub fn cmd_build(file_path: &str, out_path: &str) -> Result<()> {
-    let bundle = load_program(file_path)?;
+    let bundle = crate::run_auto::load_for_run(file_path)?;
     let source = bundle.source.as_str();
     let report = compile_general_native(source, file_path, Path::new(out_path))
         .map_err(|e| CliError::Diagnostic(bundle.format_diagnostic(&e)))?;

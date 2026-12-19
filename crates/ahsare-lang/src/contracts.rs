@@ -56,14 +56,14 @@ pub(crate) fn literal_value(e: &Expr) -> Option<Value> {
 }
 
 /// One call of a function the program declares, with the arguments that are written out.
-struct Site {
+pub(crate) struct Site {
     name: String,
     args: Vec<Option<Value>>,
     line: usize,
 }
 
 /// Every call of a function in `wanted`, anywhere in the program.
-fn call_sites(program: &Program, wanted: &HashSet<&str>) -> Vec<Site> {
+pub(crate) fn call_sites(program: &Program, wanted: &HashSet<&str>) -> Vec<Site> {
     let mut work = program.clone();
     let mut sites = Vec::new();
     desugar::walk_program_exprs(&mut work, &mut |e| {
@@ -840,13 +840,13 @@ fn written(value: &Value) -> String {
     }
 }
 
-fn written_call(name: &str, args: &[Value]) -> String {
+pub(crate) fn written_call(name: &str, args: &[Value]) -> String {
     let args: Vec<String> = args.iter().map(written).collect();
     format!("{name}({})", args.join(", "))
 }
 
 /// What one call came to.
-enum Outcome {
+pub(crate) enum Outcome {
     Fine,
     Raised,
     /// Stopped by the step budget or a size limit (the message says which).
@@ -883,14 +883,29 @@ impl Outcome {
     }
 }
 
-struct Hunt<'a> {
+pub(crate) struct Hunt<'a> {
     interp: &'a mut AhsareInterpreter,
     name: &'a str,
     has_pre: bool,
     steps: u64,
 }
 
-impl Hunt<'_> {
+impl<'a> Hunt<'a> {
+    /// A hunter for the function `name` of the program `interp` runs.
+    pub(crate) fn new(
+        interp: &'a mut AhsareInterpreter,
+        name: &'a str,
+        has_pre: bool,
+        steps: u64,
+    ) -> Self {
+        Hunt {
+            interp,
+            name,
+            has_pre,
+            steps,
+        }
+    }
+
     fn run(&mut self, fn_name: &str, args: &[Value]) -> Result<Value, LangError> {
         crate::error::clear_fault();
         stdlib::set_fuel(self.steps);
@@ -900,8 +915,15 @@ impl Hunt<'_> {
         res
     }
 
+    /// The plain result of a call (for tests that want the value).
+    #[cfg(test)]
+    pub(crate) fn run_plain(&mut self, args: &[Value]) -> Result<Value, LangError> {
+        let name = self.name.to_string();
+        self.run(&name, args)
+    }
+
     /// Whether `args` meet every `requires` line.
-    fn allowed(&mut self, args: &[Value]) -> bool {
+    pub(crate) fn allowed(&mut self, args: &[Value]) -> bool {
         if !self.has_pre {
             return true;
         }
@@ -909,7 +931,7 @@ impl Hunt<'_> {
         matches!(self.run(&pre, args), Ok(Value::Bool(true)))
     }
 
-    fn call(&mut self, args: &[Value]) -> Outcome {
+    pub(crate) fn call(&mut self, args: &[Value]) -> Outcome {
         let name = self.name.to_string();
         match self.run(&name, args) {
             Ok(_) => Outcome::Fine,
@@ -926,6 +948,8 @@ impl Hunt<'_> {
                     || matches!(&e, LangError::RuntimeError(m) if crate::error::unrecoverable_message(m))
                         && !message.starts_with(ENSURES_FAILED)
                         && !message.starts_with(REQUIRES_FAILED)
+                        && !message.starts_with(crate::error::INVARIANT_FAILED)
+                        && !message.starts_with(crate::error::DECREASES_FAILED)
                 {
                     return Outcome::TooSlow(message);
                 }
@@ -933,6 +957,10 @@ impl Hunt<'_> {
                     "guarantee"
                 } else if message.starts_with(REQUIRES_FAILED) {
                     "requirement"
+                } else if message.starts_with(crate::error::INVARIANT_FAILED)
+                    || message.starts_with(crate::error::DECREASES_FAILED)
+                {
+                    "loop"
                 } else {
                     "error"
                 };
@@ -946,7 +974,11 @@ impl Hunt<'_> {
     }
 
     /// Makes failing `args` smaller while they still fail the same way.
-    fn shrink(&mut self, mut args: Vec<Value>, mut found: Outcome) -> (Vec<Value>, Outcome) {
+    pub(crate) fn shrink(
+        &mut self,
+        mut args: Vec<Value>,
+        mut found: Outcome,
+    ) -> (Vec<Value>, Outcome) {
         let mut tries = 0usize;
         'again: loop {
             for i in 0..args.len() {
@@ -1020,6 +1052,7 @@ fn annotated_kind(ty: &TypeAnn) -> Result<Kind, String> {
         TypeAnn::Bool => Kind::Bool,
         TypeAnn::Str => Kind::Str,
         TypeAnn::List => Kind::List(Box::new(Kind::Any)),
+        TypeAnn::ListOf(inner) => Kind::List(Box::new(annotated_kind(inner)?)),
         TypeAnn::Map => Kind::Map(Box::new(Kind::Any)),
         TypeAnn::Model(name) => return Err(format!("a `{name}` record")),
         TypeAnn::Qty(_) => return Err("a quantity".to_string()),
@@ -1029,7 +1062,7 @@ fn annotated_kind(ty: &TypeAnn) -> Result<Kind, String> {
 }
 
 /// Looks for a counterexample of one function.
-fn hunt(
+pub(crate) fn hunt(
     interp: &mut AhsareInterpreter,
     f: &FnDecl,
     sites: &[Site],
@@ -1258,6 +1291,16 @@ fn hunt(
 /// with `requires` or `ensures` lines. The program's top-level statements run once first
 /// (what they print is dropped); its entry function is not called.
 pub fn test_source(source: &str, opts: &TestOptions) -> TestReport {
+    test_source_but(source, opts, &HashSet::new())
+}
+
+/// [`test_source`] without the search for the functions in `settled` (`ahsare prove` has
+/// proved them for every input, so calling them with some inputs adds nothing).
+pub(crate) fn test_source_but(
+    source: &str,
+    opts: &TestOptions,
+    settled: &HashSet<String>,
+) -> TestReport {
     let mut report = TestReport {
         error: None,
         examples: Vec::new(),
@@ -1322,6 +1365,7 @@ pub fn test_source(source: &str, opts: &TestOptions) -> TestReport {
         .iter()
         .filter(|c| !(c.requires.is_empty() && c.ensures.is_empty()))
         .filter(|c| !desugar::generated_fn(&c.fn_name) && !desugar::hidden_fn(&c.fn_name))
+        .filter(|c| !settled.contains(&c.fn_name))
         .collect();
     let wanted: HashSet<&str> = tested.iter().map(|c| c.fn_name.as_str()).collect();
     let sites = call_sites(&program, &wanted);

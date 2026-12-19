@@ -37,7 +37,33 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     lift_fallbacks(program);
     resolve_properties(program);
     resolve_shows(program, &value_dispatchers);
-    weave_contracts(program);
+    if MARKS_KEPT.with(std::cell::Cell::get) {
+        // For `ahsare prove`, which reads the contract and loop lines where they stand.
+        return Ok(());
+    }
+    let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
+    let proved = if checked
+        && PROVED_SKIPPED.with(std::cell::Cell::get)
+        && crate::prove_report::has_marks(program)
+    {
+        let known = PROVED_KNOWN.with(|k| {
+            k.borrow()
+                .as_deref()
+                .and_then(crate::prove_report::ProvedLines::from_text)
+        });
+        match known {
+            Some(known) => known,
+            None => {
+                let found = crate::prove_report::proved_lines(program);
+                PROVED_FOUND.with(|f| *f.borrow_mut() = Some(found.to_text()));
+                found
+            }
+        }
+    } else {
+        crate::prove_report::ProvedLines::default()
+    };
+    weave_loop_lines(program, checked, &proved);
+    weave_contracts(program, &proved);
     if STEPS_COUNTED.with(std::cell::Cell::get) {
         count_steps(program);
     }
@@ -68,6 +94,48 @@ thread_local! {
 /// lines (they do unless this is called with `false`).
 pub fn set_contracts_checked(checked: bool) {
     CONTRACTS_OFF.with(|off| off.set(!checked));
+}
+
+thread_local! {
+    /// Whether the marker calls of contract and loop lines are left where the parser put
+    /// them, with nothing woven in (the form `ahsare prove` reads).
+    static MARKS_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the lines `ahsare prove` can prove are left out of the run-time checks.
+    static PROVED_SKIPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Chooses whether the programs parsed on this thread from now on keep the marker calls of
+/// their contract and loop lines instead of the checks. Such a program is for
+/// [`crate::prove`] only: it does not pass the checker and cannot run.
+pub(crate) fn set_marks_kept(kept: bool) {
+    MARKS_KEPT.with(|k| k.set(kept));
+}
+
+thread_local! {
+    /// The proved lines of the next program, when a caller kept them from an earlier run.
+    static PROVED_KNOWN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The proved lines worked out for the program parsed last, for a caller to keep.
+    static PROVED_FOUND: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Gives the proved lines of the programs parsed on this thread from now on, as
+/// [`take_proved_found`] returned them for the same source text, so they are not worked out
+/// again; `None` takes them back. Only read while [`set_proved_skipped`] is on. The text is
+/// trusted: lines it names lose their run-time check.
+pub fn set_proved_known(lines: Option<String>) {
+    PROVED_KNOWN.with(|k| *k.borrow_mut() = lines);
+}
+
+/// The proved lines worked out for the program parsed last on this thread, once.
+pub fn take_proved_found() -> Option<String> {
+    PROVED_FOUND.with(|f| f.borrow_mut().take())
+}
+
+/// Chooses whether the programs parsed on this thread from now on leave out the run-time
+/// check of every contract and loop line that is proved to hold (see `docs/DESIGN_V15.md`).
+/// A line that is not proved keeps its check, so a program behaves the same either way.
+pub fn set_proved_skipped(skipped: bool) {
+    PROVED_SKIPPED.with(|p| p.set(skipped));
 }
 
 thread_local! {
@@ -378,12 +446,382 @@ impl Exits<'_> {
     }
 }
 
+/// Whether `stmts` leave the loop they are the body of with a `break` (one of this loop, not
+/// of a loop inside it).
+fn has_own_break(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Break { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => has_own_break(then_body) || has_own_break(else_body),
+        Stmt::Try { body, handler, .. } => has_own_break(body) || has_own_break(handler),
+        _ => false,
+    })
+}
+
+/// Sets `flag` before every `break` of the loop `stmts` are the body of.
+fn flag_own_breaks(stmts: &mut Vec<Stmt>, flag: &str) {
+    let mut i = 0;
+    while i < stmts.len() {
+        match &mut stmts[i] {
+            Stmt::Break { line } => {
+                let line = *line;
+                stmts.insert(
+                    i,
+                    Stmt::Assign {
+                        name: flag.to_string(),
+                        value: Expr::BoolLit(true, line),
+                        line,
+                    },
+                );
+                i += 1;
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                flag_own_breaks(then_body, flag);
+                flag_own_breaks(else_body, flag);
+            }
+            Stmt::Try { body, handler, .. } => {
+                flag_own_breaks(body, flag);
+                flag_own_breaks(handler, flag);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Whether `e` reads the name `var`.
+fn reads_name(e: &Expr, var: &str) -> bool {
+    let mut free = BTreeSet::new();
+    collect_free_vars(e, &HashSet::new(), &mut free);
+    free.contains(var)
+}
+
+/// The loop lines of one loop, turned into checks.
+struct LoopLines<'a> {
+    proved: &'a crate::prove_report::ProvedLines,
+    count: usize,
+}
+
+impl LoopLines<'_> {
+    /// Weaves the lines of every loop in `stmts`, innermost first. With `checked` false the
+    /// lines are only taken out.
+    fn weave(&mut self, stmts: &mut Vec<Stmt>, checked: bool) {
+        let mut i = 0;
+        while i < stmts.len() {
+            match &mut stmts[i] {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.weave(then_body, checked);
+                    self.weave(else_body, checked);
+                }
+                Stmt::Try { body, handler, .. } => {
+                    self.weave(body, checked);
+                    self.weave(handler, checked);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    self.weave(body, checked);
+                }
+                _ => {}
+            }
+            let marked = |s: &Stmt| {
+                matches!(s, Stmt::Expr { expr: Expr::Call { name, .. }, .. }
+                    if name == crate::prove::INVARIANT_MARK || name == crate::prove::DECREASES_MARK)
+            };
+            let has_lines = match &stmts[i] {
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    body.first().is_some_and(marked)
+                }
+                _ => false,
+            };
+            if !has_lines {
+                i += 1;
+                continue;
+            }
+            let (before, after) = self.one(&mut stmts[i], checked);
+            let (b, a) = (before.len(), after.len());
+            stmts.splice(i..i, before);
+            let at = i + b + 1;
+            stmts.splice(at..at, after);
+            i = at + a;
+        }
+    }
+
+    /// Takes the lines out of one loop and puts their checks in; returns the statements
+    /// that go before and after the loop.
+    fn one(&mut self, lp: &mut Stmt, checked: bool) -> (Vec<Stmt>, Vec<Stmt>) {
+        let loop_line = lp.line();
+        let (Stmt::While { body, .. } | Stmt::For { body, .. }) = lp else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut invariants: Vec<ContractLine> = Vec::new();
+        let mut measures: Vec<ContractLine> = Vec::new();
+        let mut rest = Vec::with_capacity(body.len());
+        let mut at_head = true;
+        for s in std::mem::take(body) {
+            match s {
+                Stmt::Expr {
+                    expr: Expr::Call { name, mut args, .. },
+                    line,
+                } if at_head
+                    && (name == crate::prove::INVARIANT_MARK
+                        || name == crate::prove::DECREASES_MARK) =>
+                {
+                    let text = match args.pop() {
+                        Some(Expr::StrLit(text, _)) => text,
+                        _ => String::new(),
+                    };
+                    let cond = args.pop().unwrap_or(Expr::BoolLit(true, line));
+                    let entry = ContractLine { cond, text, line };
+                    if name == crate::prove::INVARIANT_MARK {
+                        invariants.push(entry);
+                    } else {
+                        measures.push(entry);
+                    }
+                }
+                other => {
+                    at_head = false;
+                    rest.push(other);
+                }
+            }
+        }
+        *body = rest;
+        if !checked {
+            return (Vec::new(), Vec::new());
+        }
+        invariants.retain(|l| !self.proved.loops.contains(&l.line));
+        measures.retain(|l| !self.proved.loops.contains(&l.line));
+        if invariants.is_empty() && measures.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        self.count += 1;
+        let n = self.count;
+        let var = |name: String, line: usize| Expr::Var(name, line);
+        let check = |l: &ContractLine, cond: Expr, shown: Vec<(String, Expr)>| {
+            let head = format!(
+                "{}: the loop on line {loop_line} keeps {} (line {})",
+                crate::error::INVARIANT_FAILED,
+                l.text,
+                l.line
+            );
+            contract_check(cond, head, 0, shown, l.line)
+        };
+        let shown_of = |l: &ContractLine| -> Vec<(String, Expr)> {
+            names_read(&l.cond, &l.text)
+                .into_iter()
+                .map(|name| (name.clone(), Expr::Var(name, l.line)))
+                .collect()
+        };
+        let mut before = Vec::new();
+        let mut head: Vec<Stmt> = Vec::new();
+        let mut after_checks: Vec<Stmt> = Vec::new();
+        // The loop variable, and the value it has where the loop ends.
+        let mut loop_var: Option<(String, Option<Expr>)> = None;
+        if let Stmt::For { var: v, iter, .. } = lp {
+            let exit = match iter {
+                Expr::Range { start, .. } if !invariants.is_empty() => {
+                    // `for i in a..b`: where the loop ends `i` is one past the last pass,
+                    // or `a` when there was none.
+                    let line = loop_line;
+                    let lo = format!("__loop_from_{n}");
+                    let last = format!("__loop_next_{n}");
+                    before.push(Stmt::Let {
+                        name: lo.clone(),
+                        ty: None,
+                        value: std::mem::replace(&mut **start, var(lo.clone(), line)),
+                        line,
+                    });
+                    before.push(Stmt::Let {
+                        name: last.clone(),
+                        ty: None,
+                        value: var(lo, line),
+                        line,
+                    });
+                    head.push(Stmt::Assign {
+                        name: last.clone(),
+                        value: Expr::Binary {
+                            op: BinOp::Add,
+                            left: Box::new(var(v.clone(), line)),
+                            right: Box::new(Expr::IntLit(1, line)),
+                            line,
+                        },
+                        line,
+                    });
+                    Some(var(last, line))
+                }
+                _ => None,
+            };
+            loop_var = Some((v.clone(), exit));
+        }
+        for l in &invariants {
+            head.push(check(l, l.cond.clone(), shown_of(l)));
+            // Where the loop ends the line is checked once more, with the loop variable at
+            // its last value; a line about the element of a `for x in list` loop has no
+            // meaning there.
+            match &loop_var {
+                None => after_checks.push(check(l, l.cond.clone(), shown_of(l))),
+                Some((v, exit)) => {
+                    if !reads_name(&l.cond, v) {
+                        after_checks.push(check(l, l.cond.clone(), shown_of(l)));
+                    } else if let Some(exit) = exit {
+                        let mut cond = l.cond.clone();
+                        walk_expr(&mut cond, &mut |e| {
+                            if matches!(e, Expr::Var(name, _) if name == v) {
+                                *e = exit.clone();
+                            }
+                        });
+                        let shown = shown_of(l)
+                            .into_iter()
+                            .map(|(name, value)| {
+                                if name == *v {
+                                    (name, exit.clone())
+                                } else {
+                                    (name, value)
+                                }
+                            })
+                            .collect();
+                        after_checks.push(check(l, cond, shown));
+                    }
+                }
+            }
+        }
+        for (j, m) in measures.iter().enumerate() {
+            let line = m.line;
+            let first = format!("__loop_first_{n}_{j}");
+            let prev = format!("__loop_before_{n}_{j}");
+            let now = format!("__loop_now_{n}_{j}");
+            before.push(Stmt::Let {
+                name: first.clone(),
+                ty: None,
+                value: Expr::BoolLit(true, line),
+                line,
+            });
+            before.push(Stmt::Let {
+                name: prev.clone(),
+                ty: None,
+                value: Expr::IntLit(0, line),
+                line,
+            });
+            head.push(Stmt::Let {
+                name: now.clone(),
+                ty: None,
+                value: m.cond.clone(),
+                line,
+            });
+            let fail = |what: &str| {
+                format!(
+                    "{}: the loop on line {loop_line} has `decreases {}` (line {}), and that amount {what}",
+                    crate::error::DECREASES_FAILED,
+                    m.text,
+                    m.line
+                )
+            };
+            let cmp = |op: BinOp, l: Expr, r: Expr| Expr::Binary {
+                op,
+                left: Box::new(l),
+                right: Box::new(r),
+                line,
+            };
+            head.push(contract_check(
+                cmp(BinOp::Ge, var(now.clone(), line), Expr::IntLit(0, line)),
+                fail("is below zero at the start of a pass"),
+                0,
+                vec![(m.text.clone(), var(now.clone(), line))],
+                line,
+            ));
+            head.push(contract_check(
+                cmp(
+                    BinOp::Or,
+                    var(first.clone(), line),
+                    cmp(BinOp::Lt, var(now.clone(), line), var(prev.clone(), line)),
+                ),
+                fail("did not get smaller in the last pass"),
+                0,
+                vec![
+                    ("before the pass".to_string(), var(prev.clone(), line)),
+                    ("after it".to_string(), var(now.clone(), line)),
+                ],
+                line,
+            ));
+            head.push(Stmt::Assign {
+                name: prev,
+                value: var(now, line),
+                line,
+            });
+            head.push(Stmt::Assign {
+                name: first,
+                value: Expr::BoolLit(false, line),
+                line,
+            });
+        }
+        let (Stmt::While { body, .. } | Stmt::For { body, .. }) = lp else {
+            return (before, Vec::new());
+        };
+        let mut after = Vec::new();
+        if !after_checks.is_empty() {
+            if has_own_break(body) {
+                let flag = format!("__loop_left_{n}");
+                before.push(Stmt::Let {
+                    name: flag.clone(),
+                    ty: None,
+                    value: Expr::BoolLit(false, loop_line),
+                    line: loop_line,
+                });
+                flag_own_breaks(body, &flag);
+                after.push(Stmt::If {
+                    cond: Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(var(flag, loop_line)),
+                        line: loop_line,
+                    },
+                    then_body: after_checks,
+                    else_body: Vec::new(),
+                    line: loop_line,
+                });
+            } else {
+                after = after_checks;
+            }
+        }
+        head.append(body);
+        *body = head;
+        (before, after)
+    }
+}
+
+/// Takes the `invariant` / `decreases` lines out of every loop and, unless checks are off
+/// or the line is proved, weaves in their checks: an `invariant` line is tested at the start
+/// of every pass and where the loop ends without `break`; a `decreases` amount must be 0 or
+/// more at the start of a pass and smaller than at the start of the pass before.
+fn weave_loop_lines(
+    program: &mut Program,
+    checked: bool,
+    proved: &crate::prove_report::ProvedLines,
+) {
+    let mut lines = LoopLines { proved, count: 0 };
+    for f in &mut program.functions {
+        lines.weave(&mut f.body, checked);
+    }
+    for r in &mut program.routes {
+        lines.weave(&mut r.body, checked);
+    }
+    lines.weave(&mut program.top_stmts, checked);
+}
+
 /// Turns the contract lines of every function into checks: a `requires` line is tested when
 /// the function is entered, an `ensures` line wherever it ends (`result` is the value it
 /// returns, `old(x)` the value `x` had on entry). A failed check calls
 /// [`stdlib::CONTRACT_FN`], whose error no handler takes. With checks switched off the lines
 /// are dropped. Either way the lines are recorded in [`Program::contracts`].
-fn weave_contracts(program: &mut Program) {
+fn weave_contracts(program: &mut Program, proved: &crate::prove_report::ProvedLines) {
     let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
     let mut contracts = Vec::new();
     let mut pre_fns = Vec::new();
@@ -428,10 +866,24 @@ fn weave_contracts(program: &mut Program) {
             continue;
         }
         let shown_name = shown_fn_name(&f.name, &program.models);
-        let mut entry: Vec<Stmt> = requires_checks(&contract, &shown_name, true);
+        // A line that is proved to hold needs no check when the program runs.
+        let unproved = FnContract {
+            fn_name: contract.fn_name.clone(),
+            requires: contract
+                .requires
+                .iter()
+                .filter(|r| !proved.requires.contains(&(f.name.clone(), r.line)))
+                .cloned()
+                .collect(),
+            ensures: Vec::new(),
+        };
+        let mut entry: Vec<Stmt> = requires_checks(&unproved, &shown_name, true);
         let mut guarantees = Vec::new();
         let mut olds = 0usize;
         for g in &contract.ensures {
+            if proved.ensures.contains(&(f.name.clone(), g.line)) {
+                continue;
+            }
             let mut cond = g.cond.clone();
             let mut hidden_names: Vec<(String, String)> = Vec::new();
             let mut result_word = None;

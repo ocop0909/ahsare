@@ -368,6 +368,34 @@ print(withdraw(120, 500))
 - A method of a model may carry `requires` and `ensures` lines (`self.field` in them reads the record). One-line functions (`f(x) = ...`) have no head and take none.
 - The five words are not reserved. `requires`, `ensures` and `example` start a contract line only at the head of a function (or, for `example`, at the top level), and only when a condition follows the word; `requires = 3`, `example[0]`, `example in xs` and `print(result)` mean what they meant before. In a program that declares a function or a model named `requires`, `ensures` or `example`, that word is never a contract word. `result` and `old(...)` have their meaning only inside an `ensures` line; a parameter named `result` is hidden there. When the condition itself starts with a name that is also a word operator (`by`, `to`, `in`, `where`) followed by a value, write it in parentheses: `requires (by in [1, 2])`.
 
+### Loop lines
+
+The body of a `while` or `for` loop written on lines of its own may start with lines about the loop, before its first statement:
+
+- `invariant cond` / `değişmez cond`: holds at the start of every pass and where the loop ends without `break`. In a `for i in a..b` loop it is read at the end with `i` one past the last pass (`a` when no pass ran); in a `for x in list` loop a line that names `x` is read at the start of each pass only.
+- `decreases amount` / `azalır amount`: a whole number that is 0 or more at the start of every pass and smaller than at the start of the pass before. It is the reason the loop ends.
+
+```ahsare
+fn halvings(n: Int) -> Int:
+    requires n >= 1
+    count = 0
+    while n > 1:
+        invariant n >= 1 and count >= 0
+        decreases n
+        n = n / 2
+        count += 1
+    return count
+
+halvings(1000)
+# output:
+# 9
+```
+
+- A loop line that does not hold stops the program like a broken contract line (`Invariant broken: the loop on line 4 keeps n >= 1 (line 5); here n = 0`, `Loop does not get closer to its end: ...`); neither `try` nor `a else b` takes it. `--no-contracts` leaves loop lines out too.
+- The words are not reserved: `invariant`, `decreases`, `değişmez` and `azalır` start a loop line only as the first word of a line at the head of a loop body, and only when a condition follows; everywhere else they are names. Written anywhere else as a line (`invariant x > 0` after the loop's first statement) they are a parse error that says where such lines stand.
+- `ahsare prove` (§12) proves contract and loop lines for every input. A line it proves is left out of the run-time checks by `ahsare run` and `ahsare build` (`--all-checks` keeps it): the line cannot fail, so the program behaves the same.
+- A parameter or return type may name what a list holds: `xs: List[Int]`, `rows: List[List[Int]]`. The program runs as with `List`; `ahsare prove` reads the elements as whole numbers.
+
 ## 5. Built-in functions and methods
 
 Core: `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `len`, `sum`, `sorted`, `reversed`, `int`, `float`, `str`, `gcd`, `lcm`, `counts`, `zip`, `enumerate`, `any`, `all`, `json_encode`, `json_decode`, `json_decode_exact`, `even`, `odd`, `digits`, `type`, `csv`, `matmul` (also written `a @ b`).
@@ -607,10 +635,17 @@ Imports work only for programs loaded from a file, not in the REPL.
   - A function is skipped, with the reason, when it has a `uses` clause (the test never touches files), when a parameter is a record, a quantity or a secret, when a parameter has no type and no call in the program shows one, or when no made-up input met its `requires` lines.
   - The same seed makes the same calls (`--seed`, 1 by default; `--calls`, 300 per function by default). No counterexample after those calls is evidence, not proof.
   - `--json` prints one record (`kind: "test"`, `test_report_version` 1): `ok`, `seed`, the counts `failed`, `passed`, `skipped`, `examples[]` (`line`, `text`, `function`, `ok`, `left`, `right`, `error`) and `functions[]` (`name`, `line`, `status` of `ok`, `failed` or `skipped`, `calls`, `inputs_not_meeting_requires`, `raised`, `too_large_to_finish`, `counterexample` with `call`, `kind`, `message`, `line` and `note`, and `reason` when skipped); `file` on a line that belongs to an imported file.
+- `ahsare prove file.ahs [--json] [--strict] [--seed N] [--calls N] [--steps N]` — settles the contract lines (§4) and loop lines of every function for every input; exit status 0 exactly when nothing failed (`--strict`: and nothing is open). See [DESIGN_V15.md](DESIGN_V15.md).
+  - Each function with `requires` / `ensures` lines or loop lines gets one verdict. **proved**: every `ensures`, `invariant` and `decreases` line of the function holds for every input of the declared parameter types that meets its `requires` lines. **failed**: an input was found, the program was run on it, and it broke a line or stopped the function; it is printed as a call. **open**: neither. An open function is then called with made-up input as `ahsare test` does.
+  - A proved function may also be reported as free of errors (`no such input stops it with an error`): no index, division, `pop`, call or line of the function can fail for such input. `(unless a number leaves 64 bits)` is added when overflow could not be ruled out. The limits of the execution profile are outside both claims.
+  - The analysis reads `Int`, `Bool`, `List[Int]` and `List`, arithmetic with `+ - *`, division and remainder by a constant exactly, comparisons, `and`/`or`/`not`, `if`, loops, `len`, `abs`, `min`, `max`, indexing, `push`/`pop`, calls (a function with contract lines is read by its lines, a small one without them is followed) and `try` / `a else b`. Anything else is an unknown value: lines that depend on it stay open, they are never reported as proved.
+  - A proof reads a parameter as the type it declares. Types are not enforced when a program runs, so the run-time checks of proved lines are left out only in a program in which every call the analysis sees passes values of the declared types, and only for lines whose own arithmetic cannot overflow.
+  - `--json` prints one record (`kind: "prove"`, `prove_report_version` 1): `ok`, `seed`, the counts `proved`, `failed`, `open`, `examples[]` as in the test report, and `functions[]` (`name`, `line`, `status`, `for_every`, `lines[]` with `kind`, `text`, `line`, `status`, `no_error`, `numbers_in_range`, `counterexample`, `test_calls`, `reason`, `hints`).
+- `ahsare run --all-checks file.ahs` — also checks the lines `ahsare prove` proves (`ahsare build --all-checks` for a native binary).
 - `ahsare guide` — prints the one-page reference, [QUICK_REFERENCE.md](QUICK_REFERENCE.md).
 - `ahsare run --jit file.ahs` — Cranelift JIT for integer/bool programs (functions, recursion, `if`/`while`/`for`, arithmetic, `print`). Output, errors and limits match the interpreter, which runs anything outside that subset after a one-line note on stderr. Every `--jit` run first prints one machine-readable stderr line, `ahsare: backend requested=jit actual=jit|interpreter compile_us=N reason="..."`; `--require-jit` fails instead of falling back. `--no-return-value` leaves out the `Return value: ...` line, so stdout is exactly the program's output.
 - `ahsare profile` — the execution limits every engine enforces (below).
-- `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others, and every program with contract lines, use a small reference-counted C runtime (`--jit` leaves a program with contract lines to the interpreter). Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
+- `ahsare build file.ahs -o out` — native binary through C99 and `clang -O3`. Integer/bool programs use a typed backend; others, and every program with contract or loop lines that are not all proved, use a small reference-counted C runtime (`--jit` leaves a program with contract lines to the interpreter). Not supported natively: secrets, file and table built-ins, tensors, views/routes. CI runs every benchmark task through both and requires identical output.
 - `ahsare check file.ahs [--json]` — static check without running the program. `--json` prints a versioned report (`report_version` 6, `kind: "snapshot"`) for editors and AI agents:
   - `ok`, `counts` (`errors`, `warnings`), and `diagnostics[]` with `id`, `severity` (`error` or `warning`), `phase` (`parse`, `check` or `lint`), `symbol` (the enclosing function, `route <path>` or `<top>`), `kind`, `line`, `message` and `help`;
   - each `id` names one instance: kind, file, symbol and message, not the line, so it survives code moving; the same diagnostic repeated in one symbol gets `-2`, `-3`, ... in line order. Paths enter the id relative to the entry file's directory, so `main.ahs`, `proj/main.ahs`, an absolute path and the MCP tool give the same ids;

@@ -56,6 +56,7 @@ fn type_name(ann: &TypeAnn) -> String {
         TypeAnn::Str => "String".into(),
         TypeAnn::Unit => "Unit".into(),
         TypeAnn::List => "List".into(),
+        TypeAnn::ListOf(inner) => format!("List[{}]", type_name(inner)),
         TypeAnn::Map => "Map".into(),
         TypeAnn::Model(name) => name.clone(),
         TypeAnn::Qty(dim) => value::format_dim(*dim),

@@ -133,7 +133,10 @@ fn lower_type_ann(ann: &surf::TypeAnn) -> TypeExpr {
         surf::TypeAnn::Bool => TypeExpr::Bool,
         surf::TypeAnn::Str => TypeExpr::Unit,
         surf::TypeAnn::Unit => TypeExpr::Unit,
-        surf::TypeAnn::List | surf::TypeAnn::Map | surf::TypeAnn::Model(_) => TypeExpr::Unit,
+        surf::TypeAnn::List
+        | surf::TypeAnn::ListOf(_)
+        | surf::TypeAnn::Map
+        | surf::TypeAnn::Model(_) => TypeExpr::Unit,
         surf::TypeAnn::Qty(dim) => TypeExpr::Qty(Box::new(TypeExpr::Float64), *dim),
         surf::TypeAnn::Secret(inner) => TypeExpr::Secret(Box::new(lower_type_ann(inner))),
     }

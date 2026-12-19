@@ -120,6 +120,32 @@ acc.withdraw(500)
   - `ahsare test file.ahs` evaluates the `example` lines, then calls every function with made-up input and prints the one that breaks it as a call to paste: `median([])`. The same seed makes the same calls.
 
   None of these ideas is new (Eiffel, Dafny, property-based testing). Here they are part of the language and its commands, on every engine, with messages written for the model that has to fix the code.
+- **A line can be proved, and a proved line costs nothing.** `ahsare prove file.ahs` settles the contract lines of a function for every input, not only the ones a test tried ([docs/DESIGN_V15.md](docs/DESIGN_V15.md); in `main`, after 0.4.0-alpha.8):
+
+  ```text
+  fn bsearch(xs: List[Int], target: Int) -> Int:
+      ensures result >= -1 and result < len(xs)
+      ensures result == -1 or xs[result] == target
+      lo = 0
+      hi = len(xs)
+      while lo < hi:
+          mid = (lo + hi) / 2
+          ...
+  ```
+
+  ```text
+  function  proved  bsearch: for every List[Int] xs; Int target
+                    ensures result >= -1 and result < len(xs)  (line 2)
+                    ensures result == -1 or xs[result] == target  (line 3)
+                    no such input stops it with an error
+  ```
+
+  - A line is `proved`, `FAILED` with the call that breaks it (`bad_abs(-4)`, run before it is shown), or `open` when neither could be settled; an open function is tested as `ahsare test` does.
+  - A loop takes lines of its own at the head of its body: `invariant cond` (what every pass keeps) and `decreases amount` (why the loop ends). They are checked when the program runs, like the contract lines, and proved by `ahsare prove`.
+  - `ahsare run` and `ahsare build` leave out the check of every line that is proved, so such a program runs as if the lines were not there, and the JIT and the typed C path take it. `--all-checks` keeps every check.
+  - The proof is made by the `ahsare` binary itself: there is no solver to install. It reads whole numbers, Bools and lists of whole numbers; lines about text, Floats, maps or records stay `open`.
+
+  Proving programs against their contracts is what Dafny, SPARK, Why3 and, for Python, CrossHair do, and Anthropic's research language Rattle is built around it. What is here: the proof is one command of an ordinary scripting language, the answer is a call to paste or a line that no longer costs anything, and nothing has to be annotated before the first run.
 - **One program, four engines, one output.** The tree-walking interpreter, the Cranelift JIT, the typed C backend and the dynamic C runtime print the same output and stop at the same limits (call depth 1000, 10000000 iterations per loop) with the same messages (`ahsare profile`); the interpreter alone also bounds expression nesting (20000). CI builds the 28 benchmark programs and the examples with `-O3` and compares them with the interpreter byte for byte, and runs the differential tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 - **AI memory is too big.** `ahsare quantize --bits 4|8` stores real Hugging Face models as grouped integers with AVX2 kernels. TinyLlama-1.1B goes from 2.2 GB to 808 MB, with perplexity 3.43 → 3.52. Weights are memory-mapped, and there are int8 KV and embedding tables and grouped-query attention.
 
@@ -265,6 +291,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
   - Tek sayfalık başvuru: [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md) (`ahsare guide` yazdırır, testlerde çalıştırılır).
 - **Güvence:**
   - Onarım satırlı hatalar (ana kodda, 0.4.0-alpha.8'den sonra): yakalanmayan hata, satırdaki değerleri (`= here:`), oraya götüren çağrıları (`= called from line N:`) ve bu değerlerden çıkarılan onarım satırını (`= fix:`) yazar; `ahsare check` hata vermeyen dört yanlışı uyarır, `ahsare run --caught` `dene` bloğunun yuttuğu hataları gösterir ([docs/DESIGN_V11.md](docs/DESIGN_V11.md)).
+  - Kanıt (ana kodda, 0.4.0-alpha.8'den sonra): `ahsare prove dosya.ahs` bir işlevin koşul satırlarını denenen girdiler için değil, her girdi için kanıtlar; satır yanlışsa onu bozan çağrıyı yazar, karar veremezse açık bırakır. Döngünün başına `değişmez koşul` ve `azalır miktar` satırları yazılabilir. Kanıtlanan satır program koşarken bir daha denetlenmez; çözücü kurmak gerekmez ([docs/DESIGN_V15.md](docs/DESIGN_V15.md)).
   - Koşul satırları (ana kodda, 0.4.0-alpha.8'den sonra): işlevin başına `gerektirir` (çağıranın borcu) ve `sağlar` (işlevin borcu) yazılır; tutmayan satır programı durdurur ve işlevi, koşulu, değerleri söyler; `dene` bunu yutmaz. `ahsare test` ayrı test dosyası olmadan `örnek` satırlarını çalıştırır ve bir işlevi bozan girdiyi arayıp yapıştırılabilir bir çağrı olarak yazar (`ortanca([])`). Ayrıntı: [docs/DESIGN_V10.md](docs/DESIGN_V10.md).
   - Birim (`Meter`, `USD`), `secret` ve `uses` yetkileri çalıştırmadan önce denetlenir.
   - `ahsare check --json` YZ ajanlarına makinece okunur rapor verir: tek seferde en fazla üç bağımsız hata, her örnek için ayrı tanı kimliği, iç içe `it` ve yazım hatası uyarıları.
@@ -321,6 +348,7 @@ cargo build --release -p ahsare-cli
 | `ahsare cache [clear]` | Shows (or empties) the built programs `ahsare run` keeps. |
 | `ahsare check <file.ahs> [--json] [--native] [--max-errors N] [--since old.json] [--save-report new.json]` | Checks types, units, secrets and capabilities without running the program (see below). |
 | `ahsare test <file.ahs> [--json] [--seed N] [--calls N] [--steps N]` | Evaluates the `example` lines of a program and looks for an input that breaks a function's `ensures` line or stops it, among inputs its `requires` lines allow; prints the smallest one found as a call. Exit 0 only when nothing failed. `run` and `build` take `--no-contracts` to leave the contract lines out. |
+| `ahsare prove <file.ahs> [--json] [--strict] [--seed N] [--calls N] [--steps N]` | Proves the `requires` / `ensures` lines and the loop lines (`invariant`, `decreases`) of every function for every input, or prints the call that breaks one; what is neither proved nor broken is tested and reported as open. Exit status 0 exactly when nothing failed (`--strict`: and nothing is open). `ahsare run` and `ahsare build` leave out the checks of proved lines; `--all-checks` keeps them. |
 | `ahsare verify <file.ahs> --cases cases.json [--engine interpreter\|native] [--timeout-ms N] [--since old.json] [--save-report new.json]` | Checks, then runs every case in a fresh directory under a time limit and compares stdout, stderr and exit code; one JSON record, exit 0 only when every case passed. |
 | `ahsare rule dedup <examples.json> [--decision d.json] [--emit DIR]` | A deduplication rule from examples and decisions: the candidate rules the examples allow, the shortest input that settles each open decision, and from a decision the program, its `verify` cases and an explanation (see below). |
 | `ahsare build <file.ahs> -o <out>` | Compiles to a standalone native binary through C99 and `clang -O3 -g`. |

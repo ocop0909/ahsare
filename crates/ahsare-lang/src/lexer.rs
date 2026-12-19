@@ -127,13 +127,22 @@ pub(crate) const REQUIRES_WORDS: [&str; 2] = ["requires", "gerektirir"];
 pub(crate) const ENSURES_WORDS: [&str; 2] = ["ensures", "sağlar"];
 /// See [`REQUIRES_WORDS`].
 pub(crate) const EXAMPLE_WORDS: [&str; 2] = ["example", "örnek"];
-const CONTRACT_WORDS: [&str; 6] = [
+/// The words that start a line at the head of a loop body: what every pass keeps true
+/// (`invariant lo <= hi`) and an amount that gets smaller on every pass (`decreases hi - lo`).
+pub(crate) const INVARIANT_WORDS: [&str; 2] = ["invariant", "değişmez"];
+/// See [`INVARIANT_WORDS`].
+pub(crate) const DECREASES_WORDS: [&str; 2] = ["decreases", "azalır"];
+const CONTRACT_WORDS: [&str; 10] = [
     "requires",
     "gerektirir",
     "ensures",
     "sağlar",
     "example",
     "örnek",
+    "invariant",
+    "değişmez",
+    "decreases",
+    "azalır",
 ];
 
 thread_local! {

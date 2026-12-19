@@ -768,9 +768,11 @@ fn ctype_from_ann(ann: &TypeAnn) -> Result<CType, LangError> {
         TypeAnn::Str => Ok(CType::Str),
         TypeAnn::Unit => Ok(CType::Void),
         TypeAnn::Secret(inner) => ctype_from_ann(inner),
-        TypeAnn::List | TypeAnn::Map | TypeAnn::Model(_) => Err(LangError::RuntimeError(
-            "AOT C99 does not yet support List, Map, or Model type annotations".into(),
-        )),
+        TypeAnn::List | TypeAnn::ListOf(_) | TypeAnn::Map | TypeAnn::Model(_) => {
+            Err(LangError::RuntimeError(
+                "AOT C99 does not yet support List, Map, or Model type annotations".into(),
+            ))
+        }
     }
 }
 

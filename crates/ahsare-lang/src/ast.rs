@@ -95,6 +95,8 @@ pub enum TypeAnn {
     Str,
     Unit,
     List,
+    /// `List[Int]`: a list whose elements are all of one type.
+    ListOf(Box<TypeAnn>),
     Map,
     Model(String),
     Qty(DimVec),

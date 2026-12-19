@@ -1,0 +1,949 @@
+//! `ahsare prove` (see `docs/DESIGN_V15.md`): what [`crate::prove`] found, checked against
+//! the running program and put into a report.
+//!
+//! - [`prove_source`]: every function with contract or loop lines is analysed; a line the
+//!   solver could not break is "proved"; an input the solver proposes is shown only after the
+//!   interpreter has run the function on it and seen it break; everything else is "open" and
+//!   comes with what `ahsare test` found by calling the function.
+//! - [`proved_lines`]: the lines whose run-time check can be left out, for
+//!   [`crate::set_proved_skipped`].
+
+use crate::ast::{Expr, Program, Stmt};
+use crate::contracts::{
+    test_source_but, written_call, Counterexample, ExampleResult, Hunt, Outcome, TestOptions,
+};
+use crate::desugar::{self, PRE_FN_PREFIX};
+use crate::interpreter::AhsareInterpreter;
+use crate::prove::{self, GoalKind, GoalStatus, Prover, Unit};
+use crate::LangError;
+use std::collections::{HashMap, HashSet};
+
+/// Version of the JSON form of a [`ProveReport`].
+pub const PROVE_REPORT_VERSION: u32 = 1;
+
+/// One contract or loop line and what was found about it.
+#[derive(Clone, Debug)]
+pub struct ProvedLine {
+    /// `"ensures"`, `"invariant"` or `"decreases"`.
+    pub kind: &'static str,
+    /// The line as written, without its first word.
+    pub text: String,
+    /// Source line.
+    pub line: usize,
+    /// The imported file the line is in (`None`: the file that was given).
+    pub file: Option<String>,
+    /// `"proved"` or `"open"`.
+    pub status: &'static str,
+}
+
+/// What `ahsare prove` found for one function.
+#[derive(Clone, Debug)]
+pub struct ProvedFunction {
+    /// Function name.
+    pub name: String,
+    /// Source line of the declaration.
+    pub line: usize,
+    /// The imported file the function is in (`None`: the file that was given).
+    pub file: Option<String>,
+    /// `"proved"` (every line holds for every input), `"failed"` (an input breaks it) or
+    /// `"open"` (neither shown).
+    pub status: &'static str,
+    /// The inputs the claim is about: `Int x, lo, hi`.
+    pub inputs: String,
+    /// Whether the function has `requires` lines (the claim is about inputs that meet them).
+    pub has_requires: bool,
+    /// Its `ensures` lines and the lines of its loops.
+    pub lines: Vec<ProvedLine>,
+    /// Whether no input can stop the function with an error (an index outside its list, a
+    /// division by zero, a `requires` line of a function it calls).
+    pub no_error: bool,
+    /// Whether no whole number in it can leave 64 bits.
+    pub in_range: bool,
+    /// The input that breaks the function, after the interpreter has run it.
+    pub counterexample: Option<Counterexample>,
+    /// Calls `ahsare test` made with made-up input (0 when the function was not called).
+    pub calls: usize,
+    /// Why the analysis stopped, or what it does not follow.
+    pub reason: Option<String>,
+    /// What would let more be proved.
+    pub hints: Vec<String>,
+}
+
+/// The result of [`prove_source`].
+#[derive(Debug)]
+pub struct ProveReport {
+    /// The error that kept the program from starting, with its line.
+    pub error: Option<(LangError, Option<usize>)>,
+    /// The `example` lines, in source order.
+    pub examples: Vec<ExampleResult>,
+    /// The functions with contract or loop lines, in source order.
+    pub functions: Vec<ProvedFunction>,
+    /// The seed of the made-up input.
+    pub seed: u64,
+}
+
+/// The solver work a run spends on proofs before it starts: about half a second at worst.
+/// A program that needs more keeps all its checks.
+const RUN_WORK: u64 = 2_000_000;
+
+/// The lines whose run-time check can be left out.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProvedLines {
+    /// `ensures` lines, by function and source line.
+    pub ensures: HashSet<(String, usize)>,
+    /// `requires` lines that every call in the program is proved to meet.
+    pub requires: HashSet<(String, usize)>,
+    /// `invariant` and `decreases` lines, by source line.
+    pub loops: HashSet<usize>,
+}
+
+impl ProvedLines {
+    /// One line per proved line: `e`, `r` or `l`, the source line, the function.
+    pub fn to_text(&self) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        for (name, line) in &self.ensures {
+            lines.push(format!("e {line} {name}"));
+        }
+        for (name, line) in &self.requires {
+            lines.push(format!("r {line} {name}"));
+        }
+        for line in &self.loops {
+            lines.push(format!("l {line}"));
+        }
+        lines.sort();
+        let mut text = String::from("ahsare proved lines 1\n");
+        for l in lines {
+            text.push_str(&l);
+            text.push('\n');
+        }
+        text
+    }
+
+    /// The reverse of [`ProvedLines::to_text`]; `None` for anything else.
+    pub fn from_text(text: &str) -> Option<ProvedLines> {
+        let mut out = ProvedLines::default();
+        let mut lines = text.lines();
+        if lines.next()? != "ahsare proved lines 1" {
+            return None;
+        }
+        for l in lines {
+            let mut parts = l.splitn(3, ' ');
+            let kind = parts.next()?;
+            let line: usize = parts.next()?.parse().ok()?;
+            match (kind, parts.next()) {
+                ("e", Some(name)) => out.ensures.insert((name.to_string(), line)),
+                ("r", Some(name)) => out.requires.insert((name.to_string(), line)),
+                ("l", None) => out.loops.insert(line),
+                _ => return None,
+            };
+        }
+        Some(out)
+    }
+}
+
+pub(crate) fn has_marks(program: &Program) -> bool {
+    fn in_stmts(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::Expr {
+                expr: Expr::Call { name, .. },
+                ..
+            } => prove::is_mark(name),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => in_stmts(then_body) || in_stmts(else_body),
+            Stmt::While { body, .. } | Stmt::For { body, .. } => in_stmts(body),
+            Stmt::Try { body, handler, .. } => in_stmts(body) || in_stmts(handler),
+            _ => false,
+        })
+    }
+    program.functions.iter().any(|f| in_stmts(&f.body)) || in_stmts(&program.top_stmts)
+}
+
+/// Whether the function has loop lines anywhere in its body.
+fn has_loop_lines(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            let (inv, dec, rest) = prove::loop_lines(body);
+            !inv.is_empty() || !dec.is_empty() || has_loop_lines(rest)
+        }
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => has_loop_lines(then_body) || has_loop_lines(else_body),
+        Stmt::Try { body, handler, .. } => has_loop_lines(body) || has_loop_lines(handler),
+        _ => false,
+    })
+}
+
+/// Functions of the program that are called from a place the analysis does not follow: a
+/// list comprehension, the condition of a contract or loop line, or method syntax.
+fn unfollowed_calls(program: &Program) -> HashSet<String> {
+    let names: HashSet<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
+    let mut out = HashSet::new();
+    let note_inside = |e: &Expr, out: &mut HashSet<String>| {
+        prove::visit(e, &mut |inner| {
+            if let Expr::Call { name, .. } = inner {
+                if names.contains(name.as_str()) {
+                    out.insert(name.clone());
+                }
+            }
+        });
+    };
+    let look = |e: &Expr, out: &mut HashSet<String>| {
+        prove::visit(e, &mut |e| match e {
+            Expr::ListComp { .. } => note_inside(e, out),
+            Expr::Call { name, args, .. } if prove::is_mark(name) => {
+                args.iter().for_each(|a| note_inside(a, out));
+            }
+            Expr::MethodCall { method, .. } if names.contains(method.as_str()) => {
+                out.insert(method.clone());
+            }
+            _ => {}
+        });
+    };
+    fn walk(stmts: &[Stmt], look: &mut dyn FnMut(&Expr)) {
+        for s in stmts {
+            match s {
+                Stmt::Let { value, .. }
+                | Stmt::Assign { value, .. }
+                | Stmt::CompoundAssign { value, .. }
+                | Stmt::Raise { value, .. } => look(value),
+                Stmt::IndexAssign {
+                    target,
+                    index,
+                    value,
+                    ..
+                } => {
+                    look(target);
+                    look(index);
+                    look(value);
+                }
+                Stmt::FieldAssign { target, value, .. } => {
+                    look(target);
+                    look(value);
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    look(cond);
+                    walk(then_body, look);
+                    walk(else_body, look);
+                }
+                Stmt::While { cond, body, .. } => {
+                    look(cond);
+                    walk(body, look);
+                }
+                Stmt::For { iter, body, .. } => {
+                    look(iter);
+                    walk(body, look);
+                }
+                Stmt::Return { value, .. } => {
+                    if let Some(v) = value {
+                        look(v);
+                    }
+                }
+                Stmt::Expr { expr, .. } => look(expr),
+                Stmt::Try { body, handler, .. } => {
+                    walk(body, look);
+                    walk(handler, look);
+                }
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            }
+        }
+    }
+    let mut found = HashSet::new();
+    let mut each = |e: &Expr| look(e, &mut found);
+    for f in &program.functions {
+        walk(&f.body, &mut each);
+    }
+    walk(&program.top_stmts, &mut each);
+    for g in &program.globals {
+        each(&g.init);
+    }
+    out.extend(found);
+    out
+}
+
+/// Every unit of the program, analysed: its functions, then its top-level statements.
+fn analyse(program: &Program, overflow: bool, work: Option<u64>) -> Vec<Unit> {
+    let mut prover = Prover::new(program);
+    prover.overflow_goals = overflow;
+    prover.program_left = work;
+    let mut units = Vec::with_capacity(program.functions.len() + 1);
+    for f in &program.functions {
+        units.push(prover.function(f));
+    }
+    units.push(prover.script(&program.top_stmts));
+    units
+}
+
+/// The lines of `program` (whose bodies still hold their marker calls) that are proved to
+/// hold whenever the program runs.
+///
+/// A proof reads a parameter as the kind of value it is declared to be, and nothing checks
+/// a declared type when the program runs. So lines are given out only for a program in which
+/// every call the analysis sees passes values of the declared kinds, every `return` gives the
+/// declared kind, and no call is made from a place the analysis does not follow. In such a
+/// program the declared kinds hold in every run (by induction over the calls, starting from
+/// the script itself, whose values are what they are), and then so does every proved line.
+pub(crate) fn proved_lines(program: &Program) -> ProvedLines {
+    let mut out = ProvedLines::default();
+    if !has_marks(program) || !program.routes.is_empty() || !program.views.is_empty() {
+        return out;
+    }
+    let units = analyse(program, false, Some(RUN_WORK));
+    let clean = units.iter().all(|u| {
+        u.gave_up.is_none()
+            && u.goals
+                .iter()
+                .filter(|g| matches!(g.kind, GoalKind::ArgKinds | GoalKind::RetKind))
+                .all(|g| matches!(g.status, GoalStatus::Proved))
+    });
+    if !clean || !unfollowed_calls(program).is_empty() {
+        return out;
+    }
+    // A line is proved when every goal about it is. Goals about a loop line are asked only
+    // where the loop stands (a unit that follows a function into a call assumes that
+    // function's loop lines: they are proved there or checked when the program runs).
+    let mut lines: HashMap<(u8, usize), (bool, String)> = HashMap::new();
+    for u in &units {
+        for g in &u.goals {
+            if g.decl_line == 0 {
+                continue;
+            }
+            let class = match g.kind {
+                GoalKind::Ensures => 0u8,
+                GoalKind::InvEntry | GoalKind::InvKept => 1,
+                GoalKind::Bounded | GoalKind::Decreases => 2,
+                _ => continue,
+            };
+            let entry = lines
+                .entry((class, g.decl_line))
+                .or_insert_with(|| (true, u.name.clone()));
+            entry.0 &= matches!(g.status, GoalStatus::Proved);
+        }
+    }
+    // Checking a line computes its numbers: where they may leave 64 bits the check can stop
+    // the program, so it stays.
+    let may_overflow: HashSet<usize> = units
+        .iter()
+        .flat_map(|u| &u.goals)
+        .filter(|g| g.kind == GoalKind::LineFits && !matches!(g.status, GoalStatus::Proved))
+        .map(|g| g.decl_line)
+        .collect();
+    for ((class, line), (proved, unit)) in lines {
+        if !proved || may_overflow.contains(&line) {
+            continue;
+        }
+        if class == 0 {
+            out.ensures.insert((unit, line));
+        } else {
+            out.loops.insert(line);
+        }
+    }
+    // A `requires` line needs no check when every call of the function is proved to meet it.
+    for f in &program.functions {
+        let (lines, _) = prove::split_lines(&f.body);
+        for (_, _, decl) in &lines.requires {
+            let mut sites = 0usize;
+            let mut all = true;
+            for u in &units {
+                for g in &u.goals {
+                    if g.kind == GoalKind::Requires
+                        && g.decl_line == *decl
+                        && g.callee.as_deref() == Some(f.name.as_str())
+                    {
+                        sites += 1;
+                        all &= matches!(g.status, GoalStatus::Proved);
+                    }
+                }
+            }
+            if all && sites > 0 && !may_overflow.contains(decl) {
+                out.requires.insert((f.name.clone(), *decl));
+            }
+        }
+    }
+    out
+}
+
+/// Options of [`prove_source`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProveOptions {
+    /// How the functions that are not proved are called with made-up input.
+    pub test: TestOptions,
+}
+
+/// The program with the marker calls of its contract and loop lines left in place.
+fn parse_marked(source: &str) -> Result<Program, LangError> {
+    desugar::set_marks_kept(true);
+    let parsed = crate::lexer::lex(source).and_then(|tokens| crate::parser::parse(&tokens));
+    desugar::set_marks_kept(false);
+    parsed
+}
+
+fn describe_inputs(unit: &Unit) -> String {
+    // `Int x, lo, hi; List xs`
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for (name, kind) in &unit.params {
+        let kind = if kind.is_empty() { "untyped" } else { kind };
+        match groups.last_mut() {
+            Some((k, names)) if k == kind => names.push(name.clone()),
+            _ => groups.push((kind.to_string(), vec![name.clone()])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(kind, names)| format!("{kind} {}", names.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Proves what can be proved about the functions of `source` and tests the rest: the
+/// `example` lines are run, every function with contract or loop lines is analysed, and
+/// every function with `requires` or `ensures` lines is also called with made-up input as
+/// `ahsare test` does.
+pub fn prove_source(source: &str, opts: &ProveOptions) -> ProveReport {
+    // The analysis first: what it settles for every input needs no test call.
+    let marked = parse_marked(source);
+    let mut units: Vec<(String, Unit)> = Vec::new();
+    if let Ok(marked) = &marked {
+        let mut prover = Prover::new(marked);
+        for f in &marked.functions {
+            if desugar::generated_fn(&f.name) || desugar::hidden_fn(&f.name) {
+                continue;
+            }
+            let (lines, body) = prove::split_lines(&f.body);
+            let has_contract = !lines.requires.is_empty() || !lines.ensures.is_empty();
+            if has_contract || has_loop_lines(body) {
+                units.push((f.name.clone(), prover.function(f)));
+            }
+        }
+        // A function that calls one declared below it was read before that one was known
+        // to be free of errors: read it once more.
+        for _ in 0..2 {
+            let mut again = false;
+            for (name, unit) in &mut units {
+                let settled_since = unit
+                    .waits_on
+                    .iter()
+                    .any(|callee| prover.is_error_free(callee));
+                if !settled_since {
+                    continue;
+                }
+                if let Some(f) = marked.functions.iter().find(|f| f.name == *name) {
+                    *unit = prover.function(f);
+                    again = true;
+                }
+            }
+            if !again {
+                break;
+            }
+        }
+    }
+    let settled: HashSet<String> = units
+        .iter()
+        .filter(|(_, u)| {
+            let s = summarise(String::new(), 0, u, false, None, 0, None);
+            s.status == "proved" && s.no_error
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut tested = test_source_but(source, &opts.test, &settled);
+    // A script that does not end within the test budget cannot be used to try inputs, and
+    // says nothing about the functions: what is proved stands, the rest stays open.
+    let script_too_long = tested
+        .error
+        .as_ref()
+        .is_some_and(|(e, _)| e.to_string().contains(crate::error::TEST_BUDGET));
+    if script_too_long && marked.is_ok() {
+        tested.error = None;
+    }
+    let mut report = ProveReport {
+        error: tested.error,
+        examples: tested.examples,
+        functions: Vec::new(),
+        seed: opts.test.seed,
+    };
+    if report.error.is_some() {
+        return report;
+    }
+    let marked = match marked {
+        Ok(p) => p,
+        Err(e) => {
+            report.error = Some((e, crate::error::fault_line()));
+            return report;
+        }
+    };
+    if script_too_long {
+        for (name, unit) in &units {
+            let Some(f) = marked.functions.iter().find(|f| f.name == *name) else {
+                continue;
+            };
+            let (lines, _) = prove::split_lines(&f.body);
+            report.functions.push(summarise(
+                f.name.clone(),
+                f.line,
+                unit,
+                !lines.requires.is_empty(),
+                None,
+                0,
+                Some(
+                    "the script itself takes too long to run here, so no input was tried"
+                        .to_string(),
+                ),
+            ));
+        }
+        crate::error::clear_fault();
+        return report;
+    }
+    // The running program, to try what the solver proposes.
+    desugar::set_contracts_checked(true);
+    let mut interp = match AhsareInterpreter::from_source_keeping_output(source) {
+        Ok(interp) => interp,
+        Err((e, _)) => {
+            report.error = Some((e, crate::error::fault_line()));
+            return report;
+        }
+    };
+    interp.clear_logs();
+    let running = interp.program().clone();
+    for (name, unit) in &units {
+        let Some(f) = marked.functions.iter().find(|f| f.name == *name) else {
+            continue;
+        };
+        let (lines, _) = prove::split_lines(&f.body);
+        let test = tested.functions.iter().find(|t| t.name == f.name);
+        let mut counterexample = test.and_then(|t| t.counterexample.clone());
+        // What the solver proposes counts only once the program has been run on it.
+        if counterexample.is_none() && f.capabilities == ahsare_ast::CapabilityMask::PURE {
+            let has_pre = running
+                .functions
+                .iter()
+                .any(|p| p.name.strip_prefix(PRE_FN_PREFIX) == Some(f.name.as_str()));
+            let mut hunt = Hunt::new(&mut interp, &f.name, has_pre, opts.test.steps);
+            'goals: for g in &unit.goals {
+                let GoalStatus::Refuted(candidates) = &g.status else {
+                    continue;
+                };
+                // A number that leaves 64 bits stops the program the way a size limit does:
+                // it is reported with the claim, not as a failure, so it needs no run.
+                if g.kind == GoalKind::Overflow {
+                    continue;
+                }
+                for args in candidates {
+                    if !hunt.allowed(args) {
+                        continue;
+                    }
+                    if let found @ Outcome::Broke { .. } = hunt.call(args) {
+                        let (args, found) = hunt.shrink(args.clone(), found);
+                        if let Outcome::Broke {
+                            kind,
+                            message,
+                            line,
+                        } = found
+                        {
+                            counterexample = Some(Counterexample {
+                                call: written_call(&f.name, &args),
+                                kind,
+                                message,
+                                line,
+                                file: None,
+                                note: None,
+                            });
+                            break 'goals;
+                        }
+                    }
+                }
+            }
+        }
+        report.functions.push(summarise(
+            f.name.clone(),
+            f.line,
+            unit,
+            !lines.requires.is_empty(),
+            counterexample,
+            test.map_or(0, |t| t.calls),
+            test.and_then(|t| t.reason.clone()),
+        ));
+    }
+    crate::error::clear_fault();
+    report
+}
+
+/// The verdict on one function from its goals.
+fn summarise(
+    name: String,
+    line: usize,
+    unit: &Unit,
+    has_requires: bool,
+    counterexample: Option<Counterexample>,
+    calls: usize,
+    test_reason: Option<String>,
+) -> ProvedFunction {
+    let followed = unit.gave_up.is_none();
+    let mut lines: Vec<ProvedLine> = Vec::new();
+    let mut seen: Vec<(&'static str, usize)> = Vec::new();
+    for g in &unit.goals {
+        let kind = match g.kind {
+            GoalKind::Ensures => "ensures",
+            GoalKind::InvEntry | GoalKind::InvKept => "invariant",
+            GoalKind::Bounded | GoalKind::Decreases => "decreases",
+            _ => continue,
+        };
+        if seen.contains(&(kind, g.decl_line)) {
+            continue;
+        }
+        seen.push((kind, g.decl_line));
+        let proved = followed
+            && unit
+                .goals
+                .iter()
+                .filter(|o| {
+                    o.decl_line == g.decl_line
+                        && match kind {
+                            "ensures" => o.kind == GoalKind::Ensures,
+                            "invariant" => matches!(o.kind, GoalKind::InvEntry | GoalKind::InvKept),
+                            _ => matches!(o.kind, GoalKind::Bounded | GoalKind::Decreases),
+                        }
+                })
+                .all(|o| matches!(o.status, GoalStatus::Proved));
+        lines.push(ProvedLine {
+            kind,
+            text: g.text.clone(),
+            line: g.decl_line,
+            file: None,
+            status: if proved { "proved" } else { "open" },
+        });
+    }
+    lines.sort_by_key(|l| l.line);
+    let errors_ruled_out = unit.error_free();
+    let in_range = followed
+        && unit
+            .goals
+            .iter()
+            .filter(|g| matches!(g.kind, GoalKind::Overflow | GoalKind::LineFits))
+            .all(|g| matches!(g.status, GoalStatus::Proved));
+    let lines_proved = lines.iter().all(|l| l.status == "proved");
+    let no_error = errors_ruled_out && lines_proved;
+    let status = if counterexample.is_some() {
+        "failed"
+    } else if followed && lines_proved && (!lines.is_empty() || no_error) {
+        "proved"
+    } else {
+        "open"
+    };
+    let mut hints = unit.hints.clone();
+    if status == "open" && followed {
+        if lines.iter().any(|l| l.status == "open") {
+            if let Some((line, names)) = unit.plain_loops.iter().find(|l| !l.1.is_empty()) {
+                let names: Vec<String> = names.iter().take(4).map(|n| format!("`{n}`")).collect();
+                hints.push(format!(
+                    "the loop on line {line} changes {} and has no `invariant` line: write at the head of its body what every pass keeps true, and the open line can be proved from it",
+                    names.join(", ")
+                ));
+            }
+        }
+        if unit.may_fail && lines.iter().any(|l| l.status == "open") {
+            hints.push(
+                "`prove` follows whole numbers, conditions and the lengths and indexes of lists; a line about text, floats, maps or records stays open and is tested instead".to_string(),
+            );
+        }
+    }
+    let reason = unit
+        .gave_up
+        .clone()
+        .or(if status == "open" { test_reason } else { None });
+    ProvedFunction {
+        name,
+        line,
+        file: None,
+        status,
+        inputs: describe_inputs(unit),
+        has_requires,
+        lines,
+        no_error,
+        in_range,
+        counterexample,
+        calls,
+        reason,
+        hints,
+    }
+}
+
+impl ProveReport {
+    /// Functions and examples that failed.
+    pub fn failed(&self) -> usize {
+        self.examples.iter().filter(|e| !e.ok).count()
+            + self
+                .functions
+                .iter()
+                .filter(|f| f.status == "failed")
+                .count()
+    }
+
+    /// Functions whose every line is proved.
+    pub fn proved(&self) -> usize {
+        self.functions
+            .iter()
+            .filter(|f| f.status == "proved")
+            .count()
+    }
+
+    /// Functions that are neither proved nor broken.
+    pub fn open(&self) -> usize {
+        self.functions.iter().filter(|f| f.status == "open").count()
+    }
+
+    /// Whether the program started and nothing failed.
+    pub fn ok(&self) -> bool {
+        self.error.is_none() && self.failed() == 0
+    }
+
+    /// Turns the lines and names of the joined source of a program with imports into those
+    /// of its files.
+    pub fn relocate(&mut self, bundle: &crate::SourceBundle) {
+        let place = |line: usize| {
+            let (file, local) = bundle.locate(line);
+            (local, (file != bundle.entry()).then(|| file.to_string()))
+        };
+        for e in &mut self.examples {
+            (e.line, e.file) = place(e.line);
+            e.text = bundle.demangle(&e.text);
+            e.function = e.function.as_deref().map(|f| bundle.demangle(f));
+            e.error = e.error.as_deref().map(|m| bundle.relocate_message(m));
+        }
+        for f in &mut self.functions {
+            (f.line, f.file) = place(f.line);
+            f.name = bundle.demangle(&f.name);
+            f.reason = f.reason.as_deref().map(|r| bundle.demangle(r));
+            for l in &mut f.lines {
+                (l.line, l.file) = place(l.line);
+            }
+            if let Some(c) = &mut f.counterexample {
+                if let Some(line) = c.line {
+                    let (local, file) = place(line);
+                    c.line = Some(local);
+                    c.file = file;
+                }
+                c.call = bundle.demangle(&c.call);
+                c.message = bundle.relocate_message(&c.message);
+                c.note = c.note.as_deref().map(|n| bundle.demangle(n));
+            }
+        }
+    }
+
+    /// The report as lines of text.
+    pub fn to_text(&self) -> String {
+        let locate = |file: &Option<String>, line: usize| match file {
+            Some(file) => format!("{file}:{line}"),
+            None => format!("line {line}"),
+        };
+        let mut out = String::new();
+        if self.examples.is_empty() && self.functions.is_empty() {
+            out.push_str(
+                "nothing to prove: no `example` line and no function with `requires`, `ensures`, `invariant` or `decreases` lines\n",
+            );
+            return out;
+        }
+        for e in &self.examples {
+            let state = if e.ok { "ok    " } else { "FAILED" };
+            out.push_str(&format!(
+                "example   {state}  {}  ({})\n",
+                e.text,
+                locate(&e.file, e.line)
+            ));
+            if let Some((left, right)) = &e.sides {
+                out.push_str(&format!(
+                    "                  left = {left}, right = {right}\n"
+                ));
+            }
+            if let Some(err) = &e.error {
+                out.push_str(&format!("                  {err}\n"));
+            }
+        }
+        let pad = "                  ";
+        for f in &self.functions {
+            let every = if f.inputs.is_empty() {
+                "every call".to_string()
+            } else if f.has_requires {
+                format!("every {} that meets `requires`", f.inputs)
+            } else {
+                format!("every {}", f.inputs)
+            };
+            match f.status {
+                "proved" => {
+                    out.push_str(&format!("function  proved  {}: for {every}\n", f.name));
+                    for l in &f.lines {
+                        out.push_str(&format!(
+                            "{pad}{} {}  ({})\n",
+                            l.kind,
+                            l.text,
+                            locate(&l.file, l.line)
+                        ));
+                    }
+                    if f.no_error {
+                        out.push_str(&format!(
+                            "{pad}no such input stops it with an error{}\n",
+                            if f.in_range {
+                                ""
+                            } else {
+                                " (unless a number leaves 64 bits)"
+                            }
+                        ));
+                    }
+                }
+                "failed" => {
+                    if let Some(c) = &f.counterexample {
+                        out.push_str(&format!(
+                            "function  FAILED  {}: counterexample {}\n",
+                            f.name, c.call
+                        ));
+                        let at = c
+                            .line
+                            .map(|l| format!(" ({})", locate(&c.file, l)))
+                            .unwrap_or_default();
+                        out.push_str(&format!("{pad}{}{at}\n", c.message));
+                        if let Some(note) = &c.note {
+                            out.push_str(&format!("{pad}{note}\n"));
+                        }
+                    }
+                }
+                _ => {
+                    let proved = f.lines.iter().filter(|l| l.status == "proved").count();
+                    let tested = if f.calls > 0 {
+                        format!("; {} test calls found no counterexample", f.calls)
+                    } else {
+                        String::new()
+                    };
+                    out.push_str(&format!(
+                        "function  open    {}: {proved} of {} lines proved{tested}\n",
+                        f.name,
+                        f.lines.len()
+                    ));
+                    for l in &f.lines {
+                        out.push_str(&format!(
+                            "{pad}{:<7} {} {}  ({})\n",
+                            l.status,
+                            l.kind,
+                            l.text,
+                            locate(&l.file, l.line)
+                        ));
+                    }
+                    if let Some(r) = &f.reason {
+                        out.push_str(&format!("{pad}not followed: {r}\n"));
+                    }
+                    for h in &f.hints {
+                        out.push_str(&format!("{pad}hint: {h}\n"));
+                    }
+                }
+            }
+        }
+        out.push_str(&format!(
+            "{} proved, {} failed, {} open\n",
+            self.proved(),
+            self.failed(),
+            self.open()
+        ));
+        out
+    }
+
+    /// The report as JSON (the `error` of a program that did not start is left to the caller,
+    /// which knows the file names).
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let examples: Vec<serde_json::Value> = self
+            .examples
+            .iter()
+            .map(|e| {
+                let mut o = json!({ "line": e.line, "text": e.text, "ok": e.ok });
+                if let Some(file) = &e.file {
+                    o["file"] = json!(file);
+                }
+                if let Some(f) = &e.function {
+                    o["function"] = json!(f);
+                }
+                if let Some((left, right)) = &e.sides {
+                    o["left"] = json!(left);
+                    o["right"] = json!(right);
+                }
+                if let Some(err) = &e.error {
+                    o["error"] = json!(err);
+                }
+                o
+            })
+            .collect();
+        let functions: Vec<serde_json::Value> = self
+            .functions
+            .iter()
+            .map(|f| {
+                let lines: Vec<serde_json::Value> = f
+                    .lines
+                    .iter()
+                    .map(|l| {
+                        let mut o = json!({
+                            "kind": l.kind,
+                            "text": l.text,
+                            "line": l.line,
+                            "status": l.status,
+                        });
+                        if let Some(file) = &l.file {
+                            o["file"] = json!(file);
+                        }
+                        o
+                    })
+                    .collect();
+                let mut o = json!({
+                    "name": f.name,
+                    "line": f.line,
+                    "status": f.status,
+                    "for_every": f.inputs,
+                    "lines": lines,
+                    "no_error": f.no_error,
+                    "numbers_in_range": f.in_range,
+                    "test_calls": f.calls,
+                });
+                if let Some(file) = &f.file {
+                    o["file"] = json!(file);
+                }
+                if let Some(c) = &f.counterexample {
+                    o["counterexample"] = json!({
+                        "call": c.call,
+                        "kind": c.kind,
+                        "message": c.message,
+                        "line": c.line,
+                    });
+                    if let Some(note) = &c.note {
+                        o["counterexample"]["note"] = json!(note);
+                    }
+                    if let Some(file) = &c.file {
+                        o["counterexample"]["file"] = json!(file);
+                    }
+                }
+                if let Some(r) = &f.reason {
+                    o["reason"] = json!(r);
+                }
+                if !f.hints.is_empty() {
+                    o["hints"] = json!(f.hints);
+                }
+                o
+            })
+            .collect();
+        json!({
+            "kind": "prove",
+            "prove_report_version": PROVE_REPORT_VERSION,
+            "ok": self.ok(),
+            "seed": self.seed,
+            "proved": self.proved(),
+            "failed": self.failed(),
+            "open": self.open(),
+            "examples": examples,
+            "functions": functions,
+        })
+    }
+}

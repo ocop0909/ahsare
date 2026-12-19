@@ -147,6 +147,7 @@ ahsare check file.ahs --json    # the same for tools: every error at once, with 
 ahsare run file.ahs             # an uncaught error prints its line, the values and a `fix:` line
 ahsare run --caught file.ahs    # also reports the runtime errors a `try` block took
 ahsare test file.ahs            # runs `example` lines and looks for inputs that break `ensures` lines
+ahsare prove file.ahs           # proves `ensures` and loop lines for every input, or prints the call that breaks one
 ahsare fmt file.ahs             # canonical layout
 ```
 
@@ -176,4 +177,6 @@ error: List index 3 out of bounds (len=3)
 - A broken line stops the program and names the function, the line and the values: ``Requirement not met: `clamp` requires lo <= hi (line 2); here lo = 5, hi = 0``. `try` and `else` do not take it. `Requirement not met` means: fix the call. `Guarantee broken` means: fix the function.
 - A call with written-out arguments that breaks a `requires` line is reported by `ahsare check` before anything runs.
 - `ahsare test file.ahs` prints the input that breaks a function, as a call to paste: `median([])`. Give parameters a type (`xs: List`, `n: Int`) so it can make input up.
+- `ahsare prove file.ahs` settles a line for every input, not only the ones it tried: `proved`, `FAILED` with the call that breaks it, or `open`. Type the parameters (`n: Int`, `xs: List[Int]`). A proved line is not checked again when the program runs.
+- At the head of a loop body, before its first statement: `invariant cond` (holds at the start of every pass and where the loop ends) and `decreases amount` (0 or more, smaller on every pass, so the loop ends). When a line after a loop stays `open`, say what the loop keeps in an `invariant` line.
 - There is no `assert`: write a `requires` or `ensures` line, or `if not ok: raise "message"` in the middle of a function.
