@@ -14,6 +14,7 @@ use ahsare_ast::{CapabilityMask, DimVec};
 /// Parses a slice of lexed [`Token`]s into a [`Program`].
 pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     // Spellings of other languages are read as Ahsare first (docs/DESIGN_V21.md).
+    let written = tokens;
     let tokens = &crate::habits::normalize(tokens, false)[..];
     let mut parser = Parser {
         tokens,
@@ -29,6 +30,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         fn_head: false,
         loop_head: false,
         fn_name: None,
+        def_lines: crate::habits::def_lines(written),
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -54,6 +56,7 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         fn_head: false,
         loop_head: false,
         fn_name: None,
+        def_lines: Vec::new(),
         plain_words: Vec::new(),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -93,6 +96,9 @@ struct Parser<'a> {
     methods: Vec<MethodDecl>,
     /// The parameters of every function with their default values (docs/DESIGN_V21.md).
     sigs: Vec<crate::habit_calls::Signature>,
+    /// The lines on which a function is declared with `def`: a line that only calls such a
+    /// function shows nothing, as in Python (docs/DESIGN_V22.md).
+    def_lines: Vec<usize>,
     /// Only the declarations are wanted: no pass runs over them (the helper functions of
     /// `habit_calls.rs` are read this way).
     raw: bool,
@@ -811,6 +817,7 @@ impl<'a> Parser<'a> {
             name: name.clone(),
             params: params.iter().map(|p| p.name.clone()).collect(),
             defaults,
+            python: self.def_lines.contains(&line),
         });
 
         let return_type = if matches!(self.peek_kind(), TokenKind::Arrow) {
@@ -1326,7 +1333,7 @@ impl<'a> Parser<'a> {
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "try" || s == "dene")
             && matches!(self.peek_n(1), TokenKind::Colon)
         {
-            return Ok(vec![self.parse_try_stmt()?]);
+            return self.parse_try_stmt();
         }
         if matches!(
             self.peek_kind(),
@@ -1338,6 +1345,9 @@ impl<'a> Parser<'a> {
         }
         if self.at_match() {
             return self.parse_match();
+        }
+        if self.at_with() {
+            return self.parse_with();
         }
         if self.at_repeat() {
             return Ok(vec![self.parse_repeat()?]);
@@ -1510,21 +1520,24 @@ impl<'a> Parser<'a> {
         self.expect_kind(&TokenKind::LParen, "(")?;
         let mut args = Vec::new();
         let mut sep = None;
+        // `end=".."` and `file=..` (docs/DESIGN_V22.md): what the line ends with and where
+        // it goes. `end="\n"` and `file=sys.stdout` are what `print` does anyway.
+        let mut end = None;
+        let mut file = None;
         while !matches!(self.peek_kind(), TokenKind::RParen) {
-            // `print(a, b, sep="-")`; `end="\n"` is what a line ends with anyway.
-            if matches!(self.peek_kind(), TokenKind::Ident(w) if w == "sep" || w == "end")
+            // `print(a, b, sep="-")`.
+            if matches!(self.peek_kind(), TokenKind::Ident(w) if matches!(w.as_str(), "sep" | "end" | "file" | "flush"))
                 && matches!(self.peek_n(1), TokenKind::Eq)
             {
                 let word = self.expect_ident("argument")?;
                 self.advance();
                 let value = self.parse_expr()?;
-                if word == "sep" {
-                    sep = Some(value);
-                } else if !matches!(&value, Expr::StrLit(s, _) if s == "\n") {
-                    return Err(LangError::ParseError {
-                        line,
-                        msg: "`print` always ends its line: build the whole line (`parts.join(\"\")`) and print it once".into(),
-                    });
+                match word.as_str() {
+                    "sep" => sep = Some(value),
+                    "end" if matches!(&value, Expr::StrLit(s, _) if s == "\n") => {}
+                    "end" => end = Some(value),
+                    "file" => file = Some(value),
+                    _ => {}
                 }
             } else {
                 args.push(self.parse_expr()?);
@@ -1536,6 +1549,9 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect_kind(&TokenKind::RParen, ")")?;
+        if end.is_some() || file.is_some() {
+            return Ok(Self::print_elsewhere(args, sep, end, file, line));
+        }
         if let Some(sep) = sep {
             let texts = args
                 .into_iter()
@@ -1553,6 +1569,169 @@ impl<'a> Parser<'a> {
             }];
         }
         Ok(Expr::Print { args, line })
+    }
+
+    /// `print(.., end="")`, `print(.., file=sys.stderr)`, `print(.., file=f)`: the text
+    /// `print` would write, with its end, given to what writes it there.
+    #[inline(never)]
+    fn print_elsewhere(
+        args: Vec<Expr>,
+        sep: Option<Expr>,
+        end: Option<Expr>,
+        file: Option<Expr>,
+        line: usize,
+    ) -> Expr {
+        let call = |name: &str, args: Vec<Expr>| Expr::Call {
+            name: name.to_string(),
+            args,
+            line,
+        };
+        let texts: Vec<Expr> = args.into_iter().map(|a| call("str", vec![a])).collect();
+        let text = Expr::MethodCall {
+            target: Box::new(sep.unwrap_or(Expr::StrLit(" ".into(), line))),
+            method: "join".to_string(),
+            args: vec![Expr::ListLit(texts, line)],
+            line,
+        };
+        let whole = Expr::Binary {
+            op: BinOp::Add,
+            left: Box::new(text),
+            right: Box::new(end.unwrap_or(Expr::StrLit("\n".into(), line))),
+            line,
+        };
+        let std_stream = |e: &Expr| match e {
+            Expr::FieldAccess { target, field, .. } => match &**target {
+                Expr::Var(m, _) if m == "sys" => Some(field == "stderr"),
+                _ => None,
+            },
+            _ => None,
+        };
+        match file.as_ref().map(|f| (std_stream(f), f)) {
+            None | Some((Some(false), _)) => call(crate::pyrt::OUT_FN, vec![whole]),
+            Some((Some(true), _)) => call(crate::pyrt::ERR_FN, vec![whole]),
+            Some((None, f)) => call(crate::habit_calls::FWRITE_FN, vec![f.clone(), whole]),
+        }
+    }
+
+    /// Whether the line is `with value as name:` (or `with value:`): the word `with`, not
+    /// assigned or called, on a line that ends with the `:` of a block.
+    fn at_with(&self) -> bool {
+        if !matches!(self.peek_kind(), TokenKind::Ident(s) if s == "with")
+            || !matches!(self.peek_n(1), TokenKind::Ident(_))
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut k = self.pos;
+        let mut last_colon = false;
+        while let Some(t) = self.tokens.get(k) {
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1)
+                }
+                TokenKind::Newline | TokenKind::Eof if depth == 0 => break,
+                _ => {}
+            }
+            last_colon = matches!(t.kind, TokenKind::Colon);
+            k += 1;
+        }
+        last_colon
+    }
+
+    /// `with open(path) as f:` and its block (docs/DESIGN_V22.md): the name is given the
+    /// value and the block's lines follow as lines of the place the `with` stands in, so
+    /// what they set lives on after it, as in Python. A file needs no closing here: what
+    /// is written to it is in the file when `write` returns.
+    #[inline(never)]
+    fn parse_with(&mut self) -> Result<Vec<Stmt>, LangError> {
+        let line = self.line();
+        self.advance();
+        let mut out = Vec::new();
+        loop {
+            let value = self.parse_expr()?;
+            if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "as") {
+                self.advance();
+                let name = self.expect_ident("the name after `as`")?;
+                out.push(Stmt::Assign { name, value, line });
+            } else {
+                out.push(Stmt::Expr { expr: value, line });
+            }
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect_kind(&TokenKind::Colon, ":")?;
+        out.extend(self.parse_stmt_block()?);
+        Ok(out)
+    }
+
+    /// `"{} of {}".format(a, b)`, `"{0}-{1}"`, `"{name:>4}".format(name=..)`: the text with
+    /// each `{..}` filled by the argument it names.
+    #[inline(never)]
+    fn parse_format_call(&mut self, parts: Vec<StrPart>, line: usize) -> Result<Expr, LangError> {
+        self.advance(); // .
+        self.advance(); // format
+        self.expect_kind(&TokenKind::LParen, "(")?;
+        let args = self.parse_arg_list()?;
+        self.expect_kind(&TokenKind::RParen, ")")?;
+        let bad = |msg: String| LangError::ParseError { line, msg };
+        let mut next = 0usize;
+        let mut out = Vec::with_capacity(parts.len());
+        for part in parts {
+            let src = match part {
+                StrPart::Lit(s) => {
+                    out.push(InterpPart::Lit(s));
+                    continue;
+                }
+                StrPart::Expr { src, .. } => src,
+            };
+            let (which, format) = split_format(&src);
+            let which = which.trim();
+            let found = if which.is_empty() || which.chars().all(|c| c.is_ascii_digit()) {
+                let at = if which.is_empty() {
+                    next += 1;
+                    next - 1
+                } else {
+                    which.parse().unwrap_or(usize::MAX)
+                };
+                args.iter()
+                    .filter(|a| crate::habit_calls::named_parts(a).is_none())
+                    .nth(at)
+                    .cloned()
+            } else {
+                args.iter()
+                    .filter_map(crate::habit_calls::named_parts)
+                    .find(|(name, _)| *name == which)
+                    .map(|(_, value)| value.clone())
+            };
+            let Some(value) = found else {
+                return Err(bad(format!(
+                    "`.format(..)` is given no value for `{{{which}}}`: a `{{}}` takes the next argument, `{{0}}` the one at that place, `{{name}}` the one given as `name=..`"
+                )));
+            };
+            out.push(InterpPart::Expr(match format {
+                Some(format) => {
+                    let format = format.strip_suffix('d').unwrap_or(format);
+                    if !format.contains('{') && !format.is_empty() {
+                        crate::stdlib::parse_format(format).map_err(&bad)?;
+                    }
+                    if format.is_empty() {
+                        value
+                    } else {
+                        Expr::Call {
+                            name: crate::stdlib::FMT_FN.to_string(),
+                            args: vec![value, self.format_expr(format, line)?],
+                            line,
+                        }
+                    }
+                }
+                None => value,
+            }));
+        }
+        Ok(Expr::StrInterp(out, line))
     }
 
     /// `xs[a:b:step]` at its second `:`.
@@ -2237,12 +2416,17 @@ impl<'a> Parser<'a> {
     }
 
     /// `try:` body, then `except [name]:` handler (`dene:` / `yakala [ad]:`).
-    fn parse_try_stmt(&mut self) -> Result<Stmt, LangError> {
+    fn parse_try_stmt(&mut self) -> Result<Vec<Stmt>, LangError> {
         let line = self.line();
         self.advance(); // try / dene
         self.expect_kind(&TokenKind::Colon, ":")?;
         let body = self.parse_stmt_block()?;
         self.skip_newlines();
+        // `try:` .. `finally:` without a handler (docs/DESIGN_V22.md).
+        if self.at_finally() {
+            let last = self.parse_finally()?;
+            return Ok(self.with_finally(body, last, line));
+        }
         if !matches!(self.peek_kind(), TokenKind::Ident(s) if s == "except" || s == "yakala") {
             return Err(LangError::ParseError {
                 line: self.line(),
@@ -2259,13 +2443,120 @@ impl<'a> Parser<'a> {
         };
         self.expect_kind(&TokenKind::Colon, ":")?;
         let handler = self.parse_stmt_block()?;
-        Ok(Stmt::Try {
+        let tried = Stmt::Try {
             body,
             err_name,
             handler,
             recover_only: false,
             line,
-        })
+        };
+        let at = self.pos;
+        self.skip_newlines();
+        if self.at_finally() {
+            let last = self.parse_finally()?;
+            return Ok(self.with_finally(vec![tried], last, line));
+        }
+        self.pos = at;
+        Ok(vec![tried])
+    }
+
+    fn at_finally(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(s) if s == "finally")
+            && matches!(self.peek_n(1), TokenKind::Colon)
+    }
+
+    fn parse_finally(&mut self) -> Result<Vec<Stmt>, LangError> {
+        self.advance();
+        self.expect_kind(&TokenKind::Colon, ":")?;
+        self.parse_stmt_block()
+    }
+
+    /// `body`, then `last` whatever way `body` is left: at its end, by an error (which goes
+    /// on after `last` has run), by `return`, and by a `break` or `continue` of a loop the
+    /// `try` stands in.
+    #[inline(never)]
+    fn with_finally(&mut self, body: Vec<Stmt>, last: Vec<Stmt>, line: usize) -> Vec<Stmt> {
+        fn leave(stmts: Vec<Stmt>, last: &[Stmt], kept: &str, in_loop: bool) -> Vec<Stmt> {
+            let mut out = Vec::with_capacity(stmts.len());
+            for s in stmts {
+                match s {
+                    Stmt::Return { value, line } => {
+                        let value = value.map(|value| {
+                            out.push(Stmt::Assign {
+                                name: kept.to_string(),
+                                value,
+                                line,
+                            });
+                            Expr::Var(kept.to_string(), line)
+                        });
+                        out.extend(last.iter().cloned());
+                        out.push(Stmt::Return { value, line });
+                    }
+                    Stmt::Break { .. } | Stmt::Continue { .. } if !in_loop => {
+                        out.extend(last.iter().cloned());
+                        out.push(s);
+                    }
+                    Stmt::If {
+                        cond,
+                        then_body,
+                        else_body,
+                        line,
+                    } => out.push(Stmt::If {
+                        cond,
+                        then_body: leave(then_body, last, kept, in_loop),
+                        else_body: leave(else_body, last, kept, in_loop),
+                        line,
+                    }),
+                    Stmt::While { cond, body, line } => out.push(Stmt::While {
+                        cond,
+                        body: leave(body, last, kept, true),
+                        line,
+                    }),
+                    Stmt::For {
+                        var,
+                        iter,
+                        body,
+                        line,
+                    } => out.push(Stmt::For {
+                        var,
+                        iter,
+                        body: leave(body, last, kept, true),
+                        line,
+                    }),
+                    Stmt::Try {
+                        body,
+                        err_name,
+                        handler,
+                        recover_only,
+                        line,
+                    } => out.push(Stmt::Try {
+                        body: leave(body, last, kept, in_loop),
+                        err_name,
+                        handler: leave(handler, last, kept, in_loop),
+                        recover_only,
+                        line,
+                    }),
+                    other => out.push(other),
+                }
+            }
+            out
+        }
+        let kept = self.fresh_hidden("finally_value");
+        let error = self.fresh_hidden("finally_error");
+        let mut handler = last.clone();
+        handler.push(Stmt::Raise {
+            value: Expr::Var(error.clone(), line),
+            line,
+        });
+        let mut out = vec![Stmt::Try {
+            body: leave(body, &last, &kept, false),
+            err_name: Some(error),
+            handler,
+            recover_only: false,
+            line,
+        }];
+        out.extend(last);
+        out
     }
 
     fn parse_if_stmt(&mut self) -> Result<Stmt, LangError> {
@@ -3190,7 +3481,15 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Kw(Keyword::True) => Ok(Expr::BoolLit(true, line)),
             TokenKind::Kw(Keyword::False) => Ok(Expr::BoolLit(false, line)),
-            TokenKind::Str(parts) => self.build_str_expr(parts, line),
+            TokenKind::Str(parts) => {
+                if matches!(self.peek_kind(), TokenKind::Dot)
+                    && matches!(self.peek_n(1), TokenKind::Ident(m) if m == "format")
+                    && matches!(self.peek_n(2), TokenKind::LParen)
+                {
+                    return self.parse_format_call(parts, line);
+                }
+                self.build_str_expr(parts, line)
+            }
             TokenKind::Kw(Keyword::Secret) => {
                 self.expect_kind(&TokenKind::LParen, "(")?;
                 let inner = self.parse_expr()?;
@@ -3264,6 +3563,12 @@ impl<'a> Parser<'a> {
                 let expr = self.parse_expr()?;
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     return self.parse_tuple_rest(expr, line);
+                }
+                // `(x * 2 for x in xs)`: a comprehension in round brackets is the list.
+                if matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
+                    let list = self.parse_comp_tail(expr, line)?;
+                    self.expect_kind(&TokenKind::RParen, ")")?;
+                    return Ok(list);
                 }
                 self.expect_kind(&TokenKind::RParen, ")")?;
                 Ok(expr)
@@ -3394,6 +3699,7 @@ impl<'a> Parser<'a> {
                         fn_head: false,
                         loop_head: false,
                         fn_name: None,
+                        def_lines: Vec::new(),
                         plain_words: Vec::new(),
                         examples: Vec::new(),
                         example_fns: Vec::new(),
@@ -3456,6 +3762,7 @@ impl<'a> Parser<'a> {
             fn_head: false,
             loop_head: false,
             fn_name: None,
+            def_lines: Vec::new(),
             plain_words: Vec::new(),
             examples: Vec::new(),
             example_fns: Vec::new(),

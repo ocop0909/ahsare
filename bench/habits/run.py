@@ -5,7 +5,7 @@
 The programs are small pieces of Python as a model writes it, one habit each. A program
 counts as running the same when both end without an error and print the same after the
 spellings of values are made alike: `True`/`true`, `None`/`()`, quotes, `2.0`/`2`."""
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 exe = os.path.abspath(sys.argv[1])
@@ -21,16 +21,30 @@ def alike(text):
     return text.strip()
 
 
+# Every program runs in an empty folder of its own with the same text on standard input; a
+# program that reads `sys.argv` gets the same three arguments.
+ARGS = ["one", "two", "3"]
+STDIN = "alpha beta\ngamma\n\ndelta 4\n"
+
+
+def run(cmd, env=None):
+    with open(cmd[-1], encoding="utf-8") as f:
+        args = ARGS if "sys.argv" in f.read() else []
+    with tempfile.TemporaryDirectory() as folder:
+        return subprocess.run(cmd + args, capture_output=True, text=True, timeout=30, env=env, cwd=folder, input=STDIN)
+
+
 rows = []
 names = sorted(n for n in os.listdir(os.path.join(HERE, "programs")) if n.endswith(".py"))
 for name in names:
     path = os.path.join(HERE, "programs", name)
-    py = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=30)
+    py = run([sys.executable, path])
     env = dict(os.environ, AHSARE_NATIVE="0")
-    ah = subprocess.run([exe, "run", "--no-return-value", path], capture_output=True, text=True, timeout=30, env=env)
-    if ah.returncode != 0:
-        first = (ah.stderr.strip().splitlines() or ["(no message)"])[0]
-        result = "error"
+    ah = run([exe, "run", "--no-return-value", path], env)
+    # A program that ends itself with a status (`sys.exit(3)`) must end with the same one.
+    if ah.returncode != py.returncode:
+        first = (ah.stderr.strip().splitlines() or [f"ends with status {ah.returncode}, Python {py.returncode}"])[0]
+        result = "error" if ah.returncode != 0 else "different"
     elif alike(ah.stdout) == alike(py.stdout):
         first, result = "", "same"
     else:

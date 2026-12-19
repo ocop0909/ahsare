@@ -179,6 +179,7 @@ impl AhsareInterpreter {
         enable_trace: bool,
     ) -> Result<Self, (LangError, Vec<String>)> {
         crate::error::clear_fault();
+        crate::pyrt::reset();
         let tokens = lex(src).map_err(|e| (e, Vec::new()))?;
         let mut program = parse(&tokens).map_err(|e| (e, Vec::new()))?;
         let mut checked = check_program(&program);
@@ -688,6 +689,13 @@ impl AhsareInterpreter {
                     LangError::RuntimeError(format!("file_write failed for `{path}`: {e}"))
                 })?;
                 Ok(Some(Value::Bool(true)))
+            }
+            // What a program written as Python reaches outside itself with (`pyrt.rs`).
+            n if crate::pyrt::is_builtin(n) => {
+                if crate::pyrt::needs_files(n) {
+                    enforce_fs_cap(info)?;
+                }
+                crate::pyrt::call(n, args, &mut self.logs).map(Some)
             }
             _ => stdlib::call_function_checked(name, args, self.secrets_seen),
         }
@@ -1240,6 +1248,8 @@ pub(crate) fn catchable_message(err: &LangError) -> Option<String> {
         // The host of a tool run stopped it (a limit, a change outside the approved plan):
         // the program does not go on past that.
         LangError::RuntimeError(msg) if msg.starts_with(crate::tools::STOPPED) => None,
+        // `sys.exit(..)`: the program ends itself, whatever `try` it is in.
+        LangError::RuntimeError(msg) if msg.starts_with(crate::pyrt::EXIT_PREFIX) => None,
         LangError::RuntimeError(msg) | LangError::Raised(msg) => Some(msg.clone()),
         LangError::DimensionMismatch { .. } | LangError::UnknownSymbol(_) => Some(err.to_string()),
         LangError::SecretLeak(_)

@@ -1,0 +1,435 @@
+fn __py_keepends(text):
+    out = []
+    parts = text.split("\n")
+    n = len(parts)
+    i = 0
+    while i < n:
+        if i < n - 1:
+            out.push(parts[i] + "\n")
+        else:
+            if parts[i] != "":
+                out.push(parts[i])
+        i += 1
+    return out
+
+fn __py_open(path, mode) uses FS:
+    if mode == "r" or mode == "rt":
+        return __py_keepends(file_read(path))
+    if mode == "w" or mode == "wt":
+        file_write(path, "")
+        return {"__file": path, "mode": "w"}
+    if mode == "a" or mode == "at":
+        return {"__file": path, "mode": "a"}
+    raise "open(): the mode \"" + str(mode) + "\" is not supported; a file is opened with \"r\", \"w\" or \"a\""
+
+fn __py_fwrite(f, text) uses FS:
+    if type(f) != "Map":
+        raise "`.write()` needs a file opened for writing (`open(path, \"w\")`), found " + type(f)
+    if not ("__file" in f):
+        raise "`.write()` needs a file opened for writing (`open(path, \"w\")`), found a Map"
+    if type(text) != "String":
+        raise "`.write()` takes a text, found " + type(text) + ": write `str(value)`"
+    __py_append(f["__file"], text)
+
+fn __py_fread(f):
+    if type(f) != "List":
+        raise "`.read()` needs a file opened for reading (`open(path)`), found " + type(f)
+    text = "".join(f)
+    while len(f) > 0:
+        f.pop()
+    return text
+
+fn __py_freadline(f):
+    if type(f) != "List":
+        raise "`.readline()` needs a file opened for reading (`open(path)`), found " + type(f)
+    if len(f) == 0:
+        return ""
+    return f.pop(0)
+
+fn __py_flines(f):
+    if type(f) != "List":
+        raise "`.readlines()` needs a file opened for reading (`open(path)`), found " + type(f)
+    out = [line for line in f]
+    while len(f) > 0:
+        f.pop()
+    return out
+
+fn __py_fclose(f):
+    return ()
+
+fn __py_input(prompt):
+    __py_out(str(prompt))
+    return __py_stdin(2)
+
+fn __py_splitlines(s):
+    out = []
+    for line in s.split("\n"):
+        if line.ends_with("\r"):
+            out.push(line.slice(0, len(line) - 1))
+        else:
+            out.push(line)
+    if len(out) > 0:
+        if out[len(out) - 1] == "":
+            out.pop()
+    return out
+
+fn __py_set_add(s, v):
+    if type(s) != "List":
+        raise "`.add()` needs a set (`set()`, a list of distinct values), found " + type(s)
+    if not (v in s):
+        s.push(v)
+
+fn __py_discard(s, v):
+    if v in s:
+        s.remove(v)
+
+fn __py_union(a, b):
+    out = __py_unique(a)
+    for v in __py_list(b):
+        if not (v in out):
+            out.push(v)
+    return out
+
+fn __py_intersection(a, b):
+    other = __py_list(b)
+    return [v for v in __py_unique(a) if v in other]
+
+fn __py_difference(a, b):
+    other = __py_list(b)
+    return [v for v in __py_unique(a) if not (v in other)]
+
+fn __py_setdefault(m, k, d):
+    if type(m) != "Map":
+        raise "`.setdefault()` needs a Map, found " + type(m)
+    if not (k in m):
+        m[k] = d
+    return m[k]
+
+fn __py_sd_push(m, k, d, v):
+    if not (k in m):
+        m[k] = d
+    m[k].push(v)
+
+fn __py_sd_add(m, k, d, v):
+    if not (k in m):
+        m[k] = d
+    if not (v in m[k]):
+        m[k].push(v)
+
+fn __py_mpop(m, k):
+    if type(m) == "Map":
+        v = m[k]
+        m.remove(k)
+        return v
+    return m.pop(k)
+
+fn __py_pop_or(m, k, d):
+    if type(m) != "Map":
+        raise "`.pop(key, default)` needs a Map, found " + type(m) + "; a list's `pop` takes an index"
+    if k in m:
+        v = m[k]
+        m.remove(k)
+        return v
+    return d
+
+fn __py_lt(a, b):
+    if type(a) == "List" and type(b) == "List":
+        n = min(len(a), len(b))
+        i = 0
+        while i < n:
+            if __py_lt(a[i], b[i]):
+                return true
+            if __py_lt(b[i], a[i]):
+                return false
+            i += 1
+        return len(a) < len(b)
+    return a < b
+
+fn __py_heappush(h, v):
+    h.push(v)
+    i = len(h) - 1
+    while i > 0:
+        p = (i - 1) / 2
+        if __py_lt(h[i], h[p]):
+            t = h[i]
+            h[i] = h[p]
+            h[p] = t
+            i = p
+        else:
+            break
+
+fn __py_heappop(h):
+    n = len(h)
+    if n == 0:
+        raise "heappop: the heap is empty (IndexError)"
+    top = h[0]
+    last = h.pop()
+    n -= 1
+    if n > 0:
+        h[0] = last
+        i = 0
+        while true:
+            l = 2 * i + 1
+            r = l + 1
+            m = i
+            if l < n:
+                if __py_lt(h[l], h[m]):
+                    m = l
+            if r < n:
+                if __py_lt(h[r], h[m]):
+                    m = r
+            if m == i:
+                break
+            t = h[i]
+            h[i] = h[m]
+            h[m] = t
+            i = m
+    return top
+
+fn __py_heapify(h):
+    items = [v for v in h]
+    while len(h) > 0:
+        h.pop()
+    for v in items:
+        __py_heappush(h, v)
+
+fn __py_isdigit(s):
+    if len(s) == 0:
+        return false
+    for c in s.chars:
+        if not "0123456789".contains(c):
+            return false
+    return true
+
+fn __py_isalpha(s):
+    if len(s) == 0:
+        return false
+    for c in s.chars:
+        if c.lower() == c.upper():
+            return false
+    return true
+
+fn __py_isalnum(s):
+    if len(s) == 0:
+        return false
+    for c in s.chars:
+        if c.lower() == c.upper() and not "0123456789".contains(c):
+            return false
+    return true
+
+fn __py_isspace(s):
+    if len(s) == 0:
+        return false
+    for c in s.chars:
+        if not " \t\n\r".contains(c):
+            return false
+    return true
+
+fn __py_isupper(s):
+    return s.upper() == s and s.lower() != s
+
+fn __py_islower(s):
+    return s.lower() == s and s.upper() != s
+
+fn __py_rjust(s, n, c):
+    k = n - len(s)
+    if k <= 0:
+        return s
+    return c.repeat(k) + s
+
+fn __py_ljust(s, n, c):
+    k = n - len(s)
+    if k <= 0:
+        return s
+    return s + c.repeat(k)
+
+fn __py_center(s, n, c):
+    k = n - len(s)
+    if k <= 0:
+        return s
+    left = k / 2
+    if k % 2 == 1 and n % 2 == 1:
+        left += 1
+    return c.repeat(left) + s + c.repeat(k - left)
+
+fn __py_zfill(s, n):
+    k = n - len(s)
+    if k <= 0:
+        return s
+    if s.starts_with("-") or s.starts_with("+"):
+        return s.slice(0, 1) + "0".repeat(k) + s.slice(1, len(s))
+    return "0".repeat(k) + s
+
+fn __py_lstrip(s, chars):
+    drop = chars
+    if chars == ():
+        drop = " \t\n\r"
+    i = 0
+    n = len(s)
+    while i < n and drop.contains(s[i]):
+        i += 1
+    return s.slice(i, n)
+
+fn __py_rstrip(s, chars):
+    drop = chars
+    if chars == ():
+        drop = " \t\n\r"
+    n = len(s)
+    while n > 0 and drop.contains(s[n - 1]):
+        n -= 1
+    return s.slice(0, n)
+
+fn __py_strip(s, chars):
+    return __py_lstrip(__py_rstrip(s, chars), chars)
+
+fn __py_capitalize(s):
+    if len(s) == 0:
+        return s
+    return s.slice(0, 1).upper() + s.slice(1, len(s)).lower()
+
+fn __py_divmod(a, b):
+    q = __py_floordiv(a, b)
+    return [q, a - q * b]
+
+fn __py_max_or(xs, d):
+    items = __py_list(xs)
+    if len(items) == 0:
+        return d
+    return max(items)
+
+fn __py_min_or(xs, d):
+    items = __py_list(xs)
+    if len(items) == 0:
+        return d
+    return min(items)
+
+fn __py_hex(n):
+    if n == 0:
+        return "0"
+    v = n
+    if n < 0:
+        v = -n
+    out = ""
+    while v > 0:
+        out = "0123456789abcdef"[v % 16] + out
+        v = v / 16
+    if n < 0:
+        return "-" + out
+    return out
+
+fn __py_conv(v, spec, conv):
+    left = spec.starts_with("-")
+    rest = spec
+    if left:
+        rest = spec.slice(1, len(spec))
+    if conv == "d" or conv == "i":
+        w = int(v)
+        if left:
+            return fmt(w, "<" + rest)
+        if rest == "":
+            return str(w)
+        return fmt(w, rest)
+    if conv == "f" or conv == "F":
+        f = rest
+        if not rest.contains("."):
+            f = rest + ".6"
+        if left:
+            return fmt(float(v), "<" + f + "f")
+        return fmt(float(v), f + "f")
+    text = ""
+    if conv == "s":
+        text = str(v)
+    else:
+        if conv == "r":
+            text = str(v)
+            if type(v) == "String":
+                text = "'" + v + "'"
+        else:
+            if conv == "x":
+                text = __py_hex(v)
+            else:
+                if conv == "X":
+                    text = __py_hex(v).upper()
+                else:
+                    raise "The format `%" + spec + conv + "` is not supported: `%d`, `%s`, `%f`, `%r` and `%x` are"
+    width = rest
+    if rest.contains("."):
+        at = rest.find(".")
+        width = rest.slice(0, at)
+        text = text.slice(0, int(rest.slice(at + 1, len(rest))))
+    if width == "":
+        return text
+    if left:
+        return __py_ljust(text, int(width), " ")
+    return __py_rjust(text, int(width), " ")
+
+fn __py_percent(f, a):
+    args = a
+    if type(a) != "List":
+        args = [a]
+    out = []
+    cs = f.chars
+    n = len(cs)
+    i = 0
+    k = 0
+    while i < n:
+        c = cs[i]
+        i += 1
+        if c != "%":
+            out.push(c)
+            continue
+        if i < n and cs[i] == "%":
+            out.push("%")
+            i += 1
+            continue
+        spec = ""
+        while i < n and "-0123456789.".contains(cs[i]):
+            spec += cs[i]
+            i += 1
+        if i >= n:
+            raise "The format text ends inside a `%` format (ValueError)"
+        conv = cs[i]
+        i += 1
+        if k >= len(args):
+            raise "The format text asks for more values than are given (TypeError)"
+        out.push(__py_conv(args[k], spec, conv))
+        k += 1
+    if k < len(args):
+        raise "More values are given than the format text asks for (TypeError)"
+    return "".join(out)
+
+fn __py_bisect_left(xs, v):
+    lo = 0
+    hi = len(xs)
+    while lo < hi:
+        mid = (lo + hi) / 2
+        if __py_lt(xs[mid], v):
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+fn __py_bisect_right(xs, v):
+    lo = 0
+    hi = len(xs)
+    while lo < hi:
+        mid = (lo + hi) / 2
+        if __py_lt(v, xs[mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+fn __py_insort(xs, v):
+    xs.insert(__py_bisect_right(xs, v), v)
+
+fn __py_insort_left(xs, v):
+    xs.insert(__py_bisect_left(xs, v), v)
+
+fn __py_nsmallest(n, xs):
+    s = sorted(__py_list(xs))
+    return s.slice(0, min(n, len(s)))
+
+fn __py_nlargest(n, xs):
+    s = reversed(sorted(__py_list(xs)))
+    return s.slice(0, min(n, len(s)))

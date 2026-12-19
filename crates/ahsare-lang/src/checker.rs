@@ -143,6 +143,32 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("file_read", 1, StaticType::Str, CapabilityMask::FS);
     reg("file_write", 2, StaticType::Bool, CapabilityMask::FS);
     reg("tool", 2, StaticType::Unknown, CapabilityMask::TOOLS);
+    // Internal: what the Python spellings of `habit_calls.rs` call (`pyrt.rs`).
+    for name in [
+        crate::pyrt::OUT_FN,
+        crate::pyrt::ERR_FN,
+        crate::pyrt::ARGV_FN,
+        crate::pyrt::EXIT_FN,
+        crate::pyrt::STDIN_FN,
+        crate::pyrt::ORD_FN,
+        crate::pyrt::CHR_FN,
+        crate::pyrt::NOW_FN,
+    ] {
+        let arity = crate::pyrt::arity(name).unwrap_or(0);
+        reg(name, arity, StaticType::Unknown, CapabilityMask::PURE);
+    }
+    reg(
+        crate::pyrt::EXISTS_FN,
+        1,
+        StaticType::Bool,
+        CapabilityMask::FS,
+    );
+    reg(
+        crate::pyrt::APPEND_FN,
+        2,
+        StaticType::Unit,
+        CapabilityMask::FS,
+    );
     reg(
         crate::lookahead::AHEAD_FN,
         4,
