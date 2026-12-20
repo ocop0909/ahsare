@@ -1,6 +1,6 @@
 # Text and map programs
 
-Six programs that work texts and maps, each with a Python twin that prints the same line
+Seven programs that work texts and maps, each with a Python twin that prints the same line
 (twenty-seventh round, docs/DESIGN_V27.md):
 
 | Program | What it does |
@@ -11,6 +11,7 @@ Six programs that work texts and maps, each with a Python twin that prints the s
 | `mapbuild` | adds 200,000 keys out of order, reads and changes every one, walks the map in key order, takes half out |
 | `groups` | puts 300,000 numbers into a map of 1,000 lists with `groups[key].push(i)` |
 | `wordfreq` | counts the words of a 220,000-word text and sorts them by count |
+| `slices` | cuts a 256,000-character Turkish text into words by position, then reads words out of it through a function (forty-third round, docs/DESIGN_V43.md) |
 
     python3 bench/loops/time.py --dir bench/textmap --check target/release/ahsare
     python3 bench/loops/time.py --dir bench/textmap OLD_AHSARE NEW_AHSARE 15
