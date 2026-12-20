@@ -146,16 +146,23 @@ fn a_run_prints_the_same_with_and_without_the_proved_checks() {
         assert_eq!(text(&other.stderr), text(&trusted.stderr));
         assert_eq!(other.status.code(), trusted.status.code());
     }
-    // The proved lines of this text are kept beside the built programs, so the second run
-    // did not prove them again.
-    let kept = std::fs::read_dir(bench.dir.join("cache"))
-        .map(|d| {
-            d.flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "proved"))
-                .count()
-        })
-        .unwrap_or(0);
-    assert_eq!(kept, 1);
+    // The proved lines of this text are kept beside the built programs. The first run
+    // printed what the run with every check printed (it ended first), and a process of its
+    // own worked the proofs out for the next run.
+    let kept = || {
+        std::fs::read_dir(bench.dir.join("cache"))
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "proved"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let waited = std::time::Instant::now();
+    while kept() == 0 && waited.elapsed() < std::time::Duration::from_secs(60) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(kept(), 1);
 
     // A line that is wrong for some input keeps its check.
     bench.write(
