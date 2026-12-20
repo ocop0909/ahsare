@@ -524,6 +524,57 @@ pub(crate) enum Op {
         a: Src,
         x: u32,
     },
+    /// Starts `[item for var in source if cond]`: the temporaries at `base` hold the
+    /// source's items (or, with `range`, the range's two ends) and become what the
+    /// comprehension walks (`base`, `base + 1`), the list it builds (`base + 2`) and the room
+    /// that list is made with (`base + 3`; none with a `cond`).
+    CompPrep {
+        base: u32,
+        range: bool,
+        cond: bool,
+    },
+    /// The first element of a comprehension in `var`, or on to `exit` when there is none.
+    CompNext {
+        base: u32,
+        var: u32,
+        exit: u32,
+    },
+    /// The next element in `var` and on to `body`, or on when there is none.
+    CompMore {
+        base: u32,
+        var: u32,
+        body: u32,
+    },
+    /// The element made in the temporary `t` joins the list the comprehension builds.
+    CompPush {
+        base: u32,
+        t: u32,
+    },
+    /// `dst =` the list the comprehension built; its temporaries are emptied.
+    CompEnd {
+        base: u32,
+        dst: u32,
+    },
+    /// `dst =` a list of the `n` values in the temporaries from `base`.
+    ListNew {
+        dst: u32,
+        base: u32,
+        n: u32,
+    },
+    /// `dst =` a map of the keys `keys[x]` (literals, in the order written) and the values
+    /// in the temporaries from `base`.
+    MapNew {
+        dst: u32,
+        base: u32,
+        x: u32,
+    },
+    /// `dst =` the method `muts[x]`, one that changes its target, on the name `root`; its
+    /// arguments are in temporaries.
+    MutM {
+        dst: u32,
+        root: Src,
+        x: u32,
+    },
 }
 
 const _: () = assert!(std::mem::size_of::<Op>() == 16);
@@ -758,6 +809,31 @@ pub(crate) const FK_CMP: u8 = 11;
     allow(dead_code)
 )]
 pub(crate) const FK_SETG: u8 = 12;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_COMP: u8 = 13;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_CPUSH: u8 = 14;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_NEW: u8 = 15;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_MUT: u8 = 16;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_TRUTH: u8 = 17;
 
 /// The fast-case kind of `op`, if it has one.
 #[cfg_attr(
@@ -779,6 +855,11 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::ForInNext { .. } | Op::ForInMore { .. } => FK_FORIN,
         Op::JmpCmp { .. } | Op::JmpCmpNot { .. } => FK_CMP,
         Op::SetG { .. } | Op::LetG { .. } => FK_SETG,
+        Op::CompNext { .. } | Op::CompMore { .. } => FK_COMP,
+        Op::CompPush { .. } => FK_CPUSH,
+        Op::ListNew { .. } | Op::MapNew { .. } => FK_NEW,
+        Op::MutM { .. } => FK_MUT,
+        Op::JmpIf { .. } | Op::JmpIfNot { .. } => FK_TRUTH,
         _ => return None,
     })
 }
@@ -812,6 +893,8 @@ pub(crate) struct VmCode {
     pub(crate) pairs: Box<[[Src; 3]]>,
     pub(crate) vals: Box<[CallVal]>,
     pub(crate) meths: Box<[Meth]>,
+    pub(crate) keys: Box<[Box<[String]>]>,
+    pub(crate) muts: Box<[MutCall]>,
     lits: Box<[Box<str>]>,
     pub(crate) fields: Box<[Arc<str>]>,
     handlers: Box<[Handler]>,
@@ -860,6 +943,8 @@ struct Builder<'c> {
     pairs: Vec<[Src; 3]>,
     vals: Vec<CallVal>,
     meths: Vec<Meth>,
+    keys: Vec<Box<[String]>>,
+    muts: Vec<MutCall>,
     lits: Vec<Box<str>>,
     fields: Vec<Arc<str>>,
     handlers: Vec<Handler>,
@@ -1074,6 +1159,8 @@ impl<'c> Builder<'c> {
             pairs: Vec::new(),
             vals: Vec::new(),
             meths: Vec::new(),
+            keys: Vec::new(),
+            muts: Vec::new(),
             lits: Vec::new(),
             fields: Vec::new(),
             handlers: Vec::new(),
@@ -1583,6 +1670,114 @@ impl<'c> Builder<'c> {
                 });
                 let x = (self.lends.len() - 1) as u32;
                 self.emit(Op::CallMove { x, base, dst });
+                self.native += 1;
+            }
+            Ex::List(items) if self.map.is_none() => {
+                let base = self.top;
+                for item in items.iter() {
+                    let t = self.alloc();
+                    self.into(item, n1, t);
+                }
+                self.emit(Op::ListNew {
+                    dst,
+                    base,
+                    n: items.len() as u32,
+                });
+            }
+            // Keys that are literals are made into keys here, once.
+            Ex::Map(entries)
+                if self.map.is_none()
+                    && entries.iter().all(|(k, _)| match k {
+                        Ex::Const(k) => crate::interpreter::extract_map_key(k.clone()).is_ok(),
+                        _ => false,
+                    }) =>
+            {
+                let base = self.top;
+                let mut keys = Vec::with_capacity(entries.len());
+                for (k, v) in entries.iter() {
+                    if let Ex::Const(k) = k {
+                        if let Ok(key) = crate::interpreter::extract_map_key(k.clone()) {
+                            keys.push(key);
+                        }
+                    }
+                    let t = self.alloc();
+                    self.into(v, n1, t);
+                }
+                self.keys.push(keys.into());
+                let x = (self.keys.len() - 1) as u32;
+                self.emit(Op::MapNew { dst, base, x });
+            }
+            Ex::MutMethod(m)
+                if self.map.is_none()
+                    && m.args.len() <= 4
+                    && m.place.as_ref().is_some_and(|p| {
+                        p.steps.is_empty()
+                            && matches!(p.root, Some(VarRef::Local(_) | VarRef::Global(_)))
+                    }) =>
+            {
+                // The arguments first, then the name, as `eval.rs` does it.
+                let mut args = Vec::with_capacity(m.args.len());
+                for arg in m.args.iter() {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                    args.push(t);
+                }
+                let root = match m.place.as_ref().and_then(|p| p.root) {
+                    Some(VarRef::Local(slot)) => self.local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => return self.tree(e, lvl, dst),
+                };
+                self.muts.push((m.method.clone(), args.into()));
+                let x = (self.muts.len() - 1) as u32;
+                self.emit(Op::MutM { dst, root, x });
+            }
+            // A literal for every element is built in one step by `eval.rs`.
+            Ex::Comp(c)
+                if self.map.is_none()
+                    && c.vars.len() == 1
+                    && !(matches!(c.item, Ex::Const(_)) && c.cond.is_none()) =>
+            {
+                let (next, exit) = (self.label(), self.label());
+                let base = self.alloc();
+                for _ in 0..3 {
+                    self.alloc();
+                }
+                let range = if let Ex::Range(pair) = &c.iter {
+                    // Each end is checked as it is worked out, as `eval.rs` does it.
+                    self.into(&pair[0], n1, base);
+                    self.emit(Op::RangeChk { t: base });
+                    self.into(&pair[1], n1, base + 1);
+                    self.emit(Op::RangeChk { t: base + 1 });
+                    true
+                } else {
+                    self.into(&c.iter, n1, base);
+                    false
+                };
+                self.emit(Op::CompPrep {
+                    base,
+                    range,
+                    cond: c.cond.is_some(),
+                });
+                let var = c.vars[0];
+                self.emit(Op::CompNext { base, var, exit });
+                let head = self.label();
+                self.place(head);
+                if let Some(cond) = &c.cond {
+                    self.jump(cond, n1, false, next);
+                }
+                let t = self.alloc();
+                self.into(&c.item, n1, t);
+                self.emit(Op::CompPush { base, t });
+                self.top = t;
+                self.place(next);
+                self.clear(c.lo, c.hi);
+                self.emit(Op::CompMore {
+                    base,
+                    var,
+                    body: head,
+                });
+                self.place(exit);
+                self.emit(Op::CompEnd { base, dst });
                 self.native += 1;
             }
             Ex::Method(m) if self.map.is_none() && m.args.len() <= 4 => {
@@ -2147,8 +2342,12 @@ impl<'c> Builder<'c> {
                 | Op::MapBump { to, .. }
                 | Op::Index2 { to, .. }
                 | Op::RowChk { to, .. } => *to = at(*to),
-                Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } => *exit = at(*exit),
-                Op::ForNext { body, .. } | Op::ForInMore { body, .. } => *body = at(*body),
+                Op::ForLoop { exit, .. }
+                | Op::ForInNext { exit, .. }
+                | Op::CompNext { exit, .. } => *exit = at(*exit),
+                Op::ForNext { body, .. }
+                | Op::ForInMore { body, .. }
+                | Op::CompMore { body, .. } => *body = at(*body),
                 _ => {}
             }
         }
@@ -2237,6 +2436,8 @@ impl<'c> Builder<'c> {
             pairs: self.pairs.into(),
             vals: self.vals.into(),
             meths: self.meths.into(),
+            keys: self.keys.into(),
+            muts: self.muts.into(),
             lits: self.lits.into(),
             fields: self.fields.into(),
             handlers: self.handlers.into(),
@@ -2349,6 +2550,10 @@ fn held<'v>(slots: &'v [Value], consts: &'v [Value], s: Src) -> &'v Value {
         &slots[s.at()]
     }
 }
+
+/// A method that changes its target ([`Op::MutM`]): its name and the temporaries that
+/// hold its arguments.
+pub(crate) type MutCall = (Box<str>, Box<[u32]>);
 
 /// A method that changes nothing, called by [`Op::Meth`]: its name and where its arguments
 /// are read.
@@ -2481,6 +2686,115 @@ fn release(slots: &mut [Value], s: Src) {
 fn release_plain(slots: &mut [Value], s: Src) {
     if s.kind() == TEMP {
         std::mem::forget(std::mem::replace(&mut slots[s.at()], Value::Unit));
+    }
+}
+
+/// The next element of the comprehension whose temporaries start at `b`, put in `var`;
+/// `false` when there is none. A range's next number, or the next item of the list.
+#[inline]
+fn comp_step(slots: &mut [Value], b: usize, var: usize) -> bool {
+    if let Value::Int(cur) = slots[b] {
+        let end = int_at(slots, b + 1);
+        if cur >= end {
+            return false;
+        }
+        put(&mut slots[var], Value::Int(cur));
+        set_int(&mut slots[b], cur + 1);
+        return true;
+    }
+    let at = int_at(slots, b + 1) as usize;
+    let found = match &slots[b] {
+        Value::List(items) => items.items().item(at),
+        _ => None,
+    };
+    let Some(found) = found else {
+        return false;
+    };
+    match found {
+        ItemRef::Plain(item) => put_plain(&mut slots[var], item),
+        ItemRef::Value(found) => {
+            let item = found.clone();
+            put(&mut slots[var], item);
+        }
+    }
+    set_int(&mut slots[b + 1], at as i64 + 1);
+    true
+}
+
+/// Starts a comprehension ([`Op::CompPrep`]).
+#[inline(never)]
+fn comp_prep(slots: &mut [Value], b: usize, range: bool, cond: bool) -> Result<(), LangError> {
+    let count = if range {
+        // Both ends were checked as they were worked out.
+        let s0 = extract_range_bound(&slots[b])?;
+        let e0 = extract_range_bound(&slots[b + 1])?;
+        if e0 > s0 && (i128::from(e0) - i128::from(s0)) > stdlib::MAX_BUILT_LEN as i128 {
+            return Err(LangError::RuntimeError(format!(
+                "Range size exceeds limit ({})",
+                stdlib::MAX_BUILT_LEN
+            )));
+        }
+        put(&mut slots[b], Value::Int(s0));
+        put(&mut slots[b + 1], Value::Int(e0));
+        if e0 > s0 {
+            (e0 - s0) as usize
+        } else {
+            0
+        }
+    } else {
+        let items = match std::mem::replace(&mut slots[b], Value::Unit) {
+            Value::List(items) => items,
+            other => List::new(stdlib::iteration_items(other)?),
+        };
+        let count = items.len();
+        slots[b] = Value::List(items);
+        put(&mut slots[b + 1], Value::Int(0));
+        count
+    };
+    if count > MAX_LOOP_ITERATIONS {
+        return Err(loop_limit());
+    }
+    put(&mut slots[b + 2], Value::List(List::new(Vec::new())));
+    put(
+        &mut slots[b + 3],
+        Value::Int(if cond { 0 } else { count as i64 }),
+    );
+    Ok(())
+}
+
+/// A list of the `n` values in the temporaries from `base`, taken out of them.
+#[inline(never)]
+fn list_new(slots: &mut [Value], base: usize, n: usize) -> Value {
+    let mut out = crate::list::Builder::new(n);
+    for slot in &mut slots[base..base + n] {
+        out.push(std::mem::replace(slot, Value::Unit));
+    }
+    Value::List(out.finish())
+}
+
+/// A map of `keys` and the values in the temporaries from `base`, in the order written.
+#[inline(never)]
+fn map_new(slots: &mut [Value], base: usize, keys: &[String]) -> Value {
+    let mut map = crate::Dict::new();
+    for (key, slot) in keys.iter().zip(&mut slots[base..base + keys.len()]) {
+        map.insert(key.as_str(), std::mem::replace(slot, Value::Unit));
+    }
+    Value::map(map)
+}
+
+/// The element in the temporary `t` joins the list the comprehension at `b` builds, made
+/// with the room `b + 3` holds when it gets its first element (as `list::Builder` does).
+#[inline(never)]
+fn comp_push(slots: &mut [Value], b: usize, t: usize) {
+    let value = std::mem::replace(&mut slots[t], Value::Unit);
+    let room = int_at(slots, b + 3).max(0) as usize;
+    if let Value::List(out) = &mut slots[b + 2] {
+        let items = out.items_mut();
+        if items.len() == 0 {
+            *items = crate::list::Items::first(value, room);
+        } else {
+            items.push(value);
+        }
     }
 }
 
@@ -2874,6 +3188,64 @@ impl AhsareInterpreter {
                 };
                 self.script[id as usize] = Some(val);
             }
+            Op::CompNext { base, var, .. } | Op::CompMore { base, var, .. } if K == FK_COMP => {
+                // Done means the jump is taken: to the body at the end of a pass, to the
+                // exit at the start.
+                let more = matches!(root.ops[pc], Op::CompMore { .. });
+                let has = comp_step(slots, base as usize, var as usize);
+                return if has == more { FAST_DONE } else { FAST_NEXT };
+            }
+            Op::JmpIf { a, .. } | Op::JmpIfNot { a, .. } if K == FK_TRUTH => {
+                // What a value says as a test, as `vm.rs` works it out; done means the jump
+                // is taken.
+                let sense = matches!(root.ops[pc], Op::JmpIf { .. });
+                let Some(val) = peek(&self.script, slots, consts, a) else {
+                    return FAST_SLOW;
+                };
+                let Ok(holds) = truth(val.clone()) else {
+                    return FAST_SLOW;
+                };
+                release(slots, a);
+                return if holds == sense { FAST_DONE } else { FAST_NEXT };
+            }
+            Op::CompPush { base, t } if K == FK_CPUSH => {
+                comp_push(slots, base as usize, t as usize);
+            }
+            Op::ListNew { dst, base, n } if K == FK_NEW => {
+                let val = list_new(slots, base as usize, n as usize);
+                put(&mut slots[dst as usize], val);
+            }
+            Op::MapNew { dst, base, x } if K == FK_NEW => {
+                let val = map_new(slots, base as usize, &root.keys[x as usize]);
+                put(&mut slots[dst as usize], val);
+            }
+            Op::MutM { dst, root: at, x } if K == FK_MUT => {
+                // A name that holds nothing (or is the host's) is `vm.rs`'s, before anything
+                // is touched. Once the method has run, its error is kept for `vm.rs`.
+                if at.kind() == GLOBAL && !matches!(self.script.get(at.at()), Some(Some(_))) {
+                    return FAST_SLOW;
+                }
+                let (name, temps) = &root.muts[x as usize];
+                let args: Vec<Value> = temps
+                    .iter()
+                    .map(|t| std::mem::replace(&mut slots[*t as usize], Value::Unit))
+                    .collect();
+                let place = if at.kind() == GLOBAL {
+                    match self.script.get_mut(at.at()) {
+                        Some(Some(place)) => place,
+                        _ => return FAST_SLOW,
+                    }
+                } else {
+                    &mut slots[at.at()]
+                };
+                match stdlib::mutate_list(place, name, args) {
+                    Ok(val) => put(&mut slots[dst as usize], val),
+                    Err(err) => {
+                        self.meth_err = Some((root as *const VmCode as usize, pc, err));
+                        return FAST_SLOW;
+                    }
+                }
+            }
             Op::ForInNext { base, var, .. } | Op::ForInMore { base, var, .. } if K == FK_FORIN => {
                 // As `vm.rs` does it; done means the jump is taken.
                 let more = matches!(root.ops[pc], Op::ForInMore { .. });
@@ -2905,6 +3277,74 @@ impl AhsareInterpreter {
             _ => return FAST_SLOW,
         }
         FAST_DONE
+    }
+
+    /// [`Op::MutM`]: the arguments are taken from their temporaries, then the name is
+    /// changed by the method; an error a fast case kept for this instruction is reported.
+    #[inline(never)]
+    fn vm_mutm(
+        &mut self,
+        vc: &VmCode,
+        pc: usize,
+        slots: &mut [Value],
+        root: Src,
+        x: u32,
+    ) -> Result<Value, LangError> {
+        if let Some((list, at, _)) = &self.meth_err {
+            if *list == vc as *const VmCode as usize && *at == pc {
+                if let Some((_, _, err)) = self.meth_err.take() {
+                    return Err(err);
+                }
+            }
+        }
+        let (name, temps) = &vc.muts[x as usize];
+        let args: Vec<Value> = temps
+            .iter()
+            .map(|t| std::mem::replace(&mut slots[*t as usize], Value::Unit))
+            .collect();
+        let place = match root.kind() {
+            GLOBAL => self.global_mut(root.at() as u32)?,
+            _ => &mut slots[root.at()],
+        };
+        stdlib::mutate_list(place, name, args)
+    }
+
+    /// [`Op::Meth`]; an error a fast case kept for this instruction is reported.
+    #[inline(never)]
+    fn vm_meth(
+        &mut self,
+        vc: &VmCode,
+        pc: usize,
+        slots: &mut [Value],
+        consts: &[Value],
+        a: Src,
+        x: u32,
+    ) -> Result<Value, LangError> {
+        if let Some((list, at, _)) = &self.meth_err {
+            if *list == vc as *const VmCode as usize && *at == pc {
+                if let Some((_, _, err)) = self.meth_err.take() {
+                    return Err(err);
+                }
+            }
+        }
+        let m = &vc.meths[x as usize];
+        if let Some(val) = meth_call(&self.script, slots, consts, m, a) {
+            return val;
+        }
+        // A script name outside the script's places (one the host set), or one that holds
+        // nothing: the first such is an error.
+        let mut vals = Vec::with_capacity(m.args.len() + 1);
+        for src in std::iter::once(a).chain(m.args.iter().copied()) {
+            let found = match src.kind() {
+                GLOBAL => self.var_ref(VarRef::Global(src.at() as u32), slots),
+                _ => peek(&self.script, slots, consts, src),
+            };
+            match found {
+                Some(val) => vals.push(val.clone()),
+                None => return Err(self.unknown(VarRef::Global(src.at() as u32))),
+            }
+        }
+        eval_method_call(&vals[0], &m.name, &vals[1..])
     }
 
     /// [`Self::vm_run`] from the instruction `start` on. With `STEP` the run ends as soon
@@ -3711,6 +4151,43 @@ impl AhsareInterpreter {
                             continue;
                         }
                     }
+                    Op::CompPrep { base, range, cond } => {
+                        tri!(comp_prep(slots, base as usize, range, cond));
+                    }
+                    Op::CompNext { base, var, exit } => {
+                        if !comp_step(slots, base as usize, var as usize) {
+                            pc = exit as usize;
+                            continue;
+                        }
+                    }
+                    // A comprehension does not ask for machine code itself: it is one
+                    // expression, usually run once, and a compilation costs more than its
+                    // passes gain. In a loop that has machine code it is machine code too.
+                    Op::CompMore { base, var, body } => {
+                        if comp_step(slots, base as usize, var as usize) {
+                            pc = body as usize;
+                            continue;
+                        }
+                    }
+                    Op::CompPush { base, t } => comp_push(slots, base as usize, t as usize),
+                    Op::CompEnd { base, dst } => {
+                        let b = base as usize;
+                        let out = std::mem::replace(&mut slots[b + 2], Value::Unit);
+                        clear(slots, base, base + 4);
+                        put(&mut slots[dst as usize], out);
+                    }
+                    Op::ListNew { dst, base, n } => {
+                        let val = list_new(slots, base as usize, n as usize);
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::MapNew { dst, base, x } => {
+                        let val = map_new(slots, base as usize, &vc.keys[x as usize]);
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::MutM { dst, root, x } => {
+                        let val = tri!(self.vm_mutm(vc, pc, slots, root, x));
+                        put(&mut slots[dst as usize], val);
+                    }
                     Op::Index2 { dst, x, to } => {
                         let [a, i, k] = vc.pairs[x as usize];
                         let found = match (
@@ -4223,42 +4700,7 @@ impl AhsareInterpreter {
                         put(&mut slots[dst as usize], val);
                     }
                     Op::Meth { dst, a, x } => {
-                        if let Some((list, at, _)) = &self.meth_err {
-                            if *list == vc as *const VmCode as usize && *at == pc {
-                                if let Some((_, _, err)) = self.meth_err.take() {
-                                    tri!(Err(err));
-                                }
-                            }
-                        }
-                        let m = &vc.meths[x as usize];
-                        let val = match meth_call(&self.script, slots, consts, m, a) {
-                            Some(val) => tri!(val),
-                            None => {
-                                // A script name outside the script's places (one the host
-                                // set), or one that holds nothing: the first such is an error.
-                                let mut vals = Vec::with_capacity(m.args.len() + 1);
-                                let mut missing = None;
-                                for src in std::iter::once(a).chain(m.args.iter().copied()) {
-                                    let found = match src.kind() {
-                                        GLOBAL => {
-                                            self.var_ref(VarRef::Global(src.at() as u32), slots)
-                                        }
-                                        _ => peek(&self.script, slots, consts, src),
-                                    };
-                                    match found {
-                                        Some(val) => vals.push(val.clone()),
-                                        None => {
-                                            missing = Some(src.at() as u32);
-                                            break;
-                                        }
-                                    }
-                                }
-                                match missing {
-                                    Some(id) => tri!(Err(self.unknown(VarRef::Global(id)))),
-                                    None => tri!(eval_method_call(&vals[0], &m.name, &vals[1..])),
-                                }
-                            }
-                        };
+                        let val = tri!(self.vm_meth(vc, pc, slots, consts, a, x));
                         put(&mut slots[dst as usize], val);
                     }
                     Op::TreeSt { x } => {

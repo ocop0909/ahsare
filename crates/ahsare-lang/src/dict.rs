@@ -50,8 +50,11 @@ pub struct Dict {
     sorted: bool,
     /// The entry numbers in key order, made on the first walk after a change.
     order: OnceLock<Box<[u32]>>,
-    /// When each entry came in, counted per map; kept beside `entries`.
+    /// When each entry came in, counted per map; kept beside `entries` once `tracked`.
     seqs: Vec<u64>,
+    /// `seqs` is kept. Until the entries first leave the order their keys came in, it is not
+    /// needed (and costs an allocation per map): that order is the entries' own.
+    tracked: bool,
     next_seq: u64,
     /// `true` once `entries` is no longer in the order the keys came in.
     out_of_seq: bool,
@@ -194,7 +197,9 @@ impl Dict {
         let at = self.entries.len();
         let h = (!self.index.is_empty() || at + 1 > SCAN).then(|| hash_of(&key));
         self.entries.push((key, value));
-        self.seqs.push(self.next_seq);
+        if self.tracked {
+            self.seqs.push(self.next_seq);
+        }
         self.next_seq += 1;
         self.seq_order.take();
         match h {
@@ -216,10 +221,13 @@ impl Dict {
         let last = self.entries.len() - 1;
         self.seq_order.take();
         if at != last {
+            self.track();
             self.sorted = false;
             self.out_of_seq = true;
         }
-        self.seqs.swap_remove(at);
+        if self.tracked {
+            self.seqs.swap_remove(at);
+        }
         if self.index.is_empty() || last <= SCAN {
             let (_, value) = self.entries.swap_remove(at);
             self.index = Vec::new();
@@ -322,8 +330,18 @@ impl Dict {
         self.entries.iter_mut().map(|(k, v)| (&*k, v))
     }
 
+    /// Starts keeping `seqs`: until now the entries were in the order their keys came in.
+    fn track(&mut self) {
+        if !self.tracked {
+            self.seqs = (0..self.entries.len() as u64).collect();
+            self.next_seq = self.next_seq.max(self.entries.len() as u64);
+            self.tracked = true;
+        }
+    }
+
     /// Puts the entries themselves in key order.
     fn sort_entries(&mut self) {
+        self.track();
         let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
             .into_iter()
             .zip(std::mem::take(&mut self.seqs))
@@ -340,6 +358,7 @@ impl Dict {
 
     /// Puts the entries themselves in the order the keys came in.
     fn seq_entries(&mut self) {
+        self.track();
         let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
             .into_iter()
             .zip(std::mem::take(&mut self.seqs))
@@ -360,7 +379,9 @@ impl Dict {
     fn seq_order(&self) -> &[u32] {
         self.seq_order.get_or_init(|| {
             let mut order: Vec<u32> = (0..self.entries.len() as u32).collect();
-            order.sort_unstable_by_key(|&a| self.seqs[a as usize]);
+            if self.tracked {
+                order.sort_unstable_by_key(|&a| self.seqs[a as usize]);
+            }
             order.into_boxed_slice()
         })
     }

@@ -1,50 +1,56 @@
-# Ahsare 0.4, forty-second round: a long text is shared, not copied
+# Ahsare 0.4, forty-second round: comprehensions, literals and changing methods in machine code
 
-> **Türkçe özet:** Uzun bir metin artık değerin her kopyasında paylaşılıyor: bir isimden okumak, fonksiyona vermek ya da bir listeye koymak metni kopyalamıyor; metin ancak başka bir değer de onu tutarken değiştirilirse kopyalanıyor. Türkçe harfli (ASCII olmayan) uzun metinde her 64. harfin yeri ilk sorulduğunda bir kez çıkarılıyor, böylece `s[i]` ve `s[a..b]` baştan yürümüyor. Türkçe bir metni kelimelere bölen deneme programı 27,7 sn yerine 0,038 sn sürüyor (Python 0,038 sn); `ahsare build` ile derlenmiş hâli 73,8 sn yerine 0,015 sn; öbür metin ve döngü programlarında işlemci işi en çok %1,4 artıyor, `strings` %9 azalıyor.
+> **Türkçe özet:** Bütün programı makine koduna taşıma planının üçüncü aşaması. Liste üreteçleri (`[x * 2 for x in xs if x % 3 == 0]`), yazılı liste ve sözlükler (`{"id": i, "puan": p}`), listeyi ya da sözlüğü değiştiren yöntemler (`pop`, `remove`, `insert`, `sort`…) ve bir listenin koşul olarak sınanması (`while xs:`) artık yorumlayıcının ağaç yürüyücüsünde değil, komut listesinde ve makine kodunda çalışıyor. Küçük sözlükler bir bellek ayırma daha az yapıyor.
+> - **Ölçülen** (11 çalıştırmanın ortancası, işlemci süresi, ms, önceki `main` / yeni / Python 3.13): `[x * 2 for x in xs if x % 3 == 0]` döngüsü 204 / 41 / 91; döngüde sözlük yazımı 180 / 126 / 82; `while xs: xs.pop()` ve `d.pop(k)` 149 / 133 / 120; groups 66 / 62 / 89; mapbuild 390 / 377 / 535.
+> - **Sınır.** Döngüde sözlük yazımı ve `pop` örneği hâlâ Python'dan yavaş (süre bellek ayırmada ve yardımcı çağrılarda); concat ve wordfreq %3-4 daha fazla iş yapıyor (daha büyük komut listesinin derlenmesi).
 
 Not released yet: in `main` after 0.4.0-alpha.9.
 
 ## Why
 
-A program that cuts a long text into pieces by position (`text[i]`, `text[i..j]`) ran in time that grew with the square of the text's length, a hundred to seven hundred times slower than Python on texts of a few hundred thousand characters. Two causes, both in the interpreter:
+After the second stage (DESIGN_V40) the patterns that still ran in the tree walker were found by listing every `Tree` instruction of the benchmark programs and by timing small Python-style programs against Python: a comprehension with a test (2.0 times Python's time), a map written out in a loop (1.7 times), `while xs: xs.pop()` and `d.pop(key)` (1.2 times). A comprehension was one tree-walker expression however many elements it made, so neither the instruction list nor machine code saw its loop; a written-out list or map, and a method that changes its target, were tree-walker expressions too, and a list used as a test (`while xs`) was a hand-over in machine code, which kept such loops out of it.
 
-- Every read of a name that holds a text copied the text. The value of a heap text was a `String`, so `Value::clone` copied every byte; `s[i..i + 3]` of a 400,000-byte text spent 94% of its time in `memcpy`. A text passed to a function was copied the same way.
-- For a text that is not all ASCII, `s[i]` and `s[i..j]` walked from the first character to the `i`-th, every time. An ASCII text already knew its positions (round twenty-seven); a Turkish one did not.
+## What changed
 
-## What changed (`text.rs`)
+### Comprehensions are loops of instructions (`vm.rs`)
 
-- A text longer than `INLINE` (30) bytes lives behind an `Arc`: copying the value adds an owner. A change through `&mut` (`push_str`, `+=`, `make_string`, `ascii_case`, `clear`) copies the characters first only when another value still owns them, so a text built with `+=` in a loop is still changed in place. No `Weak` is ever made, so a count of one means sole ownership; the check is a plain load instead of the compare-and-swap `Arc::get_mut` does, which cost more than the append it guarded.
-- The count of characters moved into the shared part with the text. Beside it, for a heap text of at least 256 bytes that is not all ASCII, the byte position of every 64th character is worked out the first time a position is asked for, and a position is then a walk of at most 63 characters from the nearest mark. A change forgets the count and the marks.
-- `Text::with_capacity(n)` keeps a text inside the value for `n` up to 60 bytes: interpolated texts such as `"{i},{i * 2}"` are given a room estimate above 30 and ended up on the heap though they fit inline. Moving to the heap happens when a text grows past 30 bytes.
+`[item for var in source if cond]` with one name becomes `CompPrep`, `CompNext`, the test and the item as ordinary instructions, `CompPush`, `CompMore` and `CompEnd`. As `eval.rs` does it: a range's two ends are checked as they are worked out and the range's size against the limit on built lists; any other source becomes a list first; the count of elements is checked against the limit on loop passes before the first one; the comprehension's own places are emptied after each element; the list is made with room for every element when there is no test (`Items::first`, as `list::Builder`). A literal for every element is still built in one step by `eval.rs`. An element that fails leaves its name in place for the error report, which therefore shows the same values as before.
 
-## The same in built programs (`aot_runtime.c`)
+### Lists and maps written out, and methods that change a name (`vm.rs`)
 
-`ahsare build` had the same fault in a worse form: its runtime counted the characters of a text again on every `len(s)`, `s[i]` and `s[i..j]`, ASCII or not, so a loop over a long text was quadratic in every case. A built text never changes once made, so `AStr` now keeps its character count (counted once) and, for a text of 256 bytes or more that is not all ASCII, the byte position of every 64th character (made the first time a position is asked for, freed with the text). An ASCII text answers a position at once.
+`[a, b, c]` becomes `ListNew` (the values in order, then one list); `{"k": v, ...}` whose keys are literals becomes `MapNew`, its keys made once when the list is built. A method that changes its target (`xs.pop()`, `m.remove(k)`, `xs.insert(0, v)`, `xs.sort()`) on a plain name becomes `MutM`: the arguments first, then the name, then `stdlib::mutate_list`, the function the tree walker calls.
 
-Nothing in the language changes.
+### Machine code (`vmjit.rs`, `vmjit_cg.rs`)
+
+Fast cases for the next element of a comprehension, adding an element, making a list or map, a changing method and the test of any value (`while xs`, `if m`). A changing method that fails keeps its error for `vm.rs`, which reports it without running the method again (it has already changed its target as far as it got).
+
+### Maps keep no insertion counts until they need them (`dict.rs`)
+
+A map counted when each key came in, in a second vector beside its entries, for maps walked in insertion order (DESIGN_V31). Until a key is taken out from the middle or the entries are sorted, that order is the entries' own, so the counts are now made only then (`track`): a small map costs one allocation less.
 
 ## Measured
 
-Interpreter (`AHSARE_NATIVE=0`), release builds on the cloud machine, Python 3.13.18:
+Median of 11 interleaved runs (21 for the last two rows), processor time in ms, `ahsare run` with `AHSARE_NATIVE=0`, the build of `main` before the round (69899d6), this round's build and Python 3.13 (median of 7); and processor instructions (callgrind) after against before. The first three rows are small Python-style programs written for this round (a comprehension with a test run ten times over 200,000 numbers; 200,000 maps written out and read back; 300,000 `pop()` and 100,000 `d.pop(key)`):
 
-| Program | before | after | Python |
-| :--- | ---: | ---: | ---: |
-| `bench/textmap/slices` (new; Turkish text cut into 32,000 words, 2,000 words read through a function) | 27.7 s | 0.038 s | 0.038 s |
-| 57,000 three-character slices of a 400,000-character ASCII text | 0.47 s | 0.011 s | 0.022 s |
-| 28,500 of a 200,000-character text of `é` | 2.1 s | 0.008 s | 0.016 s |
+| Program | Before | After | Python | Instructions |
+| :--- | ---: | ---: | ---: | ---: |
+| comprehension with a test | 204 | 41 | 91 | 0.37 |
+| maps written in a loop | 180 | 126 | 82 | 0.62 |
+| `pop` | 149 | 133 | 120 | 0.84 |
+| `textmap/groups` | 66 | 62 | 89 | 0.91 |
+| `textmap/mapbuild` | 390 | 377 | 535 | 0.96 |
+| `collections/nested` | 8.8 | 7.4 | | 0.78 |
+| `textmap/wordfreq` | 63 | 65 | 84 | 1.03 |
+| `textmap/concat` | 28 | 29 | | 1.02 |
 
-Built with `ahsare build` (clang 18):
+The eleven loop programs, `bench/fill` and `bench/pyspeed` are within 0.7% in instructions; `fill/append` does 3% less. With machine code off (the interpreter alone, as in the browser build) the loop programs are within 0.2%: the new instructions keep their larger cases out of the interpreter's loop, which grew 9% slower on `mandel` when they were written inside it.
 
-| Program | before | after |
-| :--- | ---: | ---: |
-| `bench/textmap/slices` | 73.8 s | 0.015 s |
-| the ASCII slices above | 26.5 s | 0.004 s |
-| the `é` slices above | 11.7 s | 0.005 s |
+A comprehension does not ask for machine code itself (a compilation costs about as much as fifteen million instructions, more than a comprehension run once gains); inside a loop that has machine code it is machine code too. A list that a compilation made nothing for is compiled again when asked from a place not tried before (a loop the run had not reached), up to the usual six tries.
 
-Instruction counts (callgrind), before and after: `records` 233.5M and 233.5M, `sieve` 380.1M and 380.1M, `concat` 357.9M and 362.8M (+1.4%), `tokens` 791.3M and 789.0M, `mapbuild` 2,057M and 2,045M, `groups` 533M and 512M, `strings` 713M and 649M (-9%, the inline interpolation), `wordcount` 447M and 455M (+1.9%). Wall times of the eleven loop programs and the textmap programs are within the run-to-run spread except `strings`, which is unchanged after the inline fix (a first version without it was 38% slower).
+## Checked
 
-## Tests
+The build of `main` before the round against this one, and this one with machine code off, from the first pass and by default; exit status, output and error output byte for byte: 8,150 programs of a new generator (`comp_gen.py`: hot loops with comprehensions, written-out lists and maps, changing methods, values as tests, failing elements and calls caught and not), 5,850 of them with the full error report (`= here` lines) compared too; 2,600 method programs (`meth_gen.py`), 2,600 text and map programs, 1,000 programs with function values and classes, 106 repo programs, 3,708 edge programs, 14,928 limit programs, 2,000 random programs, 192 habit programs (same rows); machine code off against eager and default on the edge programs and 600 generated programs. Differences: two generated programs the build before needed more than 60 seconds for (62 and 75 s; the same output given more time) and out-of-memory byte counts (known). `cargo test -p ahsare-lang` 504 passed; workspace clippy; build without the `jit` feature; browser build 153 checks, 0 failures.
 
-- `text.rs`: a copy shares a long text until one side changes (`push_str`, `ascii_case`, `clear`, `into_string`, `make_string`); positions, characters and slices of a 1,100-character text of mixed one- to four-byte characters agree with a walk from the start at and around the marks, and a change forgets them.
-- Built against interpreted: `scripts/native_equivalence.py` 54 programs matched (the 2 others use what `build` refuses, as before); 80 random programs that index and slice texts of 0 to 3,000 characters mixing one- to four-byte characters and combining marks (positions inside, at, past the end and negative; 160 lines of output each) printed the same built and interpreted. The `aot` lang tests (30) and `run_native_cli` passed.
-- Lang tests 515 passed; the CLI test files run one at a time (jit, run_native, py_outside, tape, read_ahead, prove, showcase, verify, rule, check_since, guide, doc_versions, mcp_check, tools) passed; the browser build passed its 153 checks.
+## Next
+
+Every function compiled on its first calls; the common fast cases (reading a map by a text key, the next item of a list of values, a method on a text) written as machine code instead of a call; fewer allocations per map.
