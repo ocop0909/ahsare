@@ -95,3 +95,14 @@ Measured on the cloud machine, `main` 6603f77 against this branch, interpreter (
 | insertion and selection sort trial file | 1.46, 0.005 | 1.45, 0.005 | |
 
 So a program whose lines are proved runs as fast as the same program without them, also when untyped code calls it. `ahsare build` of the trial program prints the same output. The second prover fuzz test now passes its arguments through an untyped function in every other script, which gives such programs two bodies: with seeds 7 and 99 at 300 programs and the default seed at 150, 2,858 runs compared, 699 of them with two bodies, every one the same with every check and with the proved ones left out. Two tests in `v37_tests.rs`: the entry test takes an empty list, a list of whole numbers made by a literal, by a comprehension and by changes to a list of mixed values, and refuses a list of Floats; both bodies give the same answers and leave a changed list the same.
+
+## Later in the round: a proof of one function costs less
+
+Reading the functions of a file on several cores was tried and left out: one function takes most of the time of every file measured (the sort of the trial program 0.47 s of 0.6 s, the selection sort of the sorting file 1.6 s), and the shared work budget of a run makes a unit read ahead of its turn be read again. What went in makes one unit cheaper, with every answer the same:
+
+- The greatest common divisor of coefficients divides in 64 bits when the numbers fit (they nearly always do) and stops at 1.
+- `b * l + a * m`, the step of an elimination, is built in one pass (it was built as `b * l` and then added to), with the same refusals where a number leaves the range.
+- The term lists of the solver keep their storage when they are dropped and the next list takes it (`Terms`): a question builds and drops millions of short lists.
+- Which facts of a path bear on a question was found in rounds over every fact with the standard hasher (a third of the sorting file's instructions); a fact taken now makes its unknowns wanted at once, in a set hashed like the solver's. Only whether a fact is taken was ever used, and that is the same.
+
+`main` 45391b9 against this branch, the 45 example and trial files of `ahsare-dream/prove-corpus`: the `ahsare prove --json` reports are byte for byte the same; together they take 6.3 s instead of 7.0 s. The sort alone takes 0.41 s instead of 0.48 s; the sorting file's first run 1.07 s instead of 1.38 s (15.1 billion instructions down to 11.4); the trial program's first run 0.53 s. The prover fuzz tests with seeds 7 and 99 at 300 programs give the same counts as before.
