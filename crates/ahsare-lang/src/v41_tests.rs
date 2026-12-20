@@ -159,3 +159,62 @@ print(f(5) else -1)
     let error = run.error.map(|e| e.to_string()).unwrap_or_default();
     assert!(error.contains("Guarantee broken"), "{error}");
 }
+
+#[test]
+fn the_characters_of_a_text_are_texts_of_length_one() {
+    let src = "\
+fn count_digits(s: Str) -> Int:
+    ensures result >= 0 and result <= len(s)
+    n = 0
+    for ch in s.chars:
+        if \"0123456789\".contains(ch):
+            n += 1
+    return n
+
+fn count_spaces(s: Str) -> Int:
+    ensures result >= 0 and result <= len(s)
+    n = 0
+    for ch in s:
+        if ch == \" \":
+            n += 1
+    return n
+
+fn ones(s: Str) -> Int:
+    ensures result >= 0
+    n = 0
+    for ch in s:
+        invariant n >= 0
+        n += len(ch) - 1 + len(ch[0]) - 1
+    return n
+
+fn first(s: Str) -> Int:
+    requires len(s) > 0
+    ensures result == 1
+    cs = s.chars
+    return len(cs[0])
+";
+    let report = proved(src);
+    for name in ["count_digits", "count_spaces", "ones", "first"] {
+        let f = function(&report, name);
+        assert_eq!(f.status, "proved", "{name}: {}", report.to_text());
+        assert!(f.no_error, "{name}: {}", report.to_text());
+    }
+}
+
+#[test]
+fn an_upper_case_character_may_be_longer_than_one() {
+    // `"ß".upper()` is `"SS"`: a line that needs it to stay one character long is wrong,
+    // and the search for an input tries a word with `ß` in it.
+    let src = "\
+fn shrink(s: Str) -> Int:
+    ensures result >= 0
+    n = 0
+    for ch in s.chars:
+        invariant n >= 0
+        n += 1 - len(ch.upper())
+    return n
+";
+    let report = proved(src);
+    let f = function(&report, "shrink");
+    assert_eq!(f.status, "failed", "{}", report.to_text());
+}

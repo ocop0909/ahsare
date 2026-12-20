@@ -585,7 +585,17 @@ impl Rng {
 
 /// Largest whole number the search makes up: its cube still fits an `Int`.
 const BIG: i64 = 1_000_000;
-const WORDS: &[&str] = &["", "a", "abc", " ", "Hello World", "a,b,c", "42", "çay"];
+const WORDS: &[&str] = &[
+    "",
+    "a",
+    "abc",
+    " ",
+    "Hello World",
+    "a,b,c",
+    "42",
+    "çay",
+    "Straße",
+];
 const LETTERS: &[char] = &[
     'a', 'b', 'c', 'x', 'y', 'z', 'A', 'B', 'Z', '0', '1', '9', ' ', '_', '-', ',', '.', 'ç', 'ğ',
     'ı', 'İ',

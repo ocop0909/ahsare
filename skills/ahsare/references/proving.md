@@ -37,7 +37,7 @@ fn fill(n: Int, v: Int) -> List[Int]:
 
 ## Texts
 
-The length of a text is followed like the length of a list: a literal, `a + b`, one character `s[i]` (a text of length 1), a slice `s[a..b]` (never longer than `s`, and never an error: its ends are clamped), `s.chars` (as many characters as `len(s)`), `trim()` (never longer). Reading `s[i]` is proved to stay inside the text where the lines or the conditions say so. What a text holds is not followed: a line about its characters stays open and is tested.
+The length of a text is followed like the length of a list: a literal, `a + b`, one character `s[i]` (a text of length 1), a slice `s[a..b]` (never longer than `s`, and never an error: its ends are clamped), `s.chars` (as many characters as `len(s)`, each a text of length 1; `for ch in s` walks the same characters), `trim()` (never longer; `upper()` and `lower()` may be longer: `"ß".upper()` is `"SS"`). Reading `s[i]` is proved to stay inside the text where the lines or the conditions say so. What a text holds is not followed: a line about its characters stays open and is tested.
 
 ```ahsare-prove
 fn pad(s: Str, w: Int) -> Str:
@@ -61,7 +61,15 @@ fn count_char(s: Str, c: Str) -> Int:
         if s[i] == c:
             n += 1
     return n
-# proved: pad initials count_char
+
+fn count_digits(s: Str) -> Int:
+    ensures result >= 0 and result <= len(s)
+    n = 0
+    for ch in s:
+        if "0123456789".contains(ch):
+            n += 1
+    return n
+# proved: pad initials count_char count_digits
 ```
 
 ## The loop's idea as an `invariant` line

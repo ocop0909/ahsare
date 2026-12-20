@@ -82,7 +82,7 @@ fn make_fn(rng: &mut Rng, name: &str) -> (String, String) {
     let mut ints = vec!["n".to_string(), "k".to_string()];
     let mut body = String::from("    k = 0\n");
     for step in 0..2 + rng.below(4) {
-        match rng.below(7) {
+        match rng.below(9) {
             0 | 1 => {
                 let u = format!("u{step}");
                 body.push_str(&format!("    {u} = {}\n", text_expr(rng, &texts, &ints, 2)));
@@ -108,9 +108,30 @@ fn make_fn(rng: &mut Rng, name: &str) -> (String, String) {
                 let y = &texts[rng.below(texts.len())];
                 body.push_str(&format!("    if {x}.contains({y}):\n        return k\n"));
             }
-            _ => {
+            6 => {
                 let x = &texts[rng.below(texts.len())];
                 body.push_str(&format!("    k = k + len({x}.chars)\n"));
+            }
+            // The characters of a text, walked directly or through `.chars`.
+            7 => {
+                let x = texts[rng.below(texts.len())].clone();
+                let y = LITERALS[1 + rng.below(LITERALS.len() - 1)];
+                let walk = if rng.chance(2) {
+                    x.clone()
+                } else {
+                    format!("{x}.chars")
+                };
+                body.push_str(&format!(
+                    "    for ch in {walk}:\n        k = k + len(ch) + len(ch[0])\n        if {y}.contains(ch):\n            k = k - 1\n"
+                ));
+            }
+            _ => {
+                let x = texts[rng.below(texts.len())].clone();
+                let u = format!("u{step}");
+                body.push_str(&format!(
+                    "    {u} = \"\"\n    for ch in {x}:\n        {u} = ch.upper() + {u}\n"
+                ));
+                texts.push(u);
             }
         }
         if rng.chance(5) {
