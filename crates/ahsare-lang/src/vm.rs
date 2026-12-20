@@ -109,6 +109,10 @@ const QUICK_LEN: u8 = 4;
 const QUICK_ABS: u8 = 5;
 const QUICK_MIN: u8 = 6;
 const QUICK_MAX: u8 = 7;
+const QUICK_TYPE: u8 = 8;
+/// `str(x)` of a program read by Python's rules (`pyrt.rs`): the same as `str` for a whole
+/// number or a text, `True` / `False` for a Bool.
+const QUICK_PYSTR: u8 = 9;
 
 fn quick_of(name: &str, argc: usize) -> u8 {
     match (name, argc) {
@@ -119,6 +123,8 @@ fn quick_of(name: &str, argc: usize) -> u8 {
         ("abs", 1) => QUICK_ABS,
         ("min", 2) => QUICK_MIN,
         ("max", 2) => QUICK_MAX,
+        ("type", 1) => QUICK_TYPE,
+        (crate::pyrt::STR_FN, 1) => QUICK_PYSTR,
         _ => QUICK_NONE,
     }
 }
@@ -148,6 +154,19 @@ fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
         (QUICK_STR, Value::Bool(b)) => {
             Value::Str(crate::Text::from(if *b { "true" } else { "false" }))
         }
+        (QUICK_PYSTR, Value::Int(n)) => {
+            let mut text = crate::Text::new();
+            text.push_int(*n);
+            Value::Str(text)
+        }
+        (QUICK_PYSTR, Value::Str(text)) => Value::Str(text.clone()),
+        (QUICK_PYSTR, Value::Bool(b)) => {
+            Value::Str(crate::Text::from(if *b { "True" } else { "False" }))
+        }
+        (QUICK_TYPE, Value::Model(record)) => Value::Str(crate::Text::from(record.name())),
+        (QUICK_TYPE, val) if !matches!(val, Value::Secret(_)) => {
+            Value::Str(crate::Text::from(stdlib::type_name(val)))
+        }
         (QUICK_LEN, Value::List(items)) => Value::Int(items.len() as i64),
         (QUICK_LEN, Value::Str(text)) => Value::Int(text.char_len() as i64),
         (QUICK_LEN, Value::Map(map)) => Value::Int(map.len() as i64),
@@ -164,7 +183,11 @@ fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
         },
         _ => return None,
     };
-    let argc = if quick >= QUICK_MIN { 2 } else { 1 };
+    let argc = if matches!(quick, QUICK_MIN | QUICK_MAX) {
+        2
+    } else {
+        1
+    };
     clear(slots, base as Slot, (base + argc) as Slot);
     Some(val)
 }
@@ -252,6 +275,14 @@ pub(crate) enum Op {
         dst: u16,
         a: Src,
         b: Src,
+        k: i32,
+    },
+    /// `dst = ((a % k) + k) % k` for a whole-number literal `k` from 1 to 2^30: the
+    /// remainder with the sign of `k`, as a program read by Python's rules writes `a % k`
+    /// (`habit_py.rs`). One instruction instead of three.
+    ModK {
+        dst: u16,
+        a: Src,
         k: i32,
     },
     /// [`Op::JmpCmp`] with a comparison whose right side `b` is the whole-number literal `k`.
@@ -359,6 +390,14 @@ pub(crate) enum Op {
         root: Src,
         val: Src,
         x: u32,
+    },
+    /// A call of `__py_call<n>(f, a1, ..)`, the function that calls the function the value
+    /// `f` names: when `f` is a text naming one of the plain functions `vals[x]` lists, that
+    /// function is called with `a1, ..` straight away, as the dispatcher would call it.
+    CallVal {
+        x: u32,
+        base: u32,
+        dst: u32,
     },
     /// `name[key].push(v)`: the value first, then the key, then the place is looked at.
     /// `p` names `[root, key, val]` in the pairs table.
@@ -507,6 +546,98 @@ pub(crate) struct Lend {
     name: Box<str>,
     /// The index: a literal, a name of the body or a temporary that lives through the call.
     pub(crate) idx: Src,
+    /// `true` when the whole name is lent (`acc.deposit(5)`, a method of a class), not an
+    /// item of it; `idx` is then not read.
+    pub(crate) whole: bool,
+    /// The argument the item goes into: the last one for an item.
+    pub(crate) pos: u32,
+}
+
+/// What [`Op::CallVal`] calls: the dispatcher `f` and the functions its plain arms call.
+pub(crate) struct CallVal {
+    pub(crate) f: u32,
+    pub(crate) rel: u16,
+    names: Box<[(Box<str>, u32)]>,
+}
+
+/// For a dispatcher `__py_call<n>` (written by `habit_lift.rs`): the arms `if f == "name":
+/// return name(a1, .., an)` inside its `if type(f) == "String":`, as names and functions.
+fn dispatch_arms(fc: &FnCode) -> Vec<(Box<str>, u32)> {
+    let mut out = Vec::new();
+    if !fc.name.starts_with("__py_call") || fc.nparams == 0 {
+        return out;
+    }
+    for st in fc.body.iter() {
+        let StKind::If(_, then, _) = &st.kind else {
+            continue;
+        };
+        for arm in then.stmts.iter() {
+            let StKind::If(Ex::Bin(BinOp::Eq, pair), body, otherwise) = &arm.kind else {
+                continue;
+            };
+            let [Ex::Local(0), Ex::Const(Value::Str(name))] = &**pair else {
+                continue;
+            };
+            if !otherwise.stmts.is_empty() || matches!(name.as_str(), "String" | "List") {
+                continue;
+            }
+            let [St {
+                kind: StKind::Return(Some(Ex::CallFn(c))),
+                ..
+            }] = &*body.stmts
+            else {
+                continue;
+            };
+            let passes_on = c.args.len() + 1 == fc.nparams
+                && c.args
+                    .iter()
+                    .enumerate()
+                    .all(|(i, a)| matches!(a, Ex::Local(s) if *s as usize == i + 1));
+            if passes_on {
+                out.push((name.as_str().into(), c.f));
+            }
+        }
+        break;
+    }
+    out
+}
+
+/// `((a % k) + k) % k` with one whole-number literal `k` from 1 to 2^30 in all three
+/// places: `a` and `k`.
+fn floored_rem(pair: &[Ex; 2]) -> Option<(&Ex, i32)> {
+    let lit = |e: &Ex| match e {
+        Ex::Const(Value::Int(k)) if (1..=1 << 30).contains(k) => Some(*k as i32),
+        _ => None,
+    };
+    let k = lit(&pair[1])?;
+    let Ex::Bin(BinOp::Add, sum) = &pair[0] else {
+        return None;
+    };
+    let Ex::Bin(BinOp::Rem, rem) = &sum[0] else {
+        return None;
+    };
+    (lit(&sum[1]) == Some(k) && lit(&rem[1]) == Some(k)).then_some((&rem[0], k))
+}
+
+/// `((l % k) + k) % k` for a value `l` that is no whole number, step by step as the three
+/// instructions would work it out.
+#[inline(never)]
+fn floored_rem_general(l: Value, k: i64) -> Result<Value, LangError> {
+    let step = |op: BinOp, l: Value| -> Result<Value, LangError> {
+        let r = Value::Int(k);
+        if let (Value::Int(x), Value::Int(y)) = (&l, &r) {
+            if let Some(val) = int_op(op, *x, *y) {
+                return Ok(val);
+            }
+        }
+        match number_op(op, &l, &r) {
+            Some(val) => Ok(val),
+            None => bin_general(op, l, r),
+        }
+    };
+    let r1 = step(BinOp::Rem, l)?;
+    let r2 = step(BinOp::Add, r1)?;
+    step(BinOp::Rem, r2)
 }
 
 /// What [`Op::MapBump`] works on.
@@ -530,6 +661,7 @@ pub(crate) struct VmCode {
     pub(crate) lends: Box<[Lend]>,
     bumps: Box<[Bump]>,
     pub(crate) pairs: Box<[[Src; 3]]>,
+    pub(crate) vals: Box<[CallVal]>,
     lits: Box<[Box<str>]>,
     pub(crate) fields: Box<[Arc<str>]>,
     handlers: Box<[Handler]>,
@@ -542,6 +674,10 @@ pub(crate) struct VmCode {
     /// The deepest nesting level, counted from the body's statements, of any node the list
     /// covers itself.
     pub(crate) dmax: usize,
+    /// Straight-line work only (`return a + b`): no jump, call or loop. A value call
+    /// ([`Op::CallVal`]) runs such a body here, as machine code would gain less than
+    /// entering it costs.
+    pub(crate) small: bool,
     /// The list as machine code, once it has run often enough (`vmjit.rs`).
     pub(crate) jit: crate::vmjit::JitCell,
 }
@@ -572,6 +708,7 @@ struct Builder<'c> {
     lends: Vec<Lend>,
     bumps: Vec<Bump>,
     pairs: Vec<[Src; 3]>,
+    vals: Vec<CallVal>,
     lits: Vec<Box<str>>,
     fields: Vec<Arc<str>>,
     handlers: Vec<Handler>,
@@ -716,6 +853,32 @@ fn inlinable(e: &Ex, depth: usize) -> bool {
 
 /// The call `c` when all it lends is the item `root[index]` of a list, moved into the last
 /// parameter of a function that takes nothing else by place: the root, its name, the index.
+/// The lending call `f(.., name, ..)` that lends a whole name, the only place it lends,
+/// which the function cannot reach in another way: the name, and the argument it fills.
+fn moved_name<'e>(c: &'e CallLend, fc: &FnCode) -> Option<(VarRef, &'e str, usize)> {
+    if c.builtin_first || c.args.len() != fc.nparams {
+        return None;
+    }
+    let mut found = None;
+    for (at, arg) in c.args.iter().enumerate() {
+        if let LendArg::Place { place, name, moved } = arg {
+            if found.is_some() || !*moved || !place.steps.is_empty() {
+                return None;
+            }
+            let root = match place.root {
+                Some(root @ (VarRef::Local(_) | VarRef::Global(_))) => root,
+                _ => return None,
+            };
+            found = Some((root, &**name, at));
+        }
+    }
+    let (root, name, at) = found?;
+    match fc.lent.as_deref() {
+        Some([param]) if param.index as usize == at => Some((root, name, at)),
+        _ => None,
+    }
+}
+
 fn moved_item<'e>(c: &'e CallLend, fc: &FnCode) -> Option<(VarRef, &'e str, &'e Ex)> {
     if c.builtin_first || c.args.len() != fc.nparams {
         return None;
@@ -758,6 +921,7 @@ impl<'c> Builder<'c> {
             lends: Vec::new(),
             bumps: Vec::new(),
             pairs: Vec::new(),
+            vals: Vec::new(),
             lits: Vec::new(),
             fields: Vec::new(),
             handlers: Vec::new(),
@@ -897,6 +1061,20 @@ impl<'c> Builder<'c> {
                 if let Some(src) = self.leaf(e) {
                     self.emit(Op::Load { dst, src });
                 }
+            }
+            Ex::Bin(BinOp::Rem, pair)
+                if floored_rem(pair).is_some() && u16::try_from(dst).is_ok() =>
+            {
+                let Some((inner, k)) = floored_rem(pair) else {
+                    return self.tree(e, lvl, dst);
+                };
+                let a = self.last(inner, n1);
+                self.emit(Op::ModK {
+                    dst: dst as u16,
+                    a,
+                    k,
+                });
+                self.native += 1;
             }
             Ex::Bin(op, pair) => {
                 let a = self.first(&pair[0], n1, trivial(&pair[1]));
@@ -1117,12 +1295,27 @@ impl<'c> Builder<'c> {
                 }
                 // A function without parameters still starts its frame at `base`.
                 self.max_top = self.max_top.max(base + 1);
-                self.emit(Op::Call {
-                    rel: n1 as u16,
-                    f: c.f,
-                    base,
-                    dst,
-                });
+                let arms = dispatch_arms(fc);
+                if arms
+                    .iter()
+                    .all(|(_, f)| fns[*f as usize].nparams + 1 == fc.nparams)
+                    && !arms.is_empty()
+                {
+                    self.vals.push(CallVal {
+                        f: c.f,
+                        rel: n1 as u16,
+                        names: arms.into(),
+                    });
+                    let x = (self.vals.len() - 1) as u32;
+                    self.emit(Op::CallVal { x, base, dst });
+                } else {
+                    self.emit(Op::Call {
+                        rel: n1 as u16,
+                        f: c.f,
+                        base,
+                        dst,
+                    });
+                }
                 self.native += 1;
             }
             Ex::Interp(parts) if self.map.is_none() => {
@@ -1167,6 +1360,37 @@ impl<'c> Builder<'c> {
                 });
                 self.native += 1;
             }
+            Ex::CallLend(c)
+                if self.map.is_none() && moved_name(c, &self.fns[c.f as usize]).is_some() =>
+            {
+                // `acc.deposit(5)`: the name's value moves into the call and back.
+                let fns = self.fns;
+                let fc = &fns[c.f as usize];
+                let Some((root, name, pos)) = moved_name(c, fc) else {
+                    return self.tree(e, lvl, dst);
+                };
+                let base = self.top;
+                for arg in c.args.iter() {
+                    let t = self.alloc();
+                    if let LendArg::Value(value) = arg {
+                        self.into(value, n1, t);
+                    }
+                }
+                let idx = self.konst(&Value::Unit);
+                self.lends.push(Lend {
+                    f: c.f,
+                    rel: n1 as u16,
+                    argc: c.args.len() as u32,
+                    root,
+                    name: name.into(),
+                    idx,
+                    whole: true,
+                    pos: pos as u32,
+                });
+                let x = (self.lends.len() - 1) as u32;
+                self.emit(Op::CallMove { x, base, dst });
+                self.native += 1;
+            }
             Ex::CallLend(c) if self.map.is_none() => {
                 let fns = self.fns;
                 let fc = &fns[c.f as usize];
@@ -1202,6 +1426,8 @@ impl<'c> Builder<'c> {
                     root,
                     name: name.into(),
                     idx,
+                    whole: false,
+                    pos: c.args.len() as u32 - 1,
                 });
                 let x = (self.lends.len() - 1) as u32;
                 self.emit(Op::CallMove { x, base, dst });
@@ -1813,6 +2039,20 @@ impl<'c> Builder<'c> {
         for handler in &mut self.handlers {
             handler.target = at(handler.target);
         }
+        let small = self.ops.len() <= 8
+            && self.ops.iter().all(|op| {
+                matches!(
+                    op,
+                    Op::Load { .. }
+                        | Op::Bin { .. }
+                        | Op::BinK { .. }
+                        | Op::ModK { .. }
+                        | Op::Clear { .. }
+                        | Op::Ret { .. }
+                        | Op::RetVal { .. }
+                        | Op::Out { .. }
+                )
+            });
         Some(VmCode {
             ops: self.ops.into(),
             lines: self.lines.into(),
@@ -1823,6 +2063,7 @@ impl<'c> Builder<'c> {
             lends: self.lends.into(),
             bumps: self.bumps.into(),
             pairs: self.pairs.into(),
+            vals: self.vals.into(),
             lits: self.lits.into(),
             fields: self.fields.into(),
             handlers: self.handlers.into(),
@@ -1830,6 +2071,7 @@ impl<'c> Builder<'c> {
             unit: 0,
             frame: self.max_top as usize,
             dmax: self.dmax + 1,
+            small,
             jit: crate::vmjit::JitCell::new(),
         })
     }
@@ -2314,6 +2556,50 @@ impl AhsareInterpreter {
                     }
                     stepped = true;
                 }
+                // `f(..)` with its arguments at `base..`: on in this loop when the function
+                // has a list it may run here, else the way `eval.rs` calls.
+                macro_rules! call_op {
+                    ($rel:expr, $f:expr, $base:expr, $dst:expr, $jit:expr) => {{
+                        let (rel, f, base, dst): (u16, u32, u32, u32) = ($rel, $f, $base, $dst);
+                        let fc = &code.fns[f as usize];
+                        let n1 = nest + rel as usize;
+                        match &fc.vm {
+                            Some(list)
+                                if self.trace_events.is_none()
+                                    && depth + 1 < MAX_CALL_DEPTH
+                                    && n1 + list.dmax < MAX_EVAL_DEPTH
+                                    && slots.len() - base as usize >= list.frame =>
+                            {
+                                self.vm_frames.push(VmFrame {
+                                    caller: cur,
+                                    pc: pc as u32,
+                                    dst,
+                                    fb: fb as u32,
+                                    nest: nest as u32,
+                                    lend: NO_LEND,
+                                });
+                                cur = f;
+                                vc = list;
+                                info = &fc.info;
+                                depth += 1;
+                                nest = n1;
+                                fb += base as usize;
+                                slots = &mut act.slots[fb..];
+                                ops = &*vc.ops;
+                                consts = &*vc.consts;
+                                pc = 0;
+                                if ($jit || !vc.small) && vc.jit.called(self.jit_calls) {
+                                    native!();
+                                }
+                                continue;
+                            }
+                            _ => {
+                                let val = tri!(self.vm_call(fc, &mut sub!(), base as usize, n1));
+                                put(&mut slots[dst as usize], val);
+                            }
+                        }
+                    }};
+                }
                 match ops[pc] {
                     Op::Load { dst, src } => {
                         if let Some(val) = peek(&self.script, slots, consts, src).and_then(plain_of)
@@ -2365,6 +2651,21 @@ impl AhsareInterpreter {
                             }
                         }
                         let val = tri!(self.vm_bin(op, a, b, slots, consts));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::ModK { dst, a, k } => {
+                        if let Some(l) = int_of(&self.script, slots, consts, a) {
+                            release_plain(slots, a);
+                            put_plain(
+                                &mut slots[dst as usize],
+                                crate::value::Plain::I(l.rem_euclid(k as i64)),
+                            );
+                            pc += 1;
+                            continue;
+                        }
+                        // Anything else takes the three steps the text says.
+                        let l = tri!(self.take(slots, consts, a));
+                        let val = tri!(floored_rem_general(l, k as i64));
                         put(&mut slots[dst as usize], val);
                     }
                     Op::JmpCmpK { op, k, a, b, to } => {
@@ -2527,44 +2828,27 @@ impl AhsareInterpreter {
                             continue;
                         }
                     }
+                    Op::CallVal { x, base, dst } => {
+                        let cv = &vc.vals[x as usize];
+                        let named = match &slots[base as usize] {
+                            Value::Str(name) => cv
+                                .names
+                                .iter()
+                                .find(|(n, _)| **n == *name.as_str())
+                                .map(|(_, f)| *f),
+                            _ => None,
+                        };
+                        let (rel, f, base) = match named {
+                            Some(f) => {
+                                put(&mut slots[base as usize], Value::Unit);
+                                (cv.rel, f, base + 1)
+                            }
+                            None => (cv.rel, cv.f, base),
+                        };
+                        call_op!(rel, f, base, dst, false);
+                    }
                     Op::Call { rel, f, base, dst } => {
-                        let fc = &code.fns[f as usize];
-                        let n1 = nest + rel as usize;
-                        match &fc.vm {
-                            Some(list)
-                                if self.trace_events.is_none()
-                                    && depth + 1 < MAX_CALL_DEPTH
-                                    && n1 + list.dmax < MAX_EVAL_DEPTH
-                                    && slots.len() - base as usize >= list.frame =>
-                            {
-                                self.vm_frames.push(VmFrame {
-                                    caller: cur,
-                                    pc: pc as u32,
-                                    dst,
-                                    fb: fb as u32,
-                                    nest: nest as u32,
-                                    lend: NO_LEND,
-                                });
-                                cur = f;
-                                vc = list;
-                                info = &fc.info;
-                                depth += 1;
-                                nest = n1;
-                                fb += base as usize;
-                                slots = &mut act.slots[fb..];
-                                ops = &*vc.ops;
-                                consts = &*vc.consts;
-                                pc = 0;
-                                if vc.jit.called(self.jit_calls) {
-                                    native!();
-                                }
-                                continue;
-                            }
-                            _ => {
-                                let val = tri!(self.vm_call(fc, &mut sub!(), base as usize, n1));
-                                put(&mut slots[dst as usize], val);
-                            }
-                        }
+                        call_op!(rel, f, base, dst, true);
                     }
                     Op::MapBump { x, to } => {
                         let bump = &vc.bumps[x as usize];
@@ -2669,6 +2953,19 @@ impl AhsareInterpreter {
                             _ => None,
                         };
                         let item = match (list, int_of(&self.script, slots, consts, lend.idx)) {
+                            (Some(_), _) if lend.whole => {
+                                let target = match lend.root {
+                                    VarRef::Local(slot) => Some(&mut slots[slot as usize]),
+                                    VarRef::Global(id) => self.global_mut(id).ok(),
+                                    VarRef::Ovr(_) => None,
+                                };
+                                match target {
+                                    Some(
+                                        held @ (Value::Model(_) | Value::List(_) | Value::Map(_)),
+                                    ) => Some(std::mem::replace(held, Value::Unit)),
+                                    _ => None,
+                                }
+                            }
                             (Some(_), Some(i)) if i >= 0 => {
                                 let target = match lend.root {
                                     VarRef::Local(slot) => Some(&mut slots[slot as usize]),
@@ -2691,7 +2988,7 @@ impl AhsareInterpreter {
                         };
                         match (list, item) {
                             (Some(list), Some(item)) => {
-                                put(&mut slots[last], item);
+                                put(&mut slots[b + lend.pos as usize], item);
                                 self.vm_frames.push(VmFrame {
                                     caller: cur,
                                     pc: pc as u32,
@@ -2714,6 +3011,22 @@ impl AhsareInterpreter {
                                     native!();
                                 }
                                 continue;
+                            }
+                            _ if lend.whole => {
+                                let mut args: Vec<Value> = slots[b..=last]
+                                    .iter_mut()
+                                    .map(|slot| std::mem::replace(slot, Value::Unit))
+                                    .collect();
+                                let val = tri!(self.lend_moved_name(
+                                    fc,
+                                    lend.root,
+                                    &lend.name,
+                                    lend.pos as usize,
+                                    &mut args,
+                                    &mut sub!(),
+                                    n1
+                                ));
+                                put(&mut slots[dst as usize], val);
                             }
                             _ => {
                                 let index = tri!(self.take(slots, consts, lend.idx));
@@ -3432,6 +3745,13 @@ impl AhsareInterpreter {
         slots: &mut [Value],
         consts: &[Value],
     ) -> Result<(), LangError> {
+        if lend.whole {
+            match lend.root {
+                VarRef::Local(slot) => slots[slot as usize] = back,
+                VarRef::Global(id) | VarRef::Ovr(id) => *self.global_mut(id)? = back,
+            }
+            return Ok(());
+        }
         let i = int_of(&self.script, slots, consts, lend.idx).unwrap_or(0);
         release_plain(slots, lend.idx);
         let target = match lend.root {
@@ -3497,6 +3817,27 @@ impl AhsareInterpreter {
         slots: &mut [Value],
         consts: &[Value],
     ) -> Result<Value, LangError> {
+        // Two texts are compared where they are, not copied first.
+        if let (Some(Value::Str(x)), Some(Value::Str(y))) = (
+            peek(&self.script, slots, consts, a),
+            peek(&self.script, slots, consts, b),
+        ) {
+            let order = x.as_str().cmp(y.as_str());
+            let holds = match op {
+                BinOp::Eq => Some(order.is_eq()),
+                BinOp::Ne => Some(order.is_ne()),
+                BinOp::Lt => Some(order.is_lt()),
+                BinOp::Le => Some(order.is_le()),
+                BinOp::Gt => Some(order.is_gt()),
+                BinOp::Ge => Some(order.is_ge()),
+                _ => None,
+            };
+            if let Some(holds) = holds {
+                release(slots, a);
+                release(slots, b);
+                return Ok(Value::Bool(holds));
+            }
+        }
         let l = self.take(slots, consts, a)?;
         let r = self.take(slots, consts, b)?;
         if let (Value::Int(x), Value::Int(y)) = (&l, &r) {

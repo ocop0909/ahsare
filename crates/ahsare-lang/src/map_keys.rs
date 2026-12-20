@@ -1,4 +1,4 @@
-//! Map keys that are not texts (docs/DESIGN_V28.md).
+//! Map keys that are not texts (docs/DESIGN_V30.md).
 //!
 //! A map keeps its keys as texts. A key that is a whole number, a `Float`, `()` or a list of
 //! keys (a tuple, in Python's words) is kept as a text that begins with the character 0,

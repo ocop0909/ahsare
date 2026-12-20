@@ -1,4 +1,4 @@
-//! `defaultdict` and `Counter` (docs/DESIGN_V28.md), read as plain maps.
+//! `defaultdict` and `Counter` (docs/DESIGN_V30.md), read as plain maps.
 //!
 //! `d = defaultdict(list)` is `d = {}`, and the default comes in where the program reaches
 //! for a key: before a line that changes `d[k]` (`d[k] += 1`, `d[k].append(x)`) or reads it,

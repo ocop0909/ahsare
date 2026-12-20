@@ -1515,7 +1515,7 @@ AHS_FN void ahs_map_set(AV map, AV key, AV val) {
     }
 }
 
-/* Map keys that are not texts (docs/DESIGN_V29.md), as `map_keys.rs` keeps them: a text that
+/* Map keys that are not texts (docs/DESIGN_V30.md), as `map_keys.rs` keeps them: a text that
    begins with the byte 0, then `i` and 16 hex digits for a whole number (sign bit flipped, so
    the texts sort as the numbers), `f` and 16 for a Float, `n` for (), `l` and the items for a
    list, each item's own key with the bytes 1 and 2 escaped by a 2 and ended by a 1; `s` for a

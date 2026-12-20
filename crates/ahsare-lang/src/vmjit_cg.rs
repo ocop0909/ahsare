@@ -582,6 +582,7 @@ fn operands(op: &Op) -> ([Option<Src>; 3], Option<u32>) {
         | Op::JmpCmpNotK { a, b, .. }
         | Op::LoopCmp { a, b, .. } => ([Some(a), Some(b), None], None),
         Op::JmpIf { a, .. } | Op::JmpIfNot { a, .. } => ([Some(a), None, None], None),
+        Op::ModK { a, .. } => ([Some(a), None, None], None),
         Op::AddTo { src, .. } | Op::ArithTo { src, .. } | Op::AddToK { src, .. } => {
             ([Some(src), None, None], None)
         }
@@ -1915,6 +1916,7 @@ impl<'a> Cg<'a> {
             | Op::StrAdd { .. }
             | Op::MapBump { .. }
             | Op::PushAt { .. }
+            | Op::CallVal { .. }
             | Op::DepthChk { .. }
             | Op::ForInPrep { .. }
             | Op::JmpHasG { .. } => true,
@@ -2052,6 +2054,20 @@ impl<'a> Cg<'a> {
             }
             Op::Bin { op, dst, a, b } => self.bin(st, op, dst as usize, a, b),
             Op::BinK { op, dst, a, b, .. } => self.bin(st, op, dst as usize, a, b),
+            Op::ModK { dst, a, k } => {
+                let Read::Val(Ty::I, va) = self.read(st, a, 0) else {
+                    return self.step(st, None);
+                };
+                // The operand is read before the place of the answer is looked at.
+                self.prep_write(st, dst as usize, false);
+                let r = self.b.ins().srem_imm(va, k as i64);
+                let neg = self.b.ins().icmp_imm(IntCC::SignedLessThan, r, 0);
+                let up = self.b.ins().iadd_imm(r, k as i64);
+                let v = self.b.ins().select(neg, up, r);
+                self.take(st, a);
+                self.write(st, dst as usize, Ty::I, v);
+                true
+            }
             Op::JmpCmp { op, a, b, to } | Op::JmpCmpK { op, a, b, to, .. } => {
                 self.jump_cmp(st, op, a, b, true, to)
             }
@@ -2908,6 +2924,9 @@ impl<'a> Cg<'a> {
     /// machine code may make the call itself, as [`Self::call_move`] does.
     fn lend_direct(&self, x: u32) -> Option<usize> {
         let lend = self.vc.lends.get(x as usize)?;
+        if lend.whole {
+            return None;
+        }
         let fc = self.code.fns.get(lend.f as usize)?;
         fc.vm.as_ref()?;
         let place = lent_place_of(fc)?;

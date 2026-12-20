@@ -32,7 +32,7 @@ nested `def`, tuple keys):
 | twenty-fifth round, a `.py` file read by Python's rules ([docs/DESIGN_V25.md](../../docs/DESIGN_V25.md)) | 162 | 2 | 10 |
 | twenty-sixth round, kinds of error, 178 programs ([docs/DESIGN_V26.md](../../docs/DESIGN_V26.md)) | 166 | 2 | 10 |
 | twenty-eighth round, two names for one object, 181 programs ([docs/DESIGN_V28.md](../../docs/DESIGN_V28.md)) | 170 | 1 | 10 |
-| twenty-ninth round, number and tuple keys, `defaultdict`, `Counter`, 184 programs (`habits-new.json`; [docs/DESIGN_V29.md](../../docs/DESIGN_V29.md)) | 177 | 1 | 6 |
+| thirtieth round, number and tuple keys, `defaultdict`, `Counter`, 184 programs (`habits-new.json`; [docs/DESIGN_V30.md](../../docs/DESIGN_V30.md)) | 177 | 1 | 6 |
 
 One still prints something else: `{:.1f}` rounds the written decimal at a half; it is in
 the suite on purpose. The 10 that stop name what is not taken: `*args` (2), Int
