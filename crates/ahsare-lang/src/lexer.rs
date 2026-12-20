@@ -176,6 +176,10 @@ pub const PYTHON_RULES_LINE: &str = "# ahsare: python";
 /// The name of the token the lexer puts after `Eof` in a program read by Python's rules:
 /// the parser takes it off and tells its passes.
 pub(crate) const PYTHON_RULES_MARK: &str = "__python_rules";
+/// The tokens of `a | b`, `a & b` and `a ^ b` (docs/DESIGN_V32.md).
+pub(crate) const BAR_MARK: &str = "__bar";
+pub(crate) const AMP_MARK: &str = "__amp";
+pub(crate) const CARET_MARK: &str = "__caret";
 
 /// Whether `src` holds the line [`PYTHON_RULES_LINE`].
 pub fn has_python_rules(src: &str) -> bool {
@@ -618,6 +622,13 @@ fn lex_with_base_line(
                         pos += 1;
                     }
                 }
+                '^' => {
+                    tokens.push(Token {
+                        kind: TokenKind::Ident(CARET_MARK.to_string()),
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
                 '&' => {
                     if pos + 1 < chars.len() && chars[pos + 1] == '&' {
                         tokens.push(Token {
@@ -626,10 +637,13 @@ fn lex_with_base_line(
                         });
                         pos += 2;
                     } else {
-                        return Err(LangError::LexError {
+                        // `a & b`: what two sets share, or the bits of two numbers
+                        // (docs/DESIGN_V32.md).
+                        tokens.push(Token {
+                            kind: TokenKind::Ident(AMP_MARK.to_string()),
                             line: line_no,
-                            msg: "Unexpected `&` (use `and` / `ve` or `&&`)".into(),
                         });
+                        pos += 1;
                     }
                 }
                 '|' => {
@@ -652,10 +666,13 @@ fn lex_with_base_line(
                             pos += 1;
                             continue;
                         }
-                        return Err(LangError::LexError {
+                        // `a | b`: two sets together, two maps merged, the bits of two
+                        // numbers (docs/DESIGN_V32.md).
+                        tokens.push(Token {
+                            kind: TokenKind::Ident(BAR_MARK.to_string()),
                             line: line_no,
-                            msg: "Unexpected `|` (use `or` / `veya` or `||`)".into(),
                         });
+                        pos += 1;
                     }
                 }
                 '"' => {

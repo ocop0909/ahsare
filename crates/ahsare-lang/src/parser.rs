@@ -3513,7 +3513,7 @@ impl<'a> Parser<'a> {
 
     fn parse_cmp(&mut self) -> Result<Expr, LangError> {
         let base_depth = self.depth;
-        let mut left = self.parse_add()?;
+        let mut left = self.parse_bitor()?;
         // The right operand of the ordering comparison just parsed, for `a < b < c`.
         let mut chain: Option<Expr> = None;
         loop {
@@ -3528,7 +3528,7 @@ impl<'a> Parser<'a> {
                     self.advance();
                 }
                 self.advance();
-                let container = self.parse_add()?;
+                let container = self.parse_bitor()?;
                 let contains = Expr::MethodCall {
                     target: Box::new(container),
                     method: "contains".to_string(),
@@ -3559,7 +3559,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump_depth()?;
             self.advance();
-            let right = self.parse_add()?;
+            let right = self.parse_bitor()?;
             let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
             if let (Some(middle), true) = (chain.take(), ordering) {
                 // `a < b < c` is `a < b and b < c`. The middle value is written once but
@@ -3591,6 +3591,68 @@ impl<'a> Parser<'a> {
                 op,
                 left: Box::new(left),
                 right: Box::new(right),
+                line,
+            };
+        }
+        self.depth = base_depth;
+        Ok(left)
+    }
+
+    /// `a | b`, `a ^ b`, `a & b` (docs/DESIGN_V32.md): below comparison, above `+`, as in
+    /// Python. They read as helpers that take sets, maps and whole numbers.
+    fn parse_bitor(&mut self) -> Result<Expr, LangError> {
+        self.parse_bits(0)
+    }
+
+    /// `a << n`, `a >> n`: written as two `<` or two `>`.
+    fn parse_shift(&mut self) -> Result<Expr, LangError> {
+        let base_depth = self.depth;
+        let mut left = self.parse_add()?;
+        loop {
+            let helper = match (self.peek_kind(), self.peek_n(1)) {
+                (TokenKind::Lt, TokenKind::Lt) => "__py_shl",
+                (TokenKind::Gt, TokenKind::Gt) => "__py_shr",
+                _ => break,
+            };
+            let line = self.line();
+            self.bump_depth()?;
+            self.advance();
+            self.advance();
+            let right = self.parse_add()?;
+            left = Expr::Call {
+                name: helper.to_string(),
+                args: vec![left, right],
+                line,
+            };
+        }
+        self.depth = base_depth;
+        Ok(left)
+    }
+
+    fn parse_bits(&mut self, level: usize) -> Result<Expr, LangError> {
+        const LEVELS: [(&str, &str); 3] = [
+            (crate::lexer::BAR_MARK, "__py_bor"),
+            (crate::lexer::CARET_MARK, "__py_bxor"),
+            (crate::lexer::AMP_MARK, "__py_band"),
+        ];
+        let next = |p: &mut Self| -> Result<Expr, LangError> {
+            if level + 1 < LEVELS.len() {
+                p.parse_bits(level + 1)
+            } else {
+                p.parse_shift()
+            }
+        };
+        let base_depth = self.depth;
+        let (mark, helper) = LEVELS[level];
+        let mut left = next(self)?;
+        while matches!(self.peek_kind(), TokenKind::Ident(s) if s == mark) {
+            let line = self.line();
+            self.bump_depth()?;
+            self.advance();
+            let right = next(self)?;
+            left = Expr::Call {
+                name: helper.to_string(),
+                args: vec![left, right],
                 line,
             };
         }

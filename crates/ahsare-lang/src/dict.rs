@@ -30,6 +30,12 @@ fn insertion_order() -> bool {
     INSERTION_ORDER.with(Cell::get)
 }
 
+/// Whether the program running on this thread is read by Python's rules (it set the order
+/// of its maps so).
+pub(crate) fn python_rules_running() -> bool {
+    insertion_order()
+}
+
 /// Maps of at most this many entries keep no index: a scan is faster.
 const SCAN: usize = 8;
 

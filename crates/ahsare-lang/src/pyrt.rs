@@ -36,6 +36,14 @@ pub(crate) const JSON_FN: &str = "__py_json";
 /// `__py_order()`: from here the program's maps are walked in the order their keys came in,
 /// as Python's are (docs/DESIGN_V31.md). The first line of a program read by Python's rules.
 pub(crate) const ORDER_FN: &str = "__py_order";
+/// `a | b`, `a & b`, `a ^ b` (docs/DESIGN_V32.md): sets (lists of distinct values), maps
+/// (`|` merges) and whole numbers (their bits).
+pub(crate) const BOR_FN: &str = "__py_bor";
+pub(crate) const BAND_FN: &str = "__py_band";
+pub(crate) const BXOR_FN: &str = "__py_bxor";
+/// `a << n`, `a >> n` on whole numbers.
+pub(crate) const SHL_FN: &str = "__py_shl";
+pub(crate) const SHR_FN: &str = "__py_shr";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
@@ -72,7 +80,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN => 0,
-        APPEND_FN => 2,
+        APPEND_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN => 2,
         _ => return None,
     })
 }
@@ -278,6 +286,39 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             other => Err(err(format!(
                 "`chr` needs an Int, found {}",
                 crate::stdlib::type_name(other)
+            ))),
+        },
+        BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
+        SHL_FN | SHR_FN => match (&args[0], &args[1]) {
+            (Value::Int(a), Value::Int(n)) if (0..64).contains(n) => {
+                Ok(Value::Int(if name == SHL_FN {
+                    a.checked_shl(*n as u32)
+                        .filter(|r| r >> *n == *a)
+                        .ok_or_else(|| LangError::RuntimeError("Integer overflow".into()))?
+                } else {
+                    a >> n
+                }))
+            }
+            (Value::Int(_), Value::Int(n)) if *n >= 64 => {
+                if name == SHL_FN {
+                    Err(LangError::RuntimeError("Integer overflow".into()))
+                } else {
+                    Ok(Value::Int(if let Value::Int(a) = &args[0] {
+                        if *a < 0 {
+                            -1
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }))
+                }
+            }
+            (a, n) => Err(LangError::RuntimeError(format!(
+                "`{}` takes a whole number and a count that is not negative, found {} and {}",
+                if name == SHL_FN { "<<" } else { ">>" },
+                crate::stdlib::type_name(a),
+                crate::stdlib::type_name(n)
             ))),
         },
         ORDER_FN => {
@@ -610,4 +651,81 @@ mod python_text_tests {
         );
         assert_eq!(out, "[\"it's\", 'a\\nb', True, None, 1.0]");
     }
+}
+
+/// The keys of a set's values where they have one (texts, numbers, lists of those), for a
+/// test of membership that does not walk the whole set.
+fn keys_of(items: &[Value]) -> Option<std::collections::HashSet<String>> {
+    items
+        .iter()
+        .map(|v| crate::map_keys::key_of(v).ok().map(|k| k.into_owned()))
+        .collect()
+}
+
+fn member(v: &Value, items: &[Value], keys: &Option<std::collections::HashSet<String>>) -> bool {
+    match (keys, crate::map_keys::key_of(v)) {
+        (Some(keys), Ok(k)) => keys.contains(k.as_ref()),
+        _ => items.iter().any(|x| x == v),
+    }
+}
+
+/// `a | b`, `a & b`, `a ^ b`.
+fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
+    let sign = match name {
+        BOR_FN => "|",
+        BAND_FN => "&",
+        _ => "^",
+    };
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(Value::Int(match sign {
+            "|" => x | y,
+            "&" => x & y,
+            _ => x ^ y,
+        })),
+        (Value::Bool(x), Value::Bool(y)) => Ok(Value::Bool(match sign {
+            "|" => *x | *y,
+            "&" => *x & *y,
+            _ => *x ^ *y,
+        })),
+        (Value::List(x), Value::List(y)) => {
+            let xs = x.to_vec();
+            let ys = y.to_vec();
+            let in_x = keys_of(&xs);
+            let in_y = keys_of(&ys);
+            let mut out: Vec<Value> = Vec::new();
+            match sign {
+                "|" => {
+                    out.extend(xs.iter().cloned());
+                    out.extend(ys.iter().filter(|v| !member(v, &xs, &in_x)).cloned());
+                }
+                "&" => out.extend(xs.iter().filter(|v| member(v, &ys, &in_y)).cloned()),
+                _ => {
+                    out.extend(xs.iter().filter(|v| !member(v, &ys, &in_y)).cloned());
+                    out.extend(ys.iter().filter(|v| !member(v, &xs, &in_x)).cloned());
+                }
+            }
+            Ok(Value::list(out))
+        }
+        (Value::Map(x), Value::Map(y)) if sign == "|" => {
+            let mut out = (**x).clone();
+            for (k, v) in y.iter() {
+                out.insert(k.clone(), v.clone());
+            }
+            Ok(Value::Map(std::sync::Arc::new(out)))
+        }
+        _ => Err(LangError::RuntimeError(format!(
+            "`{sign}` takes two sets, two whole numbers or two Bools{}, found {} and {}",
+            if sign == "|" { ", or two maps" } else { "" },
+            crate::stdlib::type_name(a),
+            crate::stdlib::type_name(b)
+        ))),
+    }
+}
+
+/// `a - b` on two sets in a program read by Python's rules: the values of `a` not in `b`.
+pub(crate) fn set_difference(a: &crate::value::List, b: &crate::value::List) -> Value {
+    let xs = a.to_vec();
+    let ys = b.to_vec();
+    let in_y = keys_of(&ys);
+    Value::list(xs.into_iter().filter(|v| !member(v, &ys, &in_y)).collect())
 }
