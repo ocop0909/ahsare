@@ -1221,25 +1221,61 @@ pub(crate) fn call_function_checked(
         }
         BY_FN => {
             expect_arity("by", args, 1)?;
-            let pairs = iteration_items(args[0].clone())?;
+            // The pairs are read in place: each `[key, element]` gives copies of its two
+            // values, and no pair is unpacked into a vector of its own.
+            let held;
+            let pairs: &[Value] = match &args[0] {
+                Value::List(list) => {
+                    held = list.values();
+                    &held
+                }
+                other => {
+                    held = std::borrow::Cow::Owned(iteration_items(other.clone())?);
+                    &held
+                }
+            };
             let mut keys = Vec::with_capacity(pairs.len());
             let mut items = Vec::with_capacity(pairs.len());
             for pair in pairs {
-                match pair {
-                    Value::List(pair) if pair.len() == 2 => {
-                        let mut pair = pair.into_vec();
-                        if let (Some(item), Some(key)) = (pair.pop(), pair.pop()) {
-                            keys.push(key);
-                            items.push(item);
-                        }
-                    }
+                let (key, item) = match pair {
+                    Value::List(pair) if pair.len() == 2 => match pair.view() {
+                        ListView::Any(two) => (two[0].clone(), two[1].clone()),
+                        _ => match (pair.get(0), pair.get(1)) {
+                            (Some(key), Some(item)) => (key, item),
+                            _ => return Err(err("`by` expects [key, element] pairs")),
+                        },
+                    },
                     _ => return Err(err("`by` expects [key, element] pairs")),
-                }
+                };
+                keys.push(key);
+                items.push(item);
             }
             check_orderable(&keys, "by")?;
             let mut order: Vec<usize> = (0..keys.len()).collect();
-            order.sort_by(|&a, &b| total_order(&keys[a], &keys[b]));
-            Value::list(order.into_iter().map(|i| items[i].clone()).collect())
+            // The sort is stable either way; whole numbers and texts are compared as such.
+            if keys.iter().all(|k| matches!(k, Value::Int(_))) {
+                let ints: Vec<i64> = keys
+                    .iter()
+                    .map(|k| match k {
+                        Value::Int(n) => *n,
+                        _ => 0,
+                    })
+                    .collect();
+                order.sort_by_key(|&i| ints[i]);
+            } else if keys.iter().all(|k| matches!(k, Value::Str(_))) {
+                let texts: Vec<&str> = keys
+                    .iter()
+                    .map(|k| match k {
+                        Value::Str(t) => t.as_str(),
+                        _ => "",
+                    })
+                    .collect();
+                order.sort_by(|&a, &b| texts[a].cmp(texts[b]));
+            } else {
+                order.sort_by(|&a, &b| total_order(&keys[a], &keys[b]));
+            }
+            let mut slots: Vec<Option<Value>> = items.into_iter().map(Some).collect();
+            Value::list(order.into_iter().filter_map(|i| slots[i].take()).collect())
         }
         "fmt" | FMT_FN => {
             expect_arity("fmt", args, 2)?;
