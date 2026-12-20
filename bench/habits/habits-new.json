@@ -1,7 +1,7 @@
 {
  "count": {
-  "same": 156,
-  "different": 8,
+  "same": 162,
+  "different": 2,
   "error": 10
  },
  "rows": [
@@ -17,8 +17,8 @@
   },
   {
    "program": "and_or_value",
-   "result": "different",
-   "note": "prints 'true', Python 'yes'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "any_generator",
@@ -282,8 +282,8 @@
   },
   {
    "program": "import_json",
-   "result": "different",
-   "note": "prints '2 [1,2]', Python '2 [1, 2]'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "import_math",
@@ -407,8 +407,8 @@
   },
   {
    "program": "mean_division",
-   "result": "different",
-   "note": "prints '2', Python '2.5'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "min_key",
@@ -422,8 +422,8 @@
   },
   {
    "program": "negative_modulo",
-   "result": "different",
-   "note": "prints '-1 1', Python '2 -2'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "nested_dict_update",
@@ -543,7 +543,7 @@
   {
    "program": "re_findall",
    "result": "error",
-   "note": "error: Unknown escape sequence `\\d`"
+   "note": "error: Expected end of line, found Ident(\"re\"). Hint: `import` takes a file path in quotes (`import \"lib/geo\"`); the math, text and list functions are built in and need no import"
   },
   {
    "program": "read_splitlines",
@@ -617,8 +617,8 @@
   },
   {
    "program": "single_quote_escape",
-   "result": "different",
-   "note": "prints '[\"a\", \"b\"]\\n4', Python \"['a', 'b']\\n3\""
+   "result": "same",
+   "note": ""
   },
   {
    "program": "single_quotes",
@@ -787,8 +787,8 @@
   },
   {
    "program": "true_division",
-   "result": "different",
-   "note": "prints '3', Python '3.5'"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "truthiness",

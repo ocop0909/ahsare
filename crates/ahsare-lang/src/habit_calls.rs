@@ -342,6 +342,8 @@ struct Rewriter<'a> {
     threads: bool,
     /// Set when a class of the program has `__str__` or `__repr__`.
     shown: bool,
+    /// The program is read by Python's rules (docs/DESIGN_V25.md).
+    python: bool,
 }
 
 impl Rewriter<'_> {
@@ -369,6 +371,12 @@ impl Rewriter<'_> {
         let x = self.fresh();
         let element = var(&x, line);
         let applied = match f {
+            // `map(str, xs)` in a program read by Python's rules: Python's text.
+            Expr::Var(name, _)
+                if name == "str" && self.python && !self.user.contains_key("str") =>
+            {
+                call(pyrt::STR_FN, vec![element], line)
+            }
             Expr::Var(name, _) => call(name, vec![element], line),
             // `str.lower`, `str.upper`, `str.strip`: the method of each element.
             Expr::FieldAccess { target, field, .. } if matches!(&**target, Expr::Var(n, _) if n == "str") => {
@@ -627,6 +635,15 @@ impl Rewriter<'_> {
         // A class with `__str__`: what is printed or made a text goes through it.
         if self.shown {
             let wrap = |x: &mut Expr, line: usize| {
+                // In a program read by Python's rules the value is already on its way to
+                // Python's text: the class's own `__str__` comes first.
+                if let Expr::Call { name, args, .. } = x {
+                    if (name == pyrt::STR_FN || name == pyrt::REPR_FN) && args.len() == 1 {
+                        let inner = std::mem::replace(&mut args[0], Expr::UnitLit(line));
+                        args[0] = call(habit_lift::SHOWN, vec![inner], line);
+                        return;
+                    }
+                }
                 if !matches!(
                     x,
                     Expr::StrLit(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrInterp(..)
@@ -638,11 +655,16 @@ impl Rewriter<'_> {
             };
             match e {
                 Expr::Call { name, args, line }
-                    if name == "str"
+                    if (name == "str" || name == pyrt::STR_FN)
                         && args.len() == 1
                         && !self.user.contains_key(name.as_str()) =>
                 {
-                    args.iter_mut().for_each(|x| wrap(x, *line));
+                    if name == pyrt::STR_FN {
+                        let inner = std::mem::replace(&mut args[0], Expr::UnitLit(*line));
+                        args[0] = call(habit_lift::SHOWN, vec![inner], *line);
+                    } else {
+                        args.iter_mut().for_each(|x| wrap(x, *line));
+                    }
                 }
                 Expr::StrInterp(parts, line) => {
                     for p in parts {
@@ -1120,11 +1142,15 @@ pub(crate) fn finish(
     sigs: &mut Vec<Signature>,
     nested: Vec<Nested>,
     classes: Vec<ClassDecl>,
+    python: bool,
 ) -> Result<(), LangError> {
     let lifts = !nested.is_empty() || !classes.is_empty();
     let classes = habit_lift::declare_classes(program, classes, sigs)?;
     let mut candidates = std::collections::BTreeMap::new();
     habit_lift::lift_nested(program, nested, sigs, &mut candidates)?;
+    if python {
+        crate::habit_py::python_rules(program);
+    }
     let sigs: &[Signature] = sigs;
     let mut user: HashMap<&str, &Signature> = HashMap::new();
     for sig in sigs {
@@ -1140,6 +1166,7 @@ pub(crate) fn finish(
         plain_methods: false,
         threads: false,
         shown: habit_lift::has_shown(&classes),
+        python,
     };
     let mut failed: Option<LangError> = None;
     crate::desugar::walk_program_exprs(program, &mut |e| {

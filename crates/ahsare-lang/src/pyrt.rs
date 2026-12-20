@@ -27,6 +27,12 @@ pub(crate) const CHR_FN: &str = "__py_chr";
 pub(crate) const NOW_FN: &str = "__py_now";
 /// `__py_append(path, text)`: adds `text` to the end of a file, which it makes if needed.
 pub(crate) const APPEND_FN: &str = "__py_append";
+/// `__py_str(v)`, `__py_repr(v)`: a value as Python shows it, for a program read by
+/// Python's rules (docs/DESIGN_V25.md): `True`, `None`, `3.0`, `['a', 'b']`, `P(x=1)`.
+pub(crate) const STR_FN: &str = "__py_str";
+pub(crate) const REPR_FN: &str = "__py_repr";
+/// `__py_json(v)`: `json.dumps(v)` as Python writes it (`[1, 2]`, `{"a": true}`).
+pub(crate) const JSON_FN: &str = "__py_json";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
@@ -60,7 +66,8 @@ pub fn set_program_args(args: Option<Vec<String>>) {
 /// Whether `name` is one of this file's functions, with its number of arguments.
 pub(crate) fn arity(name: &str) -> Option<usize> {
     Some(match name {
-        OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN => 1,
+        OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
+        | JSON_FN => 1,
         ARGV_FN | NOW_FN => 0,
         APPEND_FN => 2,
         _ => return None,
@@ -166,6 +173,19 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
         )));
     }
     match name {
+        JSON_FN => {
+            let mut out = String::new();
+            python_json(&args[0], &mut out)?;
+            Ok(Value::Str(out))
+        }
+        STR_FN | REPR_FN => {
+            if args[0].contains_secret() {
+                args[0].to_observable_string(name)?;
+            }
+            let mut out = String::new();
+            python_text(&args[0], name == REPR_FN, &mut out);
+            Ok(Value::Str(out))
+        }
         OUT_FN => {
             write(logs, text(&args[0], "sys.stdout.write")?);
             Ok(Value::Unit)
@@ -327,5 +347,249 @@ mod tests {
         let e = call(EXIT_FN, &[Value::Int(3)], &mut Vec::new()).unwrap_err();
         assert_eq!(exit_status(&e), Some(3));
         assert_eq!(exit_status(&err("other".into())), None);
+    }
+}
+
+/// `v` as Python's `str` (or with `repr`, Python's `repr`) shows it.
+pub(crate) fn python_text(v: &Value, repr: bool, out: &mut String) {
+    use std::fmt::Write;
+    match v {
+        Value::Bool(true) => out.push_str("True"),
+        Value::Bool(false) => out.push_str("False"),
+        Value::Unit => out.push_str("None"),
+        Value::Int(n) => {
+            let _ = write!(out, "{n}");
+        }
+        Value::Float(x) => out.push_str(&python_float(*x)),
+        Value::Str(s) if repr => python_quote(s, out),
+        Value::Str(s) => out.push_str(s),
+        Value::List(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                python_text(&item, true, out);
+            }
+            out.push(']');
+        }
+        Value::Map(map) => {
+            out.push('{');
+            for (i, (k, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                python_quote(k, out);
+                out.push_str(": ");
+                python_text(item, true, out);
+            }
+            out.push('}');
+        }
+        Value::Model(record) => {
+            out.push_str(record.name());
+            out.push('(');
+            for (i, (k, item)) in record.fields().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(k);
+                out.push('=');
+                python_text(item, true, out);
+            }
+            out.push(')');
+        }
+        other => {
+            let _ = write!(out, "{other}");
+        }
+    }
+}
+
+/// `v` as Python's `json.dumps` writes it: `, ` and `: ` between items, every character
+/// outside ASCII as `\uXXXX`.
+fn python_json(v: &Value, out: &mut String) -> Result<(), LangError> {
+    use std::fmt::Write;
+    match v {
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Unit => out.push_str("null"),
+        Value::Int(n) => {
+            let _ = write!(out, "{n}");
+        }
+        Value::Float(x) if x.is_nan() => out.push_str("NaN"),
+        Value::Float(x) if x.is_infinite() => {
+            out.push_str(if *x > 0.0 { "Infinity" } else { "-Infinity" })
+        }
+        Value::Float(x) => out.push_str(&python_float(*x)),
+        Value::Str(s) => json_quote(s, out),
+        Value::List(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                python_json(&item, out)?;
+            }
+            out.push(']');
+        }
+        Value::Map(map) => {
+            out.push('{');
+            for (i, (k, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                json_quote(k, out);
+                out.push_str(": ");
+                python_json(item, out)?;
+            }
+            out.push('}');
+        }
+        other => {
+            return Err(err(format!(
+                "json.dumps cannot write a value of type {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    }
+    Ok(())
+}
+
+fn json_quote(s: &str, out: &mut String) {
+    use std::fmt::Write;
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// A text as Python's `repr` writes it: in single quotes unless it holds one and no double.
+fn python_quote(s: &str, out: &mut String) {
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+}
+
+/// A `Float` as Python's `repr` writes it: the shortest digits that read back the same, with
+/// `.0` on a whole number, and powers of ten from `1e+16` and below `1e-04`.
+pub(crate) fn python_float(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    if x == 0.0 {
+        return if x.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
+    }
+    // `{:e}` gives the shortest digits: `1.5e2`, `3e-1`, `-1.2345e20`.
+    let sci = format!("{x:e}");
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let negative = mantissa.starts_with('-');
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    if (-4..16).contains(&exp) {
+        let point = exp + 1;
+        if point <= 0 {
+            out.push_str("0.");
+            out.push_str(&"0".repeat((-point) as usize));
+            out.push_str(&digits);
+        } else if point as usize >= digits.len() {
+            out.push_str(&digits);
+            out.push_str(&"0".repeat(point as usize - digits.len()));
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..point as usize]);
+            out.push('.');
+            out.push_str(&digits[point as usize..]);
+        }
+    } else {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        out.push(if exp < 0 { '-' } else { '+' });
+        out.push_str(&format!("{:02}", exp.abs()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod python_text_tests {
+    use super::*;
+
+    #[test]
+    fn floats_and_texts_read_as_python_writes_them() {
+        for (x, want) in [
+            (3.0, "3.0"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (-2.5, "-2.5"),
+            (123456.789, "123456.789"),
+            (1.5e-7, "1.5e-07"),
+            (-0.0, "-0.0"),
+            (2e300, "2e+300"),
+        ] {
+            assert_eq!(python_float(x), want);
+        }
+        let mut out = String::new();
+        python_text(
+            &Value::list(vec![
+                Value::Str("it's".into()),
+                Value::Str("a\nb".into()),
+                Value::Bool(true),
+                Value::Unit,
+                Value::Float(1.0),
+            ]),
+            false,
+            &mut out,
+        );
+        assert_eq!(out, "[\"it's\", 'a\\nb', True, None, 1.0]");
     }
 }

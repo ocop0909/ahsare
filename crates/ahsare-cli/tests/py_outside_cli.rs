@@ -150,3 +150,22 @@ fn a_program_that_reaches_outside_is_not_built() {
     let (status, stdout, _) = run(&dir, &["run", "--interp", "p.ahs", "a"], "");
     assert_eq!((status, stdout.as_str()), (0, "2\n"));
 }
+
+/// A file named `.py` is read by Python's rules where the two languages differ in silence;
+/// the same text in a `.ahs` file is read as before (docs/DESIGN_V25.md). `check` reads the
+/// file the same way.
+#[test]
+fn a_py_file_is_read_by_pythons_rules() {
+    let dir = workdir("rules");
+    let src = "x = 7 / 2\nprint(x, -7 % 3, 0 or 'none', [True, None])\n";
+    std::fs::write(dir.join("p.py"), src).unwrap();
+    std::fs::write(dir.join("p.ahs"), src).unwrap();
+    let (code, out, err) = run(&dir, &["run", "p.py"], "");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "3.5 2 none [True, None]\n");
+    let (code, out, err) = run(&dir, &["run", "p.ahs"], "");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "3 -1 true [true, ()]\n");
+    let (code, _, err) = run(&dir, &["check", "p.py"], "");
+    assert_eq!(code, 0, "{err}");
+}

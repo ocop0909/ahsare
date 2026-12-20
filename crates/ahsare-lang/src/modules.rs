@@ -471,6 +471,8 @@ pub fn load_bundle(path: &Path) -> Result<SourceBundle, ModuleError> {
         error: LangError::RuntimeError(format!("cannot read `{entry_display}`: {e}")),
         text: String::new(),
     })?;
+    // A file whose name ends in `.py` is read by Python's rules (docs/DESIGN_V25.md).
+    let entry_text = crate::lexer::source_for_path(path, entry_text);
     let mut read = |p: &Path| std::fs::read_to_string(p);
     let bundle = bundle_from(path, entry_text, &mut read)?;
     // With an `ahsare.lock` next to the program's manifest, packages must match it.

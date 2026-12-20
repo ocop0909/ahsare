@@ -169,6 +169,59 @@ pub fn lex_inline_expr(src: &str, base_line: usize) -> Result<Vec<Token>, LangEr
     lex_with_base_line(src, base_line, false)
 }
 
+/// The line that makes a program read by Python's rules where Python and Ahsare differ in
+/// silence (docs/DESIGN_V25.md). `ahsare` adds it to a file whose name ends in `.py`.
+pub const PYTHON_RULES_LINE: &str = "# ahsare: python";
+
+/// The name of the token the lexer puts after `Eof` in a program read by Python's rules:
+/// the parser takes it off and tells its passes.
+pub(crate) const PYTHON_RULES_MARK: &str = "__python_rules";
+
+/// Whether `src` holds the line [`PYTHON_RULES_LINE`].
+pub fn has_python_rules(src: &str) -> bool {
+    src.contains(PYTHON_RULES_LINE) && src.lines().any(|l| l.trim() == PYTHON_RULES_LINE)
+}
+
+/// `text` as a file named `path` is read: with [`PYTHON_RULES_LINE`] added at its end when
+/// the name ends in `.py` (no line moves).
+pub fn source_for_path(path: &std::path::Path, text: String) -> String {
+    let python = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("py"));
+    if !python || has_python_rules(&text) {
+        return text;
+    }
+    let mut text = text;
+    if !text.ends_with('\n') && !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(PYTHON_RULES_LINE);
+    text.push('\n');
+    text
+}
+
+/// How the body of a string is read.
+#[derive(Clone, Copy)]
+struct StrStyle {
+    /// `{expr}` puts a value in.
+    interpolate: bool,
+    /// `{{` and `}}` are braces (the `f` prefix of another language).
+    doubled: bool,
+    /// Escapes are Python's: an unknown one keeps its backslash; `\x41`, `\u00e9`, `\0`.
+    python: bool,
+    /// No escapes at all.
+    raw: bool,
+}
+
+impl StrStyle {
+    const AHSARE: StrStyle = StrStyle {
+        interpolate: true,
+        doubled: false,
+        python: false,
+        raw: false,
+    };
+}
+
 fn lex_with_base_line(
     src: &str,
     base_line: usize,
@@ -176,6 +229,7 @@ fn lex_with_base_line(
 ) -> Result<Vec<Token>, LangError> {
     // A UTF-8 byte-order mark (written by some Windows editors) is not part of the program.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let python = has_python_rules(src);
     // `"""text"""` over one or several lines becomes an ordinary one-line string.
     let joined = crate::habits::join_triple_quotes(src);
     let src = joined.as_deref().unwrap_or(src);
@@ -465,6 +519,20 @@ fn lex_with_base_line(
                     });
                     pos += 1;
                 }
+                '\'' if python => {
+                    let style = StrStyle {
+                        interpolate: false,
+                        doubled: false,
+                        python: true,
+                        raw: false,
+                    };
+                    let (parts, next_pos) = lex_string(&chars, pos + 1, line_no, '\'', style)?;
+                    tokens.push(Token {
+                        kind: TokenKind::Str(parts),
+                        line: line_no,
+                    });
+                    pos = next_pos;
+                }
                 '\'' => {
                     // Single-quoted raw string: no escapes, no interpolation, one line.
                     let start = pos + 1;
@@ -591,7 +659,17 @@ fn lex_with_base_line(
                     }
                 }
                 '"' => {
-                    let (parts, next_pos) = lex_string(&chars, pos + 1, line_no, '"', false)?;
+                    let style = if python {
+                        StrStyle {
+                            interpolate: false,
+                            doubled: false,
+                            python: true,
+                            raw: false,
+                        }
+                    } else {
+                        StrStyle::AHSARE
+                    };
+                    let (parts, next_pos) = lex_string(&chars, pos + 1, line_no, '"', style)?;
                     tokens.push(Token {
                         kind: TokenKind::Str(parts),
                         line: line_no,
@@ -612,12 +690,27 @@ fn lex_with_base_line(
                     let word: String = chars[start..pos].iter().collect();
                     // `f"{name}"` / `f'{name}'`: the prefix another language needs for what
                     // every Ahsare string does. In such a string `{{` and `}}` are braces.
-                    if matches!(word.as_str(), "f" | "F" | "rf" | "fr")
+                    let prefix = word.to_ascii_lowercase();
+                    let string_prefix = if python {
+                        matches!(
+                            prefix.as_str(),
+                            "f" | "rf" | "fr" | "r" | "b" | "rb" | "br" | "u"
+                        )
+                    } else {
+                        matches!(word.as_str(), "f" | "F" | "rf" | "fr")
+                    };
+                    if string_prefix
                         && pos < chars.len()
                         && (chars[pos] == '"' || chars[pos] == '\'')
                     {
+                        let style = StrStyle {
+                            interpolate: prefix.contains('f'),
+                            doubled: prefix.contains('f'),
+                            python,
+                            raw: python && prefix.contains('r'),
+                        };
                         let (parts, next_pos) =
-                            lex_string(&chars, pos + 1, line_no, chars[pos], true)?;
+                            lex_string(&chars, pos + 1, line_no, chars[pos], style)?;
                         tokens.push(Token {
                             kind: TokenKind::Str(parts),
                             line: line_no,
@@ -679,7 +772,68 @@ fn lex_with_base_line(
         kind: TokenKind::Eof,
         line: base_line + lines.len().saturating_sub(1),
     });
+    if python {
+        tokens.push(Token {
+            kind: TokenKind::Ident(PYTHON_RULES_MARK.to_string()),
+            line: base_line + lines.len().saturating_sub(1),
+        });
+    }
     Ok(tokens)
+}
+
+/// The text of a Python escape after its backslash, and how many characters it takes. An
+/// escape Python does not know keeps its backslash, as Python does.
+fn python_escape(rest: &[char]) -> (String, usize) {
+    let Some(&c) = rest.first() else {
+        return ("\\".to_string(), 0);
+    };
+    let simple = match c {
+        'n' => Some('\n'),
+        't' => Some('\t'),
+        'r' => Some('\r'),
+        '\\' => Some('\\'),
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        'a' => Some('\u{7}'),
+        'b' => Some('\u{8}'),
+        'f' => Some('\u{c}'),
+        'v' => Some('\u{b}'),
+        // A brace the triple-quote pass escaped (`habits::join_triple_quotes`).
+        '{' => Some('{'),
+        '}' => Some('}'),
+        _ => None,
+    };
+    if let Some(ch) = simple {
+        return (ch.to_string(), 1);
+    }
+    let code = |digits: &[char], radix: u32| -> Option<char> {
+        let text: String = digits.iter().collect();
+        u32::from_str_radix(&text, radix)
+            .ok()
+            .and_then(char::from_u32)
+    };
+    let hex = |n: usize| -> Option<(String, usize)> {
+        let digits = rest.get(1..=n)?;
+        if !digits.iter().all(char::is_ascii_hexdigit) {
+            return None;
+        }
+        code(digits, 16).map(|ch| (ch.to_string(), n + 1))
+    };
+    let found = match c {
+        'x' => hex(2),
+        'u' => hex(4),
+        'U' => hex(8),
+        '0'..='7' => {
+            let n = rest
+                .iter()
+                .take(3)
+                .take_while(|d| ('0'..='7').contains(*d))
+                .count();
+            code(&rest[..n], 8).map(|ch| (ch.to_string(), n))
+        }
+        _ => None,
+    };
+    found.unwrap_or_else(|| (format!("\\{c}"), 1))
 }
 
 fn is_ident_start(ch: char) -> bool {
@@ -805,17 +959,17 @@ fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, us
     }
 }
 
-/// Lexes a string up to its closing `quote`. `prefixed` is a string written with the `f`
-/// prefix of another language, where a doubled brace is a brace.
+/// Lexes a string up to its closing `quote`, read as `style` says.
 fn lex_string(
     chars: &[char],
     mut pos: usize,
     line_no: usize,
     quote: char,
-    prefixed: bool,
+    style: StrStyle,
 ) -> Result<(Vec<StrPart>, usize), LangError> {
     let mut parts = Vec::new();
     let mut current_lit = String::new();
+    let prefixed = style.doubled;
 
     while pos < chars.len() {
         let c = chars[pos];
@@ -833,6 +987,25 @@ fn lex_string(
             '}' if prefixed => {
                 current_lit.push('}');
                 pos += 1;
+            }
+            '{' | '}' if !style.interpolate => {
+                current_lit.push(c);
+                pos += 1;
+            }
+            '\\' if style.raw => {
+                // `r"a\b"`: the backslash stays; `\"` keeps the quote in the string.
+                current_lit.push('\\');
+                if chars.get(pos + 1) == Some(&quote) {
+                    current_lit.push(quote);
+                    pos += 1;
+                }
+                pos += 1;
+            }
+            '\\' if style.python => {
+                pos += 1;
+                let (text, used) = python_escape(&chars[pos..]);
+                current_lit.push_str(&text);
+                pos += used;
             }
             '\\' => {
                 pos += 1;
