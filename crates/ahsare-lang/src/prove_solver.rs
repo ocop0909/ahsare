@@ -27,8 +27,106 @@ const MAGNITUDE: i128 = 1 << 100;
 /// `c1*x1 + c2*x2 + ... + k`, with the variables in ascending order and no zero coefficient.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Lin {
-    pub terms: Vec<(Var, i128)>,
+    pub terms: Terms,
     pub k: i128,
+}
+
+/// The terms of a [`Lin`]: a list whose storage is kept for the next term list when it is
+/// dropped. A question builds and drops millions of short term lists, and taking storage
+/// from this pool costs far less than asking the allocator each time.
+#[derive(Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Terms(Vec<(Var, i128)>);
+
+/// Most term lists the pool keeps, and the largest storage it keeps.
+const POOL_LISTS: usize = 4096;
+const POOL_ROOM: usize = 64;
+
+thread_local! {
+    static POOL: std::cell::RefCell<Vec<Vec<(Var, i128)>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Terms {
+    pub fn with_capacity(n: usize) -> Terms {
+        let mut v = POOL
+            .try_with(|p| p.borrow_mut().pop())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if v.capacity() < n {
+            v.reserve_exact(n);
+        }
+        Terms(v)
+    }
+}
+
+impl Drop for Terms {
+    fn drop(&mut self) {
+        let cap = self.0.capacity();
+        if cap == 0 || cap > POOL_ROOM {
+            return;
+        }
+        let mut v = std::mem::take(&mut self.0);
+        v.clear();
+        let _ = POOL.try_with(|p| {
+            let mut p = p.borrow_mut();
+            if p.len() < POOL_LISTS {
+                p.push(v);
+            }
+        });
+    }
+}
+
+impl Clone for Terms {
+    fn clone(&self) -> Terms {
+        let mut out = Terms::with_capacity(self.0.len());
+        out.0.extend_from_slice(&self.0);
+        out
+    }
+}
+
+impl std::ops::Deref for Terms {
+    type Target = Vec<(Var, i128)>;
+    fn deref(&self) -> &Vec<(Var, i128)> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Terms {
+    fn deref_mut(&mut self) -> &mut Vec<(Var, i128)> {
+        &mut self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a Terms {
+    type Item = &'a (Var, i128);
+    type IntoIter = std::slice::Iter<'a, (Var, i128)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Terms {
+    type Item = &'a mut (Var, i128);
+    type IntoIter = std::slice::IterMut<'a, (Var, i128)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
+
+impl From<Vec<(Var, i128)>> for Terms {
+    fn from(v: Vec<(Var, i128)>) -> Terms {
+        Terms(v)
+    }
+}
+
+impl FromIterator<(Var, i128)> for Terms {
+    fn from_iter<I: IntoIterator<Item = (Var, i128)>>(iter: I) -> Terms {
+        let iter = iter.into_iter();
+        let mut out = Terms::with_capacity(iter.size_hint().0);
+        out.0.extend(iter);
+        out
+    }
 }
 
 fn within(n: i128) -> Option<i128> {
@@ -38,14 +136,14 @@ fn within(n: i128) -> Option<i128> {
 impl Lin {
     pub fn konst(k: i128) -> Lin {
         Lin {
-            terms: Vec::new(),
+            terms: Terms::default(),
             k,
         }
     }
 
     pub fn var(v: Var) -> Lin {
         Lin {
-            terms: vec![(v, 1)],
+            terms: vec![(v, 1)].into(),
             k: 0,
         }
     }
@@ -57,7 +155,7 @@ impl Lin {
 
     /// `self + c * other`; `None` when a number leaves the range the solver works in.
     pub fn add_scaled(&self, other: &Lin, c: i128) -> Option<Lin> {
-        let mut terms = Vec::with_capacity(self.terms.len() + other.terms.len());
+        let mut terms = Terms::with_capacity(self.terms.len() + other.terms.len());
         let (mut i, mut j) = (0, 0);
         while i < self.terms.len() || j < other.terms.len() {
             let left = self.terms.get(i);
@@ -87,6 +185,51 @@ impl Lin {
             }
         }
         let k = within(self.k.checked_add(other.k.checked_mul(c)?)?)?;
+        Some(Lin { terms, k })
+    }
+
+    /// `a * self + c * other`, built in one pass; `None` exactly where `self.scale(a)` and
+    /// then `add_scaled(other, c)` would give `None`.
+    pub fn scale_add(&self, a: i128, other: &Lin, c: i128) -> Option<Lin> {
+        let mut terms = Terms::with_capacity(self.terms.len() + other.terms.len());
+        let (mut i, mut j) = (0, 0);
+        let scaled = |lc: i128| -> Option<i128> {
+            let v = lc.checked_mul(a)?;
+            if v == 0 {
+                Some(0)
+            } else {
+                within(v)
+            }
+        };
+        while i < self.terms.len() || j < other.terms.len() {
+            let left = self.terms.get(i);
+            let right = other.terms.get(j);
+            let (v, coef) = match (left, right) {
+                (Some(&(lv, lc)), Some(&(rv, rc))) if lv == rv => {
+                    i += 1;
+                    j += 1;
+                    (lv, scaled(lc)?.checked_add(rc.checked_mul(c)?)?)
+                }
+                (Some(&(lv, lc)), Some(&(rv, _))) if lv < rv => {
+                    i += 1;
+                    (lv, scaled(lc)?)
+                }
+                (Some(&(lv, lc)), None) => {
+                    i += 1;
+                    (lv, scaled(lc)?)
+                }
+                (_, Some(&(rv, rc))) => {
+                    j += 1;
+                    (rv, rc.checked_mul(c)?)
+                }
+                (None, None) => break,
+            };
+            if coef != 0 {
+                terms.push((v, within(coef)?));
+            }
+        }
+        let ak = within(self.k.checked_mul(a)?)?;
+        let k = within(ak.checked_add(other.k.checked_mul(c)?)?)?;
         Some(Lin { terms, k })
     }
 
@@ -304,11 +447,31 @@ pub(crate) enum Sat {
 }
 
 fn gcd(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.abs(), b.abs());
+    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
     while b != 0 {
+        if a <= u128::from(u64::MAX) && b <= u128::from(u64::MAX) {
+            // Numbers that fit 64 bits divide far more cheaply.
+            let (mut x, mut y) = (a as u64, b as u64);
+            while y != 0 {
+                (x, y) = (y, x % y);
+            }
+            return i128::from(x);
+        }
         (a, b) = (b, a % b);
     }
-    a
+    a as i128
+}
+
+/// The gcd of the coefficients of `lin` (0 when it has none).
+fn coef_gcd(lin: &Lin) -> i128 {
+    let mut g = 0;
+    for t in &lin.terms {
+        g = gcd(g, t.1);
+        if g == 1 {
+            break;
+        }
+    }
+    g
 }
 
 fn floor_div(a: i128, b: i128) -> i128 {
@@ -357,6 +520,9 @@ impl std::hash::Hasher for VarHasher {
 
 /// A map keyed by the solver's variables.
 pub(crate) type VarMap<V> = HashMap<Var, V, std::hash::BuildHasherDefault<VarHasher>>;
+
+/// A set of variables, hashed as [`VarMap`] hashes them.
+pub(crate) type VarSet = std::collections::HashSet<Var, std::hash::BuildHasherDefault<VarHasher>>;
 
 /// Values of variables that satisfy a question.
 pub(crate) type Model = VarMap<i128>;
@@ -456,7 +622,7 @@ fn two_valued(forms: &[Form]) -> Vec<Form> {
                 ([(v, 1)], -1) | ([(v, -1)], 1) if binary.contains(v) => Form::Le(Lin::var(*v)),
                 // v != 0: 1 - v <= 0.
                 ([(v, c)], 0) if c.abs() == 1 && binary.contains(v) => Form::Le(Lin {
-                    terms: vec![(*v, -1)],
+                    terms: vec![(*v, -1)].into(),
                     k: 1,
                 }),
                 _ => f.clone(),
@@ -764,7 +930,7 @@ fn leaf(cons: &[Con], nes: &[Lin], work: &mut Work) -> Sat {
 
 /// Divides an equality by the gcd of its coefficients. `None`: it has no solution.
 fn normal_eq(mut lin: Lin) -> Option<Lin> {
-    let g = lin.terms.iter().fold(0, |g, t| gcd(g, t.1));
+    let g = coef_gcd(&lin);
     if g == 0 {
         return (lin.k == 0).then_some(lin);
     }
@@ -783,7 +949,7 @@ fn normal_eq(mut lin: Lin) -> Option<Lin> {
 /// Divides `lin <= 0` by the gcd of its coefficients and rounds the constant, which is exact
 /// on the integers.
 fn normal_le(mut lin: Lin) -> Lin {
-    let g = lin.terms.iter().fold(0, |g, t| gcd(g, t.1));
+    let g = coef_gcd(&lin);
     if g <= 1 {
         return lin;
     }
@@ -1045,7 +1211,7 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
     let mut real = rest;
     for (a, l) in &uppers {
         for (b, m) in &lowers {
-            let Some(sum) = l.scale(*b).and_then(|bl| bl.add_scaled(m, *a)) else {
+            let Some(sum) = l.scale_add(*b, m, *a) else {
                 return Sat::Unknown;
             };
             if !exact {

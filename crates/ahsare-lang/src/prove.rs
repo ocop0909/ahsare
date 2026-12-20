@@ -21,7 +21,7 @@
 
 use crate::ast::{BinOp, CompoundOp, Expr, FnDecl, Program, Stmt, TypeAnn, UnaryOp};
 use crate::desugar::{ENSURES_MARK, REQUIRES_MARK};
-use crate::prove_solver::{solve_counting, Form, Lin, Sat, Var};
+use crate::prove_solver::{solve_counting, Form, Lin, Sat, Var, VarSet};
 use crate::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -1242,18 +1242,18 @@ impl<'p> Prover<'p> {
     /// The formula "the 0-or-1 unknown `v` is 1".
     fn is_one(v: Var) -> Form {
         Form::Eq(Lin {
-            terms: vec![(v, 1)],
+            terms: vec![(v, 1)].into(),
             k: -1,
         })
     }
 
     fn zero_or_one(st: &mut State, v: Var) {
         st.pc.push(Form::Le(Lin {
-            terms: vec![(v, -1)],
+            terms: vec![(v, -1)].into(),
             k: 0,
         }));
         st.pc.push(Form::Le(Lin {
-            terms: vec![(v, 1)],
+            terms: vec![(v, 1)].into(),
             k: -1,
         }));
     }
@@ -1400,28 +1400,25 @@ impl<'p> Prover<'p> {
         }
         // Only what shares an unknown with the goal, directly or through other facts, can
         // matter to it.
-        let mut wanted: HashSet<Var> = HashSet::new();
+        let mut wanted = VarSet::default();
         let mut buf = Vec::new();
         negated.vars(&mut buf);
         wanted.extend(buf.drain(..));
-        // How far each fact is from the goal: 1 for a fact that shares an unknown with it,
-        // 2 for one that shares an unknown with those, and so on (0: not reached).
+        // Which facts are reached (1) from the goal through shared unknowns, and which not
+        // (0). A fact taken makes its unknowns wanted at once, so a pass over the facts takes
+        // whole chains of them; passes go on until one takes nothing.
         let mut taken = vec![0u32; pc.len()];
-        let mut round = 0;
         loop {
-            round += 1;
-            let mut found = Vec::new();
+            let mut more = false;
             for (i, fact) in pc.0.iter().enumerate() {
                 if taken[i] == 0 && fact.vars.iter().any(|v| wanted.contains(v)) {
-                    taken[i] = round;
-                    found.push(i);
+                    taken[i] = 1;
+                    wanted.extend(fact.vars.iter().copied());
+                    more = true;
                 }
             }
-            if found.is_empty() {
+            if !more {
                 break;
-            }
-            for i in found {
-                wanted.extend(pc.0[i].vars.iter().copied());
             }
         }
         let budget = self.query_budget().min(self.solver_left);
@@ -1477,7 +1474,7 @@ impl<'p> Prover<'p> {
                     other => *other == one,
                 })
             };
-            let idle: HashSet<Var> = self
+            let idle: VarSet = self
                 .witness_of
                 .iter()
                 .filter(|(_, q)| one(**q))
@@ -1536,7 +1533,7 @@ impl<'p> Prover<'p> {
             // Then with the pair facts, still without the idle positions: a position made up
             // for the goal can be one the program read (`k + 1` and `j + 1`), and only a
             // pair fact says that their elements are then the same.
-            let standing: HashSet<Var> = self
+            let standing: VarSet = self
                 .witness_of
                 .keys()
                 .filter(|w| !idle.contains(w))
@@ -2141,7 +2138,7 @@ impl<'p> Prover<'p> {
                     for (i, (v, case)) in vals.iter().zip(cases.iter_mut()).enumerate() {
                         if let SVal::List { id, elem, .. } = v {
                             case.push(Form::Eq(Lin {
-                                terms: vec![(which, 1)],
+                                terms: vec![(which, 1)].into(),
                                 k: -(i as i128),
                             }));
                             from.push((*id, *elem));
@@ -2547,7 +2544,7 @@ impl<'p> Prover<'p> {
                         };
                         if let Some(same) = before.and_then(|b| Form::eq(&Lin::var(v), &b)) {
                             let other = Form::Ne(Lin {
-                                terms: vec![(which, 1)],
+                                terms: vec![(which, 1)].into(),
                                 k: -(i as i128),
                             });
                             self.push_free(st, Form::or(vec![other, same]));
@@ -3042,7 +3039,7 @@ impl<'p> Prover<'p> {
                     let before = self.count(st, list, elem, v);
                     if let Some(same) = Form::eq(&Lin::var(c), &before) {
                         let other = Form::Ne(Lin {
-                            terms: vec![(which, 1)],
+                            terms: vec![(which, 1)].into(),
                             k: -(i as i128),
                         });
                         self.push_free(st, Form::or(vec![other, same]));
@@ -3107,11 +3104,11 @@ impl<'p> Prover<'p> {
     /// [`Prover::zero_or_one`], kept for every path.
     fn zero_or_one_free(&mut self, st: &mut State, v: Var) {
         let low = Form::Le(Lin {
-            terms: vec![(v, -1)],
+            terms: vec![(v, -1)].into(),
             k: 0,
         });
         let high = Form::Le(Lin {
-            terms: vec![(v, 1)],
+            terms: vec![(v, 1)].into(),
             k: -1,
         });
         self.push_free(st, low);
