@@ -1675,9 +1675,19 @@ static void sb_init(SB *b) {
     b->len = b->cap = 0;
 }
 
+/* `v` as 16 lower-case hex digits, the most significant first (no NUL). */
+static void ahs_hex16(char *out, uint64_t v) {
+    static const char digits[] = "0123456789abcdef";
+    int k;
+    for (k = 15; k >= 0; k--) {
+        out[k] = digits[v & 15];
+        v >>= 4;
+    }
+}
+
 static void ahs_key_int(SB *b, int64_t n) {
-    char hex[17];
-    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)((uint64_t)n ^ (1ULL << 63)));
+    char hex[16];
+    ahs_hex16(hex, (uint64_t)n ^ (1ULL << 63));
     sb_putc(b, 0);
     sb_putc(b, 'i');
     sb_put(b, hex, 16);
@@ -1705,7 +1715,7 @@ static void ahs_key_enc(SB *b, AV v) {
         }
         memcpy(&bits, &f, sizeof bits);
         ordered = (bits >> 63) ? ~bits : (bits | (1ULL << 63));
-        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)ordered);
+        ahs_hex16(hex, ordered);
         sb_putc(b, 0);
         sb_putc(b, 'f');
         sb_put(b, hex, 16);
@@ -1766,6 +1776,42 @@ static AV ahs_key_owned(AV k) {
     sb_init(&b);
     ahs_key_enc(&b, k);
     return sb_finish(&b);
+}
+
+/* Room for the key of a whole number written where a lookup can read it. */
+typedef struct {
+    uint64_t room[(sizeof(AStr) + 24) / sizeof(uint64_t) + 1];
+} AKeyRoom;
+
+/* The key of `k` for a lookup that keeps no reference to it: the key of a whole number (an
+   Int, a Bool or a whole Float, as `ahs_key_enc` writes them) is written into `room` and
+   immortal, so releasing it does nothing and nothing is allocated; any other key is
+   `ahs_key_owned`. Never stored in a map: a key that goes in is `ahs_key_owned`. */
+static AV ahs_key_borrow(AV k, AKeyRoom *room) {
+    int64_t n;
+    AStr *s;
+    AV v;
+    if (k.tag == AT_INT)
+        n = k.u.i;
+    else if (k.tag == AT_BOOL)
+        n = k.u.b ? 1 : 0;
+    else if (k.tag == AT_FLOAT && k.u.f == floor(k.u.f) && fabs(k.u.f) < 9.0e18)
+        n = (int64_t)k.u.f;
+    else
+        return ahs_key_owned(k);
+    s = (AStr *)(void *)room->room;
+    s->rc = AHS_IMMORTAL;
+    s->len = 18;
+    s->chars = 0;
+    s->marks = NULL;
+    s->cap = 18;
+    s->data[0] = 0;
+    s->data[1] = 'i';
+    ahs_hex16(s->data + 2, (uint64_t)n ^ (1ULL << 63));
+    s->data[18] = 0;
+    v.tag = AT_STR;
+    v.u.s = s;
+    return v;
 }
 
 static uint64_t ahs_key_hex(const char *p, size_t n) {
@@ -1930,7 +1976,8 @@ AHS_FN AV ahs_index(AV t, AV i) {
         return ahs_str_char(t.u.s->data + off, (size_t)utf8_len((unsigned char)t.u.s->data[off]));
     }
     case AT_MAP: {
-        AV key = ahs_key_owned(i);
+        AKeyRoom room;
+        AV key = ahs_key_borrow(i, &room);
         if (!ahs_map_find(t.u.m, key.u.s, &pos)) ahs_key_missing(key);
         ahs_release(key);
         return ahs_retain(t.u.m->vals[pos]);
@@ -1950,12 +1997,19 @@ AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
         return &slot->u.l->items[pos];
     }
     if (slot->tag == AT_MAP) {
-        AV key = ahs_key_owned(i);
+        AKeyRoom room;
+        AV key = ahs_key_borrow(i, &room);
         ahs_own(slot);
         if (!ahs_map_find(slot->u.m, key.u.s, &pos)) {
+            AV owned;
             if (!insert) ahs_key_missing(key);
-            ahs_map_set(*slot, key, ahs_unit());
-            ahs_map_find(slot->u.m, key.u.s, &pos);
+            /* The key goes into the map: one of its own. */
+            owned = ahs_key_owned(i);
+            ahs_release(key);
+            ahs_map_set(*slot, owned, ahs_unit());
+            ahs_map_find(slot->u.m, owned.u.s, &pos);
+            ahs_release(owned);
+            return &slot->u.m->vals[pos];
         }
         ahs_release(key);
         return &slot->u.m->vals[pos];
@@ -3860,7 +3914,8 @@ AHS_FN AV ahs_m_get(AV t, AV key, AV dflt) {
     size_t pos;
     if (t.tag != AT_MAP) ahs_no_method(t, "get");
     {
-        AV k = ahs_key_owned(key);
+        AKeyRoom room;
+        AV k = ahs_key_borrow(key, &room);
         int found = ahs_map_find(t.u.m, k.u.s, &pos);
         ahs_release(k);
         if (found) return ahs_retain(t.u.m->vals[pos]);
@@ -3885,7 +3940,8 @@ AHS_FN AV ahs_m_contains(AV t, AV x) {
             if (ahs_loose_eq(t.u.l->items[k], x)) return ahs_bool(true);
         return ahs_bool(false);
     case AT_MAP: {
-        AV key = ahs_key_owned(x);
+        AKeyRoom room;
+        AV key = ahs_key_borrow(x, &room);
         int found = ahs_map_find(t.u.m, key.u.s, &pos);
         ahs_release(key);
         return ahs_bool(found);
