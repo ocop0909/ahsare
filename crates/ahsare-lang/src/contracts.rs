@@ -25,7 +25,7 @@ pub(crate) fn literal_value(e: &Expr) -> Option<Value> {
         Expr::IntLit(n, _) => Value::Int(*n),
         Expr::FloatLit(x, _) => Value::Float(*x),
         Expr::BoolLit(b, _) => Value::Bool(*b),
-        Expr::StrLit(s, _) => Value::Str(s.clone()),
+        Expr::StrLit(s, _) => Value::Str(crate::Text::from(s.as_str())),
         Expr::Unary {
             op: UnaryOp::Neg,
             expr,
@@ -596,7 +596,10 @@ fn edge_values(kind: &Kind) -> Vec<Value> {
             .map(Value::Float)
             .collect(),
         Kind::Bool => vec![Value::Bool(true), Value::Bool(false)],
-        Kind::Str => WORDS.iter().map(|w| Value::Str((*w).to_string())).collect(),
+        Kind::Str => WORDS
+            .iter()
+            .map(|w| Value::Str(crate::Text::from(*w)))
+            .collect(),
         Kind::List(item) => {
             let e = edge_values(item);
             let pick =
@@ -618,7 +621,7 @@ fn edge_values(kind: &Kind) -> Vec<Value> {
                 Value::map(
                     (0..n)
                         .map(|i| (KEYS[i].to_string(), e[(i + 1) % e.len()].clone()))
-                        .collect(),
+                        .collect::<crate::Dict>(),
                 )
             };
             vec![pick(0), pick(1), pick(2), pick(3)]
@@ -642,7 +645,7 @@ fn random_value(kind: &Kind, rng: &mut Rng) -> Value {
         Kind::Bool => Value::Bool(rng.below(2) == 0),
         Kind::Str => {
             if rng.below(5) == 0 {
-                return Value::Str(WORDS[rng.below(WORDS.len())].to_string());
+                return Value::Str(crate::Text::from(WORDS[rng.below(WORDS.len())]));
             }
             let len = rng.below(9);
             Value::Str(
@@ -688,7 +691,7 @@ fn random_value(kind: &Kind, rng: &mut Rng) -> Value {
                             random_value(item, rng),
                         )
                     })
-                    .collect(),
+                    .collect::<crate::Dict>(),
             )
         }
     }
@@ -816,7 +819,7 @@ fn smaller(value: &Value) -> Vec<Value> {
         Value::Map(map) => {
             let mut out = Vec::new();
             if !map.is_empty() {
-                out.push(Value::map(BTreeMap::new()));
+                out.push(Value::map(crate::Dict::new()));
             }
             for key in map.keys() {
                 let mut less = (**map).clone();

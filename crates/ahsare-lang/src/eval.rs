@@ -811,7 +811,7 @@ impl AhsareInterpreter {
         crate::error::clear_fault();
         // Output printed by the failed block before the error stays, as in Python.
         if let Some(slot) = t.err {
-            act.slots[slot as usize] = Value::Str(message);
+            act.slots[slot as usize] = Value::Str(crate::Text::from(message));
         }
         let res = self.exec_stmts(&t.handler.stmts, act, n1);
         clear(act.slots, t.handler.lo, t.handler.hi);
@@ -1137,7 +1137,7 @@ impl AhsareInterpreter {
                 }
             }
         }
-        Ok(Value::Str(out))
+        Ok(Value::Str(crate::Text::from(out)))
     }
 
     #[inline(never)]
@@ -1333,6 +1333,24 @@ impl AhsareInterpreter {
                             return eval_method_call(target, &m.method, std::slice::from_ref(arg));
                         }
                     }
+                    // `text[a..b]` is `text.slice(a, b)`: with stored arguments the text is
+                    // read in place too, not copied for every slice.
+                    many if many.len() <= 4 => {
+                        let mut args = [Value::Unit, Value::Unit, Value::Unit, Value::Unit];
+                        let mut all = true;
+                        for (slot, arg) in args.iter_mut().zip(many.iter()) {
+                            match self.peek(arg, act.slots) {
+                                Some(val) => *slot = val.clone(),
+                                None => {
+                                    all = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all {
+                            return eval_method_call(target, &m.method, &args[..many.len()]);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1385,7 +1403,7 @@ impl AhsareInterpreter {
             match self.var_ref(var, act.slots) {
                 Some(Value::List(items)) => return Ok(Value::Int(items.len() as i64)),
                 Some(Value::Map(map)) => return Ok(Value::Int(map.len() as i64)),
-                Some(Value::Str(s)) => return Ok(Value::Int(stdlib::char_len(s) as i64)),
+                Some(Value::Str(s)) => return Ok(Value::Int(s.char_len() as i64)),
                 _ => {}
             }
         }

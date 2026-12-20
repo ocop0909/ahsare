@@ -176,7 +176,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
         JSON_FN => {
             let mut out = String::new();
             python_json(&args[0], &mut out)?;
-            Ok(Value::Str(out))
+            Ok(Value::Str(crate::Text::from(out)))
         }
         STR_FN | REPR_FN => {
             if args[0].contains_secret() {
@@ -184,7 +184,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             }
             let mut out = String::new();
             python_text(&args[0], name == REPR_FN, &mut out);
-            Ok(Value::Str(out))
+            Ok(Value::Str(crate::Text::from(out)))
         }
         OUT_FN => {
             write(logs, text(&args[0], "sys.stdout.write")?);
@@ -204,7 +204,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             program_args()
                 .unwrap_or_default()
                 .into_iter()
-                .map(Value::Str)
+                .map(|s| Value::Str(s.into()))
                 .collect(),
         )),
         EXIT_FN => {
@@ -269,7 +269,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             Value::Int(n) => u32::try_from(*n)
                 .ok()
                 .and_then(char::from_u32)
-                .map(|c| Value::Str(c.to_string()))
+                .map(|c| Value::Str(crate::Text::from(c)))
                 .ok_or_else(|| err(format!("`chr`: {n} is not a character's number"))),
             other => Err(err(format!(
                 "`chr` needs an Int, found {}",
@@ -314,7 +314,7 @@ fn read_stdin(mode: i64, what: &str) -> Result<Value, LangError> {
             }
         }
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(crate::Text::from(out)))
 }
 
 #[cfg(target_arch = "wasm32")]
