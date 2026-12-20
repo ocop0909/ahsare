@@ -556,7 +556,12 @@ fn globals_of(vc: &VmCode) -> Vec<u32> {
         if let Some(id) = id {
             add(id);
         }
-        if let Op::Index2 { x, .. } | Op::IndexSet2 { x, .. } | Op::PushAt { p: x, .. } = op {
+        if let Op::Index2 { x, .. }
+        | Op::IndexSet2 { x, .. }
+        | Op::FieldSetAt { x, .. }
+        | Op::FieldAt { x, .. }
+        | Op::PushAt { p: x, .. } = op
+        {
             for src in vc.pairs[*x as usize] {
                 if src.kind() == GLOBAL {
                     add(src.at() as u32);
@@ -602,7 +607,7 @@ fn operands(op: &Op) -> ([Option<Src>; 3], Option<u32>) {
         Op::Index { a, i, .. } => ([Some(a), Some(i), None], None),
         Op::IndexSet { root, val, idx, .. } => ([Some(root), Some(val), Some(idx)], None),
         Op::Push { root, val, .. } => ([Some(root), Some(val), None], None),
-        Op::IndexSet2 { val, .. } => ([Some(val), None, None], None),
+        Op::IndexSet2 { val, .. } | Op::FieldSetAt { val, .. } => ([Some(val), None, None], None),
         Op::RowChk { a, i, .. } => ([Some(a), Some(i), None], None),
         Op::Len { a, .. } | Op::Neg { a, .. } | Op::Not { a, .. } | Op::Truth { a, .. } => {
             ([Some(a), None, None], None)
@@ -1386,6 +1391,12 @@ impl<'a> Cg<'a> {
                     read(hit, src);
                 }
             }
+            Op::FieldAt { dst, x, .. } => {
+                put(hit, dst as usize);
+                for src in self.vc.pairs[x as usize] {
+                    read(hit, src);
+                }
+            }
             Op::MapBump { x, .. } => {
                 let bump = &self.vc.bumps[x as usize];
                 place(hit, bump.root);
@@ -1420,6 +1431,12 @@ impl<'a> Cg<'a> {
                 read(hit, val);
                 read(hit, i);
                 read(hit, k);
+            }
+            Op::FieldSetAt { val, x, .. } => {
+                let [root, i, _] = self.vc.pairs[x as usize];
+                place(hit, root);
+                read(hit, val);
+                read(hit, i);
             }
             Op::Push { root, val, .. } => {
                 place(hit, root);
@@ -2449,6 +2466,7 @@ impl<'a> Cg<'a> {
                 tag(root) != TAG_LIST || items(root) != TAG_LIST
             }
             Op::Push { .. } => false,
+            Op::FieldSetAt { .. } | Op::FieldAt { .. } => true,
             Op::Field { a: root, .. } | Op::FieldSet { root, .. } => {
                 root.kind() != LOCAL || !self.meta.shapes.contains_key(&root.at())
             }
