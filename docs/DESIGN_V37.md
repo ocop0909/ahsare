@@ -57,3 +57,7 @@ On the cloud machine, `main` 9a13450 against this branch, interpreter (`AHSARE_N
 ## Tests
 
 `crates/ahsare-lang/src/v37_tests.rs`: a guarded `ensures` line and a guarded loop line run their checks exactly when a call passes other kinds; a sort called from untyped code keeps its proofs (guarded) and runs; a function that reaches one with an unproved kind keeps its checks while that one is trusted; the proved-lines text reads back in both forms.
+
+## Later in the round: lists built from elements
+
+A function that starts with `out = []` and pushes elements of a `List[Int]` parameter (`out.push(xs[i])`) returned a list the analysis did not know to hold whole numbers, so its declared `List[Int]` return was not shown and the function was not trusted (in the trial program, the dedupe). An element of a list of whole numbers, and a length, now count as whole numbers for a loop that only pushes them into an empty list. A test in `v37_tests.rs` covers it, and a list of unknown kind (`xs: List`) still does not count.

@@ -372,6 +372,13 @@ fn gets_only_ints(body: &[Stmt], name: &str, st: &State, ints: &[&str]) -> bool 
                 right,
                 ..
             } => whole(left, st, ints) && whole(right, st, ints),
+            // An element of a list of whole numbers (where the read succeeds, which is all
+            // that matters for what is pushed), and a length.
+            Expr::Index { target, index, .. } if !matches!(&**index, Expr::Range { .. }) => {
+                matches!(&**target, Expr::Var(n, _)
+                    if matches!(st.vars.get(n), Some(SVal::List { elem: Elem::Int, .. })))
+            }
+            Expr::Call { name, args, .. } if name == "len" && args.len() == 1 => true,
             _ => plain_int(e, "", st),
         }
     }

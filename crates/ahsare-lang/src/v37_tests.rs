@@ -156,3 +156,33 @@ fn the_proved_lines_text_reads_back_with_its_guards() {
     // A text written before guarded lines existed still reads.
     assert!(crate::prove_report::ProvedLines::from_text("ahsare proved lines 1\nl 4\n").is_some());
 }
+
+#[test]
+fn a_list_built_from_elements_of_a_list_of_whole_numbers_is_one() {
+    // `out` starts empty and only gets elements of `xs`: it returns `List[Int]`, so the
+    // function is trusted.
+    let src = "\
+fn uniq(xs: List[Int]) -> List[Int]:
+    ensures len(result) <= len(xs)
+    out = []
+    for i in 0..len(xs):
+        if i == 0 or xs[i] != xs[i - 1]:
+            out.push(xs[i])
+    return out
+
+fn show(xs):
+    return uniq(xs)
+
+print(show([1, 1, 2]))
+";
+    let found = worked_out(src);
+    assert!(found.guards.contains_key("uniq"), "{found:?}");
+    assert!(
+        found.guarded_ensures.contains(&("uniq".to_string(), 2)),
+        "{found:?}"
+    );
+    // Elements of a list of unknown kind are not whole numbers.
+    let loose = src.replace("fn uniq(xs: List[Int])", "fn uniq(xs: List)");
+    let found = worked_out(&loose);
+    assert!(!found.guards.contains_key("uniq"), "{found:?}");
+}
