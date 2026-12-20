@@ -111,6 +111,11 @@ fn __py_list(x):
         return x.keys
     return [v for v in x]
 
+fn __py_rx_split_or(t, x):
+    if type(t) == "Map":
+        return __py_rx_split(t, x, 0, 0)
+    return t.split(x)
+
 fn __py_bytes(x):
     if type(x) == "Int":
         return [0] * x
@@ -632,6 +637,9 @@ struct Rewriter<'a> {
     shown: bool,
     /// The program is read by Python's rules (docs/DESIGN_V25.md).
     python: bool,
+    /// The program uses `re`: `.search(..)`, `.group(..)` and the like are a pattern's and a
+    /// match's (docs/DESIGN_V34.md).
+    re: bool,
 }
 
 impl Rewriter<'_> {
@@ -1027,6 +1035,225 @@ impl Rewriter<'_> {
         Ok(None)
     }
 
+    /// `re.findall(p, s, flags=..)` and the rest (docs/DESIGN_V34.md): the call of the
+    /// function of `pyre.rs` with every argument in its place.
+    fn re_call(
+        &self,
+        name: &str,
+        pos: &[Expr],
+        named: &[(String, Expr)],
+        line: usize,
+    ) -> Result<Expr, LangError> {
+        let word = &name["__py_re_".len()..];
+        let flag = |n: i64| Ok(Expr::IntLit(n, line));
+        match word {
+            "flag_i" => return flag(crate::pyre::IGNORECASE),
+            "flag_m" => return flag(crate::pyre::MULTILINE),
+            "flag_s" => return flag(crate::pyre::DOTALL),
+            "flag_x" => return flag(crate::pyre::VERBOSE),
+            "flag_none" => return flag(0),
+            _ => {}
+        }
+        // The parameters of each, in Python's order.
+        let params: &[&str] = match word {
+            "search" | "match" | "fullmatch" | "findall" | "finditer" => {
+                &["pattern", "string", "flags"]
+            }
+            "sub" | "subn" => &["pattern", "repl", "string", "count", "flags"],
+            "split" => &["pattern", "string", "maxsplit", "flags"],
+            "compile" => &["pattern", "flags"],
+            "escape" => &["pattern"],
+            _ => return parse_error(line, format!("`re.{word}` is not there")),
+        };
+        let mut slots: Vec<Option<Expr>> = vec![None; params.len()];
+        if pos.len() > params.len() {
+            return parse_error(
+                line,
+                format!("`re.{word}` takes {} argument(s)", params.len()),
+            );
+        }
+        for (k, v) in pos.iter().enumerate() {
+            slots[k] = Some(v.clone());
+        }
+        for (key, v) in named {
+            match params.iter().position(|p| p == key) {
+                Some(k) => slots[k] = Some(v.clone()),
+                None => {
+                    return parse_error(
+                        line,
+                        format!("`re.{word}` takes no argument named `{key}`"),
+                    )
+                }
+            }
+        }
+        let zero = || Expr::IntLit(0, line);
+        let need = |k: usize| -> Result<Expr, LangError> {
+            match &slots[k] {
+                Some(v) => Ok(v.clone()),
+                None => parse_error(line, format!("`re.{word}` needs `{}`", params[k])),
+            }
+        };
+        let or_zero = |k: usize| slots[k].clone().unwrap_or_else(zero);
+        Ok(match word {
+            "search" | "match" | "fullmatch" => {
+                let mode = match word {
+                    "search" => 0,
+                    "match" => 1,
+                    _ => 2,
+                };
+                call(
+                    pyrt::RX_FIND,
+                    vec![need(0)?, need(1)?, or_zero(2), Expr::IntLit(mode, line)],
+                    line,
+                )
+            }
+            "findall" => call(pyrt::RX_FINDALL, vec![need(0)?, need(1)?, or_zero(2)], line),
+            "finditer" => call(
+                pyrt::RX_FINDITER,
+                vec![need(0)?, need(1)?, or_zero(2), zero()],
+                line,
+            ),
+            "sub" | "subn" => self.re_sub(
+                need(0)?,
+                need(1)?,
+                need(2)?,
+                or_zero(3),
+                or_zero(4),
+                word == "subn",
+                line,
+            ),
+            "split" => call(
+                pyrt::RX_SPLIT,
+                vec![need(0)?, need(1)?, or_zero(2), or_zero(3)],
+                line,
+            ),
+            "compile" => call(pyrt::RX_COMPILE, vec![need(0)?, or_zero(1)], line),
+            _ => call(pyrt::RX_ESCAPE, vec![need(0)?], line),
+        })
+    }
+
+    /// `re.sub(p, repl, s)`: with a text, the replacement is worked out in `pyre.rs`; with a
+    /// function, the program calls it for each match first.
+    #[allow(clippy::too_many_arguments)]
+    fn re_sub(
+        &self,
+        pattern: Expr,
+        repl: Expr,
+        text: Expr,
+        count: Expr,
+        flags: Expr,
+        subn: bool,
+        line: usize,
+    ) -> Expr {
+        let which = if subn { pyrt::RX_SUBN } else { pyrt::RX_SUB };
+        let with = |r: Expr| {
+            call(
+                which,
+                vec![
+                    pattern.clone(),
+                    r,
+                    text.clone(),
+                    count.clone(),
+                    flags.clone(),
+                ],
+                line,
+            )
+        };
+        if matches!(repl, Expr::StrLit(..) | Expr::StrInterp(..)) {
+            return with(repl);
+        }
+        let m = "__py_rm";
+        let called = match &repl {
+            Expr::Var(n, _) => call(n, vec![Expr::Var(m.into(), line)], line),
+            other => call(
+                habit_lift::APPLY,
+                vec![other.clone(), Expr::Var(m.into(), line)],
+                line,
+            ),
+        };
+        let texts = Expr::ListComp {
+            item: Box::new(called),
+            vars: vec![m.to_string()],
+            iter: Box::new(call(
+                pyrt::RX_FINDITER,
+                vec![pattern.clone(), text.clone(), flags.clone(), count.clone()],
+                line,
+            )),
+            cond: None,
+            line,
+        };
+        let function = matches!(&repl, Expr::Var(n, _) if self.user.contains_key(n.as_str()))
+            || as_lambda(&repl).is_some();
+        if function {
+            return with(texts);
+        }
+        // A name that may hold a text or a function: settled when the program runs.
+        Expr::Cond {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::Eq,
+                left: Box::new(call("type", vec![repl.clone()], line)),
+                right: Box::new(Expr::StrLit("String".into(), line)),
+                line,
+            }),
+            then_expr: Box::new(with(repl)),
+            else_expr: Box::new(with(texts)),
+            line,
+        }
+    }
+
+    /// The methods of a pattern from `re.compile` and of a match.
+    fn re_method(&self, target: &Expr, method: &str, args: &[Expr], line: usize) -> Option<Expr> {
+        let t = target.clone();
+        let zero = || Expr::IntLit(0, line);
+        Some(match (method, args) {
+            ("search" | "match" | "fullmatch", [s]) => {
+                let mode = match method {
+                    "search" => 0,
+                    "match" => 1,
+                    _ => 2,
+                };
+                call(
+                    pyrt::RX_FIND,
+                    vec![t, s.clone(), zero(), Expr::IntLit(mode, line)],
+                    line,
+                )
+            }
+            ("findall", [s]) => call(pyrt::RX_FINDALL, vec![t, s.clone(), zero()], line),
+            ("finditer", [s]) => call(pyrt::RX_FINDITER, vec![t, s.clone(), zero(), zero()], line),
+            ("sub" | "subn", [r, s]) => self.re_sub(
+                t,
+                r.clone(),
+                s.clone(),
+                zero(),
+                zero(),
+                method == "subn",
+                line,
+            ),
+            ("sub" | "subn", [r, s, n]) => self.re_sub(
+                t,
+                r.clone(),
+                s.clone(),
+                n.clone(),
+                zero(),
+                method == "subn",
+                line,
+            ),
+            ("split", [s]) if !matches!(s, Expr::StrLit(..)) => {
+                call("__py_rx_split_or", vec![t, s.clone()], line)
+            }
+            ("group" | "groups" | "groupdict" | "start" | "end" | "span", _) => call(
+                pyrt::RX_METHOD,
+                vec![
+                    t,
+                    Expr::StrLit(method.into(), line),
+                    Expr::ListLit(args.to_vec(), line),
+                ],
+                line,
+            ),
+            _ => return None,
+        })
+    }
+
     /// A method Ahsare has no method for, as a call of the helper that does it: files,
     /// sets, maps and texts (docs/DESIGN_V22.md). Every one of them was an error.
     fn method(&self, target: &Expr, method: &str, args: &[Expr], line: usize) -> Option<Expr> {
@@ -1198,6 +1425,9 @@ impl Rewriter<'_> {
                 let get = |key: &str| named.iter().find(|(k, _)| k == key).map(|(_, v)| v);
                 let only = |keys: &[&str]| named.iter().all(|(k, _)| keys.contains(&k.as_str()));
                 let replacement = match (name.as_str(), pos.as_slice()) {
+                    (n, _) if n.starts_with("__py_re_") => {
+                        Some(self.re_call(n, &pos, &named, line)?)
+                    }
                     ("sorted", [list]) if !named.is_empty() && only(&["key", "reverse"]) => {
                         Some(self.sorted(list.clone(), get("key"), get("reverse"), line)?)
                     }
@@ -1460,6 +1690,12 @@ impl Rewriter<'_> {
                         format!("`.{method}()` takes no argument named `{key}`"),
                     );
                 }
+                if self.re && !own {
+                    if let Some(new) = self.re_method(target, method, args, line) {
+                        *e = new;
+                        return Ok(());
+                    }
+                }
                 match (method.as_str(), args.len()) {
                     // `m.get(key)`: the empty value when the key is missing.
                     ("get", 1) if !own => args.push(Expr::UnitLit(line)),
@@ -1502,6 +1738,17 @@ impl Rewriter<'_> {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether the program calls `re`: the token pass wrote its functions as `__py_re_..`.
+fn uses_re(program: &mut Program) -> bool {
+    let mut found = false;
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        if let Expr::Call { name, .. } = e {
+            found |= name.starts_with("__py_re_");
+        }
+    });
+    found
 }
 
 /// `list(x)` for a value that may be a list already: what is certainly one stays as it is.
@@ -1768,6 +2015,7 @@ pub(crate) fn finish(
         threads: false,
         shown: habit_lift::has_shown(&classes),
         python,
+        re: uses_re(program),
     };
     let mut failed: Option<LangError> = None;
     crate::desugar::walk_program_exprs(program, &mut |e| {

@@ -1,0 +1,1567 @@
+//! Python's `re` (docs/DESIGN_V34.md): Python's pattern syntax, matched by backtracking over
+//! the characters of a text, so that positions are counted as Python counts them.
+//!
+//! Patterns: literals, `.`, classes (`[a-z]`, `[^,]`, `\d`, `\w`, `\s` and their capitals),
+//! `^`, `$`, `\A`, `\Z`, `\b`, `\B`, groups (`(..)`, `(?:..)`, `(?P<name>..)`), back
+//! references (`\1`, `(?P=name)`), `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (each greedy or,
+//! with `?` after it, lazy), look-ahead and look-behind (`(?=..)`, `(?!..)`, `(?<=..)`,
+//! `(?<!..)`), and the flags `re.I`, `re.M`, `re.S`, `re.X` (also written `(?imsx)` at the
+//! start). A pattern is compiled once per run and kept.
+
+use crate::{LangError, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub(crate) const IGNORECASE: i64 = 2;
+pub(crate) const MULTILINE: i64 = 8;
+pub(crate) const DOTALL: i64 = 16;
+pub(crate) const VERBOSE: i64 = 64;
+
+/// Steps one match may take before the run stops: a pattern that backtracks without end.
+const STEP_LIMIT: u64 = 200_000_000;
+/// Instructions one pattern may compile to (counted repetition is written out).
+const SIZE_LIMIT: usize = 200_000;
+
+fn err(msg: String) -> LangError {
+    LangError::RuntimeError(msg)
+}
+
+#[derive(Clone, Debug)]
+enum Item {
+    Range(char, char),
+    Digit(bool),
+    Word(bool),
+    Space(bool),
+}
+
+#[derive(Clone, Debug)]
+struct Class {
+    items: Vec<Item>,
+    negated: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Assert {
+    LineStart,
+    LineEnd,
+    TextStart,
+    TextEnd,
+    Boundary,
+    NotBoundary,
+}
+
+#[derive(Clone, Debug)]
+enum Node {
+    Char(char),
+    Any,
+    Class(Class),
+    Assert(Assert),
+    Group(Option<usize>, Box<Node>),
+    Concat(Vec<Node>),
+    Alt(Vec<Node>),
+    Repeat {
+        node: Box<Node>,
+        min: u32,
+        max: Option<u32>,
+        greedy: bool,
+    },
+    Backref(usize),
+    Look {
+        ahead: bool,
+        negated: bool,
+        node: Box<Node>,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum Inst {
+    Char(char),
+    Any,
+    Class(Box<Class>),
+    Assert(Assert),
+    Split(usize, usize),
+    Jmp(usize),
+    Save(usize),
+    Backref(usize),
+    Mark(usize),
+    /// Leaves the loop when its body took nothing since the mark, as Python does: the
+    /// empty turn counts, the loop ends.
+    Check(usize, usize),
+    Look {
+        ahead: bool,
+        negated: bool,
+        prog: usize,
+    },
+    Match,
+}
+
+/// A compiled pattern.
+pub(crate) struct Regex {
+    progs: Vec<Vec<Inst>>,
+    /// Groups, counting the whole match as group 0.
+    pub groups: usize,
+    pub names: Vec<(String, usize)>,
+    flags: i64,
+    registers: usize,
+    /// What the first character of a match must be, when every match takes one: a search
+    /// skips the places where none of these fits.
+    first: Option<Vec<Inst>>,
+}
+
+/// The steps that can take a match's first character, or `None` when a match can start
+/// without taking one (an empty match, an assertion, a back reference).
+fn first_steps(prog: &[Inst]) -> Option<Vec<Inst>> {
+    let mut seen = vec![false; prog.len()];
+    let mut todo = vec![0usize];
+    let mut out = Vec::new();
+    while let Some(pc) = todo.pop() {
+        if pc >= prog.len() || seen[pc] {
+            continue;
+        }
+        seen[pc] = true;
+        match &prog[pc] {
+            Inst::Char(_) | Inst::Any | Inst::Class(_) => out.push(prog[pc].clone()),
+            Inst::Split(a, b) => {
+                todo.push(*a);
+                todo.push(*b);
+            }
+            Inst::Jmp(a) => todo.push(*a),
+            Inst::Save(_) | Inst::Mark(_) => todo.push(pc + 1),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+struct Parser<'a> {
+    chars: Vec<char>,
+    at: usize,
+    groups: usize,
+    names: Vec<(String, usize)>,
+    flags: i64,
+    source: &'a str,
+}
+
+impl Parser<'_> {
+    fn fail<T>(&self, what: &str) -> Result<T, LangError> {
+        Err(err(format!(
+            "re.error: {what} at position {} in the pattern {:?}",
+            self.at, self.source
+        )))
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(c) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip_verbose(&mut self) {
+        if self.flags & VERBOSE == 0 {
+            return;
+        }
+        while let Some(c) = self.peek() {
+            if c.is_whitespace() {
+                self.at += 1;
+            } else if c == '#' {
+                while let Some(c) = self.peek() {
+                    self.at += 1;
+                    if c == '\n' {
+                        break;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn alternation(&mut self) -> Result<Node, LangError> {
+        let mut options = vec![self.sequence()?];
+        while self.eat('|') {
+            options.push(self.sequence()?);
+        }
+        Ok(if options.len() == 1 {
+            options.pop().unwrap_or(Node::Concat(Vec::new()))
+        } else {
+            Node::Alt(options)
+        })
+    }
+
+    fn sequence(&mut self) -> Result<Node, LangError> {
+        let mut items = Vec::new();
+        loop {
+            self.skip_verbose();
+            match self.peek() {
+                None | Some('|') | Some(')') => break,
+                _ => {}
+            }
+            let atom = self.atom()?;
+            self.skip_verbose();
+            items.push(self.quantified(atom)?);
+        }
+        Ok(if items.len() == 1 {
+            items.pop().unwrap_or(Node::Concat(Vec::new()))
+        } else {
+            Node::Concat(items)
+        })
+    }
+
+    fn number(&mut self) -> Option<u32> {
+        let start = self.at;
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            self.at += 1;
+        }
+        if self.at == start {
+            return None;
+        }
+        self.chars[start..self.at]
+            .iter()
+            .collect::<String>()
+            .parse()
+            .ok()
+    }
+
+    fn quantified(&mut self, atom: Node) -> Result<Node, LangError> {
+        let mut node = atom;
+        loop {
+            let (min, max) = match self.peek() {
+                Some('*') => {
+                    self.at += 1;
+                    (0, None)
+                }
+                Some('+') => {
+                    self.at += 1;
+                    (1, None)
+                }
+                Some('?') => {
+                    self.at += 1;
+                    (0, Some(1))
+                }
+                Some('{') => {
+                    let back = self.at;
+                    self.at += 1;
+                    let low = self.number();
+                    let (min, max) = if self.eat(',') {
+                        (low.unwrap_or(0), self.number())
+                    } else {
+                        match low {
+                            Some(n) => (n, Some(n)),
+                            None => {
+                                self.at = back;
+                                return Ok(node);
+                            }
+                        }
+                    };
+                    if !self.eat('}') {
+                        // `{` that is no repetition stands for itself, as in Python.
+                        self.at = back;
+                        return Ok(node);
+                    }
+                    if matches!(max, Some(m) if m < min) {
+                        return self.fail("min repeat greater than max repeat");
+                    }
+                    (min, max)
+                }
+                _ => return Ok(node),
+            };
+            if matches!(node, Node::Assert(_)) || matches!(node, Node::Repeat { .. }) {
+                if matches!(node, Node::Repeat { .. }) {
+                    return self.fail("multiple repeat");
+                }
+                return self.fail("nothing to repeat");
+            }
+            let greedy = !self.eat('?');
+            node = Node::Repeat {
+                node: Box::new(node),
+                min,
+                max,
+                greedy,
+            };
+            // `a*+` is a possessive repeat in new Pythons; here it is an error.
+            if matches!(self.peek(), Some('*' | '+' | '?')) {
+                return self.fail("multiple repeat");
+            }
+        }
+    }
+
+    fn atom(&mut self) -> Result<Node, LangError> {
+        let Some(c) = self.peek() else {
+            return self.fail("unexpected end of pattern");
+        };
+        self.at += 1;
+        Ok(match c {
+            '.' => Node::Any,
+            '^' => Node::Assert(Assert::LineStart),
+            '$' => Node::Assert(Assert::LineEnd),
+            '[' => Node::Class(self.class()?),
+            '(' => self.group()?,
+            '\\' => self.escape()?,
+            '*' | '+' | '?' => return self.fail("nothing to repeat"),
+            c => Node::Char(c),
+        })
+    }
+
+    fn group(&mut self) -> Result<Node, LangError> {
+        if self.eat('?') {
+            match self.peek() {
+                Some(':') => {
+                    self.at += 1;
+                    let inner = self.alternation()?;
+                    self.close()?;
+                    return Ok(Node::Group(None, Box::new(inner)));
+                }
+                Some('=') | Some('!') => {
+                    let negated = self.peek() == Some('!');
+                    self.at += 1;
+                    let inner = self.alternation()?;
+                    self.close()?;
+                    return Ok(Node::Look {
+                        ahead: true,
+                        negated,
+                        node: Box::new(inner),
+                    });
+                }
+                Some('<') if matches!(self.chars.get(self.at + 1), Some('=' | '!')) => {
+                    let negated = self.chars[self.at + 1] == '!';
+                    self.at += 2;
+                    let inner = self.alternation()?;
+                    self.close()?;
+                    return Ok(Node::Look {
+                        ahead: false,
+                        negated,
+                        node: Box::new(inner),
+                    });
+                }
+                Some('P') => {
+                    self.at += 1;
+                    if self.eat('<') {
+                        let name = self.name('>')?;
+                        self.groups += 1;
+                        let index = self.groups;
+                        self.names.push((name, index));
+                        let inner = self.alternation()?;
+                        self.close()?;
+                        return Ok(Node::Group(Some(index), Box::new(inner)));
+                    }
+                    if self.eat('=') {
+                        let name = self.name(')')?;
+                        return match self.names.iter().find(|(n, _)| *n == name) {
+                            Some((_, i)) => Ok(Node::Backref(*i)),
+                            None => self.fail(&format!("unknown group name '{name}'")),
+                        };
+                    }
+                    return self.fail("unknown extension ?P");
+                }
+                Some('#') => {
+                    while let Some(c) = self.peek() {
+                        self.at += 1;
+                        if c == ')' {
+                            return Ok(Node::Concat(Vec::new()));
+                        }
+                    }
+                    return self.fail("missing ), unterminated comment");
+                }
+                Some(c) if "aiLmsux".contains(c) => {
+                    // Flags for the whole pattern, as `(?i)`.
+                    while let Some(c) = self.peek() {
+                        self.at += 1;
+                        match c {
+                            'i' => self.flags |= IGNORECASE,
+                            'm' => self.flags |= MULTILINE,
+                            's' => self.flags |= DOTALL,
+                            'x' => self.flags |= VERBOSE,
+                            'a' | 'L' | 'u' => {}
+                            ')' => return Ok(Node::Concat(Vec::new())),
+                            ':' => {
+                                let inner = self.alternation()?;
+                                self.close()?;
+                                return Ok(Node::Group(None, Box::new(inner)));
+                            }
+                            _ => return self.fail("unknown flag"),
+                        }
+                    }
+                    return self.fail("missing ), unterminated subpattern");
+                }
+                _ => return self.fail("unknown extension"),
+            }
+        }
+        self.groups += 1;
+        let index = self.groups;
+        let inner = self.alternation()?;
+        self.close()?;
+        Ok(Node::Group(Some(index), Box::new(inner)))
+    }
+
+    fn close(&mut self) -> Result<(), LangError> {
+        if self.eat(')') {
+            Ok(())
+        } else {
+            self.fail("missing ), unterminated subpattern")
+        }
+    }
+
+    fn name(&mut self, end: char) -> Result<String, LangError> {
+        let mut name = String::new();
+        while let Some(c) = self.peek() {
+            self.at += 1;
+            if c == end {
+                if name.is_empty() {
+                    return self.fail("missing group name");
+                }
+                return Ok(name);
+            }
+            name.push(c);
+        }
+        self.fail("missing group name end")
+    }
+
+    /// The character an escape stands for, when it stands for one.
+    fn plain_escape(&mut self, c: char) -> Result<Option<char>, LangError> {
+        Ok(Some(match c {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'f' => '\x0c',
+            'v' => '\x0b',
+            'a' => '\x07',
+            '0' => '\0',
+            'x' | 'u' | 'U' => {
+                let len = match c {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let digits: String = self.chars.iter().skip(self.at).take(len).collect();
+                if digits.len() != len {
+                    return self.fail(&format!("incomplete escape \\{c}"));
+                }
+                self.at += len;
+                match u32::from_str_radix(&digits, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                {
+                    Some(c) => c,
+                    None => return self.fail("bad escape"),
+                }
+            }
+            c if c.is_ascii_alphanumeric() => return Ok(None),
+            c => c,
+        }))
+    }
+
+    fn escape(&mut self) -> Result<Node, LangError> {
+        let Some(c) = self.peek() else {
+            return self.fail("bad escape (end of pattern)");
+        };
+        self.at += 1;
+        Ok(match c {
+            'd' | 'D' => Node::Class(Class {
+                items: vec![Item::Digit(false)],
+                negated: c == 'D',
+            }),
+            'w' | 'W' => Node::Class(Class {
+                items: vec![Item::Word(false)],
+                negated: c == 'W',
+            }),
+            's' | 'S' => Node::Class(Class {
+                items: vec![Item::Space(false)],
+                negated: c == 'S',
+            }),
+            'b' => Node::Assert(Assert::Boundary),
+            'B' => Node::Assert(Assert::NotBoundary),
+            'A' => Node::Assert(Assert::TextStart),
+            'Z' => Node::Assert(Assert::TextEnd),
+            '1'..='9' => {
+                let mut n = c.to_digit(10).unwrap_or(0) as usize;
+                if let Some(d) = self.peek().and_then(|d| d.to_digit(10)) {
+                    if n * 10 + d as usize <= self.groups {
+                        n = n * 10 + d as usize;
+                        self.at += 1;
+                    }
+                }
+                if n > self.groups {
+                    return self.fail(&format!("invalid group reference {n}"));
+                }
+                Node::Backref(n)
+            }
+            c => match self.plain_escape(c)? {
+                Some(c) => Node::Char(c),
+                None => return self.fail(&format!("bad escape \\{c}")),
+            },
+        })
+    }
+
+    fn class(&mut self) -> Result<Class, LangError> {
+        let negated = self.eat('^');
+        let mut items = Vec::new();
+        let mut first = true;
+        loop {
+            let Some(c) = self.peek() else {
+                return self.fail("unterminated character set");
+            };
+            self.at += 1;
+            if c == ']' && !first {
+                break;
+            }
+            first = false;
+            let low = if c == '\\' {
+                let Some(e) = self.peek() else {
+                    return self.fail("bad escape (end of pattern)");
+                };
+                self.at += 1;
+                match e {
+                    'd' | 'D' => {
+                        items.push(Item::Digit(e == 'D'));
+                        continue;
+                    }
+                    'w' | 'W' => {
+                        items.push(Item::Word(e == 'W'));
+                        continue;
+                    }
+                    's' | 'S' => {
+                        items.push(Item::Space(e == 'S'));
+                        continue;
+                    }
+                    'b' => '\x08',
+                    e => match self.plain_escape(e)? {
+                        Some(c) => c,
+                        None => return self.fail(&format!("bad escape \\{e}")),
+                    },
+                }
+            } else {
+                c
+            };
+            if self.peek() == Some('-') && !matches!(self.chars.get(self.at + 1), Some(']') | None)
+            {
+                self.at += 1;
+                let mut high = self.chars[self.at];
+                self.at += 1;
+                if high == '\\' {
+                    let e = self.peek().unwrap_or('\\');
+                    self.at += 1;
+                    high = match self.plain_escape(e)? {
+                        Some(c) => c,
+                        None => return self.fail("bad character range"),
+                    };
+                }
+                if high < low {
+                    return self.fail(&format!("bad character range {low}-{high}"));
+                }
+                items.push(Item::Range(low, high));
+            } else {
+                items.push(Item::Range(low, low));
+            }
+        }
+        Ok(Class { items, negated })
+    }
+}
+
+fn can_be_empty(node: &Node) -> bool {
+    match node {
+        Node::Char(_) | Node::Any | Node::Class(_) => false,
+        Node::Assert(_) | Node::Look { .. } | Node::Backref(_) => true,
+        Node::Group(_, n) => can_be_empty(n),
+        Node::Concat(items) => items.iter().all(can_be_empty),
+        Node::Alt(items) => items.iter().any(can_be_empty),
+        Node::Repeat { node, min, .. } => *min == 0 || can_be_empty(node),
+    }
+}
+
+struct Compiler {
+    progs: Vec<Vec<Inst>>,
+    registers: usize,
+}
+
+impl Compiler {
+    fn emit(&mut self, prog: usize, inst: Inst) -> Result<usize, LangError> {
+        let p = &mut self.progs[prog];
+        if p.len() >= SIZE_LIMIT {
+            return Err(err("re.error: the pattern is too large".to_string()));
+        }
+        p.push(inst);
+        Ok(p.len() - 1)
+    }
+
+    fn here(&self, prog: usize) -> usize {
+        self.progs[prog].len()
+    }
+
+    fn patch(&mut self, prog: usize, at: usize, inst: Inst) {
+        self.progs[prog][at] = inst;
+    }
+
+    fn node(&mut self, prog: usize, node: &Node) -> Result<(), LangError> {
+        match node {
+            Node::Char(c) => {
+                self.emit(prog, Inst::Char(*c))?;
+            }
+            Node::Any => {
+                self.emit(prog, Inst::Any)?;
+            }
+            Node::Class(c) => {
+                self.emit(prog, Inst::Class(Box::new(c.clone())))?;
+            }
+            Node::Assert(a) => {
+                self.emit(prog, Inst::Assert(*a))?;
+            }
+            Node::Backref(g) => {
+                self.emit(prog, Inst::Backref(*g))?;
+            }
+            Node::Group(index, inner) => {
+                if let Some(i) = index {
+                    self.emit(prog, Inst::Save(2 * i))?;
+                }
+                self.node(prog, inner)?;
+                if let Some(i) = index {
+                    self.emit(prog, Inst::Save(2 * i + 1))?;
+                }
+            }
+            Node::Concat(items) => {
+                for n in items {
+                    self.node(prog, n)?;
+                }
+            }
+            Node::Alt(options) => {
+                let mut ends = Vec::new();
+                for (k, option) in options.iter().enumerate() {
+                    if k + 1 < options.len() {
+                        let split = self.emit(prog, Inst::Split(0, 0))?;
+                        self.node(prog, option)?;
+                        ends.push(self.emit(prog, Inst::Jmp(0))?);
+                        let next = self.here(prog);
+                        self.patch(prog, split, Inst::Split(split + 1, next));
+                    } else {
+                        self.node(prog, option)?;
+                    }
+                }
+                let end = self.here(prog);
+                for j in ends {
+                    self.patch(prog, j, Inst::Jmp(end));
+                }
+            }
+            Node::Repeat {
+                node,
+                min,
+                max,
+                greedy,
+            } => {
+                for _ in 0..*min {
+                    self.node(prog, node)?;
+                }
+                let empty = can_be_empty(node);
+                match max {
+                    None => {
+                        let top = self.emit(prog, Inst::Split(0, 0))?;
+                        let register = self.registers;
+                        if empty {
+                            self.registers += 1;
+                            self.emit(prog, Inst::Mark(register))?;
+                        }
+                        self.node(prog, node)?;
+                        let check = if empty {
+                            Some(self.emit(prog, Inst::Check(register, 0))?)
+                        } else {
+                            None
+                        };
+                        self.emit(prog, Inst::Jmp(top))?;
+                        let out = self.here(prog);
+                        if let Some(at) = check {
+                            self.patch(prog, at, Inst::Check(register, out));
+                        }
+                        self.patch(
+                            prog,
+                            top,
+                            if *greedy {
+                                Inst::Split(top + 1, out)
+                            } else {
+                                Inst::Split(out, top + 1)
+                            },
+                        );
+                    }
+                    Some(max) => {
+                        let mut skips = Vec::new();
+                        for _ in *min..*max {
+                            skips.push(self.emit(prog, Inst::Split(0, 0))?);
+                            self.node(prog, node)?;
+                        }
+                        let out = self.here(prog);
+                        for s in skips {
+                            self.patch(
+                                prog,
+                                s,
+                                if *greedy {
+                                    Inst::Split(s + 1, out)
+                                } else {
+                                    Inst::Split(out, s + 1)
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            Node::Look {
+                ahead,
+                negated,
+                node,
+            } => {
+                self.progs.push(Vec::new());
+                let sub = self.progs.len() - 1;
+                self.node(sub, node)?;
+                self.emit(sub, Inst::Match)?;
+                self.emit(
+                    prog,
+                    Inst::Look {
+                        ahead: *ahead,
+                        negated: *negated,
+                        prog: sub,
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Regex {
+    pub(crate) fn new(source: &str, flags: i64) -> Result<Regex, LangError> {
+        let mut p = Parser {
+            chars: source.chars().collect(),
+            at: 0,
+            groups: 0,
+            names: Vec::new(),
+            flags,
+            source,
+        };
+        let node = p.alternation()?;
+        if p.at < p.chars.len() {
+            return p.fail("unbalanced parenthesis");
+        }
+        let mut c = Compiler {
+            progs: vec![Vec::new()],
+            registers: 0,
+        };
+        c.node(0, &node)?;
+        c.emit(0, Inst::Match)?;
+        let first = first_steps(&c.progs[0]);
+        Ok(Regex {
+            progs: c.progs,
+            groups: p.groups + 1,
+            names: p.names,
+            flags: p.flags,
+            registers: c.registers,
+            first,
+        })
+    }
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn fold(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+impl Class {
+    fn holds(&self, c: char, ignore_case: bool) -> bool {
+        let one = |c: char| {
+            self.items.iter().any(|item| match item {
+                Item::Range(a, b) => *a <= c && c <= *b,
+                Item::Digit(neg) => c.is_ascii_digit() != *neg,
+                Item::Word(neg) => is_word(c) != *neg,
+                Item::Space(neg) => c.is_whitespace() != *neg,
+            })
+        };
+        let found = one(c)
+            || (ignore_case
+                && (one(fold(c)) || c.to_uppercase().next().is_some_and(|u| u != c && one(u))));
+        found != self.negated
+    }
+}
+
+enum Frame {
+    Branch(usize, usize),
+    Save(usize, Option<usize>),
+    Register(usize, usize),
+}
+
+/// One search's state: the text and the places of the groups.
+pub(crate) struct Run<'a> {
+    re: &'a Regex,
+    text: &'a [char],
+    pub caps: Vec<Option<usize>>,
+    registers: Vec<usize>,
+    steps: u64,
+    /// The backtracking stack, kept between searches.
+    spare: Vec<Frame>,
+}
+
+impl<'a> Run<'a> {
+    pub(crate) fn new(re: &'a Regex, text: &'a [char]) -> Run<'a> {
+        Run {
+            re,
+            text,
+            caps: vec![None; 2 * re.groups],
+            registers: vec![usize::MAX; re.registers],
+            steps: 0,
+            spare: Vec::new(),
+        }
+    }
+
+    fn assert(&self, a: Assert, sp: usize) -> bool {
+        let t = self.text;
+        let multi = self.re.flags & MULTILINE != 0;
+        match a {
+            Assert::LineStart => sp == 0 || (multi && t[sp - 1] == '\n'),
+            Assert::LineEnd => {
+                sp == t.len() || (sp + 1 == t.len() && t[sp] == '\n') || (multi && t[sp] == '\n')
+            }
+            Assert::TextStart => sp == 0,
+            Assert::TextEnd => sp == t.len(),
+            Assert::Boundary | Assert::NotBoundary => {
+                let before = sp > 0 && is_word(t[sp - 1]);
+                let after = sp < t.len() && is_word(t[sp]);
+                (before != after) == matches!(a, Assert::Boundary)
+            }
+        }
+    }
+
+    /// Runs program `prog` from `start`: the end of the match, if any. `end` asks for a
+    /// match that ends there; `nonempty` for one that is not empty.
+    fn exec(
+        &mut self,
+        prog: usize,
+        start: usize,
+        end: Option<usize>,
+        nonempty: bool,
+    ) -> Result<Option<usize>, LangError> {
+        let re = self.re;
+        let insts = &re.progs[prog];
+        let text = self.text;
+        let ignore_case = re.flags & IGNORECASE != 0;
+        let dotall = re.flags & DOTALL != 0;
+        let mut stack: Vec<Frame> = std::mem::take(&mut self.spare);
+        stack.clear();
+        let (mut pc, mut sp) = (0usize, start);
+        loop {
+            self.steps += 1;
+            if self.steps > STEP_LIMIT {
+                return Err(err(
+                    "re: the pattern backtracks too long on this text".to_string()
+                ));
+            }
+            let ok = match &insts[pc] {
+                Inst::Char(c) => {
+                    let hit = sp < text.len()
+                        && (text[sp] == *c || (ignore_case && fold(text[sp]) == fold(*c)));
+                    if hit {
+                        sp += 1;
+                        pc += 1;
+                    }
+                    hit
+                }
+                Inst::Any => {
+                    let hit = sp < text.len() && (dotall || text[sp] != '\n');
+                    if hit {
+                        sp += 1;
+                        pc += 1;
+                    }
+                    hit
+                }
+                Inst::Class(class) => {
+                    let hit = sp < text.len() && class.holds(text[sp], ignore_case);
+                    if hit {
+                        sp += 1;
+                        pc += 1;
+                    }
+                    hit
+                }
+                Inst::Assert(a) => {
+                    let hit = self.assert(*a, sp);
+                    pc += 1;
+                    hit
+                }
+                Inst::Split(a, b) => {
+                    stack.push(Frame::Branch(*b, sp));
+                    pc = *a;
+                    true
+                }
+                Inst::Jmp(a) => {
+                    pc = *a;
+                    true
+                }
+                Inst::Save(slot) => {
+                    stack.push(Frame::Save(*slot, self.caps[*slot]));
+                    self.caps[*slot] = Some(sp);
+                    pc += 1;
+                    true
+                }
+                Inst::Mark(r) => {
+                    stack.push(Frame::Register(*r, self.registers[*r]));
+                    self.registers[*r] = sp;
+                    pc += 1;
+                    true
+                }
+                Inst::Check(r, out) => {
+                    pc = if self.registers[*r] == sp {
+                        *out
+                    } else {
+                        pc + 1
+                    };
+                    true
+                }
+                Inst::Backref(g) => match (self.caps[2 * g], self.caps[2 * g + 1]) {
+                    (Some(a), Some(b)) if b >= a => {
+                        let len = b - a;
+                        let hit = sp + len <= text.len()
+                            && (0..len).all(|k| {
+                                let (x, y) = (text[a + k], text[sp + k]);
+                                x == y || (ignore_case && fold(x) == fold(y))
+                            });
+                        if hit {
+                            sp += len;
+                            pc += 1;
+                        }
+                        hit
+                    }
+                    _ => false,
+                },
+                Inst::Look {
+                    ahead,
+                    negated,
+                    prog,
+                } => {
+                    let (ahead, negated, sub) = (*ahead, *negated, *prog);
+                    let saved = self.caps.clone();
+                    let found = if ahead {
+                        self.exec(sub, sp, None, false)?.is_some()
+                    } else {
+                        let mut found = false;
+                        for from in (0..=sp).rev() {
+                            if self.exec(sub, from, Some(sp), false)?.is_some() {
+                                found = true;
+                                break;
+                            }
+                        }
+                        found
+                    };
+                    if negated || !found {
+                        self.caps = saved;
+                    }
+                    pc += 1;
+                    found != negated
+                }
+                Inst::Match => {
+                    let fits = end.is_none_or(|e| e == sp) && !(nonempty && sp == start);
+                    if fits {
+                        stack.clear();
+                        self.spare = stack;
+                        return Ok(Some(sp));
+                    }
+                    false
+                }
+            };
+            if ok {
+                continue;
+            }
+            loop {
+                match stack.pop() {
+                    None => {
+                        self.spare = stack;
+                        return Ok(None);
+                    }
+                    Some(Frame::Branch(p, s)) => {
+                        pc = p;
+                        sp = s;
+                        break;
+                    }
+                    Some(Frame::Save(slot, old)) => self.caps[slot] = old,
+                    Some(Frame::Register(r, old)) => self.registers[r] = old,
+                }
+            }
+        }
+    }
+
+    /// The first match at `from` or after (`anchored`: only at `from`). `nonempty` asks that
+    /// a match at `from` itself be longer than nothing, as after an empty match.
+    pub(crate) fn find(
+        &mut self,
+        from: usize,
+        anchored: bool,
+        whole: bool,
+        nonempty: bool,
+    ) -> Result<bool, LangError> {
+        let last = if anchored { from } else { self.text.len() };
+        let ignore_case = self.re.flags & IGNORECASE != 0;
+        let dotall = self.re.flags & DOTALL != 0;
+        for start in from..=last {
+            if let Some(first) = &self.re.first {
+                let fits = self.text.get(start).is_some_and(|&c| {
+                    first.iter().any(|step| match step {
+                        Inst::Char(x) => c == *x || (ignore_case && fold(c) == fold(*x)),
+                        Inst::Any => dotall || c != '\n',
+                        Inst::Class(class) => class.holds(c, ignore_case),
+                        _ => true,
+                    })
+                });
+                if !fits {
+                    continue;
+                }
+            }
+            // A group set inside a look-ahead is not taken back by the try that fails later.
+            self.caps.iter_mut().for_each(|c| *c = None);
+            let end = whole.then_some(self.text.len());
+            if let Some(stop) = self.exec(0, start, end, nonempty && start == from)? {
+                self.caps[0] = Some(start);
+                self.caps[1] = Some(stop);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<HashMap<(String, i64), Rc<Regex>>> = RefCell::new(HashMap::new());
+}
+
+/// The compiled pattern a value stands for: a text, or what `re.compile` gave.
+pub(crate) fn pattern(value: &Value, flags: &Value) -> Result<Rc<Regex>, LangError> {
+    let mut flags = match flags {
+        Value::Int(f) => *f,
+        Value::Unit => 0,
+        Value::Bool(b) => i64::from(*b),
+        other => {
+            return Err(err(format!(
+                "re: flags must be an Int, found {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    };
+    let source = match value {
+        Value::Str(s) => s.to_string(),
+        Value::Map(m) => match (m.get(COMPILED), m.get("flags")) {
+            (Some(Value::Str(s)), Some(Value::Int(f))) => {
+                flags |= *f;
+                s.to_string()
+            }
+            _ => {
+                return Err(err(
+                    "re: a pattern is a text or what re.compile gives".to_string()
+                ))
+            }
+        },
+        other => {
+            return Err(err(format!(
+                "re: a pattern is a text, found {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    };
+    CACHE.with(|cache| {
+        if let Some(re) = cache.borrow().get(&(source.clone(), flags)) {
+            return Ok(re.clone());
+        }
+        let re = Rc::new(Regex::new(&source, flags)?);
+        let mut cache = cache.borrow_mut();
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache.insert((source, flags), re.clone());
+        Ok(re)
+    })
+}
+
+/// The key of the map `re.compile` gives that holds the pattern.
+pub(crate) const COMPILED: &str = "pattern";
+/// The key of a match's map that marks it as a match.
+const MATCH_MARK: &str = "__re_match__";
+
+fn text_of(v: &Value, what: &str) -> Result<String, LangError> {
+    match v {
+        Value::Str(s) => Ok(s.to_string()),
+        other => Err(err(format!(
+            "re: {what} must be a text, found {}",
+            crate::stdlib::type_name(other)
+        ))),
+    }
+}
+
+fn int_of(v: &Value) -> i64 {
+    match v {
+        Value::Int(n) => *n,
+        _ => 0,
+    }
+}
+
+fn slice(text: &[char], a: usize, b: usize) -> Value {
+    Value::Str(crate::Text::from(text[a..b].iter().collect::<String>()))
+}
+
+/// A match as a map: the text, the place of each group and the names of the groups.
+fn match_value(re: &Regex, text: &[char], caps: &[Option<usize>]) -> Value {
+    let mut d = crate::Dict::new();
+    d.insert(MATCH_MARK, Value::Bool(true));
+    d.insert(
+        "string",
+        Value::Str(crate::Text::from(text.iter().collect::<String>())),
+    );
+    let spans: Vec<Value> = (0..re.groups)
+        .map(|g| match (caps[2 * g], caps[2 * g + 1]) {
+            (Some(a), Some(b)) => Value::list(vec![Value::Int(a as i64), Value::Int(b as i64)]),
+            _ => Value::list(vec![Value::Int(-1), Value::Int(-1)]),
+        })
+        .collect();
+    d.insert("spans", Value::list(spans));
+    let mut names = crate::Dict::new();
+    for (n, i) in &re.names {
+        names.insert(n.as_str(), Value::Int(*i as i64));
+    }
+    d.insert("names", Value::map(names));
+    Value::map(d)
+}
+
+/// Every match in order, as Python's `finditer` finds them: after an empty match the next
+/// must not be empty at the same place.
+fn each_match(
+    re: &Regex,
+    text: &[char],
+    limit: usize,
+    mut found: impl FnMut(&[Option<usize>]) -> Result<(), LangError>,
+) -> Result<(), LangError> {
+    let mut run = Run::new(re, text);
+    let mut pos = 0;
+    let mut nonempty = false;
+    let mut count = 0;
+    while pos <= text.len() && (limit == 0 || count < limit) {
+        if !run.find(pos, false, false, nonempty)? {
+            break;
+        }
+        let (a, b) = (run.caps[0].unwrap_or(0), run.caps[1].unwrap_or(0));
+        found(&run.caps)?;
+        count += 1;
+        nonempty = a == b;
+        pos = b;
+    }
+    Ok(())
+}
+
+fn group_text(text: &[char], caps: &[Option<usize>], g: usize) -> Value {
+    match (caps[2 * g], caps[2 * g + 1]) {
+        (Some(a), Some(b)) => slice(text, a, b),
+        _ => Value::Unit,
+    }
+}
+
+/// `re.search`, `re.match`, `re.fullmatch` (`mode` 0, 1, 2): the match or `None`.
+pub(crate) fn find(p: &Value, s: &Value, flags: &Value, mode: &Value) -> Result<Value, LangError> {
+    let re = pattern(p, flags)?;
+    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let mode = int_of(mode);
+    let mut run = Run::new(&re, &text);
+    if run.find(0, mode != 0, mode == 2, false)? {
+        let caps = run.caps.clone();
+        Ok(match_value(&re, &text, &caps))
+    } else {
+        Ok(Value::Unit)
+    }
+}
+
+/// `re.findall`: the whole matches, or the one group, or lists of the groups.
+pub(crate) fn findall(p: &Value, s: &Value, flags: &Value) -> Result<Value, LangError> {
+    let re = pattern(p, flags)?;
+    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let mut out = Vec::new();
+    each_match(&re, &text, 0, |caps| {
+        let empty = || Value::Str(crate::Text::from(""));
+        out.push(match re.groups {
+            1 => group_text(&text, caps, 0),
+            2 => match group_text(&text, caps, 1) {
+                Value::Unit => empty(),
+                v => v,
+            },
+            n => Value::list(
+                (1..n)
+                    .map(|g| match group_text(&text, caps, g) {
+                        Value::Unit => empty(),
+                        v => v,
+                    })
+                    .collect(),
+            ),
+        });
+        Ok(())
+    })?;
+    Ok(Value::list(out))
+}
+
+/// `re.finditer`: the matches, at most `limit` (0: all).
+pub(crate) fn finditer(
+    p: &Value,
+    s: &Value,
+    flags: &Value,
+    limit: &Value,
+) -> Result<Value, LangError> {
+    let re = pattern(p, flags)?;
+    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let mut out = Vec::new();
+    let limit = usize::try_from(int_of(limit)).unwrap_or(0);
+    each_match(&re, &text, limit, |caps| {
+        out.push(match_value(&re, &text, caps));
+        Ok(())
+    })?;
+    Ok(Value::list(out))
+}
+
+/// What `repl` gives for one match: `\1`, `\g<1>`, `\g<name>` and the plain escapes.
+fn expand(
+    re: &Regex,
+    repl: &str,
+    text: &[char],
+    caps: &[Option<usize>],
+) -> Result<String, LangError> {
+    let mut out = String::new();
+    let r: Vec<char> = repl.chars().collect();
+    let mut i = 0;
+    let group = |g: usize, out: &mut String| -> Result<(), LangError> {
+        if g >= re.groups {
+            return Err(err(format!("re.error: invalid group reference {g}")));
+        }
+        if let Value::Str(s) = group_text(text, caps, g) {
+            out.push_str(&s);
+        }
+        Ok(())
+    };
+    while i < r.len() {
+        let c = r[i];
+        if c != '\\' || i + 1 == r.len() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let e = r[i + 1];
+        i += 2;
+        match e {
+            '0'..='9' => {
+                let mut g = e.to_digit(10).unwrap_or(0) as usize;
+                if i < r.len() && r[i].is_ascii_digit() {
+                    g = g * 10 + r[i].to_digit(10).unwrap_or(0) as usize;
+                    i += 1;
+                }
+                group(g, &mut out)?;
+            }
+            'g' if i < r.len() && r[i] == '<' => {
+                let close = r[i..].iter().position(|&c| c == '>').map(|k| i + k);
+                let Some(close) = close else {
+                    return Err(err("re.error: missing >, unterminated name".to_string()));
+                };
+                let name: String = r[i + 1..close].iter().collect();
+                i = close + 1;
+                let g = match name.parse::<usize>() {
+                    Ok(g) => g,
+                    Err(_) => match re.names.iter().find(|(n, _)| *n == name) {
+                        Some((_, g)) => *g,
+                        None => return Err(err(format!("re: unknown group name '{name}'"))),
+                    },
+                };
+                group(g, &mut out)?;
+            }
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            '\\' => out.push('\\'),
+            e if e.is_ascii_alphabetic() => {
+                return Err(err(format!("re.error: bad escape \\{e}")));
+            }
+            e => {
+                out.push('\\');
+                out.push(e);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `re.sub` with a text to put in place of each match (`subn`: with the count, as a list).
+pub(crate) fn sub(
+    p: &Value,
+    repl: &Value,
+    s: &Value,
+    count: &Value,
+    flags: &Value,
+    with_count: bool,
+) -> Result<Value, LangError> {
+    let re = pattern(p, flags)?;
+    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let limit = usize::try_from(int_of(count)).unwrap_or(0);
+    let mut out = String::new();
+    let mut last = 0;
+    let mut n = 0;
+    match repl {
+        Value::Str(r) => {
+            let r = r.to_string();
+            each_match(&re, &text, limit, |caps| {
+                let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
+                out.extend(&text[last..a]);
+                out.push_str(&expand(&re, &r, &text, caps)?);
+                last = b;
+                n += 1;
+                Ok(())
+            })?;
+        }
+        // The texts for the matches in order, worked out by the program (a function given
+        // as `repl`).
+        Value::List(items) => {
+            let items = items.to_vec();
+            each_match(&re, &text, limit, |caps| {
+                let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
+                out.extend(&text[last..a]);
+                match items.get(n) {
+                    Some(Value::Str(t)) => out.push_str(t),
+                    Some(other) => {
+                        return Err(err(format!(
+                            "re.sub: the function must give a text, gave {}",
+                            crate::stdlib::type_name(other)
+                        )))
+                    }
+                    None => {}
+                }
+                last = b;
+                n += 1;
+                Ok(())
+            })?;
+        }
+        other => {
+            return Err(err(format!(
+                "re.sub: the replacement must be a text or a function, found {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    }
+    out.extend(&text[last..]);
+    let out = Value::Str(crate::Text::from(out));
+    Ok(if with_count {
+        Value::list(vec![out, Value::Int(n as i64)])
+    } else {
+        out
+    })
+}
+
+/// `re.split`: the pieces between the matches, with the groups between them.
+pub(crate) fn split(
+    p: &Value,
+    s: &Value,
+    maxsplit: &Value,
+    flags: &Value,
+) -> Result<Value, LangError> {
+    let re = pattern(p, flags)?;
+    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let limit = usize::try_from(int_of(maxsplit)).unwrap_or(0);
+    let mut out = Vec::new();
+    let mut last = 0;
+    each_match(&re, &text, limit, |caps| {
+        let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
+        out.push(slice(&text, last, a));
+        for g in 1..re.groups {
+            out.push(group_text(&text, caps, g));
+        }
+        last = b;
+        Ok(())
+    })?;
+    out.push(slice(&text, last, text.len()));
+    Ok(Value::list(out))
+}
+
+/// `re.compile`: the pattern and its flags, checked now.
+pub(crate) fn compile(p: &Value, flags: &Value) -> Result<Value, LangError> {
+    let re = pattern(p, flags)?;
+    let mut d = crate::Dict::new();
+    let source = match p {
+        Value::Map(m) => m.get(COMPILED).cloned().unwrap_or(Value::Unit),
+        other => other.clone(),
+    };
+    d.insert(COMPILED, source);
+    d.insert("flags", Value::Int(re.flags));
+    d.insert("groups", Value::Int(re.groups as i64 - 1));
+    Ok(Value::map(d))
+}
+
+/// `re.escape`.
+pub(crate) fn escape(s: &Value) -> Result<Value, LangError> {
+    let text = text_of(s, "the text")?;
+    let mut out = String::new();
+    for c in text.chars() {
+        if "()[]{}?*+-|^$\\.&~# \t\n\r\x0b\x0c".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    Ok(Value::Str(crate::Text::from(out)))
+}
+
+/// A match's map and the place of each of its groups.
+type MatchParts<'a> = (&'a crate::Dict, Vec<(i64, i64)>);
+
+fn as_match(m: &Value) -> Result<MatchParts<'_>, LangError> {
+    let Value::Map(d) = m else {
+        return Err(err(format!(
+            "A match was expected, found {} (did the search find nothing?)",
+            crate::stdlib::type_name(m)
+        )));
+    };
+    if d.get(MATCH_MARK).is_none() {
+        return Err(err("A match was expected, found a Map".to_string()));
+    }
+    let spans = match d.get("spans") {
+        Some(Value::List(l)) => l
+            .to_vec()
+            .iter()
+            .map(|p| match p {
+                Value::List(p) => {
+                    let p = p.to_vec();
+                    (int_of(&p[0]), int_of(&p[1]))
+                }
+                _ => (-1, -1),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok((d, spans))
+}
+
+fn group_index(d: &crate::Dict, spans: &[(i64, i64)], g: &Value) -> Result<usize, LangError> {
+    let i = match g {
+        Value::Int(n) => *n,
+        Value::Str(name) => match d.get("names") {
+            Some(Value::Map(names)) => match names.get(name) {
+                Some(Value::Int(i)) => *i,
+                _ => return Err(err(format!("IndexError: no such group '{name}'"))),
+            },
+            _ => return Err(err(format!("IndexError: no such group '{name}'"))),
+        },
+        other => {
+            return Err(err(format!(
+                "IndexError: a group is an Int or a name, found {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    };
+    if i < 0 || i as usize >= spans.len() {
+        return Err(err("IndexError: no such group".to_string()));
+    }
+    Ok(i as usize)
+}
+
+/// A match's `group`, `groups`, `groupdict`, `start`, `end`, `span`; `args` is the list of
+/// the arguments the method was given.
+pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Value, LangError> {
+    let (d, spans) = as_match(m)?;
+    let text: Vec<char> = match d.get("string") {
+        Some(Value::Str(s)) => s.chars().collect(),
+        _ => Vec::new(),
+    };
+    let args = match args {
+        Value::List(l) => l.to_vec(),
+        _ => Vec::new(),
+    };
+    let text_at = |g: usize| -> Value {
+        let (a, b) = spans[g];
+        if a < 0 {
+            Value::Unit
+        } else {
+            slice(&text, a as usize, b as usize)
+        }
+    };
+    let method = text_of(method, "the method")?;
+    let one = |k: usize| -> Result<usize, LangError> {
+        match args.get(k) {
+            None => Ok(0),
+            Some(g) => group_index(d, &spans, g),
+        }
+    };
+    Ok(match method.as_str() {
+        "group" => {
+            if args.len() <= 1 {
+                text_at(one(0)?)
+            } else {
+                let mut all = Vec::new();
+                for g in &args {
+                    all.push(text_at(group_index(d, &spans, g)?));
+                }
+                Value::list(all)
+            }
+        }
+        "groups" => {
+            let default = args.first().cloned().unwrap_or(Value::Unit);
+            Value::list(
+                (1..spans.len())
+                    .map(|g| match text_at(g) {
+                        Value::Unit => default.clone(),
+                        v => v,
+                    })
+                    .collect(),
+            )
+        }
+        "groupdict" => {
+            let mut out = crate::Dict::new();
+            if let Some(Value::Map(names)) = d.get("names") {
+                let mut pairs: Vec<(String, i64)> = names
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        Value::Int(i) => Some((k.to_string(), *i)),
+                        _ => None,
+                    })
+                    .collect();
+                pairs.sort_by_key(|(_, i)| *i);
+                for (k, i) in pairs {
+                    out.insert(k.as_str(), text_at(i as usize));
+                }
+            }
+            Value::map(out)
+        }
+        "start" => Value::Int(spans[one(0)?].0),
+        "end" => Value::Int(spans[one(0)?].1),
+        "span" => {
+            let (a, b) = spans[one(0)?];
+            Value::list(vec![Value::Int(a), Value::Int(b)])
+        }
+        other => return Err(err(format!("A match has no method `{other}`"))),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(p: &str, s: &str) -> Vec<String> {
+        let v = findall(&Value::Str(p.into()), &Value::Str(s.into()), &Value::Int(0)).unwrap();
+        match v {
+            Value::List(l) => l.to_vec().iter().map(|v| v.to_string()).collect(),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn patterns_find_what_python_finds() {
+        assert_eq!(all(r"\d+", "a1 b22 c333"), ["1", "22", "333"]);
+        assert_eq!(all(r"[a-c]+", "abxcba"), ["ab", "cba"]);
+        assert_eq!(all(r"a.*?b", "aXbaYYb"), ["aXb", "aYYb"]);
+        assert_eq!(all(r"(\w)\1", "aabbcd"), ["a", "b"]);
+        assert_eq!(all(r"(?<=\$)\d+", "cost $12 and $3"), ["12", "3"]);
+        assert_eq!(all(r"\b\w+(?!ing)\b", "sing go"), ["sing", "go"]);
+        assert_eq!(all(r"x*", "ab"), ["", "", ""]);
+        assert_eq!(all(r"a{2,3}", "aaaaaaa"), ["aaa", "aaa"]);
+        assert_eq!(all(r"(?i)HeLLo", "hello HELLO"), ["hello", "HELLO"]);
+        assert_eq!(all(r"(a|b)+c", "ababc"), ["b"]);
+        assert_eq!(all(r"(?:a|bc)*$", "abcbc"), ["abcbc", ""]);
+        assert_eq!(all(r"(a*)*b", "aaab"), [""]);
+    }
+}

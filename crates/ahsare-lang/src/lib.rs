@@ -42,6 +42,7 @@ mod prove;
 mod prove_faults;
 mod prove_report;
 mod prove_solver;
+mod pyre;
 mod pyrt;
 mod repair;
 mod resolve;
@@ -182,6 +183,8 @@ mod v31_tests;
 mod v32_tests;
 #[cfg(test)]
 mod v33_tests;
+#[cfg(test)]
+mod v34_tests;
 #[cfg(test)]
 mod v35_tests;
 #[cfg(test)]

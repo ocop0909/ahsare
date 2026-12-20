@@ -472,7 +472,10 @@ impl<'a> Parser<'a> {
                     self.parse_class(false)?;
                 }
                 TokenKind::At if self.at_decorator() => {
-                    self.parse_decorated()?;
+                    if let Some((made, stmts)) = self.parse_decorated()? {
+                        functions.extend(made);
+                        top_stmts.extend(stmts);
+                    }
                 }
                 TokenKind::Ident(s)
                     if (s == "import" || s == "al")
@@ -1852,33 +1855,247 @@ impl<'a> Parser<'a> {
         matches!(self.peek_kind(), TokenKind::At) && matches!(self.peek_n(1), TokenKind::Ident(_))
     }
 
-    /// `@dataclass` and the class under it. No other decorator is taken.
+    /// `@dataclass` and the class under it, or decorators above a function of the script
+    /// (docs/DESIGN_V34.md): `@cache` / `@lru_cache(..)` keep each result by its arguments,
+    /// any other `@deco` makes the function's name the value `deco(function)`.
     #[inline(never)]
-    fn parse_decorated(&mut self) -> Result<(), LangError> {
-        let line = self.line();
-        self.advance();
-        let mut name = self.expect_ident("the decorator's name")?;
-        while matches!(self.peek_kind(), TokenKind::Dot) {
+    #[allow(clippy::type_complexity)]
+    fn parse_decorated(&mut self) -> Result<Option<(Vec<FnDecl>, Vec<Stmt>)>, LangError> {
+        let first_line = self.line();
+        // Each as its dotted name, its arguments when it has parentheses, and its line.
+        let mut decorators: Vec<(Vec<String>, Option<Vec<Expr>>, usize)> = Vec::new();
+        while self.at_decorator() {
+            let line = self.line();
             self.advance();
-            name = self.expect_ident("the decorator's name")?;
+            let mut path = vec![self.expect_ident("the decorator's name")?];
+            while matches!(self.peek_kind(), TokenKind::Dot) {
+                self.advance();
+                path.push(self.expect_ident("the decorator's name")?);
+            }
+            let args = if matches!(self.peek_kind(), TokenKind::LParen) {
+                self.advance();
+                let args = self.parse_arg_list()?;
+                self.expect_kind(&TokenKind::RParen, ")")?;
+                Some(args)
+            } else {
+                None
+            };
+            self.consume_newline_or_eof()?;
+            self.skip_newlines();
+            decorators.push((path, args, line));
         }
-        if matches!(self.peek_kind(), TokenKind::LParen) {
-            self.advance();
-            self.parse_arg_list()?;
-            self.expect_kind(&TokenKind::RParen, ")")?;
-        }
-        self.consume_newline_or_eof()?;
-        self.skip_newlines();
+        let last = |path: &[String]| path.last().cloned().unwrap_or_default();
         let at_class = matches!(self.peek_kind(), TokenKind::Ident(s) if s == "class");
-        if name != "dataclass" || !at_class {
+        if at_class {
+            if let Some((path, _, line)) =
+                decorators.iter().find(|(p, _, _)| last(p) != "dataclass")
+            {
+                return Err(LangError::ParseError {
+                    line: *line,
+                    msg: format!(
+                        "The decorator `@{}` is not there above a class: `@dataclass` is the only one",
+                        path.join(".")
+                    ),
+                });
+            }
+            self.parse_class(true)?;
+            return Ok(None);
+        }
+        if !matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn)) {
             return Err(LangError::ParseError {
-                line,
-                msg: format!(
-                    "The decorator `@{name}` is not there: `@dataclass` above a `class` is the only one"
-                ),
+                line: first_line,
+                msg: "A decorator stands above a `def` or a `class`".into(),
             });
         }
-        self.parse_class(true)
+        let mut decl = self.parse_fn_decl()?;
+        let name = decl.name.clone();
+        let line = decl.line;
+        let mut made = Vec::new();
+        let mut stmts = Vec::new();
+        // The value the name ends with: the decorators applied from the lowest up.
+        let mut value: Option<Expr> = None;
+        for (path, args, d_line) in decorators.into_iter().rev() {
+            let word = last(&path);
+            let caching = matches!(word.as_str(), "cache" | "lru_cache")
+                && (path.len() == 1 || path[0] == "functools");
+            if caching {
+                if value.is_some() {
+                    return Err(LangError::ParseError {
+                        line: d_line,
+                        msg: format!(
+                            "`@{word}` stands right above the `def` it keeps the results of"
+                        ),
+                    });
+                }
+                stmts.push(Self::cached(&mut decl, line));
+                continue;
+            }
+            if path.len() > 1
+                || matches!(word.as_str(), "staticmethod" | "classmethod" | "property")
+            {
+                return Err(LangError::ParseError {
+                    line: d_line,
+                    msg: format!(
+                        "The decorator `@{}` is not there: `@cache`, `@lru_cache`, a decorator written in the program, and `@dataclass` above a `class` are",
+                        path.join(".")
+                    ),
+                });
+            }
+            let inner = value.take().unwrap_or_else(|| {
+                // The function itself under another name; its own name becomes a value.
+                let hidden = format!("__py_d_{name}");
+                Expr::Var(hidden, line)
+            });
+            let deco = match args {
+                None => Expr::Var(word.clone(), d_line),
+                Some(args) => Expr::Call {
+                    name: word.clone(),
+                    args,
+                    line: d_line,
+                },
+            };
+            value = Some(match deco {
+                Expr::Var(w, l) => Expr::Call {
+                    name: w,
+                    args: vec![inner],
+                    line: l,
+                },
+                made_call => Expr::Call {
+                    name: crate::habit_lift::APPLY.to_string(),
+                    args: vec![made_call, inner],
+                    line: d_line,
+                },
+            });
+        }
+        if let Some(value) = value {
+            let hidden = format!("__py_d_{name}");
+            for sig in &mut self.sigs {
+                if sig.name == name {
+                    sig.name = hidden.clone();
+                }
+            }
+            decl.name = hidden;
+            stmts.push(Stmt::Assign {
+                name: name.clone(),
+                value,
+                line,
+            });
+        }
+        made.push(decl);
+        Ok(Some((made, stmts)))
+    }
+
+    /// `@cache` above `def f(a, b)`: `f` first looks for its arguments `[a, b]` in a map of
+    /// the script and keeps what each `return` gives there. One frame per call, as before.
+    fn cached(decl: &mut FnDecl, line: usize) -> Stmt {
+        let memo = format!("__py_memo_{}", decl.name);
+        let var = |n: &str| Expr::Var(n.to_string(), line);
+        let params: Vec<Expr> = decl.params.iter().map(|p| var(&p.name)).collect();
+        let key = match params.as_slice() {
+            [one] => one.clone(),
+            _ => Expr::ListLit(params.clone(), line),
+        };
+        fn keep(body: Vec<Stmt>, memo: &str) -> Vec<Stmt> {
+            let mut out = Vec::with_capacity(body.len());
+            for s in body {
+                match s {
+                    Stmt::Return { value, line } => {
+                        let var = |n: &str| Expr::Var(n.to_string(), line);
+                        out.push(Stmt::Assign {
+                            name: "__py_value".into(),
+                            value: value.unwrap_or(Expr::UnitLit(line)),
+                            line,
+                        });
+                        out.push(Stmt::IndexAssign {
+                            target: var(memo),
+                            index: var("__py_key"),
+                            op: None,
+                            value: var("__py_value"),
+                            line,
+                        });
+                        out.push(Stmt::Return {
+                            value: Some(var("__py_value")),
+                            line,
+                        });
+                    }
+                    Stmt::If {
+                        cond,
+                        then_body,
+                        else_body,
+                        line,
+                    } => out.push(Stmt::If {
+                        cond,
+                        then_body: keep(then_body, memo),
+                        else_body: keep(else_body, memo),
+                        line,
+                    }),
+                    Stmt::While { cond, body, line } => out.push(Stmt::While {
+                        cond,
+                        body: keep(body, memo),
+                        line,
+                    }),
+                    Stmt::For {
+                        var,
+                        iter,
+                        body,
+                        line,
+                    } => out.push(Stmt::For {
+                        var,
+                        iter,
+                        body: keep(body, memo),
+                        line,
+                    }),
+                    Stmt::Try {
+                        body,
+                        err_name,
+                        handler,
+                        recover_only,
+                        line,
+                    } => out.push(Stmt::Try {
+                        body: keep(body, memo),
+                        err_name,
+                        handler: keep(handler, memo),
+                        recover_only,
+                        line,
+                    }),
+                    other => out.push(other),
+                }
+            }
+            out
+        }
+        let body = std::mem::take(&mut decl.body);
+        let mut all = vec![
+            Stmt::Assign {
+                name: "__py_key".into(),
+                value: key,
+                line,
+            },
+            Stmt::If {
+                cond: Expr::MethodCall {
+                    target: Box::new(var(&memo)),
+                    method: "contains".into(),
+                    args: vec![var("__py_key")],
+                    line,
+                },
+                then_body: vec![Stmt::Return {
+                    value: Some(Expr::Index {
+                        target: Box::new(var(&memo)),
+                        index: Box::new(var("__py_key")),
+                        line,
+                    }),
+                    line,
+                }],
+                else_body: Vec::new(),
+                line,
+            },
+        ];
+        all.extend(keep(body, &memo));
+        decl.body = all;
+        Stmt::Assign {
+            name: memo,
+            value: Expr::MapLit(Vec::new(), line),
+            line,
+        }
     }
 
     /// `class Name:` / `class Name(Base):` with its methods and the names set at its head.
@@ -2603,6 +2820,28 @@ impl<'a> Parser<'a> {
                 },
                 line,
             }]);
+        }
+        // `@functools.wraps(func)` above an inner `def`: it copies the name and the
+        // description of `func`, which nothing here reads (docs/DESIGN_V34.md).
+        if matches!(self.peek_kind(), TokenKind::At) {
+            let wraps = match (self.peek_n(1), self.peek_n(2), self.peek_n(3)) {
+                (TokenKind::Ident(w), TokenKind::LParen, _) if w == "wraps" => true,
+                (TokenKind::Ident(m), TokenKind::Dot, TokenKind::Ident(w))
+                    if m == "functools" && w == "wraps" =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            if wraps {
+                while !matches!(
+                    self.peek_kind(),
+                    TokenKind::Newline | TokenKind::Eof | TokenKind::Dedent
+                ) {
+                    self.advance();
+                }
+                return Ok(Vec::new());
+            }
         }
         // `pass` / `geç` alone on a line does nothing: the body of a block left empty on
         // purpose. Anywhere else the words are ordinary names.

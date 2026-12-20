@@ -705,7 +705,8 @@ pub(crate) fn lift_values(
         Expr::Call { name, .. } if name == crate::habit_calls::APPLY_ALL => applied = true,
         Expr::Var(name, line) if !bound.contains(name.as_str()) => {
             if let Some(params) = declared.get(name.as_str()) {
-                if !name.starts_with("__") {
+                // `__py_d_f`: a decorated function, given to its decorator as a value.
+                if !name.starts_with("__") || name.starts_with("__py_d_") {
                     let defaults = defaults_of(name, sigs)
                         .filter(|d| d.len() == *params)
                         .unwrap_or_else(|| vec![None; *params]);
@@ -1176,6 +1177,24 @@ pub(crate) fn lift_nested(
     for n in nested {
         groups.entry(n.outer_line).or_default().push(n.decl);
     }
+    // What the functions inside a function read of the names around them, so that a
+    // function two levels down finds a name of the outermost one through the middle one.
+    let mut deeper: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    for (outer_line, inner) in groups.iter().rev() {
+        let mut all = BTreeSet::new();
+        for f in inner {
+            let mut f = f.clone();
+            let mut mine: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+            assigned(&f.body, &mut mine);
+            let mut read = BTreeSet::new();
+            names_in(&mut f.body, &mut read, &mut mine);
+            if let Some(more) = deeper.get(&f.line) {
+                read.extend(more.iter().cloned());
+            }
+            all.extend(read.into_iter().filter(|n| !mine.contains(n)));
+        }
+        deeper.entry(*outer_line).or_default().extend(all);
+    }
     for (outer_line, mut inner) in groups {
         let Some(at) = program
             .functions
@@ -1263,6 +1282,9 @@ pub(crate) fn lift_nested(
             assigned(&f.body, &mut mine);
             let mut read = BTreeSet::new();
             names_in(&mut f.body, &mut read, &mut mine);
+            if let Some(more) = deeper.get(&f.line) {
+                read.extend(more.iter().filter(|n| !mine.contains(*n)).cloned());
+            }
             reads.push(read);
             own.push(mine);
         }
