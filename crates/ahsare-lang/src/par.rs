@@ -276,15 +276,14 @@ impl<'a> Effects<'a> {
         stmt_exprs(body, &mut |e| {
             visit(e, &mut |x| match x {
                 Expr::MethodCall { method, .. } if changes_target(method) => found = true,
-                Expr::Call { name, args, .. } => {
+                Expr::Call { name, args, .. }
                     if self
                         .changes
                         .get(name.as_str())
                         .is_some_and(|c| !c.is_empty())
-                        || !self.call_safe(name, args) && !has_effect(name)
-                    {
-                        found = true;
-                    }
+                        || !self.call_safe(name, args) && !has_effect(name) =>
+                {
+                    found = true;
                 }
                 _ => {}
             });
@@ -609,13 +608,14 @@ fn free_names(e: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Rewrites every comprehension that can run on every core, and adds the functions for it.
 #[cfg(test)]
 thread_local! {
     /// What the last `parallelize` on this thread made: comprehensions and loops taken.
     pub(crate) static TAKEN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
+/// Rewrites every comprehension and loop that can run on every core, and adds the functions
+/// for them.
 pub(crate) fn parallelize(program: &mut Program) {
     #[cfg(test)]
     TAKEN.with(|t| t.set((0, 0)));

@@ -3,7 +3,7 @@
 > **Türkçe özet:** Program hiç değiştirilmeden bütün işlemci çekirdeklerinde çalışıyor.
 > - **Yapılan.** Ahsare program yüklenirken hangi fonksiyonların dışarıda hiçbir şeyi değiştirmediğini (ekrana yazmadığını, dosyaya yazmadığını, dışarıdaki bir listeyi ya da değişkeni değiştirmediğini) kendisi buluyor. Böyle bir fonksiyonu çağıran liste üreteci (`[f(x) for x in xs if g(x)]`) bütün çekirdeklere dağıtılıyor. Böyle bir fonksiyonu her turda çağıran `for` döngüsünde çağrılar parça parça önceden, bütün çekirdeklerde hesaplanıyor; döngünün gövdesi yine sırayla, tek çekirdekte çalışıyor. Python yazımında da Ahsare yazımında da geçerli.
 > - **Nasıl.** Çıktı, sırası, sözlüklerin sırası ve hata raporu tek çekirdekteki ile birebir aynı: sonuçlar sıraya göre birleştirilir; bir eleman hata verirse o eleman ana iş parçacığında yeniden çalıştırılır ve tek çekirdekte çıkacak rapor çıkar. Kısa işler iş parçacığı açmaz: ilk elemanlar sırayla çalışır, kalan iş birkaç milisaniyeyi geçecekse dağıtılır. Döngü gövdesi listeleri yerinde değiştiriyorsa daha sıkı kurallar var; `break` ya da `return` olan döngülere dokunulmaz.
-> - **Ölçülen.** 4 çekirdekli makinede, yorumlayıcı, tek çekirdeğe göre: asal sayı üreteci 1,91 s'den 0,61 s'ye (3,1 kat; Python 17,8 s), aynı iş `for` döngüsüyle 1,70 s'den 0,73 s'ye (2,3 kat), Mandelbrot 174 ms'den 53 ms'ye (3,3 kat; Python 4,9 s), 200 dosyada kelime sayma 918 ms'den 456 ms'ye (2 kat; Python 637 ms). Eski ve yeni sürüm binlerce programda aynı çıktıyı veriyor; 2000 rastgele programda üç kipte (tek çekirdek, her zaman paralel, otomatik) 0 fark.
+> - **Ölçülen.** 4 çekirdekli makinede, yorumlayıcı, tek çekirdeğe göre: asal sayı üreteci 1,90 s'den 0,63 s'ye (3 kat; Python 18,0 s), aynı iş `for` döngüsüyle 1,70 s'den 0,81 s'ye (2,1 kat), Mandelbrot 178 ms'den 59 ms'ye (3 kat; Python 5,0 s), 200 dosyada kelime sayma 648 ms'den 276 ms'ye (2,3 kat; Python 560 ms). Eski ve yeni sürüm binlerce programda aynı çıktıyı veriyor; 2000 rastgele programda üç kipte (tek çekirdek, her zaman paralel, otomatik) 0 fark.
 > - **Sınır.** Yalnız yorumlayıcıda çalışır; `ahsare build` ile yapılan program ve tarayıcı hâlâ tek çekirdek. Bir döngü erken biterse önceden hesaplanan birkaç çağrı boşa gitmiş olur (en çok yapılan işin iki katı kadar).
 
 Not released yet: in `main` after 0.4.0-alpha.9.
@@ -68,22 +68,25 @@ Interpreter (`AHSARE_NATIVE=0`), cloud machine with 4 cores, best of 3, millisec
 
 | Program | Python 3.13 | Ahsare, 1 thread | 2 threads | 4 threads | 4 vs 1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| primes.py (comprehension, 3,000,000 numbers) | 17,789 | 1,905 | 1,144 | 613 | 3.1x |
-| primes_loop.py (the same as a `for` loop) | 17,231 | 1,696 | 1,218 | 730 | 2.3x |
-| mandel.py (1200 × 900, comprehension of rows) | 4,912 | 174 | 96 | 53 | 3.3x |
-| mandel_loop.py (rows appended in a loop) | 4,827 | 175 | 95 | 55 | 3.2x |
-| wc.py (200 files counted, then merged) | 637 | 918 | 603 | 456 | 2.0x |
-| wc_loop.py (counted and merged in one loop) | 641 | 884 | 613 | 456 | 1.9x |
-| grid.py (300 × 300 cells) | 433 | 56 | 44 | 29 | 1.9x |
-| primes.ahs (Ahsare, comprehension) | | 1,086 | 761 | 425 | 2.6x |
+| primes.py (comprehension, 3,000,000 numbers) | 17,972 | 1,897 | 1,135 | 627 | 3.0x |
+| primes_loop.py (the same as a `for` loop) | 19,278 | 1,701 | 1,275 | 812 | 2.1x |
+| mandel.py (1200 × 900, comprehension of rows) | 5,009 | 178 | 99 | 59 | 3.0x |
+| mandel_loop.py (rows appended in a loop) | 5,681 | 178 | 96 | 56 | 3.2x |
+| wc.py (200 files counted, then merged) | 560 | 648 | 410 | 276 | 2.3x |
+| wc_loop.py (counted and merged in one loop) | 606 | 666 | 422 | 286 | 2.3x |
+| grid.py (300 × 300 cells) | 443 | 56 | 45 | 29 | 2.0x |
+| primes.ahs (Ahsare, comprehension) | | 1,043 | 701 | 435 | 2.4x |
+| primes_loop.ahs (Ahsare, `for` loop) | | 957 | 955 | 674 | 1.4x |
 
-What is left on one core: building the list of three million numbers and putting the results together (primes), reading and merging the counts (word count), the loop's own body (primes_loop). Python's twins use one core; `multiprocessing` would need the program rewritten.
+`python3 bench/parallel/make_data.py` writes the texts the word counts read; `python3 bench/parallel/time.py target/release/ahsare` makes this table and fails if any output differs from Python's or from one thread's.
+
+What is left on one core: building the list of three million numbers and putting the results together (primes), merging the counts (word count), the loop's own body (the loop forms; in `primes_loop.ahs` the body runs as machine code on one thread and is the larger part). Python's twins use one core; `multiprocessing` would need the program rewritten.
 
 The 24 programs of `bench/loops` (none of their work is independent but one comprehension of 2,000 cheap records) run as before: old/new within 0.95 to 1.04 across interleaved runs, the noise of this machine.
 
 ## Checked
 
-- Old (main `3edb27a`) against new with `AHSARE_PAR_EAGER=1`: 104 repository programs, 3,708 edge programs, 14,928 limit programs and 2,000 random programs, 0 different (one random program runs out of memory in both, with different byte counts).
+- Old (main `f6b9b18`) against new with `AHSARE_PAR_EAGER=1`: 106 repository programs, 3,708 edge programs, 14,928 limit programs and 2,000 random programs, 0 different (one random program runs out of memory in both, with different byte counts).
 - 2,000 random Python programs built for this round (`pargen`: comprehensions and loops over pure, printing, failing, deeply recursive and list-changing functions; bodies that change the list read through another name, append to the list walked, `continue`, `break`, inner loops, `try` around the call) run in three ways: one thread, always parallel, automatic: output, exit code and full error report identical in all 2,000; 984 of them had one or more loops taken.
 - Habit programs the same as Python: 191 of 192 (unchanged), in eager mode too; model programs 22 of 30 (unchanged).
 - `v37_tests.rs`: each test runs with threads forced on (four, eager) and compares against the program with the call made unsafe.
