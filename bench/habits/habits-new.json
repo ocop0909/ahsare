@@ -1,14 +1,24 @@
 {
  "count": {
-  "same": 166,
-  "different": 2,
+  "same": 170,
+  "different": 1,
   "error": 10
  },
  "rows": [
   {
+   "program": "alias_element",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "alias_list",
-   "result": "different",
-   "note": "prints '[[0, 0], [0, 0]]', Python '[[0, 0], [7, 0]]'"
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "alias_object",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "all_reversed",
@@ -377,6 +387,11 @@
   },
   {
    "program": "list_sort_reverse_copy",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "loop_changes_rows",
    "result": "same",
    "note": ""
   },

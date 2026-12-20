@@ -1386,8 +1386,13 @@ pub(crate) fn finish(
         rewriter.shown = false;
         program.functions.push(habit_lift::shown_function(&classes));
     }
-    if !classes.parents.is_empty() {
+    if !classes.parents.is_empty() && !python {
         habit_lift::write_back_loops(program);
+    }
+    if python {
+        habit_lift::write_back_loops(program);
+        let own: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
+        crate::habit_alias::share_elements(program, &own);
     }
     // The functions that find a method by the value it is called on.
     rewriter.plain_methods = true;
