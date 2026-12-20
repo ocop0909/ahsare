@@ -42,8 +42,12 @@ const QUERY_BUDGET: u64 = 40_000;
 /// The same for a function with lines about every element: such a question carries the
 /// rules spelled out at every position read, and takes a few times the work.
 const RULE_QUERY_BUDGET: u64 = 200_000;
-/// Work the solver may spend on one function.
-const UNIT_BUDGET: u64 = 1_500_000;
+/// The question with the pair facts that touch a position made up for the goal (see
+/// `query_smaller`): the one a sort's loop step needs, and the one that can take this much.
+const PAIR_QUERY_BUDGET: u64 = 2_000_000;
+/// Work the solver may spend on one function: a whole insertion sort, in order and with its
+/// elements, takes about this much.
+const UNIT_BUDGET: u64 = 4_000_000;
 /// Statements one function may take to follow (a loop body counts again for every round of
 /// [`Prover::infer`]).
 const STEP_BUDGET: u64 = 40_000;
@@ -85,6 +89,21 @@ enum Sym {
     Rem,
     /// `a == b` on values that are only names: 1 or 0.
     Same,
+    /// How many elements of the list with this id equal the argument.
+    Count(u32),
+}
+
+/// How a list was made from another, for counting its elements (see [`Prover::count`]).
+#[derive(Clone, Debug)]
+enum Step {
+    /// One element stored at the position.
+    Write(u32, Lin),
+    /// One element added at the position (the old length).
+    Push(u32, Lin),
+    /// The element at the position (the last) taken off.
+    Pop(u32, Lin),
+    /// The same elements in another order (`sort`, `reverse`).
+    Same(u32),
 }
 
 /// One thing a path assumes, with the unknowns it speaks of.
@@ -92,6 +111,9 @@ enum Sym {
 struct Fact {
     form: Form,
     vars: Vec<Var>,
+    /// "Equal arguments, equal results" between two applications (see [`Prover::app`]): a
+    /// question is first asked without these.
+    pair: bool,
 }
 
 /// Everything a path assumes, in the order it was learned. Paths that split share what they
@@ -107,11 +129,15 @@ impl Pc {
     }
 
     fn push(&mut self, form: Form) {
+        self.push_kind(form, false);
+    }
+
+    fn push_kind(&mut self, form: Form, pair: bool) {
         let mut vars = Vec::new();
         form.vars(&mut vars);
         vars.sort_unstable();
         vars.dedup();
-        self.0.push(Rc::new(Fact { form, vars }));
+        self.0.push(Rc::new(Fact { form, vars, pair }));
     }
 
     fn extend(&mut self, forms: impl IntoIterator<Item = Form>) {
@@ -144,6 +170,11 @@ impl Pc {
     /// The facts after the first `n`.
     fn suffix(&self, n: usize) -> Vec<Form> {
         self.0[n..].iter().map(|f| f.form.clone()).collect()
+    }
+
+    /// Takes the fact at `at` out, keeping the others as they are.
+    fn remove(&mut self, at: usize) {
+        self.0.remove(at);
     }
 
     /// Takes the facts after the first `n` out.
@@ -229,6 +260,11 @@ enum RuleKind<'p> {
     },
     /// The list `id` of length `len` is in ascending order.
     Sorted { id: u32, len: Lin },
+    /// The lists `a` and `b` hold the same elements, each as many times (`a.sorted ==
+    /// b.sorted`): every value is counted as often in one as in the other. Where it does not
+    /// hold, a value made up for it is counted differently; where it holds, the counts are
+    /// equal at every value counted in either list.
+    Same { a: u32, b: u32 },
 }
 
 /// Most rules one function may meet, positions one path spells them out at, and positions a
@@ -436,6 +472,19 @@ fn sorted_claim<'a>(left: &'a Expr, right: &'a Expr) -> Option<&'a str> {
         _ => None,
     };
     side(left, right).or_else(|| side(right, left))
+}
+
+/// `sorted(a) == sorted(b)` (`a.sorted == b.sorted`), not of the form `xs == xs.sorted`:
+/// the two lists inside.
+fn same_claim<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+    let inner = |e: &'a Expr| match e {
+        Expr::Call { name, args, .. } if name == "sorted" => match args.as_slice() {
+            [x] => Some(x),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some((inner(left)?, inner(right)?))
 }
 
 /// What a block of statements leaves behind.
@@ -879,8 +928,20 @@ pub(crate) struct Prover<'p> {
     /// Lists made from another by one write, push or pop: the list they were made from,
     /// the one position where the two may differ, and the kind of the old elements.
     parents: HashMap<u32, (u32, Lin, Elem)>,
+    /// How each list made by a change came from the one before, for counting.
+    steps: HashMap<u32, Step>,
+    /// A list made where paths met: the name that says which path, and the list of each.
+    merged_from: HashMap<u32, (Var, Vec<(u32, Elem)>)>,
+    count_depth: u32,
+    same_depth: u32,
     /// How many lists back a read is being followed.
     frame_depth: u32,
+    /// How many [`Prover::guarded`] calls are open, and the facts met inside them that hold
+    /// on every path (an element read twice is one value, a rule spelled out at a position):
+    /// they leave the guard when the outermost one closes, so a read made first under an
+    /// `or` still counts where the `or` is not taken.
+    guard_depth: u32,
+    free: Vec<(Form, bool)>,
     /// Above zero while the body of such a statement is being spelled out: reads made
     /// there call for no further spelling out (a body that reads `xs[j + 1]` would walk the
     /// whole list).
@@ -980,7 +1041,13 @@ impl<'p> Prover<'p> {
             witness_of: HashMap::new(),
             from_index: HashMap::new(),
             parents: HashMap::new(),
+            steps: HashMap::new(),
+            merged_from: HashMap::new(),
+            count_depth: 0,
+            same_depth: 0,
             frame_depth: 0,
+            guard_depth: 0,
+            free: Vec::new(),
             rule_depth: 0,
         };
         prover.find_mutators();
@@ -1257,9 +1324,24 @@ impl<'p> Prover<'p> {
                 facts.push(Form::or(parts));
             }
         }
-        st.pc.extend(facts);
+        for f in facts {
+            self.push_free_kind(st, f, true);
+        }
         st.apps.push((sym, args, v));
         v
+    }
+
+    /// Assumes `f`, a fact true on every path: under a guard it waits for the guard to close.
+    fn push_free(&mut self, st: &mut State, f: Form) {
+        self.push_free_kind(st, f, false);
+    }
+
+    fn push_free_kind(&mut self, st: &mut State, f: Form, pair: bool) {
+        if self.guard_depth == 0 {
+            st.pc.push_kind(f, pair);
+        } else {
+            self.free.push((f, pair));
+        }
     }
 
     // ----- goals -----
@@ -1309,24 +1391,34 @@ impl<'p> Prover<'p> {
         let mut buf = Vec::new();
         negated.vars(&mut buf);
         wanted.extend(buf.drain(..));
-        let mut taken = vec![false; pc.len()];
+        // How far each fact is from the goal: 1 for a fact that shares an unknown with it,
+        // 2 for one that shares an unknown with those, and so on (0: not reached).
+        let mut taken = vec![0u32; pc.len()];
+        let mut round = 0;
         loop {
-            let mut grew = false;
+            round += 1;
+            let mut found = Vec::new();
             for (i, fact) in pc.0.iter().enumerate() {
-                if !taken[i] && fact.vars.iter().any(|v| wanted.contains(v)) {
-                    taken[i] = true;
-                    wanted.extend(fact.vars.iter().copied());
-                    grew = true;
+                if taken[i] == 0 && fact.vars.iter().any(|v| wanted.contains(v)) {
+                    taken[i] = round;
+                    found.push(i);
                 }
             }
-            if !grew {
+            if found.is_empty() {
                 break;
             }
+            for i in found {
+                wanted.extend(pc.0[i].vars.iter().copied());
+            }
+        }
+        let budget = self.query_budget().min(self.solver_left);
+        if budget == 0 {
+            return Sat::Unknown;
         }
         let mut forms: Vec<Form> = pc
             .forms()
             .zip(&taken)
-            .filter(|(_, t)| **t)
+            .filter(|(_, t)| **t > 0)
             .map(|(f, _)| f.clone())
             .collect();
         let whole = forms.len() == pc.len();
@@ -1338,6 +1430,7 @@ impl<'p> Prover<'p> {
         let (answer, used) = solve_counting(&forms, budget);
         self.solver_left = self.solver_left.saturating_sub(used.max(1));
         match answer {
+            Sat::Unknown => self.query_smaller(pc, &taken, &negated),
             Sat::Sat(model) if whole => Sat::Sat(model),
             Sat::Sat(_) => {
                 // The rest of the path may rule the model out, or the path may be impossible.
@@ -1350,6 +1443,85 @@ impl<'p> Prover<'p> {
             }
             other => other,
         }
+    }
+
+    /// A question the whole of which was too large for its budget, asked again with less
+    /// (a contradiction among some of the facts is one among all of them).
+    fn query_smaller(&mut self, pc: &Pc, taken: &[u32], negated: &Form) -> Sat {
+        // "Equal positions, equal elements" between every two reads of a list is a choice
+        // the solver has to make for every pair, and few proofs need it: the frames of
+        // writes and the statements spelled out say what elements are. Asked without those
+        // first, a question that does not need them is answered in a fraction of the work.
+        //
+        // Left out too: what is said at the position made up for a statement the path
+        // assumes to hold. That position stands for nothing ("where it does not hold, here"),
+        // and without the pair facts nothing ties it to a position the program reads.
+        if !self.rules.is_empty() && self.solver_left > 0 {
+            let one = |q: Var| {
+                let one = Self::is_one(q);
+                pc.forms().any(|f| match f {
+                    Form::And(parts) => parts.contains(&one),
+                    other => *other == one,
+                })
+            };
+            let idle: HashSet<Var> = self
+                .witness_of
+                .iter()
+                .filter(|(_, q)| one(**q))
+                .map(|(w, _)| *w)
+                .collect();
+            let lean: Vec<Form> =
+                pc.0.iter()
+                    .zip(taken)
+                    .filter(|(f, t)| **t > 0 && !f.pair && !f.vars.iter().any(|v| idle.contains(v)))
+                    .map(|(f, _)| f.form.clone())
+                    .chain(std::iter::once(negated.clone()))
+                    .collect();
+            {
+                let small = self.query_budget().min(self.solver_left);
+                let (answer, used) = solve_counting(&lean, small);
+                self.solver_left = self.solver_left.saturating_sub(used.max(1));
+                if matches!(answer, Sat::Unsat) {
+                    return Sat::Unsat;
+                }
+            }
+            // Then with the pair facts, still without the idle positions: a position made up
+            // for the goal can be one the program read (`k + 1` and `j + 1`), and only a
+            // pair fact says that their elements are then the same.
+            let standing: HashSet<Var> = self
+                .witness_of
+                .keys()
+                .filter(|w| !idle.contains(w))
+                .copied()
+                .collect();
+            if !standing.is_empty() {
+                let mid: Vec<Form> = pc
+                    .0
+                    .iter()
+                    .zip(taken)
+                    .filter(|(f, t)| {
+                        **t > 0
+                            && !f.vars.iter().any(|v| idle.contains(v))
+                            && (!f.pair
+                                || (f.vars.iter().filter(|v| standing.contains(v)).count() == 1
+                                    && !f.vars.iter().any(|v| {
+                                        self.witnesses.contains(v) && !standing.contains(v)
+                                    })))
+                    })
+                    .map(|(f, _)| f.form.clone())
+                    .chain(std::iter::once(negated.clone()))
+                    .collect();
+                if mid.len() > lean.len() {
+                    let small = PAIR_QUERY_BUDGET.min(self.solver_left);
+                    let (answer, used) = solve_counting(&mid, small);
+                    self.solver_left = self.solver_left.saturating_sub(used.max(1));
+                    if matches!(answer, Sat::Unsat) {
+                        return Sat::Unsat;
+                    }
+                }
+            }
+        }
+        Sat::Unknown
     }
 
     /// Whether `goal` follows from what the path knows.
@@ -1626,6 +1798,8 @@ impl<'p> Prover<'p> {
         self.witness_of.clear();
         self.from_index.clear();
         self.parents.clear();
+        self.steps.clear();
+        self.merged_from.clear();
         self.frame_depth = 0;
         self.rule_depth = 0;
     }
@@ -1871,12 +2045,29 @@ impl<'p> Prover<'p> {
                     return vals[0].clone();
                 }
                 let joined = self.fresh_list(merged, elems);
-                if let SVal::List { len: m, .. } = &joined {
+                if let SVal::List {
+                    len: m, id: new, ..
+                } = &joined
+                {
                     for (l, case) in lens.iter().zip(cases.iter_mut()) {
                         if let Some(f) = Form::eq(m, l) {
                             case.push(f);
                         }
                     }
+                    // Which state it came from: the list is that state's list, element for
+                    // element (see `select` and `count`).
+                    let which = self.fresh();
+                    let mut from = Vec::new();
+                    for (i, (v, case)) in vals.iter().zip(cases.iter_mut()).enumerate() {
+                        if let SVal::List { id, elem, .. } = v {
+                            case.push(Form::Eq(Lin {
+                                terms: vec![(which, 1)],
+                                k: -(i as i128),
+                            }));
+                            from.push((*id, *elem));
+                        }
+                    }
+                    self.merged_from.insert(*new, (which, from));
                 }
                 joined
             }
@@ -2175,6 +2366,7 @@ impl<'p> Prover<'p> {
             _ => Elem::Any,
         };
         self.parents.insert(new_id, (id, at.clone(), elem));
+        self.steps.insert(new_id, Step::Write(id, at.clone()));
         let slot = self.app(st, Sym::Sel(new_id), vec![at]);
         self.tie(st, slot, &val, new_elem);
         st.vars.insert(
@@ -2252,9 +2444,36 @@ impl<'p> Prover<'p> {
                     self.frame_depth -= 1;
                     if let (Some(before), Some(there)) = (before, Form::eq(at, &changed)) {
                         if let Some(same) = Form::eq(&Lin::var(v), &before) {
-                            st.pc.push(Form::or(vec![there, same]));
+                            self.push_free(st, Form::or(vec![there.clone(), same]));
+                        }
+                        // At the place of the change it is what was written there: kept
+                        // with the frame, where a question asked without the "equal
+                        // positions, equal elements" facts still sees it.
+                        let slot = self.app(st, Sym::Sel(id), vec![changed.clone()]);
+                        if let Some(written) = Form::eq(&Lin::var(v), &Lin::var(slot)) {
+                            self.push_free(st, Form::or(vec![there.not(), written]));
                         }
                     }
+                }
+            }
+            if let Some((which, from)) = self.merged_from.get(&id).cloned() {
+                if self.frame_depth < 6 {
+                    self.frame_depth += 1;
+                    for (i, (list, kind)) in from.into_iter().enumerate() {
+                        let before = match self.select(st, list, kind, at) {
+                            SVal::Int(l) => Some(l),
+                            SVal::Opaque(c) => Some(Lin::var(c)),
+                            _ => None,
+                        };
+                        if let Some(same) = before.and_then(|b| Form::eq(&Lin::var(v), &b)) {
+                            let other = Form::Ne(Lin {
+                                terms: vec![(which, 1)],
+                                k: -(i as i128),
+                            });
+                            self.push_free(st, Form::or(vec![other, same]));
+                        }
+                    }
+                    self.frame_depth -= 1;
                 }
             }
             if self.rule_depth == 0 && !st.rules.is_empty() {
@@ -2311,7 +2530,7 @@ impl<'p> Prover<'p> {
                         self.in_order(r, &other, at, st);
                     }
                 }
-                RuleKind::Sorted { .. } => {}
+                RuleKind::Sorted { .. } | RuleKind::Same { .. } => {}
             }
         }
     }
@@ -2384,9 +2603,7 @@ impl<'p> Prover<'p> {
             let n = st.pc.len();
             st.pc.push(inside.clone());
             let holds = read(self, st);
-            let extras = st.pc.split_off(n + 1);
-            st.pc.pop();
-            st.pc.extend(extras);
+            st.pc.remove(n);
             let mut side = std::mem::replace(&mut self.side, outer).unwrap_or_default();
             side.extend(self.side_range.split_off(range_from));
             (holds, Form::or(vec![inside.not(), Form::and(side)]))
@@ -2436,15 +2653,17 @@ impl<'p> Prover<'p> {
         };
         let (q, readable) = (self.rules[r].q, self.rules[r].readable);
         // Where the path has assumed the rule, its instances need no "if the rule holds".
-        let unless = |st: &State, q: Var| match Self::known_one(st, q) {
+        // Under a guard the instance is kept for every path, so it keeps its "if".
+        let free = self.guard_depth > 0;
+        let unless = |st: &State, q: Var| match !free && Self::known_one(st, q) {
             true => Form::False,
             false => Self::is_one(q).not(),
         };
         let fact = Form::or(vec![unless(st, q), inside.not(), holds]);
-        st.pc.push(fact);
+        self.push_free(st, fact);
         if let Some(readable) = readable {
             let fact = Form::or(vec![unless(st, readable), side]);
-            st.pc.push(fact);
+            self.push_free(st, fact);
         }
     }
 
@@ -2476,17 +2695,12 @@ impl<'p> Prover<'p> {
         );
         if let (Some(first), Some(order), Some(last), Some(elements)) = parts {
             let q = self.rules[r].q;
-            let unless = match Self::known_one(st, q) {
+            let unless = match self.guard_depth == 0 && Self::known_one(st, q) {
                 true => Form::False,
                 false => Self::is_one(q).not(),
             };
-            st.pc.push(Form::or(vec![
-                unless,
-                first.not(),
-                order.not(),
-                last.not(),
-                elements,
-            ]));
+            let fact = Form::or(vec![unless, first.not(), order.not(), last.not(), elements]);
+            self.push_free(st, fact);
         }
     }
 
@@ -2714,7 +2928,372 @@ impl<'p> Prover<'p> {
         Some(SVal::Bool(Self::is_one(q)))
     }
 
+    // ----- counting elements -----
+
+    /// How many elements of the list `id` equal `v`. A list made from another by one
+    /// change counts as the other, give or take the element written, added or taken off, and
+    /// the statements "same elements" that the path has met about the list are spelled out
+    /// at `v`.
+    fn count(&mut self, st: &mut State, id: u32, elem: Elem, v: &Lin) -> Lin {
+        let known = st.apps.len();
+        let c = self.app(st, Sym::Count(id), vec![v.clone()]);
+        if st.apps.len() == known {
+            return Lin::var(c);
+        }
+        if let Some(f) = Form::le(&Lin::konst(0), &Lin::var(c)) {
+            self.push_free(st, f);
+        }
+        if self.count_depth < 12 {
+            self.count_depth += 1;
+            if let Some((which, from)) = self.merged_from.get(&id).cloned() {
+                for (i, (list, _)) in from.into_iter().enumerate() {
+                    let before = self.count(st, list, elem, v);
+                    if let Some(same) = Form::eq(&Lin::var(c), &before) {
+                        let other = Form::Ne(Lin {
+                            terms: vec![(which, 1)],
+                            k: -(i as i128),
+                        });
+                        self.push_free(st, Form::or(vec![other, same]));
+                    }
+                }
+            }
+            if let Some(step) = self.steps.get(&id).cloned() {
+                let (old, gone, added) = match step {
+                    Step::Write(old, at) => (old, Some((old, at.clone())), Some((id, at))),
+                    Step::Push(old, at) => (old, None, Some((id, at))),
+                    Step::Pop(old, at) => (old, Some((old, at)), None),
+                    Step::Same(old) => (old, None, None),
+                };
+                let before = self.count(st, old, elem, v);
+                let mut sum = before;
+                let mut ok = true;
+                for (sign, part) in [(-1, gone), (1, added)] {
+                    let Some((list, at)) = part else {
+                        continue;
+                    };
+                    let e = self.equals(st, list, elem, &at, v);
+                    match sum.add_scaled(&Lin::var(e), sign) {
+                        Some(next) => sum = next,
+                        None => ok = false,
+                    }
+                }
+                if ok {
+                    if let Some(f) = Form::eq(&Lin::var(c), &sum) {
+                        self.push_free(st, f);
+                    }
+                }
+            }
+            // Statements about this list are spelled out at the value.
+            for r in st.rules.clone() {
+                if let RuleKind::Same { a, b } = self.rules[r].kind {
+                    if a == id || b == id {
+                        self.spell_same(r, v, elem, st);
+                    }
+                }
+            }
+            self.count_depth -= 1;
+        }
+        Lin::var(c)
+    }
+
+    /// A 0-or-1 name that is 1 exactly where the element at `at` of the list `id` is `v`.
+    fn equals(&mut self, st: &mut State, id: u32, elem: Elem, at: &Lin, v: &Lin) -> Var {
+        let x = match self.select(st, id, elem, at) {
+            SVal::Int(l) => l,
+            SVal::Opaque(c) => Lin::var(c),
+            _ => Lin::var(self.fresh()),
+        };
+        let e = self.fresh();
+        Self::zero_or_one_free(self, st, e);
+        if let Some(d) = x.sub(v) {
+            self.push_free(st, Form::or(vec![Form::Ne(d.clone()), Self::is_one(e)]));
+            self.push_free(st, Form::or(vec![Form::Eq(d), Form::Eq(Lin::var(e))]));
+        }
+        e
+    }
+
+    /// [`Prover::zero_or_one`], kept for every path.
+    fn zero_or_one_free(&mut self, st: &mut State, v: Var) {
+        let low = Form::Le(Lin {
+            terms: vec![(v, -1)],
+            k: 0,
+        });
+        let high = Form::Le(Lin {
+            terms: vec![(v, 1)],
+            k: -1,
+        });
+        self.push_free(st, low);
+        self.push_free(st, high);
+    }
+
+    /// The "same elements" rule `r` at the value `v`: where it holds, both lists count `v`
+    /// as often.
+    fn spell_same(&mut self, r: usize, v: &Lin, elem: Elem, st: &mut State) {
+        let RuleKind::Same { a, b } = self.rules[r].kind else {
+            return;
+        };
+        if st.insts.len() >= MAX_INSTANCES
+            || st.insts.iter().any(|(rule, at, _)| *rule == r && at == v)
+        {
+            return;
+        }
+        st.insts.push((r, v.clone(), None));
+        let (ca, cb) = (self.count(st, a, elem, v), self.count(st, b, elem, v));
+        let q = self.rules[r].q;
+        let unless = match self.guard_depth == 0 && Self::known_one(st, q) {
+            true => Form::False,
+            false => Self::is_one(q).not(),
+        };
+        if let Some(same) = Form::eq(&ca, &cb) {
+            self.push_free(st, Form::or(vec![unless, same]));
+        }
+    }
+
+    /// `a.sorted == b.sorted` in a line, for two lists: the 0-or-1 name that says whether
+    /// they hold the same elements.
+    fn same_elements(&mut self, a: &SVal, b: &SVal, st: &mut State) -> Option<SVal> {
+        let (
+            SVal::List {
+                id: a, elem: ea, ..
+            },
+            SVal::List {
+                id: b, elem: eb, ..
+            },
+        ) = (a, b)
+        else {
+            return None;
+        };
+        let (a, b) = (*a, *b);
+        if a == b {
+            return Some(SVal::Bool(Form::True));
+        }
+        if self.rules.len() >= MAX_RULES {
+            return None;
+        }
+        let elem = if *ea == Elem::Int && *eb == Elem::Int {
+            Elem::Int
+        } else {
+            Elem::Any
+        };
+        if let Some(r) = st.rules.iter().copied().find(|r| {
+            matches!(self.rules[*r].kind, RuleKind::Same { a: x, b: y } if (x, y) == (a, b) || (x, y) == (b, a))
+        }) {
+            return Some(SVal::Bool(Self::is_one(self.rules[r].q)));
+        }
+        let q = self.fresh();
+        Self::zero_or_one(st, q);
+        let r = self.rules.len();
+        self.rules.push(Rule {
+            q,
+            readable: None,
+            kind: RuleKind::Same { a, b },
+            watch: Vec::new(),
+        });
+        // Where it does not hold, some value is counted differently.
+        let w = self.fresh();
+        self.witness_of.insert(w, q);
+        let wl = Lin::var(w);
+        if elem == Elem::Int {
+            self.assume_range(st, &wl);
+        }
+        let (ca, cb) = (self.count(st, a, elem, &wl), self.count(st, b, elem, &wl));
+        if let Some(diff) = ca.sub(&cb) {
+            st.pc.push(Form::or(vec![Self::is_one(q), Form::Ne(diff)]));
+        }
+        // Where it holds, the counts agree at every value counted in either list so far.
+        let values: Vec<Lin> = st
+            .apps
+            .iter()
+            .filter(|(s, _, _)| matches!(s, Sym::Count(x) if *x == a || *x == b))
+            .filter_map(|(_, args, _)| args.first().cloned())
+            .filter(|v| *v != wl)
+            .take(RULE_BACKLOG)
+            .collect();
+        st.rules.push(r);
+        self.spell_same(r, &wl, elem, st);
+        for v in values {
+            self.spell_same(r, &v, elem, st);
+        }
+        Some(SVal::Bool(Self::is_one(q)))
+    }
+
     // ----- loops -----
+
+    /// The lists among `changes` that every pass of the loop leaves with the elements they
+    /// had before the loop, each as many times (a sort that only swaps): found the way the
+    /// other loop facts are, by assuming it at the head of a pass and asking at its end,
+    /// dropping what is not kept, until what is left is kept. Only lists the body changes by
+    /// storing at an index are tried.
+    #[allow(clippy::too_many_arguments)]
+    fn same_kept(
+        &mut self,
+        kind: &LoopKind<'p>,
+        body: &'p [Stmt],
+        st: &State,
+        changes: &[String],
+        first: Option<&Lin>,
+        invariants: &[Line<'p>],
+        found: &[Cand],
+        none_yet: &[&'p Expr],
+    ) -> Vec<String> {
+        let mut cands: Vec<String> = changes
+            .iter()
+            .filter(|n| matches!(st.vars.get(*n), Some(SVal::List { .. })))
+            .filter(|n| self.stores_only(body, n))
+            .take(2)
+            .cloned()
+            .collect();
+        if cands.is_empty() || self.same_depth > 1 || self.rules.len() + 8 >= MAX_RULES {
+            return Vec::new();
+        }
+        self.same_depth += 1;
+        let rules = self.rules.len();
+        let mut result = Vec::new();
+        for _ in 0..3 {
+            let (mut head, counter) = self.loop_head(kind, st, changes, first);
+            for c in found {
+                if let Some(f) = self.instantiate(c, &head) {
+                    head.pc.push(f);
+                }
+            }
+            for c in none_yet {
+                if let Some(f) = self.none_so_far(kind, c, &mut head) {
+                    head.pc.push(f);
+                }
+            }
+            self.quiet += 1;
+            let guard = Self::in_pass(kind, counter.as_ref());
+            for l in invariants {
+                let c = self.invariant_at(kind, l, &mut head, guard.as_ref());
+                head.pc.push(c);
+            }
+            for n in &cands {
+                if let (Some(h), Some(p)) = (head.vars.get(n).cloned(), st.vars.get(n).cloned()) {
+                    if let Some(SVal::Bool(f)) = self.same_elements(&h, &p, &mut head) {
+                        head.pc.push(f);
+                    }
+                }
+            }
+            let mut pass = head;
+            match kind {
+                LoopKind::While { cond } => {
+                    let c = self.cond(cond, &mut pass);
+                    pass.pc.push(c);
+                }
+                _ => {
+                    if let Some(more) = Self::in_pass(kind, counter.as_ref()) {
+                        pass.pc.push(more);
+                    }
+                }
+            }
+            let o = self.block(body, pass);
+            self.quiet -= 1;
+            let mut ends = o.normal;
+            ends.extend(o.continues);
+            let mut kept = Vec::new();
+            for n in &cands {
+                let mut all = true;
+                for end in &mut ends {
+                    let held = match (end.vars.get(n).cloned(), st.vars.get(n).cloned()) {
+                        (Some(e), Some(p)) => match self.same_elements(&e, &p, end) {
+                            Some(SVal::Bool(f)) => self.holds(end, &f),
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if !held {
+                        all = false;
+                        break;
+                    }
+                }
+                if all {
+                    kept.push(n.clone());
+                }
+            }
+            if kept.len() == cands.len() {
+                result = kept;
+                break;
+            }
+            cands = kept;
+            if cands.is_empty() {
+                break;
+            }
+        }
+        // What the trial passes made up is of no use to the passes that count.
+        self.rules.truncate(rules);
+        self.same_depth -= 1;
+        result
+    }
+
+    /// Whether everything `body` does to the list `name` is to store at an index: no
+    /// assignment to the name, no method that changes it, no call that is given it.
+    fn stores_only(&self, body: &[Stmt], name: &str) -> bool {
+        let mut whole = HashSet::new();
+        assigned(body, &mut whole);
+        if whole.contains(name) {
+            return false;
+        }
+        fn walk(me: &Prover<'_>, stmts: &[Stmt], name: &str, stores: &mut bool) -> bool {
+            for s in stmts {
+                let mut other = HashSet::new();
+                match s {
+                    Stmt::IndexAssign {
+                        target,
+                        index,
+                        value,
+                        ..
+                    } => {
+                        if matches!(target, Expr::Var(n, _) if n == name) {
+                            *stores = true;
+                        } else if root_name(target) == Some(name) {
+                            return false;
+                        }
+                        me.changed_in_expr(index, &mut other);
+                        me.changed_in_expr(value, &mut other);
+                    }
+                    Stmt::If {
+                        cond,
+                        then_body,
+                        else_body,
+                        ..
+                    } => {
+                        me.changed_in_expr(cond, &mut other);
+                        if !walk(me, then_body, name, stores) || !walk(me, else_body, name, stores)
+                        {
+                            return false;
+                        }
+                    }
+                    Stmt::While { cond, body, .. } => {
+                        me.changed_in_expr(cond, &mut other);
+                        if !walk(me, body, name, stores) {
+                            return false;
+                        }
+                    }
+                    Stmt::For { iter, body, .. } => {
+                        me.changed_in_expr(iter, &mut other);
+                        if !walk(me, body, name, stores) {
+                            return false;
+                        }
+                    }
+                    Stmt::Let { value, .. }
+                    | Stmt::Assign { value, .. }
+                    | Stmt::CompoundAssign { value, .. } => me.changed_in_expr(value, &mut other),
+                    Stmt::Expr { expr, .. } => me.changed_in_expr(expr, &mut other),
+                    Stmt::Return { value: Some(v), .. } => me.changed_in_expr(v, &mut other),
+                    Stmt::Return { value: None, .. }
+                    | Stmt::Break { .. }
+                    | Stmt::Continue { .. } => {}
+                    _ => return false,
+                }
+                if other.contains(name) {
+                    return false;
+                }
+            }
+            true
+        }
+        let mut stores = false;
+        walk(self, body, name, &mut stores) && stores
+    }
 
     /// Names of the enclosing function that the statements may change.
     fn loop_changes(&self, body: &'p [Stmt], st: &State) -> Vec<String> {
@@ -2846,6 +3425,17 @@ impl<'p> Prover<'p> {
         }
         // 2. Facts the loop keeps without being told.
         let (found, none_yet) = self.infer(&kind, body, &st, &changes, first.as_ref(), &invariants);
+        // 2b. Lists the loop only stores elements in that keep the elements they had.
+        let same = self.same_kept(
+            &kind,
+            body,
+            &st,
+            &changes,
+            first.as_ref(),
+            &invariants,
+            &found,
+            &none_yet,
+        );
         // 3. The head of some pass: what the loop changes is unknown, the facts hold.
         let before: HashMap<String, SVal> = st.vars.clone();
         let (mut head, counter) = self.loop_head(&kind, &st, &changes, first.as_ref());
@@ -2866,6 +3456,13 @@ impl<'p> Prover<'p> {
         for l in &invariants {
             let c = self.invariant_at(&kind, l, &mut head, guard.as_ref());
             head.pc.push(c);
+        }
+        for n in &same {
+            if let (Some(h), Some(p)) = (head.vars.get(n).cloned(), before.get(n).cloned()) {
+                if let Some(SVal::Bool(f)) = self.same_elements(&h, &p, &mut head) {
+                    head.pc.push(f);
+                }
+            }
         }
         self.quiet -= 1;
         // 4. The loop ends here...
@@ -3567,11 +4164,18 @@ impl<'p> Prover<'p> {
         let side_from = self.side.as_ref().map(Vec::len);
         let range_from = self.side_range.len();
         let catch_from = self.catches.last().map(|c| c.fails.len());
+        self.guard_depth += 1;
         let result = inner(self, st);
+        self.guard_depth -= 1;
         let extras = st.pc.split_off(n + 1);
         st.pc.pop();
         if !extras.is_empty() {
             st.pc.push(Form::or(vec![guard.not(), Form::and(extras)]));
+        }
+        if self.guard_depth == 0 {
+            for (f, pair) in std::mem::take(&mut self.free) {
+                st.pc.push_kind(f, pair);
+            }
         }
         // A side condition met under the guard is owed only where the guard holds, and a
         // failure met under it happens only there.
@@ -3659,6 +4263,13 @@ impl<'p> Prover<'p> {
                         sorted_claim(left, right).and_then(|name| self.sorted(name, st))
                     {
                         return claim;
+                    }
+                    if let Some((a, b)) = same_claim(left, right) {
+                        let (a, b) = (self.eval(a, st), self.eval(b, st));
+                        if let Some(claim) = self.same_elements(&a, &b, st) {
+                            return claim;
+                        }
+                        let _ = (a, b);
                     }
                 }
                 let l = self.eval(left, st);
@@ -4320,6 +4931,12 @@ impl<'p> Prover<'p> {
                 st.vars = now;
                 return v;
             }
+            // `xs.copy()` (the helper the reader writes it as): of a list, the same list.
+            ("__py_copy", [x @ Expr::Var(n, _)])
+                if matches!(st.vars.get(n), Some(SVal::List { .. })) =>
+            {
+                return self.eval(x, st);
+            }
             ("len", [x]) if !user => {
                 return match self.eval(x, st) {
                     SVal::List { len, .. } => SVal::Int(len),
@@ -4723,6 +5340,8 @@ impl<'p> Prover<'p> {
             };
         };
         match method {
+            // A copy holds the same elements: as a value it is the same list.
+            "copy" if vals.is_empty() => SVal::List { id, len, elem },
             "push" | "append" => {
                 let new_elem = match (vals.first(), elem) {
                     (Some(SVal::Int(_)), Elem::Int) => Elem::Int,
@@ -4751,6 +5370,7 @@ impl<'p> Prover<'p> {
                     }
                 }
                 self.parents.insert(new_id, (id, len.clone(), elem));
+                self.steps.insert(new_id, Step::Push(id, len.clone()));
                 let slot = self.app(st, Sym::Sel(new_id), vec![len.clone()]);
                 if let Some(v) = vals.first() {
                     self.tie(st, slot, v, new_elem);
@@ -4777,7 +5397,8 @@ impl<'p> Prover<'p> {
                 self.set_list(st, name, last.clone(), elem);
                 if let (Some(SVal::List { id: shorter, .. }), Some(at)) = (st.vars.get(name), last)
                 {
-                    self.parents.insert(*shorter, (id, at, elem));
+                    self.parents.insert(*shorter, (id, at.clone(), elem));
+                    self.steps.insert(*shorter, Step::Pop(id, at));
                 }
                 v
             }
@@ -4797,6 +5418,9 @@ impl<'p> Prover<'p> {
             }
             "sort" | "reverse" => {
                 self.set_list(st, name, Some(len), elem);
+                if let Some(SVal::List { id: new, .. }) = st.vars.get(name) {
+                    self.steps.insert(*new, Step::Same(id));
+                }
                 self.fresh_opaque()
             }
             "insert" => {

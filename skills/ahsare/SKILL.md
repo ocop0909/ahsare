@@ -74,7 +74,7 @@ largest([3, 9, 4])
 
 `ahsare prove --json` gives the same as one record; the exit status is 0 exactly when nothing failed.
 
-A line may speak of every element of a list of whole numbers, in ordinary expressions: `all([x != t for x in xs])`, `all([xs[j] < t for j in 0..lo])`, `any([x == t for x in xs])`, `xs == xs.sorted`. A `for x in xs:` search that returns or breaks on `if cond:` needs no loop line: that no element passed met `cond` is found for you. Otherwise say it of the part already passed, with a counter: `for i in 0..len(xs):` and `invariant all([xs[j] != t for j in 0..i])`.
+A line may speak of every element of a list of whole numbers, in ordinary expressions: `all([x != t for x in xs])`, `all([xs[j] < t for j in 0..lo])`, `any([x == t for x in xs])`, `xs == xs.sorted`. A `for x in xs:` search that returns or breaks on `if cond:` needs no loop line: that no element passed met `cond` is found for you. Otherwise say it of the part already passed, with a counter: `for i in 0..len(xs):` and `invariant all([xs[j] != t for j in 0..i])`. `a.sorted == b.sorted` says two lists hold the same elements: a sort says `ensures xs == xs.sorted` and `ensures xs.sorted == old(xs).sorted`, and that its swapping loops keep the elements is found for you.
 
 Simple loop facts are found for you: a counter stays in its range, a count stays below the number of elements passed, a list keeps its length or grows with the counter. Write an `invariant` line for the idea of the loop (`total * 2 == i * (i + 1)`), not for those. More patterns: `references/proving.md`. Errors and their fixes: `references/errors.md`.
 

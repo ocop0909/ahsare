@@ -188,7 +188,7 @@ impl Form {
     pub fn and(parts: Vec<Form>) -> Form {
         let mut out = Vec::with_capacity(parts.len());
         for p in parts {
-            match p {
+            match p.settled() {
                 Form::True => {}
                 Form::False => return Form::False,
                 Form::And(inner) => out.extend(inner),
@@ -205,7 +205,7 @@ impl Form {
     pub fn or(parts: Vec<Form>) -> Form {
         let mut out = Vec::with_capacity(parts.len());
         for p in parts {
-            match p {
+            match p.settled() {
                 Form::False => {}
                 Form::True => return Form::True,
                 Form::Or(inner) => out.extend(inner),
@@ -216,6 +216,23 @@ impl Form {
             0 => Form::False,
             1 => out.pop().unwrap_or(Form::False),
             _ => Form::Or(out),
+        }
+    }
+
+    /// An atom with no unknown in it, as `True` or `False` (`2 != 0` is `True`); anything
+    /// else as it is. A fact such as "the positions differ by 1, or the elements are equal"
+    /// is then no choice for the solver to make.
+    fn settled(self) -> Form {
+        let value = match &self {
+            Form::Le(l) => l.as_const().map(|k| k <= 0),
+            Form::Eq(l) => l.as_const().map(|k| k == 0),
+            Form::Ne(l) => l.as_const().map(|k| k != 0),
+            _ => None,
+        };
+        match value {
+            Some(true) => Form::True,
+            Some(false) => Form::False,
+            None => self,
         }
     }
 
@@ -363,7 +380,7 @@ pub(crate) fn solve_counting(forms: &[Form], budget: u64) -> (Sat, u64) {
         left: budget,
         rank: ranks(forms),
     };
-    let answer = split(forms.to_vec(), Vec::new(), Vec::new(), &mut work);
+    let answer = split(two_valued(forms), Vec::new(), Vec::new(), &mut work);
     let used = budget - work.left;
     if let Sat::Sat(model) = &answer {
         // The one place a wrong model could turn into a wrong claim: check it.
@@ -375,6 +392,50 @@ pub(crate) fn solve_counting(forms: &[Form], budget: u64) -> (Sat, u64) {
         }
     }
     (answer, used)
+}
+
+/// `forms` with every `v != 1` and `v != 0` written `v <= 0` and `v >= 1` where the formulas
+/// themselves hold `v` between 0 and 1 (the names that say whether a statement holds). A
+/// `!=` is a choice of two for the solver, one side of which is impossible here; with
+/// statements about every element, those choices were most of the work of a question.
+fn two_valued(forms: &[Form]) -> Vec<Form> {
+    let mut low = std::collections::HashSet::new();
+    let mut high = std::collections::HashSet::new();
+    for f in forms {
+        if let Form::Le(l) = f {
+            match (l.terms.as_slice(), l.k) {
+                ([(v, -1)], 0) => {
+                    low.insert(*v);
+                }
+                ([(v, 1)], -1) => {
+                    high.insert(*v);
+                }
+                _ => {}
+            }
+        }
+    }
+    let binary: std::collections::HashSet<Var> = low.intersection(&high).copied().collect();
+    if binary.is_empty() {
+        return forms.to_vec();
+    }
+    fn rewrite(f: &Form, binary: &std::collections::HashSet<Var>) -> Form {
+        match f {
+            Form::Ne(l) => match (l.terms.as_slice(), l.k) {
+                // v - 1 != 0 (or 1 - v != 0): v <= 0.
+                ([(v, 1)], -1) | ([(v, -1)], 1) if binary.contains(v) => Form::Le(Lin::var(*v)),
+                // v != 0: 1 - v <= 0.
+                ([(v, c)], 0) if c.abs() == 1 && binary.contains(v) => Form::Le(Lin {
+                    terms: vec![(*v, -1)],
+                    k: 1,
+                }),
+                _ => f.clone(),
+            },
+            Form::And(parts) => Form::And(parts.iter().map(|p| rewrite(p, binary)).collect()),
+            Form::Or(parts) => Form::Or(parts.iter().map(|p| rewrite(p, binary)).collect()),
+            other => other.clone(),
+        }
+    }
+    forms.iter().map(|f| rewrite(f, &binary)).collect()
 }
 
 /// How far every unknown is from the last formula of `forms`, counted in formulas.

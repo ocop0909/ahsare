@@ -228,6 +228,7 @@ index_of([4, 5, 6], 6)
 - Any other loop says what holds of the part already passed, in terms of a counter: `for i in 0..len(xs)` and `invariant all([xs[j] != target for j in 0..i])`.
 - A binary search takes `requires xs == xs.sorted` and one line per side: `invariant all([xs[j] < target for j in 0..lo])` and `invariant all([xs[j] > target for j in hi..len(xs)])`.
 - A function that builds a list says what each element is: `invariant all([out[j] == 2 * j for j in 0..len(out)])`. From that, `ensures result == result.sorted` is proved without more.
+- `a.sorted == b.sorted` says two lists hold the same elements, each as many times. A sort says both halves of what it does, `ensures xs == xs.sorted` and `ensures xs.sorted == old(xs).sorted` (or `result.sorted == xs.sorted` for a sorted copy), and an insertion sort that swaps neighbours is proved whole. That a loop keeps the elements is found by `ahsare prove` itself when the loop changes the list only by storing at an index (swaps); stores, `push`, `pop`, `sort` and `copy` outside loops are followed too. A store that overwrites an element gets its counterexample.
 - The line itself must be readable everywhere: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])` reads one past the end and is reported as `FAILED`; the range is `0..len(xs) - 1`.
 - A proved line is not checked when the program runs. An open one is, and it walks the list on every call or pass: get these lines proved, or leave them out of hot code.
 

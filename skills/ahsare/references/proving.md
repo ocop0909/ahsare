@@ -226,6 +226,37 @@ fn zero_all(xs: List[Int]) -> Int:
 # proved: evens ups zero_all
 ```
 
+`a.sorted == b.sorted` says two lists hold the same elements, each as many times. A sort says both halves of what it does: in order, and with the elements it was given. That a loop which only stores elements (swaps) keeps them is found without a line; the order needs its loop lines:
+
+```ahsare-prove
+fn insertion(xs: List[Int]) -> Int:
+    ensures xs == xs.sorted
+    ensures xs.sorted == old(xs).sorted
+    i = 1
+    while i < len(xs):
+        invariant i >= 1
+        invariant all([xs[a] <= xs[a + 1] for a in 0..i - 1])
+        j = i
+        while j > 0 and xs[j - 1] > xs[j]:
+            invariant j >= 0 and j <= i and i < len(xs)
+            invariant all([xs[a] <= xs[a + 1] for a in 0..j - 1])
+            invariant all([xs[a] <= xs[a + 1] for a in j..i])
+            invariant j == i or j == 0 or xs[j - 1] <= xs[j + 1]
+            t = xs[j]
+            xs[j] = xs[j - 1]
+            xs[j - 1] = t
+            j -= 1
+        i += 1
+    return 0
+
+fn sorted_copy(xs: List[Int]) -> List[Int]:
+    ensures result.sorted == xs.sorted
+    ys = xs.copy()
+    ys.sort()
+    return ys
+# proved: insertion sorted_copy
+```
+
 | Seen | Cause | Write |
 | --- | --- | --- |
 | `FAILED` with a short list, and the message is an index error on the line itself | The line reads outside the list: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])`. | The range that can be read: `0..len(xs) - 1`. |
