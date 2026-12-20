@@ -2822,6 +2822,10 @@ impl MapKeys {
         }
     }
 
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
     pub(crate) fn len(&self) -> usize {
         self.keys.len()
     }
@@ -3294,7 +3298,7 @@ impl AhsareInterpreter {
                     &mut slots[at.at()]
                 };
                 let done = match (&**name, temps.len(), place) {
-                    ("pop", 0, Value::List(items)) if items.len() > 0 => items.items_mut().pop(),
+                    ("pop", 0, Value::List(items)) if !items.is_empty() => items.items_mut().pop(),
                     ("remove", 1, Value::Map(map)) => match &key {
                         Some(key) if map.contains_key(key) => {
                             Arc::make_mut(map).remove(key).map(|_| Value::Unit)
