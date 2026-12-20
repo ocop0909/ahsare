@@ -1,6 +1,6 @@
 {
  "count": {
-  "same": 162,
+  "same": 166,
   "different": 2,
   "error": 10
  },
@@ -206,7 +206,22 @@
    "note": ""
   },
   {
+   "program": "error_class_kinds",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "except_as",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "except_else_raise",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "except_kinds",
    "result": "same",
    "note": ""
   },
@@ -287,6 +302,11 @@
   },
   {
    "program": "import_math",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "inner_same_name",
    "result": "same",
    "note": ""
   },

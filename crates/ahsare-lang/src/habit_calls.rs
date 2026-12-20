@@ -186,6 +186,123 @@ fn __py_step(xs, a, b, s):
     if text:
         return "".join(out)
     return out
+fn __py_raised(kind, message):
+    return kind + ": " + str(message)
+
+fn __py_known(word, table):
+    if word == "" or word.contains(" ") or word.contains("`"):
+        return false
+    if word == "Exception" or word == "BaseException" or word == "KeyboardInterrupt" or word == "SystemExit" or word == "StopIteration" or word == "GeneratorExit":
+        return true
+    n = word.len
+    first = word[0..1]
+    if first.upper == first and first.lower != first:
+        if n > 5 and word[n - 5..n] == "Error":
+            return true
+        if n > 7 and word[n - 7..n] == "Warning":
+            return true
+        if n > 9 and word[n - 9..n] == "Exception":
+            return true
+    for pair in table.split(","):
+        if pair.split(">")[0] == word:
+            return true
+    return false
+
+fn __py_kind(err, table):
+    t = str(err)
+    head = t.split(": ")[0]
+    if __py_known(head, table):
+        return head
+    if t.contains("by zero"):
+        return "ZeroDivisionError"
+    if t.contains("out of bounds") or t.contains("from an empty list"):
+        return "IndexError"
+    if t.contains("not found in map"):
+        return "KeyError"
+    if t.contains("Maximum call depth"):
+        return "RecursionError"
+    if t.contains("No such file"):
+        return "FileNotFoundError"
+    if t.contains("Permission denied"):
+        return "PermissionError"
+    if t.contains("Unit value") or t.contains("Cannot apply") or t.contains("value of type") or t.contains(" of a "):
+        return "TypeError"
+    if t.contains("Cannot convert") or t.contains("is not a character"):
+        return "ValueError"
+    if t.contains("has no method") or t.contains("has no field"):
+        return "AttributeError"
+    if t.contains("unknown symbol") or t.contains("Unknown function"):
+        return "NameError"
+    if t.contains("Integer overflow"):
+        return "OverflowError"
+    return "Exception"
+
+fn __py_parent(kind, table):
+    for pair in table.split(","):
+        two = pair.split(">")
+        if len(two) == 2 and two[0] == kind:
+            return two[1]
+    if kind == "KeyError" or kind == "IndexError":
+        return "LookupError"
+    if kind == "ZeroDivisionError" or kind == "OverflowError" or kind == "FloatingPointError":
+        return "ArithmeticError"
+    if kind == "FileNotFoundError" or kind == "PermissionError" or kind == "FileExistsError" or kind == "IsADirectoryError" or kind == "NotADirectoryError" or kind == "TimeoutError" or kind == "ConnectionError":
+        return "OSError"
+    if kind == "RecursionError" or kind == "NotImplementedError":
+        return "RuntimeError"
+    if kind == "ModuleNotFoundError":
+        return "ImportError"
+    if kind == "UnicodeError" or kind == "JSONDecodeError":
+        return "ValueError"
+    if kind == "UnicodeDecodeError" or kind == "UnicodeEncodeError":
+        return "UnicodeError"
+    if kind == "Exception" or kind == "KeyboardInterrupt" or kind == "SystemExit" or kind == "GeneratorExit":
+        return "BaseException"
+    if kind == "BaseException":
+        return ""
+    return "Exception"
+
+fn __py_caught(err, kinds, table):
+    if kinds == "":
+        return true
+    wanted = kinds.split(",")
+    kind = __py_kind(err, table)
+    steps = 0
+    while kind != "" and steps < 64:
+        if kind in wanted:
+            return true
+        kind = __py_parent(kind, table)
+        steps += 1
+    return false
+
+fn __py_message(err, table):
+    t = str(err)
+    head = t.split(": ")[0]
+    if head != t and __py_known(head, table):
+        if head == "KeyError":
+            return "'" + t[head.len + 2..t.len] + "'"
+        return t[head.len + 2..t.len]
+    if __py_known(t, table):
+        return ""
+    if t.contains("not found in map") and t.starts_with("Key `"):
+        return "'" + t[5..t.len - 18] + "'"
+    if t.starts_with("List index ") and t.contains("out of bounds"):
+        return "list index out of range"
+    if t.starts_with("Cannot convert \"") and t.ends_with("\" to Int"):
+        return "invalid literal for int() with base 10: '" + t[16..t.len - 8] + "'"
+    if t.starts_with("Cannot convert \"") and t.ends_with("\" to Float"):
+        return "could not convert string to float: '" + t[16..t.len - 10] + "'"
+    if t == "Division by zero":
+        return "division by zero"
+    if t == "Modulo by zero":
+        return "integer modulo by zero"
+    if t.contains("from an empty list"):
+        return "pop from empty list"
+    if t.starts_with("Maximum call depth"):
+        return "maximum recursion depth exceeded"
+    if t.starts_with("file_read failed for `") and t.contains("No such file"):
+        return "[Errno 2] No such file or directory: '" + t.split("`")[1] + "'"
+    return t
 "#;
 
 pub(crate) fn named(name: String, value: Expr, line: usize) -> Expr {
@@ -1088,6 +1205,88 @@ fn is_instance(
     }
 }
 
+/// A program whose handlers name kinds of error (docs/DESIGN_V26.md): `raise Missing("x")`
+/// raises `Missing: x`, and the handlers learn which kind the program's own come from.
+fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
+    let table = classes
+        .error_bases
+        .iter()
+        .map(|(name, base)| format!("{name}>{base}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    crate::desugar::walk_program_stmts(program, &mut |s| {
+        let Stmt::Raise { value, line } = s else {
+            return;
+        };
+        if let Expr::Call { name, args, .. } = value {
+            if classes.errors.contains(name.as_str()) {
+                let kind = Expr::StrLit(name.clone(), *line);
+                *value = match args.first() {
+                    Some(message) => Expr::Call {
+                        name: "__py_raised".into(),
+                        args: vec![kind, message.clone()],
+                        line: *line,
+                    },
+                    None => kind,
+                };
+            }
+        }
+    });
+    // `except EvalErr as ex:` .. `ex.msg`, `ex.args`: the message the error was raised with.
+    let mut bound: HashSet<String> = HashSet::new();
+    crate::desugar::walk_program_stmts(program, &mut |s| {
+        if let Stmt::Assign {
+            name,
+            value: Expr::Call { name: called, .. },
+            ..
+        } = s
+        {
+            if called == "__py_message" {
+                bound.insert(name.clone());
+            }
+        }
+    });
+    if !bound.is_empty() {
+        crate::desugar::walk_program_exprs(program, &mut |e| {
+            let Expr::FieldAccess {
+                target,
+                field,
+                line,
+            } = e
+            else {
+                return;
+            };
+            let Expr::Var(name, _) = &**target else {
+                return;
+            };
+            if !bound.contains(name) {
+                return;
+            }
+            let held = Expr::Var(name.clone(), *line);
+            match field.as_str() {
+                "args" => *e = Expr::ListLit(vec![held], *line),
+                "msg" | "message" | "reason" | "detail" | "text" | "error" => *e = held,
+                _ => {}
+            }
+        });
+    }
+    if table.is_empty() {
+        return;
+    }
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        if let Expr::Call { name, args, line } = e {
+            let at = match name.as_str() {
+                "__py_caught" => 2,
+                "__py_message" => 1,
+                _ => return,
+            };
+            if let Some(slot) = args.get_mut(at) {
+                *slot = Expr::StrLit(table.clone(), *line);
+            }
+        }
+    });
+}
+
 /// The helper functions of [`PRELUDE`] named in `wanted`.
 fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
     let mut all: Vec<FnDecl> = Vec::new();
@@ -1143,11 +1342,15 @@ pub(crate) fn finish(
     nested: Vec<Nested>,
     classes: Vec<ClassDecl>,
     python: bool,
+    kinds: bool,
 ) -> Result<(), LangError> {
     let lifts = !nested.is_empty() || !classes.is_empty();
     let classes = habit_lift::declare_classes(program, classes, sigs)?;
     let mut candidates = std::collections::BTreeMap::new();
     habit_lift::lift_nested(program, nested, sigs, &mut candidates)?;
+    if kinds {
+        error_kinds(program, &classes);
+    }
     if python {
         crate::habit_py::python_rules(program);
     }
