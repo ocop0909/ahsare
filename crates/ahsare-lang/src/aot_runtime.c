@@ -77,7 +77,8 @@ typedef struct AList {
     AV *items;
 } AList;
 
-/* A map keeps its keys in the order they were added and a hash table of their positions, so a
+/* A map keeps its keys in the order they were added (a removed key's gap taken by the last
+   one) and a hash table of their positions, so a
    lookup, a change and a new key each cost the same however large the map is. The order a
    program sees is the bytewise order of the keys: `ahs_map_sort` puts the entries in that
    order before anything reads them in sequence, and `sorted` says they already are. */
@@ -1480,6 +1481,42 @@ static int ahs_map_find(AMap *m, const AStr *key, size_t *pos) {
             return 1;
         }
     return 0;
+}
+
+/* Below this many entries a removed key closes its gap and keeps the order (the table is
+   built again on the next search); above it the last entry fills the gap. */
+#define AHS_MAP_KEEP_ORDER 64
+
+/* Removes the entry at `pos` of an owned map that has its table, in constant time: its slot
+   leaves the table (the entries after it in the same run move back, so no search stops
+   early), and the last entry moves into the gap, its slot updated. The map is then no longer
+   in key order unless the last entry was the one removed; `ahs_map_sort` restores the order
+   before anything reads the entries in sequence. */
+static void ahs_map_take(AMap *m, size_t pos) {
+    size_t mask = m->idx_cap - 1, last = m->len - 1, i, j;
+    for (i = ahs_key_hash(m->keys[pos].u.s) & mask; m->idx[i] != (uint32_t)(pos + 1); i = (i + 1) & mask) {
+    }
+    for (j = (i + 1) & mask; m->idx[j]; j = (j + 1) & mask) {
+        size_t h = ahs_key_hash(m->keys[m->idx[j] - 1].u.s) & mask;
+        /* The entry at `j` may move to `i` when its home `h` is not cyclically in (i, j]. */
+        int stays = i <= j ? (h > i && h <= j) : (h > i || h <= j);
+        if (!stays) {
+            m->idx[i] = m->idx[j];
+            i = j;
+        }
+    }
+    m->idx[i] = 0;
+    ahs_release(m->keys[pos]);
+    ahs_release(m->vals[pos]);
+    if (pos != last) {
+        for (i = ahs_key_hash(m->keys[last].u.s) & mask; m->idx[i] != (uint32_t)(last + 1); i = (i + 1) & mask) {
+        }
+        m->idx[i] = (uint32_t)(pos + 1);
+        m->keys[pos] = m->keys[last];
+        m->vals[pos] = m->vals[last];
+        m->sorted = 0;
+    }
+    m->len--;
 }
 
 /* Puts the entries in the bytewise order of their keys (a merge sort of the positions; the
@@ -4084,15 +4121,19 @@ AHS_FN AV ahs_mm_remove(AV *slot, AV x) {
         ahs_release(key);
         ahs_own(slot);
         m = slot->u.m;
-        ahs_release(m->keys[pos]);
-        ahs_release(m->vals[pos]);
-        memmove(m->keys + pos, m->keys + pos + 1, sizeof(AV) * (m->len - pos - 1));
-        memmove(m->vals + pos, m->vals + pos + 1, sizeof(AV) * (m->len - pos - 1));
-        m->len--;
-        /* The positions after `pos` moved: the table is built again when next needed. */
-        free(m->idx);
-        m->idx = NULL;
-        m->idx_cap = 0;
+        if (m->len <= AHS_MAP_KEEP_ORDER || !m->idx) {
+            ahs_release(m->keys[pos]);
+            ahs_release(m->vals[pos]);
+            memmove(m->keys + pos, m->keys + pos + 1, sizeof(AV) * (m->len - pos - 1));
+            memmove(m->vals + pos, m->vals + pos + 1, sizeof(AV) * (m->len - pos - 1));
+            m->len--;
+            /* The positions after `pos` moved: the table is built again when next needed. */
+            free(m->idx);
+            m->idx = NULL;
+            m->idx_cap = 0;
+        } else {
+            ahs_map_take(m, pos);
+        }
         return ahs_unit();
     }
     if (slot->tag != AT_LIST)

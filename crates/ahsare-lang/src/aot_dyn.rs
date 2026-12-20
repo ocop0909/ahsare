@@ -2816,12 +2816,13 @@ impl<'p> Emitter<'p> {
         let v = self.emit_expr(item)?;
         self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({v}));"));
         self.close();
+        // The names come after the unpacked item (rooted first), so they leave first.
+        self.pop_frame();
         if let Some(temps) = self.temps.pop() {
             for t in temps.iter().rev() {
                 self.release_slot(t);
             }
         }
-        self.pop_frame();
         self.indent -= 1;
         self.line("}");
         Ok(out)
@@ -2887,12 +2888,13 @@ impl<'p> Emitter<'p> {
             v.av()
         ));
         self.close();
+        // The names come after the unpacked item (rooted first), so they leave first.
+        self.pop_frame();
         if let Some(temps) = self.temps.pop() {
             for t in temps.iter().rev() {
                 self.release_slot(t);
             }
         }
-        self.pop_frame();
         self.indent -= 1;
         self.line("}");
         Ok(out)
