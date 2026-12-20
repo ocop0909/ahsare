@@ -434,7 +434,11 @@ mod on {
             FK_CALLB => ahs_fast::<FK_CALLB>,
             FK_STRNEW => ahs_fast::<FK_STRNEW>,
             FK_STRADD => ahs_fast::<FK_STRADD>,
-            _ => ahs_fast::<FK_BUMP>,
+            FK_BUMP => ahs_fast::<FK_BUMP>,
+            FK_METH => ahs_fast::<FK_METH>,
+            FK_FORIN => ahs_fast::<FK_FORIN>,
+            FK_CMP => ahs_fast::<FK_CMP>,
+            _ => ahs_fast::<FK_SETG>,
         }) as usize
     }
 

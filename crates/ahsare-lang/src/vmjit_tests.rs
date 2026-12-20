@@ -331,3 +331,47 @@ fn errors_inside_values_and_methods_are_the_interpreters() {
         "Key `b` not found in map",
     );
 }
+
+#[test]
+fn text_methods_in_machine_code_loops() {
+    // Lines cut, cleaned and compared: methods, a `for` over a list of texts, text
+    // comparisons and texts stored in script names, all in one compiled loop.
+    prints(
+        "rows = []\nfor i in 0..3000:\n    rows.push(\"  item-{i % 97}, {i * 3}, {i % 2 == 0}  \")\ntext = \"\\n\".join(rows)\nkept = 0\nsame = 0\nchars = 0\nprev = \"\"\nfor line in text.split(\"\\n\"):\n    cells = line.strip().split(\", \")\n    name = cells[0].replace(\"item-\", \"\").upper()\n    if cells[2] == \"true\":\n        kept += 1\n    if name == prev:\n        same += 1\n    prev = name\n    chars += name.len\nprint(kept, same, chars, prev)\n",
+        &["1500 0 5690 89"],
+    );
+    // A long text read character by character and cut with slices; the longest word kept
+    // in a script name.
+    prints(
+        "words = [\"alpha\", \"be\", \"gamma\", \"z\"]\nparts = []\nfor i in 0..2000:\n    parts.push(words[(i * 7) % 4])\ntext = \" \".join(parts)\ncount = 0\nlongest = \"\"\nstart = 0\ni = 0\nn = text.len\nwhile i <= n:\n    if i == n or text[i] == \" \":\n        word = text[start..i]\n        count += 1\n        if word.len > longest.len:\n            longest = word\n        start = i + 1\n    i += 1\nprint(n, count, longest)\n",
+        &["8499 2000 alpha"],
+    );
+    // Methods whose answers are numbers and Bools feed arithmetic and tests.
+    prints(
+        "fn go(t):\n    s = 0\n    for i in 0..3000:\n        line = \"{i},{i * 2},{i % 7}\"\n        parts = line.split(\",\")\n        s += int(parts[1]) + int(parts[2]) + line.find(\",\")\n        if line.starts_with(\"29\"):\n            s += 1\n    return s\nprint(go(\"x\"))\n",
+        &["9016995"],
+    );
+}
+
+#[test]
+fn methods_that_fail_in_machine_code_loops() {
+    // A method error late in a hot loop, uncaught and caught, and an argument that changes
+    // the method's target before the call.
+    fails(
+        "vals = [\"ab\", \"cd\", 3]\nn = 0\nfor i in 0..3000:\n    v = vals[0 if i < 2900 else 2]\n    n += v.upper().len\nprint(n)\n",
+        "has no method",
+    );
+    prints_either_way(
+        "vals = [\"ab\", \"cd\", 3]\nn = 0\nbad = 0\nfor i in 0..3000:\n    try:\n        n += vals[i % 3].upper().len\n    except e:\n        bad += 1\nprint(n, bad)\n",
+        &["4000 1000"],
+    );
+    prints_either_way(
+        "t = \"abc\"\nfn grow():\n    t += \"d\"\n    return \"z\"\nr = \"\"\nfor i in 0..3000:\n    if i % 1000 == 0:\n        r = t.replace(\"a\", grow())\nprint(r, t.len)\n",
+        &["zbcdd 6"],
+    );
+    // A `for` over a list of values of several kinds, compared with a text.
+    prints_either_way(
+        "fn go(xs):\n    n = 0\n    for k in 0..300:\n        for x in xs:\n            if x == \"a\":\n                n += 1\n    return n\nprint(go([1, \"a\", 2.5, true, (), \"a\", [\"a\"]]))\n",
+        &["600"],
+    );
+}
