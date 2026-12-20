@@ -26,8 +26,8 @@ Interpreter (`AHSARE_NATIVE=0`), release builds on the cloud machine, Python 3.1
 | Program | before | after | Python |
 | :--- | ---: | ---: | ---: |
 | `bench/textmap/slices` (new; Turkish text cut into 32,000 words, 2,000 words read through a function) | 27.7 s | 0.038 s | 0.038 s |
-| 57,000 three-character slices of a 400,000-character ASCII text | 0.46 s | 0.006 s | 0.02 s |
-| the same of a 200,000-character text of `é` | 2.1 s | 0.010 s | 0.02 s |
+| 57,000 three-character slices of a 400,000-character ASCII text | 0.47 s | 0.011 s | 0.022 s |
+| 28,500 of a 200,000-character text of `é` | 2.1 s | 0.008 s | 0.016 s |
 
 Instruction counts (callgrind), before and after: `records` 233.5M and 233.5M, `sieve` 380.1M and 380.1M, `concat` 357.9M and 362.8M (+1.4%), `tokens` 791.3M and 789.0M, `mapbuild` 2,057M and 2,045M, `groups` 533M and 512M, `strings` 713M and 649M (-9%, the inline interpolation), `wordcount` 447M and 455M (+1.9%). Wall times of the eleven loop programs and the textmap programs are within the run-to-run spread except `strings`, which is unchanged after the inline fix (a first version without it was 38% slower).
 
