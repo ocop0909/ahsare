@@ -204,6 +204,9 @@ fn cli_main() {
                 run_auto::cmd_run(file, opts, engine.unwrap_or(run_auto::Engine::Auto))
             }
         }
+        // Started by `ahsare run` to keep the proved lines of a program it ran with every
+        // check (see `run_auto.rs`).
+        "__prove-cache" => run_auto::cmd_prove_cache(),
         // Started by `ahsare run` to build a program beside itself (see `run_auto.rs`).
         "__build-cache" => {
             run_auto::set_proofs_used(true);

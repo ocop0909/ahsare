@@ -297,3 +297,29 @@ print(c)
     let (plain, _) = run_until_error(src);
     assert_eq!(out, plain);
 }
+
+#[test]
+fn a_run_may_race_its_proofs_only_when_running_twice_shows_nothing_twice() {
+    let lines = "fn f(n: Int) -> Int:\n    ensures result >= n\n    return n + 1\n\n";
+    assert!(crate::proof_race_allowed(&format!("{lines}print(f(1))\n")));
+    // Nothing to prove: nothing to race.
+    assert!(!crate::proof_race_allowed("print(1)\n"));
+    // A file written, the input read, a tool asked: a second run would do it again.
+    for effect in [
+        "file_write(\"out.txt\", \"x\")",
+        "print(input())",
+        "print(tool(\"desk.list\", {}))",
+    ] {
+        assert!(
+            !crate::proof_race_allowed(&format!("{lines}{effect}\n")),
+            "{effect}"
+        );
+    }
+    // The proved lines a run keeps are the ones worked out without running.
+    let source = format!("{lines}print(f(1))\n");
+    set_proved_skipped(true);
+    set_proved_known(None);
+    let _ = run_source(&source);
+    set_proved_skipped(false);
+    assert_eq!(take_proved_found(), crate::proved_lines_text(&source));
+}
