@@ -1342,7 +1342,14 @@ pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut S
 /// order. Only the parser's own form of the loop is changed, and not in a program that has a
 /// function of its own named `enumerate`.
 fn count_in_loops(program: &mut Program) {
-    if program.functions.iter().any(|f| f.name == "enumerate") {
+    let own_enumerate = program.functions.iter().any(|f| f.name == "enumerate");
+    // The loop over `zip` reads `len` and `min`: a program's own function of any of the three
+    // names keeps its loops as they are.
+    let own_zip = program
+        .functions
+        .iter()
+        .any(|f| matches!(f.name.as_str(), "zip" | "len" | "min"));
+    if own_enumerate && own_zip {
         return;
     }
     fn unpacked(e: &Expr, item: &str, at: i64) -> bool {
@@ -1357,8 +1364,9 @@ fn count_in_loops(program: &mut Program) {
             _ => false,
         }
     }
-    /// The counter's first value, when `st` is such a loop (which it then changes).
-    fn rewrite(st: &mut Stmt, n: &mut usize) -> Option<Stmt> {
+    /// The statements that go before the loop, when `st` is such a loop (which it then
+    /// changes).
+    fn rewrite(st: &mut Stmt, n: &mut usize, enumerate: bool, zip: bool) -> Option<Vec<Stmt>> {
         let Stmt::For {
             var,
             iter,
@@ -1368,11 +1376,14 @@ fn count_in_loops(program: &mut Program) {
         else {
             return None;
         };
-        let items = match iter {
+        let inner = match iter {
             Expr::Call { name, args, .. } if name == stdlib::PAIRS_FN && args.len() == 1 => {
                 match &args[0] {
-                    Expr::Call { name, args, .. } if name == "enumerate" && args.len() == 1 => {
-                        args[0].clone()
+                    Expr::Call { name, args, .. }
+                        if (enumerate && name == "enumerate" && args.len() == 1)
+                            || (zip && name == "zip" && args.len() == 2) =>
+                    {
+                        (name.clone(), args.clone())
                     }
                     _ => return None,
                 }
@@ -1392,8 +1403,12 @@ fn count_in_loops(program: &mut Program) {
             _ => return None,
         };
         *n += 1;
-        let counter = format!("__enum_count_{n}");
         let line = *line;
+        if inner.0 == "zip" {
+            return Some(zip_loop(var, iter, body, line, *n, inner.1, index_name, item_name));
+        }
+        let items = inner.1[0].clone();
+        let counter = format!("__enum_count_{n}");
         body.drain(..2);
         body.insert(
             0,
@@ -1425,14 +1440,107 @@ fn count_in_loops(program: &mut Program) {
             },
         );
         *iter = items;
-        Some(Stmt::Let {
+        Some(vec![Stmt::Let {
             name: counter,
             ty: None,
             value: Expr::IntLit(0, line),
             line,
-        })
+        }])
     }
-    fn block(stmts: &mut Vec<Stmt>, n: &mut usize) {
+    /// `for a, b in zip(xs, ys):` as
+    ///
+    /// ```text
+    /// __zip_left_1 = [__zip_item_1 for __zip_item_1 in xs]
+    /// __zip_right_1 = [__zip_item_1 for __zip_item_1 in ys]
+    /// for __for_item_1 in 0..min(len(__zip_left_1), len(__zip_right_1)):
+    ///     a = __zip_left_1[__for_item_1]
+    ///     b = __zip_right_1[__for_item_1]
+    ///     ...
+    /// ```
+    ///
+    /// The two lists are what `zip` reads (`iteration_items` of each, the left one first, so
+    /// the same error comes first), and the loop takes them up to the shorter one's length.
+    #[allow(clippy::too_many_arguments)]
+    fn zip_loop(
+        var: &str,
+        iter: &mut Expr,
+        body: &mut Vec<Stmt>,
+        line: usize,
+        n: usize,
+        args: Vec<Expr>,
+        left_name: String,
+        right_name: String,
+    ) -> Vec<Stmt> {
+        let left = format!("__zip_left_{n}");
+        let right = format!("__zip_right_{n}");
+        let each = format!("__zip_item_{n}");
+        let items_of = |e: Expr| Expr::ListComp {
+            item: Box::new(Expr::Var(each.clone(), line)),
+            vars: vec![each.clone()],
+            iter: Box::new(e),
+            cond: None,
+            line,
+        };
+        let mut args = args.into_iter();
+        let (xs, ys) = match (args.next(), args.next()) {
+            (Some(xs), Some(ys)) => (xs, ys),
+            _ => (Expr::UnitLit(line), Expr::UnitLit(line)),
+        };
+        let before = vec![
+            Stmt::Let {
+                name: left.clone(),
+                ty: None,
+                value: items_of(xs),
+                line,
+            },
+            Stmt::Let {
+                name: right.clone(),
+                ty: None,
+                value: items_of(ys),
+                line,
+            },
+        ];
+        let len_of = |name: &str| Expr::Call {
+            name: "len".into(),
+            args: vec![Expr::Var(name.to_string(), line)],
+            line,
+        };
+        *iter = Expr::Range {
+            start: Box::new(Expr::IntLit(0, line)),
+            end: Box::new(Expr::Call {
+                name: "min".into(),
+                args: vec![len_of(&left), len_of(&right)],
+                line,
+            }),
+            line,
+        };
+        let at = |name: &str| Expr::Index {
+            target: Box::new(Expr::Var(name.to_string(), line)),
+            index: Box::new(Expr::Var(var.to_string(), line)),
+            line,
+        };
+        body.drain(..2);
+        body.insert(
+            0,
+            Stmt::Let {
+                name: left_name,
+                ty: None,
+                value: at(&left),
+                line,
+            },
+        );
+        body.insert(
+            1,
+            Stmt::Let {
+                name: right_name,
+                ty: None,
+                value: at(&right),
+                line,
+            },
+        );
+        before
+    }
+    fn block(stmts: &mut Vec<Stmt>, n: &mut usize, enumerate: bool, zip: bool) {
         let mut i = 0;
         while i < stmts.len() {
             match &mut stmts[i] {
@@ -1441,31 +1549,35 @@ fn count_in_loops(program: &mut Program) {
                     else_body,
                     ..
                 } => {
-                    block(then_body, n);
-                    block(else_body, n);
+                    block(then_body, n, enumerate, zip);
+                    block(else_body, n, enumerate, zip);
                 }
-                Stmt::While { body, .. } | Stmt::For { body, .. } => block(body, n),
+                Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                    block(body, n, enumerate, zip)
+                }
                 Stmt::Try { body, handler, .. } => {
-                    block(body, n);
-                    block(handler, n);
+                    block(body, n, enumerate, zip);
+                    block(handler, n, enumerate, zip);
                 }
                 _ => {}
             }
-            if let Some(first) = rewrite(&mut stmts[i], n) {
-                stmts.insert(i, first);
-                i += 1;
+            if let Some(before) = rewrite(&mut stmts[i], n, enumerate, zip) {
+                let k = before.len();
+                stmts.splice(i..i, before);
+                i += k;
             }
             i += 1;
         }
     }
+    let (enumerate, zip) = (!own_enumerate, !own_zip);
     let mut n = 0;
     for func in &mut program.functions {
-        block(&mut func.body, &mut n);
+        block(&mut func.body, &mut n, enumerate, zip);
     }
     for r in &mut program.routes {
-        block(&mut r.body, &mut n);
+        block(&mut r.body, &mut n, enumerate, zip);
     }
-    block(&mut program.top_stmts, &mut n);
+    block(&mut program.top_stmts, &mut n, enumerate, zip);
 }
 
 /// Built-in functions that `x.name` (no parentheses) calls as `name(x)`.
