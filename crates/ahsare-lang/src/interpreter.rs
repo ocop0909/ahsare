@@ -386,7 +386,8 @@ impl AhsareInterpreter {
     }
 
     /// Makes `program` the running program and returns the one it replaces.
-    fn install_program(&mut self, program: Program) -> (Program, Arc<Compiled>) {
+    fn install_program(&mut self, mut program: Program) -> (Program, Arc<Compiled>) {
+        crate::par::parallelize(&mut program);
         let code = Arc::new(crate::resolve::resolve(&program, &mut self.names));
         if self.script.len() < self.names.len() {
             self.script.resize(self.names.len(), None);
@@ -1316,5 +1317,277 @@ pub(crate) fn catchable_message(err: &LangError) -> Option<String> {
         | LangError::CapabilityViolation { .. }
         | LangError::LexError { .. }
         | LangError::ParseError { .. } => None,
+    }
+}
+
+
+thread_local! {
+    /// Set on a thread that works out items of a parallel comprehension: one inside it
+    /// runs on that thread alone.
+    static IN_PARALLEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How many threads a parallel comprehension may use: `AHSARE_THREADS`, else the cores.
+fn par_threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        std::env::var("AHSARE_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n: &usize| *n >= 1)
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+            })
+            .min(64)
+    })
+}
+
+/// `AHSARE_PAR_EAGER=1`: every comprehension that may run in parallel does, after its
+/// first item, however little work it is (for tests of the parallel path).
+fn par_eager() -> bool {
+    static EAGER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EAGER.get_or_init(|| std::env::var_os("AHSARE_PAR_EAGER").is_some_and(|v| v == "1"))
+}
+
+/// One item of a parallel comprehension: `None` when its condition leaves it out.
+type ParItem = Result<Option<Value>, LangError>;
+
+impl AhsareInterpreter {
+    /// An interpreter for another thread: the same program and the same values of the
+    /// script's names, nothing printed yet.
+    fn par_worker(&self) -> AhsareInterpreter {
+        let mut w = Self::empty(false);
+        w.code = self.code.clone();
+        w.vars = self.vars.clone();
+        w.script = self.script.clone();
+        w.secrets_seen = self.secrets_seen;
+        w.jit_tick = self.jit_tick;
+        w.jit_calls = self.jit_calls;
+        w.jit_heat = self.jit_heat;
+        w
+    }
+
+    /// Calls function `f` of the program with `args` from a call `depth` deep, on the
+    /// value stack `stack`.
+    fn par_call(
+        &mut self,
+        code: &Compiled,
+        f: u32,
+        args: &mut [Value],
+        depth: usize,
+        stack: &mut Vec<Value>,
+    ) -> Result<Value, LangError> {
+        let mut act = Act {
+            slots: stack,
+            top: 0,
+            code,
+            info: &code.host,
+            depth,
+        };
+        self.run_fn(&code.fns[f as usize], args, depth + 1, &mut act, 0)
+    }
+
+    /// One element: its condition, then its item.
+    #[allow(clippy::too_many_arguments)]
+    fn par_one(
+        &mut self,
+        code: &Compiled,
+        (item, cond): (u32, Option<u32>),
+        x: &Value,
+        caps: &[Value],
+        depth: usize,
+        stack: &mut Vec<Value>,
+    ) -> ParItem {
+        let mut args = ArgBuf::for_len(caps.len() + 1);
+        let fill = |args: &mut ArgBuf| {
+            args.push(x.clone());
+            for c in caps {
+                args.push(c.clone());
+            }
+        };
+        if let Some(c) = cond {
+            fill(&mut args);
+            if !self.par_call(code, c, args.as_mut_slice(), depth, stack)?.as_bool()? {
+                return Ok(None);
+            }
+            args = ArgBuf::for_len(caps.len() + 1);
+        }
+        fill(&mut args);
+        self.par_call(code, item, args.as_mut_slice(), depth, stack).map(Some)
+    }
+
+    /// `__par_map(items, item, cond, captured)` (`par.rs`, docs/DESIGN_V36.md): the list
+    /// the comprehension gives, its items worked out on several threads when they are many
+    /// and slow enough, and put in their order.
+    pub(crate) fn par_map(&mut self, args: &[Value], depth: usize) -> Result<Value, LangError> {
+        let [items, item, cond, caps] = args else {
+            return Err(LangError::RuntimeError("`__par_map` takes 4 arguments".into()));
+        };
+        let items = stdlib::iteration_items(items.clone())?;
+        let code = self.code.clone();
+        let find = |v: &Value| match v {
+            Value::Str(s) if !s.is_empty() => code.fn_index.get(&**s).copied(),
+            _ => None,
+        };
+        let Some(item) = find(item) else {
+            return Err(LangError::RuntimeError("`__par_map`: no item function".into()));
+        };
+        let cond = find(cond);
+        let caps: Vec<Value> = match caps {
+            Value::List(l) => l.to_vec(),
+            _ => Vec::new(),
+        };
+        let n = items.len();
+        let mut out: Vec<Value> = Vec::with_capacity(n);
+        let mut stack = vec![Value::Unit; STACK_SLOTS];
+        let threads = if IN_PARALLEL.with(std::cell::Cell::get) {
+            1
+        } else {
+            par_threads()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stack_floor = crate::stack::floor();
+        }
+        let started = std::time::Instant::now();
+        let mut i = 0;
+        while i < n {
+            if let Some(v) = self.par_one(&code, (item, cond), &items[i], &caps, depth, &mut stack)? {
+                out.push(v);
+            }
+            i += 1;
+            if threads > 1 && i < n {
+                let spent = started.elapsed();
+                // Threads pay for themselves when what is left takes some milliseconds.
+                if par_eager() {
+                    self.par_rest(&code, (item, cond), &items[i..], &caps, depth, threads, &mut out, &mut stack)?;
+                    break;
+                }
+                if spent.as_micros() >= 200 {
+                    let rest = spent.as_secs_f64() / i as f64 * (n - i) as f64;
+                    if rest >= 0.002 {
+                        self.par_rest(&code, (item, cond), &items[i..], &caps, depth, threads, &mut out, &mut stack)?;
+                        break;
+                    }
+                    if rest < 0.0005 {
+                        // Little is left: the rest runs here without looking at the clock.
+                        for x in &items[i..] {
+                            if let Some(v) = self.par_one(&code, (item, cond), x, &caps, depth, &mut stack)? {
+                                out.push(v);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(Value::list(out))
+    }
+
+    /// The elements `rest` on `threads` threads, this one among them; their items go to
+    /// the end of `out` in order. The first error in order is the one given, worked out
+    /// again on this thread so that its report is the one a single thread gives.
+    #[allow(clippy::too_many_arguments)]
+    fn par_rest(
+        &mut self,
+        code: &Arc<Compiled>,
+        fns: (u32, Option<u32>),
+        rest: &[Value],
+        caps: &[Value],
+        depth: usize,
+        threads: usize,
+        out: &mut Vec<Value>,
+        stack: &mut Vec<Value>,
+    ) -> Result<(), LangError> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let n = rest.len();
+        let threads = threads.min(n);
+        // Small blocks, taken in turn: items of unequal cost spread over the threads.
+        let block = (n / (threads * 16)).max(1);
+        let blocks = n.div_ceil(block);
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let python = crate::dict::python_rules_running();
+        let mut results: Vec<Option<Vec<ParItem>>> = Vec::with_capacity(blocks);
+        results.resize_with(blocks, || None);
+        let results = std::sync::Mutex::new(results);
+        let work = |interp: &mut AhsareInterpreter, stack: &mut Vec<Value>| {
+            // Each thread its own handles: no count shared between the threads per item.
+            let own: &Compiled = code;
+            let own_caps: Vec<Value> = caps.iter().map(crate::value::copy_of).collect();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                interp.stack_floor = crate::stack::floor();
+            }
+            loop {
+            let b = next.fetch_add(1, Ordering::Relaxed);
+            if b >= blocks || failed.load(Ordering::Relaxed) {
+                break;
+            }
+            let lo = b * block;
+            let hi = (lo + block).min(n);
+            let mut done = Vec::with_capacity(hi - lo);
+            for x in &rest[lo..hi] {
+                let r = interp.par_one(own, fns, x, &own_caps, depth, stack);
+                let bad = r.is_err();
+                done.push(r);
+                if bad {
+                    failed.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            if let Ok(mut all) = results.lock() {
+                all[b] = Some(done);
+            }
+            }
+        };
+        let workers: Vec<AhsareInterpreter> = (1..threads).map(|_| self.par_worker()).collect();
+        IN_PARALLEL.with(|c| c.set(true));
+        std::thread::scope(|scope| {
+            for mut w in workers {
+                let work = &work;
+                let spawned = std::thread::Builder::new()
+                    .name("ahsare-par".into())
+                    .stack_size(crate::stack::PROFILE_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        crate::stack::declare_stack(crate::stack::PROFILE_STACK_BYTES);
+                        crate::dict::set_insertion_order(python);
+                        IN_PARALLEL.with(|c| c.set(true));
+                        let mut stack = vec![Value::Unit; STACK_SLOTS];
+                        work(&mut w, &mut stack);
+                    });
+                // A thread that cannot start leaves its blocks to the others.
+                drop(spawned);
+            }
+            work(self, stack);
+        });
+        IN_PARALLEL.with(|c| c.set(false));
+        let results = results.into_inner().unwrap_or_default();
+        for (b, done) in results.into_iter().enumerate() {
+            let Some(done) = done else {
+                // Not reached because an error came first: worked out here, in order.
+                for x in &rest[b * block..((b + 1) * block).min(n)] {
+                    if let Some(v) = self.par_one(code, fns, x, caps, depth, stack)? {
+                        out.push(v);
+                    }
+                }
+                continue;
+            };
+            for (k, r) in done.into_iter().enumerate() {
+                match r {
+                    Ok(Some(v)) => out.push(v),
+                    Ok(None) => {}
+                    Err(e) => {
+                        // Again on this thread, for the report a single thread gives.
+                        let x = &rest[b * block + k];
+                        self.par_one(code, fns, x, caps, depth, stack)?;
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

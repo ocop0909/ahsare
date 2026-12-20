@@ -3909,6 +3909,11 @@ impl AhsareInterpreter {
         info: &UnitInfo,
         depth: usize,
     ) -> Result<Value, LangError> {
+        if name == crate::par::PAR_MAP {
+            let args: Vec<Value> = slots[base..base + argc].to_vec();
+            clear(slots, base as Slot, (base + argc) as Slot);
+            return self.par_map(&args, depth);
+        }
         let res = self.try_eval_builtin(name, &slots[base..base + argc], info);
         clear(slots, base as Slot, (base + argc) as Slot);
         if let Some(val) = res? {
