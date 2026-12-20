@@ -215,6 +215,10 @@ fn each_stmt(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     }
 }
 
+pub(crate) fn assigned_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    assigned(stmts, out);
+}
+
 /// The names a body sets: assigned, a loop's variable, an error's name.
 fn assigned(stmts: &[Stmt], out: &mut BTreeSet<String>) {
     each_stmt(stmts, &mut |s| match s {

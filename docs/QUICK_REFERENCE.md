@@ -115,7 +115,7 @@ What differs (a file whose name ends in `.py` is read by Python's rules on the f
 | `'a\n'` | single quotes are raw text, without escapes: write `"a\n"` |
 | `d[1] = "x"` | a map's keys are text: `d[str(1)]` |
 | a dict keeps the order of insertion | a map is walked in the order of its keys |
-| `a = shelf.items[0]`, then `a.count += 1` | `a` is a copy: an object is a value, and only the element of a `for` loop is put back. Change it where it is: `shelf.items[0].count += 1` |
+| `a = shelf.items[0]`, then `a.count += 1` | in a `.py` file the change goes back to `shelf.items[0]`, as in Python; in an `.ahs` file `a` is a copy (an object is a value, only a `for` loop's element is put back): change it where it is, `shelf.items[0].count += 1` |
 | `nonlocal n`, `@property`, `obj.new_field = 1` outside the class | not there |
 | `{1, 2}` prints `{1, 2}`, `(1, 2)` prints `(1, 2)` | a set and a tuple are lists: `[1, 2]` |
 | `a \| b`, `a & b`, `a - b` on sets | `a.union(b)`, `a.intersection(b)`, `a.difference(b)` |
