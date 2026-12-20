@@ -1,6 +1,6 @@
 {
  "count": {
-  "same": 177,
+  "same": 179,
   "different": 1,
   "error": 6
  },
@@ -157,6 +157,11 @@
   },
   {
    "program": "dict_get_items",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "dict_insertion_order",
    "result": "same",
    "note": ""
   },
@@ -362,6 +367,11 @@
   },
   {
    "program": "join_map_str",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "json_keeps_order",
    "result": "same",
    "note": ""
   },

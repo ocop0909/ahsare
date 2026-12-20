@@ -565,6 +565,17 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
             },
         ) if dx == dy => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         (Value::List(x), Value::List(y)) => {
+            // Lists of values are compared in place: a pair like `[key, count]` is sorted
+            // without copying its items.
+            if let (ListView::Any(xs), ListView::Any(ys)) = (x.view(), y.view()) {
+                for (l, r) in xs.iter().zip(ys.iter()) {
+                    match total_order(l, r) {
+                        Ordering::Equal => continue,
+                        other => return other,
+                    }
+                }
+                return xs.len().cmp(&ys.len());
+            }
             for (l, r) in x.iter().zip(y.iter()) {
                 match total_order(&l, &r) {
                     Ordering::Equal => continue,

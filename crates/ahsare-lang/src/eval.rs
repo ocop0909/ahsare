@@ -29,7 +29,6 @@ use crate::value::{
     List, Record, Value,
 };
 use crate::LangError;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -1275,7 +1274,8 @@ impl AhsareInterpreter {
         act: &mut Act<'_>,
         n1: usize,
     ) -> Result<Value, LangError> {
-        let mut map = BTreeMap::new();
+        // In the order written: a program read by Python's rules walks it so.
+        let mut map = crate::Dict::new();
         for (key, value) in entries {
             let key = extract_map_key(self.eval(key, act, n1)?)?;
             let value = self.eval(value, act, n1)?;

@@ -26,6 +26,18 @@ pub(crate) fn python_rules(program: &mut Program) {
         value(&mut g.init);
     }
     SHOWN_OWN.with(|o| o.borrow_mut().clear());
+    // Maps walk in the order their keys came in (docs/DESIGN_V31.md).
+    program.top_stmts.insert(
+        0,
+        Stmt::Expr {
+            expr: Expr::Call {
+                name: crate::pyrt::ORDER_FN.into(),
+                args: Vec::new(),
+                line: 0,
+            },
+            line: 0,
+        },
+    );
 }
 
 thread_local! {
