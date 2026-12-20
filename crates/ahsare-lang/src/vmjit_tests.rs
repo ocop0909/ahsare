@@ -435,3 +435,13 @@ fn lists_in_maps_texts_and_loops_reached_late_in_machine_code() {
     prints_either_way("g = {\"x\": [], \"y\": 5}\nbad = 0\nfor i in 0..3000:\n    try:\n        k = \"x\" if i % 3 == 0 else (\"y\" if i % 3 == 1 else \"z\")\n        g[k].push(i)\n    except e:\n        bad += 1\nprint(g[\"x\"].len, bad)\n", &["1000 2000"]);
     prints_either_way("d = {}\nfor i in 0..3000:\n    d[str(i)] = i\nbad = 0\nfor i in 0..3000:\n    try:\n        d.remove(str(i % 1700))\n    except e:\n        bad += 1\nprint(d.len, bad)\n", &["1300 1300"]);
 }
+
+#[test]
+fn values_moved_into_lists_by_machine_code() {
+    // Maps and texts made in a loop go into a list of whole values; the list is shared
+    // half way (a second name), so it is copied once there.
+    prints(
+        "rows = [{\"i\": -1}]\nkeep = []\nfor i in 0..3000:\n    rows.push({\"i\": i, \"t\": \"x{i}\"})\n    if i == 1500:\n        keep = rows\n    rows.push(\"w{i % 10}\")\nn = 0\nfor r in rows:\n    if type(r) == \"Map\":\n        n += r[\"i\"]\nprint(n, rows.len, keep.len, rows[-1], keep[-1])\n",
+        &["4498499 6001 3002 w9 {\"i\": 1500, \"t\": \"x1500\"}"],
+    );
+}
