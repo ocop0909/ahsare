@@ -108,7 +108,7 @@ fn make_fn(rng: &mut Rng, name: &str) -> (String, String) {
                 let y = &texts[rng.below(texts.len())];
                 body.push_str(&format!("    if {x}.contains({y}):\n        return k\n"));
             }
-            _ => {
+            6 => {
                 let x = &texts[rng.below(texts.len())];
                 body.push_str(&format!("    k = k + len({x}.chars)\n"));
             }
