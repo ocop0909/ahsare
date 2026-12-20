@@ -105,7 +105,7 @@ pub use lookahead::{set_tool_lookahead, ToolAheadHost, ANSWER_KEY};
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
 pub use pyrt::set_program_args;
-pub use run::{run_source, ProgramRun};
+pub use run::{run_source, set_run_ends_process, ProgramRun};
 pub use text::Text;
 pub use tools::{
     set_file_access, set_tool_host, tool_call_sites, ArgKind, ToolCallSite, ToolError, ToolHost,
