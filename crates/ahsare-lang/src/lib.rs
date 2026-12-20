@@ -37,12 +37,12 @@ mod map_keys;
 mod modules;
 mod native_run;
 pub mod packages;
+mod par;
 mod parser;
 mod prove;
 mod prove_faults;
 mod prove_report;
 mod prove_solver;
-mod par;
 mod pyre;
 mod pyrt;
 mod repair;
@@ -192,6 +192,8 @@ mod v35_tests;
 mod v36_tests;
 #[cfg(test)]
 mod v37_tests;
+#[cfg(test)]
+mod v38_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

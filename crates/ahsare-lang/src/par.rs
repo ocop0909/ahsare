@@ -1,4 +1,4 @@
-//! Every core, with no change to the program (docs/DESIGN_V36.md).
+//! Every core, with no change to the program (docs/DESIGN_V38.md).
 //!
 //! A list comprehension `[f(x) for x in xs]` whose item and condition change nothing outside
 //! themselves (no print, no file, no change to a name or a list that lives on after the
@@ -20,6 +20,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// `__par_map(items, "item function", "condition function" or "", [captured values])`.
 pub(crate) const PAR_MAP: &str = "__par_map";
+/// `__par_pre(items, "item function", "", [captured values], plain only, from)`: the items of a call a `for`
+/// loop makes for every element, worked out before the loop, up to the first that fails.
+pub(crate) const PAR_PRE: &str = "__par_pre";
 
 /// Methods that change the value they are called on.
 fn changes_target(method: &str) -> bool {
@@ -52,7 +55,6 @@ fn has_effect(name: &str) -> bool {
         name,
         "print"
             | "log"
-            | "file_read"
             | "file_write"
             | "tool"
             | "table_insert"
@@ -83,8 +85,39 @@ struct Effects<'a> {
     fns: HashMap<&'a str, &'a FnDecl>,
     /// Names the program declares as globals (`var`, Python's `global`).
     globals: HashSet<&'a str>,
-    /// Functions found to change something.
+    /// Functions found to change something outside themselves.
     unsafe_fns: HashSet<&'a str>,
+    /// For each safe function, the parameters whose list, map or record it changes: a call
+    /// is safe when it hands those a value of the caller's own.
+    changes: HashMap<&'a str, BTreeSet<usize>>,
+    /// For each function, the names from outside it that it or the functions it calls read.
+    reads: HashMap<&'a str, BTreeSet<String>>,
+}
+
+/// What one body is found to do while it is read.
+struct Body<'b> {
+    params: &'b [String],
+    locals: HashSet<&'b str>,
+    /// Parameters whose value the body changes in place.
+    changed: BTreeSet<usize>,
+    ok: bool,
+}
+
+impl Body<'_> {
+    /// A change to the value the place `target` starts from.
+    fn change(&mut self, target: &Expr) {
+        match root(target) {
+            Some(r) if self.locals.contains(r) => {}
+            Some(r) => match self.params.iter().position(|p| p == r) {
+                Some(i) => {
+                    self.changed.insert(i);
+                }
+                None => self.ok = false,
+            },
+            // A value made on the spot.
+            None => {}
+        }
+    }
 }
 
 impl<'a> Effects<'a> {
@@ -98,6 +131,8 @@ impl<'a> Effects<'a> {
             fns,
             globals,
             unsafe_fns: HashSet::new(),
+            changes: HashMap::new(),
+            reads: HashMap::new(),
         };
         // A function of two declarations is never taken.
         let mut seen = HashSet::new();
@@ -109,135 +144,264 @@ impl<'a> Effects<'a> {
         loop {
             let mut grew = false;
             for f in &program.functions {
-                if e.unsafe_fns.contains(f.name.as_str()) {
+                let name = f.name.as_str();
+                if e.unsafe_fns.contains(name) {
                     continue;
                 }
-                if !e.fn_is_safe(f) {
-                    e.unsafe_fns.insert(f.name.as_str());
-                    grew = true;
+                match e.read_fn(f) {
+                    None => {
+                        e.unsafe_fns.insert(name);
+                        grew = true;
+                    }
+                    Some(changed) => {
+                        let known = e.changes.entry(name).or_default();
+                        if !changed.is_subset(known) {
+                            known.extend(changed);
+                            grew = true;
+                        }
+                    }
                 }
             }
             if !grew {
                 break;
             }
         }
+        e.find_reads(program);
         e
     }
 
-    fn fn_is_safe(&self, f: &FnDecl) -> bool {
-        // Files, the network, tools: whatever the function is allowed to reach.
-        if f.capabilities != CapabilityMask::PURE {
-            return false;
+    /// Fills `reads`: the free names of each body, then those of the functions it calls.
+    fn find_reads(&mut self, program: &'a Program) {
+        let mut own: HashMap<&'a str, (BTreeSet<String>, BTreeSet<&'a str>)> = HashMap::new();
+        for f in &program.functions {
+            let mut bound: HashSet<&str> = HashSet::new();
+            assigned(&f.body, &mut bound);
+            let mut bound: BTreeSet<String> = bound
+                .into_iter()
+                .filter(|n| !self.globals.contains(n))
+                .map(str::to_string)
+                .collect();
+            bound.extend(f.params.iter().map(|p| p.name.clone()));
+            let mut free = BTreeSet::new();
+            let mut called = BTreeSet::new();
+            stmt_exprs(&f.body, &mut |e| {
+                free_names(e, &bound, &mut free);
+                visit(e, &mut |x| {
+                    if let Expr::Call { name, .. } = x {
+                        if let Some((k, _)) = self.fns.get_key_value(name.as_str()) {
+                            called.insert(*k);
+                        }
+                    }
+                });
+            });
+            let entry = own.entry(f.name.as_str()).or_default();
+            entry.0.extend(free);
+            entry.1.extend(called);
         }
-        let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+        let mut reads: HashMap<&'a str, BTreeSet<String>> =
+            own.iter().map(|(k, v)| (*k, v.0.clone())).collect();
+        loop {
+            let mut grew = false;
+            for (name, (_, called)) in &own {
+                let mut more = BTreeSet::new();
+                for c in called {
+                    if let Some(r) = reads.get(c) {
+                        more.extend(r.iter().cloned());
+                    }
+                }
+                let mine = reads.entry(name).or_default();
+                let before = mine.len();
+                mine.extend(more);
+                grew |= mine.len() != before;
+            }
+            if !grew {
+                break;
+            }
+        }
+        self.reads = reads;
+    }
+
+    /// The functions that can reach themselves through the calls they make.
+    fn recursive(&self) -> HashSet<&'a str> {
+        let mut calls: HashMap<&'a str, BTreeSet<&'a str>> = HashMap::new();
+        for (name, f) in &self.fns {
+            let entry = calls.entry(name).or_default();
+            stmt_exprs(&f.body, &mut |e| {
+                visit(e, &mut |x| {
+                    if let Expr::Call { name: callee, .. } = x {
+                        if let Some((k, _)) = self.fns.get_key_value(callee.as_str()) {
+                            entry.insert(*k);
+                        }
+                    }
+                });
+            });
+        }
+        let mut out = HashSet::new();
+        for &start in calls.keys() {
+            let mut seen: HashSet<&str> = HashSet::new();
+            let mut todo: Vec<&str> = calls[start].iter().copied().collect();
+            while let Some(f) = todo.pop() {
+                if f == start {
+                    out.insert(start);
+                    break;
+                }
+                if seen.insert(f) {
+                    if let Some(next) = calls.get(f) {
+                        todo.extend(next.iter().copied());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The names from outside the functions that working out `e` reads.
+    fn reads_of(&self, e: &Expr) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        free_names(e, &BTreeSet::new(), &mut out);
+        visit(e, &mut |x| {
+            if let Expr::Call { name, .. } = x {
+                if let Some(r) = self.reads.get(name.as_str()) {
+                    out.extend(r.iter().cloned());
+                }
+            }
+        });
+        out
+    }
+
+    /// Whether running `body` may change a list, map or record in place, or calls a
+    /// function that may change something outside itself.
+    fn changes_in_place(&self, body: &[Stmt]) -> bool {
+        let mut found = false;
+        stmt_exprs(body, &mut |e| {
+            visit(e, &mut |x| match x {
+                Expr::MethodCall { method, .. } if changes_target(method) => found = true,
+                Expr::Call { name, args, .. } => {
+                    if self
+                        .changes
+                        .get(name.as_str())
+                        .is_some_and(|c| !c.is_empty())
+                        || !self.call_safe(name, args) && !has_effect(name)
+                    {
+                        found = true;
+                    }
+                }
+                _ => {}
+            });
+        });
+        found || has_place_change(body)
+    }
+
+    /// The parameters `f` changes, or `None` when it changes something outside itself.
+    fn read_fn(&self, f: &FnDecl) -> Option<BTreeSet<usize>> {
+        // The network, tools, the clock: whatever else the function is allowed to reach.
+        if !f.capabilities.missing_from(CapabilityMask::FS).is_pure() {
+            return None;
+        }
+        let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
         let mut locals: HashSet<&str> = HashSet::new();
         assigned(&f.body, &mut locals);
         let locals: HashSet<&str> = locals
             .into_iter()
-            .filter(|n| !params.contains(n) && !self.globals.contains(n))
+            .filter(|n| !params.iter().any(|p| p == n) && !self.globals.contains(n))
             .collect();
-        self.stmts_safe(&f.body, &params, &locals)
+        let mut body = Body {
+            params: &params,
+            locals,
+            changed: BTreeSet::new(),
+            ok: true,
+        };
+        self.stmts(&f.body, &mut body);
+        body.ok.then_some(body.changed)
     }
 
-    fn stmts_safe(&self, body: &[Stmt], params: &HashSet<&str>, locals: &HashSet<&str>) -> bool {
-        let own = |n: &str| locals.contains(n);
-        body.iter().all(|s| match s {
-            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
-                (own(name) || params.contains(name.as_str()))
-                    && self.expr_safe(value, locals)
+    fn stmts(&self, stmts: &[Stmt], b: &mut Body<'_>) {
+        for s in stmts {
+            if !b.ok {
+                return;
             }
-            Stmt::CompoundAssign { name, value, .. } => {
-                (own(name) || params.contains(name.as_str())) && self.expr_safe(value, locals)
+            let own =
+                |b: &Body<'_>, n: &str| b.locals.contains(n) || b.params.iter().any(|p| p == n);
+            match s {
+                Stmt::Let { name, value, .. }
+                | Stmt::Assign { name, value, .. }
+                | Stmt::CompoundAssign { name, value, .. } => {
+                    if !own(b, name) {
+                        b.ok = false;
+                    }
+                    self.expr(value, b);
+                }
+                Stmt::IndexAssign {
+                    target,
+                    index,
+                    value,
+                    ..
+                } => {
+                    b.change(target);
+                    self.expr(target, b);
+                    self.expr(index, b);
+                    self.expr(value, b);
+                }
+                Stmt::FieldAssign { target, value, .. } => {
+                    b.change(target);
+                    self.expr(target, b);
+                    self.expr(value, b);
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.expr(cond, b);
+                    self.stmts(then_body, b);
+                    self.stmts(else_body, b);
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.expr(cond, b);
+                    self.stmts(body, b);
+                }
+                Stmt::For { iter, body, .. } => {
+                    self.expr(iter, b);
+                    self.stmts(body, b);
+                }
+                Stmt::Try { body, handler, .. } => {
+                    self.stmts(body, b);
+                    self.stmts(handler, b);
+                }
+                Stmt::Return { value, .. } => {
+                    if let Some(v) = value {
+                        self.expr(v, b);
+                    }
+                }
+                Stmt::Expr { expr, .. } | Stmt::Raise { value: expr, .. } => self.expr(expr, b),
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
             }
-            Stmt::IndexAssign {
-                target,
-                index,
-                value,
-                ..
-            } => {
-                root(target).is_some_and(own)
-                    && self.expr_safe(target, locals)
-                    && self.expr_safe(index, locals)
-                    && self.expr_safe(value, locals)
-            }
-            Stmt::FieldAssign { target, value, .. } => {
-                root(target).is_some_and(own)
-                    && self.expr_safe(target, locals)
-                    && self.expr_safe(value, locals)
-            }
-            Stmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                self.expr_safe(cond, locals)
-                    && self.stmts_safe(then_body, params, locals)
-                    && self.stmts_safe(else_body, params, locals)
-            }
-            Stmt::While { cond, body, .. } => {
-                self.expr_safe(cond, locals) && self.stmts_safe(body, params, locals)
-            }
-            Stmt::For { iter, body, .. } => {
-                self.expr_safe(iter, locals) && self.stmts_safe(body, params, locals)
-            }
-            Stmt::Try { body, handler, .. } => {
-                self.stmts_safe(body, params, locals) && self.stmts_safe(handler, params, locals)
-            }
-            Stmt::Return { value, .. } => value.as_ref().is_none_or(|v| self.expr_safe(v, locals)),
-            Stmt::Expr { expr, .. } | Stmt::Raise { value: expr, .. } => {
-                self.expr_safe(expr, locals)
-            }
-            Stmt::Break { .. } | Stmt::Continue { .. } => true,
-        })
+        }
     }
 
-    /// Whether working out `e` changes nothing but the names in `locals`.
-    fn expr_safe(&self, e: &Expr, locals: &HashSet<&str>) -> bool {
-        let all = |xs: &[Expr]| xs.iter().all(|x| self.expr_safe(x, locals));
+    /// Reads `e`, noting in `b` what it changes.
+    fn expr(&self, e: &Expr, b: &mut Body<'_>) {
+        if !b.ok {
+            return;
+        }
         match e {
-            Expr::IntLit(..)
-            | Expr::FloatLit(..)
-            | Expr::BoolLit(..)
-            | Expr::StrLit(..)
-            | Expr::UnitLit(..)
-            | Expr::QtyLit { .. }
-            | Expr::Var(..) => true,
-            Expr::StrInterp(parts, _) => parts.iter().all(|p| match p {
-                InterpPart::Expr(x) => self.expr_safe(x, locals),
-                _ => true,
-            }),
-            Expr::Unary { expr, .. } => self.expr_safe(expr, locals),
-            Expr::Binary { left, right, .. } => {
-                self.expr_safe(left, locals) && self.expr_safe(right, locals)
-            }
-            Expr::Call { name, args, .. } => self.call_safe(name) && all(args),
-            Expr::Secret { .. } | Expr::Print { .. } => false,
-            Expr::ListLit(items, _) => all(items),
-            Expr::Cond {
-                cond,
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                self.expr_safe(cond, locals)
-                    && self.expr_safe(then_expr, locals)
-                    && self.expr_safe(else_expr, locals)
-            }
-            Expr::ListComp {
-                item, iter, cond, ..
-            } => {
-                self.expr_safe(item, locals)
-                    && self.expr_safe(iter, locals)
-                    && cond.as_ref().is_none_or(|c| self.expr_safe(c, locals))
-            }
-            Expr::MapLit(pairs, _) => pairs
-                .iter()
-                .all(|(k, v)| self.expr_safe(k, locals) && self.expr_safe(v, locals)),
-            Expr::Range { .. } | Expr::Index { .. } | Expr::FieldAccess { .. } => {
-                let mut ok = true;
-                for_children(e, &mut |x| ok &= self.expr_safe(x, locals));
-                ok
+            Expr::Secret { .. } | Expr::Print { .. } => b.ok = false,
+            Expr::Call { name, args, .. } => {
+                if !self.call_safe(name, args) {
+                    b.ok = false;
+                    return;
+                }
+                if let Some(changed) = self.changes.get(name.as_str()) {
+                    for &i in changed {
+                        if let Some(a) = args.get(i) {
+                            b.change(a);
+                        }
+                    }
+                }
+                for a in args {
+                    self.expr(a, b);
+                }
             }
             Expr::MethodCall {
                 target,
@@ -245,19 +409,40 @@ impl<'a> Effects<'a> {
                 args,
                 ..
             } => {
-                (!changes_target(method) || root(target).is_some_and(|r| locals.contains(r)))
-                    && self.expr_safe(target, locals)
-                    && all(args)
+                if changes_target(method) {
+                    b.change(target);
+                }
+                self.expr(target, b);
+                for a in args {
+                    self.expr(a, b);
+                }
             }
-            Expr::ModelInit { fields, .. } => fields.iter().all(|(_, v)| self.expr_safe(v, locals)),
+            _ => for_children(e, &mut |x| self.expr(x, b)),
         }
     }
 
-    fn call_safe(&self, name: &str) -> bool {
-        if name == PAR_MAP {
+    /// Whether working out `e` changes nothing that outlives it.
+    fn expr_safe(&self, e: &Expr) -> bool {
+        let params: Vec<String> = Vec::new();
+        let mut b = Body {
+            params: &params,
+            locals: HashSet::new(),
+            changed: BTreeSet::new(),
+            ok: true,
+        };
+        self.expr(e, &mut b);
+        b.ok
+    }
+
+    fn call_safe(&self, name: &str, args: &[Expr]) -> bool {
+        if name == PAR_MAP || name == PAR_PRE {
             return true;
         }
-        if let Some(_f) = self.fns.get(name) {
+        if self.fns.contains_key(name) {
+            // `open(path)` reads; the same helper can write when its mode says so.
+            if name == "__py_open" {
+                return matches!(args.get(1), Some(Expr::StrLit(m, _)) if m == "r" || m == "rt");
+            }
             return !self.unsafe_fns.contains(name);
         }
         if has_effect(name) {
@@ -278,6 +463,19 @@ impl<'a> Effects<'a> {
             }
         });
         found
+    }
+
+    /// What the functions `e` calls may reach.
+    fn reach(&self, e: &Expr) -> CapabilityMask {
+        let mut caps = CapabilityMask::PURE;
+        visit(e, &mut |x| {
+            if let Expr::Call { name, .. } = x {
+                if let Some(f) = self.fns.get(name.as_str()) {
+                    caps |= f.capabilities;
+                }
+            }
+        });
+        caps
     }
 }
 
@@ -412,7 +610,15 @@ fn free_names(e: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
 }
 
 /// Rewrites every comprehension that can run on every core, and adds the functions for it.
+#[cfg(test)]
+thread_local! {
+    /// What the last `parallelize` on this thread made: comprehensions and loops taken.
+    pub(crate) static TAKEN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 pub(crate) fn parallelize(program: &mut Program) {
+    #[cfg(test)]
+    TAKEN.with(|t| t.set((0, 0)));
     if std::env::var_os("AHSARE_THREADS").is_some_and(|v| v == "1") {
         return;
     }
@@ -423,7 +629,14 @@ pub(crate) fn parallelize(program: &mut Program) {
         let mut count = 0usize;
         // The bodies are rewritten on copies, then put back: the analysis borrows the
         // program while it runs.
+        let recursive = effects.recursive();
         for (k, f) in program.functions.iter().enumerate() {
+            // Inside a function that calls itself, each level would run its elements through
+            // a generated function: the count of nested expressions that bounds recursion
+            // would grow differently from one core's, so these stay as written.
+            if recursive.contains(f.name.as_str()) {
+                continue;
+            }
             let mut body = f.body.clone();
             if rewrite_stmts(&mut body, &effects, &mut made, &mut count) {
                 plan.push((k, body));
@@ -431,9 +644,27 @@ pub(crate) fn parallelize(program: &mut Program) {
         }
         let mut top = program.top_stmts.clone();
         let top_changed = rewrite_stmts(&mut top, &effects, &mut made, &mut count);
-        (made, plan, top_changed.then_some(top))
+        // Script names declared with a value (`let ps = [..]` at the top of a file).
+        let mut inits = Vec::new();
+        for (k, g) in program.globals.iter().enumerate() {
+            let mut init = g.init.clone();
+            let mut changed = false;
+            crate::desugar::walk_expr(&mut init, &mut |e| {
+                if let Some(new) = rewrite_comp(e, &effects, &mut made, &mut count) {
+                    *e = new;
+                    changed = true;
+                }
+            });
+            if changed {
+                inits.push((k, init));
+            }
+        }
+        (made, plan, top_changed.then_some(top), inits)
     };
-    let (made, plan, top) = made;
+    let (made, plan, top, inits) = made;
+    for (k, init) in inits {
+        program.globals[k].init = init;
+    }
     for (k, body) in plan {
         program.functions[k].body = body;
     }
@@ -449,12 +680,12 @@ pub(crate) fn parallelize(program: &mut Program) {
 }
 
 fn rewrite_stmts(
-    body: &mut [Stmt],
+    body: &mut Vec<Stmt>,
     effects: &Effects<'_>,
     made: &mut Vec<FnDecl>,
     count: &mut usize,
 ) -> bool {
-    let mut changed = false;
+    let mut changed = rewrite_loops(body, effects, made, count);
     crate::desugar::walk_stmts(body, &mut |e| {
         if let Some(new) = rewrite_comp(e, effects, made, count) {
             *e = new;
@@ -482,9 +713,7 @@ fn rewrite_comp(
         return None;
     };
     let line = *line;
-    let none = HashSet::new();
-    if !effects.expr_safe(item, &none) || !cond.as_ref().is_none_or(|c| effects.expr_safe(c, &none))
-    {
+    if !effects.expr_safe(item) || !cond.as_ref().is_none_or(|c| effects.expr_safe(c)) {
         return None;
     }
     if !effects.calls_program(item) && !cond.as_ref().is_some_and(|c| effects.calls_program(c)) {
@@ -497,6 +726,8 @@ fn rewrite_comp(
         free_names(c, &bound, &mut free);
     }
     let captured: Vec<String> = free.into_iter().collect();
+    #[cfg(test)]
+    TAKEN.with(|t| t.set((t.get().0 + 1, t.get().1)));
     *count += 1;
     let element = "__par_e";
     let mut params = vec![ParamDecl {
@@ -530,6 +761,10 @@ fn rewrite_comp(
             })
             .collect()
     };
+    let mut caps = effects.reach(item);
+    if let Some(c) = cond {
+        caps |= effects.reach(c);
+    }
     let function = |name: String, value: &Expr| {
         let mut body = unpack.clone();
         body.push(Stmt::Return {
@@ -540,7 +775,7 @@ fn rewrite_comp(
             name,
             params: params.clone(),
             return_type: None,
-            capabilities: CapabilityMask::PURE,
+            capabilities: caps,
             body,
             line,
         }
@@ -562,10 +797,582 @@ fn rewrite_comp(
             Expr::StrLit(item_name, line),
             Expr::StrLit(cond_name, line),
             Expr::ListLit(
-                captured.iter().map(|n| Expr::Var(n.clone(), line)).collect(),
+                captured
+                    .iter()
+                    .map(|n| Expr::Var(n.clone(), line))
+                    .collect(),
                 line,
             ),
         ],
         line,
     })
+}
+
+/// A function of the element (`__par_e`, bound to the loop's names) and the captured names
+/// that returns `value`.
+fn element_function(
+    name: String,
+    vars: &[String],
+    captured: &[String],
+    value: &Expr,
+    caps: CapabilityMask,
+    line: usize,
+) -> FnDecl {
+    let element = "__par_e";
+    let mut params = vec![ParamDecl {
+        name: element.to_string(),
+        ty: None,
+    }];
+    params.extend(captured.iter().map(|n| ParamDecl {
+        name: n.clone(),
+        ty: None,
+    }));
+    let mut body: Vec<Stmt> = if vars.len() == 1 {
+        vec![Stmt::Let {
+            name: vars[0].clone(),
+            ty: None,
+            value: Expr::Var(element.into(), line),
+            line,
+        }]
+    } else {
+        vars.iter()
+            .enumerate()
+            .map(|(k, v)| Stmt::Let {
+                name: v.clone(),
+                ty: None,
+                value: Expr::Index {
+                    target: Box::new(Expr::Var(element.into(), line)),
+                    index: Box::new(Expr::IntLit(k as i64, line)),
+                    line,
+                },
+                line,
+            })
+            .collect()
+    };
+    body.push(Stmt::Return {
+        value: Some(value.clone()),
+        line,
+    });
+    FnDecl {
+        name,
+        params,
+        return_type: None,
+        capabilities: caps,
+        body,
+        line,
+    }
+}
+
+/// Whether a body leaves its loop early: `break` or `return` anywhere in it.
+fn leaves_early(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::Break { .. } | Stmt::Return { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => leaves_early(then_body) || leaves_early(else_body),
+        Stmt::Try { body, handler, .. } => leaves_early(body) || leaves_early(handler),
+        // A `break` inside an inner loop ends that loop; a `return` ends the function.
+        Stmt::While { body, .. } | Stmt::For { body, .. } => has_return(body),
+        _ => false,
+    })
+}
+
+fn has_return(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::Return { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => has_return(then_body) || has_return(else_body),
+        Stmt::Try { body, handler, .. } => has_return(body) || has_return(handler),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => has_return(body),
+        _ => false,
+    })
+}
+
+/// The names a body gives a value or changes in place, with what the calls in it change.
+fn touched(body: &[Stmt], effects: &Effects<'_>, out: &mut HashSet<String>) {
+    let note = |e: &Expr, out: &mut HashSet<String>| {
+        visit(e, &mut |x| match x {
+            Expr::MethodCall { target, method, .. } if changes_target(method) => {
+                if let Some(r) = root(target) {
+                    out.insert(r.to_string());
+                }
+            }
+            Expr::Call { name, args, .. } => {
+                if let Some(changed) = effects.changes.get(name.as_str()) {
+                    for &i in changed {
+                        if let Some(r) = args.get(i).and_then(root) {
+                            out.insert(r.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        });
+    };
+    for s in body {
+        match s {
+            Stmt::Let { name, value, .. }
+            | Stmt::Assign { name, value, .. }
+            | Stmt::CompoundAssign { name, value, .. } => {
+                out.insert(name.clone());
+                note(value, out);
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => {
+                if let Some(r) = root(target) {
+                    out.insert(r.to_string());
+                }
+                note(index, out);
+                note(value, out);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                if let Some(r) = root(target) {
+                    out.insert(r.to_string());
+                }
+                note(value, out);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                note(cond, out);
+                touched(then_body, effects, out);
+                touched(else_body, effects, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                note(cond, out);
+                touched(body, effects, out);
+            }
+            Stmt::For {
+                var, iter, body, ..
+            } => {
+                out.insert(var.clone());
+                note(iter, out);
+                touched(body, effects, out);
+            }
+            Stmt::Try {
+                body,
+                handler,
+                err_name,
+                ..
+            } => {
+                if let Some(n) = err_name {
+                    out.insert(n.clone());
+                }
+                touched(body, effects, out);
+                touched(handler, effects, out);
+            }
+            Stmt::Return { value: Some(v), .. } => note(v, out),
+            Stmt::Expr { expr, .. } | Stmt::Raise { value: expr, .. } => note(expr, out),
+            _ => {}
+        }
+    }
+}
+
+/// The calls a statement makes on every pass, outside branches and short cuts.
+fn always_called<'e>(s: &'e Stmt, out: &mut Vec<&'e Expr>) {
+    fn expr<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match e {
+            Expr::Call { args, .. } => {
+                args.iter().for_each(|a| expr(a, out));
+                out.push(e);
+            }
+            // Only the first side of `and` / `or` and the condition of `a if c else b` are
+            // worked out every time.
+            Expr::Binary {
+                op, left, right, ..
+            } => {
+                expr(left, out);
+                if !matches!(op, crate::ast::BinOp::And | crate::ast::BinOp::Or) {
+                    expr(right, out);
+                }
+            }
+            Expr::Cond { cond, .. } => expr(cond, out),
+            Expr::ListComp { iter, .. } => expr(iter, out),
+            _ => for_children(e, &mut |x| expr(x, out)),
+        }
+    }
+    match s {
+        Stmt::Let { value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::CompoundAssign { value, .. }
+        | Stmt::Expr { expr: value, .. } => expr(value, out),
+        Stmt::IndexAssign { index, value, .. } => {
+            expr(value, out);
+            expr(index, out);
+        }
+        Stmt::FieldAssign { value, .. } => expr(value, out),
+        Stmt::If { cond, .. } | Stmt::While { cond, .. } => expr(cond, out),
+        Stmt::For { iter, .. } => expr(iter, out),
+        // The block of a `try` starts every time.
+        Stmt::Try { body, .. } => {
+            for s in body {
+                always_called(s, out);
+                if skips_rest(s) {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a statement can end the pass early (`continue`): the statements after it are
+/// not reached every time, so their calls are not worked out ahead.
+fn skips_rest(s: &Stmt) -> bool {
+    match s {
+        Stmt::Continue { .. } | Stmt::Raise { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => then_body.iter().chain(else_body).any(skips_rest),
+        Stmt::Try { body, handler, .. } => body.iter().chain(handler).any(skips_rest),
+        _ => false,
+    }
+}
+
+/// `for x in xs:` whose body calls a function that changes nothing with arguments made of
+/// `x` and names the loop leaves alone: those calls are worked out before the loop, on every
+/// core, and the body reads them by position (docs/DESIGN_V38.md).
+fn rewrite_loops(
+    body: &mut Vec<Stmt>,
+    effects: &Effects<'_>,
+    made: &mut Vec<FnDecl>,
+    count: &mut usize,
+) -> bool {
+    let mut changed = false;
+    let mut k = 0;
+    while k < body.len() {
+        // Inner blocks first.
+        match &mut body[k] {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                changed |= rewrite_loops(then_body, effects, made, count);
+                changed |= rewrite_loops(else_body, effects, made, count);
+            }
+            Stmt::While { body: inner, .. } | Stmt::For { body: inner, .. } => {
+                changed |= rewrite_loops(inner, effects, made, count);
+            }
+            Stmt::Try {
+                body: inner,
+                handler,
+                ..
+            } => {
+                changed |= rewrite_loops(inner, effects, made, count);
+                changed |= rewrite_loops(handler, effects, made, count);
+            }
+            _ => {}
+        }
+        let Stmt::For {
+            var,
+            iter,
+            body: inner,
+            line,
+        } = &body[k]
+        else {
+            k += 1;
+            continue;
+        };
+        let line = *line;
+        if leaves_early(inner) || var.starts_with("__par_") {
+            k += 1;
+            continue;
+        }
+        // Python's `for i in ..` is written `for __for_i in ..: i = __for_i` when `i` is
+        // used elsewhere too: the calls then read `i`, which holds the element.
+        let alias = match inner.first() {
+            Some(Stmt::Let {
+                name,
+                value: Expr::Var(v, _),
+                ..
+            })
+            | Some(Stmt::Assign {
+                name,
+                value: Expr::Var(v, _),
+                ..
+            }) if v == var => Some(name.clone()),
+            _ => None,
+        };
+        let rest = if alias.is_some() {
+            &inner[1..]
+        } else {
+            &inner[..]
+        };
+        let mut changes = HashSet::new();
+        touched(rest, effects, &mut changes);
+        let elem = match &alias {
+            Some(a) if !changes.contains(a) => a.clone(),
+            Some(_) => {
+                k += 1;
+                continue;
+            }
+            None => var.clone(),
+        };
+        let in_place = effects.changes_in_place(inner);
+        // The first call fit to be worked out ahead: a call of the program's own function
+        // that changes nothing, whose arguments read only `x` and names the body leaves alone.
+        let mut calls = Vec::new();
+        for s in inner.iter() {
+            always_called(s, &mut calls);
+            if skips_rest(s) {
+                break;
+            }
+        }
+        let fit = calls.into_iter().find(|c| {
+            let Expr::Call { name, .. } = c else {
+                return false;
+            };
+            if !effects.fns.contains_key(name.as_str())
+                || name.starts_with("__")
+                || !effects.expr_safe(c)
+            {
+                return false;
+            }
+            let reads = effects.reads_of(c);
+            if reads.iter().any(|n| changes.contains(n)) {
+                return false;
+            }
+            // A body that changes values in place may change one the call reads: only a
+            // list made on the loop line, plain values read, and no outside names.
+            !in_place
+                || fresh_list(iter) && {
+                    let mut direct = BTreeSet::new();
+                    free_names(c, &BTreeSet::new(), &mut direct);
+                    reads.iter().all(|n| *n == elem || direct.contains(n))
+                }
+        });
+        let Some(call) = fit.cloned() else {
+            k += 1;
+            continue;
+        };
+        *count += 1;
+        let n = *count;
+        let bound: BTreeSet<String> = [elem.clone()].into_iter().collect();
+        let mut free = BTreeSet::new();
+        free_names(&call, &bound, &mut free);
+        let captured: Vec<String> = free.into_iter().collect();
+        let item_name = format!("__par_item_{n}");
+        if std::env::var_os("AHSARE_PAR_DEBUG").is_some() {
+            eprintln!("par: loop on line {line} works out {item_name} ahead");
+        }
+        #[cfg(test)]
+        TAKEN.with(|t| t.set((t.get().0, t.get().1 + 1)));
+        made.push(element_function(
+            item_name.clone(),
+            std::slice::from_ref(&elem),
+            &captured,
+            &call,
+            effects.reach(&call),
+            line,
+        ));
+        let (it, pre, at, base) = (
+            format!("__par_it_{n}"),
+            format!("__par_pre_{n}"),
+            format!("__par_k_{n}"),
+            format!("__par_b_{n}"),
+        );
+        let v = |s: &str| Expr::Var(s.to_string(), line);
+        let let_ = |name: &str, value: Expr| Stmt::Let {
+            name: name.to_string(),
+            ty: None,
+            value,
+            line,
+        };
+        let bin = |op: crate::ast::BinOp, left: Expr, right: Expr| Expr::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+            line,
+        };
+        let iter = iter.clone();
+        let var = var.clone();
+        let mut new_body = inner.clone();
+        // Position in the part worked out ahead.
+        let at_part = bin(crate::ast::BinOp::Sub, v(&at), v(&base));
+        let part_len = Expr::Call {
+            name: "len".into(),
+            args: vec![v(&pre)],
+            line,
+        };
+        // The value of the call on this pass: from the part while it reaches, else the call.
+        let read = Expr::Cond {
+            cond: Box::new(bin(
+                crate::ast::BinOp::Lt,
+                at_part.clone(),
+                part_len.clone(),
+            )),
+            then_expr: Box::new(Expr::Index {
+                target: Box::new(v(&pre)),
+                index: Box::new(at_part.clone()),
+                line,
+            }),
+            else_expr: Box::new(call.clone()),
+            line,
+        };
+        replace_call(&mut new_body, &call, &read);
+        // The position goes up at the start of every pass, so `continue` cannot skip it.
+        // When the pass is past the part worked out ahead, the next part is worked out
+        // from here: parts grow with the position, so a loop that ends early has done at
+        // most about twice the calls it needed.
+        let mut with_count = vec![
+            Stmt::CompoundAssign {
+                name: at.clone(),
+                op: crate::ast::CompoundOp::AddAssign,
+                value: Expr::IntLit(1, line),
+                line,
+            },
+            Stmt::If {
+                cond: bin(crate::ast::BinOp::Ge, at_part, part_len),
+                then_body: vec![
+                    Stmt::Assign {
+                        name: base.clone(),
+                        value: v(&at),
+                        line,
+                    },
+                    Stmt::Assign {
+                        name: pre.clone(),
+                        value: Expr::Call {
+                            name: PAR_PRE.to_string(),
+                            args: vec![
+                                v(&it),
+                                Expr::StrLit(item_name, line),
+                                Expr::StrLit(String::new(), line),
+                                Expr::ListLit(captured.iter().map(|c| v(c)).collect(), line),
+                                // Plain values only: the body changes values in place.
+                                Expr::BoolLit(in_place, line),
+                                v(&at),
+                            ],
+                            line,
+                        },
+                        line,
+                    },
+                ],
+                else_body: Vec::new(),
+                line,
+            },
+        ];
+        with_count.extend(new_body);
+        let stmts = vec![
+            let_(&it, iter),
+            let_(&pre, Expr::ListLit(Vec::new(), line)),
+            let_(&base, Expr::IntLit(0, line)),
+            let_(&at, Expr::IntLit(-1, line)),
+            Stmt::For {
+                var,
+                iter: v(&it),
+                body: with_count,
+                line,
+            },
+        ];
+        let len = stmts.len();
+        body.splice(k..=k, stmts);
+        k += len;
+        changed = true;
+    }
+    changed
+}
+
+/// Every place in `body` where `call` is written, as `with`.
+fn replace_call(body: &mut [Stmt], call: &Expr, with: &Expr) {
+    crate::desugar::walk_stmts(body, &mut |e| {
+        if e == call {
+            *e = with.clone();
+        }
+    });
+}
+
+/// Calls `f` on every expression the statements hold, inner blocks included.
+fn stmt_exprs(body: &[Stmt], f: &mut dyn FnMut(&Expr)) {
+    for s in body {
+        match s {
+            Stmt::Let { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::CompoundAssign { value, .. } => f(value),
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => {
+                f(target);
+                f(index);
+                f(value);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                f(target);
+                f(value);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                f(cond);
+                stmt_exprs(then_body, f);
+                stmt_exprs(else_body, f);
+            }
+            Stmt::While { cond, body, .. } => {
+                f(cond);
+                stmt_exprs(body, f);
+            }
+            Stmt::For { iter, body, .. } => {
+                f(iter);
+                stmt_exprs(body, f);
+            }
+            Stmt::Try { body, handler, .. } => {
+                stmt_exprs(body, f);
+                stmt_exprs(handler, f);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    f(v);
+                }
+            }
+            Stmt::Expr { expr, .. } | Stmt::Raise { value: expr, .. } => f(expr),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+}
+
+/// Whether the statements set an element or a field.
+fn has_place_change(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => has_place_change(then_body) || has_place_change(else_body),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => has_place_change(body),
+        Stmt::Try { body, handler, .. } => has_place_change(body) || has_place_change(handler),
+        _ => false,
+    })
+}
+
+/// Whether the list a loop walks is made by the loop line itself, so nothing else holds it.
+fn fresh_list(e: &Expr) -> bool {
+    match e {
+        Expr::Range { .. } | Expr::ListComp { .. } | Expr::ListLit(..) | Expr::StrLit(..) => true,
+        Expr::Call { name, .. } => matches!(
+            name.as_str(),
+            "range" | "sorted" | "list" | "__py_range" | "__py_sorted" | "__py_list"
+        ),
+        _ => false,
+    }
 }

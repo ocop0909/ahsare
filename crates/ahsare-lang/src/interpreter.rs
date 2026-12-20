@@ -1320,7 +1320,6 @@ pub(crate) fn catchable_message(err: &LangError) -> Option<String> {
     }
 }
 
-
 thread_local! {
     /// Set on a thread that works out items of a parallel comprehension: one inside it
     /// runs on that thread alone.
@@ -1329,6 +1328,9 @@ thread_local! {
 
 /// How many threads a parallel comprehension may use: `AHSARE_THREADS`, else the cores.
 fn par_threads() -> usize {
+    if par_forced() {
+        return 4;
+    }
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *THREADS.get_or_init(|| {
         std::env::var("AHSARE_THREADS")
@@ -1346,9 +1348,34 @@ fn par_threads() -> usize {
 
 /// `AHSARE_PAR_EAGER=1`: every comprehension that may run in parallel does, after its
 /// first item, however little work it is (for tests of the parallel path).
+/// Tests turn this on: every comprehension and loop taken goes to threads at once, on at
+/// least four, whatever the machine has. Results must not change, so tests running side
+/// by side may share it.
+#[cfg(test)]
+pub(crate) static PAR_FORCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn par_forced() -> bool {
+    PAR_FORCE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+fn par_forced() -> bool {
+    false
+}
+
 fn par_eager() -> bool {
+    if par_forced() {
+        return true;
+    }
     static EAGER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *EAGER.get_or_init(|| std::env::var_os("AHSARE_PAR_EAGER").is_some_and(|v| v == "1"))
+}
+
+thread_local! {
+    /// Set while this thread works out a loop's calls ahead.
+    static PRE_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One item of a parallel comprehension: `None` when its condition leaves it out.
@@ -1369,14 +1396,15 @@ impl AhsareInterpreter {
         w
     }
 
-    /// Calls function `f` of the program with `args` from a call `depth` deep, on the
+    /// Calls function `f` of the program with `args` from a call `depth` deep (calls, then
+    /// expressions nested), on the
     /// value stack `stack`.
     fn par_call(
         &mut self,
         code: &Compiled,
         f: u32,
         args: &mut [Value],
-        depth: usize,
+        depth: (usize, usize),
         stack: &mut Vec<Value>,
     ) -> Result<Value, LangError> {
         let mut act = Act {
@@ -1384,9 +1412,12 @@ impl AhsareInterpreter {
             top: 0,
             code,
             info: &code.host,
-            depth,
+            depth: depth.0,
         };
-        self.run_fn(&code.fns[f as usize], args, depth + 1, &mut act, 0)
+        // The generated function stands for an expression of the caller's own body: it
+        // takes no place of its own in the count of calls, so a recursion goes as deep as
+        // it does without threads.
+        self.run_fn(&code.fns[f as usize], args, depth.0, &mut act, depth.1)
     }
 
     /// One element: its condition, then its item.
@@ -1397,7 +1428,7 @@ impl AhsareInterpreter {
         (item, cond): (u32, Option<u32>),
         x: &Value,
         caps: &[Value],
-        depth: usize,
+        depth: (usize, usize),
         stack: &mut Vec<Value>,
     ) -> ParItem {
         let mut args = ArgBuf::for_len(caps.len() + 1);
@@ -1409,21 +1440,93 @@ impl AhsareInterpreter {
         };
         if let Some(c) = cond {
             fill(&mut args);
-            if !self.par_call(code, c, args.as_mut_slice(), depth, stack)?.as_bool()? {
+            if !self
+                .par_call(code, c, args.as_mut_slice(), depth, stack)?
+                .as_bool()?
+            {
                 return Ok(None);
             }
             args = ArgBuf::for_len(caps.len() + 1);
         }
         fill(&mut args);
-        self.par_call(code, item, args.as_mut_slice(), depth, stack).map(Some)
+        self.par_call(code, item, args.as_mut_slice(), depth, stack)
+            .map(Some)
     }
 
-    /// `__par_map(items, item, cond, captured)` (`par.rs`, docs/DESIGN_V36.md): the list
+    /// `__par_map(items, item, cond, captured)` (`par.rs`, docs/DESIGN_V38.md): the list
     /// the comprehension gives, its items worked out on several threads when they are many
     /// and slow enough, and put in their order.
-    pub(crate) fn par_map(&mut self, args: &[Value], depth: usize) -> Result<Value, LangError> {
+    /// `__par_pre`: the calls a `for` loop makes for the elements from `from` on, worked
+    /// out on every core, up to the first that fails. An empty list when threads would not
+    /// pay or when the loop's body may change what the calls read.
+    pub(crate) fn par_pre(
+        &mut self,
+        args: &[Value],
+        depth: (usize, usize),
+    ) -> Result<Value, LangError> {
+        let none = || Ok(Value::List(crate::List::new(Vec::new())));
+        let [items, item, cond, caps, plain, from] = args else {
+            return Err(LangError::RuntimeError(
+                "`__par_pre` takes 6 arguments".into(),
+            ));
+        };
+        let threads = if IN_PARALLEL.with(std::cell::Cell::get) {
+            1
+        } else {
+            par_threads()
+        };
+        let (Value::List(list), Value::Int(from)) = (items, from) else {
+            return none();
+        };
+        let Ok(from) = usize::try_from(*from) else {
+            return none();
+        };
+        let n = list.len();
+        // Work ahead inside work ahead (a recursive function whose loop calls itself) is
+        // left to the body: a failing call deep down would otherwise be made again at every
+        // level, twice as often at each.
+        if threads < 2 || from >= n || PRE_ACTIVE.with(std::cell::Cell::get) {
+            return none();
+        }
+        let w = from.max(threads * 32).min(1 << 15).min(n - from);
+        let window: Vec<Value> = (from..from + w).filter_map(|i| list.get(i)).collect();
+        if matches!(plain, Value::Bool(true)) {
+            let flat = |v: &Value| {
+                matches!(
+                    v,
+                    Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Unit
+                )
+            };
+            let caps_flat = match caps {
+                Value::List(l) => l.iter().all(|v| flat(&v)),
+                _ => true,
+            };
+            if !caps_flat || !window.iter().all(flat) {
+                return none();
+            }
+        }
+        let args = [
+            Value::List(crate::List::new(window)),
+            item.clone(),
+            cond.clone(),
+            caps.clone(),
+        ];
+        PRE_ACTIVE.with(|p| p.set(true));
+        let r = self.par_map(&args, depth, true);
+        PRE_ACTIVE.with(|p| p.set(false));
+        r
+    }
+
+    pub(crate) fn par_map(
+        &mut self,
+        args: &[Value],
+        depth: (usize, usize),
+        partial: bool,
+    ) -> Result<Value, LangError> {
         let [items, item, cond, caps] = args else {
-            return Err(LangError::RuntimeError("`__par_map` takes 4 arguments".into()));
+            return Err(LangError::RuntimeError(
+                "`__par_map` takes 4 arguments".into(),
+            ));
         };
         let items = stdlib::iteration_items(items.clone())?;
         let code = self.code.clone();
@@ -1432,7 +1535,9 @@ impl AhsareInterpreter {
             _ => None,
         };
         let Some(item) = find(item) else {
-            return Err(LangError::RuntimeError("`__par_map`: no item function".into()));
+            return Err(LangError::RuntimeError(
+                "`__par_map`: no item function".into(),
+            ));
         };
         let cond = find(cond);
         let caps: Vec<Value> = match caps {
@@ -1454,28 +1559,59 @@ impl AhsareInterpreter {
         let started = std::time::Instant::now();
         let mut i = 0;
         while i < n {
-            if let Some(v) = self.par_one(&code, (item, cond), &items[i], &caps, depth, &mut stack)? {
-                out.push(v);
+            match self.par_one(&code, (item, cond), &items[i], &caps, depth, &mut stack) {
+                Ok(Some(v)) => out.push(v),
+                Ok(None) => {}
+                // Worked out ahead of a loop: the loop makes this call itself.
+                Err(_) if partial => {
+                    par_forget();
+                    break;
+                }
+                Err(e) => return Err(e),
             }
             i += 1;
             if threads > 1 && i < n {
                 let spent = started.elapsed();
                 // Threads pay for themselves when what is left takes some milliseconds.
                 if par_eager() {
-                    self.par_rest(&code, (item, cond), &items[i..], &caps, depth, threads, &mut out, &mut stack)?;
+                    self.par_rest(
+                        &code,
+                        (item, cond),
+                        &items[i..],
+                        &caps,
+                        (depth, partial),
+                        threads,
+                        &mut out,
+                        &mut stack,
+                    )?;
                     break;
                 }
                 if spent.as_micros() >= 200 {
                     let rest = spent.as_secs_f64() / i as f64 * (n - i) as f64;
                     if rest >= 0.002 {
-                        self.par_rest(&code, (item, cond), &items[i..], &caps, depth, threads, &mut out, &mut stack)?;
+                        self.par_rest(
+                            &code,
+                            (item, cond),
+                            &items[i..],
+                            &caps,
+                            (depth, partial),
+                            threads,
+                            &mut out,
+                            &mut stack,
+                        )?;
                         break;
                     }
                     if rest < 0.0005 {
                         // Little is left: the rest runs here without looking at the clock.
                         for x in &items[i..] {
-                            if let Some(v) = self.par_one(&code, (item, cond), x, &caps, depth, &mut stack)? {
-                                out.push(v);
+                            match self.par_one(&code, (item, cond), x, &caps, depth, &mut stack) {
+                                Ok(Some(v)) => out.push(v),
+                                Ok(None) => {}
+                                Err(_) if partial => {
+                                    par_forget();
+                                    break;
+                                }
+                                Err(e) => return Err(e),
                             }
                         }
                         break;
@@ -1496,7 +1632,7 @@ impl AhsareInterpreter {
         fns: (u32, Option<u32>),
         rest: &[Value],
         caps: &[Value],
-        depth: usize,
+        (depth, partial): ((usize, usize), bool),
         threads: usize,
         out: &mut Vec<Value>,
         stack: &mut Vec<Value>,
@@ -1522,25 +1658,25 @@ impl AhsareInterpreter {
                 interp.stack_floor = crate::stack::floor();
             }
             loop {
-            let b = next.fetch_add(1, Ordering::Relaxed);
-            if b >= blocks || failed.load(Ordering::Relaxed) {
-                break;
-            }
-            let lo = b * block;
-            let hi = (lo + block).min(n);
-            let mut done = Vec::with_capacity(hi - lo);
-            for x in &rest[lo..hi] {
-                let r = interp.par_one(own, fns, x, &own_caps, depth, stack);
-                let bad = r.is_err();
-                done.push(r);
-                if bad {
-                    failed.store(true, Ordering::Relaxed);
+                let b = next.fetch_add(1, Ordering::Relaxed);
+                if b >= blocks || failed.load(Ordering::Relaxed) {
                     break;
                 }
-            }
-            if let Ok(mut all) = results.lock() {
-                all[b] = Some(done);
-            }
+                let lo = b * block;
+                let hi = (lo + block).min(n);
+                let mut done = Vec::with_capacity(hi - lo);
+                for x in &rest[lo..hi] {
+                    let r = interp.par_one(own, fns, x, &own_caps, depth, stack);
+                    let bad = r.is_err();
+                    done.push(r);
+                    if bad {
+                        failed.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                if let Ok(mut all) = results.lock() {
+                    all[b] = Some(done);
+                }
             }
         };
         let workers: Vec<AhsareInterpreter> = (1..threads).map(|_| self.par_worker()).collect();
@@ -1569,6 +1705,9 @@ impl AhsareInterpreter {
             let Some(done) = done else {
                 // Not reached because an error came first: worked out here, in order.
                 for x in &rest[b * block..((b + 1) * block).min(n)] {
+                    if partial {
+                        return Ok(());
+                    }
                     if let Some(v) = self.par_one(code, fns, x, caps, depth, stack)? {
                         out.push(v);
                     }
@@ -1579,6 +1718,10 @@ impl AhsareInterpreter {
                 match r {
                     Ok(Some(v)) => out.push(v),
                     Ok(None) => {}
+                    Err(_) if partial => {
+                        par_forget();
+                        return Ok(());
+                    }
                     Err(e) => {
                         // Again on this thread, for the report a single thread gives.
                         let x = &rest[b * block + k];
@@ -1590,4 +1733,13 @@ impl AhsareInterpreter {
         }
         Ok(())
     }
+}
+
+/// An element worked out ahead of a loop failed: the loop makes that call itself and
+/// reports it, so nothing of this try is kept.
+#[cold]
+#[inline(never)]
+fn par_forget() {
+    crate::fault::clear();
+    crate::error::clear_fault();
 }
