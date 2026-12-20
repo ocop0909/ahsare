@@ -783,6 +783,46 @@ static bool float_digits_truncated(double x, const char *digits, int nd) {
     return memcmp(all, digits, (size_t)nd) == 0;
 }
 
+/* The common case of `sb_put_float`, without any `printf`: a Float whose shortest digits are
+ * at most 15 significant ones and at most 22 after the point. For each count `k` of digits
+ * after the point, from none up, `m = round(|x| * 10^k)` is the only candidate (below 10^15
+ * the rounding interval of `x` is narrower than 10^-k, and the product is off by far less
+ * than one half), and `m / 10^k` is the same correctly rounded division a parser does, so
+ * when it gives back `x` the decimal reads back to `x`. The first such `k` has the fewest
+ * digits, which is what Rust's `Display` prints; the digits are exact, so no halfway
+ * question arises. Returns false, writing nothing, when no `k` qualifies. */
+static bool sb_put_float_short(SB *b, double x) {
+    static const double p10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                   1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+                                   1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    double a = fabs(x);
+    int k;
+    for (k = 0; k <= 22; k++) {
+        double scaled = a * p10[k];
+        double r;
+        if (!(scaled < 1e15)) return false;
+        r = floor(scaled + 0.5);
+        if (r / p10[k] == a) {
+            char out[48];
+            uint64_t m = (uint64_t)r;
+            int n = 0, j;
+            /* the digits of m, at least k + 1 of them, written backwards */
+            do {
+                out[n++] = (char)('0' + (int)(m % 10));
+                m /= 10;
+            } while (m != 0 || n <= k);
+            if (x < 0) sb_putc(b, '-');
+            for (j = n - 1; j >= k; j--) sb_putc(b, out[j]);
+            if (k > 0) {
+                sb_putc(b, '.');
+                for (j = k - 1; j >= 0; j--) sb_putc(b, out[j]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Rust `Display` for f64: shortest round-trip digits, never exponent notation. */
 static void sb_put_float(SB *b, double x) {
     char buf[64], digits[32];
@@ -800,6 +840,7 @@ static void sb_put_float(SB *b, double x) {
         sb_puts(b, signbit(x) ? "-0" : "0");
         return;
     }
+    if (sb_put_float_short(b, x)) return;
     for (prec = 0; prec < 17; prec++) {
         snprintf(buf, sizeof buf, "%.*e", prec, x);
         if (strtod(buf, NULL) == x) break;
