@@ -273,3 +273,61 @@ fn contract_lines_still_check() {
         "Requirement not met: `clamp` requires lo <= hi (line 2); here lo = 10, hi = 9",
     );
 }
+
+// ----- whole programs (docs/DESIGN_V39.md) -------------------------------------------------
+
+/// A program read by Python's rules.
+fn py(src: &str) -> String {
+    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
+}
+
+#[test]
+fn texts_and_maps_in_machine_code_loops() {
+    // Building texts, counting in a map, reading lists of texts and maps by text keys, a
+    // text's characters, lengths, quick built-ins and stores into maps and lists of values.
+    prints(
+        "counts = {}\nfor i in 0..3000:\n    key = \"w{(i * 31) % 97}\"\n    counts[key] = (counts[key] else 0) + 1\nprint(counts.len, counts[\"w0\"], counts[\"w3\"])\n",
+        &["97 31 31"],
+    );
+    prints(
+        &py("def f(n):\n    d = {}\n    for i in range(n):\n        k = str(i % 100)\n        d[k] = d.get(k, 0) + 1\n    return len(d), d['7']\nprint(f(3000))\n"),
+        &["[100, 30]"],
+    );
+    prints(
+        "fn run(words, lens, t, out):\n    n = 0\n    for i in 0..2000:\n        w = words[i % 3]\n        n += lens[w] + len(w) + t.len\n        c = t[i % 11]\n        if c == \"o\":\n            out.push(w)\n    return n\nout = [\"s\"]\nn = run([\"a\", \"bb\", \"ccc\"], {\"a\": 1, \"bb\": 2, \"ccc\": 3}, \"hello world\", out)\nprint(n, out.len, out[1])\n",
+        &["29998 365 bb"],
+    );
+    // A list that changes form from Ints to values while a loop pushes into it.
+    prints_either_way(
+        "xs = []\nfor i in 0..2000:\n    if i == 1500:\n        xs.push(\"x\")\n    else:\n        xs.push(i)\nprint(xs.len, xs[1499], xs[1500], xs[1999])\n",
+        &["2000 1499 x 1999"],
+    );
+}
+
+#[test]
+fn function_values_and_methods_in_machine_code_loops() {
+    prints(
+        &py("def mul(a, b):\n    return a * b\nk = 10\nops = {'add': lambda a, b: a + b, 'mul': mul, 'far': lambda a, b: a + b + k}\nnames = ['add', 'mul', 'far']\ndef run(n):\n    s = 1\n    for i in range(n):\n        s = ops[names[i % 3]](s % 1000, i % 4 + 1)\n    return s\nprint(run(3000))\n"),
+        &["501"],
+    );
+    prints(
+        &py("class Acc:\n    def __init__(self):\n        self.n = 0\n        self.log = []\n    def add(self, k):\n        self.n += k\n        if k == 6:\n            self.log.append(self.n)\n        return self.n\ndef run(n):\n    a = Acc()\n    for i in range(n):\n        a.add(i % 7)\n    return a.n, len(a.log)\nb = Acc()\nfor i in range(3000):\n    b.add(i % 7)\nprint(run(3000), b.n, len(b.log))\n"),
+        &["[8994, 428] 8994 428"],
+    );
+}
+
+#[test]
+fn errors_inside_values_and_methods_are_the_interpreters() {
+    fails(
+        &py("def a(x, y):\n    return x + y\ndef b(x, y):\n    return x // y\nops = {'a': a, 'b': b}\nkeys = ['a', 'b']\ns = 0\nfor i in range(3000):\n    s = ops[keys[i % 2]](s % 50, 2999 - i)\nprint(s)\n"),
+        "Division by zero",
+    );
+    fails(
+        &py("class C:\n    def __init__(self):\n        self.n = 0\n    def go(self, k):\n        if k == 2900:\n            raise ValueError('stop at ' + str(k))\n        self.n += 1\nc = C()\nfor i in range(3000):\n    c.go(i)\n"),
+        "stop at 2900",
+    );
+    fails(
+        "m = {\"a\": 1}\nfor i in 0..3000:\n    k = \"a\" if i < 2500 else \"b\"\n    m[\"a\"] = m[k] + 1\n",
+        "Key `b` not found in map",
+    );
+}
