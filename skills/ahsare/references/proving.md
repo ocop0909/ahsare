@@ -151,6 +151,13 @@ fn has(xs: List[Int], t: Int) -> Bool:
             return true
     return false
 
+fn contains(xs: List[Int], t: Int) -> Bool:
+    ensures result == any([x == t for x in xs])
+    for x in xs:
+        if x == t:
+            return true
+    return false
+
 fn largest(xs: List[Int]) -> Int:
     requires len(xs) > 0
     ensures all([x <= result for x in xs])
@@ -160,7 +167,7 @@ fn largest(xs: List[Int]) -> Int:
         if xs[i] > best:
             best = xs[i]
     return best
-# proved: find has largest
+# proved: find has contains largest
 ```
 
 A binary search needs a sorted list and one line per side of what is left:
@@ -222,7 +229,7 @@ fn zero_all(xs: List[Int]) -> Int:
 | Seen | Cause | Write |
 | --- | --- | --- |
 | `FAILED` with a short list, and the message is an index error on the line itself | The line reads outside the list: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])`. | The range that can be read: `0..len(xs) - 1`. |
-| `open    ensures ... all([x != t for x in xs])` after a `for x in xs:` loop | The loop has no counter, so no line can say "none of the elements passed". | `for i in 0..len(xs):` and `invariant all([xs[j] != t for j in 0..i])`. |
+| `open    ensures ... all([x != t for x in xs])` after a `for x in xs:` loop | "None of the elements passed" is found only for an `if cond:` that returns or breaks, reads the element and names the loop does not change. | Leave by `if x == t: return ...` or `break`; otherwise `for i in 0..len(xs):` and `invariant all([xs[j] != t for j in 0..i])`. |
 | `open    ensures all([x * x >= 0 for x in xs])` | Computing the line could leave 64 bits. | Bound the elements in a `requires` line. |
 | a run that got slow after such a line was added | The line is open, so it is checked on every call or pass, and each check walks the list. | Get it proved (then it is not checked), or drop it. |
 
