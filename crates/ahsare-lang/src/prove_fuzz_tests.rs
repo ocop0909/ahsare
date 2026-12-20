@@ -176,10 +176,24 @@ fn block(
                 if let Some(xs) = sc.list.clone() {
                     let i = int_expr(rng, sc, 1);
                     let e = int_expr(rng, sc, 1);
-                    if rng.chance(2) {
-                        out.push_str(&format!("{pad}{xs}.push({e})\n"));
-                    } else {
-                        out.push_str(&format!("{pad}{xs}[{i}] = {e}\n"));
+                    match rng.below(7) {
+                        0 | 1 => out.push_str(&format!("{pad}{xs}.push({e})\n")),
+                        2 | 3 => out.push_str(&format!("{pad}{xs}[{i}] = {e}\n")),
+                        // Moves that keep the elements: two neighbours swapped, the list
+                        // sorted, the last one taken off and put back.
+                        4 => {
+                            let t = format!("t{}", sc.ints.len());
+                            out.push_str(&format!(
+                                "{pad}if {i} >= 0 and {i} < len({xs}) - 1:\n\
+                                 {pad}    {t} = {xs}[{i}]\n\
+                                 {pad}    {xs}[{i}] = {xs}[{i} + 1]\n\
+                                 {pad}    {xs}[{i} + 1] = {t}\n"
+                            ));
+                        }
+                        5 => out.push_str(&format!("{pad}{xs}.sort()\n")),
+                        _ => out.push_str(&format!(
+                            "{pad}if len({xs}) > 0:\n{pad}    {xs}.push({xs}.pop())\n"
+                        )),
                     }
                 } else {
                     let target = sc.ints[rng.below(sc.ints.len())].clone();
@@ -498,6 +512,9 @@ fn guess_ensures(rng: &mut Rng, f: &Made, samples: &[(Vec<Value>, i64)]) -> Vec<
                 }
                 cands.push(format!("{p} == {p}.sorted"));
                 cands.push(format!("result == 0 or {p} == {p}.sorted"));
+                cands.push(format!("{p}.sorted == old({p}).sorted"));
+                cands.push(format!("{p}.sorted == old({p}).sorted"));
+                cands.push(format!("result != 0 or {p}.sorted == old({p}).sorted"));
                 cands.push(format!(
                     "all([{p}[j] <= {p}[j + 1] for j in 0..len({p}) - 1])"
                 ));
@@ -628,6 +645,7 @@ fn proved_lines_hold_on_every_input_tried() {
     let (mut proved, mut failed, mut open, mut no_error, mut skipped) = (0, 0, 0, 0, 0);
     // Lines about every element (`all([..])`, `xs == xs.sorted`): written, and proved.
     let (mut every, mut every_proved) = (0, 0);
+    let (mut same, mut same_proved) = (0, 0);
     let mut ends = 0;
     for round in 0..programs {
         let Some((fns, source)) = make_program(&mut rng) else {
@@ -672,6 +690,12 @@ fn proved_lines_hold_on_every_input_tried() {
                     every += 1;
                     if l.status == "proved" {
                         every_proved += 1;
+                    }
+                }
+                if l.text.contains(".sorted == old(") {
+                    same += 1;
+                    if l.status == "proved" {
+                        same_proved += 1;
                     }
                 }
             }
@@ -749,7 +773,8 @@ fn proved_lines_hold_on_every_input_tried() {
         }
     }
     eprintln!(
-        "prove fuzz: {programs} programs ({skipped} skipped): {proved} functions proved, {failed} failed, {open} open, {no_error} free of errors; lines about every element: {every} written, {every_proved} proved; {ends} `while` loops shown to end without a line"
+        "prove fuzz: {programs} programs ({skipped} skipped): {proved} functions proved, {failed} failed, {open} open, {no_error} free of errors; lines about every element: {every} written, {every_proved} proved; \
+         same-elements lines: {same} written, {same_proved} proved; {ends} `while` loops shown to end without a line"
     );
     assert!(
         skipped * 2 < programs.max(1),

@@ -402,6 +402,22 @@ pub(crate) fn proved_lines(program: &Program) -> ProvedLines {
             out.loops.insert(line);
         }
     }
+    // A `while` condition runs before the loop lines are checked, at the head of every pass
+    // and where the loop ends, but it is read at a head where they are assumed. A call in it
+    // is proved to meet its `requires` only as far as those loop lines hold: where one of
+    // them is not proved, the calls on the loop's own line keep their checks.
+    let unsure_heads: HashSet<(&str, usize)> = units
+        .iter()
+        .flat_map(|u| {
+            u.goals
+                .iter()
+                .filter(|g| {
+                    matches!(g.kind, GoalKind::InvEntry | GoalKind::InvKept)
+                        && !matches!(g.status, GoalStatus::Proved)
+                })
+                .map(move |g| (u.name.as_str(), g.line))
+        })
+        .collect();
     // A `requires` line needs no check when every call of the function is proved to meet it.
     for f in &program.functions {
         let (lines, _) = prove::split_lines(&f.body);
@@ -415,7 +431,8 @@ pub(crate) fn proved_lines(program: &Program) -> ProvedLines {
                         && g.callee.as_deref() == Some(f.name.as_str())
                     {
                         sites += 1;
-                        all &= matches!(g.status, GoalStatus::Proved);
+                        all &= matches!(g.status, GoalStatus::Proved)
+                            && !unsure_heads.contains(&(u.name.as_str(), g.line));
                     }
                 }
             }
