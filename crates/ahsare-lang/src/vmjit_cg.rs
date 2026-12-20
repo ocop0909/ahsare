@@ -35,9 +35,9 @@ use crate::resolve::{Compiled, UnitInfo, VarRef};
 use crate::value::{List, ListView, Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
-    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_step, Ctx, Metas, CTX_INTERP, CTX_MISS_SITE,
-    CTX_MISS_TAG, CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN, CTX_SLOTS_END,
-    ENTRY_CALLED, ENTRY_LENT, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
+    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_pick, ahs_step, fast_fn, Ctx, Metas, CTX_INTERP,
+    CTX_MISS_SITE, CTX_MISS_TAG, CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN,
+    CTX_SLOTS_END, ENTRY_CALLED, ENTRY_LENT, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -630,6 +630,9 @@ fn flow_of(op: &Op) -> (Option<u32>, bool) {
 const GAIN: i64 = 10;
 const GAIN_CALL: i64 = 40;
 const HAND_OVER: i64 = 70;
+/// A hand-over of instructions whose places are known (`kill_after`): what is known of
+/// the other places survives it.
+const HAND_OVER_KNOWN: i64 = 45;
 /// How often a loop is taken to run for one run of what is around it.
 const PASSES: i64 = 8;
 
@@ -653,8 +656,10 @@ fn bans(
         }
         if live && !banned[pc] {
             worth[pc] = match vc.ops[pc] {
-                Op::Call { .. } | Op::CallMove { .. } => GAIN_CALL,
+                Op::Call { .. } | Op::CallMove { .. } | Op::CallVal { .. } => GAIN_CALL,
                 Op::Clear { .. } | Op::RangeChk { .. } | Op::ChkG { .. } | Op::Jmp { .. } => 2,
+                // Building a text costs the same work in machine code (`fast`).
+                Op::StrNew { .. } | Op::StrAdd { .. } => 0,
                 Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => 0,
                 _ => GAIN,
             };
@@ -667,7 +672,17 @@ fn bans(
         for w in &mut worth[*from as usize..*to as usize] {
             *w = 0;
         }
-        worth[*from as usize] = -HAND_OVER;
+        let known = vc.ops[*from as usize..*to as usize].iter().all(|op| {
+            !matches!(
+                op,
+                Op::Tree { .. }
+                    | Op::TreeSt { .. }
+                    | Op::Ret { .. }
+                    | Op::RetVal { .. }
+                    | Op::Out { .. }
+            )
+        });
+        worth[*from as usize] = if known { -HAND_OVER_KNOWN } else { -HAND_OVER };
     }
     // The loops, inner ones first.
     let mut loops: Vec<(usize, usize)> = Vec::new();
@@ -1222,6 +1237,218 @@ impl<'a> Cg<'a> {
                 st.phys[loc] = Phys::Sync;
             }
         }
+    }
+
+    /// After `vm.rs` ran the instructions `from..to`: the places they may have written are
+    /// not known any more, the others keep what is known of them. A place holds the same
+    /// value in the frame as before (the frame was brought up to date), so a kind known
+    /// stays true unless an instruction wrote the place. Instructions whose places are not
+    /// listed here make everything unknown.
+    fn kill_after(&mut self, st: &mut St, from: u32, to: u32) {
+        let mut hit = vec![false; self.nloc];
+        let mut calls = false;
+        for at in from..to {
+            if !self.effect(&self.vc.ops[at as usize], &mut hit, &mut calls) {
+                return self.kill(st);
+            }
+        }
+        for (loc, &written) in hit.iter().enumerate() {
+            // Code that runs a function may set any script name and any place that holds
+            // `()` (a name given its first value by a lending call).
+            let global = loc >= self.nframe;
+            if written || (calls && (global || st.ty[loc] == Ty::U)) {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            }
+        }
+    }
+
+    /// Marks in `hit` the places the instruction may write (a temporary it reads is left
+    /// `()`), and sets `calls` when it may run a function. `false` when the instruction is
+    /// not one whose places are known.
+    fn effect(&self, op: &Op, hit: &mut [bool], calls: &mut bool) -> bool {
+        let nframe = self.nframe;
+        let put = |hit: &mut [bool], loc: usize| {
+            if let Some(h) = hit.get_mut(loc) {
+                *h = true;
+            }
+        };
+        let read = |hit: &mut [bool], src: Src| {
+            if src.kind() == TEMP {
+                if let Some(h) = hit.get_mut(src.at()) {
+                    *h = true;
+                }
+            }
+        };
+        let place = |hit: &mut [bool], src: Src| match src.kind() {
+            CONST => {}
+            GLOBAL => {
+                if let Some(loc) = self.gloc(src.at() as u32) {
+                    hit[loc] = true;
+                }
+            }
+            _ => {
+                if let Some(h) = hit.get_mut(src.at()) {
+                    *h = true;
+                }
+            }
+        };
+        let global = |hit: &mut [bool], id: u32| {
+            if let Some(loc) = self.gloc(id) {
+                hit[loc] = true;
+            }
+        };
+        let from_base = |hit: &mut [bool], base: u32| {
+            for h in hit.iter_mut().take(nframe).skip(base as usize) {
+                *h = true;
+            }
+        };
+        match *op {
+            Op::Load { dst, src } => {
+                put(hit, dst as usize);
+                read(hit, src);
+            }
+            Op::SetG { id, src }
+            | Op::LetG { id, src }
+            | Op::AddG { id, src }
+            | Op::AddGK { id, src, .. }
+            | Op::ArithG { id, src, .. } => {
+                global(hit, id);
+                read(hit, src);
+            }
+            Op::ChkG { .. } | Op::JmpHasG { .. } | Op::Jmp { .. } | Op::DepthChk { .. } => {}
+            Op::RangeChk { .. } => {}
+            Op::Bin { dst, a, b, .. } => {
+                put(hit, dst as usize);
+                read(hit, a);
+                read(hit, b);
+            }
+            Op::BinK { dst, a, b, .. } => {
+                put(hit, dst as usize);
+                read(hit, a);
+                read(hit, b);
+            }
+            Op::ModK { dst, a, .. } => {
+                put(hit, dst as usize);
+                read(hit, a);
+            }
+            Op::Neg { dst, a } | Op::Not { dst, a } | Op::Truth { dst, a } => {
+                put(hit, dst as usize);
+                read(hit, a);
+            }
+            Op::JmpIf { a, .. } | Op::JmpIfNot { a, .. } => read(hit, a),
+            Op::JmpCmp { a, b, .. }
+            | Op::JmpCmpNot { a, b, .. }
+            | Op::JmpCmpK { a, b, .. }
+            | Op::JmpCmpNotK { a, b, .. }
+            | Op::RowChk { a, i: b, .. } => {
+                read(hit, a);
+                read(hit, b);
+            }
+            Op::Call { base, dst, .. }
+            | Op::CallVal { base, dst, .. }
+            | Op::CallB { base, dst, .. } => {
+                *calls = true;
+                from_base(hit, base);
+                put(hit, dst as usize);
+            }
+            Op::CallMove { x, base, dst } => {
+                *calls = true;
+                from_base(hit, base);
+                put(hit, dst as usize);
+                match self.vc.lends[x as usize].root {
+                    VarRef::Local(slot) => put(hit, slot as usize),
+                    VarRef::Global(id) | VarRef::Ovr(id) => global(hit, id),
+                }
+            }
+            Op::Index2 { dst, x, .. } => {
+                put(hit, dst as usize);
+                for src in self.vc.pairs[x as usize] {
+                    read(hit, src);
+                }
+            }
+            Op::MapBump { x, .. } => {
+                let bump = &self.vc.bumps[x as usize];
+                place(hit, bump.root);
+                read(hit, bump.key);
+            }
+            Op::StrNew { dst, .. } => put(hit, dst as usize),
+            Op::StrAdd { t, src, .. } => {
+                // A value made into text may run the program's own `__str__`.
+                *calls = true;
+                put(hit, t as usize);
+                read(hit, src);
+            }
+            Op::Index { dst, a, i } => {
+                put(hit, dst as usize);
+                read(hit, a);
+                read(hit, i);
+            }
+            Op::Field { dst, a, .. } | Op::Len { dst, a, .. } => {
+                put(hit, dst as usize);
+                read(hit, a);
+            }
+            Op::IndexSet2 { val, x, .. } => {
+                let [root, i, k] = self.vc.pairs[x as usize];
+                place(hit, root);
+                read(hit, val);
+                read(hit, i);
+                read(hit, k);
+            }
+            Op::Push { root, val, .. } => {
+                place(hit, root);
+                read(hit, val);
+            }
+            Op::PushAt { p, .. } => {
+                let [root, key, val] = self.vc.pairs[p as usize];
+                place(hit, root);
+                read(hit, key);
+                read(hit, val);
+            }
+            Op::AddTo { dst, src } | Op::ArithTo { dst, src, .. } | Op::AddToK { dst, src, .. } => {
+                put(hit, dst as usize);
+                read(hit, src);
+            }
+            Op::IndexSet { root, val, idx, .. } => {
+                place(hit, root);
+                read(hit, val);
+                read(hit, idx);
+            }
+            Op::FieldSet { root, val, .. } => {
+                place(hit, root);
+                read(hit, val);
+            }
+            Op::ForLoop { base, var, .. }
+            | Op::ForNext { base, var, .. }
+            | Op::ForInNext { base, var, .. }
+            | Op::ForInMore { base, var, .. } => {
+                for loc in base as usize..base as usize + 3 {
+                    put(hit, loc);
+                }
+                put(hit, var as usize);
+            }
+            Op::ForInPrep { base } => {
+                for loc in base as usize..base as usize + 3 {
+                    put(hit, loc);
+                }
+            }
+            Op::LoopPass { t } => put(hit, t as usize),
+            Op::LoopCmp { t, a, b, .. } => {
+                put(hit, t as usize);
+                read(hit, a);
+                read(hit, b);
+            }
+            Op::Clear { lo, hi } => {
+                for loc in lo..hi {
+                    put(hit, loc as usize);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// After `vm.rs` ran an instruction: nothing is known, the old kinds are guesses.
@@ -1813,7 +2040,7 @@ impl<'a> Cg<'a> {
             .ins()
             .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
         self.b.def_var(self.sp, sp);
-        self.kill(st);
+        self.kill_after(st, self.pc, stop);
         let next = self.b.create_block();
         if falls {
             let other = self.b.create_block();
@@ -1831,6 +2058,196 @@ impl<'a> Cg<'a> {
         self.b.ins().return_(&[at]);
         self.b.switch_to_block(next);
         falls
+    }
+
+    /// The instruction in hand through `vm.rs`'s fast case ([`ahs_fast`]), and through
+    /// [`ahs_step`] when that says no. Either way only the places the instruction writes
+    /// stop being known (`kill_after`), so what follows stays machine code. `to` is where
+    /// the instruction goes when the fast case finds it done and the instruction jumps
+    /// (`MapBump`).
+    fn fast(&mut self, st: &mut St, to: Option<u32>) -> bool {
+        let pc = self.pc;
+        // A script name that had no value yet when the list was compiled (code the run has
+        // not reached): leave it to `vm.rs`, so that a later compilation knows what it holds.
+        let (srcs, _) = operands(&self.vc.ops[pc as usize]);
+        let unseen = srcs.into_iter().flatten().any(|src| {
+            src.kind() == GLOBAL
+                && self
+                    .loc_of(src)
+                    .and_then(|loc| self.meta.tags.get(loc).copied())
+                    .is_none_or(|tag| tag == TAG_NONE)
+        });
+        let Some(kind) = crate::vm::fast_kind(&self.vc.ops[pc as usize]) else {
+            return self.step(st, to);
+        };
+        if unseen {
+            return self.step(st, to);
+        }
+        self.flush(st);
+        let f = self.b.ins().iconst(types::I64, fast_fn(kind) as i64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let at = self.b.ins().iconst(types::I64, pc as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            f,
+            &[self.ctx, vc, self.slots, self.info, at, self.dn],
+        );
+        let res = self.b.inst_results(call)[0];
+        let (slow, join) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slow);
+        let done = match to {
+            Some(_) => {
+                let next = self.b.create_block();
+                let on = self.b.create_block();
+                let is_next = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::Equal, res, crate::vm::FAST_NEXT as i64);
+                self.b.ins().brif(is_next, join, &[], on, &[]);
+                self.b.switch_to_block(on);
+                let is_slow = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::Equal, res, crate::vm::FAST_SLOW as i64);
+                self.b.ins().brif(is_slow, slow, &[], next, &[]);
+                Some(next)
+            }
+            None => {
+                let is_slow = self.b.ins().icmp_imm(IntCC::NotEqual, res, 0);
+                self.b.ins().brif(is_slow, slow, &[], join, &[]);
+                None
+            }
+        };
+        // The slow way: `vm.rs` runs the instruction, errors and all.
+        self.b.switch_to_block(slow);
+        let step = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        let range = self
+            .b
+            .ins()
+            .iconst(types::I64, pc as i64 | (pc as i64 + 1) << 32);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            step,
+            &[self.ctx, vc, self.slots, self.info, range, self.dn],
+        );
+        let went = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        self.b.set_cold_block(away);
+        let on = self.b.ins().icmp_imm(IntCC::Equal, went, pc as i64 + 1);
+        if let (Some(to), Some(_)) = (to, done) {
+            let other = self.b.create_block();
+            self.b.ins().brif(on, join, &[], other, &[]);
+            self.b.switch_to_block(other);
+            let jumped = self.b.ins().icmp_imm(IntCC::Equal, went, to as i64);
+            let mut st_to = st.clone();
+            self.reload_sp();
+            self.kill_after(&mut st_to, pc, pc + 1);
+            let there = self.edge(to, st_to);
+            self.b.ins().brif(jumped, there, &[], away, &[]);
+        } else {
+            self.b.ins().brif(on, join, &[], away, &[]);
+        }
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[went]);
+        if let (Some(to), Some(next)) = (to, done) {
+            self.b.switch_to_block(next);
+            let mut st_to = st.clone();
+            self.reload_sp();
+            self.kill_after(&mut st_to, pc, pc + 1);
+            let there = self.edge(to, st_to);
+            self.b.ins().jump(there, &[]);
+        }
+        self.b.switch_to_block(join);
+        self.reload_sp();
+        self.kill_after(st, pc, pc + 1);
+        true
+    }
+
+    /// `f(..)` through a function value (`CallVal`): the value is matched against the
+    /// functions the dispatcher names ([`ahs_pick`]), and the one it names is called as
+    /// machine code calls (`call`), with the dispatcher as the last arm. The value stays in
+    /// its place until the call is over, then is cleared.
+    fn call_val(&mut self, st: &mut St, x: u32, base: usize, dst: usize) -> bool {
+        let cv = &self.vc.vals[x as usize];
+        let (rel, disp) = (cv.rel, cv.f);
+        let arms: Vec<u32> = cv.names.iter().map(|(_, f)| *f).collect();
+        if arms
+            .iter()
+            .chain(std::iter::once(&disp))
+            .any(|f| self.code.fns[*f as usize].vm.is_none())
+        {
+            return self.step(st, None);
+        }
+        self.flush(st);
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_pick as *const () as usize as i64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let at = self.b.ins().iconst(types::I64, self.pc as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            f,
+            &[self.ctx, vc, self.slots, self.info, at, self.dn],
+        );
+        let arm = self.b.inst_results(call)[0];
+        let join = self.b.create_block();
+        let mut switch = Switch::new();
+        let blocks: Vec<Block> = (0..=arms.len()).map(|_| self.b.create_block()).collect();
+        for (at, blk) in blocks.iter().enumerate().skip(1) {
+            switch.set_entry(at as u128, *blk);
+        }
+        switch.emit(&mut self.b, arm, blocks[0]);
+        let mut after: Option<St> = None;
+        for (at, blk) in blocks.iter().enumerate() {
+            self.b.switch_to_block(*blk);
+            let mut sub = st.clone();
+            let (f, frame) = match at {
+                0 => (disp, base),
+                _ => (arms[at - 1], base + 1),
+            };
+            self.call(&mut sub, rel, f, frame, dst);
+            // The arms differ only in their guess for the answer.
+            sub.hint[dst] = Ty::Unk;
+            self.b.ins().jump(join, &[]);
+            if after.is_none() {
+                after = Some(sub);
+            }
+        }
+        self.b.switch_to_block(join);
+        if let Some(after) = after {
+            *st = after;
+        }
+        // The value the call went through.
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_clear as *const () as usize as i64);
+        let from = self.b.ins().iconst(types::I64, base as i64);
+        let to = self.b.ins().iconst(types::I64, base as i64 + 1);
+        self.b
+            .ins()
+            .call_indirect(self.clear_sig, f, &[self.slots, from, to]);
+        st.ty[base] = Ty::U;
+        st.phys[base] = Phys::UnitMem;
+        true
+    }
+
+    fn reload_sp(&mut self) {
+        let sp = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+        self.b.def_var(self.sp, sp);
     }
 
     /// The run of instructions `vm.rs` is given in one go, from the instruction in hand
@@ -1911,20 +2328,13 @@ impl<'a> Cg<'a> {
         match *op {
             Op::Tree { .. }
             | Op::TreeSt { .. }
-            | Op::CallB { .. }
-            | Op::StrNew { .. }
-            | Op::StrAdd { .. }
-            | Op::MapBump { .. }
             | Op::PushAt { .. }
-            | Op::CallVal { .. }
-            | Op::DepthChk { .. }
             | Op::ForInPrep { .. }
             | Op::JmpHasG { .. } => true,
-            Op::Load { src, .. } | Op::SetG { src, .. } | Op::LetG { src, .. } => owns(src),
-            Op::Index { a, .. } => {
-                a.kind() == TEMP || tag(a) != TAG_LIST || !Ty::of_tag(items(a)).typed()
-            }
-            Op::Len { a, .. } => a.kind() == TEMP || tag(a) != TAG_LIST,
+            // These have a fast case of their own (`fast`).
+            Op::Load { .. } | Op::Index { .. } | Op::Len { .. } => false,
+            Op::CallB { x, .. } => self.vc.bcalls[x as usize].2 == crate::vm::QUICK_NONE_PUB,
+            Op::SetG { src, .. } | Op::LetG { src, .. } => owns(src),
             Op::IndexSet {
                 root, op: Some(_), ..
             } => {
@@ -1935,19 +2345,12 @@ impl<'a> Cg<'a> {
                         Some(KEEP_INT | KEEP_FLOAT)
                     )
             }
-            Op::IndexSet { root, .. } => tag(root) != TAG_LIST,
+            Op::IndexSet { op: None, .. } => false,
             Op::IndexSet2 { x, .. } => {
                 let root = self.vc.pairs[x as usize][0];
                 tag(root) != TAG_LIST || items(root) != TAG_LIST
             }
-            Op::Push { root, .. } => {
-                tag(root) != TAG_LIST
-                    || !matches!(
-                        self.loc_of(root)
-                            .and_then(|loc| self.meta.keep.get(loc).copied()),
-                        Some(KEEP_INT | KEEP_FLOAT | KEEP_BOOL)
-                    )
-            }
+            Op::Push { .. } => false,
             Op::Field { a: root, .. } | Op::FieldSet { root, .. } => {
                 root.kind() != LOCAL || !self.meta.shapes.contains_key(&root.at())
             }
@@ -2036,7 +2439,7 @@ impl<'a> Cg<'a> {
                     self.set_unit(st, dst as usize);
                     true
                 }
-                Read::No => self.step(st, None),
+                Read::No => self.fast(st, None),
             },
             Op::SetG { id, src } | Op::LetG { id, src } => {
                 let Some(g) = self.gloc(id) else {
@@ -2231,7 +2634,7 @@ impl<'a> Cg<'a> {
             Op::CallMove { x, base, dst } => self.call_move(st, x, base as usize, dst as usize),
             Op::Index { dst, a, i } => {
                 let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let seen = self.meta.elem.get(loc).copied().unwrap_or(TAG_NONE);
                 let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
@@ -2239,13 +2642,13 @@ impl<'a> Cg<'a> {
                     self.heap_guess(st, loc, 0, TAG_LIST),
                     self.keep_guess(3, kept),
                 ) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let Some(kind) = self.kept_kind(keep, 2, seen) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let Read::Val(Ty::I, n) = self.read(st, i, 1) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let (ptr, len, shared) = self.list_of(loc, 0);
                 self.guard_keep(shared, keep, 3);
@@ -2325,15 +2728,15 @@ impl<'a> Cg<'a> {
                 op: None,
             } => {
                 let Some(loc) = self.loc_of(root).filter(|_| root.kind() != TEMP) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 if !self.heap_guess(st, loc, 2, TAG_LIST) {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 }
                 let (Read::Val(tv, v), Read::Val(Ty::I, n)) =
                     (self.read(st, val, 0), self.read(st, idx, 1))
                 else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 // A list of plain numbers takes a number of its kind in place. One of
                 // another kind makes it a list of whole values, which `vm.rs` does; from
@@ -2344,7 +2747,7 @@ impl<'a> Cg<'a> {
                     // list keeps whole values afterwards.
                     Some(Keep::Plain(ty)) if ty != tv => (Keep::Values, false),
                     Some(keep) => (keep, true),
-                    None => return self.step(st, None),
+                    None => return self.fast(st, None),
                 };
                 let (ptr, len, shared) = self.list_of(loc, 2);
                 if sure {
@@ -2550,20 +2953,25 @@ impl<'a> Cg<'a> {
                 // A number or Bool of the list's own kind, into room the list has. A list
                 // that is full, shared, of whole values or of another kind is `vm.rs`'s.
                 let Some(loc) = self.loc_of(root).filter(|_| root.kind() != TEMP) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
+                if kept == KEEP_VALUES && self.meta.elem.get(loc).is_none_or(|t| *t == TAG_NONE) {
+                    // An empty list takes the form of its first item: compiled again once
+                    // the list has one.
+                    return self.step(st, None);
+                }
                 let (true, Some(keep @ Keep::Plain(kind))) = (
                     self.heap_guess(st, loc, 2, TAG_LIST),
                     self.keep_guess(3, kept),
                 ) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let Read::Val(tv, v) = self.read(st, val, 0) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 if tv != kind {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 }
                 let (ptr, len, shared) = self.list_of(loc, 2);
                 self.guard_keep(shared, keep, 3);
@@ -2598,10 +3006,10 @@ impl<'a> Cg<'a> {
             }
             Op::Len { dst, a, .. } => {
                 let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 if !self.heap_guess(st, loc, 0, TAG_LIST) {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 }
                 // With a secret about, the long way decides what a length may show.
                 let interp =
@@ -2744,6 +3152,23 @@ impl<'a> Cg<'a> {
                 self.take(st, val);
                 true
             }
+            Op::StrNew { .. } | Op::StrAdd { .. } => self.fast(st, None),
+            Op::DepthChk { .. } => {
+                // As `vm.rs` decides; the error itself is the instruction list's.
+                let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
+                let deep = self.b.ins().icmp_imm(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    depth,
+                    crate::limits::MAX_CALL_DEPTH as i64 - 1,
+                );
+                self.guard(deep);
+                true
+            }
+            Op::CallB { x, .. } if self.vc.bcalls[x as usize].2 != crate::vm::QUICK_NONE_PUB => {
+                self.fast(st, None)
+            }
+            Op::CallVal { x, base, dst } => self.call_val(st, x, base as usize, dst as usize),
+            Op::MapBump { to, .. } => self.fast(st, Some(to)),
             _ => {
                 let (alt, falls) = flow_of(&op);
                 debug_assert!(falls);
@@ -2963,6 +3388,9 @@ impl<'a> Cg<'a> {
     /// case only: an unshared list, a position it has, and a function with machine code
     /// that returns; `vm.rs` or [`ahs_lend_exit`] does every other case.
     fn call_move(&mut self, st: &mut St, x: u32, base: usize, dst: usize) -> bool {
+        if self.vc.lends.get(x as usize).is_some_and(|lend| lend.whole) {
+            return self.call_move_whole(st, x, base, dst);
+        }
         let Some(place) = self.lend_direct(x) else {
             return self.step(st, None);
         };
@@ -3240,6 +3668,246 @@ impl<'a> Cg<'a> {
 
     /// Moves the `Value` at `from` to `to` (which holds nothing to free); `from` is empty
     /// afterwards.
+    /// A method call that lends a whole record, list or map held by a name
+    /// (`acc.deposit(5)`, a lend with `whole`): the value moves into the parameter, the
+    /// function runs as machine code entered for a lending call (it leaves the parameter
+    /// in place), and the value moves back. Any other end goes to [`ahs_lend_exit`].
+    fn call_move_whole(&mut self, st: &mut St, x: u32, base: usize, dst: usize) -> bool {
+        let lend = &self.vc.lends[x as usize];
+        let (f, rel, pos) = (lend.f, lend.rel, lend.pos as usize);
+        let root = match lend.root {
+            VarRef::Local(slot) => Some(slot as usize),
+            VarRef::Global(id) => self.gloc(id),
+            VarRef::Ovr(_) => None,
+        };
+        let fc = &self.code.fns[f as usize];
+        let (Some(root), Some(list)) = (root, &fc.vm) else {
+            return self.step(st, None);
+        };
+        if lent_place_of(fc) != Some(pos) || st.ty[root] != Ty::Unk {
+            return self.step(st, None);
+        }
+        let caller = match (self.vc.unit as usize).checked_sub(1) {
+            Some(at) => match self.code.fns.get(at) {
+                Some(fc) => Some(&fc.info),
+                None => return self.step(st, None),
+            },
+            None => None,
+        };
+        if let Some(caller) = caller {
+            if caller.fn_name.is_some() && !fc.info.caps.missing_from(caller.caps).is_pure() {
+                return self.step(st, None);
+            }
+        } else {
+            // The script body: as `call_move` does, the generated code tests that it runs
+            // with the `UnitInfo` it was made for.
+            // SAFETY: the body's own `UnitInfo`, noted by `Meta::root` for the compilation
+            // that is running.
+            let Some(caller) = (unsafe { (self.meta.info as *const UnitInfo).as_ref() }) else {
+                return self.step(st, None);
+            };
+            if caller.fn_name.is_some() && !fc.info.caps.missing_from(caller.caps).is_pure() {
+                return self.step(st, None);
+            }
+            let other = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::NotEqual, self.info, self.meta.info as i64);
+            self.guard(other);
+        }
+        let last = base + pos;
+        for loc in [dst, last] {
+            if st.ty[loc] == Ty::Unk {
+                let tag = self.tag_of(loc);
+                let owns = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+                self.guard(owns);
+            }
+        }
+        // A record, list or map; anything else is `vm.rs`'s to decide.
+        let tag = self.tag_of(root);
+        let low = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThan, tag, TAG_LIST as i64);
+        let high = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_MODEL as i64);
+        let other = self.b.ins().bor(low, high);
+        self.guard(other);
+        self.flush(st);
+        let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
+        let deep = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            depth,
+            crate::limits::MAX_CALL_DEPTH as i64 - 1,
+        );
+        let nest = self.b.ins().ushr_imm(self.dn, 32);
+        let nested = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            nest,
+            crate::limits::MAX_EVAL_DEPTH as i64 - rel as i64 - list.dmax as i64,
+        );
+        let end = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
+        let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
+        let room = self.b.ins().isub(end, frame);
+        let tight =
+            self.b
+                .ins()
+                .icmp_imm(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
+        let cell = self.b.ins().iconst(
+            types::I64,
+            &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
+        );
+        let func = self.b.ins().load(types::I64, MemFlags::trusted(), cell, 0);
+        let none = self.b.ins().icmp_imm(IntCC::Equal, func, 0);
+        let slow = self.b.ins().bor(deep, nested);
+        let slow = self.b.ins().bor(slow, tight);
+        let slow = self.b.ins().bor(slow, none);
+        let (direct, through, after, fix) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.set_cold_block(fix);
+        self.b.set_cold_block(through);
+        let fix_out = self.b.append_block_param(fix, types::I64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+        self.b.ins().brif(slow, through, &[], direct, &[]);
+
+        self.b.switch_to_block(direct);
+        let (rbase, roff) = self.addr(root);
+        let from = self.b.ins().iadd_imm(rbase, roff as i64);
+        let arg = self.b.ins().iadd_imm(self.slots, last as i64 * SIZE as i64);
+        self.move_value(from, arg);
+        let info = self
+            .b
+            .ins()
+            .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
+        let entry = self.b.ins().iconst(types::I64, ENTRY_LENT as i64);
+        let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
+        let call =
+            self.b
+                .ins()
+                .call_indirect(self.self_sig, func, &[self.ctx, frame, info, entry, dn]);
+        let out = self.b.inst_results(call)[0];
+        let returned = self.b.create_block();
+        let plain = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().brif(plain, returned, &[], fix, &[out]);
+
+        self.b.switch_to_block(returned);
+        // The value goes back when its place still holds nothing to free: the call may have
+        // given the name a new value, which `vm.rs` then replaces as it would.
+        self.reload_sp();
+        let done = self
+            .b
+            .ins()
+            .iconst(types::I64, (K_RET << KIND_SHIFT) as i64);
+        let tag = self.tag_of(root);
+        let free = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThanOrEqual, tag, TAG_UNIT as i64);
+        let next = self.b.create_block();
+        self.b.ins().brif(free, next, &[], fix, &[done]);
+        self.b.switch_to_block(next);
+        let (rbase, roff) = self.addr(root);
+        let to = self.b.ins().iadd_imm(rbase, roff as i64);
+        self.move_value(arg, to);
+        let tag = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_TAG);
+        let val = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_VAL);
+        let (dbase, doff) = self.addr(dst);
+        self.b.ins().istore8(MemFlags::trusted(), tag, dbase, doff);
+        self.b
+            .ins()
+            .istore8(MemFlags::trusted(), val, dbase, doff + 1);
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), val, dbase, doff + PAYLOAD);
+        self.b.ins().jump(after, &[]);
+
+        self.b.switch_to_block(fix);
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_lend_exit as *const () as usize as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            f,
+            &[self.ctx, fix_out, vc, self.slots, pc, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(through);
+        let step = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        let range = self
+            .b
+            .ins()
+            .iconst(types::I64, self.pc as i64 | (self.pc as i64 + 1) << 32);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            step,
+            &[self.ctx, vc, self.slots, self.info, range, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let away = self.b.create_block();
+        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+
+        self.b.switch_to_block(after);
+        self.reload_sp();
+        for loc in 0..self.nloc {
+            if loc == dst {
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+                st.hint[loc] = Ty::Unk;
+            } else if loc >= self.nframe || loc == root {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            } else if loc >= base {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::U;
+                st.phys[loc] = Phys::UnitMem;
+            }
+        }
+        true
+    }
+
     fn move_value(&mut self, from: CValue, to: CValue) {
         for word in 0..SIZE / 8 {
             let w = self

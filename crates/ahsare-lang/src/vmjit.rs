@@ -378,6 +378,66 @@ mod on {
         }
     }
 
+    /// The common case of the instruction `at` of `vc` in the frame `slots`
+    /// ([`AhsareInterpreter::vm_fast`]); the answer says whether it was done.
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_fast<const K: u8>(
+        ctx: *mut Ctx,
+        vc: *const VmCode,
+        slots: *mut Value,
+        _info: *const UnitInfo,
+        at: u64,
+        dn: u64,
+    ) -> u64 {
+        // SAFETY: as for `ahs_step`.
+        let (interp, vc) = unsafe { (&mut *(*ctx).interp, &*vc) };
+        let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
+        let slots = unsafe { std::slice::from_raw_parts_mut(slots, len) };
+        interp.vm_fast::<K>(vc, slots, at as usize, (dn & 0xffff_ffff) as usize)
+    }
+
+    /// Which arm of the value call at instruction `at` of `vc` the value names
+    /// ([`crate::vm::CallVal::pick`]).
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_pick(
+        _ctx: *mut Ctx,
+        vc: *const VmCode,
+        slots: *mut Value,
+        _info: *const UnitInfo,
+        at: u64,
+        _dn: u64,
+    ) -> u64 {
+        // SAFETY: the list and the frame of the running machine code.
+        let vc = unsafe { &*vc };
+        let crate::vm::Op::CallVal { x, base, .. } = vc.ops[at as usize] else {
+            return 0;
+        };
+        let slot = unsafe { &*slots.add(base as usize) };
+        vc.vals[x as usize].pick(slot) as u64
+    }
+
+    /// [`ahs_fast`] for the fast-case kind `kind` ([`crate::vm::fast_kind`]).
+    pub(crate) fn fast_fn(kind: u8) -> usize {
+        use crate::vm::*;
+        (match kind {
+            FK_LOAD => ahs_fast::<FK_LOAD> as unsafe extern "C" fn(_, _, _, _, _, _) -> _,
+            FK_INDEX => ahs_fast::<FK_INDEX>,
+            FK_LEN => ahs_fast::<FK_LEN>,
+            FK_ISET => ahs_fast::<FK_ISET>,
+            FK_PUSH => ahs_fast::<FK_PUSH>,
+            FK_CALLB => ahs_fast::<FK_CALLB>,
+            FK_STRNEW => ahs_fast::<FK_STRNEW>,
+            FK_STRADD => ahs_fast::<FK_STRADD>,
+            _ => ahs_fast::<FK_BUMP>,
+        }) as usize
+    }
+
     /// A function that machine code called as machine code did not simply return: `out`
     /// is what it handed back. Does what `vm.rs` does in that case, for the call at the
     /// instruction `pc` of the calling list `vc`, whose frame is `slots`: the called body
@@ -400,8 +460,16 @@ mod on {
         let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
         let slots = unsafe { std::slice::from_raw_parts_mut(slots, len) };
         let (depth, nest) = ((dn & 0xffff_ffff) as usize, (dn >> 32) as usize);
-        let crate::vm::Op::Call { rel, f, base, dst } = vc.ops[pc as usize] else {
-            return pc;
+        // A call through a function value leaves the value in its place until the call is
+        // over: it says which function was called.
+        let (rel, f, base, dst, named) = match vc.ops[pc as usize] {
+            crate::vm::Op::Call { rel, f, base, dst } => (rel, f, base, dst, None),
+            crate::vm::Op::CallVal { x, base, dst } => {
+                let cv = &vc.vals[x as usize];
+                let (f, at) = cv.target(&slots[base as usize], base);
+                (cv.rel, f, at, dst, (at != base).then_some(base))
+            }
+            _ => return pc,
         };
         // SAFETY: as above.
         unsafe {
@@ -462,6 +530,9 @@ mod on {
             }
         };
         crate::eval::clear(&mut slots[base as usize..], 0, fc.nslots as u32);
+        if let Some(at) = named {
+            crate::value::put(&mut slots[at as usize], Value::Unit);
+        }
         // SAFETY: as above.
         unsafe {
             (*ctx).script = interp.script.as_mut_ptr();
@@ -658,7 +729,8 @@ mod on {
             // A place the machine code was not made to start at: a function that was
             // compiled for one of its loops and is now called often, or a loop the first
             // compilation did not reach.
-            if nat.wanted.fetch_add(1, Ordering::Relaxed) < 64 {
+            let wanted = nat.wanted.fetch_add(1, Ordering::Relaxed);
+            if !(64..u32::MAX / 2).contains(&wanted) {
                 return Enter::At(pc);
             }
             native = compile(interp, code, vc, slots, info, pc);
@@ -668,6 +740,9 @@ mod on {
             // SAFETY: as above.
             nat = unsafe { &*native };
             if !nat.entries.contains(&(pc as u32)) {
+                // The place stays with the instruction list (its loop costs more as machine
+                // code than it gains): asking again would only compile the list again.
+                nat.wanted.store(u32::MAX / 2, Ordering::Relaxed);
                 return Enter::At(pc);
             }
         }

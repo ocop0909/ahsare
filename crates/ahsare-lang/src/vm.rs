@@ -557,7 +557,35 @@ pub(crate) struct Lend {
 pub(crate) struct CallVal {
     pub(crate) f: u32,
     pub(crate) rel: u16,
-    names: Box<[(Box<str>, u32)]>,
+    pub(crate) names: Box<[(Box<str>, u32)]>,
+}
+
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+impl CallVal {
+    /// The arm the value at `slot` names: its position, counted from 1; 0 when the value
+    /// names none and the dispatcher is called.
+    pub(crate) fn pick(&self, slot: &Value) -> usize {
+        match slot {
+            Value::Str(name) => self
+                .names
+                .iter()
+                .position(|(n, _)| **n == *name.as_str())
+                .map_or(0, |at| at + 1),
+            _ => 0,
+        }
+    }
+
+    /// The function a call through the value at `slot` goes to, and where its frame
+    /// starts, for a call at `base`.
+    pub(crate) fn target(&self, slot: &Value, base: u32) -> (u32, u32) {
+        match self.pick(slot) {
+            0 => (self.f, base),
+            at => (self.names[at - 1].1, base + 1),
+        }
+    }
 }
 
 /// For a dispatcher `__py_call<n>` (written by `habit_lift.rs`): the arms `if f == "name":
@@ -640,10 +668,101 @@ fn floored_rem_general(l: Value, k: i64) -> Result<Value, LangError> {
     step(BinOp::Rem, r2)
 }
 
+/// Answers of [`AhsareInterpreter::vm_fast`].
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FAST_DONE: u64 = 0;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FAST_NEXT: u64 = 1;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FAST_SLOW: u64 = 2;
+
+/// Kinds of instruction [`AhsareInterpreter::vm_fast`] has a fast case for: machine code
+/// calls a function made for the one kind, so that it holds only that case.
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_LOAD: u8 = 0;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_INDEX: u8 = 1;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_LEN: u8 = 2;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_ISET: u8 = 3;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_PUSH: u8 = 4;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_CALLB: u8 = 5;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_STRNEW: u8 = 6;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_STRADD: u8 = 7;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_BUMP: u8 = 8;
+
+/// The fast-case kind of `op`, if it has one.
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
+    Some(match op {
+        Op::Load { .. } => FK_LOAD,
+        Op::Index { .. } => FK_INDEX,
+        Op::Len { .. } => FK_LEN,
+        Op::IndexSet { op: None, .. } => FK_ISET,
+        Op::Push { .. } => FK_PUSH,
+        Op::CallB { .. } => FK_CALLB,
+        Op::StrNew { .. } => FK_STRNEW,
+        Op::StrAdd { .. } => FK_STRADD,
+        Op::MapBump { .. } => FK_BUMP,
+        _ => return None,
+    })
+}
+/// The quick form of a built-in call ([`Op::CallB`]): none.
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const QUICK_NONE_PUB: u8 = QUICK_NONE;
+
 /// What [`Op::MapBump`] works on.
-struct Bump {
-    root: Src,
-    key: Src,
+pub(crate) struct Bump {
+    pub(crate) root: Src,
+    pub(crate) key: Src,
     op: BinOp,
     rhs: i64,
 }
@@ -657,9 +776,9 @@ pub(crate) struct VmCode {
     /// Expressions left to `eval.rs`, each with its nesting level in the body.
     exs: Box<[(Ex, u32)]>,
     sts: Box<[(St, u32)]>,
-    bcalls: Box<[(Box<str>, u32, u8)]>,
+    pub(crate) bcalls: Box<[(Box<str>, u32, u8)]>,
     pub(crate) lends: Box<[Lend]>,
-    bumps: Box<[Bump]>,
+    pub(crate) bumps: Box<[Bump]>,
     pub(crate) pairs: Box<[[Src; 3]]>,
     pub(crate) vals: Box<[CallVal]>,
     lits: Box<[Box<str>]>,
@@ -2369,6 +2488,245 @@ impl AhsareInterpreter {
         Ok(((at != usize::MAX).then_some(at), flow))
     }
 
+    /// The common case of the instruction `pc` of `root`, for machine code (`vmjit.rs`):
+    /// [`FAST_DONE`] when it was carried out as `vm.rs` would; [`FAST_NEXT`] when it was
+    /// found to have nothing to do and the list goes on with the next instruction;
+    /// [`FAST_SLOW`] when nothing was changed and the instruction must run the usual way.
+    #[inline(always)]
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn vm_fast<const K: u8>(
+        &mut self,
+        root: &VmCode,
+        slots: &mut [Value],
+        pc: usize,
+        depth: usize,
+    ) -> u64 {
+        if self.secrets_seen {
+            return FAST_SLOW;
+        }
+        let consts = &*root.consts;
+        match root.ops[pc] {
+            Op::Load { dst, src } if K == FK_LOAD => {
+                let val = match src.kind() {
+                    GLOBAL => match self.script.get(src.at()) {
+                        Some(Some(val)) => copy_of(val),
+                        _ => return FAST_SLOW,
+                    },
+                    _ => take_held(slots, consts, src),
+                };
+                put(&mut slots[dst as usize], val);
+            }
+            Op::Index { dst, a, i } if K == FK_INDEX => {
+                let found = match (
+                    peek(&self.script, slots, consts, a),
+                    peek(&self.script, slots, consts, i),
+                ) {
+                    (Some(Value::List(items)), Some(Value::Int(n))) => {
+                        usize::try_from(*n).ok().and_then(|n| items.get(n))
+                    }
+                    (Some(Value::Map(map)), Some(Value::Str(key))) => {
+                        map.get(key.as_str()).map(copy_of)
+                    }
+                    (Some(Value::Str(text)), Some(Value::Int(n))) => usize::try_from(*n)
+                        .ok()
+                        .filter(|n| *n < text.char_len())
+                        .and_then(|n| text.char_at(n))
+                        .map(|c| Value::Str(crate::Text::from(c))),
+                    _ => None,
+                };
+                let Some(val) = found else {
+                    return FAST_SLOW;
+                };
+                release(slots, a);
+                release(slots, i);
+                put(&mut slots[dst as usize], val);
+            }
+            Op::Len { dst, a, .. } if K == FK_LEN => {
+                let n = match peek(&self.script, slots, consts, a) {
+                    Some(Value::List(items)) => items.len(),
+                    Some(Value::Map(map)) => map.len(),
+                    Some(Value::Str(s)) => s.char_len(),
+                    _ => return FAST_SLOW,
+                };
+                put(&mut slots[dst as usize], Value::Int(n as i64));
+            }
+            Op::IndexSet {
+                root: place,
+                val,
+                idx,
+                op: None,
+            } if K == FK_ISET && idx.kind() != GLOBAL && place.kind() != CONST => {
+                // As `vm_index_set` does it: a position a list has, or a text key of a map.
+                if val.kind() == GLOBAL && !matches!(self.script.get(val.at()), Some(Some(_))) {
+                    return FAST_SLOW;
+                }
+                let target = if place.kind() == GLOBAL {
+                    match self.script.get(place.at()) {
+                        Some(Some(target)) => target,
+                        _ => return FAST_SLOW,
+                    }
+                } else {
+                    &slots[place.at()]
+                };
+                let fits = match (target, held(slots, consts, idx)) {
+                    (Value::List(items), Value::Int(i)) => {
+                        usize::try_from(*i).is_ok_and(|i| i < items.len())
+                    }
+                    (Value::Map(_), Value::Str(_)) => true,
+                    _ => false,
+                };
+                if !fits {
+                    return FAST_SLOW;
+                }
+                let rhs = match self.take(slots, consts, val) {
+                    Ok(rhs) => rhs,
+                    Err(_) => return FAST_SLOW,
+                };
+                let mut target = if place.kind() == GLOBAL {
+                    match self.script.get_mut(place.at()) {
+                        Some(Some(target)) => std::mem::replace(target, Value::Unit),
+                        _ => Value::Unit,
+                    }
+                } else {
+                    std::mem::replace(&mut slots[place.at()], Value::Unit)
+                };
+                match (&mut target, held(slots, consts, idx)) {
+                    (Value::List(items), Value::Int(i)) => {
+                        items.items_mut().set(*i as usize, rhs);
+                    }
+                    (Value::Map(map), Value::Str(key)) => {
+                        let map = Arc::make_mut(map);
+                        match map.get_mut(key.as_str()) {
+                            Some(slot) => *slot = rhs,
+                            None => {
+                                map.insert(key.clone(), rhs);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if place.kind() == GLOBAL {
+                    if let Some(Some(slot)) = self.script.get_mut(place.at()) {
+                        *slot = target;
+                    }
+                } else {
+                    slots[place.at()] = target;
+                }
+                release(slots, idx);
+            }
+            Op::Push {
+                root: place, val, ..
+            } if place.kind() != CONST && K == FK_PUSH => {
+                // A list that has room takes the value; anything else is `vm_push`'s.
+                if val.kind() == GLOBAL && !matches!(self.script.get(val.at()), Some(Some(_))) {
+                    return FAST_SLOW;
+                }
+                let room = match if place.kind() == GLOBAL {
+                    self.script.get(place.at()).and_then(Option::as_ref)
+                } else {
+                    slots.get(place.at())
+                } {
+                    Some(Value::List(items)) => items.len() < stdlib::MAX_BUILT_LEN,
+                    _ => false,
+                };
+                if !room {
+                    return FAST_SLOW;
+                }
+                let plain = peek(&self.script, slots, consts, val).and_then(plain_of);
+                let item = match plain {
+                    Some(_) => None,
+                    None => match self.take(slots, consts, val) {
+                        Ok(item) => Some(item),
+                        Err(_) => return FAST_SLOW,
+                    },
+                };
+                let target = if place.kind() == GLOBAL {
+                    self.script.get_mut(place.at()).and_then(Option::as_mut)
+                } else {
+                    slots.get_mut(place.at())
+                };
+                if let Some(Value::List(items)) = target {
+                    match (plain, item) {
+                        (Some(plain), _) => items.items_mut().push_plain(plain),
+                        (None, Some(item)) => items.items_mut().push(item),
+                        (None, None) => {}
+                    }
+                }
+                if plain.is_some() {
+                    release_plain(slots, val);
+                }
+            }
+            Op::CallB { x, base, dst } if K == FK_CALLB => {
+                let (_, _, quick) = &root.bcalls[x as usize];
+                let Some(val) = quick_call(*quick, slots, base as usize) else {
+                    return FAST_SLOW;
+                };
+                put(&mut slots[dst as usize], val);
+            }
+            Op::StrNew { dst, lit, cap } if K == FK_STRNEW => {
+                put(
+                    &mut slots[dst as usize],
+                    Value::Str(crate::Text::with_capacity(cap as usize)),
+                );
+                if let Value::Str(out) = &mut slots[dst as usize] {
+                    out.push_str(&root.lits[lit as usize]);
+                }
+            }
+            Op::StrAdd { t, src, lit } if K == FK_STRADD => {
+                if !str_add_in_place(&self.script, slots, consts, t as usize, src) {
+                    return FAST_SLOW;
+                }
+                release(slots, src);
+                if let Value::Str(out) = &mut slots[t as usize] {
+                    out.push_str(&root.lits[lit as usize]);
+                }
+            }
+            Op::MapBump { x, .. } if K == FK_BUMP => {
+                // As `vm.rs` does it, step by step.
+                let bump = &root.bumps[x as usize];
+                if depth + 1 >= MAX_CALL_DEPTH {
+                    return FAST_SLOW;
+                }
+                let at = bump.root.at();
+                let global = bump.root.kind() == GLOBAL;
+                let place = if global {
+                    self.script.get_mut(at).and_then(|slot| slot.as_mut())
+                } else {
+                    slots.get_mut(at)
+                };
+                let Some(place @ Value::Map(_)) = place else {
+                    return FAST_NEXT;
+                };
+                let mut target = std::mem::replace(place, Value::Unit);
+                let mut done = false;
+                if let (Value::Map(map), Some(Value::Str(key))) =
+                    (&mut target, peek(&self.script, slots, consts, bump.key))
+                {
+                    let held = Arc::get_mut(map).and_then(|map| map.get_mut(key.as_str()));
+                    if let Some(Value::Int(n)) = held {
+                        if let Some(Value::Int(sum)) = int_op(bump.op, *n, bump.rhs) {
+                            *n = sum;
+                            done = true;
+                        }
+                    }
+                }
+                if global {
+                    if let Some(Some(place)) = self.script.get_mut(at) {
+                        *place = target;
+                    }
+                } else {
+                    slots[at] = target;
+                }
+                return if done { FAST_DONE } else { FAST_NEXT };
+            }
+            _ => return FAST_SLOW,
+        }
+        FAST_DONE
+    }
+
     /// [`Self::vm_run`] from the instruction `start` on. With `STEP` the run ends as soon
     /// as the body `root` itself has run an instruction, is not in the middle of a call
     /// and would go on outside `start..stop`: `vm_step_at` then holds where.
@@ -2845,7 +3203,7 @@ impl AhsareInterpreter {
                             }
                             None => (cv.rel, cv.f, base),
                         };
-                        call_op!(rel, f, base, dst, false);
+                        call_op!(rel, f, base, dst, true);
                     }
                     Op::Call { rel, f, base, dst } => {
                         call_op!(rel, f, base, dst, true);
