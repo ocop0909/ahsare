@@ -24,7 +24,7 @@
 
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="600">
     <rect x="64" y="192" width="195" height="38" rx="19" fill="#0f2537" stroke="#38bdf8" stroke-width="1.5"/>
-    <text x="161" y="216" text-anchor="middle" fill="#e0f2fe">8 Crates · alpha</text>
+    <text x="161" y="216" text-anchor="middle" fill="#e0f2fe">9 Crates · alpha</text>
 
     <rect x="275" y="192" width="235" height="38" rx="19" fill="#171e3f" stroke="#818cf8" stroke-width="1.5"/>
     <text x="392" y="216" text-anchor="middle" fill="#e0e7ff">Interpreter · JIT · C</text>
