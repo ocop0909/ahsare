@@ -274,7 +274,7 @@ fn contract_lines_still_check() {
     );
 }
 
-// ----- whole programs (docs/DESIGN_V38.md) -------------------------------------------------
+// ----- whole programs (docs/DESIGN_V39.md) -------------------------------------------------
 
 /// A program read by Python's rules.
 fn py(src: &str) -> String {
