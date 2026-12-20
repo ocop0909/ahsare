@@ -3756,56 +3756,48 @@ impl<'a> Parser<'a> {
 
     /// `a | b`, `a ^ b`, `a & b` (docs/DESIGN_V33.md): below comparison, above `+`, as in
     /// Python. They read as helpers that take sets, maps and whole numbers.
+    /// `a | b`, `a ^ b`, `a & b`, `a << n`, `a >> n` at Python's precedence (docs/DESIGN_V33.md).
+    /// A plain expression costs one frame more than before: the operators, which are rare,
+    /// are read in [`Self::parse_bits_rest`].
     fn parse_bitor(&mut self) -> Result<Expr, LangError> {
-        self.parse_bits(0)
-    }
-
-    /// `a << n`, `a >> n`: written as two `<` or two `>`.
-    fn parse_shift(&mut self) -> Result<Expr, LangError> {
-        let base_depth = self.depth;
-        let mut left = self.parse_add()?;
-        loop {
-            let helper = match (self.peek_kind(), self.peek_n(1)) {
-                (TokenKind::Lt, TokenKind::Lt) => "__py_shl",
-                (TokenKind::Gt, TokenKind::Gt) => "__py_shr",
-                _ => break,
-            };
-            let line = self.line();
-            self.bump_depth()?;
-            self.advance();
-            self.advance();
-            let right = self.parse_add()?;
-            left = Expr::Call {
-                name: helper.to_string(),
-                args: vec![left, right],
-                line,
-            };
+        let left = self.parse_add()?;
+        if self.bit_op().is_none() {
+            return Ok(left);
         }
-        self.depth = base_depth;
-        Ok(left)
+        self.parse_bits_rest(left, 1)
     }
 
-    fn parse_bits(&mut self, level: usize) -> Result<Expr, LangError> {
-        const LEVELS: [(&str, &str); 3] = [
-            (crate::lexer::BAR_MARK, "__py_bor"),
-            (crate::lexer::CARET_MARK, "__py_bxor"),
-            (crate::lexer::AMP_MARK, "__py_band"),
-        ];
-        let next = |p: &mut Self| -> Result<Expr, LangError> {
-            if level + 1 < LEVELS.len() {
-                p.parse_bits(level + 1)
-            } else {
-                p.parse_shift()
-            }
-        };
+    /// The bit operator ahead: its precedence (`|` lowest), its helper and its tokens.
+    fn bit_op(&self) -> Option<(u8, &'static str, usize)> {
+        match (self.peek_kind(), self.peek_n(1)) {
+            (TokenKind::Ident(s), _) if s == crate::lexer::BAR_MARK => Some((1, "__py_bor", 1)),
+            (TokenKind::Ident(s), _) if s == crate::lexer::CARET_MARK => Some((2, "__py_bxor", 1)),
+            (TokenKind::Ident(s), _) if s == crate::lexer::AMP_MARK => Some((3, "__py_band", 1)),
+            (TokenKind::Lt, TokenKind::Lt) => Some((4, "__py_shl", 2)),
+            (TokenKind::Gt, TokenKind::Gt) => Some((4, "__py_shr", 2)),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn parse_bits_rest(&mut self, mut left: Expr, min: u8) -> Result<Expr, LangError> {
         let base_depth = self.depth;
-        let (mark, helper) = LEVELS[level];
-        let mut left = next(self)?;
-        while matches!(self.peek_kind(), TokenKind::Ident(s) if s == mark) {
+        while let Some((prec, helper, tokens)) = self.bit_op() {
+            if prec < min {
+                break;
+            }
             let line = self.line();
             self.bump_depth()?;
-            self.advance();
-            let right = next(self)?;
+            for _ in 0..tokens {
+                self.advance();
+            }
+            let mut right = self.parse_add()?;
+            while let Some((next, _, _)) = self.bit_op() {
+                if next <= prec {
+                    break;
+                }
+                right = self.parse_bits_rest(right, next)?;
+            }
             left = Expr::Call {
                 name: helper.to_string(),
                 args: vec![left, right],
