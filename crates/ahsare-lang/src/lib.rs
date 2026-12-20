@@ -188,6 +188,8 @@ mod v34_tests;
 #[cfg(test)]
 mod v35_tests;
 #[cfg(test)]
+mod v36_tests;
+#[cfg(test)]
 mod v4_tests;
 #[cfg(test)]
 mod v5_tests;

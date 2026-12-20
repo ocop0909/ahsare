@@ -282,6 +282,9 @@ pub struct TestReport {
     /// The error that kept the program from starting (syntax, check, or its top-level
     /// statements), with its line.
     pub error: Option<(LangError, Option<usize>)>,
+    /// The error that stopped the program's top-level statements, with its line, when the
+    /// functions were tried without those statements.
+    pub script_stopped: Option<(String, Option<usize>)>,
     /// The `example` lines, in source order.
     pub examples: Vec<ExampleResult>,
     /// The functions with contract lines, in source order.
@@ -327,6 +330,7 @@ impl TestReport {
             let (file, local) = bundle.locate(line);
             (local, (file != bundle.entry()).then(|| file.to_string()))
         };
+        relocate_stopped(&mut self.script_stopped, bundle);
         for e in &mut self.examples {
             (e.line, e.file) = place(e.line);
             e.text = bundle.demangle(&e.text);
@@ -356,7 +360,7 @@ impl TestReport {
             Some(file) => format!("{file}:{line}"),
             None => format!("line {line}"),
         };
-        let mut out = String::new();
+        let mut out = stopped_note(&self.script_stopped);
         if self.examples.is_empty() && self.functions.is_empty() {
             out.push_str(
                 "nothing to test: no `example` line and no function with `requires` or `ensures` lines\n",
@@ -498,7 +502,7 @@ impl TestReport {
                 o
             })
             .collect();
-        json!({
+        let mut out = json!({
             "kind": "test",
             "test_report_version": TEST_REPORT_VERSION,
             "ok": self.ok(),
@@ -508,7 +512,11 @@ impl TestReport {
             "skipped": self.skipped(),
             "examples": examples,
             "functions": functions,
-        })
+        });
+        if let Some((message, line)) = &self.script_stopped {
+            out["script_stopped"] = json!({ "message": message, "line": line });
+        }
+        out
     }
 }
 
@@ -1343,11 +1351,179 @@ pub(crate) fn hunt(
     result
 }
 
+/// `source` with the script's own statements blanked, every line kept so that line numbers
+/// stay: what is left is the definitions (`fn`, `def`, `model`, `class`, imports, decorators)
+/// and the plain assignments of values (a top-level `NAME = ...` that calls nothing). `None`
+/// when there is nothing to blank.
+///
+/// A program that reads its input file at the top, or stops there, can still have its
+/// functions tried and proved: they do not need the script to have run.
+pub(crate) fn without_script(source: &str) -> Option<String> {
+    const KEPT: &[&str] = &[
+        "fn", "işlev", "def", "model", "yapı", "class", "import", "al", "from", "view", "ekran",
+        "route", "rota",
+    ];
+    let mut out = String::with_capacity(source.len());
+    let mut keep = true;
+    let mut changed = false;
+    let mut depth: i64 = 0;
+    let mut in_triple = false;
+    for line in source.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        let trimmed = text.trim_start();
+        let starts = depth <= 0
+            && !in_triple
+            && !trimmed.is_empty()
+            && trimmed.len() == text.len()
+            && !trimmed.starts_with('#');
+        if starts {
+            let first: String = trimmed
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let assigns = {
+                let rest = trimmed[first.len()..].trim_start();
+                let rest = match first.as_str() {
+                    "let" | "tanım" | "var" | "değişken" => {
+                        let r = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+                        r.trim_start()
+                    }
+                    _ => rest,
+                };
+                !first.is_empty()
+                    && rest.starts_with('=')
+                    && !rest.starts_with("==")
+                    && !trimmed.contains('(')
+            };
+            keep = KEPT.contains(&first.as_str()) || trimmed.starts_with('@') || assigns;
+        }
+        // Brackets and triple quotes carry a statement over to the next line.
+        let mut quote: Option<char> = None;
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if chars[i..].starts_with(&['"', '"', '"']) {
+                if quote.is_none() {
+                    in_triple = !in_triple;
+                }
+                i += 3;
+                continue;
+            }
+            if in_triple {
+                i += 1;
+                continue;
+            }
+            match (quote, c) {
+                (Some(q), '\\') if q != '#' => i += 1,
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '#') => break,
+                (None, '(' | '[' | '{') => depth += 1,
+                (None, ')' | ']' | '}') => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        if keep || trimmed.is_empty() {
+            out.push_str(line);
+        } else {
+            changed = true;
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
+/// [`TestReport::script_stopped`] in the lines of the program's own files.
+pub(crate) fn relocate_stopped(
+    stopped: &mut Option<(String, Option<usize>)>,
+    bundle: &crate::SourceBundle,
+) {
+    if let Some((message, line)) = stopped {
+        *message = bundle.relocate_message(message);
+        if let Some(l) = line {
+            let (file, local) = bundle.locate(*l);
+            if file != bundle.entry() {
+                *message = format!("{file}: {message}");
+            }
+            *l = local;
+        }
+    }
+}
+
+/// The line of a report that says the functions were tried without the script.
+pub(crate) fn stopped_note(stopped: &Option<(String, Option<usize>)>) -> String {
+    match stopped {
+        None => String::new(),
+        Some((message, line)) => {
+            let at = line.map(|l| format!(" at line {l}")).unwrap_or_default();
+            format!(
+                "note: the script's own statements stopped{at} ({message}), so the functions were tried without them\n"
+            )
+        }
+    }
+}
+
+/// The message of an error that stopped a program while its top-level statements ran (not
+/// one that kept it from being read, and not the step budget of the test run).
+fn stopped_while_running(e: &LangError) -> bool {
+    matches!(e, LangError::RuntimeError(_) | LangError::Raised(_))
+        && !e.to_string().contains(crate::error::TEST_BUDGET)
+}
+
 /// Runs the `example` lines of `source` and looks for a counterexample of every function
 /// with `requires` or `ensures` lines. The program's top-level statements run once first
 /// (what they print is dropped); its entry function is not called.
 pub fn test_source(source: &str, opts: &TestOptions) -> TestReport {
     test_source_but(source, opts, &HashSet::new())
+}
+
+/// An error message with its line.
+pub(crate) type Stopped = (String, Option<usize>);
+
+/// Starts `source` the way `ahsare test` and `ahsare prove` do: its top-level statements run
+/// once, with what they print dropped. Where those statements stop with an error (the input
+/// file is not there, a line of the program is broken on its own input), the program is
+/// started again without them, and the error is given back beside the interpreter.
+pub(crate) fn start_for_tests(
+    source: &str,
+    steps: u64,
+) -> Result<(AhsareInterpreter, Option<Stopped>), (LangError, Option<usize>)> {
+    let start = |src: &str| {
+        desugar::set_steps_counted(true);
+        desugar::set_contracts_checked(true);
+        stdlib::set_fuel(steps.saturating_mul(50));
+        let started = AhsareInterpreter::from_source_keeping_output(src);
+        desugar::set_steps_counted(false);
+        stdlib::set_fuel(u64::MAX);
+        started.map_err(|(e, _)| (e, crate::error::fault_line()))
+    };
+    match start(source) {
+        Ok(interp) => Ok((interp, None)),
+        Err((e, line)) if stopped_while_running(&e) => match without_script(source) {
+            Some(bare) => match start(&bare) {
+                Ok(interp) => {
+                    let text = e.to_string();
+                    let message = text
+                        .strip_prefix("Runtime error: ")
+                        .unwrap_or(&text)
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    crate::error::clear_fault();
+                    Ok((interp, Some((message, line))))
+                }
+                Err(_) => Err((e, line)),
+            },
+            None => Err((e, line)),
+        },
+        Err(error) => Err(error),
+    }
 }
 
 /// [`test_source`] without the search for the functions in `settled` (`ahsare prove` has
@@ -1359,20 +1535,18 @@ pub(crate) fn test_source_but(
 ) -> TestReport {
     let mut report = TestReport {
         error: None,
+        script_stopped: None,
         examples: Vec::new(),
         functions: Vec::new(),
         seed: opts.seed,
     };
-    desugar::set_steps_counted(true);
-    desugar::set_contracts_checked(true);
-    stdlib::set_fuel(opts.steps.saturating_mul(50));
-    let started = AhsareInterpreter::from_source_keeping_output(source);
-    desugar::set_steps_counted(false);
-    stdlib::set_fuel(u64::MAX);
-    let mut interp = match started {
-        Ok(interp) => interp,
-        Err((e, _)) => {
-            report.error = Some((e, crate::error::fault_line()));
+    let mut interp = match start_for_tests(source, opts.steps) {
+        Ok((interp, stopped)) => {
+            report.script_stopped = stopped;
+            interp
+        }
+        Err(error) => {
+            report.error = Some(error);
             return report;
         }
     };

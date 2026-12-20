@@ -2,6 +2,8 @@
 
 Every program here is proved as it stands (`ahsare prove` says `proved` for each function). The blocks are checked by the test suite.
 
+`ahsare prove` and `ahsare test` run the program's top-level statements once first. When those stop with an error (the input file is not there, or a line breaks on the program's own input), the report opens with a `note:` line naming that error, and the functions are proved and tried without the top-level statements: the definitions and the plain values such as `LIMIT = 3` are kept. So a program that reads `input.txt` can be proved anywhere.
+
 ## No loop line needed
 
 A search with an early return, a count over a list, and a list built one element a pass:
