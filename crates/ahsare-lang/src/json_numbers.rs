@@ -16,7 +16,6 @@
 
 use crate::error::LangError;
 use crate::value::Value;
-use std::collections::BTreeMap;
 use std::io;
 
 /// The shortest decimal digits of a finite, non-zero `x` and their exponent:
@@ -342,7 +341,8 @@ impl Parser<'_> {
         }
         match c {
             b'{' => {
-                let mut map = BTreeMap::new();
+                // In the order of the text, as Python's `json.loads` keeps it.
+                let mut map = crate::Dict::new();
                 self.k += 1;
                 self.ws();
                 if self.at() == Some(b'}') {

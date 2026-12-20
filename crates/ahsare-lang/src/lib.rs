@@ -177,6 +177,8 @@ mod v29_tests;
 #[cfg(test)]
 mod v30_tests;
 #[cfg(test)]
+mod v31_tests;
+#[cfg(test)]
 mod v4_tests;
 #[cfg(test)]
 mod v5_tests;

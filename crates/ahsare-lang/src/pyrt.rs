@@ -33,6 +33,9 @@ pub(crate) const STR_FN: &str = "__py_str";
 pub(crate) const REPR_FN: &str = "__py_repr";
 /// `__py_json(v)`: `json.dumps(v)` as Python writes it (`[1, 2]`, `{"a": true}`).
 pub(crate) const JSON_FN: &str = "__py_json";
+/// `__py_order()`: from here the program's maps are walked in the order their keys came in,
+/// as Python's are (docs/DESIGN_V31.md). The first line of a program read by Python's rules.
+pub(crate) const ORDER_FN: &str = "__py_order";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
@@ -68,7 +71,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
     Some(match name {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
-        ARGV_FN | NOW_FN => 0,
+        ARGV_FN | NOW_FN | ORDER_FN => 0,
         APPEND_FN => 2,
         _ => return None,
     })
@@ -81,6 +84,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
 /// A new run starts with no open line.
 pub(crate) fn reset() {
     LINE_OPEN.with(|o| o.set(false));
+    crate::dict::set_insertion_order(false);
 }
 
 /// Whether the run left its last line open, and forgets it.
@@ -276,6 +280,10 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
                 crate::stdlib::type_name(other)
             ))),
         },
+        ORDER_FN => {
+            crate::dict::set_insertion_order(true);
+            Ok(Value::Unit)
+        }
         NOW_FN => {
             #[cfg(not(target_arch = "wasm32"))]
             let seconds = std::time::SystemTime::now()

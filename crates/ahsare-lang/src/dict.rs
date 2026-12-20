@@ -10,8 +10,25 @@
 
 use crate::text::Text;
 use crate::value::Value;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::OnceLock;
+
+thread_local! {
+    /// A program read by Python's rules walks its maps in the order the keys came in
+    /// (docs/DESIGN_V31.md); every other program in key order.
+    static INSERTION_ORDER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets how the maps of the program running on this thread are walked.
+pub(crate) fn set_insertion_order(on: bool) {
+    INSERTION_ORDER.with(|c| c.set(on));
+}
+
+#[inline]
+fn insertion_order() -> bool {
+    INSERTION_ORDER.with(Cell::get)
+}
 
 /// Maps of at most this many entries keep no index: a scan is faster.
 const SCAN: usize = 8;
@@ -27,6 +44,13 @@ pub struct Dict {
     sorted: bool,
     /// The entry numbers in key order, made on the first walk after a change.
     order: OnceLock<Box<[u32]>>,
+    /// When each entry came in, counted per map; kept beside `entries`.
+    seqs: Vec<u64>,
+    next_seq: u64,
+    /// `true` once `entries` is no longer in the order the keys came in.
+    out_of_seq: bool,
+    /// The entry numbers in the order the keys came in, made on the first walk after a change.
+    seq_order: OnceLock<Box<[u32]>>,
 }
 
 /// The hash of a key: 8 bytes at a time, folded multiplications.
@@ -164,6 +188,9 @@ impl Dict {
         let at = self.entries.len();
         let h = (!self.index.is_empty() || at + 1 > SCAN).then(|| hash_of(&key));
         self.entries.push((key, value));
+        self.seqs.push(self.next_seq);
+        self.next_seq += 1;
+        self.seq_order.take();
         match h {
             None => {}
             Some(_) if self.index.is_empty() || (at + 1) * 2 > self.index.len() => {
@@ -181,9 +208,12 @@ impl Dict {
         let at = self.find(key)?;
         self.order.take();
         let last = self.entries.len() - 1;
+        self.seq_order.take();
         if at != last {
             self.sorted = false;
+            self.out_of_seq = true;
         }
+        self.seqs.swap_remove(at);
         if self.index.is_empty() || last <= SCAN {
             let (_, value) = self.entries.swap_remove(at);
             self.index = Vec::new();
@@ -245,6 +275,13 @@ impl Dict {
 
     /// The entries in key order.
     pub fn iter(&self) -> Iter<'_> {
+        if insertion_order() {
+            return if self.out_of_seq {
+                Iter::Ordered(&self.entries, self.seq_order().iter())
+            } else {
+                Iter::Direct(self.entries.iter())
+            };
+        }
         if self.sorted {
             Iter::Direct(self.entries.iter())
         } else {
@@ -269,7 +306,11 @@ impl Dict {
 
     /// The entries in key order, values to change in place.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Text, &mut Value)> + '_ {
-        if !self.sorted {
+        if insertion_order() {
+            if self.out_of_seq {
+                self.seq_entries();
+            }
+        } else if !self.sorted {
             self.sort_entries();
         }
         self.entries.iter_mut().map(|(k, v)| (&*k, v))
@@ -277,11 +318,45 @@ impl Dict {
 
     /// Puts the entries themselves in key order.
     fn sort_entries(&mut self) {
-        self.entries
-            .sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .zip(std::mem::take(&mut self.seqs))
+            .collect();
+        both.sort_unstable_by(|a, b| a.0 .0.as_str().cmp(b.0 .0.as_str()));
+        let in_seq = both.windows(2).all(|w| w[0].1 < w[1].1);
+        (self.entries, self.seqs) = both.into_iter().unzip();
         self.sorted = true;
+        self.out_of_seq = !in_seq;
         self.order.take();
+        self.seq_order.take();
         self.rebuild_index();
+    }
+
+    /// Puts the entries themselves in the order the keys came in.
+    fn seq_entries(&mut self) {
+        let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .zip(std::mem::take(&mut self.seqs))
+            .collect();
+        both.sort_unstable_by_key(|e| e.1);
+        let sorted = both
+            .windows(2)
+            .all(|w| w[0].0 .0.as_str() < w[1].0 .0.as_str());
+        (self.entries, self.seqs) = both.into_iter().unzip();
+        self.sorted = sorted;
+        self.out_of_seq = false;
+        self.order.take();
+        self.seq_order.take();
+        self.rebuild_index();
+    }
+
+    /// The entry numbers in the order the keys came in.
+    fn seq_order(&self) -> &[u32] {
+        self.seq_order.get_or_init(|| {
+            let mut order: Vec<u32> = (0..self.entries.len() as u32).collect();
+            order.sort_unstable_by_key(|&a| self.seqs[a as usize]);
+            order.into_boxed_slice()
+        })
     }
 
     /// The first entry in key order.
@@ -405,6 +480,59 @@ mod tests {
 
     fn keys(d: &Dict) -> Vec<String> {
         d.keys().map(|k| k.to_string()).collect()
+    }
+
+    #[test]
+    fn with_insertion_order_a_dict_walks_as_pythons_does() {
+        set_insertion_order(true);
+        let mut d = Dict::new();
+        // Python's dict: a new key goes last, a changed key keeps its place.
+        let mut model: Vec<(String, Value)> = Vec::new();
+        let mut seed = 777u64;
+        for step in 0..20000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let k = format!("k{}", (seed >> 33) % 200);
+            let at = model.iter().position(|(m, _)| *m == k);
+            match (seed >> 20) % 6 {
+                0..=2 => {
+                    let old = match at {
+                        Some(i) => Some(std::mem::replace(&mut model[i].1, Value::Int(step))),
+                        None => {
+                            model.push((k.clone(), Value::Int(step)));
+                            None
+                        }
+                    };
+                    assert_eq!(d.insert(k.as_str(), Value::Int(step)), old);
+                }
+                3 => assert_eq!(d.remove(&k), at.map(|i| model.remove(i).1)),
+                4 if step % 50 == 0 => {
+                    // Changing the values in place keeps the order.
+                    for v in d.values_mut() {
+                        if let Value::Int(n) = v {
+                            *n += 1;
+                        }
+                    }
+                    for (_, v) in model.iter_mut() {
+                        if let Value::Int(n) = v {
+                            *n += 1;
+                        }
+                    }
+                }
+                _ => assert_eq!(d.get(&k), at.map(|i| &model[i].1)),
+            }
+            assert_eq!(d.len(), model.len());
+            if step % 89 == 0 {
+                let want: Vec<String> = model.iter().map(|(k, _)| k.clone()).collect();
+                assert_eq!(keys(&d), want, "step {step}");
+                let back: Vec<String> = d.keys().rev().map(|k| k.to_string()).collect();
+                let mut want_back = want.clone();
+                want_back.reverse();
+                assert_eq!(back, want_back);
+            }
+        }
+        set_insertion_order(false);
     }
 
     #[test]
