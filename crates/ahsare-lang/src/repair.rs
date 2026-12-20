@@ -535,8 +535,8 @@ fn recipe(
         let mut text = if map.is_empty() {
             format!("`{name}` is an empty map here, so no key is found")
         } else {
-            let keys = quoted_list(map.keys().map(String::as_str), 8, true);
-            match closest(key, map.keys().map(String::as_str)) {
+            let keys = quoted_list(map.keys().map(|k| k.as_str()), 8, true);
+            match closest(key, map.keys().map(|k| k.as_str())) {
                 Some((c, why)) => format!(
                     "`{name}` has no key {key:?}, but it has {c:?} ({why}). Its keys: {keys}"
                 ),

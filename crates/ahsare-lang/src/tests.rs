@@ -877,7 +877,7 @@ işlev oku_veri(yol) yetki FileSystem:
         .eval_fn(
             "save_data",
             &[
-                Value::Str(tmp_str.clone()),
+                Value::Str(tmp_str.clone().into()),
                 Value::Str("Merhaba v0.3!".into()),
             ],
         )
@@ -885,7 +885,7 @@ işlev oku_veri(yol) yetki FileSystem:
     assert_eq!(wrote, Value::Bool(true));
 
     let read_back = interp
-        .eval_fn("oku_veri", &[Value::Str(tmp_str.clone())])
+        .eval_fn("oku_veri", &[Value::Str(tmp_str.clone().into())])
         .unwrap();
     assert_eq!(read_back, Value::Str("Merhaba v0.3!".into()));
 

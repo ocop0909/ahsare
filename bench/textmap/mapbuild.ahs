@@ -1,0 +1,19 @@
+# A map of 200000 different keys: built, read, changed, walked, half taken out.
+m = {}
+for i in 0..200000:
+    m["key{(i * 7919) % 200000}"] = i
+hits = 0
+for i in 0..200000:
+    if m.contains("key{i}"):
+        hits += m["key{i}"] % 7
+for i in 0..200000:
+    m["key{i}"] += 1
+total = 0
+first = ""
+for k, v in m:
+    if first == "":
+        first = k
+    total += v
+for i in 0..100000:
+    m.remove("key{i * 2}")
+print(hits, total, first, m.len, m.contains("key1"), m.contains("key2"))

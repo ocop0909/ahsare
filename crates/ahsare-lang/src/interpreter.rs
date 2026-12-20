@@ -604,7 +604,9 @@ impl AhsareInterpreter {
             }
             "json_encode" => {
                 check_arity(1)?;
-                Ok(Some(Value::Str(json_encode_value(&args[0])?)))
+                Ok(Some(Value::Str(crate::Text::from(json_encode_value(
+                    &args[0],
+                )?))))
             }
             "json_decode" => {
                 check_arity(1)?;
@@ -677,7 +679,7 @@ impl AhsareInterpreter {
                 let content = std::fs::read_to_string(path).map_err(|e| {
                     LangError::RuntimeError(format!("file_read failed for `{path}`: {e}"))
                 })?;
-                Ok(Some(Value::Str(content)))
+                Ok(Some(Value::Str(crate::Text::from(content))))
             }
             "file_write" => {
                 check_arity(2)?;
@@ -749,7 +751,7 @@ pub(crate) fn extract_list_index(val: &Value) -> Result<i64, LangError> {
 
 pub(crate) fn extract_map_key(val: Value) -> Result<String, LangError> {
     match val {
-        Value::Str(s) => Ok(s),
+        Value::Str(s) => Ok(String::from(s)),
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot use secret value as map key".into(),
         )),
@@ -758,10 +760,6 @@ pub(crate) fn extract_map_key(val: Value) -> Result<String, LangError> {
             crate::stdlib::type_name(&other)
         ))),
     }
-}
-
-fn extract_map_key_ref(val: &Value) -> Result<String, LangError> {
-    extract_map_key_str(val).map(str::to_string)
 }
 
 /// The key a value names, without copying it.
@@ -828,7 +826,7 @@ pub(crate) fn stored_step<'v>(value: &'v Value, step: &PlaceStep<'_>) -> Option<
         },
         (PlaceStep::Index(Value::Str(key)), Value::Map(map)) => map.get(key),
         (PlaceStep::Field(field), Value::Model(record)) => record.get(field),
-        (PlaceStep::Field(field), Value::Map(map)) => map.get(*field),
+        (PlaceStep::Field(field), Value::Map(map)) => map.get(field),
         _ => None,
     }
 }
@@ -895,16 +893,11 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
         }
         Value::Str(s) => {
             let i = extract_list_index(&index)?;
-            if s.is_ascii() {
-                // One byte per character: no walk over the text.
-                let pos = stdlib::resolve_index(i, s.len(), "String")?;
-                return Ok(Value::Str(char::from(s.as_bytes()[pos]).to_string()));
-            }
-            let len = s.chars().count();
-            let pos = stdlib::resolve_index(i, len, "String")?;
-            Ok(Value::Str(
-                s.chars().nth(pos).map(String::from).unwrap_or_default(),
-            ))
+            // The text knows whether it is ASCII and how many characters it has.
+            let pos = stdlib::resolve_index(i, s.char_len(), "String")?;
+            Ok(Value::Str(crate::Text::from(
+                s.char_at(pos).unwrap_or_default(),
+            )))
         }
         Value::Map(map) => {
             let key = extract_map_key(index)?;
@@ -920,6 +913,66 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
             crate::stdlib::type_name(other)
         ))),
     }
+}
+
+/// Where `needle` (not empty) first stands in `hay` at or after byte `from`: a plain scan,
+/// which on short texts beats building the general searcher.
+fn find_short(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    let (&first, rest) = needle.split_first()?;
+    let last = hay.len().checked_sub(needle.len())?;
+    (from..=last).find(|&at| hay[at] == first && &hay[at + 1..at + needle.len()] == rest)
+}
+
+/// `s.replace(from, to)` for a short `s`: every place `from` stands, left to right, without
+/// overlaps, as `str::replace` does.
+fn replace_short(s: &str, from: &str, to: &str) -> crate::Text {
+    let hay = s.as_bytes();
+    let mut out = crate::Text::with_capacity(s.len());
+    let mut start = 0;
+    while let Some(at) = find_short(hay, from.as_bytes(), start) {
+        out.push_str(&s[start..at]);
+        out.push_str(to);
+        start = at + from.len();
+    }
+    out.push_str(&s[start..]);
+    out
+}
+
+/// The pieces of `s` between the places `sep` stands; the empty separator splits at runs of
+/// white space.
+fn split_text(s: &str, sep: &str) -> Vec<Value> {
+    let piece = |p: &str| Value::Str(crate::Text::from(p));
+    if sep.is_empty() {
+        return s.split_whitespace().map(piece).collect();
+    }
+    if s.len() <= 256 && sep.len() > 1 {
+        let (hay, needle) = (s.as_bytes(), sep.as_bytes());
+        let mut out = Vec::with_capacity(4);
+        let mut start = 0;
+        while let Some(at) = find_short(hay, needle, start) {
+            out.push(piece(&s[start..at]));
+            start = at + sep.len();
+        }
+        out.push(piece(&s[start..]));
+        return out;
+    }
+    if let [byte] = sep.as_bytes() {
+        // One ASCII byte: a plain scan of the bytes, which beats the general searcher on the
+        // short texts programs mostly split. A UTF-8 byte below 0x80 is always a whole
+        // character, so every piece is whole text.
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(4);
+        let mut start = 0;
+        for (at, b) in bytes.iter().enumerate() {
+            if b == byte {
+                out.push(piece(&s[start..at]));
+                start = at + 1;
+            }
+        }
+        out.push(piece(&s[start..]));
+        return out;
+    }
+    s.split(sep).map(piece).collect()
 }
 
 pub(crate) fn eval_method_call(
@@ -938,6 +991,28 @@ pub(crate) fn eval_method_call(
         }
     };
 
+    // The most frequent text and map methods, before the general table.
+    match (target, method, args) {
+        (Value::Str(s), "split", [Value::Str(sep)]) => {
+            return Ok(Value::list(split_text(s, sep)));
+        }
+        (Value::Map(map), "contains", [Value::Str(key)]) => {
+            return Ok(Value::Bool(map.contains_key(key)));
+        }
+        (Value::Str(s), "trim", []) => return Ok(Value::Str(crate::Text::from(s.trim()))),
+        // ASCII text has no characters whose case maps to more than one character.
+        (Value::Str(s), "upper" | "lower", []) if s.is_ascii_text() => {
+            let mut out = s.clone();
+            out.ascii_case(method == "upper");
+            return Ok(Value::Str(out));
+        }
+        (Value::Str(s), "replace", [Value::Str(from), Value::Str(to)])
+            if !from.is_empty() && s.len() <= 256 && to.len() <= 256 =>
+        {
+            return Ok(Value::Str(replace_short(s, from, to)));
+        }
+        _ => {}
+    }
     if let Some(result) = stdlib::call_method(target, method, args)? {
         return Ok(result);
     }
@@ -965,8 +1040,8 @@ pub(crate) fn eval_method_call(
             }
             "contains" => {
                 check_arity(1)?;
-                let key = extract_map_key_ref(&args[0])?;
-                Ok(Value::Bool(map.contains_key(&key)))
+                let key = extract_map_key_str(&args[0])?;
+                Ok(Value::Bool(map.contains_key(key)))
             }
             _ => Err(LangError::RuntimeError(format!(
                 "Map has no method `.{method}()`"
@@ -975,34 +1050,24 @@ pub(crate) fn eval_method_call(
         Value::Str(s) => match method {
             "len" => {
                 check_arity(0)?;
-                Ok(Value::Int(s.chars().count() as i64))
+                Ok(Value::Int(s.char_len() as i64))
             }
             "upper" => {
                 check_arity(0)?;
-                Ok(Value::Str(crate::case_map::upper(s)))
+                Ok(Value::Str(crate::Text::from(crate::case_map::upper(s))))
             }
             "lower" => {
                 check_arity(0)?;
-                Ok(Value::Str(crate::case_map::lower(s)))
+                Ok(Value::Str(crate::Text::from(crate::case_map::lower(s))))
             }
             "trim" => {
                 check_arity(0)?;
-                Ok(Value::Str(s.trim().to_string()))
+                Ok(Value::Str(crate::Text::from(s.trim())))
             }
             "split" => {
                 check_arity(1)?;
                 let sep = extract_str_arg(&args[0], "Str.split")?;
-                let parts: Vec<Value> = if sep.is_empty() {
-                    s.split_whitespace()
-                        .map(|p| Value::Str(p.to_string()))
-                        .collect()
-                } else if let (Some(one), 1) = (sep.chars().next(), sep.chars().count()) {
-                    // One character is found faster than a text of one character.
-                    s.split(one).map(|p| Value::Str(p.to_string())).collect()
-                } else {
-                    s.split(sep).map(|p| Value::Str(p.to_string())).collect()
-                };
-                Ok(Value::list(parts))
+                Ok(Value::list(split_text(s, sep)))
             }
             "contains" => {
                 check_arity(1)?;
@@ -1071,7 +1136,7 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
             Ok(serde_json::Value::Number(num))
         }
         Value::Bool(b) => Ok(serde_json::Value::Bool(*b)),
-        Value::Str(s) => Ok(serde_json::Value::String(s.clone())),
+        Value::Str(s) => Ok(serde_json::Value::String(String::from(s.clone()))),
         Value::Unit => Ok(serde_json::Value::Null),
         Value::Qty { raw, label, .. } => {
             let num = serde_json::Number::from_f64(*raw).ok_or_else(|| {
@@ -1092,7 +1157,7 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
         Value::Map(map) => {
             let mut obj = serde_json::Map::new();
             for (k, v) in map.iter() {
-                obj.insert(k.clone(), value_to_json(v)?);
+                obj.insert(String::from(k.clone()), value_to_json(v)?);
             }
             Ok(serde_json::Value::Object(obj))
         }
@@ -1201,7 +1266,7 @@ fn eval_tensor_t158_bench(
     result.insert("cosine_sim".to_string(), Value::Float(cosine_sim));
     result.insert(
         "simd_backend".to_string(),
-        Value::Str(active_simd_backend().to_string()),
+        Value::Str(crate::Text::from(active_simd_backend())),
     );
 
     Ok(Value::map(result))

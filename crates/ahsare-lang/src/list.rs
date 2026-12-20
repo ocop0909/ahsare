@@ -757,7 +757,7 @@ mod tests {
                 0 => Value::Int(n as i64 - 3),
                 1 => Value::Float(n as f64 * 0.5),
                 2 => Value::Bool(n.is_multiple_of(2)),
-                3 => Value::Str(format!("s{n}")),
+                3 => Value::Str(format!("s{n}").into()),
                 _ => Value::Unit,
             }
         };

@@ -1,0 +1,456 @@
+//! The entries inside [`Value::Map`](crate::Value::Map).
+//!
+//! A map is an array of entries in the order they were added, an open-addressing hash index
+//! over it (linear probing, kept at most half full, each key's hash kept beside the entry so
+//! a probe compares a number before it compares a text) and, made only
+//! when the map is walked, the order of the entries by key. A program still sees a map
+//! walked in key order, as before; it just pays for the order once per change of the key set
+//! instead of a tree search on every lookup. While new keys arrive in increasing order the
+//! array itself is in key order and no order is ever made.
+
+use crate::text::Text;
+use crate::value::Value;
+use std::fmt;
+use std::sync::OnceLock;
+
+/// Maps of at most this many entries keep no index: a scan is faster.
+const SCAN: usize = 8;
+
+/// A map from texts to values, walked in key order (see the module comment).
+#[derive(Clone, Default)]
+pub struct Dict {
+    entries: Vec<(Text, Value)>,
+    hashes: Vec<u64>,
+    /// Entry number plus one per slot, 0 for an empty slot; empty while `entries.len() <= SCAN`.
+    index: Vec<u32>,
+    /// `true` while `entries` is in increasing key order.
+    sorted: bool,
+    /// The entry numbers in key order, made on the first walk after a change.
+    order: OnceLock<Box<[u32]>>,
+}
+
+/// The hash of a key: 8 bytes at a time, folded multiplications.
+#[inline]
+fn hash_of(key: &str) -> u64 {
+    #[inline]
+    fn fold(a: u64, b: u64) -> u64 {
+        let m = (a as u128).wrapping_mul(b as u128);
+        (m as u64) ^ ((m >> 64) as u64)
+    }
+    const K0: u64 = 0xa076_1d64_78bd_642f;
+    const K1: u64 = 0xe703_7ed1_a0b4_28db;
+    let bytes = key.as_bytes();
+    let mut h = (bytes.len() as u64) ^ K0;
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let w = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+        h = fold(h ^ w, K1);
+    }
+    let rest = chunks.remainder();
+    if !rest.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rest.len()].copy_from_slice(rest);
+        h = fold(h ^ u64::from_le_bytes(tail), K1);
+    }
+    fold(h, K0 ^ K1)
+}
+
+impl Dict {
+    /// The empty map.
+    pub fn new() -> Dict {
+        Dict {
+            sorted: true,
+            ..Dict::default()
+        }
+    }
+
+    /// The number of entries.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// `true` when there are no entries.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The entry number of `key`.
+    #[inline]
+    fn find(&self, key: &str) -> Option<usize> {
+        if self.index.is_empty() {
+            return self.entries.iter().position(|(k, _)| k.as_str() == key);
+        }
+        let h = hash_of(key);
+        let mask = self.index.len() - 1;
+        let mut slot = (h >> 32) as usize & mask;
+        loop {
+            let e = self.index[slot];
+            if e == 0 {
+                return None;
+            }
+            let at = e as usize - 1;
+            if self.hashes[at] == h && self.entries[at].0.as_str() == key {
+                return Some(at);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// The value at `key`.
+    #[inline]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.find(key).map(|at| &self.entries[at].1)
+    }
+
+    /// The value at `key`, to change in place.
+    #[inline]
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.find(key).map(move |at| &mut self.entries[at].1)
+    }
+
+    /// `true` when `key` is there.
+    #[inline]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.find(key).is_some()
+    }
+
+    fn put_in_index(index: &mut [u32], h: u64, entry: usize) {
+        let mask = index.len() - 1;
+        let mut slot = (h >> 32) as usize & mask;
+        while index[slot] != 0 {
+            slot = (slot + 1) & mask;
+        }
+        index[slot] = entry as u32 + 1;
+    }
+
+    fn rebuild_index(&mut self) {
+        let n = self.entries.len();
+        if n <= SCAN {
+            self.index = Vec::new();
+            self.hashes.clear();
+            return;
+        }
+        let size = (n * 2).next_power_of_two().max(32);
+        let mut index = vec![0u32; size];
+        self.hashes.clear();
+        for (at, (k, _)) in self.entries.iter().enumerate() {
+            let h = hash_of(k);
+            self.hashes.push(h);
+            Dict::put_in_index(&mut index, h, at);
+        }
+        self.index = index;
+    }
+
+    /// Puts `value` at `key`; the value that was there, if any.
+    pub fn insert(&mut self, key: impl Into<Text>, value: Value) -> Option<Value> {
+        let key = key.into();
+        if let Some(at) = self.find(&key) {
+            return Some(std::mem::replace(&mut self.entries[at].1, value));
+        }
+        self.push_new(key, value);
+        None
+    }
+
+    /// Adds an entry whose key is not there yet.
+    fn push_new(&mut self, key: Text, value: Value) {
+        if self.sorted {
+            if let Some((last, _)) = self.entries.last() {
+                if last.as_str() >= key.as_str() {
+                    self.sorted = false;
+                }
+            }
+        }
+        self.order.take();
+        let at = self.entries.len();
+        let h = (!self.index.is_empty() || at + 1 > SCAN).then(|| hash_of(&key));
+        self.entries.push((key, value));
+        match h {
+            None => {}
+            Some(_) if self.index.is_empty() || (at + 1) * 2 > self.index.len() => {
+                self.rebuild_index()
+            }
+            Some(h) => {
+                self.hashes.push(h);
+                Dict::put_in_index(&mut self.index, h, at);
+            }
+        }
+    }
+
+    /// Takes `key` out; its value, if it was there.
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        let at = self.find(key)?;
+        self.order.take();
+        let last = self.entries.len() - 1;
+        if at != last {
+            self.sorted = false;
+        }
+        if self.index.is_empty() || last <= SCAN {
+            let (_, value) = self.entries.swap_remove(at);
+            self.index = Vec::new();
+            self.hashes.clear();
+            return Some(value);
+        }
+        // Take the slot out of the index (backward-shift deletion keeps every probe chain
+        // whole), then point the slot of the entry that moves into `at` at its new place.
+        let mask = self.index.len() - 1;
+        let home = |h: u64| (h >> 32) as usize & mask;
+        let mut hole = self.slot_of(at);
+        let mut next = (hole + 1) & mask;
+        loop {
+            let e = self.index[next];
+            if e == 0 {
+                break;
+            }
+            let h = home(self.hashes[e as usize - 1]);
+            // `e` may move back into the hole unless its home lies after the hole.
+            if (hole.wrapping_sub(h) & mask) <= (next.wrapping_sub(h) & mask) {
+                self.index[hole] = e;
+                hole = next;
+            }
+            next = (next + 1) & mask;
+        }
+        self.index[hole] = 0;
+        if at != last {
+            let moved = self.slot_of(last);
+            self.index[moved] = at as u32 + 1;
+        }
+        self.hashes.swap_remove(at);
+        let (_, value) = self.entries.swap_remove(at);
+        Some(value)
+    }
+
+    /// The index slot of entry `at`.
+    fn slot_of(&self, at: usize) -> usize {
+        let mask = self.index.len() - 1;
+        let mut slot = (self.hashes[at] >> 32) as usize & mask;
+        while self.index[slot] != at as u32 + 1 {
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+
+    /// The entry numbers in key order.
+    fn order(&self) -> &[u32] {
+        self.order.get_or_init(|| {
+            let mut order: Vec<u32> = (0..self.entries.len() as u32).collect();
+            order.sort_unstable_by(|&a, &b| {
+                self.entries[a as usize]
+                    .0
+                    .as_str()
+                    .cmp(self.entries[b as usize].0.as_str())
+            });
+            order.into_boxed_slice()
+        })
+    }
+
+    /// The entries in key order.
+    pub fn iter(&self) -> Iter<'_> {
+        if self.sorted {
+            Iter::Direct(self.entries.iter())
+        } else {
+            Iter::Ordered(&self.entries, self.order().iter())
+        }
+    }
+
+    /// The keys in order.
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &Text> + ExactSizeIterator + '_ {
+        self.iter().map(|(k, _)| k)
+    }
+
+    /// The values in key order.
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &Value> + ExactSizeIterator + '_ {
+        self.iter().map(|(_, v)| v)
+    }
+
+    /// The values in key order, to change in place.
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> + '_ {
+        self.iter_mut().map(|(_, v)| v)
+    }
+
+    /// The entries in key order, values to change in place.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Text, &mut Value)> + '_ {
+        if !self.sorted {
+            self.sort_entries();
+        }
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+
+    /// Puts the entries themselves in key order.
+    fn sort_entries(&mut self) {
+        self.entries
+            .sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        self.sorted = true;
+        self.order.take();
+        self.rebuild_index();
+    }
+
+    /// The first entry in key order.
+    pub fn first_key_value(&self) -> Option<(&Text, &Value)> {
+        self.iter().next()
+    }
+
+    /// The last entry in key order.
+    pub fn last_key_value(&self) -> Option<(&Text, &Value)> {
+        self.iter().next_back()
+    }
+}
+
+/// The entries of a [`Dict`] in key order.
+pub enum Iter<'a> {
+    Direct(std::slice::Iter<'a, (Text, Value)>),
+    Ordered(&'a [(Text, Value)], std::slice::Iter<'a, u32>),
+}
+
+impl<'a> Iterator for Iter<'a> {
+    type Item = (&'a Text, &'a Value);
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Iter::Direct(it) => it.next().map(|(k, v)| (k, v)),
+            Iter::Ordered(entries, it) => it.next().map(|&at| {
+                let (k, v) = &entries[at as usize];
+                (k, v)
+            }),
+        }
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Iter::Direct(it) => it.size_hint(),
+            Iter::Ordered(_, it) => it.size_hint(),
+        }
+    }
+}
+
+impl DoubleEndedIterator for Iter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match self {
+            Iter::Direct(it) => it.next_back().map(|(k, v)| (k, v)),
+            Iter::Ordered(entries, it) => it.next_back().map(|&at| {
+                let (k, v) = &entries[at as usize];
+                (k, v)
+            }),
+        }
+    }
+}
+
+impl ExactSizeIterator for Iter<'_> {}
+
+impl<'a> IntoIterator for &'a Dict {
+    type Item = (&'a Text, &'a Value);
+    type IntoIter = Iter<'a>;
+    fn into_iter(self) -> Iter<'a> {
+        self.iter()
+    }
+}
+
+impl IntoIterator for Dict {
+    type Item = (Text, Value);
+    type IntoIter = std::vec::IntoIter<(Text, Value)>;
+    fn into_iter(mut self) -> Self::IntoIter {
+        if !self.sorted {
+            self.entries
+                .sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        }
+        self.entries.into_iter()
+    }
+}
+
+impl<K: Into<Text>> FromIterator<(K, Value)> for Dict {
+    fn from_iter<I: IntoIterator<Item = (K, Value)>>(iter: I) -> Dict {
+        let mut map = Dict::new();
+        map.extend(iter);
+        map
+    }
+}
+
+impl<K: Into<Text>> Extend<(K, Value)> for Dict {
+    fn extend<I: IntoIterator<Item = (K, Value)>>(&mut self, iter: I) {
+        for (k, v) in iter {
+            self.insert(k, v);
+        }
+    }
+}
+
+impl<K: Into<Text>> From<Vec<(K, Value)>> for Dict {
+    fn from(entries: Vec<(K, Value)>) -> Dict {
+        entries.into_iter().collect()
+    }
+}
+
+impl From<std::collections::BTreeMap<String, Value>> for Dict {
+    fn from(map: std::collections::BTreeMap<String, Value>) -> Dict {
+        map.into_iter().collect()
+    }
+}
+
+impl PartialEq for Dict {
+    fn eq(&self, other: &Dict) -> bool {
+        self.len() == other.len()
+            && self
+                .entries
+                .iter()
+                .all(|(k, v)| other.get(k).is_some_and(|w| w == v))
+    }
+}
+
+impl fmt::Debug for Dict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(d: &Dict) -> Vec<String> {
+        d.keys().map(|k| k.to_string()).collect()
+    }
+
+    #[test]
+    fn a_dict_acts_as_an_ordered_map() {
+        let mut d = Dict::new();
+        let mut model = std::collections::BTreeMap::new();
+        let mut seed = 12345u64;
+        for step in 0..20000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let k = format!("k{}", (seed >> 33) % 300);
+            match (seed >> 20) % 5 {
+                0..=2 => {
+                    assert_eq!(
+                        d.insert(k.as_str(), Value::Int(step)),
+                        model.insert(k.clone(), Value::Int(step))
+                    );
+                }
+                3 => assert_eq!(d.remove(&k), model.remove(&k)),
+                _ => assert_eq!(d.get(&k), model.get(&k)),
+            }
+            assert_eq!(d.len(), model.len());
+            if step % 997 == 0 {
+                let want: Vec<String> = model.keys().cloned().collect();
+                assert_eq!(keys(&d), want);
+                for (k, v) in &model {
+                    assert_eq!(d.get(k), Some(v));
+                }
+                let back: Vec<String> = d.keys().rev().map(|k| k.to_string()).collect();
+                let mut want_back = want.clone();
+                want_back.reverse();
+                assert_eq!(back, want_back);
+            }
+        }
+        let mut sorted = Dict::new();
+        for i in 0..100 {
+            sorted.insert(format!("{i:03}"), Value::Int(i));
+        }
+        assert!(sorted.sorted);
+        assert_eq!(sorted.get("042"), Some(&Value::Int(42)));
+        for v in sorted.values_mut() {
+            *v = Value::Int(0);
+        }
+        assert_eq!(sorted.get("099"), Some(&Value::Int(0)));
+    }
+}

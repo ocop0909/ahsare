@@ -553,7 +553,7 @@ fn globals_of(vc: &VmCode) -> Vec<u32> {
         if let Some(id) = id {
             add(id);
         }
-        if let Op::Index2 { x, .. } | Op::IndexSet2 { x, .. } = op {
+        if let Op::Index2 { x, .. } | Op::IndexSet2 { x, .. } | Op::PushAt { p: x, .. } = op {
             for src in vc.pairs[*x as usize] {
                 if src.kind() == GLOBAL {
                     add(src.at() as u32);
@@ -1914,6 +1914,7 @@ impl<'a> Cg<'a> {
             | Op::StrNew { .. }
             | Op::StrAdd { .. }
             | Op::MapBump { .. }
+            | Op::PushAt { .. }
             | Op::DepthChk { .. }
             | Op::ForInPrep { .. }
             | Op::JmpHasG { .. } => true,
