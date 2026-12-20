@@ -201,6 +201,8 @@ fn interpret(bundle: &SourceBundle, opts: RunOptions, how: &str) -> Result<()> {
 /// shown (the run with every check only when it ended without an error). Not for a program
 /// whose effects a second run would repeat ([`ahsare_lang::proof_race_allowed`]).
 fn run_on_interpreter(bundle: &SourceBundle) -> ahsare_lang::ProgramRun {
+    // `ahsare run` exits after this run (see `cmd_run`).
+    ahsare_lang::set_run_ends_process(true);
     let known = Entry::of(&bundle.source).is_some_and(|(entry, _)| entry.proved().is_file());
     if known
         || !proofs_used()
@@ -223,6 +225,7 @@ fn run_on_interpreter(bundle: &SourceBundle) -> ahsare_lang::ProgramRun {
                 ahsare_lang::set_contracts_checked(true);
                 ahsare_lang::set_proved_known(None);
                 ahsare_lang::set_proved_skipped(!checked);
+                ahsare_lang::set_run_ends_process(true);
                 let run = ahsare_lang::run_source(&source);
                 let found = ahsare_lang::take_proved_found();
                 let _ = sender.send((checked, run, found));

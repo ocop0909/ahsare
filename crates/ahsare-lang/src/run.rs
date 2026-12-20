@@ -78,5 +78,23 @@ pub fn run_source(source: &str) -> ProgramRun {
         },
         None => (Value::Unit, None),
     };
-    ProgramRun::stopped(interp.logs().to_vec(), return_value, error)
+    let run = ProgramRun::stopped(interp.logs().to_vec(), return_value, error);
+    if RUN_ENDS_PROCESS.with(std::cell::Cell::get) {
+        // The process ends now: the system takes all its memory back at once, which is far
+        // quicker than freeing every list, map and text the program kept one by one.
+        std::mem::forget(interp);
+    }
+    run
+}
+
+thread_local! {
+    static RUN_ENDS_PROCESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Says that the process ends right after the next [`run_source`] on this thread: the values
+/// the program kept are then left to the system instead of being freed one by one. Only for
+/// a host that exits after the run (the `ahsare run` command); a host that runs many
+/// programs leaves it off.
+pub fn set_run_ends_process(on: bool) {
+    RUN_ENDS_PROCESS.with(|c| c.set(on));
 }

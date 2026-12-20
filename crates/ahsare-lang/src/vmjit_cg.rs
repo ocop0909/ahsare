@@ -2429,11 +2429,7 @@ impl<'a> Cg<'a> {
                 .unwrap_or(TAG_NONE)
         };
         match *op {
-            Op::Tree { .. }
-            | Op::TreeSt { .. }
-            | Op::PushAt { .. }
-            | Op::ForInPrep { .. }
-            | Op::JmpHasG { .. } => true,
+            Op::Tree { .. } | Op::TreeSt { .. } | Op::ForInPrep { .. } | Op::JmpHasG { .. } => true,
             // These have a fast case of their own (`fast`).
             Op::Load { .. } | Op::Index { .. } | Op::Len { .. } => false,
             Op::CallB { x, .. } => self.vc.bcalls[x as usize].2 == crate::vm::QUICK_NONE_PUB,
@@ -3276,7 +3272,8 @@ impl<'a> Cg<'a> {
             | Op::CompPush { .. }
             | Op::ListNew { .. }
             | Op::MapNew { .. }
-            | Op::MutM { .. } => self.fast(st, None),
+            | Op::MutM { .. }
+            | Op::PushAt { .. } => self.fast(st, None),
             Op::CompNext { exit, .. } => self.fast(st, Some(exit)),
             Op::CompMore { body, .. } => self.fast(st, Some(body)),
             _ => {
@@ -3291,11 +3288,11 @@ impl<'a> Cg<'a> {
     /// of a pass (on to `to`, the body, when there is an item), else the start of the loop
     /// (on to `to`, the exit, when there is none).
     fn for_in(&mut self, st: &mut St, b: usize, var: u32, to: u32, more: bool) -> bool {
-        // A loop the run has not reached yet (its place holds no list now, or something
-        // else): left to `vm.rs`, so that the compilation made when it is reached knows the
-        // items.
+        // A loop the run had not reached when the list was compiled (its place held no list
+        // then, or something else): its fast case, which takes the items of any list. (A
+        // compilation again for it costs more than most such loops gain.)
         if self.meta.tags.get(b).is_none_or(|tag| *tag != TAG_LIST) {
-            return self.step(st, Some(to));
+            return self.fast(st, Some(to));
         }
         let seen = self.meta.elem.get(b).copied().unwrap_or(TAG_NONE);
         let kept = self.meta.keep.get(b).copied().unwrap_or(TAG_NONE);
