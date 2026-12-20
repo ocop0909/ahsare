@@ -60,6 +60,11 @@ typedef struct AV {
 typedef struct AStr {
     size_t rc;
     size_t len;
+    /* A text never changes once made, so what is counted once holds: the number of
+       characters plus one (0 while not counted), and for a long text that is not all ASCII
+       the byte position of every 64th character (NULL while not asked for). */
+    size_t chars;
+    uint32_t *marks;
     char data[];
 } AStr;
 
@@ -353,6 +358,7 @@ static void ahs_free_obj(AV v) {
     size_t k;
     switch (v.tag) {
     case AT_STR:
+        free(v.u.s->marks);
         free(v.u.s);
         break;
     case AT_LIST:
@@ -398,6 +404,8 @@ AHS_FN AV ahs_str_new(const char *p, size_t n) {
     s = (AStr *)ahs_alloc(sizeof(AStr) + n + 1);
     s->rc = 1;
     s->len = n;
+    s->chars = 0;
+    s->marks = NULL;
     if (n) memcpy(s->data, p, n);
     s->data[n] = '\0';
     v.tag = AT_STR;
@@ -653,6 +661,31 @@ static size_t utf8_offset(const char *p, size_t n, size_t ci) {
         c++;
     }
     return k > n ? n : k;
+}
+
+/* The number of characters of `s`, counted once. */
+static size_t ahs_str_chars(AStr *s) {
+    if (!s->chars) s->chars = utf8_count(s->data, s->len) + 1;
+    return s->chars - 1;
+}
+
+#define AHS_MARK 64
+
+/* Byte offset of character `ci` of `s` (clamped to the end): at once for an ASCII text, else
+   a walk of at most 63 characters from the nearest mark of a long text. */
+static size_t ahs_str_offset(AStr *s, size_t ci) {
+    size_t n = ahs_str_chars(s), k, c, m;
+    if (n == s->len) return ci < n ? ci : n;
+    if (ci >= n) return s->len;
+    if (s->len < 4 * AHS_MARK || s->len >= 0xFFFFFFFFu) return utf8_offset(s->data, s->len, ci);
+    if (!s->marks) {
+        uint32_t *marks = (uint32_t *)ahs_alloc(sizeof(uint32_t) * (n / AHS_MARK + 1));
+        for (k = 0, c = 0, m = 0; k < s->len; k += (size_t)utf8_len((unsigned char)s->data[k]), c++)
+            if (c % AHS_MARK == 0) marks[m++] = (uint32_t)k;
+        s->marks = marks;
+    }
+    k = s->marks[ci / AHS_MARK];
+    return k + utf8_offset(s->data + k, s->len - k, ci % AHS_MARK);
 }
 
 /* Rust `char::is_whitespace`. */
@@ -1776,9 +1809,9 @@ AHS_FN AV ahs_index(AV t, AV i) {
     case AT_LIST:
         return ahs_retain(t.u.l->items[ahs_resolve_index(i, t.u.l->len, "List")]);
     case AT_STR: {
-        size_t len = utf8_count(t.u.s->data, t.u.s->len), off;
+        size_t len = ahs_str_chars(t.u.s), off;
         pos = ahs_resolve_index(i, len, "String");
-        off = utf8_offset(t.u.s->data, t.u.s->len, pos);
+        off = ahs_str_offset(t.u.s, pos);
         return ahs_str_new(t.u.s->data + off, (size_t)utf8_len((unsigned char)t.u.s->data[off]));
     }
     case AT_MAP: {
@@ -2137,7 +2170,7 @@ AHS_FN AV ahs_f_len(AV v) {
     case AT_LIST:
         return ahs_int((int64_t)v.u.l->len);
     case AT_STR:
-        return ahs_int((int64_t)utf8_count(v.u.s->data, v.u.s->len));
+        return ahs_int((int64_t)ahs_str_chars(v.u.s));
     case AT_MAP:
         return ahs_int((int64_t)v.u.m->len);
     default:
@@ -3824,12 +3857,12 @@ AHS_FN AV ahs_m_slice(AV t, AV a, AV b) {
     }
     if (t.tag == AT_STR) {
         size_t bs, be;
-        len = utf8_count(t.u.s->data, t.u.s->len);
+        len = ahs_str_chars(t.u.s);
         ahs_slice_bound(a, len, 0, &s);
         ahs_slice_bound(b, len, len, &e);
         if (e < s) e = s;
-        bs = utf8_offset(t.u.s->data, t.u.s->len, s);
-        be = utf8_offset(t.u.s->data, t.u.s->len, e);
+        bs = ahs_str_offset(t.u.s, s);
+        be = bs + utf8_offset(t.u.s->data + bs, t.u.s->len - bs, e - s);
         return ahs_str_new(t.u.s->data + bs, be - bs);
     }
     ahs_no_method(t, "slice");

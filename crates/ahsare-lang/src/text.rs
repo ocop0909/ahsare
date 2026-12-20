@@ -2,10 +2,14 @@
 //!
 //! A text of up to [`INLINE`] bytes lives inside the value itself: making, copying and
 //! dropping it touches no heap memory (the small-string layout of modern runtimes). A longer
-//! text lives on the heap as a `String` and remembers how many characters it has once that
-//! has been counted, so `len(s)`, `s[i]` and `s[i..j]` of a long text whose characters are all
-//! ASCII cost the same at any position instead of a walk from the start. Every change made
-//! through `&mut` forgets the count.
+//! text lives on the heap, shared: a copy of the value is one more owner of the same
+//! characters, and a change through `&mut` copies them first only when another value still
+//! owns them (copy on write). So reading a long text held in a name costs the same whatever
+//! its length. A heap text remembers how many characters it has once that has been counted,
+//! so `len(s)`, `s[i]` and `s[i..j]` of a long text whose characters are all ASCII cost the
+//! same at any position; for other texts it keeps, once asked, where every 64th character
+//! starts, so a position is a short walk from the nearest of those. Every change made through
+//! `&mut` forgets both.
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
@@ -13,6 +17,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering as Mem};
+use std::sync::{Arc, OnceLock};
 
 /// The longest text kept inside the value.
 pub const INLINE: usize = 30;
@@ -23,9 +28,79 @@ pub struct Text(Repr);
 enum Repr {
     /// `buf[..len]` holds the text, always valid UTF-8.
     Inline { len: u8, buf: [u8; INLINE] },
-    /// `chars` is the number of characters plus one, 0 while not counted (or too many to
-    /// count in 32 bits).
-    Heap { chars: AtomicU32, s: String },
+    /// A text longer than `INLINE` bytes, shared by every copy of the value.
+    Heap(Arc<Shared>),
+}
+
+/// The characters of a heap text and what is known of them.
+struct Shared {
+    /// The number of characters plus one, 0 while not counted (or too many to count in 32
+    /// bits).
+    chars: AtomicU32,
+    /// Where character `64 * k` starts, for each `k`: made the first time a position is
+    /// looked up in a long text that is not all ASCII.
+    marks: OnceLock<Box<[u32]>>,
+    s: String,
+}
+
+/// Characters between two marks of [`Shared::marks`].
+const MARK: usize = 64;
+
+impl Shared {
+    fn new(s: String) -> Shared {
+        Shared {
+            chars: AtomicU32::new(0),
+            marks: OnceLock::new(),
+            s,
+        }
+    }
+
+    /// The marks, when the text is long enough to need them and short enough for 32 bits.
+    fn marks(&self) -> Option<&[u32]> {
+        if self.s.len() < 4 * MARK || self.s.len() >= u32::MAX as usize {
+            return None;
+        }
+        Some(self.marks.get_or_init(|| {
+            self.s
+                .char_indices()
+                .step_by(MARK)
+                .map(|(at, _)| at as u32)
+                .collect()
+        }))
+    }
+
+    /// The byte position of character `i`, or the length when there are fewer.
+    fn byte_at(&self, i: usize) -> usize {
+        let (from, skip) = match self.marks() {
+            Some(m) if i / MARK < m.len() => (m[i / MARK] as usize, i % MARK),
+            Some(_) => return self.s.len(),
+            None => (0, i),
+        };
+        self.s[from..]
+            .char_indices()
+            .nth(skip)
+            .map_or(self.s.len(), |(at, _)| from + at)
+    }
+}
+
+/// The heap text to change in place: copied first when another value shares it. What was
+/// known of its characters is forgotten.
+fn owned(sh: &mut Arc<Shared>) -> &mut Shared {
+    if Arc::strong_count(sh) != 1 {
+        *sh = Arc::new(Shared::new(sh.s.clone()));
+    }
+    // What other owners wrote (nothing: they only read) is seen before the change.
+    std::sync::atomic::fence(Mem::Acquire);
+    // SAFETY: no `Weak` to a `Shared` is ever made, so a count of one means this `Arc` is
+    // the only owner, and `&mut` to it keeps any other thread from cloning it meanwhile.
+    // `Arc::get_mut` would say the same with a compare-and-swap on the weak count, which
+    // costs more than the append it guards.
+    let own = unsafe { &mut *Arc::as_ptr(sh).cast_mut() };
+    *own.chars.get_mut() = 0;
+    if own.marks.get().is_some() {
+        own.marks = OnceLock::new();
+    }
+    own
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -40,15 +115,15 @@ impl Text {
         })
     }
 
-    /// An empty text with room for `cap` bytes.
+    /// An empty text with room for `cap` bytes. A text that may still fit inside the value
+    /// starts there: it moves to the heap only if it grows past `INLINE` bytes.
     pub fn with_capacity(cap: usize) -> Text {
-        if cap <= INLINE {
+        if cap <= 2 * INLINE {
             Text::new()
         } else {
-            Text(Repr::Heap {
-                chars: AtomicU32::new(0),
-                s: String::with_capacity(cap),
-            })
+            Text(Repr::Heap(Arc::new(Shared::new(String::with_capacity(
+                cap,
+            )))))
         }
     }
 
@@ -70,7 +145,7 @@ impl Text {
             Repr::Inline { len, buf } => unsafe {
                 std::str::from_utf8_unchecked(buf.get_unchecked(..*len as usize))
             },
-            Repr::Heap { s, .. } => s.as_str(),
+            Repr::Heap(sh) => sh.s.as_str(),
         }
     }
 
@@ -99,15 +174,9 @@ impl Text {
                 // SAFETY: as in `as_str`.
                 s.push_str(unsafe { std::str::from_utf8_unchecked(&buf[..at]) });
                 s.push_str(more);
-                self.0 = Repr::Heap {
-                    chars: AtomicU32::new(0),
-                    s,
-                };
+                self.0 = Repr::Heap(Arc::new(Shared::new(s)));
             }
-            Repr::Heap { chars, s } => {
-                *chars.get_mut() = 0;
-                s.push_str(more);
-            }
+            Repr::Heap(sh) => owned(sh).s.push_str(more),
         }
     }
 
@@ -154,9 +223,8 @@ impl Text {
     pub fn ascii_case(&mut self, upper: bool) {
         let bytes: &mut [u8] = match &mut self.0 {
             Repr::Inline { len, buf } => &mut buf[..*len as usize],
-            // SAFETY: changing the case of ASCII letters keeps the text UTF-8, and the
-            // character count stays what it was.
-            Repr::Heap { s, .. } => unsafe { s.as_bytes_mut() },
+            // SAFETY: changing the case of ASCII letters keeps the text UTF-8.
+            Repr::Heap(sh) => unsafe { owned(sh).s.as_bytes_mut() },
         };
         if upper {
             bytes.make_ascii_uppercase();
@@ -169,10 +237,14 @@ impl Text {
     pub fn clear(&mut self) {
         match &mut self.0 {
             Repr::Inline { len, .. } => *len = 0,
-            Repr::Heap { chars, s } => {
-                *chars.get_mut() = 0;
-                s.clear();
-            }
+            Repr::Heap(sh) => match Arc::get_mut(sh) {
+                Some(own) => {
+                    *own.chars.get_mut() = 0;
+                    own.marks = OnceLock::new();
+                    own.s.clear();
+                }
+                None => *self = Text::new(),
+            },
         }
     }
 
@@ -180,7 +252,10 @@ impl Text {
     pub fn into_string(self) -> String {
         match self.0 {
             Repr::Inline { .. } => self.as_str().to_owned(),
-            Repr::Heap { s, .. } => s,
+            Repr::Heap(sh) => match Arc::try_unwrap(sh) {
+                Ok(own) => own.s,
+                Err(sh) => sh.s.clone(),
+            },
         }
     }
 
@@ -188,16 +263,10 @@ impl Text {
     pub fn make_string(&mut self) -> &mut String {
         if let Repr::Inline { .. } = self.0 {
             let s = self.as_str().to_owned();
-            self.0 = Repr::Heap {
-                chars: AtomicU32::new(0),
-                s,
-            };
+            self.0 = Repr::Heap(Arc::new(Shared::new(s)));
         }
         match &mut self.0 {
-            Repr::Heap { chars, s } => {
-                *chars.get_mut() = 0;
-                s
-            }
+            Repr::Heap(sh) => &mut owned(sh).s,
             Repr::Inline { .. } => unreachable!("moved to the heap above"),
         }
     }
@@ -213,7 +282,8 @@ impl Text {
                     self.as_str().chars().count()
                 }
             }
-            Repr::Heap { chars, s } => {
+            Repr::Heap(sh) => {
+                let (chars, s) = (&sh.chars, &sh.s);
                 let known = chars.load(Mem::Relaxed);
                 if known != 0 {
                     return known as usize - 1;
@@ -237,7 +307,7 @@ impl Text {
     pub fn is_ascii_text(&self) -> bool {
         match &self.0 {
             Repr::Inline { len, buf } => buf[..*len as usize].is_ascii(),
-            Repr::Heap { s, .. } => self.char_len() == s.len(),
+            Repr::Heap(sh) => self.char_len() == sh.s.len(),
         }
     }
 
@@ -246,8 +316,13 @@ impl Text {
         if self.is_ascii_text() {
             return i.min(self.len());
         }
-        let s = self.as_str();
-        s.char_indices().nth(i).map_or(s.len(), |(at, _)| at)
+        match &self.0 {
+            Repr::Heap(sh) => sh.byte_at(i),
+            Repr::Inline { .. } => {
+                let s = self.as_str();
+                s.char_indices().nth(i).map_or(s.len(), |(at, _)| at)
+            }
+        }
     }
 
     /// Characters `from..to` (character positions, `from <= to`, both clamped to the end).
@@ -256,6 +331,19 @@ impl Text {
         if self.is_ascii_text() {
             let end = to.min(s.len());
             return &s[from.min(end)..end];
+        }
+        if let Repr::Heap(sh) = &self.0 {
+            let start = sh.byte_at(from);
+            let end = if to <= from {
+                start
+            } else {
+                start
+                    + s[start..]
+                        .char_indices()
+                        .nth(to - from)
+                        .map_or(s.len() - start, |(at, _)| at)
+            };
+            return &s[start.min(end)..end];
         }
         let mut start = s.len();
         let mut end = s.len();
@@ -277,8 +365,12 @@ impl Text {
         if self.is_ascii_text() {
             return s.get(i..i + 1);
         }
-        let (at, c) = s.char_indices().nth(i)?;
-        Some(&s[at..at + c.len_utf8()])
+        let from = match &self.0 {
+            Repr::Heap(sh) => sh.byte_at(i),
+            Repr::Inline { .. } => s.char_indices().nth(i).map_or(s.len(), |(at, _)| at),
+        };
+        let c = s[from..].chars().next()?;
+        Some(&s[from..from + c.len_utf8()])
     }
 }
 
@@ -295,10 +387,7 @@ impl Clone for Text {
                 len: *len,
                 buf: *buf,
             }),
-            Repr::Heap { chars, s } => Text(Repr::Heap {
-                chars: AtomicU32::new(chars.load(Mem::Relaxed)),
-                s: s.clone(),
-            }),
+            Repr::Heap(sh) => Text(Repr::Heap(Arc::clone(sh))),
         }
     }
 }
@@ -328,10 +417,7 @@ impl From<&str> for Text {
         if s.len() <= INLINE {
             Text::inline(s)
         } else {
-            Text(Repr::Heap {
-                chars: AtomicU32::new(0),
-                s: s.to_owned(),
-            })
+            Text(Repr::Heap(Arc::new(Shared::new(s.to_owned()))))
         }
     }
 }
@@ -347,10 +433,7 @@ impl From<String> for Text {
         if s.len() <= INLINE {
             Text::inline(&s)
         } else {
-            Text(Repr::Heap {
-                chars: AtomicU32::new(0),
-                s,
-            })
+            Text(Repr::Heap(Arc::new(Shared::new(s))))
         }
     }
 }
@@ -531,5 +614,57 @@ mod tests {
         let b = Text::from(big.clone());
         assert_eq!(b.char_len(), 20);
         assert_eq!(b.clone().into_string(), big);
+    }
+
+    #[test]
+    fn a_copy_shares_a_long_text_until_one_side_changes() {
+        let a = Text::from("x".repeat(100));
+        let mut b = a.clone();
+        assert_eq!(a.as_ptr(), b.as_ptr());
+        b.push_str("y");
+        assert_ne!(a.as_ptr(), b.as_ptr());
+        assert_eq!(a.len(), 100);
+        assert_eq!(b.len(), 101);
+        let mut c = b.clone();
+        c.ascii_case(true);
+        assert_eq!(&b[99..], "xy");
+        assert_eq!(&c[99..], "XY");
+        let mut d = c.clone();
+        d.clear();
+        assert_eq!(d, "");
+        assert_eq!(c.len(), 101);
+        assert_eq!(c.clone().into_string().len(), 101);
+        d.make_string().push('z');
+        assert_eq!(d, "z");
+    }
+
+    #[test]
+    fn positions_in_a_long_text_agree_with_a_walk_from_the_start() {
+        let mut s = String::new();
+        for i in 0..1000 {
+            s.push(['a', 'é', 'ğ', '😀', ' '][i % 5]);
+            if i % 7 == 0 {
+                s.push('ß');
+            }
+        }
+        let t = Text::from(s.clone());
+        let chars: Vec<char> = s.chars().collect();
+        let n = chars.len();
+        assert_eq!(t.char_len(), n);
+        for i in [0, 1, 63, 64, 65, 127, 128, 500, n - 1, n, n + 5] {
+            let walk = s.char_indices().nth(i).map_or(s.len(), |(at, _)| at);
+            assert_eq!(t.byte_at_char(i), walk, "byte of {i}");
+            let one: Option<String> = chars.get(i).map(|c| c.to_string());
+            assert_eq!(t.char_at(i).map(str::to_string), one, "char {i}");
+            for j in [i, i + 1, i + 64, i + 200, n, n + 3] {
+                let want: String = chars.iter().skip(i).take(j.saturating_sub(i)).collect();
+                assert_eq!(t.char_slice(i, j), want, "slice {i}..{j}");
+            }
+        }
+        // A change forgets the marks.
+        let mut u = t.clone();
+        u.make_string().insert(0, 'ç');
+        assert_eq!(u.char_at(1), t.char_at(0));
+        assert_eq!(u.char_slice(65, 66), t.char_slice(64, 65));
     }
 }

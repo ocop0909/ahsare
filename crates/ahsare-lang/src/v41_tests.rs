@@ -288,3 +288,44 @@ fn pair(s: Str) -> Str:
     let f = function(&report, "pair");
     assert_eq!(f.status, "failed", "{}", report.to_text());
 }
+
+#[test]
+fn the_pieces_of_a_split_are_no_longer_than_the_text() {
+    let src = "\
+fn fields(line: Str) -> Int:
+    ensures result >= 1 and result <= len(line) + 1
+    return len(line.split(\",\"))
+
+fn first_field(line: Str) -> Str:
+    ensures len(result) <= len(line)
+    return line.split(\",\")[0]
+
+fn longest_line(s: Str) -> Int:
+    ensures result >= 0 and result <= len(s)
+    best = 0
+    for l in s.lines():
+        invariant best >= 0 and best <= len(s)
+        if len(l) > best:
+            best = len(l)
+    return best
+";
+    let report = proved(src);
+    for name in ["fields", "first_field", "longest_line"] {
+        let f = function(&report, name);
+        assert_eq!(f.status, "proved", "{name}: {}", report.to_text());
+        assert!(f.no_error, "{name}: {}", report.to_text());
+    }
+}
+
+#[test]
+fn a_split_at_the_empty_text_may_give_no_pieces() {
+    // `"".split("")` splits at white space and gives no pieces, so `[0]` can fail.
+    let src = "\
+fn first(line: Str, sep: Str) -> Str:
+    ensures len(result) <= len(line)
+    return line.split(sep)[0]
+";
+    let report = proved(src);
+    let f = function(&report, "first");
+    assert!(!f.no_error, "{}", report.to_text());
+}

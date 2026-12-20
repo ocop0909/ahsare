@@ -63,8 +63,9 @@ enum Elem {
     Any,
     /// Texts of one character each (what `s.chars` gives).
     Char,
-    /// Texts (what `s.split()` and `s.lines()` give).
-    Text,
+    /// Texts no longer than the text named here (the pieces `s.split()`, `s.split(sep)` and
+    /// `s.lines()` give).
+    Piece(Var),
 }
 
 /// A value, as far as it is known.
@@ -2648,9 +2649,13 @@ impl<'p> Prover<'p> {
                 }
                 SVal::Opaque(v)
             }
-            Elem::Text => {
+            Elem::Piece(whole) => {
                 self.texts.insert(v);
-                let _ = self.text_len(st, v);
+                let n = self.text_len(st, v);
+                let w = self.text_len(st, whole);
+                if let Some(f) = Form::le(&n, &w) {
+                    st.pc.push(f);
+                }
                 SVal::Opaque(v)
             }
         }
@@ -5617,10 +5622,30 @@ impl<'p> Prover<'p> {
             // Words and lines: texts, no more of them than `s` has characters.
             ("split" | "lines", 0) => {
                 let n = self.text_len(st, c);
-                let out = self.fresh_list(st, Elem::Text);
+                let out = self.fresh_list(st, Elem::Piece(c));
                 if let SVal::List { len, .. } = &out {
                     if let Some(f) = Form::le(len, &n) {
                         st.pc.push(f);
+                    }
+                }
+                Some(out)
+            }
+            // `s.split(sep)`: texts, at most one more than `s` has characters (the pieces
+            // between the places `sep` stands), and at least one when `sep` is not empty
+            // (the empty separator splits at white space, as `split()` does).
+            ("split", 1) if all_texts => {
+                let t = self.text_of(&args[0])?;
+                let n = self.text_len(st, c);
+                let m = self.text_len(st, t);
+                let out = self.fresh_list(st, Elem::Piece(c));
+                if let SVal::List { len, .. } = &out {
+                    if let (Some(hi), Some(none), Some(some)) = (
+                        n.add_const(1).and_then(|top| Form::le(len, &top)),
+                        Form::eq(&m, &Lin::konst(0)),
+                        Form::le(&Lin::konst(1), len),
+                    ) {
+                        st.pc.push(hi);
+                        st.pc.push(Form::or(vec![none, some]));
                     }
                 }
                 Some(out)
@@ -5631,7 +5656,7 @@ impl<'p> Prover<'p> {
                 let SVal::List { len, elem, .. } = &args[0] else {
                     return None;
                 };
-                if !matches!(elem, Elem::Char | Elem::Text) {
+                if !matches!(elem, Elem::Char | Elem::Piece(_)) {
                     return None;
                 }
                 let (len, elem) = (len.clone(), *elem);
