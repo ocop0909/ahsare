@@ -159,22 +159,22 @@ Read plainly: run 1 is the interpreter's time (the built program overtook it onl
 
 ## 0.4.0-alpha.9: the file people download
 
-The tables above each measure a build made on the measuring machine. This one measures a Linux file built the way the release workflow builds the published one (`scripts/build_linux_release.sh`, commit `32b267f`), as the lesson of 0.4.0-alpha.8 asks. `ahsare run` with `AHSARE_NATIVE=0`, so `clang` plays no part: this is the interpreter with its own machine code. CPython 3.13.18. Median wall time of the whole process, 30 runs of Ahsare and 15 of Python (three passes of five, one after another), one Linux x86-64 machine with 4 cores. Every single time is in [alpha9-release-file.json](alpha9-release-file.json).
+The tables above each measure a build made on the measuring machine. This one measures a Linux file built the way the release workflow builds the published one (`scripts/build_linux_release.sh`, main at `6a2e9ad` with the version change), as the lesson of 0.4.0-alpha.8 asks. `ahsare run` with `AHSARE_NATIVE=0`, so `clang` plays no part: this is the interpreter with its own machine code. CPython 3.13.18. Median wall time of the whole process, 30 runs of Ahsare and 15 of Python (three passes of five, one after another), one Linux x86-64 machine with 4 cores, 20 December 2026. Every single time is in [alpha9-release-file.json](alpha9-release-file.json).
 
 | Program | 0.4.0-alpha.9 | Python | Times faster |
 | :--- | ---: | ---: | ---: |
-| `bubble` | 18 ms | 298 ms | 16x |
-| `calls` | 14 ms | 151 ms | 11x |
-| `collatz` | 40 ms | 1154 ms | 29x |
-| `fib` | 18 ms | 88 ms | 4.9x |
-| `mandel` | 12 ms | 182 ms | 15x |
-| `matmul` | 17 ms | 174 ms | 11x |
-| `records` | 21 ms | 91 ms | 4.3x |
-| `sieve` | 30 ms | 692 ms | 23x |
-| `strings` | 74 ms | 110 ms | 1.5x |
-| `wordcount` | 68 ms | 102 ms | 1.5x |
-| `sumloop` | 15 ms | 319 ms | 21x |
+| `bubble` | 24 ms | 332 ms | 14x |
+| `calls` | 18 ms | 204 ms | 11x |
+| `collatz` | 57 ms | 1484 ms | 26x |
+| `fib` | 26 ms | 135 ms | 5.3x |
+| `mandel` | 16 ms | 230 ms | 15x |
+| `matmul` | 21 ms | 234 ms | 11x |
+| `records` | 24 ms | 100 ms | 4.1x |
+| `sieve` | 39 ms | 873 ms | 22x |
+| `strings` | 85 ms | 156 ms | 1.8x |
+| `sumloop` | 20 ms | 461 ms | 24x |
+| `wordcount` | 57 ms | 153 ms | 2.7x |
 
-A plain `cargo build --release` and the release-style file were compared two merges earlier (commit `76f885e`, median of 15 each): the release-style file took 0.95 to 1.01 times the plain build's time on every program. For 0.4.0-alpha.8 the published file was up to 1.4 times slower than a plain build; that gap is gone (the workspace has built `ahsare-lang` as one unit since the tenth round).
+The machine ran slower that day than on the days of the tables above, Python as much as Ahsare, so compare the last column, not the times. A plain `cargo build --release` and a release-style file were compared on 19 December (commit `76f885e`, median of 15 each): the release-style file took 0.95 to 1.01 times the plain build's time on every program. For 0.4.0-alpha.8 the published file was up to 1.4 times slower than a plain build; that gap is gone (the workspace has built `ahsare-lang` as one unit since the tenth round).
 
-With `clang` installed, the same file's `ahsare run` keeps a built program from the second or third run on (`time_run.py`, median of 5): `collatz` 24 ms, `strings` 30 ms and `wordcount` 34 ms, eight programs within 3 ms of the table above, and `sieve` 85 ms, slower than the interpreter's 30 ms, because built programs do not have lists of plain numbers yet.
+With `clang` installed, the same file's `ahsare run` keeps a built program from the second or third run on (`time_run.py`, median of 5): `collatz` 28 ms, `fib` 14 ms, `strings` 50 ms and `wordcount` 50 ms; `sumloop` 24 ms against the interpreter's 19, the others within 2 ms of it; and `sieve` 87 ms, slower than the interpreter's 41 ms, because built programs do not have lists of plain numbers yet.

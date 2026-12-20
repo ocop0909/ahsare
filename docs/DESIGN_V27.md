@@ -7,7 +7,7 @@
 > - **Ölçülen** (15 çalıştırmanın ortancası, ms, eski / yeni / Python): uzun metni harf harf kesme 121.032 / 171 / 169; wordcount 95 / 48 / 129; strings 87 / 75 / 127; sözlükte listeler 175 / 72 / 102; kelime sıklığı 122 / 77 / 93; 200.000 anahtarlı sözlük 606 / 381 / 585; diğer dokuz döngü programı değişmedi.
 > - **Sınır.** Satır temizleyip bölen `joinsplit` ve `tokens` Python'la aynı sürede; metin işleri henüz kendi makine kodumuza çevrilmiyor. Bellek bitince yazılan hata satırındaki bayt sayısı değişebilir.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.9.
 
 ## Why
 
