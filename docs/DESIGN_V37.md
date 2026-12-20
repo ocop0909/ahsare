@@ -106,3 +106,18 @@ Reading the functions of a file on several cores was tried and left out: one fun
 - Which facts of a path bear on a question was found in rounds over every fact with the standard hasher (a third of the sorting file's instructions); a fact taken now makes its unknowns wanted at once, in a set hashed like the solver's. Only whether a fact is taken was ever used, and that is the same.
 
 `main` 45391b9 against this branch, the 45 example and trial files of `ahsare-dream/prove-corpus`: the `ahsare prove --json` reports are byte for byte the same; together they take 6.3 s instead of 7.0 s. The sort alone takes 0.41 s instead of 0.48 s; the sorting file's first run 1.07 s instead of 1.38 s (15.1 billion instructions down to 11.4); the trial program's first run 0.53 s. The prover fuzz tests with seeds 7 and 99 at 300 programs give the same counts as before.
+
+## Later in the round: the first run does not wait for the proof
+
+The proved lines of a text are worked out on its first run and kept, and that first run waited for them: half a second for the trial program on an eight-number input that it then ran in 10 ms, a second for the sorting file that runs in 5 ms. A model that edits and runs a program pays that wait on every run, because every edit is a new text.
+
+Now, when the proved lines of the text are not kept yet, `ahsare run` (on the interpreter, also beside a built program) runs the program twice at once: with every check, and the usual way, which proves first. A check of a proved line never fails, so both print the same; the first to end is shown, the run with every check only when it ended without an error (after an error the other run's result is shown, as before). When the run with every check wins, a process of its own (`ahsare __prove-cache`, handed the source on standard input) works the proofs out and keeps them, so a later run of the same text (on a larger input, say) leaves the checks out from its start. The proved lines it keeps are the ones the run would have kept: on the 46 files of the prove corpus the two give the same text.
+
+Not raced: a program whose effects a second run would repeat where they show (`file_write`, `input`, a tool, and from a `.py` file standard output and error written directly, standard input, appending to a file, `sys.exit`), a program with pages or routes, and a run with `--caught`.
+
+| First run, interpreter, seconds | before | now |
+| --- | --- | --- |
+| trial program, 8 numbers | 0.53 | 0.010 |
+| sorting file (insertion and selection sort) | 1.06 | 0.005 |
+| `examples/showcase/showcase.ahs` | 0.106 | 0.064 |
+| trial program, 500 numbers (the run with every check takes 125 s) | 0.60 | 0.60 |

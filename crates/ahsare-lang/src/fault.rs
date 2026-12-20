@@ -70,6 +70,10 @@ const MAX_CAUGHT: usize = 12;
 /// Chooses whether the runs on this thread keep the errors a `try` block takes that the
 /// program did not raise itself (a bad index, a missing key, a wrong type): a handler written
 /// for the program's own errors hides them. `ahsare run --caught` prints them after the run.
+pub(crate) fn caught_reported() -> bool {
+    LISTENING.with(std::cell::Cell::get)
+}
+
 pub fn set_caught_reported(on: bool) {
     LISTENING.with(|l| l.set(on));
     CAUGHT.with(|c| {

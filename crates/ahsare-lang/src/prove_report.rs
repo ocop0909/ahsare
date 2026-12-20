@@ -236,6 +236,55 @@ impl ProvedLines {
     }
 }
 
+/// Built-ins whose effect a second run of the same program would repeat: a file written or
+/// added to, the standard input read, text written straight to the terminal, a tool asked.
+const EFFECTS_SEEN_TWICE: &[&str] = &[
+    "file_write",
+    "input",
+    "tool",
+    crate::pyrt::OUT_FN,
+    crate::pyrt::ERR_FN,
+    crate::pyrt::STDIN_FN,
+    crate::pyrt::APPEND_FN,
+    crate::pyrt::EXIT_FN,
+];
+
+/// Whether a run of `source` whose proved lines are not known yet may be raced: the program
+/// runs once with every check while its lines are proved beside it, and whichever result
+/// comes first and well is the run's (the output is the same: a proved line never fails its
+/// check). That takes a program with contract or loop lines and nothing a second run would
+/// do again where it shows (see [`EFFECTS_SEEN_TWICE`]), no pages or routes, and no report of
+/// the errors a `try` takes (it is kept per thread).
+pub fn proof_race_allowed(source: &str) -> bool {
+    if crate::fault::caught_reported() {
+        return false;
+    }
+    let Ok(mut program) = parse_marked(source) else {
+        return false;
+    };
+    if !has_marks(&program) || !program.routes.is_empty() || !program.views.is_empty() {
+        return false;
+    }
+    let mut effect = false;
+    desugar::walk_program_exprs(&mut program, &mut |e| {
+        if let Expr::Call { name, .. } = e {
+            effect |= EFFECTS_SEEN_TWICE.contains(&name.as_str());
+        }
+    });
+    !effect
+}
+
+/// The proved lines of `source` as a run keeps them (the text [`ProvedLines::to_text`]
+/// writes), worked out without running the program; `None` when it has no contract or loop
+/// lines or does not parse.
+pub fn proved_lines_text(source: &str) -> Option<String> {
+    let program = parse_marked(source).ok()?;
+    if !has_marks(&program) {
+        return None;
+    }
+    Some(proved_lines(&program).to_text())
+}
+
 pub(crate) fn has_marks(program: &Program) -> bool {
     fn in_stmts(stmts: &[Stmt]) -> bool {
         stmts.iter().any(|s| match s {
