@@ -32,8 +32,8 @@
 use crate::ast::{BinOp, CompoundOp};
 use crate::eval::{add_to, bin_general, clear, depth_error, loop_limit, op_to, Act, Flow};
 use crate::interpreter::{
-    catchable_message, eval_index, extract_range_bound, field_of, nesting_error, store_in_slot,
-    AhsareInterpreter, PlaceStep,
+    catchable_message, eval_index, eval_method_call, extract_range_bound, field_of, nesting_error,
+    store_in_slot, AhsareInterpreter, PlaceStep,
 };
 use crate::limits::{MAX_CALL_DEPTH, MAX_EVAL_DEPTH, MAX_LOOP_ITERATIONS};
 use crate::list::{ItemRef, Items};
@@ -518,6 +518,12 @@ pub(crate) enum Op {
     TreeSt {
         x: u32,
     },
+    /// `dst =` the method `meths[x]` (one that changes nothing) on what `a` holds.
+    Meth {
+        dst: u32,
+        a: Src,
+        x: u32,
+    },
 }
 
 const _: () = assert!(std::mem::size_of::<Op>() == 16);
@@ -732,6 +738,26 @@ pub(crate) const FK_STRADD: u8 = 7;
     allow(dead_code)
 )]
 pub(crate) const FK_BUMP: u8 = 8;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_METH: u8 = 9;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_FORIN: u8 = 10;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_CMP: u8 = 11;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_SETG: u8 = 12;
 
 /// The fast-case kind of `op`, if it has one.
 #[cfg_attr(
@@ -749,6 +775,10 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::StrNew { .. } => FK_STRNEW,
         Op::StrAdd { .. } => FK_STRADD,
         Op::MapBump { .. } => FK_BUMP,
+        Op::Meth { .. } => FK_METH,
+        Op::ForInNext { .. } | Op::ForInMore { .. } => FK_FORIN,
+        Op::JmpCmp { .. } | Op::JmpCmpNot { .. } => FK_CMP,
+        Op::SetG { .. } | Op::LetG { .. } => FK_SETG,
         _ => return None,
     })
 }
@@ -781,6 +811,7 @@ pub(crate) struct VmCode {
     pub(crate) bumps: Box<[Bump]>,
     pub(crate) pairs: Box<[[Src; 3]]>,
     pub(crate) vals: Box<[CallVal]>,
+    pub(crate) meths: Box<[Meth]>,
     lits: Box<[Box<str>]>,
     pub(crate) fields: Box<[Arc<str>]>,
     handlers: Box<[Handler]>,
@@ -828,6 +859,7 @@ struct Builder<'c> {
     bumps: Vec<Bump>,
     pairs: Vec<[Src; 3]>,
     vals: Vec<CallVal>,
+    meths: Vec<Meth>,
     lits: Vec<Box<str>>,
     fields: Vec<Arc<str>>,
     handlers: Vec<Handler>,
@@ -1041,6 +1073,7 @@ impl<'c> Builder<'c> {
             bumps: Vec::new(),
             pairs: Vec::new(),
             vals: Vec::new(),
+            meths: Vec::new(),
             lits: Vec::new(),
             fields: Vec::new(),
             handlers: Vec::new(),
@@ -1551,6 +1584,26 @@ impl<'c> Builder<'c> {
                 let x = (self.lends.len() - 1) as u32;
                 self.emit(Op::CallMove { x, base, dst });
                 self.native += 1;
+            }
+            Ex::Method(m) if self.map.is_none() && m.args.len() <= 4 => {
+                // The target first, then the arguments, as `eval.rs` works them out; each
+                // is read where it is when nothing worked out after it can change it.
+                let a = self.first(&m.target, n1, m.args.iter().all(trivial));
+                let mut args = Vec::with_capacity(m.args.len());
+                for (i, arg) in m.args.iter().enumerate() {
+                    let src = if i + 1 == m.args.len() {
+                        self.last(arg, n1)
+                    } else {
+                        self.first(arg, n1, m.args[i + 1..].iter().all(trivial))
+                    };
+                    args.push(src);
+                }
+                self.meths.push(Meth {
+                    name: m.method.clone(),
+                    args: args.into(),
+                });
+                let x = (self.meths.len() - 1) as u32;
+                self.emit(Op::Meth { dst, a, x });
             }
             Ex::CallAny(c) if self.map.is_none() && c.f.is_none() => {
                 let base = self.top;
@@ -2183,6 +2236,7 @@ impl<'c> Builder<'c> {
             bumps: self.bumps.into(),
             pairs: self.pairs.into(),
             vals: self.vals.into(),
+            meths: self.meths.into(),
             lits: self.lits.into(),
             fields: self.fields.into(),
             handlers: self.handlers.into(),
@@ -2294,6 +2348,40 @@ fn held<'v>(slots: &'v [Value], consts: &'v [Value], s: Src) -> &'v Value {
     } else {
         &slots[s.at()]
     }
+}
+
+/// A method that changes nothing, called by [`Op::Meth`]: its name and where its arguments
+/// are read.
+pub(crate) struct Meth {
+    pub(crate) name: Box<str>,
+    pub(crate) args: Box<[Src]>,
+}
+
+/// The method `m` on what `a` holds, its arguments read where they are; `None` when a
+/// script name it reads has no value (yet).
+#[inline]
+fn meth_call(
+    script: &[Option<Value>],
+    slots: &[Value],
+    consts: &[Value],
+    m: &Meth,
+    a: Src,
+) -> Option<Result<Value, LangError>> {
+    let target = peek(script, slots, consts, a)?;
+    Some(match &*m.args {
+        [] => eval_method_call(target, &m.name, &[]),
+        [x] => {
+            let x = peek(script, slots, consts, *x)?;
+            eval_method_call(target, &m.name, std::slice::from_ref(x))
+        }
+        many => {
+            let mut args = [Value::Unit, Value::Unit, Value::Unit, Value::Unit];
+            for (slot, src) in args.iter_mut().zip(many.iter()) {
+                *slot = peek(script, slots, consts, *src)?.clone();
+            }
+            eval_method_call(target, &m.name, &args[..many.len()])
+        }
+    })
 }
 
 /// As [`held`], and a script-level name the script has bound.
@@ -2721,6 +2809,98 @@ impl AhsareInterpreter {
                     slots[at] = target;
                 }
                 return if done { FAST_DONE } else { FAST_NEXT };
+            }
+            Op::Meth { dst, a, x } if K == FK_METH => {
+                let m = &root.meths[x as usize];
+                match meth_call(&self.script, slots, consts, m, a) {
+                    Some(Ok(val)) => put(&mut slots[dst as usize], val),
+                    // `vm.rs` reports the error, which it takes from here rather than work
+                    // the method out a second time.
+                    Some(Err(err)) => {
+                        self.meth_err = Some((root as *const VmCode as usize, pc, err));
+                        return FAST_SLOW;
+                    }
+                    None => return FAST_SLOW,
+                }
+            }
+            Op::JmpCmp { op, a, b, .. } | Op::JmpCmpNot { op, a, b, .. } if K == FK_CMP => {
+                // Numbers, or two texts compared where they are, as `vm.rs` does it; done
+                // means the jump is taken.
+                let sense = matches!(root.ops[pc], Op::JmpCmp { .. });
+                let (Some(l), Some(r)) = (
+                    peek(&self.script, slots, consts, a),
+                    peek(&self.script, slots, consts, b),
+                ) else {
+                    return FAST_SLOW;
+                };
+                let holds = if let Some(holds) = number_cmp(op, l, r) {
+                    release_plain(slots, a);
+                    release_plain(slots, b);
+                    holds
+                } else if let (Value::Str(x), Value::Str(y)) = (l, r) {
+                    let order = x.as_str().cmp(y.as_str());
+                    let holds = match op {
+                        BinOp::Eq => order.is_eq(),
+                        BinOp::Ne => order.is_ne(),
+                        BinOp::Lt => order.is_lt(),
+                        BinOp::Le => order.is_le(),
+                        BinOp::Gt => order.is_gt(),
+                        BinOp::Ge => order.is_ge(),
+                        _ => return FAST_SLOW,
+                    };
+                    release(slots, a);
+                    release(slots, b);
+                    holds
+                } else {
+                    return FAST_SLOW;
+                };
+                return if holds == sense { FAST_DONE } else { FAST_NEXT };
+            }
+            Op::SetG { id, src } | Op::LetG { id, src } if K == FK_SETG => {
+                // A script name that holds a value (or, for `LetG`, has a place) takes the
+                // value; anything else is `vm.rs`'s.
+                let set = matches!(root.ops[pc], Op::SetG { .. });
+                if src.kind() == GLOBAL && !matches!(self.script.get(src.at()), Some(Some(_))) {
+                    return FAST_SLOW;
+                }
+                match self.script.get(id as usize) {
+                    Some(Some(_)) => {}
+                    Some(None) if !set => {}
+                    _ => return FAST_SLOW,
+                }
+                let val = match self.take(slots, consts, src) {
+                    Ok(val) => val,
+                    Err(_) => return FAST_SLOW,
+                };
+                self.script[id as usize] = Some(val);
+            }
+            Op::ForInNext { base, var, .. } | Op::ForInMore { base, var, .. } if K == FK_FORIN => {
+                // As `vm.rs` does it; done means the jump is taken.
+                let more = matches!(root.ops[pc], Op::ForInMore { .. });
+                let b = base as usize;
+                let at = match slots[b + 1] {
+                    Value::Int(at) if at >= 0 => at as usize,
+                    _ => return FAST_SLOW,
+                };
+                let found = match &slots[b] {
+                    Value::List(items) => items.items().item(at),
+                    _ => return FAST_SLOW,
+                };
+                let Some(found) = found else {
+                    return if more { FAST_NEXT } else { FAST_DONE };
+                };
+                if at >= MAX_LOOP_ITERATIONS {
+                    return FAST_SLOW;
+                }
+                match found {
+                    ItemRef::Plain(item) => put_plain(&mut slots[var as usize], item),
+                    ItemRef::Value(found) => {
+                        let item = found.clone();
+                        put(&mut slots[var as usize], item);
+                    }
+                }
+                set_int(&mut slots[b + 1], at as i64 + 1);
+                return if more { FAST_DONE } else { FAST_NEXT };
             }
             _ => return FAST_SLOW,
         }
@@ -4040,6 +4220,45 @@ impl AhsareInterpreter {
                     Op::Tree { dst, x } => {
                         let (ex, rel) = &vc.exs[x as usize];
                         let val = tri!(self.eval(ex, &mut sub!(), nest + *rel as usize));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::Meth { dst, a, x } => {
+                        if let Some((list, at, _)) = &self.meth_err {
+                            if *list == vc as *const VmCode as usize && *at == pc {
+                                if let Some((_, _, err)) = self.meth_err.take() {
+                                    tri!(Err(err));
+                                }
+                            }
+                        }
+                        let m = &vc.meths[x as usize];
+                        let val = match meth_call(&self.script, slots, consts, m, a) {
+                            Some(val) => tri!(val),
+                            None => {
+                                // A script name outside the script's places (one the host
+                                // set), or one that holds nothing: the first such is an error.
+                                let mut vals = Vec::with_capacity(m.args.len() + 1);
+                                let mut missing = None;
+                                for src in std::iter::once(a).chain(m.args.iter().copied()) {
+                                    let found = match src.kind() {
+                                        GLOBAL => {
+                                            self.var_ref(VarRef::Global(src.at() as u32), slots)
+                                        }
+                                        _ => peek(&self.script, slots, consts, src),
+                                    };
+                                    match found {
+                                        Some(val) => vals.push(val.clone()),
+                                        None => {
+                                            missing = Some(src.at() as u32);
+                                            break;
+                                        }
+                                    }
+                                }
+                                match missing {
+                                    Some(id) => tri!(Err(self.unknown(VarRef::Global(id)))),
+                                    None => tri!(eval_method_call(&vals[0], &m.name, &vals[1..])),
+                                }
+                            }
+                        };
                         put(&mut slots[dst as usize], val);
                     }
                     Op::TreeSt { x } => {

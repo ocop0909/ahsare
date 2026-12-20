@@ -114,6 +114,9 @@ pub struct AhsareInterpreter {
     pub(crate) vm_frames: Vec<crate::vm::VmFrame>,
     /// Where a body goes on after [`Self::vm_step`] ran one instruction of it.
     pub(crate) vm_step_at: usize,
+    /// The error a method's fast case met (`vm_fast`), for the instruction (list and
+    /// position) `vm.rs` runs next, so that the method is not worked out twice.
+    pub(crate) meth_err: Option<(usize, usize, LangError)>,
     /// A loop asks for machine code (`vmjit.rs`) when its count of passes has all these
     /// bits set; `usize::MAX` never asks.
     pub(crate) jit_tick: usize,
@@ -226,6 +229,7 @@ impl AhsareInterpreter {
             secrets_seen: false,
             vm_frames: Vec::new(),
             vm_step_at: usize::MAX,
+            meth_err: None,
             jit_tick: crate::vmjit::tick(),
             jit_calls: crate::vmjit::hot(),
             jit_heat: crate::vmjit::tick_heat(),

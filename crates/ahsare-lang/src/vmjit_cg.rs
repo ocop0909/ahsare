@@ -565,6 +565,13 @@ fn globals_of(vc: &VmCode) -> Vec<u32> {
                 add(id);
             }
         }
+        if let Op::Meth { x, .. } = op {
+            for src in vc.meths[*x as usize].args.iter() {
+                if src.kind() == GLOBAL {
+                    add(src.at() as u32);
+                }
+            }
+        }
     }
     out
 }
@@ -599,6 +606,7 @@ fn operands(op: &Op) -> ([Option<Src>; 3], Option<u32>) {
         }
         Op::ChkG { id } => ([None, None, None], Some(id)),
         Op::Ret { src, .. } | Op::RetVal { src, .. } => ([Some(src), None, None], None),
+        Op::Meth { a, .. } => ([Some(a), None, None], None),
         _ => ([None, None, None], None),
     }
 }
@@ -659,7 +667,7 @@ fn bans(
                 Op::Call { .. } | Op::CallMove { .. } | Op::CallVal { .. } => GAIN_CALL,
                 Op::Clear { .. } | Op::RangeChk { .. } | Op::ChkG { .. } | Op::Jmp { .. } => 2,
                 // Building a text costs the same work in machine code (`fast`).
-                Op::StrNew { .. } | Op::StrAdd { .. } => 0,
+                Op::StrNew { .. } | Op::StrAdd { .. } | Op::Meth { .. } => 0,
                 Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => 0,
                 _ => GAIN,
             };
@@ -1376,6 +1384,13 @@ impl<'a> Cg<'a> {
                 read(hit, bump.key);
             }
             Op::StrNew { dst, .. } => put(hit, dst as usize),
+            Op::Meth { dst, a, x } => {
+                put(hit, dst as usize);
+                read(hit, a);
+                for src in self.vc.meths[x as usize].args.iter() {
+                    read(hit, *src);
+                }
+            }
             Op::StrAdd { t, src, .. } => {
                 // A value made into text may run the program's own `__str__`.
                 *calls = true;
@@ -2070,13 +2085,21 @@ impl<'a> Cg<'a> {
         // A script name that had no value yet when the list was compiled (code the run has
         // not reached): leave it to `vm.rs`, so that a later compilation knows what it holds.
         let (srcs, _) = operands(&self.vc.ops[pc as usize]);
-        let unseen = srcs.into_iter().flatten().any(|src| {
-            src.kind() == GLOBAL
-                && self
-                    .loc_of(src)
-                    .and_then(|loc| self.meta.tags.get(loc).copied())
-                    .is_none_or(|tag| tag == TAG_NONE)
-        });
+        let extra: &[Src] = match self.vc.ops[pc as usize] {
+            Op::Meth { x, .. } => &self.vc.meths[x as usize].args,
+            _ => &[],
+        };
+        let unseen = srcs
+            .into_iter()
+            .flatten()
+            .chain(extra.iter().copied())
+            .any(|src| {
+                src.kind() == GLOBAL
+                    && self
+                        .loc_of(src)
+                        .and_then(|loc| self.meta.tags.get(loc).copied())
+                        .is_none_or(|tag| tag == TAG_NONE)
+            });
         let Some(kind) = crate::vm::fast_kind(&self.vc.ops[pc as usize]) else {
             return self.step(st, to);
         };
@@ -2166,7 +2189,46 @@ impl<'a> Cg<'a> {
         self.b.switch_to_block(join);
         self.reload_sp();
         self.kill_after(st, pc, pc + 1);
+        if let Some((loc, ty)) = self.result_hint(&self.vc.ops[pc as usize]) {
+            // What the fast case leaves there, as a guess a later read tests.
+            if st.ty[loc] == Ty::Unk {
+                st.hint[loc] = ty;
+            }
+        }
         true
+    }
+
+    /// The kind an instruction with a fast case most likely leaves in its place: what a
+    /// later read of that place guesses (and tests) instead of leaving it to `vm.rs`.
+    fn result_hint(&self, op: &Op) -> Option<(usize, Ty)> {
+        let of_tag = |tag: u8| match tag {
+            TAG_INT => Some(Ty::I),
+            TAG_FLOAT => Some(Ty::F),
+            TAG_BOOL => Some(Ty::B),
+            _ => None,
+        };
+        match *op {
+            Op::Len { dst, .. } => Some((dst as usize, Ty::I)),
+            Op::CallB { x, dst, .. } => match &*self.vc.bcalls[x as usize].0 {
+                "int" | "len" => Some((dst as usize, Ty::I)),
+                "float" => Some((dst as usize, Ty::F)),
+                _ => None,
+            },
+            Op::Meth { x, dst, .. } => match &*self.vc.meths[x as usize].name {
+                "len" | "find" | "rfind" | "count" | "index" => Some((dst as usize, Ty::I)),
+                "startswith" | "endswith" | "starts_with" | "ends_with" | "contains"
+                | "isdigit" | "isalpha" | "isspace" | "isalnum" | "isupper" | "islower" => {
+                    Some((dst as usize, Ty::B))
+                }
+                _ => None,
+            },
+            Op::Index { dst, a, .. } => {
+                let loc = self.loc_of(a)?;
+                let tag = self.meta.elem.get(loc).copied()?;
+                of_tag(tag).map(|ty| (dst as usize, ty))
+            }
+            _ => None,
+        }
     }
 
     /// `f(..)` through a function value (`CallVal`): the value is matched against the
@@ -2312,14 +2374,6 @@ impl<'a> Cg<'a> {
                 .and_then(|loc| self.meta.tags.get(loc).copied())
                 .unwrap_or(TAG_NONE)
         };
-        let owns = |src: Src| {
-            if src.kind() == CONST {
-                tag_of_value(&self.vc.consts[src.at()]) > TAG_UNIT
-            } else {
-                let tag = tag(src);
-                tag > TAG_UNIT && tag != TAG_NONE
-            }
-        };
         let items = |src: Src| {
             self.loc_of(src)
                 .and_then(|loc| self.meta.elem.get(loc).copied())
@@ -2334,7 +2388,6 @@ impl<'a> Cg<'a> {
             // These have a fast case of their own (`fast`).
             Op::Load { .. } | Op::Index { .. } | Op::Len { .. } => false,
             Op::CallB { x, .. } => self.vc.bcalls[x as usize].2 == crate::vm::QUICK_NONE_PUB,
-            Op::SetG { src, .. } | Op::LetG { src, .. } => owns(src),
             Op::IndexSet {
                 root, op: Some(_), ..
             } => {
@@ -2395,6 +2448,7 @@ impl<'a> Cg<'a> {
         let Read::Val(tt, tv) = self.read_loc(st, target, 0) else {
             return self.step(st, None);
         };
+        self.hint_like(st, src, tt);
         let Read::Val(ts, sv) = self.read(st, src, 1) else {
             return self.step(st, None);
         };
@@ -2452,7 +2506,7 @@ impl<'a> Cg<'a> {
                         self.write(st, g, ty, v);
                         true
                     }
-                    _ => self.step(st, None),
+                    _ => self.fast(st, None),
                 }
             }
             Op::Bin { op, dst, a, b } => self.bin(st, op, dst as usize, a, b),
@@ -3169,6 +3223,7 @@ impl<'a> Cg<'a> {
             }
             Op::CallVal { x, base, dst } => self.call_val(st, x, base as usize, dst as usize),
             Op::MapBump { to, .. } => self.fast(st, Some(to)),
+            Op::Meth { .. } => self.fast(st, None),
             _ => {
                 let (alt, falls) = flow_of(&op);
                 debug_assert!(falls);
@@ -3181,19 +3236,25 @@ impl<'a> Cg<'a> {
     /// of a pass (on to `to`, the body, when there is an item), else the start of the loop
     /// (on to `to`, the exit, when there is none).
     fn for_in(&mut self, st: &mut St, b: usize, var: u32, to: u32, more: bool) -> bool {
+        // A loop the run has not reached yet (its place holds no list now, or something
+        // else): left to `vm.rs`, so that the compilation made when it is reached knows the
+        // items.
+        if self.meta.tags.get(b).is_none_or(|tag| *tag != TAG_LIST) {
+            return self.step(st, Some(to));
+        }
         let seen = self.meta.elem.get(b).copied().unwrap_or(TAG_NONE);
         let kept = self.meta.keep.get(b).copied().unwrap_or(TAG_NONE);
         let (true, Some(keep)) = (
             self.heap_guess(st, b, 0, TAG_LIST),
             self.keep_guess(3, kept),
         ) else {
-            return self.step(st, Some(to));
+            return self.fast(st, Some(to));
         };
         let Some(kind) = self.kept_kind(keep, 2, seen) else {
-            return self.step(st, Some(to));
+            return self.fast(st, Some(to));
         };
         let Read::Val(Ty::I, at) = self.read_loc(st, b + 1, 1) else {
-            return self.step(st, Some(to));
+            return self.fast(st, Some(to));
         };
         let (ptr, len, shared) = self.list_of(b, 0);
         self.guard_keep(shared, keep, 3);
@@ -4103,7 +4164,42 @@ impl<'a> Cg<'a> {
         true
     }
 
+    /// When nothing is known of what `src` holds and `other`, the other operand of
+    /// arithmetic, is a number: guess the same kind (a later read tests the guess, and a
+    /// wrong one is noted for the next compilation).
+    fn hint_like(&self, st: &mut St, src: Src, other: Ty) {
+        if !matches!(other, Ty::I | Ty::F) {
+            return;
+        }
+        if let Some(loc) = self.loc_of(src) {
+            if st.ty[loc] == Ty::Unk && st.hint[loc] == Ty::Unk {
+                st.hint[loc] = other;
+            }
+        }
+    }
+
+    /// The kind an operand is known or guessed to be, without reading it.
+    fn kind_of(&self, st: &St, src: Src) -> Ty {
+        match self.loc_of(src) {
+            Some(loc) if st.ty[loc].typed() => st.ty[loc],
+            Some(loc) => st.hint[loc],
+            None => match self.vc.consts.get(src.at()) {
+                Some(Value::Int(_)) if src.kind() == CONST => Ty::I,
+                Some(Value::Float(_)) if src.kind() == CONST => Ty::F,
+                _ => Ty::Unk,
+            },
+        }
+    }
+
     fn bin(&mut self, st: &mut St, op: BinOp, dst: usize, a: Src, b: Src) -> bool {
+        if matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+        ) {
+            let (ka, kb) = (self.kind_of(st, a), self.kind_of(st, b));
+            self.hint_like(st, a, kb);
+            self.hint_like(st, b, ka);
+        }
         let (Read::Val(ta, va), Read::Val(tb, vb)) = (self.read(st, a, 0), self.read(st, b, 1))
         else {
             return self.step(st, None);
@@ -4124,13 +4220,13 @@ impl<'a> Cg<'a> {
     fn jump_cmp(&mut self, st: &mut St, op: BinOp, a: Src, b: Src, sense: bool, to: u32) -> bool {
         let (Read::Val(ta, va), Read::Val(tb, vb)) = (self.read(st, a, 0), self.read(st, b, 1))
         else {
-            return self.step(st, Some(to));
+            return self.fast(st, Some(to));
         };
         if !Self::is_cmp(op) || !Self::arith_ok(op, ta, tb) {
-            return self.step(st, Some(to));
+            return self.fast(st, Some(to));
         }
         let Some(cond) = self.compare(op, (ta, va), (tb, vb)) else {
-            return self.step(st, Some(to));
+            return self.fast(st, Some(to));
         };
         self.take(st, a);
         self.take(st, b);
