@@ -95,6 +95,22 @@ impl Dict {
         }
     }
 
+    /// The map of `entries`, whose keys are all different; `sorted` when they are in
+    /// increasing order.
+    pub(crate) fn from_unique(entries: Vec<(Text, Value)>, sorted: bool) -> Dict {
+        let n = entries.len();
+        let mut map = Dict {
+            entries,
+            sorted,
+            next_seq: n as u64,
+            ..Dict::default()
+        };
+        if n > SCAN {
+            map.rebuild_index();
+        }
+        map
+    }
+
     /// The number of entries.
     #[inline]
     pub fn len(&self) -> usize {
@@ -113,7 +129,13 @@ impl Dict {
         if self.index.is_empty() {
             return self.entries.iter().position(|(k, _)| k.as_str() == key);
         }
-        let h = hash_of(key);
+        self.find_hashed(key, hash_of(key))
+    }
+
+    /// The entry number of `key`, whose hash is `h`, in a map with an index.
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn find_hashed(&self, key: &str, h: u64) -> Option<usize> {
         let mask = self.index.len() - 1;
         let mut slot = (h >> 32) as usize & mask;
         loop {
@@ -127,6 +149,24 @@ impl Dict {
             }
             slot = (slot + 1) & mask;
         }
+    }
+
+    /// The entry number of `key`, for [`Dict::value_at_mut`].
+    #[inline]
+    pub(crate) fn position(&self, key: &str) -> Option<usize> {
+        self.find(key)
+    }
+
+    /// The value of the entry `at` (a number [`Dict::position`] gave).
+    #[inline]
+    pub(crate) fn value_at(&self, at: usize) -> Option<&Value> {
+        self.entries.get(at).map(|(_, v)| v)
+    }
+
+    /// The value of the entry `at` (a number [`Dict::position`] gave), to change in place.
+    #[inline]
+    pub(crate) fn value_at_mut(&mut self, at: usize) -> Option<&mut Value> {
+        self.entries.get_mut(at).map(|(_, v)| v)
     }
 
     /// The value at `key`.
@@ -184,8 +224,33 @@ impl Dict {
         None
     }
 
+    /// Puts `value` at `key` (a copy of `key` when it is new), working out its hash once.
+    pub(crate) fn put(&mut self, key: &Text, value: Value) {
+        if self.index.is_empty() {
+            match self
+                .entries
+                .iter()
+                .position(|(k, _)| k.as_str() == key.as_str())
+            {
+                Some(at) => self.entries[at].1 = value,
+                None => self.push_new(key.clone(), value),
+            }
+            return;
+        }
+        let h = hash_of(key);
+        match self.find_hashed(key, h) {
+            Some(at) => self.entries[at].1 = value,
+            None => self.push_new_hashed(key.clone(), value, Some(h)),
+        }
+    }
+
     /// Adds an entry whose key is not there yet.
     fn push_new(&mut self, key: Text, value: Value) {
+        self.push_new_hashed(key, value, None)
+    }
+
+    /// [`Dict::push_new`], with the key's hash when it is known.
+    fn push_new_hashed(&mut self, key: Text, value: Value, known: Option<u64>) {
         if self.sorted {
             if let Some((last, _)) = self.entries.last() {
                 if last.as_str() >= key.as_str() {
@@ -195,7 +260,8 @@ impl Dict {
         }
         self.order.take();
         let at = self.entries.len();
-        let h = (!self.index.is_empty() || at + 1 > SCAN).then(|| hash_of(&key));
+        let h = (!self.index.is_empty() || at + 1 > SCAN)
+            .then(|| known.unwrap_or_else(|| hash_of(&key)));
         self.entries.push((key, value));
         if self.tracked {
             self.seqs.push(self.next_seq);

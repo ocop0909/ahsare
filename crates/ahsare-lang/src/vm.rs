@@ -834,6 +834,11 @@ pub(crate) const FK_MUT: u8 = 16;
     allow(dead_code)
 )]
 pub(crate) const FK_TRUTH: u8 = 17;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_PUSHAT: u8 = 18;
 
 /// The fast-case kind of `op`, if it has one.
 #[cfg_attr(
@@ -860,6 +865,7 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::ListNew { .. } | Op::MapNew { .. } => FK_NEW,
         Op::MutM { .. } => FK_MUT,
         Op::JmpIf { .. } | Op::JmpIfNot { .. } => FK_TRUTH,
+        Op::PushAt { .. } => FK_PUSHAT,
         _ => return None,
     })
 }
@@ -893,7 +899,7 @@ pub(crate) struct VmCode {
     pub(crate) pairs: Box<[[Src; 3]]>,
     pub(crate) vals: Box<[CallVal]>,
     pub(crate) meths: Box<[Meth]>,
-    pub(crate) keys: Box<[Box<[String]>]>,
+    pub(crate) keys: Box<[MapKeys]>,
     pub(crate) muts: Box<[MutCall]>,
     lits: Box<[Box<str>]>,
     pub(crate) fields: Box<[Arc<str>]>,
@@ -943,7 +949,7 @@ struct Builder<'c> {
     pairs: Vec<[Src; 3]>,
     vals: Vec<CallVal>,
     meths: Vec<Meth>,
-    keys: Vec<Box<[String]>>,
+    keys: Vec<MapKeys>,
     muts: Vec<MutCall>,
     lits: Vec<Box<str>>,
     fields: Vec<Arc<str>>,
@@ -1703,7 +1709,7 @@ impl<'c> Builder<'c> {
                     let t = self.alloc();
                     self.into(v, n1, t);
                 }
-                self.keys.push(keys.into());
+                self.keys.push(MapKeys::new(keys));
                 let x = (self.keys.len() - 1) as u32;
                 self.emit(Op::MapNew { dst, base, x });
             }
@@ -2774,12 +2780,51 @@ fn list_new(slots: &mut [Value], base: usize, n: usize) -> Value {
 
 /// A map of `keys` and the values in the temporaries from `base`, in the order written.
 #[inline(never)]
-fn map_new(slots: &mut [Value], base: usize, keys: &[String]) -> Value {
+fn map_new(slots: &mut [Value], base: usize, keys: &MapKeys) -> Value {
+    let values = &mut slots[base..base + keys.keys.len()];
+    if keys.unique {
+        let entries = keys
+            .keys
+            .iter()
+            .zip(values)
+            .map(|(key, slot)| (key.clone(), std::mem::replace(slot, Value::Unit)))
+            .collect();
+        return Value::map(crate::Dict::from_unique(entries, keys.sorted));
+    }
     let mut map = crate::Dict::new();
-    for (key, slot) in keys.iter().zip(&mut slots[base..base + keys.len()]) {
+    for (key, slot) in keys.keys.iter().zip(values) {
         map.insert(key.as_str(), std::mem::replace(slot, Value::Unit));
     }
     Value::map(map)
+}
+
+/// The keys of a written-out map, made once when the instructions are made.
+pub(crate) struct MapKeys {
+    keys: Box<[crate::text::Text]>,
+    /// No key comes twice: the map is the keys in the order written.
+    unique: bool,
+    /// The keys are in increasing order as written.
+    sorted: bool,
+}
+
+impl MapKeys {
+    fn new(keys: Vec<String>) -> MapKeys {
+        let unique = {
+            let mut seen: Vec<&str> = keys.iter().map(String::as_str).collect();
+            seen.sort_unstable();
+            seen.windows(2).all(|w| w[0] != w[1])
+        };
+        let sorted = keys.windows(2).all(|w| w[0] < w[1]);
+        MapKeys {
+            keys: keys.into_iter().map(crate::text::Text::from).collect(),
+            unique,
+            sorted,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
 }
 
 /// The element in the temporary `t` joins the list the comprehension at `b` builds, made
@@ -3000,13 +3045,7 @@ impl AhsareInterpreter {
                         items.items_mut().set(*i as usize, rhs);
                     }
                     (Value::Map(map), Value::Str(key)) => {
-                        let map = Arc::make_mut(map);
-                        match map.get_mut(key.as_str()) {
-                            Some(slot) => *slot = rhs,
-                            None => {
-                                map.insert(key.clone(), rhs);
-                            }
-                        }
+                        Arc::make_mut(map).put(key, rhs);
                     }
                     _ => {}
                 }
@@ -3079,7 +3118,18 @@ impl AhsareInterpreter {
             }
             Op::StrAdd { t, src, lit } if K == FK_STRADD => {
                 if !str_add_in_place(&self.script, slots, consts, t as usize, src) {
-                    return FAST_SLOW;
+                    // Any other value as `vm.rs` shows it (a Bool, a number with a point).
+                    let shown = match peek(&self.script, slots, consts, src) {
+                        Some(val) => match val.to_observable_string("string interpolation") {
+                            Ok(shown) => shown,
+                            Err(_) => return FAST_SLOW,
+                        },
+                        None => return FAST_SLOW,
+                    };
+                    match &mut slots[t as usize] {
+                        Value::Str(out) => out.push_str(&shown),
+                        _ => return FAST_SLOW,
+                    }
                 }
                 release(slots, src);
                 if let Value::Str(out) = &mut slots[t as usize] {
@@ -3226,6 +3276,40 @@ impl AhsareInterpreter {
                     return FAST_SLOW;
                 }
                 let (name, temps) = &root.muts[x as usize];
+                // The two most common, as `mutate_list` does them: the last item of a list
+                // that has one, and a text key a map has.
+                let key = match (&**name, &temps[..]) {
+                    ("remove", [t]) => match &slots[*t as usize] {
+                        Value::Str(key) if !key.starts_with('\u{0}') => Some(key.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let place = if at.kind() == GLOBAL {
+                    match self.script.get_mut(at.at()) {
+                        Some(Some(place)) => place,
+                        _ => return FAST_SLOW,
+                    }
+                } else {
+                    &mut slots[at.at()]
+                };
+                let done = match (&**name, temps.len(), place) {
+                    ("pop", 0, Value::List(items)) if items.len() > 0 => items.items_mut().pop(),
+                    ("remove", 1, Value::Map(map)) => match &key {
+                        Some(key) if map.contains_key(key) => {
+                            Arc::make_mut(map).remove(key).map(|_| Value::Unit)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(val) = done {
+                    for t in temps.iter() {
+                        release(slots, Src::temp(*t));
+                    }
+                    put(&mut slots[dst as usize], val);
+                    return FAST_DONE;
+                }
                 let args: Vec<Value> = temps
                     .iter()
                     .map(|t| std::mem::replace(&mut slots[*t as usize], Value::Unit))
@@ -3243,6 +3327,52 @@ impl AhsareInterpreter {
                     Err(err) => {
                         self.meth_err = Some((root as *const VmCode as usize, pc, err));
                         return FAST_SLOW;
+                    }
+                }
+            }
+            Op::PushAt { p, .. } if K == FK_PUSHAT => {
+                // As `vm.rs` does it: a list kept in a map under a text key gets the item
+                // where it is. Anything else is `vm.rs`'s, before anything is touched.
+                let [at, key, val] = root.pairs[p as usize];
+                if key.kind() == GLOBAL
+                    || (val.kind() == GLOBAL && !matches!(self.script.get(val.at()), Some(Some(_))))
+                {
+                    return FAST_SLOW;
+                }
+                let found = {
+                    let Value::Str(k) = held(slots, consts, key) else {
+                        return FAST_SLOW;
+                    };
+                    let target = if at.kind() == GLOBAL {
+                        self.script.get(at.at()).and_then(Option::as_ref)
+                    } else {
+                        slots.get(at.at())
+                    };
+                    let Some(Value::Map(map)) = target else {
+                        return FAST_SLOW;
+                    };
+                    match map.position(k) {
+                        Some(e) => match map.value_at(e) {
+                            Some(Value::List(items)) if items.len() < stdlib::MAX_BUILT_LEN => e,
+                            _ => return FAST_SLOW,
+                        },
+                        None => return FAST_SLOW,
+                    }
+                };
+                let item = match self.take(slots, consts, val) {
+                    Ok(item) => item,
+                    Err(_) => return FAST_SLOW,
+                };
+                release(slots, key);
+                let target = if at.kind() == GLOBAL {
+                    self.script.get_mut(at.at()).and_then(Option::as_mut)
+                } else {
+                    slots.get_mut(at.at())
+                };
+                // A copy of a shared map keeps the entries in their places.
+                if let Some(Value::Map(map)) = target {
+                    if let Some(Value::List(items)) = Arc::make_mut(map).value_at_mut(found) {
+                        items.items_mut().push(item);
                     }
                 }
             }
@@ -5149,13 +5279,7 @@ impl AhsareInterpreter {
                             }
                         }
                         (Value::Map(map), Value::Str(key)) => {
-                            let map = Arc::make_mut(map);
-                            match map.get_mut(key.as_str()) {
-                                Some(slot) => *slot = rhs,
-                                None => {
-                                    map.insert(key.clone(), rhs);
-                                }
-                            }
+                            Arc::make_mut(map).put(key, rhs);
                             release(act.slots, idx);
                             return Ok(());
                         }

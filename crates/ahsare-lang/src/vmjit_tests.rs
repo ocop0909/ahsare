@@ -411,3 +411,27 @@ fn comprehensions_and_changing_methods_that_fail() {
         &["0 3000"],
     );
 }
+
+#[test]
+fn lists_in_maps_texts_and_loops_reached_late_in_machine_code() {
+    // A list kept in a map under a text key gets its items where it is.
+    prints(
+        "g = {}\nfor i in 0..3000:\n    k = \"g{i % 7}\"\n    if not g.contains(k):\n        g[k] = []\n    g[k].push(i)\nt = 0\nfor k, xs in g:\n    t += xs.len * 10 + xs[-1]\nprint(t, g[\"g3\"][0..3])\n",
+        &["50972 [3, 10, 17]"],
+    );
+    // A Bool and a number with a point inside a text.
+    prints(
+        "out = []\nfor i in 0..3000:\n    out.push(\"{i % 2 == 0}-{i / 2.0}-{i}\")\nprint(out[3], out[2998], out.len)\n",
+        &["false-1.5-3 true-1499-2998 3000"],
+    );
+    // Loops the run reaches after the list got machine code.
+    prints("s = 0\nfor i in 0..3000:\n    s += i\nys = [i for i in 0..3000]\nfor y in ys:\n    s += y * 2\nzs = [\"a{i}\" for i in 0..3000]\nn = 0\nfor z in zs:\n    n += z.len\nprint(s, n)\n", &["13495500 13890"]);
+    // A written-out map with a key twice and keys out of order.
+    prints(
+        "rows = []\nfor i in 0..3000:\n    rows.push({\"b\": i, \"a\": 1, \"b\": i + 1, \"c\": [i]})\nprint(rows[7], rows.len)\n",
+        &["{\"a\": 1, \"b\": 8, \"c\": [7]} 3000"],
+    );
+    // Adding to what is no list or no key, and taking out keys that are gone.
+    prints_either_way("g = {\"x\": [], \"y\": 5}\nbad = 0\nfor i in 0..3000:\n    try:\n        k = \"x\" if i % 3 == 0 else (\"y\" if i % 3 == 1 else \"z\")\n        g[k].push(i)\n    except e:\n        bad += 1\nprint(g[\"x\"].len, bad)\n", &["1000 2000"]);
+    prints_either_way("d = {}\nfor i in 0..3000:\n    d[str(i)] = i\nbad = 0\nfor i in 0..3000:\n    try:\n        d.remove(str(i % 1700))\n    except e:\n        bad += 1\nprint(d.len, bad)\n", &["1300 1300"]);
+}

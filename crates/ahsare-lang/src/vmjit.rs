@@ -443,6 +443,7 @@ mod on {
             FK_NEW => ahs_fast::<FK_NEW>,
             FK_MUT => ahs_fast::<FK_MUT>,
             FK_TRUTH => ahs_fast::<FK_TRUTH>,
+            FK_PUSHAT => ahs_fast::<FK_PUSHAT>,
             _ => ahs_fast::<FK_SETG>,
         }) as usize
     }
