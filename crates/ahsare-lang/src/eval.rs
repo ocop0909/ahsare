@@ -169,6 +169,7 @@ pub(crate) fn walk_place<'v>(
                 }
                 Value::Map(map) => {
                     let key = extract_map_key_str(idx_val)?;
+                    let key: &str = &key;
                     if is_last && insert_last_map_key {
                         let map = Arc::make_mut(map);
                         // An existing key keeps its allocation; only a new key is copied.
@@ -179,7 +180,8 @@ pub(crate) fn walk_place<'v>(
                     } else {
                         if !map.contains_key(key) {
                             return Err(LangError::RuntimeError(format!(
-                                "Key `{key}` not found in map"
+                                "Key {} not found in map",
+                                crate::map_keys::shown(key)
                             )));
                         }
                         curr = Arc::make_mut(map)

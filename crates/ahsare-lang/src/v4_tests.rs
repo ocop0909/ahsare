@@ -506,7 +506,8 @@ fn lists_and_maps_take_values_out_and_put_them_in() {
     assert!(err("t = \"x\"\nt.remove(\"x\")\n").contains("String has no method `.remove()`"));
     assert!(err("xs = [1]\nxs.insert(1)\n").contains("expects 2 argument(s)"));
     assert!(err("xs = [1]\nxs.pop(\"a\")\n").contains("List index must be an integer"));
-    assert!(err("m = {\"a\": 1}\nm.remove(1)\n").contains("Map key must be a String"));
+    // A number is a key too (docs/DESIGN_V30.md): this one is not there.
+    assert!(err("m = {\"a\": 1}\nm.remove(1)\n").contains("Key 1 not found in map"));
     // A removed value is not printed; a count is.
     assert_eq!(out("xs = [1, 1]\nxs.remove(1)\nxs.count(1)\n"), ["1"]);
 }

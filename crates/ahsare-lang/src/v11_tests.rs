@@ -147,7 +147,10 @@ fn other_messages_get_their_repair_line() {
     assert!(fix("t = \"3.5\"\nprint(int(t))\n").contains("use `float(text)`"));
     assert!(fix("fn area(w, h):\n    return w * h\nprint(area(3))\n")
         .contains("`area` is declared on line 1 as `area(w, h)`"));
-    assert!(fix("m = {}\nm[3] = \"x\"\n").contains("write `m[str(k)]`"));
+    // A number is a key since docs/DESIGN_V30.md; a record is not.
+    assert!(
+        fix("model P(x)\nm = {}\nm[P(1)] = \"x\"\n").contains("key the map by one of its fields")
+    );
     assert!(fix("word = \"abc\"\ni = 3\nprint(word[i])\n")
         .starts_with("fix: `word` has 3 characters, so its indexes are 0 to 2"));
     assert!(
