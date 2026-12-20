@@ -1,0 +1,12 @@
+fn is_prime(n):
+    if n < 2:
+        return false
+    let i = 2
+    while i * i <= n:
+        if n % i == 0:
+            return false
+        i += 1
+    return true
+
+let ps = [n for n in 2..3000000 if is_prime(n)]
+print(ps.len(), ps.sum())
