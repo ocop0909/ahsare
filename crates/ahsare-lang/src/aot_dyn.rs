@@ -1021,6 +1021,15 @@ impl<'p> Emitter<'p> {
         self.line("}");
     }
 
+    /// Whether `x += v` on the name goes through `ahs_append_place`: the name holds a whole
+    /// value (not a plain number) in a C variable of its own (not a caller's, lent).
+    fn appends_in_place(&self, name: &str) -> bool {
+        match self.lookup(name) {
+            Ok(c) => !c.starts_with('(') && !self.var_rep(&c).is_scalar(),
+            Err(_) => false,
+        }
+    }
+
     /// Declares an owned temporary holding `init` (an expression returning an owned AV).
     fn owned(&mut self, init: &str) -> String {
         let t = self.fresh("t");
@@ -1471,6 +1480,46 @@ impl<'p> Emitter<'p> {
                     }
                 }
             }
+            // `x = x + v` with a `v` that cannot change `x`: as `x += v`, so a text built piece
+            // by piece grows in place.
+            Stmt::Assign { name, value, .. }
+                if matches!(value, Expr::Binary { op: BinOp::Add, left, right, .. }
+                    if matches!(&**left, Expr::Var(n, _) if n == name)
+                        && !expr_is_volatile(right, self))
+                    && self.appends_in_place(name) =>
+            {
+                let Expr::Binary { right, .. } = value else {
+                    unreachable!("matched above")
+                };
+                self.open();
+                let v = self.emit_tv(right)?;
+                let cname = self.lookup_bound(name)?;
+                self.emit_detach(name, &cname);
+                self.line(&format!("ahs_append_place(&{cname}, {});", v.av()));
+                self.note_assign(&cname, Rep::Dyn);
+                self.close();
+            }
+            // `x = "{x}..."`: the rest of the text added to `x`, in place when it can be.
+            Stmt::Assign {
+                name,
+                value: Expr::StrInterp(parts, line),
+                ..
+            } if matches!(parts.first(), Some(InterpPart::Expr(Expr::Var(n, _))) if n == name)
+                && parts[1..].iter().all(|p| match p {
+                    InterpPart::Expr(e) => !expr_is_volatile(e, self),
+                    InterpPart::Lit(_) => true,
+                })
+                && self.appends_in_place(name) =>
+            {
+                self.open();
+                let rest = Expr::StrInterp(parts[1..].to_vec(), *line);
+                let v = self.emit_tv(&rest)?;
+                let cname = self.lookup_bound(name)?;
+                self.emit_detach(name, &cname);
+                self.line(&format!("ahs_text_append_place(&{cname}, {});", v.av()));
+                self.note_assign(&cname, Rep::Dyn);
+                self.close();
+            }
             Stmt::Assign { name, value, .. } => {
                 self.open();
                 let v = self.emit_tv(value)?;
@@ -1479,6 +1528,20 @@ impl<'p> Emitter<'p> {
                     self.emit_detach(name, &cname);
                 }
                 self.assign_var(&cname, &v);
+                self.close();
+            }
+            Stmt::CompoundAssign {
+                name,
+                op: CompoundOp::AddAssign,
+                value,
+                ..
+            } if self.appends_in_place(name) => {
+                self.open();
+                let v = self.emit_tv(value)?;
+                let cname = self.lookup_bound(name)?;
+                self.emit_detach(name, &cname);
+                self.line(&format!("ahs_append_place(&{cname}, {});", v.av()));
+                self.note_assign(&cname, Rep::Dyn);
                 self.close();
             }
             Stmt::CompoundAssign {
