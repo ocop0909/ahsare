@@ -34,7 +34,7 @@ fn push_twice(list, v):         # a function changes the list, map or record it 
 push_twice(xs, 0)
 xs.len
 
-m = {"a": 1}                    # map keys are strings
+m = {"a": 1}                    # map keys: text, numbers, tuples
 m["b"] = 2
 "{m} {m.keys} {m["z"] else 0} {m.contains("a")}"
 for key, value in m: "{key}={value}"

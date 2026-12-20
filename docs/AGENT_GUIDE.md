@@ -26,17 +26,17 @@ double(21)
 ```
 
 - **A line that is a value prints it.** `7 / 2` on its own line prints `3`. A block function still needs `return` (or the one-line form `double(n) = n * 2`).
-- **Integer `/` truncates toward zero** and `%` keeps the sign of the dividend: `-5 / 2` is `-2`, while Python's `-5 // 2` is `-3`. Use `float(a) / b` for a fraction. When you port Python, check negative inputs.
+- **Integer `/` truncates toward zero** and `%` keeps the sign of the dividend: `-5 / 2` is `-2`, while Python's `-5 // 2` is `-3`. Use `float(a) / b` for a fraction. When you port Python, check negative inputs, or keep the file named `.py`: there `/` and `%` are Python's.
 - **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (1000 calls deep, 10000000 iterations per loop) or a file error: those stop the program.
-- **Names are block-scoped.** A name first assigned inside a loop, or on one way of an `if` only, does not exist after it; assign it before the block. A name that both ways of an `if` ... `else` assign can be read after it.
-- **A function changes the list, map or record it is given** (`xs.push(v)`, `grid[r][c] = v`, `seen[k] = v`), as in Python. `b = a` and the loop variable of `for row in grid:` are values of their own.
+- **Names are block-scoped.** A name first assigned inside a loop, or on one way of an `if` only, does not exist after it; assign it before the block. A name that both ways of an `if` ... `else` assign can be read after it. In a function written with `def`, a name set in a block lives to the end of the function, as in Python.
+- **A function changes the list, map or record it is given** (`xs.push(v)`, `grid[r][c] = v`, `seen[k] = v`), as in Python. In an `.ahs` file `b = a` and the loop variable of `for row in grid:` are values of their own; a file named `.py` shares them, as Python does.
 - **Formats and sort keys:** `"{price:.2f}"`, `"{name:<10}{n:>5}"`, `"{id:05}"`; `people by it.age`, `rows by [it.team, -it.score]`.
 - **Every function can be called with a dot** (`xs.sorted`, `a.gcd(b)`), and `xs.price.sum` reads a column.
 - **`break` and `continue` work as in Python**, in `for` and `while` loops, and `pass` is an empty block.
 - **A function reads and updates the script's variables without `global`.** `count += 1` or `seen.push(x)` inside a function changes the script's `count` or `seen`. A plain `count = 0` inside a function makes a local, so `count = count + 1` there is an error that tells you to write `count += 1`.
-- **`//` starts a comment, like `#`.** There is no floor-division operator: `7 / 2` is already `3`. `n // 2` is an error, and `check` warns about `total // count`.
+- **`//` after a value divides and rounds down, as in Python** (`7 // 2` is `3`, `-7 // 2` is `-4`) when what follows reads as the rest of an expression over names the program has. Otherwise it starts a comment, like `#` (`x = 5 // five`), and `check` warns about it. `/` on two Ints cuts toward zero (`-7 / 2` is `-3`).
 - **The word `not` covers a whole comparison**, as in Python: `not x in xs`, `not a == b`. The symbol `!` binds only to the value after it.
-- **Errors name the Ahsare spelling.** `def`, `True`, `None`, `len(xs)`, `xs.append(v)`, `else if` at the start of a line and the other common habits from Python, JavaScript and C each get a hint that says what to write instead, and an uncaught error names its line.
+- **Python's spellings run.** `def`, `True` / `False` / `None`, `range(n)`, f-strings, `lambda`, `class`, default and named arguments, `with open(..)` and the others the quick reference lists are read as what Ahsare has, and a file named `.py` gets Python's results (`7 / 2` is `3.5`). Habits it does not take (braces around a block, `x++`, `null`, `*args`, `nonlocal`, JavaScript's `function`) each get a hint that says what to write instead, and an uncaught error names its line.
 - **An uncaught error is a repair instruction.** After the message and the line come `= here:` (the value of every name on the failing line, of the loop variables around it and of the function's parameters), `= called from line N:` (the same for each call that led there) and `= fix:` (what to change, worked out from those values: the closest key the map does have, the valid indexes, the function that ended without `return` when a value is `()`). Read them before adding a `print` and running again. `try` / `except e` takes every kind of error and gives the message only: when a message such as `List index 3 out of bounds` shows up in the output, `ahsare run --caught file.ahs` prints the full report of each error a `try` took.
 - **`ahsare check` warns about mistakes that raise no error**: a path without `return` (`missing_return`), a last line that prints a value instead of returning it (`value_not_returned`), `name = value` in a function that read the script's `name` before (`local_hides_script_name`), and a bare call such as `take(parser)` whose result gets printed (`call_result_printed`; write `_ = take(parser)`).
 - **Strings sort by code point**, as in Python. JavaScript's `.sort()` compares UTF-16 units, so outside the Basic Multilingual Plane the orders differ: `["😀", "～"].sorted` is `["～", "😀"]`, while JavaScript keeps `😀` first.
@@ -259,10 +259,10 @@ function  proved  count_positive: for every List[Int] xs
 
 - `ahsare run` (interpreter) runs every program. Loops and functions that run often become machine code inside the interpreter, with no C compiler needed; output and error reports are the same (`AHSARE_JIT=0` turns it off).
 - `ahsare run --jit` compiles integer and boolean programs and falls back to the interpreter for the rest; `--require-jit` fails instead.
-- `ahsare build main.ahs -o app` needs `clang`. It does not support secrets, table built-ins, tensors, `view` or `route`.
+- `ahsare build main.ahs -o app` needs `clang`. It does not support secrets, table built-ins, tensors, `view`, `route`, `tool(...)` calls or Python's file and command-line built-ins (`open`, `sys.argv`, `input()`).
 - `ahsare run` builds a program that runs for a while in the background and answers from the built program on later runs; the output is the same and an error is the interpreter's report. `--interp` (or `AHSARE_NATIVE=0`) keeps a run on the interpreter.
 
-All engines print the same output and stop at the same limits with the same messages. A program with contract lines runs on the interpreter (also under `--jit`) and builds through the dynamic C runtime, with the same contract messages. A browser build runs the interpreter and the checker as WebAssembly (`scripts/build_web.sh`); it has no files, imports or native builds.
+All engines print the same output and stop at the same limits with the same messages. A program with contract lines runs on the interpreter (also under `--jit`, unless `ahsare prove` proved every line) and builds through the dynamic C runtime, with the same contract messages. A browser build runs the interpreter and the checker as WebAssembly (`scripts/build_web.sh`); it has no files, imports or native builds.
 
 ## 5. MCP
 

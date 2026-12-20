@@ -24,19 +24,18 @@ ahsare prove main.ahs --fix      # the same, and writes the missing `example` li
 
 ## What differs from Python
 
-| Habit | Ahsare |
-| --- | --- |
-| `def f(x):` | `fn f(x):` |
-| `True`, `False`, `None` | `true`, `false`; a missing value is an error, handled with `value else fallback` |
-| `len(xs)`, `xs.append(v)` | `len(xs)` or `xs.len`, `xs.push(v)` |
-| `range(a, b)` | `a..b` (excludes `b`) |
-| `7 // 2` | `7 / 2` (Int / Int cuts toward zero; `//` starts a comment) |
-| `f"{x:.2f}"` | `"{x:.2f}"`, with no `f` |
-| `d.get(k, 0)` | `d[k] else 0` |
-| `assert cond` | a `requires` or `ensures` line, or `if not cond: raise "message"` |
-| `lambda`, `map`, `filter` | `[x * 2 for x in xs]`, `xs where it > 0` |
+Python's spellings run as written: `def`, `True` / `False` / `None`, `range(n)`, f-strings, `lambda`, `class`, default and named arguments, `with open(..)`, `d.get(k, 0)`, `assert`, `7 // 2`. The Ahsare forms (`fn`, `a..b`, `"{x:.2f}"`, `d[k] else 0`, `xs where it > 0`) are shorter. A file named `.py` gets Python's results on the first three rows below and on the fifth.
 
-A function changes the list, map or record it is given. Functions are not values and take no default arguments.
+| Python | Ahsare, in an `.ahs` file |
+| --- | --- |
+| `7 / 2` is `3.5` | `3` (Int / Int cuts toward zero); `7 / 2.0` divides |
+| `-7 % 3` is `2` | `-1`: a remainder has the sign of its left side |
+| `a or b` gives `a` or `b` | `true` or `false`: write `a if a else b` |
+| a dict keeps the order of insertion | a map is walked in the order of its keys |
+| `a = box.items[0]`, then `a.n += 1` changes the box | `a` is a copy: change it where it is, `box.items[0].n += 1` |
+| `nonlocal`, `*args`, `yield`, `re` | not there |
+
+A function changes the list, map or record it is given. `ahsare prove` reads functions written with `fn` or `def` alike.
 
 ## Contract lines and loop lines
 

@@ -6,7 +6,7 @@
 
 ## Option 1: Prebuilt CLI Binary (No Rust Required)
 
-Prebuilt binaries are published **only for linux-x86_64 and macos-arm64** on [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). On any other platform use Option 2.
+Prebuilt binaries are published for **linux-x86_64 and macos-arm64** (with an installer) and **Windows x86_64** (an `.exe` to download by hand) on [**GitHub Releases**](https://github.com/ocop0909/ahsare/releases/latest). On any other platform use Option 2.
 
 The Linux binary needs glibc 2.17 or newer. Before a release is published, the release workflow starts the file inside CentOS 7, AlmaLinux 8, Debian 11, Ubuntu 22.04 and Ubuntu 24.04. Distributions without glibc, such as Alpine, build from source. The Linux files of earlier releases needed glibc 2.43 and do not start on most systems.
 
@@ -55,6 +55,8 @@ cargo run --release -p ahsare-cli -- build examples/fib_native.ahs -o ./fib_nati
 cargo run --release -p ahsare-cli -- run --jit examples/fib_native.ahs   # Cranelift JIT, no clang
 cargo run --release -p ahsare-cli -- trace examples/fib_native.ahs
 cargo run --release -p ahsare-cli -- repl
+cargo run --release -p ahsare-cli -- guide                               # the whole language on one page
+cargo run --release -p ahsare-cli -- prove examples/contracts.ahs        # contract lines proved for every input
 
 # 3. Inspect the host and run the tiny randomly initialised Transformer demo
 #    (demonstrates the pipeline, not model quality)

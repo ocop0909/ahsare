@@ -1,21 +1,22 @@
 # Contributing to Ahsare (`0.4.0-alpha.9`)
 
-> **Türkçe Özet:** Ahsare (`0.4.0-alpha.9`), 8 Rust kasasından oluşan Apache-2.0 lisanslı deneysel bir dil çekirdeğidir. Katkı öncesi CI ile aynı komutlar yerelde de geçmelidir: `RUSTFLAGS="-D warnings" cargo test --workspace --all-targets` ve `cargo clippy --workspace --all-targets -- -D warnings`. Dokümantasyonda ölçülmemiş iddia, genelleştirilmiş benchmark sayısı veya var olmayan özellik yazılmaz.
+> **Türkçe Özet:** Ahsare (`0.4.0-alpha.9`), 9 Rust kasasından oluşan Apache-2.0 lisanslı deneysel bir dil çekirdeğidir. Katkı öncesi CI ile aynı komutlar yerelde de geçmelidir: `RUSTFLAGS="-D warnings" cargo test --workspace --all-targets` ve `cargo clippy --workspace --all-targets -- -D warnings`. Dokümantasyonda ölçülmemiş iddia, genelleştirilmiş benchmark sayısı veya var olmayan özellik yazılmaz.
 
 ## Prerequisites
 - **Rust** (stable toolchain via `rustup`)
 - **`clang`** (needed for native AOT builds `ahsare build`, the bare-metal C99 benchmark row and some tests)
 - Optional: **Python 3** with `torch` and `tiktoken` if running `scripts/bench_pytorch.py`
 
-## Clean 8-Crate Workspace
+## Clean 9-Crate Workspace
 - `crates/ahsare-ast` — Canonical AST/IR, capabilities, dimensional analysis vectors
-- `crates/ahsare-lang` — Lexer, parser, checker, tree-walking interpreter (`serde_json`), C99 `-O3 -g` AOT, tracer, formatter
+- `crates/ahsare-lang` — Lexer, parser (with the Python spellings), checker, interpreter with in-process machine code (Cranelift), contract lines and `prove`, C99 `-O3 -g` AOT, tracer, formatter
 - `crates/ahsare-matrix` — Dense FP32, `BitMat158` (`AVX2 vpshufb` / `NEON`), 2:4 sparse, low-rank, fused FFN
 - `crates/ahsare-ai-dsl` — 3-line tensor kernel DSL, symbolic shape check, lowering to IR, reference evaluator, C99 codegen
 - `crates/ahsare-gpu` — `wgpu` WGSL execution and benchmark runner + CUDA `.cu` source emitter
 - `crates/ahsare-safetensors` — SafeTensors reader, `.ahsq` format, quantizer, small Transformer inference demo
 - `crates/ahsare-mcp` — JSON-RPC 2.0 `stdio` MCP server
-- `crates/ahsare-cli` — Unified `ahsare` binary, REPL, and benchmark suite
+- `crates/ahsare-cli` — Unified `ahsare` binary, REPL, tool scripts and the MCP gateway, and benchmark suite
+- `crates/ahsare-web` — The interpreter and checker as a WebAssembly module for the browser (`scripts/build_web.sh`, tested with `node web/test.mjs`)
 
 ## Verification Commands
 These mirror what CI runs (`.github/workflows/ci.yml`):
