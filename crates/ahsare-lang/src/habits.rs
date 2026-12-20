@@ -506,6 +506,7 @@ fn is_known_module(name: &str) -> bool {
             | "bisect"
             | "threading"
             | "dataclasses"
+            | "functools"
     )
 }
 
