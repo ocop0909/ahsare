@@ -344,6 +344,13 @@ fn names<'f>(frame: &'f FaultFrame, func: Option<&FnDecl>, text: &str) -> Vec<(S
     for v in &frame.here {
         match v.role {
             Role::OnLine => {
+                // A name shown once is enough, and the variable of a comprehension on the
+                // line (`for j in 0..lo` inside `all([..])`) holds nothing outside it.
+                if on_line.iter().any(|(_, n, _)| *n == v.name)
+                    || (matches!(v.value, Value::Unit) && in_comprehension(text, &v.name))
+                {
+                    continue;
+                }
                 let at = word_at(text, &v.name).unwrap_or(usize::MAX);
                 on_line.push((at, v.name.clone(), &v.value));
             }
@@ -365,6 +372,19 @@ fn names<'f>(frame: &'f FaultFrame, func: Option<&FnDecl>, text: &str) -> Vec<(S
         out.push((name, val));
     }
     out
+}
+
+/// Whether `name` is bound by a `for` inside an expression of the line (a comprehension),
+/// not by the line's own `for` statement.
+fn in_comprehension(text: &str, name: &str) -> bool {
+    let trimmed = text.trim_start();
+    let own = trimmed
+        .strip_prefix("for ")
+        .or_else(|| trimmed.strip_prefix("için "))
+        .is_some_and(|rest| rest.trim_start().starts_with(name));
+    let pattern = format!("for {name} in");
+    let found = text.matches(&pattern).count();
+    found > usize::from(own)
 }
 
 /// Where `name` stands in `text` as a whole word.
@@ -844,6 +864,15 @@ pub(crate) fn repair(
     }
     if let Some(fix) = fix {
         lines.push(format!("fix: {fix}"));
+    }
+    // A broken line of the program's own: `ahsare prove` checks every such line of every
+    // function at once and gives the smallest call that breaks each.
+    let text = err.to_string();
+    let message = text.strip_prefix("Runtime error: ").unwrap_or(&text);
+    if crate::error::contract_message(message) && !message.starts_with(crate::error::TEST_BUDGET) {
+        lines.push(
+            "also: `ahsare prove` on this file checks the lines of every function at once and prints the smallest call that breaks each one".to_string(),
+        );
     }
     Repair { lines, drop_help }
 }
