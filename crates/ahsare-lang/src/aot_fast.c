@@ -86,6 +86,38 @@ AHS_INLINE AV ahs_q_add(AV a, AV b) {
     }
     return ahs_arith('+', a, b);
 }
+/* `x += v` (and `x = x + v`) on the slot of `x`. A text that only `x` owns has `v`'s text
+   added in place, its room doubling as it grows, so a text built piece by piece costs time in
+   step with its length. Every other case is `x + v`, stored. */
+AHS_FN void ahs_append_place(AV *slot, AV v) {
+    if (slot->tag == AT_STR && v.tag == AT_STR && slot->u.s->rc == 1 && v.u.s != slot->u.s) {
+        AStr *s = slot->u.s;
+        size_t add = v.u.s->len, need = s->len + add;
+        if (need > (size_t)AHS_MAX_BUILT * 4) ahs_fail_built_limit("String too long (%zu bytes)", need);
+        if (need > s->cap) {
+            size_t cap = s->cap * 2;
+            if (cap < need) cap = need;
+            if (cap < 32) cap = 32;
+            if (cap > (size_t)AHS_MAX_BUILT * 4) cap = need;
+            s = (AStr *)ahs_realloc(s, sizeof(AStr) + cap + 1);
+            s->cap = cap;
+            slot->u.s = s;
+        }
+        memcpy(s->data + s->len, v.u.s->data, add);
+        s->len = need;
+        s->data[need] = '\0';
+        if (s->chars) s->chars += utf8_count(v.u.s->data, add);
+        free(s->marks);
+        s->marks = NULL;
+        return;
+    }
+    {
+        AV r = ahs_q_add(*slot, v);
+        ahs_q_store(slot, r);
+        ahs_q_release(r);
+    }
+}
+
 AHS_INLINE AV ahs_q_sub(AV a, AV b) {
     if (a.tag == AT_INT && b.tag == AT_INT) {
         int64_t r;
@@ -320,6 +352,26 @@ AHS_FN AV ahs_qb_finish(QB *b) {
     v = ahs_str_new(b->p, b->len);
     if (b->p != b->small) free(b->p);
     return v;
+}
+
+/* `x = "{x}..."`: the text of `rest` (the parts after `{x}`) added to `x`, in place when `x`
+   is a text only it owns; else `x` written as text, then `rest`, as the interpolation
+   writes it. */
+AHS_FN void ahs_text_append_place(AV *slot, AV rest) {
+    if (slot->tag == AT_STR && slot->u.s->rc == 1) {
+        ahs_append_place(slot, rest);
+        return;
+    }
+    {
+        QB b;
+        AV r;
+        ahs_qb_init(&b);
+        ahs_qb_value(&b, *slot);
+        ahs_qb_put(&b, rest.u.s->data, rest.u.s->len);
+        r = ahs_qb_finish(&b);
+        ahs_q_store(slot, r);
+        ahs_q_release(r);
+    }
 }
 
 /* ------------------------------------------------------------------ files */

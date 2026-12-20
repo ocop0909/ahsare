@@ -65,6 +65,9 @@ typedef struct AStr {
        the byte position of every 64th character (NULL while not asked for). */
     size_t chars;
     uint32_t *marks;
+    /* Room for this many bytes in `data` (not counting the closing NUL): a text that only
+       one value owns grows in place (`ahs_append_place`). */
+    size_t cap;
     char data[];
 } AStr;
 
@@ -410,6 +413,7 @@ AHS_FN AV ahs_str_new(const char *p, size_t n) {
     s->len = n;
     s->chars = 0;
     s->marks = NULL;
+    s->cap = n;
     if (n) memcpy(s->data, p, n);
     s->data[n] = '\0';
     v.tag = AT_STR;
