@@ -63,6 +63,8 @@ enum Elem {
     Any,
     /// Texts of one character each (what `s.chars` gives).
     Char,
+    /// Texts (what `s.split()` and `s.lines()` give).
+    Text,
 }
 
 /// A value, as far as it is known.
@@ -932,6 +934,8 @@ pub(crate) struct Prover<'p> {
     /// The values that are only names and are known to be text, in the unit being read:
     /// their length is `Sym::Len` of the name.
     texts: VarSet,
+    /// Texts whose length is a known number (a literal): what `sep.join(..)` needs.
+    text_consts: std::collections::HashMap<Var, i128>,
     /// Functions whose numbers, and those of what they call, were shown to fit 64 bits.
     in_range: HashSet<String>,
     /// The statements about every element met in the unit being analysed.
@@ -1053,6 +1057,7 @@ impl<'p> Prover<'p> {
             program_left: None,
             error_free: HashSet::new(),
             texts: VarSet::default(),
+            text_consts: std::collections::HashMap::new(),
             in_range: HashSet::new(),
             rules: Vec::new(),
             witnesses: HashSet::new(),
@@ -1292,6 +1297,9 @@ impl<'p> Prover<'p> {
     fn fresh_text(&mut self, st: &mut State, len: Option<Lin>) -> SVal {
         let c = self.fresh();
         self.texts.insert(c);
+        if let Some(k) = len.as_ref().and_then(Lin::as_const) {
+            self.text_consts.insert(c, k);
+        }
         let n = self.text_len(st, c);
         if let Some(f) = len.and_then(|len| Form::eq(&n, &len)) {
             st.pc.push(f);
@@ -1902,6 +1910,7 @@ impl<'p> Prover<'p> {
         self.goals.clear();
         self.params.clear();
         self.texts.clear();
+        self.text_consts.clear();
         self.quiet = 0;
         self.side = None;
         self.catches.clear();
@@ -2637,6 +2646,11 @@ impl<'p> Prover<'p> {
                 if let Some(f) = Form::eq(&n, &Lin::konst(1)) {
                     st.pc.push(f);
                 }
+                SVal::Opaque(v)
+            }
+            Elem::Text => {
+                self.texts.insert(v);
+                let _ = self.text_len(st, v);
                 SVal::Opaque(v)
             }
         }
@@ -5205,7 +5219,34 @@ impl<'p> Prover<'p> {
         }
         let vals: Vec<SVal> = args.iter().map(|a| self.eval(a, st)).collect();
         let Some(&callee) = self.fns.get(name) else {
-            self.may_fail();
+            // `sorted` and `reversed` of a text, or of a list of numbers or characters,
+            // cannot fail: `reversed(s)` is a text as long as `s`, `sorted(s)` the list of
+            // its characters in order.
+            if let ("sorted" | "reversed", [v]) = (name, vals.as_slice()) {
+                if let Some(c) = self.text_of(v) {
+                    let n = self.text_len(st, c);
+                    if name == "reversed" {
+                        return self.fresh_text(st, Some(n));
+                    }
+                    let out = self.fresh_list(st, Elem::Char);
+                    if let SVal::List { len, .. } = &out {
+                        if let Some(f) = Form::eq(len, &n) {
+                            st.pc.push(f);
+                        }
+                    }
+                    return out;
+                }
+            }
+            let orderable = matches!(
+                vals.as_slice(),
+                [SVal::List {
+                    elem: Elem::Int | Elem::Char,
+                    ..
+                }]
+            );
+            if !(orderable && matches!(name, "sorted" | "reversed")) {
+                self.may_fail();
+            }
             if PURE_CALLS.contains(&name) {
                 return match name {
                     "sorted" | "reversed" => match vals.first() {
@@ -5543,6 +5584,77 @@ impl<'p> Prover<'p> {
             ("trim", 0) => Some(self.shorter_text(st, c)),
             ("contains" | "starts_with" | "ends_with", 1) if all_texts => {
                 Some(SVal::Bool(self.fresh_bool(st)))
+            }
+            // The first place `t` starts in `s`, counted in characters, or -1.
+            ("find", 1) if all_texts => {
+                let t = self.text_of(&args[0])?;
+                let n = self.text_len(st, c);
+                let m = self.text_len(st, t);
+                let r = Lin::var(self.fresh());
+                if let (Some(none), Some(lo), Some(fits)) = (
+                    Form::eq(&r, &Lin::konst(-1)),
+                    Form::le(&Lin::konst(0), &r),
+                    r.add(&m).and_then(|end| Form::le(&end, &n)),
+                ) {
+                    st.pc.push(Form::or(vec![none, Form::and(vec![lo, fits])]));
+                }
+                Some(SVal::Int(r))
+            }
+            // Places that do not overlap: at most one more than there are characters (the
+            // empty text fits around every character).
+            ("count", 1) if all_texts => {
+                let n = self.text_len(st, c);
+                let r = Lin::var(self.fresh());
+                if let (Some(lo), Some(hi)) = (
+                    Form::le(&Lin::konst(0), &r),
+                    n.add_const(1).and_then(|top| Form::le(&r, &top)),
+                ) {
+                    st.pc.push(lo);
+                    st.pc.push(hi);
+                }
+                Some(SVal::Int(r))
+            }
+            // Words and lines: texts, no more of them than `s` has characters.
+            ("split" | "lines", 0) => {
+                let n = self.text_len(st, c);
+                let out = self.fresh_list(st, Elem::Text);
+                if let SVal::List { len, .. } = &out {
+                    if let Some(f) = Form::le(len, &n) {
+                        st.pc.push(f);
+                    }
+                }
+                Some(out)
+            }
+            // `sep.join(xs)` of texts: a text. It may fail (the result has a size limit),
+            // and with characters and a separator of known length its length is known.
+            ("join", 1) => {
+                let SVal::List { len, elem, .. } = &args[0] else {
+                    return None;
+                };
+                if !matches!(elem, Elem::Char | Elem::Text) {
+                    return None;
+                }
+                let (len, elem) = (len.clone(), *elem);
+                self.may_fail();
+                let k = self.text_consts.get(&c).copied();
+                let out = self.fresh_text(st, None);
+                if let (Elem::Char, Some(k), Some(o)) = (elem, k, self.text_of(&out)) {
+                    let r = self.text_len(st, o);
+                    // No elements: the empty text; else every element and k between each two.
+                    let whole = len.scale(1 + k).and_then(|l| l.add_const(-k));
+                    if let (Some(empty), Some(zero), Some(some), Some(sum)) = (
+                        Form::eq(&len, &Lin::konst(0)),
+                        Form::eq(&r, &Lin::konst(0)),
+                        Form::le(&Lin::konst(1), &len),
+                        whole.and_then(|w| Form::eq(&r, &w)),
+                    ) {
+                        st.pc.push(Form::or(vec![
+                            Form::and(vec![empty, zero]),
+                            Form::and(vec![some, sum]),
+                        ]));
+                    }
+                }
+                Some(out)
             }
             _ => None,
         }

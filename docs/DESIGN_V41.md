@@ -37,8 +37,18 @@ Models write a great deal of text handling (padding, wrapping, tokenizing, parsi
 - Measured: of four tokenizing functions (count digits through `.chars`, count spaces with `for ch in s`, the first word, shouting), two were proved and free of errors before; now all four are. The vowel count of the nine functions above is now free of errors too, so eight are proved and eight free of errors. The 46 files of `ahsare-dream/prove-corpus` give the same reports apart from that one function (`no_error` now true), in the same time.
 - Tested: two tests in `v41_tests.rs` (characters are texts of length 1, through `.chars`, `for ch in s` and `cs[0]`; `"ß".upper()` refutes a line that needs length 1). The random text test also writes `for ch in x` and `for ch in x.chars` loops with `len(ch)`, `ch[0]`, `contains(ch)` and `ch.upper()`; seeds 1, 7 and 99 at 600 programs: 1,872 lines proved, 1,210 functions free of errors, 5,400 whole runs compared (424 with checks left out, 3,095 with an entry test), nothing refuted.
 
+## Later in the round: what text methods give
+
+- `s.find(t)` of two texts cannot fail; its value is -1 or a place where `t` fits: `0 <= r` and `r + len(t) <= len(s)` (counted in characters, as the interpreter and `ahsare build` count).
+- `s.count(t)` cannot fail and lies in `0 .. len(s) + 1` (the empty text fits around every character).
+- `s.split()` and `s.lines()` cannot fail; they give a list of texts no longer than `s` has characters, and an element read from it is known to be a text.
+- `reversed(s)` of a text is a text as long as `s`; `sorted(s)` is the list of its characters, as many as `len(s)`. Neither can fail, and neither can `sorted` or `reversed` of a list of whole numbers or of characters (they could fail only on elements that cannot be put in order).
+- `sep.join(xs)` of a list of texts or characters is a text. It may fail (a joined text has a size limit); with characters and a separator whose length is a known number `k`, its length is 0 for no elements and `len(xs) * (1 + k) - k` otherwise, so `" ".join(s.chars)` is proved to be `2 * len(s) - 1` long.
+- Measured: ten functions written for this part (the first space, the text before a colon, a key's place, word count, the longest word, two reversals, spacing out the letters, sorted letters, counting a pair): `main` proved one, now all ten are proved and nine are free of errors (the join is not). The file is `text_methods.ahs` in `ahsare-dream/prove-corpus`, whose other 46 files give the same reports as before.
+- Tested: two more tests in `v41_tests.rs`, one of them a join whose claimed length is wrong and is refuted. The random text test also writes `find`, `count`, `len(x.split())`, `len(x.lines())`, `len(sorted(x))`, `reversed(x)` and joins of `.chars`, `sorted(x)` and `.split()`, on texts that may hold line breaks; seeds 1, 7 and 99 at 600 programs: 1,962 lines proved, 1,063 functions free of errors, 5,400 whole runs compared (457 with checks left out, 3,185 with an entry test), nothing refuted.
+
 ## Left open
 
 - What a character is: `s[0] == "a"` is a fact about a name, nothing more.
-- `split`, `join`, `replace`, `find` and `index` give values about which nothing is known.
+- `replace`, `repeat` and `split` with a separator give values about which nothing is known.
 - A comparison of two texts (`a < b`) is read as possibly failing.

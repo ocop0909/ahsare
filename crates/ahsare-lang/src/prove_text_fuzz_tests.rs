@@ -55,6 +55,15 @@ fn text_expr(rng: &mut Rng, texts: &[String], ints: &[String], depth: u32) -> St
         4 => format!("{}.upper()", leaf(rng)),
         5 => format!("{}.trim()", leaf(rng)),
         6 => format!("\"<{{{}}}>\"", ints[rng.below(ints.len())]),
+        7 => format!("reversed({})", leaf(rng)),
+        8 => {
+            let sep = LITERALS[rng.below(LITERALS.len())];
+            match rng.below(3) {
+                0 => format!("{sep}.join({}.chars)", leaf(rng)),
+                1 => format!("{sep}.join(sorted({}))", leaf(rng)),
+                _ => format!("{sep}.join({}.split())", leaf(rng)),
+            }
+        }
         _ => a,
     }
 }
@@ -68,10 +77,24 @@ fn int_expr(rng: &mut Rng, texts: &[String], ints: &[String], depth: u32) -> Str
         };
     }
     let a = int_expr(rng, texts, ints, depth - 1);
-    match rng.below(6) {
+    match rng.below(8) {
         0 => format!("({a} + {})", int_expr(rng, texts, ints, depth - 1)),
         1 => format!("({a} - {})", int_expr(rng, texts, ints, depth - 1)),
         2 => format!("len({})", text_expr(rng, texts, ints, depth - 1)),
+        3 => format!(
+            "{}.find({})",
+            texts[rng.below(texts.len())],
+            text_expr(rng, texts, ints, 0)
+        ),
+        4 => {
+            let x = &texts[rng.below(texts.len())];
+            match rng.below(4) {
+                0 => format!("{x}.count({})", text_expr(rng, texts, ints, 0)),
+                1 => format!("len({x}.split())"),
+                2 => format!("len({x}.lines())"),
+                _ => format!("len(sorted({x}))"),
+            }
+        }
         _ => a,
     }
 }
@@ -158,14 +181,14 @@ fn make_fn(rng: &mut Rng, name: &str) -> (String, String) {
 }
 
 const TEXTS: &[&str] = &[
-    "", "a", "b", "ab", "ba", "é", "ß", " x ", "hello", "a b", "aé ß",
+    "", "a", "b", "ab", "ba", "é", "ß", " x ", "hello", "a b", "aé ß", "a\nb", "\n",
 ];
 
 fn text_value(rng: &mut Rng) -> Value {
     if rng.chance(3) {
         let n = rng.below(14);
         let s: String = (0..n)
-            .map(|_| ['a', 'b', ' ', 'é', 'ß'][rng.below(5)])
+            .map(|_| ['a', 'b', ' ', 'é', 'ß', '\n'][rng.below(6)])
             .collect();
         return Value::Str(crate::Text::from(s));
     }
