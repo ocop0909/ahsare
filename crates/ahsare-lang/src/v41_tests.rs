@@ -218,3 +218,73 @@ fn shrink(s: Str) -> Int:
     let f = function(&report, "shrink");
     assert_eq!(f.status, "failed", "{}", report.to_text());
 }
+
+#[test]
+fn find_count_split_join_reversed_and_sorted_of_a_text_are_followed() {
+    let src = "\
+fn before_colon(s: Str) -> Str:
+    ensures len(result) <= len(s)
+    i = s.find(\":\")
+    if i < 0:
+        return s
+    return s[0..i]
+
+fn words(s: Str) -> Int:
+    ensures result >= 0 and result <= len(s)
+    return len(s.split())
+
+fn longest_word(s: Str) -> Int:
+    ensures result >= 0
+    best = 0
+    for w in s.lines():
+        if len(w) > best:
+            best = len(w)
+    return best
+
+fn rev(s: Str) -> Str:
+    ensures len(result) == len(s)
+    return reversed(s)
+
+fn spaced(s: Str) -> Str:
+    requires len(s) > 0
+    ensures len(result) == 2 * len(s) - 1
+    return \" \".join(s.chars)
+
+fn letters(s: Str) -> Int:
+    ensures result == len(s)
+    return len(sorted(s))
+
+fn hits(s: Str) -> Int:
+    ensures result >= 0 and result <= len(s) + 1
+    return s.count(\"ab\")
+";
+    let report = proved(src);
+    for name in [
+        "before_colon",
+        "words",
+        "longest_word",
+        "rev",
+        "spaced",
+        "letters",
+        "hits",
+    ] {
+        let f = function(&report, name);
+        assert_eq!(f.status, "proved", "{name}: {}", report.to_text());
+        // A join has a size limit, so it may stop with an error; the rest cannot.
+        assert_eq!(f.no_error, name != "spaced", "{name}: {}", report.to_text());
+    }
+}
+
+#[test]
+fn a_join_with_a_wrong_length_is_refuted() {
+    // Two characters joined by `", "` make four, not three.
+    let src = "\
+fn pair(s: Str) -> Str:
+    requires len(s) == 2
+    ensures len(result) == 3
+    return \", \".join(s.chars)
+";
+    let report = proved(src);
+    let f = function(&report, "pair");
+    assert_eq!(f.status, "failed", "{}", report.to_text());
+}
