@@ -72,6 +72,10 @@ typedef struct AList {
     size_t rc;
     size_t len, cap;
     AV *items;
+    /* Slots before `items` in its allocation, left by `pop(0)` (the allocation starts at
+       `items - off`; `cap` counts from `items`). So a list used as a queue takes from its
+       front without moving what is left. */
+    size_t off;
 } AList;
 
 /* A map keeps its keys in the order they were added and a hash table of their positions, so a
@@ -363,7 +367,7 @@ static void ahs_free_obj(AV v) {
         break;
     case AT_LIST:
         for (k = 0; k < v.u.l->len; k++) ahs_release(v.u.l->items[k]);
-        free(v.u.l->items);
+        free(v.u.l->items - v.u.l->off);
         free(v.u.l);
         break;
     case AT_MAP:
@@ -525,16 +529,30 @@ AHS_FN AV ahs_list_new(size_t cap) {
     l->rc = 1;
     l->len = 0;
     l->cap = cap ? cap : 4;
+    l->off = 0;
     l->items = (AV *)ahs_alloc(sizeof(AV) * l->cap);
     v.tag = AT_LIST;
     v.u.l = l;
     return v;
 }
 
+/* Moves the elements back to the start of the allocation, giving the room `pop(0)` left
+   to the end. */
+static void ahs_list_compact(AList *l) {
+    if (l->off) {
+        AV *base = l->items - l->off;
+        memmove(base, l->items, sizeof(AV) * l->len);
+        l->items = base;
+        l->cap += l->off;
+        l->off = 0;
+    }
+}
+
 /* Appends `x` (moved: the list takes over the caller's reference). */
 AHS_FN void ahs_list_push_move(AV list, AV x) {
     AList *l = list.u.l;
     if (l->len + 1 > AHS_MAX_BUILT) ahs_fail("List would exceed %zu elements", AHS_MAX_BUILT);
+    if (l->len == l->cap) ahs_list_compact(l);
     if (l->len == l->cap) {
         l->cap *= 2;
         l->items = (AV *)ahs_realloc(l->items, sizeof(AV) * l->cap);
@@ -4049,6 +4067,14 @@ AHS_FN AV ahs_mm_pop_at(AV *slot, AV i) {
     AList *l = ahs_mut_list(slot, "pop");
     size_t pos = ahs_resolve_index(i, l->len, "List");
     AV out = l->items[pos];
+    if (pos == 0) {
+        /* The front: the list starts one slot later, and nothing moves. */
+        l->items++;
+        l->off++;
+        l->cap--;
+        l->len--;
+        return out;
+    }
     memmove(l->items + pos, l->items + pos + 1, sizeof(AV) * (l->len - pos - 1));
     l->len--;
     return out;
@@ -4062,6 +4088,16 @@ AHS_FN AV ahs_mm_insert(AV *slot, AV i, AV x) {
     if (i.tag != AT_INT)
         ahs_fail("`.insert()` position must be an integer, found %s", ahs_type_name(i));
     pos = i.u.i < 0 ? (i.u.i < -len ? 0 : len + i.u.i) : (i.u.i > len ? len : i.u.i);
+    if (pos == 0 && l->off) {
+        /* Room that `pop(0)` left before the front: the list starts one slot earlier. */
+        if (l->len + 1 > AHS_MAX_BUILT) ahs_fail("List would exceed %zu elements", AHS_MAX_BUILT);
+        l->items--;
+        l->off--;
+        l->cap++;
+        l->len++;
+        l->items[0] = ahs_retain(x);
+        return ahs_unit();
+    }
     ahs_list_push_move(*slot, ahs_retain(x));
     l = slot->u.l;
     moved = l->items[len];

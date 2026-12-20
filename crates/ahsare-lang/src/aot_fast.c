@@ -174,6 +174,7 @@ AHS_INLINE size_t ahs_q_range_len(int64_t s, int64_t e) {
 /* Room for `n` elements in a list just made by `ahs_list_new`. */
 AHS_INLINE void ahs_q_list_reserve(AV list, size_t n) {
     AList *l = list.u.l;
+    if (n > l->cap) ahs_list_compact(l);
     if (n > l->cap) {
         l->cap = n;
         l->items = (AV *)ahs_realloc(l->items, sizeof(AV) * n);
