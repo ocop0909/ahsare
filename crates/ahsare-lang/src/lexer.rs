@@ -176,7 +176,7 @@ pub const PYTHON_RULES_LINE: &str = "# ahsare: python";
 /// The name of the token the lexer puts after `Eof` in a program read by Python's rules:
 /// the parser takes it off and tells its passes.
 pub(crate) const PYTHON_RULES_MARK: &str = "__python_rules";
-/// The tokens of `a | b`, `a & b` and `a ^ b` (docs/DESIGN_V32.md).
+/// The tokens of `a | b`, `a & b` and `a ^ b` (docs/DESIGN_V33.md).
 pub(crate) const BAR_MARK: &str = "__bar";
 pub(crate) const AMP_MARK: &str = "__amp";
 pub(crate) const CARET_MARK: &str = "__caret";
@@ -638,7 +638,7 @@ fn lex_with_base_line(
                         pos += 2;
                     } else {
                         // `a & b`: what two sets share, or the bits of two numbers
-                        // (docs/DESIGN_V32.md).
+                        // (docs/DESIGN_V33.md).
                         tokens.push(Token {
                             kind: TokenKind::Ident(AMP_MARK.to_string()),
                             line: line_no,
@@ -667,7 +667,7 @@ fn lex_with_base_line(
                             continue;
                         }
                         // `a | b`: two sets together, two maps merged, the bits of two
-                        // numbers (docs/DESIGN_V32.md).
+                        // numbers (docs/DESIGN_V33.md).
                         tokens.push(Token {
                             kind: TokenKind::Ident(BAR_MARK.to_string()),
                             line: line_no,

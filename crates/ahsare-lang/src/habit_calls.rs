@@ -1393,7 +1393,12 @@ impl Rewriter<'_> {
                     *e = new;
                     return Ok(());
                 }
-                if let Some((key, _)) = named.first() {
+                let built_in = crate::stdlib::is_stdlib_function(name)
+                    || crate::resolve::is_interp_builtin(name)
+                    || pyrt::is_builtin(name)
+                    || matches!(name.as_str(), "fmt" | "print");
+                // A function value given named arguments: settled with its value, later.
+                if let (Some((key, _)), true) = (named.first(), built_in) {
                     return parse_error(line, format!("`{name}` takes no argument named `{key}`"));
                 }
                 Ok(())
@@ -1805,6 +1810,31 @@ pub(crate) fn finish(
         program.functions.push(f);
     }
     habit_lift::lift_values(program, sigs, &classes, candidates, lifts)?;
+    // A named or spread argument nothing took.
+    let mut left: Option<LangError> = None;
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        if left.is_some() {
+            return;
+        }
+        if let Expr::Call { name, args, line } = e {
+            if let Some((key, _)) = args.iter().find_map(as_named) {
+                left = Some(LangError::ParseError {
+                    line: *line,
+                    msg: format!("`{name}` takes no argument named `{key}`"),
+                });
+            } else if has_spread(args) {
+                left = Some(LangError::ParseError {
+                    line: *line,
+                    msg: format!(
+                        "`*` and `**` before an argument work in a call of a function of the program, of a function value, of `print`, `zip`, `max` and `min`; not in a call of `{name}`"
+                    ),
+                });
+            }
+        }
+    });
+    if let Some(err) = left {
+        return Err(err);
+    }
     {
         let python: HashSet<&str> = sigs
             .iter()

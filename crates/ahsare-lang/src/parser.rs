@@ -2588,7 +2588,7 @@ impl<'a> Parser<'a> {
             self.advance();
             let mut names = Vec::new();
             loop {
-                names.push(Expr::StrLit(self.expect_ident("name")?.into(), line));
+                names.push(Expr::StrLit(self.expect_ident("name")?, line));
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
                 } else {

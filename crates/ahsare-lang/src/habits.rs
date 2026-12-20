@@ -773,7 +773,7 @@ fn except_kinds(tokens: &[Token], at: usize, colon: usize) -> Option<(String, Op
     Some((kinds, bound))
 }
 
-/// `s |= t`, `s &= t`, `s ^= t` as `s = s | (t)` (docs/DESIGN_V32.md).
+/// `s |= t`, `s &= t`, `s ^= t` as `s = s | (t)` (docs/DESIGN_V33.md).
 fn bit_assignments(tokens: &[Token]) -> Option<Vec<Token>> {
     let is_op = |t: &Token| {
         matches!(&t.kind, TokenKind::Ident(w) if w == crate::lexer::BAR_MARK

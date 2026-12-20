@@ -676,7 +676,11 @@ pub(crate) fn lift_values(
     crate::desugar::walk_program_exprs(program, &mut |e| match e {
         // `f(*args, **named)` for a function value `f` (docs/DESIGN_V33.md).
         Expr::Call { name, args, line }
-            if name == APPLY && crate::habit_calls::has_spread(args) =>
+            if name == APPLY
+                && (crate::habit_calls::has_spread(args)
+                    || args
+                        .iter()
+                        .any(|a| crate::habit_calls::named_parts(a).is_some())) =>
         {
             let callee = args.remove(0);
             let (list, named) = crate::habit_calls::gather(std::mem::take(args), *line);
@@ -685,7 +689,10 @@ pub(crate) fn lift_values(
             applied = true;
         }
         Expr::Call { name, args, line }
-            if crate::habit_calls::has_spread(args)
+            if (crate::habit_calls::has_spread(args)
+                || args
+                    .iter()
+                    .any(|a| crate::habit_calls::named_parts(a).is_some()))
                 && bound.contains(name.as_str())
                 && !declared.contains_key(name.as_str())
                 && !name.starts_with("__") =>
