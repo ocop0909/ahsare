@@ -41,6 +41,7 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
         // For `ahsare prove`, which reads the contract and loop lines where they stand.
         return Ok(());
     }
+    count_in_loops(program);
     let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
     let proved = if checked
         && PROVED_SKIPPED.with(std::cell::Cell::get)
@@ -1322,6 +1323,149 @@ pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut S
         walk(&mut r.body, f);
     }
     walk(&mut program.top_stmts, f);
+}
+
+/// `for i, x in enumerate(items):` without the list of pairs: the loop walks `items` itself
+/// and a hidden counter, set to 0 before the loop, gives `i`:
+///
+/// ```text
+/// __enum_count_1 = 0
+/// for __for_item_1 in items:
+///     i = __enum_count_1
+///     __enum_count_1 += 1
+///     x = __for_item_1
+///     ...
+/// ```
+///
+/// `enumerate` walks a value as `for` does (`iteration_items`: list items, characters, map
+/// keys, the same error for anything else), so the names take the same values in the same
+/// order. Only the parser's own form of the loop is changed, and not in a program that has a
+/// function of its own named `enumerate`.
+fn count_in_loops(program: &mut Program) {
+    if program.functions.iter().any(|f| f.name == "enumerate") {
+        return;
+    }
+    fn unpacked(e: &Expr, item: &str, at: i64) -> bool {
+        match e {
+            Expr::Index { target, index, .. } => {
+                matches!(&**index, Expr::IntLit(k, _) if *k == at)
+                    && matches!(&**target, Expr::Call { name, args, .. }
+                        if name == stdlib::UNPACK_FN
+                            && matches!(args.as_slice(),
+                                [Expr::Var(v, _), Expr::IntLit(2, _)] if v == item))
+            }
+            _ => false,
+        }
+    }
+    /// The counter's first value, when `st` is such a loop (which it then changes).
+    fn rewrite(st: &mut Stmt, n: &mut usize) -> Option<Stmt> {
+        let Stmt::For {
+            var,
+            iter,
+            body,
+            line,
+        } = st
+        else {
+            return None;
+        };
+        let items = match iter {
+            Expr::Call { name, args, .. } if name == stdlib::PAIRS_FN && args.len() == 1 => {
+                match &args[0] {
+                    Expr::Call { name, args, .. } if name == "enumerate" && args.len() == 1 => {
+                        args[0].clone()
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let (index_name, item_name) = match body.as_slice() {
+            [Stmt::Let {
+                name: a, value: va, ..
+            }, Stmt::Let {
+                name: b, value: vb, ..
+            }, ..]
+                if unpacked(va, var, 0) && unpacked(vb, var, 1) =>
+            {
+                (a.clone(), b.clone())
+            }
+            _ => return None,
+        };
+        *n += 1;
+        let counter = format!("__enum_count_{n}");
+        let line = *line;
+        body.drain(..2);
+        body.insert(
+            0,
+            Stmt::Let {
+                name: index_name,
+                ty: None,
+                value: Expr::Var(counter.clone(), line),
+                line,
+            },
+        );
+        body.insert(
+            1,
+            Stmt::CompoundAssign {
+                name: counter.clone(),
+                op: CompoundOp::AddAssign,
+                value: Expr::IntLit(1, line),
+                line,
+            },
+        );
+        // The loop's own name stays the hidden one, so an error report lists the names as
+        // it did before (an item name with no value yet is not shown).
+        body.insert(
+            2,
+            Stmt::Let {
+                name: item_name,
+                ty: None,
+                value: Expr::Var(var.clone(), line),
+                line,
+            },
+        );
+        *iter = items;
+        Some(Stmt::Let {
+            name: counter,
+            ty: None,
+            value: Expr::IntLit(0, line),
+            line,
+        })
+    }
+    fn block(stmts: &mut Vec<Stmt>, n: &mut usize) {
+        let mut i = 0;
+        while i < stmts.len() {
+            match &mut stmts[i] {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    block(then_body, n);
+                    block(else_body, n);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => block(body, n),
+                Stmt::Try { body, handler, .. } => {
+                    block(body, n);
+                    block(handler, n);
+                }
+                _ => {}
+            }
+            if let Some(first) = rewrite(&mut stmts[i], n) {
+                stmts.insert(i, first);
+                i += 1;
+            }
+            i += 1;
+        }
+    }
+    let mut n = 0;
+    for func in &mut program.functions {
+        block(&mut func.body, &mut n);
+    }
+    for r in &mut program.routes {
+        block(&mut r.body, &mut n);
+    }
+    block(&mut program.top_stmts, &mut n);
 }
 
 /// Built-in functions that `x.name` (no parentheses) calls as `name(x)`.
