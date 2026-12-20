@@ -384,6 +384,24 @@ pub(crate) enum Op {
         x: u32,
         op: Option<CompoundOp>,
     },
+    /// `dst = name[i].field`: `pairs[x]` holds the list and `i` (its third operand is
+    /// unused), `fields[name]` the field. A field of a record at a position the list has is
+    /// read where it is, without a copy of the record; anything else is read as `Index`
+    /// then `Field` read it.
+    FieldAt {
+        dst: u32,
+        x: u32,
+        name: u32,
+    },
+    /// `name[i].field = val` (or `op= val`): `pairs[x]` holds the list and `i` (its third
+    /// operand is unused), `fields[name]` the field. A record at a position the list has
+    /// takes the value in place; anything else goes the tree walker's way.
+    FieldSetAt {
+        val: Src,
+        x: u32,
+        name: u32,
+        op: Option<CompoundOp>,
+    },
     /// `name.push(val)`; `exs[x]` is the whole node, for the method's written name when
     /// the name holds no list or the list is full.
     Push {
@@ -1437,6 +1455,27 @@ impl<'c> Builder<'c> {
                 self.emit(Op::Index { dst, a, i });
                 self.native += 1;
             }
+            Ex::Field(target, name)
+                if self.map.is_none()
+                    && matches!(&**target, Ex::IndexVar(VarRef::Local(_) | VarRef::Global(_), index)
+                        if trivial(index)) =>
+            {
+                if let Ex::IndexVar(var, index) = &**target {
+                    let a = match *var {
+                        VarRef::Local(slot) => Src::local(slot),
+                        VarRef::Global(id) => Src::global(id),
+                        VarRef::Ovr(_) => Src::local(0),
+                    };
+                    self.note(n1);
+                    if let Some(i) = self.leaf(index) {
+                        self.pairs.push([a, i, a]);
+                        let x = (self.pairs.len() - 1) as u32;
+                        let name = self.field(name);
+                        self.emit(Op::FieldAt { dst, x, name });
+                        self.native += 1;
+                    }
+                }
+            }
             Ex::Field(target, name) => {
                 let a = self.last(target, n1);
                 let name = self.field(name);
@@ -2262,6 +2301,33 @@ impl<'c> Builder<'c> {
                     op: s.op,
                 });
                 self.native += 1;
+            }
+            StKind::FieldSet(s)
+                if self.map.is_none()
+                    && matches!(&*s.place.steps, [StepEx::Index(_)])
+                    && matches!(s.place.root, Some(VarRef::Local(_) | VarRef::Global(_))) =>
+            {
+                // `ps[i].y = v`: the value first, then `i`, as the tree walker works them
+                // out; the place is looked at after both.
+                let root = match s.place.root {
+                    Some(VarRef::Local(slot)) => Src::local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => Src::local(0),
+                };
+                if let [StepEx::Index(inner)] = &*s.place.steps {
+                    let val = self.first(&s.value, n1, trivial(inner));
+                    let i = self.last(inner, n1);
+                    self.pairs.push([root, i, root]);
+                    let x = (self.pairs.len() - 1) as u32;
+                    let name = self.field(&s.field);
+                    self.emit(Op::FieldSetAt {
+                        val,
+                        x,
+                        name,
+                        op: s.op,
+                    });
+                    self.native += 1;
+                }
             }
             StKind::Try(t) => {
                 let (handler, end) = (self.label(), self.label());
@@ -4398,6 +4464,39 @@ impl AhsareInterpreter {
                         let val = tri!(self.vm_index(a, i, slots, consts));
                         put(&mut slots[dst as usize], val);
                     }
+                    Op::FieldAt { dst, x, name } => {
+                        let [a, i, _] = vc.pairs[x as usize];
+                        let field = &vc.fields[name as usize];
+                        let at = int_of(&self.script, slots, consts, i)
+                            .and_then(|n| usize::try_from(n).ok());
+                        let found = match (peek(&self.script, slots, consts, a), at) {
+                            (Some(Value::List(list)), Some(k)) => match list.items() {
+                                Items::Any(items) => match items.get(k) {
+                                    Some(Value::Model(record)) => record.get(field),
+                                    _ => None,
+                                },
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(val) = found {
+                            let val = match plain_of(val) {
+                                Some(plain) => Err(plain),
+                                None => Ok(val.clone()),
+                            };
+                            release(slots, a);
+                            release_plain(slots, i);
+                            match val {
+                                Err(plain) => put_plain(&mut slots[dst as usize], plain),
+                                Ok(val) => put(&mut slots[dst as usize], val),
+                            }
+                            pc += 1;
+                            continue;
+                        }
+                        let item = tri!(self.vm_index(a, i, slots, consts));
+                        let val = tri!(field_of(&item, field));
+                        put(&mut slots[dst as usize], val);
+                    }
                     Op::Field { dst, a, name } => {
                         let field = &vc.fields[name as usize];
                         if a.kind() == LOCAL {
@@ -4670,6 +4769,54 @@ impl AhsareInterpreter {
                         if depth + 1 >= MAX_CALL_DEPTH {
                             tri!(Err(depth_error(&code.fns[f as usize].name)));
                         }
+                    }
+                    Op::FieldSetAt { val, x, name, op } => {
+                        let [root, i, _] = vc.pairs[x as usize];
+                        let field = &vc.fields[name as usize];
+                        let rhs = tri!(self.take(slots, consts, val));
+                        let at = int_of(&self.script, slots, consts, i)
+                            .and_then(|n| usize::try_from(n).ok());
+                        let mut rhs = Some(rhs);
+                        if let Some(k) = at {
+                            let target = if root.kind() == GLOBAL {
+                                match self.script.get_mut(root.at()) {
+                                    Some(Some(target)) => Some(target),
+                                    _ => None,
+                                }
+                            } else {
+                                slots.get_mut(root.at())
+                            };
+                            // The record at a position `k` the list has, with the field.
+                            let place = match target {
+                                Some(Value::List(list)) if !list.is_plain() && k < list.len() => {
+                                    match list.items_mut() {
+                                        Items::Any(items) => match &mut items[k] {
+                                            Value::Model(record) => record
+                                                .shape()
+                                                .find(field)
+                                                .map(|at| &mut record.values_mut()[at]),
+                                            _ => None,
+                                        },
+                                        _ => None,
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let (Some(place), Some(value)) = (place, rhs.take()) {
+                                tri!(store_in_slot(place, op, value));
+                                release_plain(slots, i);
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        let index = tri!(self.take(slots, consts, i));
+                        let rhs = rhs.unwrap_or(Value::Unit);
+                        let steps = [PlaceStep::Index(index), PlaceStep::Field(field)];
+                        tri!(
+                            self.mutate_place(var_of(root), &steps, &mut sub!(), false, |slot| {
+                                store_in_slot(slot, op, rhs)
+                            })
+                        );
                     }
                     Op::IndexSet2 { val, x, op } => {
                         let [root, i, k] = vc.pairs[x as usize];
