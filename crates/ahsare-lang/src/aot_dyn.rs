@@ -1030,6 +1030,37 @@ impl<'p> Emitter<'p> {
         }
     }
 
+    /// Releases, at once, the temporaries of the innermost block from position `from` on that
+    /// none of `keep` names. In a statement that is not calm every value is owned, so what
+    /// is not kept is no longer needed. Each is left holding Unit, so the release when the
+    /// block closes does nothing. Rooted slots (under `try`) keep their place on the root
+    /// stack and are left as they are.
+    fn drop_temps_since(&mut self, from: usize, keep: &[String]) {
+        let Some(scope) = self.temps.last() else {
+            return;
+        };
+        let names_a_kept = |t: &str| {
+            keep.iter().any(|k| {
+                k.match_indices(t).any(|(at, _)| {
+                    let before = k[..at].chars().next_back();
+                    let after = k[at + t.len()..].chars().next();
+                    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    !word(before) && !word(after)
+                })
+            })
+        };
+        let drop: Vec<String> = scope
+            .iter()
+            .skip(from)
+            .filter(|t| !self.rooted_slots.contains(*t))
+            .filter(|t| !names_a_kept(t))
+            .cloned()
+            .collect();
+        for t in drop {
+            self.line(&format!("ahs_q_release({t}); {t} = ahs_unit();"));
+        }
+    }
+
     /// Declares an owned temporary holding `init` (an expression returning an owned AV).
     fn owned(&mut self, init: &str) -> String {
         let t = self.fresh("t");
@@ -2601,7 +2632,12 @@ impl<'p> Emitter<'p> {
     fn emit_method(&mut self, target: &Expr, method: &str, args: &[Expr]) -> Result<TV, LangError> {
         if stdlib::is_mutating_list_method(method) {
             // The statement is never calm here, so every argument has a reference of its own.
+            let before = self.temps.last().map_or(0, Vec::len);
             let vals = self.emit_args(args)?;
+            // The references taken on the way to the arguments (`ys.push(ys[i - 1] + 2)`
+            // holds `ys` while it reads it) are let go before the change: a list still held
+            // by one of them would be copied whole on every call.
+            self.drop_temps_since(before, &vals);
             let slot = if is_place(target) {
                 self.emit_place(target)?
             } else {
