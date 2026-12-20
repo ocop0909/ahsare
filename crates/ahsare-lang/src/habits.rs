@@ -667,6 +667,113 @@ fn unnest_loop_names(tokens: &[Token]) -> Option<Vec<Token>> {
 /// Rewrites the tokens of a program (or, with `inline`, of an expression inside a string)
 /// so that the habits this file knows read as Ahsare.
 pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
+    normalize_with(tokens, inline, false)
+}
+
+/// Whether the handlers of the program tell kinds of error apart (docs/DESIGN_V26.md): a
+/// file read by Python's rules, or one with a `try` that has two `except` lines (which was an
+/// error before).
+pub(crate) fn tells_kinds(tokens: &[Token], python: bool) -> bool {
+    if python {
+        return true;
+    }
+    let mut depth = 0usize;
+    let mut last: Option<usize> = None;
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            TokenKind::Indent => depth += 1,
+            TokenKind::Dedent => depth = depth.saturating_sub(1),
+            TokenKind::Newline | TokenKind::Eof => {}
+            _ if starts_line(tokens, i) => {
+                let clause = is_word(Some(t), "except") || is_word(Some(t), "yakala");
+                if clause && last == Some(depth) {
+                    return true;
+                }
+                if clause {
+                    last = Some(depth);
+                } else if last.is_some_and(|d| depth <= d) {
+                    last = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `raise Kind("..") from err`: what follows `from` goes (Python keeps it as the cause).
+fn without_raise_causes(tokens: &[Token]) -> Option<Vec<Token>> {
+    let mut cut: Vec<(usize, usize)> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if (is_word(Some(t), "raise") || is_word(Some(t), "fırlat")) && starts_line(tokens, i) {
+            let end = line_end(tokens, i);
+            let mut depth = 0usize;
+            for (k, token) in tokens.iter().enumerate().take(end).skip(i + 1) {
+                match token.kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                        depth = depth.saturating_sub(1)
+                    }
+                    TokenKind::Ident(ref w) if w == "from" && depth == 0 && k > i + 1 => {
+                        cut.push((k, end));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if cut.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    for (from, end) in cut {
+        out.extend_from_slice(&tokens[i..from]);
+        i = end;
+    }
+    out.extend_from_slice(&tokens[i..]);
+    Some(out)
+}
+
+/// The kinds an `except` line names, joined with commas, and the name it binds; `None` for
+/// the language's own `except e:`.
+fn except_kinds(tokens: &[Token], at: usize, colon: usize) -> Option<(String, Option<Token>)> {
+    let as_at = (at + 1..colon).find(|k| is_word(tokens.get(*k), "as"));
+    let names_end = as_at.unwrap_or(colon);
+    let bound = as_at
+        .filter(|a| a + 2 == colon)
+        .map(|a| tokens[a + 1].clone());
+    if as_at.is_none() && names_end == at + 2 {
+        // `except e:` binds `e`; `except ValueError:` names a kind.
+        let word = ident(tokens.get(at + 1))?;
+        let kind =
+            is_error_type(word) || word.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+        if !kind {
+            return None;
+        }
+    }
+    let mut kinds: Vec<String> = Vec::new();
+    for k in at + 1..names_end {
+        if let Some(word) = ident(tokens.get(k)) {
+            if !is(tokens.get(k + 1), &TokenKind::Dot) {
+                let word = match word {
+                    "IOError" | "EnvironmentError" => "OSError",
+                    w => w,
+                };
+                kinds.push(word.to_string());
+            }
+        }
+    }
+    let kinds = if kinds.iter().any(|k| k == "BaseException") {
+        String::new()
+    } else {
+        kinds.join(",")
+    };
+    Some((kinds, bound))
+}
+
+pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Vec<Token> {
     // A program that uses none of the words and marks is returned as it is.
     let trigger = |t: &Token| match &t.kind {
         TokenKind::Ident(s) => matches!(
@@ -698,6 +805,15 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
     if !tokens.iter().any(trigger) {
         return tokens.to_vec();
     }
+    let uncaused;
+    let tokens = match without_raise_causes(tokens) {
+        Some(changed) => {
+            uncaused = changed;
+            &uncaused[..]
+        }
+        None => tokens,
+    };
+    let kinds = !inline && tells_kinds(tokens, python);
     let unnested;
     let tokens = match if inline {
         None
@@ -816,6 +932,31 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
             }
             // `except Kind as e:`, `except (A, B) as e:`, `except (A, B):`: there are no
             // kinds of error, the handler takes them all.
+            TokenKind::Ident(w) if (w == "except" || w == "yakala") && at_start && kinds => {
+                // Each handler carries the kinds it takes as a text: `except e "A,B":`, `""`
+                // for all (docs/DESIGN_V26.md).
+                let end = line_end(tokens, i);
+                let colon = (i + 1..end)
+                    .rev()
+                    .find(|k| matches!(tokens[*k].kind, TokenKind::Colon));
+                if let Some(colon) = colon {
+                    out.push(t.clone());
+                    let text = |s: String| tok(TokenKind::Str(vec![StrPart::Lit(s)]), line);
+                    match except_kinds(tokens, i, colon) {
+                        _ if colon == i + 1 => out.push(text(String::new())),
+                        None => {
+                            out.push(tokens[i + 1].clone());
+                            out.push(text(String::new()));
+                        }
+                        Some((names, bound)) => {
+                            out.extend(bound);
+                            out.push(text(names));
+                        }
+                    }
+                    i = colon;
+                    continue;
+                }
+            }
             TokenKind::Ident(w) if (w == "except" || w == "yakala") && at_start => {
                 out.push(t.clone());
                 let end = line_end(tokens, i);
@@ -922,6 +1063,27 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
             {
                 out.push(t.clone());
                 let name = ident(tokens.get(i + 1)).unwrap_or_default();
+                if kinds && is(tokens.get(i + 2), &TokenKind::LParen) {
+                    // `raise ValueError("x")` raises `ValueError: x`, so a handler can tell
+                    // its kind.
+                    if let Some(close) = closing(tokens, i + 2) {
+                        if close > i + 3 {
+                            out.push(tok(TokenKind::Ident("__py_raised".into()), line));
+                            out.push(tok(TokenKind::LParen, line));
+                            out.push(tok(
+                                TokenKind::Str(vec![StrPart::Lit(name.to_string())]),
+                                line,
+                            ));
+                            out.push(tok(TokenKind::Comma, line));
+                            out.push(tok(TokenKind::LParen, line));
+                            out.extend(tokens[i + 3..close].iter().cloned());
+                            out.push(tok(TokenKind::RParen, line));
+                            out.push(tok(TokenKind::RParen, line));
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
                 if is(tokens.get(i + 2), &TokenKind::LParen) {
                     if let Some(close) = closing(tokens, i + 2) {
                         if close == i + 3 {

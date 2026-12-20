@@ -65,6 +65,8 @@ pub(crate) struct Classes {
     pub constructed: HashSet<String>,
     /// Classes that only name a kind of error (`class Missing(Exception): pass`).
     pub errors: HashSet<String>,
+    /// The kind each of those comes from (docs/DESIGN_V26.md).
+    pub error_bases: Vec<(String, String)>,
     /// The functions behind each method name.
     pub methods: BTreeMap<String, Vec<Method>>,
 }
@@ -274,6 +276,13 @@ pub(crate) fn declare_classes(
             .iter()
             .any(|b| is_error_name(b) || out.errors.contains(b))
         {
+            if let Some(base) = class
+                .bases
+                .iter()
+                .find(|b| is_error_name(b) || out.errors.contains(*b))
+            {
+                out.error_bases.push((class.name.clone(), base.clone()));
+            }
             out.errors.insert(class.name);
             continue;
         }
@@ -871,10 +880,19 @@ pub(crate) fn lift_nested(
             .iter()
             .map(|c| c.iter().cloned().collect())
             .collect();
+        // Two inner functions of one name: a use names the one written last before it.
+        let def_lines: Vec<usize> = inner.iter().map(|f| f.line).collect();
+        let pick = |name: &str, line: usize| -> Option<usize> {
+            let same = (0..bare.len()).filter(|k| bare[*k] == name);
+            same.clone()
+                .filter(|k| def_lines[*k] <= line)
+                .max_by_key(|k| def_lines[*k])
+                .or_else(|| same.min_by_key(|k| def_lines[*k]))
+        };
         let rename = |body: &mut [Stmt], local: &BTreeSet<String>| {
             crate::desugar::walk_stmts(body, &mut |e| match e {
                 Expr::Call { name, args, line } => {
-                    if let Some(k) = bare.iter().position(|b| b == name) {
+                    if let Some(k) = pick(name, *line) {
                         if !local.contains(name.as_str()) {
                             let mut all: Vec<Expr> =
                                 captured[k].iter().map(|c| var(c, *line)).collect();
@@ -885,7 +903,7 @@ pub(crate) fn lift_nested(
                     }
                 }
                 Expr::Var(name, line) => {
-                    if let Some(k) = bare.iter().position(|b| b == name) {
+                    if let Some(k) = pick(name, *line) {
                         if !local.contains(name.as_str()) {
                             *e = function_value(&lifted[k], &captured[k], *line);
                         }

@@ -160,6 +160,8 @@ mod v24_tests;
 #[cfg(test)]
 mod v25_tests;
 #[cfg(test)]
+mod v26_tests;
+#[cfg(test)]
 mod v4_tests;
 #[cfg(test)]
 mod v5_tests;

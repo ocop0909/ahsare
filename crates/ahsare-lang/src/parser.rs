@@ -26,7 +26,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     };
     // Spellings of other languages are read as Ahsare first (docs/DESIGN_V21.md).
     let written = tokens;
-    let tokens = &crate::habits::normalize(tokens, false)[..];
+    let tokens = &crate::habits::normalize_with(tokens, false, python)[..];
     let mut parser = Parser {
         tokens,
         pos: 0,
@@ -46,6 +46,8 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         nested: Vec::new(),
         classes: Vec::new(),
         python,
+        kinds: false,
+        handlers: Vec::new(),
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -76,6 +78,8 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         nested: Vec::new(),
         classes: Vec::new(),
         python: false,
+        kinds: false,
+        handlers: Vec::new(),
         plain_words: Vec::new(),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -126,6 +130,11 @@ struct Parser<'a> {
     classes: Vec<crate::habit_lift::ClassDecl>,
     /// The program is read by Python's rules (docs/DESIGN_V25.md).
     python: bool,
+    /// A handler names kinds of error (docs/DESIGN_V26.md).
+    kinds: bool,
+    /// The handlers being read that name kinds: the name each binds and the hidden name that
+    /// holds the whole error, so that `raise` and `raise e` raise it again.
+    handlers: Vec<(Option<String>, String)>,
     /// Only the declarations are wanted: no pass runs over them (the helper functions of
     /// `habit_calls.rs` are read this way).
     raw: bool,
@@ -560,7 +569,14 @@ impl<'a> Parser<'a> {
         }
         let nested = std::mem::take(&mut self.nested);
         let classes = std::mem::take(&mut self.classes);
-        crate::habit_calls::finish(&mut program, &mut self.sigs, nested, classes, self.python)?;
+        crate::habit_calls::finish(
+            &mut program,
+            &mut self.sigs,
+            nested,
+            classes,
+            self.python,
+            self.kinds,
+        )?;
         crate::desugar::run(&mut program, std::mem::take(&mut self.methods))?;
         Ok(program)
     }
@@ -2490,6 +2506,16 @@ impl<'a> Parser<'a> {
         if let Some(stmts) = self.parse_habit_stmt(line)? {
             return Ok(stmts);
         }
+        // A bare `raise` in a handler that names kinds raises what it took again.
+        if let Some((_, held)) = self.handlers.last() {
+            if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "raise" || s == "fırlat")
+                && matches!(self.peek_n(1), TokenKind::Newline | TokenKind::Eof)
+            {
+                let value = Expr::Var(held.clone(), line);
+                self.advance();
+                return Ok(vec![Stmt::Raise { value, line }]);
+            }
+        }
         // `raise expr` / `fırlat expr`; the word stays usable as a variable (`raise = 1`).
         if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "raise" || s == "fırlat")
             && !matches!(
@@ -2509,7 +2535,18 @@ impl<'a> Parser<'a> {
             )
         {
             self.advance();
-            let value = self.parse_expr()?;
+            let mut value = self.parse_expr()?;
+            // `raise e` in `except ValueError as e:` raises the error with its kind.
+            if let Expr::Var(name, _) = &value {
+                let held = self
+                    .handlers
+                    .iter()
+                    .rev()
+                    .find(|(bound, _)| bound.as_deref() == Some(name.as_str()));
+                if let Some((_, held)) = held {
+                    value = Expr::Var(held.clone(), line);
+                }
+            }
             return Ok(vec![Stmt::Raise { value, line }]);
         }
         match self.peek_kind() {
@@ -2732,31 +2769,105 @@ impl<'a> Parser<'a> {
                 msg: "`try` / `dene` block needs an `except` / `yakala` handler".into(),
             });
         }
-        self.advance();
-        let err_name = match self.peek_kind().clone() {
-            TokenKind::Ident(name) => {
-                self.advance();
-                Some(name)
+        let mut clauses: Vec<Clause> = Vec::new();
+        loop {
+            let at_line = self.line();
+            self.advance();
+            let err_name = match self.peek_kind().clone() {
+                TokenKind::Ident(name) => {
+                    self.advance();
+                    Some(name)
+                }
+                _ => None,
+            };
+            let kinds = match self.peek_kind().clone() {
+                TokenKind::Str(parts) if matches!(self.peek_n(1), TokenKind::Colon) => {
+                    self.advance();
+                    Some(
+                        parts
+                            .iter()
+                            .map(|p| match p {
+                                StrPart::Lit(s) => s.clone(),
+                                _ => String::new(),
+                            })
+                            .collect::<String>(),
+                    )
+                }
+                _ => None,
+            };
+            self.expect_kind(&TokenKind::Colon, ":")?;
+            let hidden = kinds.as_ref().map(|_| format!("__py_err{line}"));
+            if let Some(h) = &hidden {
+                self.kinds = true;
+                self.handlers.push((err_name.clone(), h.clone()));
             }
-            _ => None,
+            let block = self.parse_stmt_block();
+            if hidden.is_some() {
+                self.handlers.pop();
+            }
+            clauses.push(Clause {
+                err_name,
+                kinds,
+                body: block?,
+                line: at_line,
+            });
+            let at = self.pos;
+            self.skip_newlines();
+            if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "except" || s == "yakala") {
+                continue;
+            }
+            self.pos = at;
+            break;
+        }
+        let tried = if clauses.len() == 1 && clauses[0].kinds.is_none() {
+            let c = clauses.pop().unwrap_or_else(|| unreachable!());
+            Stmt::Try {
+                body,
+                err_name: c.err_name,
+                handler: c.body,
+                recover_only: false,
+                line,
+            }
+        } else {
+            kinds_handler(body, clauses, line)
         };
-        self.expect_kind(&TokenKind::Colon, ":")?;
-        let handler = self.parse_stmt_block()?;
-        let tried = Stmt::Try {
-            body,
-            err_name,
-            handler,
-            recover_only: false,
-            line,
-        };
+        let mut tried = vec![tried];
+        // `try: .. except: .. else: ..`: the last part runs when nothing was raised.
+        let at = self.pos;
+        self.skip_newlines();
+        if matches!(self.peek_kind(), TokenKind::Kw(Keyword::Else))
+            && matches!(self.peek_n(1), TokenKind::Colon)
+        {
+            self.advance();
+            self.advance();
+            let rest = self.parse_stmt_block()?;
+            let ok = format!("__py_ok{line}");
+            let set = |v: bool| Stmt::Assign {
+                name: ok.clone(),
+                value: Expr::BoolLit(v, line),
+                line,
+            };
+            if let Some(Stmt::Try { body, .. }) = tried.first_mut() {
+                body.push(set(true));
+            }
+            tried.insert(0, set(false));
+            tried.push(Stmt::If {
+                cond: Expr::Var(ok.clone(), line),
+                then_body: rest,
+                else_body: Vec::new(),
+                line,
+            });
+        } else {
+            self.pos = at;
+        }
         let at = self.pos;
         self.skip_newlines();
         if self.at_finally() {
             let last = self.parse_finally()?;
-            return Ok(self.with_finally(vec![tried], last, line));
+            return Ok(self.with_finally(tried, last, line));
         }
         self.pos = at;
-        Ok(vec![tried])
+        Ok(tried)
     }
 
     fn at_finally(&self) -> bool {
@@ -4013,6 +4124,8 @@ impl<'a> Parser<'a> {
                         nested: Vec::new(),
                         classes: Vec::new(),
                         python: false,
+                        kinds: false,
+                        handlers: Vec::new(),
                         plain_words: Vec::new(),
                         examples: Vec::new(),
                         example_fns: Vec::new(),
@@ -4080,6 +4193,8 @@ impl<'a> Parser<'a> {
             nested: Vec::new(),
             classes: Vec::new(),
             python: false,
+            kinds: false,
+            handlers: Vec::new(),
             plain_words: Vec::new(),
             examples: Vec::new(),
             example_fns: Vec::new(),
@@ -4178,5 +4293,63 @@ fn is_plain_value(expr: &Expr) -> bool {
         Expr::Index { target, index, .. } => is_plain_value(target) && is_plain_value(index),
         Expr::FieldAccess { target, .. } => is_plain_value(target),
         _ => false,
+    }
+}
+
+/// One `except` line and its block.
+struct Clause {
+    err_name: Option<String>,
+    kinds: Option<String>,
+    body: Vec<Stmt>,
+    line: usize,
+}
+
+/// A `try` whose handlers name kinds of error (docs/DESIGN_V26.md): one handler that holds
+/// the error under a hidden name and runs the first block whose kinds take it; none, and the
+/// error goes on.
+fn kinds_handler(body: Vec<Stmt>, clauses: Vec<Clause>, line: usize) -> Stmt {
+    let hidden = format!("__py_err{line}");
+    let held = || Expr::Var(hidden.clone(), line);
+    let text = |s: &str| Expr::StrLit(s.to_string(), line);
+    let mut chain = vec![Stmt::Raise {
+        value: held(),
+        line,
+    }];
+    for c in clauses.into_iter().rev() {
+        let mut block = Vec::with_capacity(c.body.len() + 1);
+        if let Some(name) = c.err_name {
+            block.push(Stmt::Assign {
+                name,
+                value: Expr::Call {
+                    name: "__py_message".into(),
+                    args: vec![held(), text("")],
+                    line: c.line,
+                },
+                line: c.line,
+            });
+        }
+        block.extend(c.body);
+        let kinds = c.kinds.unwrap_or_default();
+        chain = if kinds.is_empty() {
+            block
+        } else {
+            vec![Stmt::If {
+                cond: Expr::Call {
+                    name: "__py_caught".into(),
+                    args: vec![held(), text(&kinds), text("")],
+                    line: c.line,
+                },
+                then_body: block,
+                else_body: chain,
+                line: c.line,
+            }]
+        };
+    }
+    Stmt::Try {
+        body,
+        err_name: Some(hidden),
+        handler: chain,
+        recover_only: false,
+        line,
     }
 }
