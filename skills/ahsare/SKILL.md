@@ -57,7 +57,7 @@ largest([3, 9, 4])
 ```
 
 - `requires` and `ensures` stand at the head of a function, before its first statement. `old(expr)` in an `ensures` line is the value on entry.
-- `invariant cond` and `decreases amount` stand at the head of a loop body, before its first statement. The amount is a whole number that is 0 or more and smaller on every pass: the reason the loop ends.
+- `invariant cond` and `decreases amount` stand at the head of a loop body, before its first statement. The amount is a whole number that is 0 or more and smaller on every pass: the reason the loop ends. For `while lo < hi`, `while n >= 10`, `while b != 0` or `while len(xs) > 0` it is found for you (``the `while` loop on line 6 ends: `hi - lo` ...``); write `decreases` only when the reason is something else.
 - A line that does not hold stops the program and names the line and the values. `try` and `else` do not take it: `Requirement not met` means fix the call, `Guarantee broken` and `Invariant broken` mean fix the function.
 
 ## Reading `ahsare prove`

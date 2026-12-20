@@ -176,6 +176,17 @@ It is now proved as written. For a `for x in xs` loop, the condition of every `i
 
 Checked: lang tests 400 (two new), the random generator writes such walks (with `continue`, `return` and `break`), seed 9202, 600 programs: 255 proved functions none broken, 508 lines about every element written and 187 proved, 2,320 runs the same with and without the proved checks.
 
+## Added after this round: a `while` loop that ends without a `decreases` line
+
+```text
+$ ahsare prove bsearch.ahs
+                  the `while` loop on line 6 ends: `hi - lo` is 0 or more and smaller after every pass
+```
+
+A `while` loop with no `decreases` line gets its amount read off its condition, as Dafny guesses the measure of a loop from its guard: for each part of an `and`, `hi - lo` for `lo < hi`, `hi - lo + 1` for `lo <= hi` (`n >= 10` gives `n - 9`), both differences for `!=` (`b != 0` gives `b`), `len(xs)` for `len(xs) > 0`. The first that is 0 or more where a pass starts and smaller where every pass that goes on ends is reported; nothing is claimed for a loop for which none is. Before, nothing was said about such a loop at all. In the tests: the binary search, `digits`, `gcd`, `drain`; a loop that does not change its counter and the Collatz loop get no such line.
+
+The random generator's first test now also checks that a function whose `while` loops are all reported as ending never runs out of steps when called. On the way it found an older fault, in `main` since round fifteen: a loop line that names the variable of a `for` over something the analysis does not read (`for b in 0..min(2 + a, 6)` with `a` taken from a map or an untyped list) was taken as true, so `invariant len(ys) == b` was reported proved though a pass pushed twice. Such a line is now asked like any other, and a range whose ends are not known numbers is read as a range of unknown whole numbers (anything else stops the program). A second older fault came out of the same tests: a function that calls, without following it, a proved function whose sums may leave 64 bits (its report says `(unless a number leaves 64 bits)`) was itself reported as keeping every number inside 64 bits. The caller now loses that claim too. The first fault could also leave out the run-time check of such a wrong line, so a program ran on where it should have stopped with `Invariant broken`; the second touched only what the report claims.
+
 ## Prior art
 
 Deciding a statement about all elements of an array by instantiating it at the index terms that occur is the array property fragment of Bradley, Manna and Sipma ("What's decidable about arrays?", 2006); instantiating at the terms a proof reads is the trigger method of Simplify (Detlefs, Nelson and Saxe, 2005) that SMT solvers still use. Dafny and the verification languages like it write such statements as `forall` and leave them to an SMT solver.

@@ -60,7 +60,7 @@ fn power(base: Int, exp: Int) -> Int:
 
 ## Why a `while` loop ends
 
-`decreases` names a whole number that cannot go below zero and gets smaller on every pass:
+When the condition compares two amounts and their difference gets smaller every pass, `prove` finds that by itself and says ``the `while` loop on line 5 ends: `n - 9` is 0 or more and smaller after every pass``. Otherwise `decreases` names a whole number that cannot go below zero and gets smaller on every pass:
 
 ```ahsare-prove
 fn digits(n: Int) -> Int:
