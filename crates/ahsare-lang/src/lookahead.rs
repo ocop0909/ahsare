@@ -214,15 +214,15 @@ fn build(node: &Value, element: Option<&Value>) -> Option<Value> {
         "p" => walk(element?.clone(), rest),
         // A value of another call's answer, left for the host: `{"$answer": [keys]}`.
         "a" => {
-            let mut map = std::collections::BTreeMap::new();
-            map.insert(ANSWER_KEY.to_string(), Value::list(rest.to_vec()));
+            let mut map = crate::Dict::new();
+            map.insert(ANSWER_KEY, Value::list(rest.to_vec()));
             Some(Value::Map(std::sync::Arc::new(map)))
         }
         // A path from a name set before the loop: `cfg["region"]` is `["g", cfg, "region"]`.
         "g" => walk(rest.first()?.clone(), &rest[1..]),
         // A map: keys and nodes in turn.
         "m" => {
-            let mut map = std::collections::BTreeMap::new();
+            let mut map = crate::Dict::new();
             for pair in rest.chunks(2) {
                 let [Value::Str(key), value] = pair else {
                     return None;
@@ -246,7 +246,7 @@ fn build(node: &Value, element: Option<&Value>) -> Option<Value> {
                     _ => return None,
                 }
             }
-            Some(Value::Str(text))
+            Some(Value::Str(crate::Text::from(text)))
         }
         // A whole number plus a written-out one.
         "+" => match (build(rest.first()?, element)?, rest.get(1)?) {

@@ -1235,7 +1235,7 @@ impl<'p> Resolver<'p, '_> {
             Expr::IntLit(n, _) => Ex::Const(Value::Int(*n)),
             Expr::FloatLit(f, _) => Ex::Const(Value::Float(*f)),
             Expr::BoolLit(b, _) => Ex::Const(Value::Bool(*b)),
-            Expr::StrLit(s, _) => Ex::Const(Value::Str(s.clone())),
+            Expr::StrLit(s, _) => Ex::Const(Value::Str(crate::Text::from(s.as_str()))),
             Expr::UnitLit(_) => Ex::Const(Value::Unit),
             Expr::QtyLit {
                 raw, dim, label, ..

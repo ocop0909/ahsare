@@ -1,0 +1,22 @@
+# A long text read character by character and cut into words with slices.
+words = ["alpha", "be", "gamma", "delta", "epsilon", "z", "omega", "kappa"]
+parts = []
+for i in 0..150000:
+    parts.push(words[(i * 7) % 8])
+text = " ".join(parts)
+count = 0
+total = 0
+longest = ""
+start = 0
+i = 0
+n = text.len
+while i <= n:
+    if i == n or text[i] == " ":
+        word = text[start..i]
+        count += 1
+        total += word.len
+        if word.len > longest.len:
+            longest = word
+        start = i + 1
+    i += 1
+print(n, count, total, longest)

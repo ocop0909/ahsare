@@ -139,11 +139,17 @@ fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
         (QUICK_FLOAT, Value::Int(n)) => Value::Float(*n as f64),
         (QUICK_FLOAT, Value::Float(f)) => Value::Float(*f),
         (QUICK_FLOAT, Value::Str(text)) => stdlib::parse_float(text).ok()?,
-        (QUICK_STR, val @ (Value::Int(_) | Value::Str(_) | Value::Bool(_))) => {
-            Value::Str(val.to_string())
+        (QUICK_STR, Value::Int(n)) => {
+            let mut text = crate::Text::new();
+            text.push_int(*n);
+            Value::Str(text)
+        }
+        (QUICK_STR, Value::Str(text)) => Value::Str(text.clone()),
+        (QUICK_STR, Value::Bool(b)) => {
+            Value::Str(crate::Text::from(if *b { "true" } else { "false" }))
         }
         (QUICK_LEN, Value::List(items)) => Value::Int(items.len() as i64),
-        (QUICK_LEN, Value::Str(text)) => Value::Int(stdlib::char_len(text) as i64),
+        (QUICK_LEN, Value::Str(text)) => Value::Int(text.char_len() as i64),
         (QUICK_LEN, Value::Map(map)) => Value::Int(map.len() as i64),
         (QUICK_ABS, Value::Int(n)) => Value::Int(n.checked_abs()?),
         (QUICK_ABS, Value::Float(f)) => Value::Float(f.abs()),
@@ -352,6 +358,12 @@ pub(crate) enum Op {
     Push {
         root: Src,
         val: Src,
+        x: u32,
+    },
+    /// `name[key].push(v)`: the value first, then the key, then the place is looked at.
+    /// `p` names `[root, key, val]` in the pairs table.
+    PushAt {
+        p: u32,
         x: u32,
     },
     AddTo {
@@ -1033,7 +1045,11 @@ impl<'c> Builder<'c> {
             Ex::MutMethod(m)
                 if self.map.is_none()
                     && m.args.len() == 1
-                    && matches!(&*m.method, "push" | "append") =>
+                    && matches!(&*m.method, "push" | "append")
+                    && !m
+                        .place
+                        .as_ref()
+                        .is_some_and(|place| !place.steps.is_empty()) =>
             {
                 // `xs.push(v)` on a name: the argument first, then the name is looked at.
                 let root = match m.place.as_ref() {
@@ -1048,6 +1064,39 @@ impl<'c> Builder<'c> {
                 self.exs.push((e.clone(), lvl as u32));
                 let x = (self.exs.len() - 1) as u32;
                 self.emit(Op::Push { root, val, x });
+                let unit = self.konst(&Value::Unit);
+                self.emit(Op::Load { dst, src: unit });
+                self.native += 1;
+            }
+            Ex::MutMethod(m)
+                if self.map.is_none()
+                    && m.args.len() == 1
+                    && matches!(&*m.method, "push" | "append")
+                    && m.place.as_ref().is_some_and(|place| {
+                        matches!(&*place.steps, [StepEx::Index(_)])
+                            && matches!(place.root, Some(VarRef::Local(_) | VarRef::Global(_)))
+                    }) =>
+            {
+                // `groups[key].push(v)`: the argument, then the key, as the tree walker
+                // works them out; the place is looked at after both.
+                let Some(place) = m.place.as_ref() else {
+                    return self.tree(e, lvl, dst);
+                };
+                let root = match place.root {
+                    Some(VarRef::Local(slot)) => Src::local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => return self.tree(e, lvl, dst),
+                };
+                let [StepEx::Index(key)] = &*place.steps else {
+                    return self.tree(e, lvl, dst);
+                };
+                let val = self.first(&m.args[0], n1, trivial(key));
+                let key = self.last(key, n1);
+                self.exs.push((e.clone(), lvl as u32));
+                let x = (self.exs.len() - 1) as u32;
+                self.pairs.push([root, key, val]);
+                let p = (self.pairs.len() - 1) as u32;
+                self.emit(Op::PushAt { p, x });
                 let unit = self.konst(&Value::Unit);
                 self.emit(Op::Load { dst, src: unit });
                 self.native += 1;
@@ -1905,6 +1954,48 @@ fn peek<'v>(
     }
 }
 
+/// Adds what `src` holds to the text in `slots[t]` in place, when that is a text and `src`
+/// holds a whole number or another text; `false` (nothing done) otherwise.
+#[inline]
+fn str_add_in_place(
+    script: &[Option<Value>],
+    slots: &mut [Value],
+    consts: &[Value],
+    t: usize,
+    src: Src,
+) -> bool {
+    let at = src.at();
+    if let Some(n) = int_of(script, slots, consts, src) {
+        return match &mut slots[t] {
+            Value::Str(out) => {
+                out.push_int(n);
+                true
+            }
+            _ => false,
+        };
+    }
+    let (from, out): (Option<&Value>, &mut Value) = match src.kind() {
+        CONST => (consts.get(at), &mut slots[t]),
+        GLOBAL => (script.get(at).and_then(Option::as_ref), &mut slots[t]),
+        _ if at < t => {
+            let (low, high) = slots.split_at_mut(t);
+            (Some(&low[at]), &mut high[0])
+        }
+        _ if at > t => {
+            let (low, high) = slots.split_at_mut(at);
+            (Some(&high[0]), &mut low[t])
+        }
+        _ => return false,
+    };
+    match (from, out) {
+        (Some(Value::Str(text)), Value::Str(out)) => {
+            out.push_str(text);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The Int an operand holds.
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1977,26 +2068,6 @@ pub(crate) fn lent_back(fc: Option<&FnCode>, slots: &mut [Value]) -> Value {
 }
 
 /// Appends `n` as `Display` writes it.
-fn push_int(out: &mut String, n: i64) {
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
-    let mut rest = n.unsigned_abs();
-    loop {
-        at -= 1;
-        digits[at] = b'0' + (rest % 10) as u8;
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    if n < 0 {
-        out.push('-');
-    }
-    for digit in &digits[at..] {
-        out.push(*digit as char);
-    }
-}
-
 fn var_of(root: Src) -> VarRef {
     if root.kind() == GLOBAL {
         VarRef::Global(root.at() as u32)
@@ -2535,17 +2606,33 @@ impl AhsareInterpreter {
                         }
                     }
                     Op::StrNew { dst, lit, cap } => {
-                        let mut out = String::with_capacity(cap as usize);
-                        out.push_str(&vc.lits[lit as usize]);
-                        put(&mut slots[dst as usize], Value::Str(out));
+                        // Made where it stays, then written into: see `StrAdd`.
+                        put(
+                            &mut slots[dst as usize],
+                            Value::Str(crate::Text::with_capacity(cap as usize)),
+                        );
+                        if let Value::Str(out) = &mut slots[dst as usize] {
+                            out.push_str(&vc.lits[lit as usize]);
+                        }
                     }
                     Op::StrAdd { t, src, lit } => {
+                        // A whole number or a text joins the text where it lies: moving a
+                        // text kept inside its value right after its bytes were written makes
+                        // the processor wait for the writes.
+                        if str_add_in_place(&self.script, slots, consts, t as usize, src) {
+                            release(slots, src);
+                            if let Value::Str(out) = &mut slots[t as usize] {
+                                out.push_str(&vc.lits[lit as usize]);
+                            }
+                            pc += 1;
+                            continue;
+                        }
                         let mut out = match std::mem::replace(&mut slots[t as usize], Value::Unit) {
                             Value::Str(out) => out,
-                            _ => String::new(),
+                            _ => crate::Text::new(),
                         };
                         match peek(&self.script, slots, consts, src) {
-                            Some(Value::Int(n)) => push_int(&mut out, *n),
+                            Some(Value::Int(n)) => out.push_int(*n),
                             Some(Value::Str(text)) => out.push_str(text),
                             Some(val) => out
                                 .push_str(&tri!(val.to_observable_string("string interpolation"))),
@@ -3240,6 +3327,40 @@ impl AhsareInterpreter {
                             }
                         }
                     }
+                    Op::PushAt { p, x } => {
+                        let [root, key, val] = vc.pairs[p as usize];
+                        let item = tri!(self.take(slots, consts, val));
+                        let key = tri!(self.take(slots, consts, key));
+                        let target = if root.kind() == GLOBAL {
+                            match self.script.get_mut(root.at()) {
+                                Some(Some(target)) => Some(target),
+                                _ => None,
+                            }
+                        } else {
+                            slots.get_mut(root.at())
+                        };
+                        // A list kept in a map under a text key: added to where it is.
+                        let held = match (target, &key) {
+                            (Some(Value::Map(map)), Value::Str(k)) => {
+                                match Arc::make_mut(map).get_mut(k.as_str()) {
+                                    Some(Value::List(items))
+                                        if items.len() < stdlib::MAX_BUILT_LEN =>
+                                    {
+                                        Some(items)
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        match held {
+                            Some(items) => items.items_mut().push(item),
+                            None => {
+                                let (ex, _) = &vc.exs[x as usize];
+                                tri!(self.vm_push_at(root, key, item, ex, &mut sub!()));
+                            }
+                        }
+                    }
                     Op::Len { dst, a, x } => {
                         let (ex, rel) = &vc.exs[x as usize];
                         let val = tri!(self.vm_len(a, ex, &mut sub!(), nest + *rel as usize));
@@ -3359,7 +3480,7 @@ impl AhsareInterpreter {
             crate::fault::caught(err, h.recover_only);
             crate::error::clear_fault();
             if let Some(slot) = h.err {
-                slots[slot as usize] = Value::Str(message);
+                slots[slot as usize] = Value::Str(crate::Text::from(message));
             }
             return Some(h.target as usize);
         }
@@ -3470,7 +3591,7 @@ impl AhsareInterpreter {
             match self.var_ref(var_of(a), act.slots) {
                 Some(Value::List(items)) => return Ok(Value::Int(items.len() as i64)),
                 Some(Value::Map(map)) => return Ok(Value::Int(map.len() as i64)),
-                Some(Value::Str(s)) => return Ok(Value::Int(stdlib::char_len(s) as i64)),
+                Some(Value::Str(s)) => return Ok(Value::Int(s.char_len() as i64)),
                 _ => {}
             }
         }
@@ -3608,6 +3729,27 @@ impl AhsareInterpreter {
             VarRef::Local(root.at() as Slot)
         };
         self.mutate_place(var, &[], act, false, |slot| {
+            stdlib::mutate_list(slot, method, vec![item])
+        })
+        .map(|_| ())
+    }
+
+    /// `root[key].push(item)` by the general path, with the value and key already worked out.
+    #[inline(never)]
+    fn vm_push_at(
+        &mut self,
+        root: Src,
+        key: Value,
+        item: Value,
+        ex: &Ex,
+        act: &mut Act<'_>,
+    ) -> Result<(), LangError> {
+        let method: &str = match ex {
+            Ex::MutMethod(m) => &m.method,
+            _ => "push",
+        };
+        let var = var_of(root);
+        self.mutate_place(var, &[PlaceStep::Index(key)], act, false, |slot| {
             stdlib::mutate_list(slot, method, vec![item])
         })
         .map(|_| ())

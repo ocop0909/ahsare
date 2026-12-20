@@ -1,0 +1,13 @@
+# Word frequencies of a text, the ten most frequent.
+words = ["the", "of", "and", "to", "in", "is", "that", "it", "was", "for", "on", "are", "as", "with", "his", "they", "at", "be", "this", "from"]
+parts = []
+for i in 0..200000:
+    parts.push(words[(i * i + 3 * i) % 20])
+    if i % 13 == 0:
+        parts.push("w{i % 5000}")
+text = " ".join(parts)
+counts = {}
+for w in text.split(" "):
+    counts[w] = (counts[w] else 0) + 1
+ranked = counts.keys by [-counts[it], it]
+print(counts.len, ranked[0..5], counts[ranked[0]], counts[ranked[9]])

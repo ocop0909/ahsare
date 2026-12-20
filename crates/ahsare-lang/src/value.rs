@@ -1,7 +1,9 @@
 //! Runtime values, dimensional algebra, and secret-taint propagation for Ahsare.
 
 use crate::ast::BinOp;
+pub use crate::dict::Dict;
 pub use crate::list::{List, ListView};
+pub use crate::text::Text;
 use crate::LangError;
 use ahsare_ast::DimVec;
 use std::collections::BTreeMap;
@@ -24,7 +26,7 @@ pub enum Value {
     /// Boolean value.
     Bool(bool) = 2,
     /// UTF-8 string value.
-    Str(String) = 4,
+    Str(Text) = 4,
     /// Unit value `()`.
     Unit = 3,
     /// Physical or domain quantity with a 7-element [`DimVec`] and unit label.
@@ -43,7 +45,7 @@ pub enum Value {
     /// numbers keeps only the numbers (see [`List`]).
     List(List) = 6,
     /// Ordered key-value map `{"a": 1}`. Shared and copied on write like [`Value::List`].
-    Map(Arc<BTreeMap<String, Value>>) = 7,
+    Map(Arc<Dict>) = 7,
     /// Instance of a user-defined `model` / `yapı` struct.
     Model(Record) = 8,
     /// Secret-tainted value that cannot be logged, interpolated, or exposed externally.
@@ -202,8 +204,8 @@ impl Value {
     }
 
     /// Builds a [`Value::Map`] from its entries.
-    pub fn map(entries: BTreeMap<String, Value>) -> Self {
-        Value::Map(Arc::new(entries))
+    pub fn map(entries: impl Into<Dict>) -> Self {
+        Value::Map(Arc::new(entries.into()))
     }
 
     /// Returns `true` if the value is directly wrapped in [`Value::Secret`].

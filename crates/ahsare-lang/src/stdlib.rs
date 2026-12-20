@@ -388,8 +388,8 @@ impl std::ops::Deref for MethodLabel {
     fn deref(&self) -> &str {
         match &self.long {
             Some(long) => long,
-            // A whole name between one-byte marks: always text.
-            None => std::str::from_utf8(&self.buf[..self.len]).unwrap_or(".()"),
+            // SAFETY: a whole `&str` copied between one-byte ASCII marks is always text.
+            None => unsafe { std::str::from_utf8_unchecked(&self.buf[..self.len]) },
         }
     }
 }
@@ -415,15 +415,6 @@ fn expect_arity(what: &str, args: &[Value], expected: usize) -> Result<(), LangE
         )));
     }
     Ok(())
-}
-
-/// The number of characters in `s`; an all-ASCII text is not walked character by character.
-pub(crate) fn char_len(s: &str) -> usize {
-    if s.is_ascii() {
-        s.len()
-    } else {
-        s.chars().count()
-    }
 }
 
 fn check_len(len: usize, what: &str) -> Result<(), LangError> {
@@ -496,7 +487,10 @@ fn slice_bounds(start: &Value, end: &Value, len: usize) -> Result<(usize, usize)
 pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
     match v {
         Value::List(items) => Ok(items.into_vec()),
-        Value::Str(s) => Ok(s.chars().map(|c| Value::Str(c.to_string())).collect()),
+        Value::Str(s) => Ok(s
+            .chars()
+            .map(|c| Value::Str(crate::Text::from(c)))
+            .collect()),
         Value::Map(map) => Ok(map.keys().cloned().map(Value::Str).collect()),
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot iterate over a secret value".into(),
@@ -675,6 +669,19 @@ pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangErro
 }
 
 pub(crate) fn parse_int(s: &str) -> Result<Value, LangError> {
+    // Plain digits with at most a sign: no trim, no general parser.
+    let b = s.as_bytes();
+    let (neg, digits) = match b.first() {
+        Some(b'-') => (true, &b[1..]),
+        Some(b'+') => (false, &b[1..]),
+        _ => (false, b),
+    };
+    if !digits.is_empty() && digits.len() <= 18 && digits.iter().all(u8::is_ascii_digit) {
+        let n = digits
+            .iter()
+            .fold(0i64, |n, d| n * 10 + i64::from(d - b'0'));
+        return Ok(Value::Int(if neg { -n } else { n }));
+    }
     let t = s.trim();
     t.parse::<i64>()
         .map(Value::Int)
@@ -1052,7 +1059,7 @@ pub(crate) fn call_function_checked(
             expect_arity(name, args, 1)?;
             match &args[0] {
                 Value::List(items) => Value::Int(items.len() as i64),
-                Value::Str(s) => Value::Int(char_len(s) as i64),
+                Value::Str(s) => Value::Int(s.char_len() as i64),
                 Value::Map(map) => Value::Int(map.len() as i64),
                 other => return Err(err(format!("`len` of a {} value", type_name(other)))),
             }
@@ -1133,7 +1140,7 @@ pub(crate) fn call_function_checked(
         }
         "str" => {
             expect_arity(name, args, 1)?;
-            Value::Str(args[0].to_string())
+            Value::Str(crate::Text::from(args[0].to_string()))
         }
         "round" if args.len() == 2 => round_places(&args[0], &args[1])?,
         "round" | "floor" | "ceil" => {
@@ -1205,7 +1212,7 @@ pub(crate) fn call_function_checked(
         "fmt" | FMT_FN => {
             expect_arity("fmt", args, 2)?;
             match &args[1] {
-                Value::Str(spec) => Value::Str(format_value(&args[0], spec)?),
+                Value::Str(spec) => Value::Str(crate::Text::from(format_value(&args[0], spec)?)),
                 other => {
                     return Err(err(format!(
                         "`fmt` expects the format as a String, found {}",
@@ -1283,8 +1290,8 @@ pub(crate) fn call_function_checked(
         "type" => {
             expect_arity(name, args, 1)?;
             match &args[0] {
-                Value::Model(record) => Value::Str(record.name().to_string()),
-                other => Value::Str(type_name(other).to_string()),
+                Value::Model(record) => Value::Str(crate::Text::from(record.name())),
+                other => Value::Str(crate::Text::from(type_name(other))),
             }
         }
         PAIRS_FN => {
@@ -1300,15 +1307,18 @@ pub(crate) fn call_function_checked(
         }
         "counts" => {
             expect_arity(name, args, 1)?;
-            let mut out: BTreeMap<String, Value> = BTreeMap::new();
+            let mut out = crate::Dict::new();
             for item in iteration_items(args[0].clone())? {
                 let key = match item {
                     Value::Str(s) => s,
-                    other => other.to_string(),
+                    other => crate::Text::from(other.to_string()),
                 };
-                let slot = out.entry(key).or_insert(Value::Int(0));
-                if let Value::Int(n) = slot {
-                    *n += 1;
+                match out.get_mut(&key) {
+                    Some(Value::Int(n)) => *n += 1,
+                    Some(_) => {}
+                    None => {
+                        out.insert(key, Value::Int(1));
+                    }
                 }
             }
             Value::map(out)
@@ -1394,7 +1404,7 @@ pub(crate) fn call_function_checked(
 /// Float, anything else (and every quoted cell) stays a String.
 fn csv_cell(cell: &str, quoted: bool) -> Value {
     if quoted {
-        return Value::Str(cell.to_string());
+        return Value::Str(crate::Text::from(cell));
     }
     let body = cell.strip_prefix('-').unwrap_or(cell);
     let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -1409,7 +1419,7 @@ fn csv_cell(cell: &str, quoted: bool) -> Value {
             }
         }
     }
-    Value::Str(cell.to_string())
+    Value::Str(crate::Text::from(cell))
 }
 
 /// Splits one CSV line into `(cell, quoted)` pairs; `"a,b"` and `""` inside quotes are honoured.
@@ -1587,7 +1597,10 @@ pub(crate) fn call_method(
         (Value::List(items), "join") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            Value::Str(render_join(&items.values(), str_arg(what, &args[0])?)?)
+            Value::Str(crate::Text::from(render_join(
+                &items.values(),
+                str_arg(what, &args[0])?,
+            )?))
         }
         (Value::List(items), "contains") => {
             arity(1)?;
@@ -1635,15 +1648,23 @@ pub(crate) fn call_method(
         }
         (Value::Str(s), "lines") => {
             arity(0)?;
-            Value::list(s.lines().map(|l| Value::Str(l.to_string())).collect())
+            Value::list(
+                s.lines()
+                    .map(|l| Value::Str(crate::Text::from(l)))
+                    .collect(),
+            )
         }
         (Value::Str(s), "chars") => {
             arity(0)?;
-            Value::list(s.chars().map(|c| Value::Str(c.to_string())).collect())
+            Value::list(
+                s.chars()
+                    .map(|c| Value::Str(crate::Text::from(c)))
+                    .collect(),
+            )
         }
         (Value::Str(s), "split") if args.is_empty() => Value::list(
             s.split_whitespace()
-                .map(|p| Value::Str(p.to_string()))
+                .map(|p| Value::Str(crate::Text::from(p)))
                 .collect(),
         ),
         (Value::Str(s), "replace") => {
@@ -1656,7 +1677,7 @@ pub(crate) fn call_method(
             }
             let out = s.replace(from, to);
             check_len(out.chars().count(), what)?;
-            Value::Str(out)
+            Value::Str(crate::Text::from(out))
         }
         (Value::Str(s), "starts_with" | "startswith") => {
             arity(1)?;
@@ -1673,6 +1694,7 @@ pub(crate) fn call_method(
             reject_secrets(what, all)?;
             let needle = str_arg(what, &args[0])?;
             match s.find(needle) {
+                Some(byte_pos) if s.is_ascii_text() => Value::Int(byte_pos as i64),
                 Some(byte_pos) => Value::Int(s[..byte_pos].chars().count() as i64),
                 None => Value::Int(-1),
             }
@@ -1681,7 +1703,9 @@ pub(crate) fn call_method(
             arity(1)?;
             reject_secrets(what, all)?;
             match &args[0] {
-                Value::List(items) => Value::Str(render_join(&items.values(), sep)?),
+                Value::List(items) => {
+                    Value::Str(crate::Text::from(render_join(&items.values(), sep)?))
+                }
                 other => {
                     return Err(err(format!(
                         "`.join()` expects a List, found {}",
@@ -1693,9 +1717,8 @@ pub(crate) fn call_method(
         (Value::Str(s), "slice") => {
             arity(2)?;
             reject_secrets(what, all)?;
-            let chars: Vec<char> = s.chars().collect();
-            let (a, b) = slice_bounds(&args[0], &args[1], chars.len())?;
-            Value::Str(chars[a..b].iter().collect())
+            let (a, b) = slice_bounds(&args[0], &args[1], s.char_len())?;
+            Value::Str(crate::Text::from(s.char_slice(a, b)))
         }
         (Value::Str(s), "repeat") => {
             arity(1)?;
@@ -1750,7 +1773,7 @@ fn repeat_count(n: &Value, what: &str) -> Result<usize, LangError> {
 fn repeat_str(s: &str, n: &Value) -> Result<Value, LangError> {
     let count = repeat_count(n, "repeat")?;
     check_len(s.chars().count().saturating_mul(count), "repeat")?;
-    Ok(Value::Str(s.repeat(count)))
+    Ok(Value::Str(crate::Text::from(s.repeat(count))))
 }
 
 /// `String * Int`, `Int * String`, `List * Int`, `Int * List` and `List + List`.

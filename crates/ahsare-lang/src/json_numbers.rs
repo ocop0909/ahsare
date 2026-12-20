@@ -408,7 +408,7 @@ impl Parser<'_> {
             }
             b'"' => {
                 self.depth -= 1;
-                Ok(Value::Str(self.string()?))
+                Ok(Value::Str(crate::Text::from(self.string()?)))
             }
             _ => {
                 self.depth -= 1;

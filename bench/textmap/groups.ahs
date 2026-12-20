@@ -1,0 +1,14 @@
+# Numbers put into lists by key: a map of lists.
+groups = {}
+for i in 0..300000:
+    key = "g{i % 1000}"
+    if not groups.contains(key):
+        groups[key] = []
+    groups[key].push(i)
+total = 0
+longest = 0
+for k, items in groups:
+    total += items[-1]
+    if items.len > longest:
+        longest = items.len
+print(groups.len, total, longest)

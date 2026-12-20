@@ -1,0 +1,8 @@
+# A text built piece by piece with +=, then read back.
+out = ""
+for i in 0..400000:
+    out += "{i % 10}"
+    if i % 1000 == 999:
+        out += "\n"
+lines = out.split("\n")
+print(out.len, lines.len, lines[3].len, out[123456..123466])

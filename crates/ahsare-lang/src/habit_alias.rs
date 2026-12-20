@@ -1,4 +1,4 @@
-//! Two names for one object, in a program read by Python's rules (docs/DESIGN_V27.md).
+//! Two names for one object, in a program read by Python's rules (docs/DESIGN_V28.md).
 //!
 //! In Python `h = heaps[k]` names the list that stays in `heaps`, so `h.append(x)` changes
 //! `heaps[k]` too. In Ahsare a value is copied when it is changed, so the change stays with

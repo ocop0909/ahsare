@@ -1508,10 +1508,10 @@ impl<'p> Prover<'p> {
                     if !(0..=48).contains(&n) {
                         return None;
                     }
-                    Value::Str("a".repeat(n as usize))
+                    Value::Str(crate::Text::from("a".repeat(n as usize)))
                 }
                 ParamSym::Float => Value::Float(0.0),
-                ParamSym::Map => Value::map(BTreeMap::new()),
+                ParamSym::Map => Value::map(crate::Dict::new()),
                 ParamSym::Unknown => Value::Int(0),
             });
         }

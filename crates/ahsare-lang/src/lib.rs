@@ -10,6 +10,7 @@ mod check_report;
 mod checker;
 mod contracts;
 mod desugar;
+mod dict;
 mod effects;
 mod error;
 mod eval;
@@ -46,6 +47,7 @@ mod run;
 mod scopes;
 pub mod stack;
 mod stdlib;
+mod text;
 mod tools;
 mod tracer;
 mod ui;
@@ -88,6 +90,7 @@ pub fn last_error_line() -> Option<usize> {
 pub fn last_fault() -> Option<Fault> {
     fault::take()
 }
+pub use dict::Dict;
 pub use formatter::format_source;
 pub use interpreter::AhsareInterpreter;
 #[cfg(feature = "jit")]
@@ -99,6 +102,7 @@ pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODUL
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
 pub use pyrt::set_program_args;
 pub use run::{run_source, ProgramRun};
+pub use text::Text;
 pub use tools::{
     set_file_access, set_tool_host, tool_call_sites, ArgKind, ToolCallSite, ToolError, ToolHost,
 };
@@ -164,6 +168,8 @@ mod v25_tests;
 mod v26_tests;
 #[cfg(test)]
 mod v27_tests;
+#[cfg(test)]
+mod v28_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]
