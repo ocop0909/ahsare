@@ -23,7 +23,7 @@ pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
             "Cannot use secret value as map key".into(),
         )),
         other => {
-            let mut out = String::new();
+            let mut out = String::with_capacity(20);
             encode(other, &mut out)?;
             Ok(Cow::Owned(out))
         }
@@ -91,7 +91,16 @@ fn encode(v: &Value, out: &mut String) -> Result<(), LangError> {
 fn int(n: i64, out: &mut String) {
     out.push(MARK);
     out.push('i');
-    out.push_str(&format!("{:016x}", (n as u64) ^ (1 << 63)));
+    // The sixteen hex digits of `{:016x}`, written without the formatting machinery: a map
+    // with number keys works this out on every read and write.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bits = (n as u64) ^ (1 << 63);
+    let mut digits = [0u8; 16];
+    for (i, d) in digits.iter_mut().enumerate() {
+        *d = HEX[((bits >> (60 - 4 * i)) & 0xF) as usize];
+    }
+    // SAFETY: every byte pushed is an ASCII hex digit, so the text stays UTF-8.
+    unsafe { out.as_mut_vec().extend_from_slice(&digits) };
 }
 
 /// The value a map key stands for.
@@ -147,5 +156,45 @@ pub(crate) fn shown(k: &str) -> String {
         format!("`{k}`")
     } else {
         value_of(k).to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_number_keys_are_the_hex_text_they_always_were() {
+        let mut values = vec![
+            0i64,
+            1,
+            -1,
+            7,
+            15,
+            16,
+            255,
+            -255,
+            i64::MAX,
+            i64::MIN,
+            1 << 40,
+        ];
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            values.push(x as i64);
+            values.push((x % 2000) as i64 - 1000);
+        }
+        for n in values {
+            let mut out = String::new();
+            int(n, &mut out);
+            assert_eq!(
+                out,
+                format!("{MARK}i{:016x}", (n as u64) ^ (1 << 63)),
+                "{n}"
+            );
+            assert_eq!(value_of(&out), Value::Int(n));
+        }
     }
 }
