@@ -375,3 +375,39 @@ fn methods_that_fail_in_machine_code_loops() {
         &["600"],
     );
 }
+
+#[test]
+fn comprehensions_literals_and_changing_methods_in_machine_code() {
+    // A comprehension with a test, over a list and over a range, inside a hot loop.
+    prints(
+        "xs = [i for i in 0..2000]\nt = 0\nlast = 0\nfor r in 0..30:\n    ys = [x * 2 for x in xs if x % 3 == 0]\n    zs = [str(i) for i in 0..r]\n    t += ys.len + zs.len\n    last = ys[-1]\nprint(t, last)\n",
+        &["20445 3996"],
+    );
+    // Lists and maps written out in a loop, read back.
+    prints(
+        "rows = []\nfor i in 0..3000:\n    rows.push({\"id\": i, \"score\": i % 7, \"tags\": [i, \"t\"]})\ns = 0\nfor r in rows:\n    s += r[\"score\"] + r[\"tags\"][0]\nprint(s, rows[5])\n",
+        &["4507494 {\"id\": 5, \"score\": 5, \"tags\": [5, \"t\"]}"],
+    );
+    // Methods that change a list or a map, and a list as the test of a loop.
+    prints(
+        "xs = [i for i in 0..3000]\ns = 0\nwhile xs:\n    s += xs.pop()\nd = {}\nfor i in 0..3000:\n    d[str(i)] = i\nfor i in 0..1500:\n    d.remove(str(i * 2))\nws = []\nfor i in 0..3000:\n    ws.insert(0, i % 5)\nprint(s, d.len, ws[0..6])\n",
+        &["4498500 1500 [4, 3, 2, 1, 0, 4]"],
+    );
+}
+
+#[test]
+fn comprehensions_and_changing_methods_that_fail() {
+    // An element that fails late, uncaught and caught; a method on what has none.
+    fails(
+        "xs = [i for i in 0..3000]\nt = 0\nfor r in 0..5:\n    ys = [100 / (x - 2900) for x in xs]\n    t += ys.len\n",
+        "Division by zero",
+    );
+    prints_either_way(
+        "xs = [3, 0, 1]\nbad = 0\nn = 0\nfor r in 0..3000:\n    try:\n        n += [6 / x for x in xs].len\n    except e:\n        bad += 1\nprint(n, bad)\n",
+        &["0 3000"],
+    );
+    prints_either_way(
+        "xs = []\nbad = 0\nfor r in 0..3000:\n    try:\n        if r % 3 == 0:\n            xs.push(r)\n        xs.pop()\n        xs.pop()\n    except e:\n        bad += 1\nprint(xs.len, bad)\n",
+        &["0 3000"],
+    );
+}

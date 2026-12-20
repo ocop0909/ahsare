@@ -398,6 +398,9 @@ pub(crate) struct Native {
 #[derive(Default)]
 pub(crate) struct Meta {
     pub(crate) compiles: u32,
+    /// Where compilations that made nothing were asked to start: the list is not compiled
+    /// again for those, but may be for another place (a loop the run had not reached then).
+    pub(crate) nothing_at: Vec<u32>,
     /// The script-level names the list reads or writes itself, in a fixed order: they are
     /// the places after the frame's.
     globals: Option<Vec<u32>>,
@@ -607,6 +610,7 @@ fn operands(op: &Op) -> ([Option<Src>; 3], Option<u32>) {
         Op::ChkG { id } => ([None, None, None], Some(id)),
         Op::Ret { src, .. } | Op::RetVal { src, .. } => ([Some(src), None, None], None),
         Op::Meth { a, .. } => ([Some(a), None, None], None),
+        Op::MutM { root, .. } => ([Some(root), None, None], None),
         _ => ([None, None, None], None),
     }
 }
@@ -626,8 +630,12 @@ fn flow_of(op: &Op) -> (Option<u32>, bool) {
         | Op::RowChk { to, .. }
         | Op::MapBump { to, .. }
         | Op::JmpHasG { to, .. } => (Some(to), true),
-        Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } => (Some(exit), true),
-        Op::ForNext { body, .. } | Op::ForInMore { body, .. } => (Some(body), true),
+        Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } | Op::CompNext { exit, .. } => {
+            (Some(exit), true)
+        }
+        Op::ForNext { body, .. } | Op::ForInMore { body, .. } | Op::CompMore { body, .. } => {
+            (Some(body), true)
+        }
         Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => (None, false),
         _ => (None, true),
     }
@@ -1449,6 +1457,47 @@ impl<'a> Cg<'a> {
                 for loc in base as usize..base as usize + 3 {
                     put(hit, loc);
                 }
+            }
+            Op::CompPrep { base, .. } => {
+                for loc in base as usize..base as usize + 4 {
+                    put(hit, loc);
+                }
+            }
+            Op::CompNext { base, var, .. } | Op::CompMore { base, var, .. } => {
+                for loc in base as usize..base as usize + 2 {
+                    put(hit, loc);
+                }
+                put(hit, var as usize);
+            }
+            Op::CompPush { base, t } => {
+                put(hit, base as usize + 2);
+                put(hit, t as usize);
+            }
+            Op::CompEnd { base, dst } => {
+                for loc in base as usize..base as usize + 4 {
+                    put(hit, loc);
+                }
+                put(hit, dst as usize);
+            }
+            Op::ListNew { dst, base, n } => {
+                for loc in base as usize..(base + n) as usize {
+                    put(hit, loc);
+                }
+                put(hit, dst as usize);
+            }
+            Op::MapNew { dst, base, x } => {
+                let n = self.vc.keys[x as usize].len();
+                for loc in base as usize..base as usize + n {
+                    put(hit, loc);
+                }
+                put(hit, dst as usize);
+            }
+            Op::MutM { dst, root, x } => {
+                for t in self.vc.muts[x as usize].1.iter() {
+                    put(hit, *t as usize);
+                }
+                place(hit, root);
+                put(hit, dst as usize);
             }
             Op::LoopPass { t } => put(hit, t as usize),
             Op::LoopCmp { t, a, b, .. } => {
@@ -2577,7 +2626,7 @@ impl<'a> Cg<'a> {
                     self.branch(st, v, matches!(op, Op::JmpIf { .. }), to);
                     true
                 }
-                _ => self.step(st, Some(to)),
+                _ => self.fast(st, Some(to)),
             },
             Op::AddTo { dst, src } => self.update(st, Some(dst as usize), BinOp::Add, src, true),
             Op::ArithTo { op, dst, src } => self.update(st, Some(dst as usize), op, src, true),
@@ -3223,7 +3272,13 @@ impl<'a> Cg<'a> {
             }
             Op::CallVal { x, base, dst } => self.call_val(st, x, base as usize, dst as usize),
             Op::MapBump { to, .. } => self.fast(st, Some(to)),
-            Op::Meth { .. } => self.fast(st, None),
+            Op::Meth { .. }
+            | Op::CompPush { .. }
+            | Op::ListNew { .. }
+            | Op::MapNew { .. }
+            | Op::MutM { .. } => self.fast(st, None),
+            Op::CompNext { exit, .. } => self.fast(st, Some(exit)),
+            Op::CompMore { body, .. } => self.fast(st, Some(body)),
             _ => {
                 let (alt, falls) = flow_of(&op);
                 debug_assert!(falls);
