@@ -42,6 +42,7 @@ mod prove;
 mod prove_faults;
 mod prove_report;
 mod prove_solver;
+mod pyre;
 mod pyrt;
 mod repair;
 mod resolve;

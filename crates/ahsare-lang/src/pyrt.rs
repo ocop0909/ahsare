@@ -44,6 +44,16 @@ pub(crate) const SETSLICE_FN: &str = "__py_setslice";
 /// `xs[a:b:step] = ys`: the list with the elements at those places replaced.
 pub(crate) const SETSTEP_FN: &str = "__py_setstep";
 pub(crate) const BAND_FN: &str = "__py_band";
+/// Python's `re` (docs/DESIGN_V34.md), in `pyre.rs`.
+pub(crate) const RX_FIND: &str = "__py_rx_find";
+pub(crate) const RX_FINDALL: &str = "__py_rx_findall";
+pub(crate) const RX_FINDITER: &str = "__py_rx_finditer";
+pub(crate) const RX_SUB: &str = "__py_rx_sub";
+pub(crate) const RX_SUBN: &str = "__py_rx_subn";
+pub(crate) const RX_SPLIT: &str = "__py_rx_split";
+pub(crate) const RX_COMPILE: &str = "__py_rx_compile";
+pub(crate) const RX_ESCAPE: &str = "__py_rx_escape";
+pub(crate) const RX_METHOD: &str = "__py_rx_m";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a << n`, `a >> n` on whole numbers.
 pub(crate) const SHL_FN: &str = "__py_shl";
@@ -86,6 +96,11 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         ARGV_FN | NOW_FN | ORDER_FN => 0,
         APPEND_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN => 2,
         SETSLICE_FN => 4,
+        RX_ESCAPE => 1,
+        RX_COMPILE => 2,
+        RX_FINDALL | RX_METHOD => 3,
+        RX_FIND | RX_FINDITER | RX_SPLIT => 4,
+        RX_SUB | RX_SUBN => 5,
         SETSTEP_FN => 5,
         _ => return None,
     })
@@ -296,6 +311,21 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
         },
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
         SETSLICE_FN => set_slice(&args[0], &args[1], &args[2], &args[3]),
+        RX_FIND => crate::pyre::find(&args[0], &args[1], &args[2], &args[3]),
+        RX_FINDALL => crate::pyre::findall(&args[0], &args[1], &args[2]),
+        RX_FINDITER => crate::pyre::finditer(&args[0], &args[1], &args[2], &args[3]),
+        RX_SUB | RX_SUBN => crate::pyre::sub(
+            &args[0],
+            &args[1],
+            &args[2],
+            &args[3],
+            &args[4],
+            name == RX_SUBN,
+        ),
+        RX_SPLIT => crate::pyre::split(&args[0], &args[1], &args[2], &args[3]),
+        RX_COMPILE => crate::pyre::compile(&args[0], &args[1]),
+        RX_ESCAPE => crate::pyre::escape(&args[0]),
+        RX_METHOD => crate::pyre::match_method(&args[0], &args[1], &args[2]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         SHL_FN | SHR_FN => match (&args[0], &args[1]) {
             (Value::Int(a), Value::Int(n)) if (0..64).contains(n) => {

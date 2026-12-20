@@ -507,6 +507,7 @@ fn is_known_module(name: &str) -> bool {
             | "threading"
             | "dataclasses"
             | "functools"
+            | "re"
     )
 }
 
@@ -514,7 +515,7 @@ fn is_known_module(name: &str) -> bool {
 fn is_outside_module(name: &str) -> bool {
     matches!(
         name,
-        "sys" | "os" | "time" | "heapq" | "collections" | "bisect" | "threading"
+        "sys" | "os" | "time" | "heapq" | "collections" | "bisect" | "threading" | "re"
     )
 }
 
@@ -566,6 +567,22 @@ fn outside_name(tokens: &[Token], at: usize) -> Option<(usize, &'static str, boo
         ("bisect", "insort" | "insort_right") => ("insort", false),
         ("bisect", "insort_left") => ("insort_left", false),
         ("collections", "deque") => ("deque", false),
+        // `re.findall(..)` and the rest, settled by `habit_calls.rs` (docs/DESIGN_V34.md).
+        ("re", "search") => ("__py_re_search", false),
+        ("re", "match") => ("__py_re_match", false),
+        ("re", "fullmatch") => ("__py_re_fullmatch", false),
+        ("re", "findall") => ("__py_re_findall", false),
+        ("re", "finditer") => ("__py_re_finditer", false),
+        ("re", "sub") => ("__py_re_sub", false),
+        ("re", "subn") => ("__py_re_subn", false),
+        ("re", "split") => ("__py_re_split", false),
+        ("re", "compile") => ("__py_re_compile", false),
+        ("re", "escape") => ("__py_re_escape", false),
+        ("re", "I" | "IGNORECASE") => ("__py_re_flag_i", true),
+        ("re", "M" | "MULTILINE") => ("__py_re_flag_m", true),
+        ("re", "S" | "DOTALL") => ("__py_re_flag_s", true),
+        ("re", "X" | "VERBOSE") => ("__py_re_flag_x", true),
+        ("re", "A" | "ASCII" | "U" | "UNICODE") => ("__py_re_flag_none", true),
         // `threading.Thread(target=main).start()` under a larger stack: the call of `main`.
         ("threading", "stack_size") => (NOP, false),
         ("threading", "Thread") => (crate::habit_calls::THREAD, false),
