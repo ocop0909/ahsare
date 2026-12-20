@@ -1604,6 +1604,12 @@ impl AhsareInterpreter {
         }
         let args = args.as_mut_slice();
         let Some(f) = c.f else {
+            if &*c.name == crate::par::PAR_MAP {
+                return self.par_map(args, (act.depth, n1), false);
+            }
+            if &*c.name == crate::par::PAR_PRE {
+                return self.par_pre(args, (act.depth, n1));
+            }
             if let Some(res) = self.try_eval_builtin(&c.name, args, act.info)? {
                 return Ok(res);
             }

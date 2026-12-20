@@ -3870,7 +3870,7 @@ impl AhsareInterpreter {
                                 *argc as usize,
                                 slots,
                                 info,
-                                depth
+                                (depth, nest)
                             )),
                         };
                         put(&mut slots[dst as usize], val);
@@ -4265,8 +4265,16 @@ impl AhsareInterpreter {
         argc: usize,
         slots: &mut [Value],
         info: &UnitInfo,
-        depth: usize,
+        (depth, nest): (usize, usize),
     ) -> Result<Value, LangError> {
+        if name == crate::par::PAR_MAP || name == crate::par::PAR_PRE {
+            let args: Vec<Value> = slots[base..base + argc].to_vec();
+            clear(slots, base as Slot, (base + argc) as Slot);
+            if name == crate::par::PAR_PRE {
+                return self.par_pre(&args, (depth, nest));
+            }
+            return self.par_map(&args, (depth, nest), false);
+        }
         let res = self.try_eval_builtin(name, &slots[base..base + argc], info);
         clear(slots, base as Slot, (base + argc) as Slot);
         if let Some(val) = res? {

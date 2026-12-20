@@ -39,7 +39,7 @@ pub(crate) type Slot = u32;
 /// The numbers of script-level and global variable names. An interpreter keeps one table for
 /// its whole life, so a hot reload finds the values of the names it shares with the program
 /// before.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Names {
     ids: NameMap<u32>,
     names: Vec<Box<str>>,
@@ -661,6 +661,8 @@ pub(crate) fn is_interp_builtin(name: &str) -> bool {
             | "tool"
             | crate::lookahead::AHEAD_FN
             | crate::lookahead::AFTER_FN
+            | crate::par::PAR_MAP
+            | crate::par::PAR_PRE
     )
 }
 
