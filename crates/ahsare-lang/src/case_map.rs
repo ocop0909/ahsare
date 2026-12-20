@@ -74,6 +74,27 @@ pub(crate) fn lower(s: &str) -> String {
     out
 }
 
+/// The characters (from U+00A0 on) that the interpreter writes as `\u{..}` inside a quoted
+/// text, as ranges: the ones `{:?}` escapes (`print([s])` shows a text that way). They come
+/// from the standard library this `ahsare` was built with, so the native runtime escapes
+/// exactly what the interpreter beside it does, whatever Unicode version that is.
+fn escaped_ranges() -> &'static [(u32, u32)] {
+    static RANGES: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    RANGES.get_or_init(|| {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for c in (0xA0u32..=0x10FFFF).filter_map(char::from_u32) {
+            if c.escape_debug().len() > 1 {
+                let cp = c as u32;
+                match out.last_mut() {
+                    Some((_, hi)) if *hi + 1 == cp => *hi = cp,
+                    _ => out.push((cp, cp)),
+                }
+            }
+        }
+        out
+    })
+}
+
 /// The same tables as C arrays, for the native runtime.
 pub(crate) fn c_tables() -> String {
     let mut out = String::new();
@@ -93,6 +114,7 @@ pub(crate) fn c_tables() -> String {
     for (name, ranges) in [
         ("ahs_cased_tab", CASED),
         ("ahs_ignorable_tab", CASE_IGNORABLE),
+        ("ahs_escaped_tab", escaped_ranges()),
     ] {
         let _ = writeln!(out, "static const uint32_t {name}[][2] = {{");
         for (lo, hi) in ranges {
