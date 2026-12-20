@@ -1,4 +1,4 @@
-# Ahsare 0.4, thirty-eighth round: machine code that keeps going
+# Ahsare 0.4, thirty-ninth round: machine code that keeps going
 
 > **Türkçe özet:** Ahsare'nin makine kodu bir döngüde metin, sözlük, fonksiyon değeri ya da class metodu gördüğünde o komutu yorumlayıcıya veriyor, sonra her şeyi unutup baştan okuyordu; bu yüzden böyle döngüleri çoğu zaman hiç makine koduna çevirmiyordu. Bu tur, makine kodunun bütün programı kapsaması yolunda ilk adım.
 > - **Unutmadan devam.** Yorumlayıcıya verilen bir komuttan sonra makine kodu yalnız o komutun yazdığı yerleri yeniden okuyor; sayı tutan sayaçlar ve diğer adlar bildiği gibi kalıyor.
