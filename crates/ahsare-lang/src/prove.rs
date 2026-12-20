@@ -2467,6 +2467,27 @@ impl<'p> Prover<'p> {
             },
             _ => return None,
         };
+        self.rule_over(body, negated, var, lo, hi, each, line, st)
+    }
+
+    /// The rule "`body` holds at every position from `lo` up to `hi`" (of the list `each`,
+    /// with `var` its element there; otherwise `var` is the position), and the 0-or-1 name
+    /// that says whether it holds.
+    #[allow(clippy::too_many_arguments)]
+    fn rule_over(
+        &mut self,
+        body: &'p Expr,
+        negated: bool,
+        var: &'p str,
+        lo: Lin,
+        hi: Lin,
+        each: Option<(u32, Elem)>,
+        line: usize,
+        st: &mut State,
+    ) -> Option<SVal> {
+        if self.rules.len() >= MAX_RULES || self.rule_depth > 2 {
+            return None;
+        }
         let q = self.fresh();
         Self::zero_or_one(st, q);
         let r = self.rules.len();
@@ -2767,7 +2788,7 @@ impl<'p> Prover<'p> {
             }
         }
         // 2. Facts the loop keeps without being told.
-        let found = self.infer(&kind, body, &st, &changes, first.as_ref(), &invariants);
+        let (found, none_yet) = self.infer(&kind, body, &st, &changes, first.as_ref(), &invariants);
         // 3. The head of some pass: what the loop changes is unknown, the facts hold.
         let before: HashMap<String, SVal> = st.vars.clone();
         let (mut head, counter) = self.loop_head(&kind, &st, &changes, first.as_ref());
@@ -2775,6 +2796,11 @@ impl<'p> Prover<'p> {
         // where its range is already known to lie inside the list.
         for c in &found {
             if let Some(f) = self.instantiate(c, &head) {
+                head.pc.push(f);
+            }
+        }
+        for c in &none_yet {
+            if let Some(f) = self.none_so_far(&kind, c, &mut head) {
                 head.pc.push(f);
             }
         }
@@ -2970,6 +2996,38 @@ impl<'p> Prover<'p> {
         }
     }
 
+    /// "None of the elements a `for var in list` loop has passed met `cond`", at `st`: a
+    /// rule over the positions from 0 up to the number passed. `None` where the loop is not
+    /// such a loop or no more rules can be made.
+    fn none_so_far(&mut self, kind: &LoopKind<'p>, cond: &'p Expr, st: &mut State) -> Option<Form> {
+        let LoopKind::Each {
+            var,
+            list: Some((id, _, elem)),
+        } = kind
+        else {
+            return None;
+        };
+        let Some(SVal::Int(passed)) = st.vars.get(&each_position(var)).cloned() else {
+            return None;
+        };
+        self.quiet += 1;
+        let made = self.rule_over(
+            cond,
+            true,
+            var,
+            Lin::konst(0),
+            passed,
+            Some((*id, *elem)),
+            0,
+            st,
+        );
+        self.quiet -= 1;
+        match made {
+            Some(SVal::Bool(f)) => Some(f),
+            _ => None,
+        }
+    }
+
     fn instantiate(&self, c: &Cand, st: &State) -> Option<Form> {
         let mut sum = Lin::konst(c.k);
         for (coef, term) in &c.terms {
@@ -3003,7 +3061,38 @@ impl<'p> Prover<'p> {
         changes: &[String],
         first: Option<&Lin>,
         invariants: &[Line<'p>],
-    ) -> Vec<Cand> {
+    ) -> (Vec<Cand>, Vec<&'p Expr>) {
+        // The conditions on which a `for x in xs` loop leaves early: that none of the
+        // elements passed met one of them is a fact such a loop may keep.
+        let mut conds: Vec<&'p Expr> = Vec::new();
+        if let LoopKind::Each { var, list: Some(_) } = kind {
+            let mut exits = Vec::new();
+            early_exits(body, &mut exits);
+            let fns = &self.fns;
+            let is_user = |n: &str| fns.contains_key(n);
+            for c in exits {
+                let mut names = HashSet::new();
+                let mut nested = false;
+                visit(c, &mut |e| match e {
+                    Expr::Var(n, _) => {
+                        names.insert(n.clone());
+                    }
+                    Expr::ListComp { .. } => nested = true,
+                    _ => {}
+                });
+                let settled = names
+                    .iter()
+                    .all(|n| n == var || (st.vars.contains_key(n) && !changes.contains(n)));
+                if !nested
+                    && settled
+                    && names.contains(*var)
+                    && plain_body(c, &is_user)
+                    && conds.len() < 4
+                {
+                    conds.push(c);
+                }
+            }
+        }
         let mut moving: Vec<(String, Lin)> = Vec::new();
         for n in changes {
             if let Some(SVal::Int(l)) = st.vars.get(n) {
@@ -3029,7 +3118,11 @@ impl<'p> Prover<'p> {
             }
         }
         if (moving.is_empty() && lists.is_empty()) || moving.len() > 6 {
-            return Vec::new();
+            if conds.is_empty() {
+                return (Vec::new(), Vec::new());
+            }
+            moving.clear();
+            lists.clear();
         }
         // Values the loop leaves alone.
         let mut fixed: Vec<Lin> = vec![Lin::konst(0), Lin::konst(1)];
@@ -3150,7 +3243,10 @@ impl<'p> Prover<'p> {
         // Those that every pass keeps.
         let mut settled = false;
         for _round in 0..8 {
-            if kept.is_empty() || self.solver_left < reserve || self.steps_left < 500 {
+            if (kept.is_empty() && conds.is_empty())
+                || self.solver_left < reserve
+                || self.steps_left < 500
+            {
                 break;
             }
             let (mut head, counter) = self.loop_head(kind, st, changes, first);
@@ -3161,6 +3257,11 @@ impl<'p> Prover<'p> {
             }
             for c in &kept {
                 if let Some(f) = self.instantiate(c, &head) {
+                    head.pc.push(f);
+                }
+            }
+            for c in &conds {
+                if let Some(f) = self.none_so_far(kind, c, &mut head) {
                     head.pc.push(f);
                 }
             }
@@ -3179,7 +3280,7 @@ impl<'p> Prover<'p> {
             let mut ends = o.normal;
             ends.extend(o.continues);
             let next = counter.as_ref().and_then(|c| c.add_const(1));
-            let before = kept.len();
+            let before = kept.len() + conds.len();
             for mut end in ends {
                 self.bind_loop_var(kind, &mut end, next.as_ref());
                 let mut still = Vec::with_capacity(kept.len());
@@ -3193,17 +3294,28 @@ impl<'p> Prover<'p> {
                     }
                 }
                 kept = still;
+                let mut still = Vec::with_capacity(conds.len());
+                for c in conds {
+                    let ok = match self.none_so_far(kind, c, &mut end) {
+                        Some(f) => self.holds(&end, &f),
+                        None => false,
+                    };
+                    if ok {
+                        still.push(c);
+                    }
+                }
+                conds = still;
             }
-            if kept.len() == before {
+            if kept.len() + conds.len() == before {
                 settled = true;
                 break;
             }
         }
         self.quiet -= 1;
         if settled {
-            kept
+            (kept, conds)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     }
 
@@ -4659,6 +4771,35 @@ pub(crate) fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 /// Names the statements assign to.
+/// The conditions of the `if` statements of a loop body that leave the loop (a `return` or
+/// a `break` among the statements they run), not counting loops inside the body.
+fn early_exits<'p>(stmts: &'p [Stmt], out: &mut Vec<&'p Expr>) {
+    for s in stmts {
+        match s {
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                if then_body
+                    .iter()
+                    .any(|t| matches!(t, Stmt::Return { .. } | Stmt::Break { .. }))
+                {
+                    out.push(cond);
+                }
+                early_exits(then_body, out);
+                early_exits(else_body, out);
+            }
+            Stmt::Try { body, handler, .. } => {
+                early_exits(body, out);
+                early_exits(handler, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn assigned(stmts: &[Stmt], out: &mut HashSet<String>) {
     for s in stmts {
         match s {

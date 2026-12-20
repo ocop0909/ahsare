@@ -191,6 +191,37 @@ fn block(
                 let e = int_expr(rng, sc, 1);
                 out.push_str(&format!("{pad}return {e}\n"));
             }
+            11 if depth > 0 && *loops < 2 && sc.list.is_some() => {
+                // A walk over the list that may leave early: what it says of the elements
+                // it passed is found without a line, or not at all.
+                *loops += 1;
+                let xs = sc.list.clone().unwrap_or_default();
+                let v = format!("v{loops}");
+                out.push_str(&format!("{pad}for {v} in {xs}:\n"));
+                sc.ints.push(v.clone());
+                if rng.chance(4) {
+                    let c = bool_expr(rng, sc, 1);
+                    out.push_str(&format!("{pad}    if {c}: continue\n"));
+                }
+                let n = sc.ints[rng.below(sc.ints.len())].clone();
+                let op = rng.pick(&["<", "<=", ">", "==", "!="]);
+                let leave = if indent > 0 && rng.chance(2) {
+                    let e = int_expr(rng, sc, 1);
+                    format!("return {e}")
+                } else {
+                    "break".to_string()
+                };
+                out.push_str(&format!(
+                    "{pad}    if {v} {op} {n}:\n{pad}        {leave}\n"
+                ));
+                if rng.chance(3) {
+                    let target = sc.ints[rng.below(sc.ints.len())].clone();
+                    if target != v {
+                        out.push_str(&format!("{pad}    {target} += 1\n"));
+                    }
+                }
+                sc.ints.pop();
+            }
             10 if depth > 0 && *loops < 2 => {
                 // A list built here: what the loop pushes, what is said of every element
                 // of it on the way, and a read of it afterwards.
