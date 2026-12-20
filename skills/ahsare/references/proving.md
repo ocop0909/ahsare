@@ -35,6 +35,35 @@ fn fill(n: Int, v: Int) -> List[Int]:
 # proved: index_of count_positive fill
 ```
 
+## Texts
+
+The length of a text is followed like the length of a list: a literal, `a + b`, one character `s[i]` (a text of length 1), a slice `s[a..b]` (never longer than `s`, and never an error: its ends are clamped), `s.chars` (as many characters as `len(s)`), `trim()` (never longer). Reading `s[i]` is proved to stay inside the text where the lines or the conditions say so. What a text holds is not followed: a line about its characters stays open and is tested.
+
+```ahsare-prove
+fn pad(s: Str, w: Int) -> Str:
+    requires w >= 0
+    ensures len(result) >= len(s) and len(result) >= w
+    out = s
+    while len(out) < w:
+        invariant len(out) >= len(s)
+        out = out + " "
+    return out
+
+fn initials(a: Str, b: Str) -> Str:
+    requires len(a) > 0 and len(b) > 0
+    ensures len(result) == 2
+    return a[0] + b[0]
+
+fn count_char(s: Str, c: Str) -> Int:
+    ensures result >= 0 and result <= len(s)
+    n = 0
+    for i in 0..len(s):
+        if s[i] == c:
+            n += 1
+    return n
+# proved: pad initials count_char
+```
+
 ## The loop's idea as an `invariant` line
 
 What the loop has built so far, in terms of the counter. At the end the counter is the bound, and the `ensures` line follows:
@@ -305,7 +334,7 @@ Planted are: a comparison turned into its neighbour (`<` and `<=`, `==` and `!=`
 
 | Line | Why | Instead |
 | --- | --- | --- |
-| about text, a Float, a map or a record (`ensures result >= min(xs)` for `List[Float]`) | the analysis follows whole numbers, Bools and lists of whole numbers | keep the line: it is checked at run time and tested by `ahsare test` |
+| about what a text holds, a Float, a map or a record (`ensures result >= min(xs)` for `List[Float]`) | the analysis follows whole numbers, Bools, lists of whole numbers and the lengths of texts | keep the line: it is checked at run time and tested by `ahsare test` |
 | "every element is ..." for a list of text, Floats or records | lines about every element are proved for lists of whole numbers | keep the line: it is checked at run time |
 | "the same elements" for a list built by `push` into another list (a reversal) | the count is followed through stores and through a loop that only stores at an index | build it with `copy()` and swaps, or keep the line as a run-time check |
 | a product of two unknown numbers (`ensures result % w == 0` for `w * h`) | only sums and a few facts about products are decided | bound the inputs, or state the fact another way |

@@ -927,6 +927,9 @@ pub(crate) struct Prover<'p> {
     pub program_left: Option<u64>,
     /// Functions already analysed that no input stops with an error.
     error_free: HashSet<String>,
+    /// The values that are only names and are known to be text, in the unit being read:
+    /// their length is `Sym::Len` of the name.
+    texts: VarSet,
     /// Functions whose numbers, and those of what they call, were shown to fit 64 bits.
     in_range: HashSet<String>,
     /// The statements about every element met in the unit being analysed.
@@ -1047,6 +1050,7 @@ impl<'p> Prover<'p> {
             overflow_goals: true,
             program_left: None,
             error_free: HashSet::new(),
+            texts: VarSet::default(),
             in_range: HashSet::new(),
             rules: Vec::new(),
             witnesses: HashSet::new(),
@@ -1269,6 +1273,51 @@ impl<'p> Prover<'p> {
         SVal::Opaque(self.fresh())
     }
 
+    /// The length of the text named `c`: between 0 and the largest length.
+    fn text_len(&mut self, st: &mut State, c: Var) -> Lin {
+        let v = Lin::var(self.app(st, Sym::Len, vec![Lin::var(c)]));
+        if let (Some(lo), Some(hi)) = (
+            Form::le(&Lin::konst(0), &v),
+            Form::le(&v, &Lin::konst(MAX_LEN)),
+        ) {
+            st.pc.push(lo);
+            st.pc.push(hi);
+        }
+        v
+    }
+
+    /// A text about which only its length may be known.
+    fn fresh_text(&mut self, st: &mut State, len: Option<Lin>) -> SVal {
+        let c = self.fresh();
+        self.texts.insert(c);
+        let n = self.text_len(st, c);
+        if let Some(f) = len.and_then(|len| Form::eq(&n, &len)) {
+            st.pc.push(f);
+        }
+        SVal::Opaque(c)
+    }
+
+    /// A text no longer than the text named `c`.
+    fn shorter_text(&mut self, st: &mut State, c: Var) -> SVal {
+        let n = self.text_len(st, c);
+        let out = self.fresh_text(st, None);
+        if let Some(o) = self.text_of(&out) {
+            let m = self.text_len(st, o);
+            if let Some(f) = Form::le(&m, &n) {
+                st.pc.push(f);
+            }
+        }
+        out
+    }
+
+    /// The name of `v` when it is known to be text.
+    fn text_of(&self, v: &SVal) -> Option<Var> {
+        match v {
+            SVal::Opaque(c) if self.texts.contains(c) => Some(*c),
+            _ => None,
+        }
+    }
+
     /// A list about which only the kind of its elements is known.
     fn fresh_list(&mut self, st: &mut State, elem: Elem) -> SVal {
         let len = Lin::var(self.fresh());
@@ -1290,6 +1339,7 @@ impl<'p> Prover<'p> {
             SVal::Int(_) => SVal::Int(self.fresh_int(st)),
             SVal::Bool(_) => SVal::Bool(self.fresh_bool(st)),
             SVal::List { elem, .. } => self.fresh_list(st, *elem),
+            SVal::Opaque(c) if self.texts.contains(c) => self.fresh_text(st, None),
             SVal::Opaque(_) => self.fresh_opaque(),
         }
     }
@@ -1800,7 +1850,7 @@ impl<'p> Prover<'p> {
         }
         for (mut st, value, line) in returns {
             if let Some(declared) = &f.return_type {
-                let status = if kind_matches(declared, &value) {
+                let status = if self.kind_fits(declared, &value) {
                     GoalStatus::Proved
                 } else {
                     GoalStatus::Unknown
@@ -1849,6 +1899,7 @@ impl<'p> Prover<'p> {
         };
         self.goals.clear();
         self.params.clear();
+        self.texts.clear();
         self.quiet = 0;
         self.side = None;
         self.catches.clear();
@@ -1934,6 +1985,7 @@ impl<'p> Prover<'p> {
             }
             Some(TypeAnn::Str) => {
                 let v = self.fresh();
+                self.texts.insert(v);
                 (SVal::Opaque(v), ParamSym::Str(v), "String".into())
             }
             Some(TypeAnn::Float64) => (self.fresh_opaque(), ParamSym::Float, "Float".into()),
@@ -4292,16 +4344,18 @@ impl<'p> Prover<'p> {
         match e {
             Expr::IntLit(n, _) => SVal::Int(Lin::konst(i128::from(*n))),
             Expr::BoolLit(b, _) => SVal::Bool(if *b { Form::True } else { Form::False }),
-            Expr::FloatLit(..) | Expr::StrLit(..) | Expr::UnitLit(_) | Expr::QtyLit { .. } => {
-                self.fresh_opaque()
+            Expr::StrLit(text, _) => {
+                let n = text.chars().count() as i128;
+                self.fresh_text(st, Some(Lin::konst(n)))
             }
+            Expr::FloatLit(..) | Expr::UnitLit(_) | Expr::QtyLit { .. } => self.fresh_opaque(),
             Expr::StrInterp(parts, _) => {
                 for p in parts {
                     if let crate::ast::InterpPart::Expr(inner) = p {
                         let _ = self.eval(inner, st);
                     }
                 }
-                self.fresh_opaque()
+                self.fresh_text(st, None)
             }
             Expr::Var(name, _) => match st.vars.get(name) {
                 Some(v) => v.clone(),
@@ -4393,9 +4447,14 @@ impl<'p> Prover<'p> {
                 line,
             } => {
                 if let Expr::Range { start, end, .. } = &**index {
-                    let _ = self.eval(target, st);
-                    let _ = self.eval(start, st);
-                    let _ = self.eval(end, st);
+                    let t = self.eval(target, st);
+                    let a = self.eval(start, st);
+                    let b = self.eval(end, st);
+                    if let (Some(c), SVal::Int(_), SVal::Int(_)) = (self.text_of(&t), &a, &b) {
+                        // A slice of a text keeps to the text (its ends are clamped): it
+                        // cannot fail and is no longer than the text.
+                        return self.shorter_text(st, c);
+                    }
                     self.may_fail();
                     return self.fresh_list(st, Elem::Any);
                 }
@@ -4405,6 +4464,12 @@ impl<'p> Prover<'p> {
                     (SVal::List { id, len, elem }, SVal::Int(i)) => {
                         let at = self.list_index(st, &len, &i, *line);
                         self.select(st, id, elem, &at)
+                    }
+                    (SVal::Opaque(c), SVal::Int(i)) if self.texts.contains(&c) => {
+                        // One character of a text: a text of length 1.
+                        let n = self.text_len(st, c);
+                        let _ = self.list_index(st, &n, &i, *line);
+                        self.fresh_text(st, Some(Lin::konst(1)))
                     }
                     _ => {
                         self.may_fail();
@@ -4701,6 +4766,14 @@ impl<'p> Prover<'p> {
                 SVal::Bool(self.fresh_bool(st))
             }
             (BinOp::And | BinOp::Or, _, _) => SVal::Bool(self.fresh_bool(st)),
+            (BinOp::Add, SVal::Opaque(a), SVal::Opaque(b))
+                if self.texts.contains(a) && self.texts.contains(b) =>
+            {
+                let (a, b) = (*a, *b);
+                let (la, lb) = (self.text_len(st, a), self.text_len(st, b));
+                let sum = la.add(&lb);
+                self.fresh_text(st, sum)
+            }
             (
                 BinOp::Add,
                 SVal::List {
@@ -5033,6 +5106,7 @@ impl<'p> Prover<'p> {
             ("len", [x]) if !user => {
                 return match self.eval(x, st) {
                     SVal::List { len, .. } => SVal::Int(len),
+                    SVal::Opaque(c) if self.texts.contains(&c) => SVal::Int(self.text_len(st, c)),
                     SVal::Opaque(c) => {
                         self.may_fail();
                         let v = Lin::var(self.app(st, Sym::Len, vec![Lin::var(c)]));
@@ -5152,7 +5226,7 @@ impl<'p> Prover<'p> {
                 .params
                 .iter()
                 .zip(&vals)
-                .all(|(p, v)| p.ty.as_ref().is_none_or(|t| kind_matches(t, v)));
+                .all(|(p, v)| p.ty.as_ref().is_none_or(|t| self.kind_fits(t, v)));
             let status = if fits && self.side.is_none() {
                 GoalStatus::Proved
             } else {
@@ -5246,6 +5320,7 @@ impl<'p> Prover<'p> {
             Some(TypeAnn::Int64) => SVal::Int(self.fresh_int(st)),
             Some(TypeAnn::Bool) => SVal::Bool(self.fresh_bool(st)),
             Some(TypeAnn::List) => self.fresh_list(st, Elem::Any),
+            Some(TypeAnn::Str) => self.fresh_text(st, None),
             Some(TypeAnn::ListOf(inner)) => {
                 let elem = if *inner == TypeAnn::Int64 {
                     Elem::Int
@@ -5295,6 +5370,7 @@ impl<'p> Prover<'p> {
                     elem: Elem::Int, ..
                 } => TypeAnn::ListOf(Box::new(TypeAnn::Int64)),
                 SVal::List { .. } => TypeAnn::List,
+                SVal::Opaque(c) if self.texts.contains(c) => TypeAnn::Str,
                 SVal::Opaque(_) => {
                     agree = false;
                     break;
@@ -5402,6 +5478,53 @@ impl<'p> Prover<'p> {
         self.shared_changed(st, name);
     }
 
+    /// Whether `v` is a value of the kind `declared` names: as [`kind_matches`], and a text
+    /// only where it is known to be one.
+    fn kind_fits(&self, declared: &TypeAnn, v: &SVal) -> bool {
+        match declared {
+            TypeAnn::Str => self.text_of(v).is_some(),
+            _ => kind_matches(declared, v),
+        }
+    }
+
+    /// A method of a text that is known not to fail, with what is known of its result;
+    /// `None` for any other.
+    fn text_method(
+        &mut self,
+        st: &mut State,
+        c: Var,
+        method: &str,
+        exprs: &[Expr],
+        args: &[SVal],
+    ) -> Option<SVal> {
+        let all_texts = args.iter().all(|a| self.text_of(a).is_some());
+        // A bound of a slice: a whole number, or left out.
+        let bounds = exprs
+            .iter()
+            .zip(args)
+            .all(|(e, v)| matches!(e, Expr::UnitLit(_)) || matches!(v, SVal::Int(_)));
+        match (method, args.len()) {
+            // `s[a..b]`: the ends are clamped to the text, so it cannot fail.
+            ("slice", 2) if bounds => Some(self.shorter_text(st, c)),
+            ("chars", 0) => {
+                let n = self.text_len(st, c);
+                let out = self.fresh_list(st, Elem::Any);
+                if let SVal::List { len, .. } = &out {
+                    if let Some(f) = Form::eq(len, &n) {
+                        st.pc.push(f);
+                    }
+                }
+                Some(out)
+            }
+            ("upper" | "lower", 0) => Some(self.fresh_text(st, None)),
+            ("trim", 0) => Some(self.shorter_text(st, c)),
+            ("contains" | "starts_with" | "ends_with", 1) if all_texts => {
+                Some(SVal::Bool(self.fresh_bool(st)))
+            }
+            _ => None,
+        }
+    }
+
     fn method(
         &mut self,
         target: &'p Expr,
@@ -5412,7 +5535,12 @@ impl<'p> Prover<'p> {
     ) -> SVal {
         let vals: Vec<SVal> = args.iter().map(|a| self.eval(a, st)).collect();
         let Expr::Var(name, _) = target else {
-            let _ = self.eval(target, st);
+            let t = self.eval(target, st);
+            if let Some(c) = self.text_of(&t) {
+                if let Some(v) = self.text_method(st, c, method, args, &vals) {
+                    return v;
+                }
+            }
             if !PURE_METHODS.contains(&method) {
                 if let Some(root) = root_name(target) {
                     self.changed(st, root);
@@ -5422,6 +5550,11 @@ impl<'p> Prover<'p> {
             return self.fresh_opaque();
         };
         let cur = st.vars.get(name).cloned();
+        if let Some(c) = cur.as_ref().and_then(|v| self.text_of(v)) {
+            if let Some(v) = self.text_method(st, c, method, args, &vals) {
+                return v;
+            }
+        }
         let Some(SVal::List { id, len, elem }) = cur else {
             if !PURE_METHODS.contains(&method) {
                 self.changed(st, name);
