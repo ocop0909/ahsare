@@ -160,7 +160,7 @@ pub(crate) struct ProvedLines {
     /// `invariant` lines that hold on the same condition, by source line.
     pub guarded_loops: HashSet<usize>,
     /// For each function with such lines, the parameters whose kinds are tested on entry
-    /// (`Int`, `Bool`, `List` or `List[Int]`).
+    /// (`Int`, `Bool`, `List`, `List[Int]` or `String`).
     pub guards: BTreeMap<String, Vec<(String, String)>>,
 }
 
@@ -543,7 +543,10 @@ pub(crate) fn proved_lines(program: &Program) -> ProvedLines {
                     .params
                     .iter()
                     .filter(|(_, kind)| {
-                        matches!(kind.as_str(), "Int" | "Bool" | "List" | "List[Int]")
+                        matches!(
+                            kind.as_str(),
+                            "Int" | "Bool" | "List" | "List[Int]" | "String"
+                        )
                     })
                     .cloned()
                     .collect();
@@ -1419,7 +1422,7 @@ fn summarise(
         }
         if unit.may_fail && lines.iter().any(|l| l.status == "open") {
             hints.push(
-                "`prove` follows whole numbers, conditions and the lengths and indexes of lists; a line about text, floats, maps or records stays open and is tested instead".to_string(),
+                "`prove` follows whole numbers, conditions and the lengths and indexes of lists and texts; a line about what a text holds, floats, maps or records stays open and is tested instead".to_string(),
             );
         }
     }

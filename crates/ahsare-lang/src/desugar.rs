@@ -290,6 +290,7 @@ fn trust_test(params: &[(String, String)], line: usize) -> Stmt {
         match kind.as_str() {
             "Int" => parts.push(is(var, "Int")),
             "Bool" => parts.push(is(var, "Bool")),
+            "String" => parts.push(is(var, "String")),
             "List" => parts.push(is(var, "List")),
             "List[Int]" => parts.push(Expr::Call {
                 name: stdlib::INT_LIST_FN.to_string(),

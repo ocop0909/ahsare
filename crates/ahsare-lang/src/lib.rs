@@ -132,6 +132,8 @@ mod jit_tests;
 #[cfg(test)]
 mod prove_fuzz_tests;
 #[cfg(test)]
+mod prove_text_fuzz_tests;
+#[cfg(test)]
 mod sharing_tests;
 
 #[cfg(test)]
@@ -194,6 +196,8 @@ mod v36_tests;
 mod v37_tests;
 #[cfg(test)]
 mod v38_tests;
+#[cfg(test)]
+mod v41_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

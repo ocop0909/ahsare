@@ -69,7 +69,7 @@ largest([3, 9, 4])
 | `function  FAILED  f: counterexample f(-4)` | The call was run and broke the line printed under it. | Run that call, fix the function (or the line, if the line was wrong), prove again. |
 | `function  open    f` with `open    ensures ...` | Neither proved nor broken; 300 test calls found nothing. | Read the `hint:` line under it. |
 | ``hint: the loop on line 5 changes `total` and has no `invariant` line`` | The line after the loop needs a fact about what the loop built. | Write that fact as an `invariant` line at the head of the loop body. |
-| ``hint: `prove` follows whole numbers, conditions and the lengths and indexes of lists`` | The line reads text, a Float, a map or a record. | Leave it: it is tested, not proved. |
+| ``hint: `prove` follows whole numbers, conditions and the lengths and indexes of lists and texts`` | The line reads what a text holds, a Float, a map or a record. | Leave it: it is tested, not proved. |
 | ``but no input meets the `requires` lines together`` | The `requires` lines contradict each other, so the proof is about no call at all. | Fix the `requires` lines. |
 
 `ahsare prove --json` gives the same as one record; the exit status is 0 exactly when nothing failed.
