@@ -1388,6 +1388,8 @@ impl AhsareInterpreter {
         let mut w = Self::empty(false);
         w.code = self.code.clone();
         w.vars = self.vars.clone();
+        w.names = self.names.clone();
+        w.ovr = self.ovr.clone();
         w.script = self.script.clone();
         w.secrets_seen = self.secrets_seen;
         w.jit_tick = self.jit_tick;
@@ -1470,7 +1472,8 @@ impl AhsareInterpreter {
                 "`__par_pre` takes 6 arguments".into(),
             ));
         };
-        let threads = if IN_PARALLEL.with(std::cell::Cell::get) {
+        // A traced run records every step on this thread, in order.
+        let threads = if IN_PARALLEL.with(std::cell::Cell::get) || self.trace_events.is_some() {
             1
         } else {
             par_threads()
@@ -1547,7 +1550,8 @@ impl AhsareInterpreter {
         let n = items.len();
         let mut out: Vec<Value> = Vec::with_capacity(n);
         let mut stack = vec![Value::Unit; STACK_SLOTS];
-        let threads = if IN_PARALLEL.with(std::cell::Cell::get) {
+        // A traced run records every step on this thread, in order.
+        let threads = if IN_PARALLEL.with(std::cell::Cell::get) || self.trace_events.is_some() {
             1
         } else {
             par_threads()

@@ -39,7 +39,7 @@ pub(crate) type Slot = u32;
 /// The numbers of script-level and global variable names. An interpreter keeps one table for
 /// its whole life, so a hot reload finds the values of the names it shares with the program
 /// before.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Names {
     ids: NameMap<u32>,
     names: Vec<Box<str>>,
