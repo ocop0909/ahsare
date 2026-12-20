@@ -510,7 +510,57 @@ pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
 
 /// Equality used by `in` / `.contains()`: numbers compare by value across Int and Float.
 fn loosely_equal(a: &Value, b: &Value) -> bool {
-    matches!(eval_cmp("==", a.clone(), b.clone()), Ok(Value::Bool(true)))
+    match (a, b) {
+        // The answers `eval_cmp` gives for these kinds, without copying either value.
+        (Value::Int(l), Value::Int(r)) => l == r,
+        (Value::Float(l), Value::Float(r)) => l == r,
+        (Value::Int(l), Value::Float(r)) => (*l as f64) == *r,
+        (Value::Float(l), Value::Int(r)) => *l == (*r as f64),
+        (Value::Bool(l), Value::Bool(r)) => l == r,
+        (Value::Str(l), Value::Str(r)) => l.cmp(r) == Ordering::Equal,
+        _ => matches!(eval_cmp("==", a.clone(), b.clone()), Ok(Value::Bool(true))),
+    }
+}
+
+/// The positions of the items of `items` loosely equal to `x`, in order, read where the list
+/// keeps them: a list of plain numbers is searched as numbers, never turned into values.
+fn loose_matches<'a>(items: &'a List, x: &'a Value) -> Box<dyn Iterator<Item = usize> + 'a> {
+    match (items.view(), x) {
+        (ListView::Int(v), Value::Int(n)) => {
+            Box::new(v.iter().enumerate().filter(move |(_, i)| *i == n).map(|(k, _)| k))
+        }
+        (ListView::Int(v), Value::Float(f)) => Box::new(
+            v.iter()
+                .enumerate()
+                .filter(move |(_, i)| (**i as f64) == *f)
+                .map(|(k, _)| k),
+        ),
+        (ListView::Float(v), Value::Float(f)) => {
+            Box::new(v.iter().enumerate().filter(move |(_, g)| *g == f).map(|(k, _)| k))
+        }
+        (ListView::Float(v), Value::Int(n)) => Box::new(
+            v.iter()
+                .enumerate()
+                .filter(move |(_, g)| **g == (*n as f64))
+                .map(|(k, _)| k),
+        ),
+        (ListView::Bool(v), Value::Bool(b)) => {
+            Box::new(v.iter().enumerate().filter(move |(_, c)| *c == b).map(|(k, _)| k))
+        }
+        (ListView::Any(v), _) => Box::new(
+            v.iter()
+                .enumerate()
+                .filter(move |(_, item)| loosely_equal(item, x))
+                .map(|(k, _)| k),
+        ),
+        _ => Box::new(
+            items
+                .iter()
+                .enumerate()
+                .filter(move |(_, item)| loosely_equal(item, x))
+                .map(|(k, _)| k),
+        ),
+    }
 }
 
 /// Sort class of a value: only values of one class may be ordered against each other at the top
@@ -1673,15 +1723,12 @@ pub(crate) fn call_method(
         (Value::List(items), "contains") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            Value::Bool(items.iter().any(|item| loosely_equal(&item, &args[0])))
+            Value::Bool(loose_matches(items, &args[0]).next().is_some())
         }
         (Value::List(items), "count") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            let n = items
-                .iter()
-                .filter(|item| loosely_equal(item, &args[0]))
-                .count();
+            let n = loose_matches(items, &args[0]).count();
             Value::Int(n as i64)
         }
         (Value::Str(s), "count") => {
@@ -1711,7 +1758,7 @@ pub(crate) fn call_method(
         (Value::List(items), "index") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            let pos = items.iter().position(|item| loosely_equal(&item, &args[0]));
+            let pos = loose_matches(items, &args[0]).next();
             Value::Int(pos.map_or(-1, |p| p as i64))
         }
         (Value::Str(s), "lines") => {
@@ -2015,9 +2062,8 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
                     "Cannot search a list that contains secret values".into(),
                 ));
             }
-            let pos = items
-                .iter()
-                .position(|item| loosely_equal(&item, &args[0]))
+            let pos = loose_matches(items, &args[0])
+                .next()
                 .ok_or_else(|| err("`.remove()`: value not found in list"))?;
             items.items_mut().remove(pos);
             Ok(Value::Unit)
