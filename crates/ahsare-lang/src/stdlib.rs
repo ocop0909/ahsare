@@ -1796,6 +1796,11 @@ pub(crate) fn sequence_arith(
             out.extend_from(r.items());
             Ok(Value::List(List::from_items(out)))
         })()),
+        // In a program read by Python's rules a list is also a set: `a - b` takes out what
+        // `b` has (docs/DESIGN_V33.md).
+        ("-", Value::List(l), Value::List(r)) if crate::dict::python_rules_running() => {
+            Some(Ok(crate::pyrt::set_difference(l, r)))
+        }
         // Elementwise: `[1, 2] * [3, 4]` is `[3, 8]` (`+` on lists stays concatenation).
         ("-" | "*" | "/" | "%", Value::List(l), Value::List(r)) => Some((|| {
             if l.len() != r.len() {

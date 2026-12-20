@@ -29,6 +29,10 @@ pub(crate) struct Signature {
     pub defaults: Vec<Option<Expr>>,
     /// Declared with `def`: a line that only calls it shows nothing.
     pub python: bool,
+    /// `*name`: the parameter that takes the arguments past the others, as a list.
+    pub rest: Option<String>,
+    /// `**name`: the parameter that takes the named arguments no other takes, as a map.
+    pub kw: Option<String>,
 }
 
 /// A named argument until its call is resolved: `__named("name", value)`.
@@ -106,6 +110,30 @@ fn __py_list(x):
     if t == "Map":
         return x.keys
     return [v for v in x]
+
+fn __py_bytes(x):
+    if type(x) == "Int":
+        return [0] * x
+    return [v for v in __py_list(x)]
+
+fn __py_kwrest(m, taken):
+    out = {}
+    for k, v in m:
+        if not (k in taken):
+            out[k] = v
+    return out
+
+fn __py_zip_all(lists):
+    out = []
+    if len(lists) == 0:
+        return out
+    seqs = [__py_list(l) for l in lists]
+    n = min([len(l) for l in seqs])
+    i = 0
+    while i < n:
+        out.push([l[i] for l in seqs])
+        i += 1
+    return out
 
 fn __py_unique(xs):
     out = []
@@ -280,7 +308,7 @@ fn __py_kind(err, table):
         return "PermissionError"
     if t.contains("Unit value") or t.contains("Cannot apply") or t.contains("value of type") or t.contains(" of a "):
         return "TypeError"
-    if t.contains("Cannot convert") or t.contains("is not a character"):
+    if t.contains("Cannot convert") or t.contains("is not a character") or t.contains("extended slice") or t.contains("step cannot be 0"):
         return "ValueError"
     if t.contains("has no method") or t.contains("has no field"):
         return "AttributeError"
@@ -411,6 +439,94 @@ fn as_named(e: &Expr) -> Option<(&str, &Expr)> {
         },
         _ => None,
     }
+}
+
+/// `*xs` in a call until the call is resolved: `__spread(xs)`; `**m` is `__spread_kw(m)`.
+pub(crate) const SPREAD: &str = "__spread";
+pub(crate) const SPREAD_KW: &str = "__spread_kw";
+/// `__py_apply_all(f, args, named)`: the call of the function value `f` with a list of
+/// arguments and a map of named ones (docs/DESIGN_V33.md).
+pub(crate) const APPLY_ALL: &str = "__py_apply_all";
+
+/// `*value` (or `**value`) as an argument of a call.
+pub(crate) fn spread(value: Expr, named: bool, line: usize) -> Expr {
+    call(if named { SPREAD_KW } else { SPREAD }, vec![value], line)
+}
+
+/// The value after `*` (`false`) or `**` (`true`).
+pub(crate) fn as_spread(e: &Expr) -> Option<(&Expr, bool)> {
+    match e {
+        Expr::Call { name, args, .. }
+            if args.len() == 1 && (name == SPREAD || name == SPREAD_KW) =>
+        {
+            Some((&args[0], name == SPREAD_KW))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a call has an argument written with `*` or `**`.
+pub(crate) fn has_spread(args: &[Expr]) -> bool {
+    args.iter().any(|a| as_spread(a).is_some())
+}
+
+/// A value that can be read twice without doing anything twice.
+fn plain_place(e: &Expr) -> bool {
+    match e {
+        Expr::Var(..) | Expr::IntLit(..) | Expr::StrLit(..) => true,
+        Expr::FieldAccess { target, .. } => plain_place(target),
+        Expr::Index { target, index, .. } => plain_place(target) && plain_place(index),
+        _ => false,
+    }
+}
+
+/// The arguments without a name as one list (`*xs` spread into it) and the named ones as
+/// one map (`**m` merged into it).
+pub(crate) fn gather(args: Vec<Expr>, line: usize) -> (Expr, Expr) {
+    let mut pieces: Vec<Expr> = Vec::new();
+    let mut run: Vec<Expr> = Vec::new();
+    let mut pairs: Vec<(Expr, Expr)> = Vec::new();
+    let mut maps: Vec<Expr> = Vec::new();
+    for arg in args {
+        if let Some((key, value)) = as_named(&arg) {
+            pairs.push((Expr::StrLit(key.into(), line), value.clone()));
+            continue;
+        }
+        match as_spread(&arg) {
+            Some((value, false)) => {
+                if !run.is_empty() {
+                    pieces.push(Expr::ListLit(std::mem::take(&mut run), line));
+                }
+                pieces.push(list_of(value.clone(), line));
+            }
+            Some((value, true)) => maps.push(value.clone()),
+            None => run.push(arg),
+        }
+    }
+    if !run.is_empty() || pieces.is_empty() {
+        pieces.push(Expr::ListLit(run, line));
+    }
+    let list = join_all(pieces, line, |a, b| Expr::Binary {
+        op: BinOp::Add,
+        left: Box::new(a),
+        right: Box::new(b),
+        line,
+    });
+    let mut named = vec![Expr::MapLit(pairs, line)];
+    named.extend(maps);
+    let named = join_all(named, line, |a, b| call(pyrt::BOR_FN, vec![a, b], line));
+    (list, named)
+}
+
+fn join_all(items: Vec<Expr>, line: usize, mut join: impl FnMut(Expr, Expr) -> Expr) -> Expr {
+    let mut it = items.into_iter();
+    let first = it.next().unwrap_or(Expr::ListLit(Vec::new(), line));
+    // `[] + xs`: the empty list in front adds nothing but a copy.
+    it.fold(first, |acc, x| match acc {
+        Expr::ListLit(ref v, _) if v.is_empty() => x,
+        Expr::MapLit(ref v, _) if v.is_empty() => join(acc, x),
+        _ => join(acc, x),
+    })
 }
 
 /// The parameters and the value of a `lambda`, for the pass that makes it a function.
@@ -630,6 +746,18 @@ impl Rewriter<'_> {
 
     /// Resolves the named arguments and the defaults of a call of the program's own function.
     fn bind(sig: &Signature, args: &mut Vec<Expr>, line: usize) -> Result<(), LangError> {
+        if sig.rest.is_some() || sig.kw.is_some() || has_spread(args) {
+            return match Self::bind_starred(sig, args, line)? {
+                None => Ok(()),
+                Some(_) => parse_error(
+                    line,
+                    format!(
+                        "In the call of `{}` the list after `*` (or the map after `**`) must be a name: give it a name on the line before",
+                        sig.name
+                    ),
+                ),
+            };
+        }
         let has_named = args.iter().any(|a| as_named(a).is_some());
         if !has_named && args.len() >= sig.params.len() {
             return Ok(());
@@ -723,6 +851,180 @@ impl Rewriter<'_> {
             }
         }
         Ok(())
+    }
+
+    /// [`Self::bind`] for a function with `*rest` or `**named` or a call with `*xs` or
+    /// `**m` (docs/DESIGN_V33.md). `Some` gives the call through the function's value when
+    /// a spread list cannot be read in place.
+    fn bind_starred(
+        sig: &Signature,
+        args: &mut Vec<Expr>,
+        line: usize,
+    ) -> Result<Option<Expr>, LangError> {
+        let is_star = |p: &String| Some(p) == sig.rest.as_ref() || Some(p) == sig.kw.as_ref();
+        let rest_at = sig
+            .rest
+            .as_ref()
+            .and_then(|r| sig.params.iter().position(|p| p == r));
+        let kw_at = sig
+            .kw
+            .as_ref()
+            .and_then(|r| sig.params.iter().position(|p| p == r));
+        let positional: Vec<usize> = (0..sig.params.len())
+            .filter(|&i| !is_star(&sig.params[i]) && rest_at.is_none_or(|r| i < r))
+            .collect();
+        let through_value = |args: &Vec<Expr>| {
+            let (list, named) = gather(args.clone(), line);
+            Ok(Some(call(
+                APPLY_ALL,
+                vec![Expr::Var(sig.name.clone(), line), list, named],
+                line,
+            )))
+        };
+        let too_many = || {
+            parse_error(
+                line,
+                format!(
+                    "Function `{}` takes {} argument(s) without a name",
+                    sig.name,
+                    positional.len()
+                ),
+            )
+        };
+        let mut slots: Vec<Option<Expr>> = vec![None; sig.params.len()];
+        let mut rest_items: Vec<Expr> = Vec::new();
+        let unnamed: Vec<&Expr> = args
+            .iter()
+            .filter(|a| as_named(a).is_none() && !matches!(as_spread(a), Some((_, true))))
+            .collect();
+        let mut next = 0;
+        for (i, arg) in unnamed.iter().enumerate() {
+            match as_spread(arg) {
+                Some((value, _)) => {
+                    if next >= positional.len() {
+                        if sig.rest.is_none() {
+                            return too_many();
+                        }
+                        rest_items.push((*arg).clone());
+                        continue;
+                    }
+                    if !plain_place(value) {
+                        return through_value(args);
+                    }
+                    let later = &unnamed[i + 1..];
+                    let count = if sig.rest.is_some() {
+                        positional.len() - next
+                    } else {
+                        if has_spread(&later.iter().map(|a| (*a).clone()).collect::<Vec<_>>()) {
+                            return through_value(args);
+                        }
+                        (positional.len() - next).saturating_sub(later.len())
+                    };
+                    for k in 0..count {
+                        slots[positional[next]] = Some(Expr::Index {
+                            target: Box::new(value.clone()),
+                            index: Box::new(Expr::IntLit(k as i64, line)),
+                            line,
+                        });
+                        next += 1;
+                    }
+                    if sig.rest.is_some() {
+                        let tail = Expr::MethodCall {
+                            target: Box::new(value.clone()),
+                            method: "slice".to_string(),
+                            args: vec![Expr::IntLit(count as i64, line), Expr::UnitLit(line)],
+                            line,
+                        };
+                        rest_items.push(spread(tail, false, line));
+                    }
+                }
+                None => {
+                    if next < positional.len() {
+                        slots[positional[next]] = Some((*arg).clone());
+                        next += 1;
+                    } else if sig.rest.is_some() {
+                        rest_items.push((*arg).clone());
+                    } else {
+                        return too_many();
+                    }
+                }
+            }
+        }
+        let mut extra: Vec<Expr> = Vec::new();
+        let mut kw_maps: Vec<&Expr> = Vec::new();
+        for arg in args.iter() {
+            if let Some((key, value)) = as_named(arg) {
+                match sig.params.iter().position(|p| p == key && !is_star(p)) {
+                    Some(at) if slots[at].is_some() => {
+                        return parse_error(
+                            line,
+                            format!("The call of `{}` gives `{key}` twice", sig.name),
+                        )
+                    }
+                    Some(at) => slots[at] = Some(value.clone()),
+                    None if sig.kw.is_some() => extra.push(arg.clone()),
+                    None => {
+                        return parse_error(
+                            line,
+                            format!("Function `{}` has no parameter `{key}`", sig.name),
+                        )
+                    }
+                }
+            } else if let Some((value, true)) = as_spread(arg) {
+                kw_maps.push(value);
+            }
+        }
+        if kw_maps.len() > 1 || kw_maps.iter().any(|m| !plain_place(m)) {
+            return through_value(args);
+        }
+        let mut fixed_names: Vec<Expr> = Vec::new();
+        for (at, slot) in slots.iter_mut().enumerate() {
+            let p = &sig.params[at];
+            if is_star(p) {
+                continue;
+            }
+            fixed_names.push(Expr::StrLit(p.as_str().into(), line));
+            if slot.is_some() {
+                continue;
+            }
+            *slot = match (kw_maps.first(), &sig.defaults.get(at).cloned().flatten()) {
+                (Some(m), Some(default)) => Some(Expr::MethodCall {
+                    target: Box::new((*m).clone()),
+                    method: "get".to_string(),
+                    args: vec![Expr::StrLit(p.as_str().into(), line), default.clone()],
+                    line,
+                }),
+                (Some(m), None) => Some(Expr::Index {
+                    target: Box::new((*m).clone()),
+                    index: Box::new(Expr::StrLit(p.as_str().into(), line)),
+                    line,
+                }),
+                (None, Some(default)) => Some(default.clone()),
+                (None, None) => {
+                    return parse_error(line, format!("The call of `{}` gives no `{p}`", sig.name))
+                }
+            };
+        }
+        if let Some(at) = rest_at {
+            slots[at] = Some(gather(rest_items, line).0);
+        }
+        if let Some(at) = kw_at {
+            let mut named = gather(extra, line).1;
+            if let Some(m) = kw_maps.first() {
+                let left = call(
+                    "__py_kwrest",
+                    vec![(*m).clone(), Expr::ListLit(fixed_names, line)],
+                    line,
+                );
+                named = match named {
+                    Expr::MapLit(ref v, _) if v.is_empty() => left,
+                    other => call(pyrt::BOR_FN, vec![left, other], line),
+                };
+            }
+            slots[at] = Some(named);
+        }
+        *args = slots.into_iter().flatten().collect();
+        Ok(None)
     }
 
     /// A method Ahsare has no method for, as a call of the helper that does it: files,
@@ -852,11 +1154,31 @@ impl Rewriter<'_> {
             }
         }
         match e {
-            Expr::Call { name, .. } if name == NAMED || name == LAMBDA => Ok(()),
+            Expr::Call { name, .. }
+                if name == NAMED || name == LAMBDA || name == SPREAD || name == SPREAD_KW =>
+            {
+                Ok(())
+            }
             Expr::Call { name, args, line } => {
                 let line = *line;
                 if let Some(sig) = self.user.get(name.as_str()) {
+                    if sig.rest.is_some() || sig.kw.is_some() || has_spread(args) {
+                        if let Some(through) = Self::bind_starred(sig, args, line)? {
+                            *e = through;
+                        }
+                        return Ok(());
+                    }
                     return Self::bind(sig, args, line);
+                }
+                // `zip(*rows)`, `max(*xs)`: the spread list is what they take.
+                if has_spread(args) && matches!(name.as_str(), "zip" | "max" | "min") {
+                    let (list, _) = gather(std::mem::take(args), line);
+                    *e = if name == "zip" {
+                        call("__py_zip_all", vec![list], line)
+                    } else {
+                        call(name, vec![list], line)
+                    };
+                    return Ok(());
                 }
                 if name == FLOOR_DIV_FN && args.len() == 2 {
                     if let Some(fast) = habit_lift::floor_div(&args[0], &args[1], line) {
@@ -946,6 +1268,13 @@ impl Rewriter<'_> {
                         Some(list_of(value.clone(), line))
                     }
                     ("list" | "tuple" | "set", []) if named.is_empty() => {
+                        Some(Expr::ListLit(Vec::new(), line))
+                    }
+                    // `bytearray(n)`, `bytes(xs)`: lists of small numbers.
+                    ("bytearray" | "bytes", [value]) if named.is_empty() => {
+                        Some(call("__py_bytes", vec![value.clone()], line))
+                    }
+                    ("bytearray" | "bytes", []) if named.is_empty() => {
                         Some(Expr::ListLit(Vec::new(), line))
                     }
                     ("set", [value]) if named.is_empty() => {
@@ -1064,7 +1393,12 @@ impl Rewriter<'_> {
                     *e = new;
                     return Ok(());
                 }
-                if let Some((key, _)) = named.first() {
+                let built_in = crate::stdlib::is_stdlib_function(name)
+                    || crate::resolve::is_interp_builtin(name)
+                    || pyrt::is_builtin(name)
+                    || matches!(name.as_str(), "fmt" | "print");
+                // A function value given named arguments: settled with its value, later.
+                if let (Some((key, _)), true) = (named.first(), built_in) {
                     return parse_error(line, format!("`{name}` takes no argument named `{key}`"));
                 }
                 Ok(())
@@ -1476,6 +1810,31 @@ pub(crate) fn finish(
         program.functions.push(f);
     }
     habit_lift::lift_values(program, sigs, &classes, candidates, lifts)?;
+    // A named or spread argument nothing took.
+    let mut left: Option<LangError> = None;
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        if left.is_some() {
+            return;
+        }
+        if let Expr::Call { name, args, line } = e {
+            if let Some((key, _)) = args.iter().find_map(as_named) {
+                left = Some(LangError::ParseError {
+                    line: *line,
+                    msg: format!("`{name}` takes no argument named `{key}`"),
+                });
+            } else if has_spread(args) {
+                left = Some(LangError::ParseError {
+                    line: *line,
+                    msg: format!(
+                        "`*` and `**` before an argument work in a call of a function of the program, of a function value, of `print`, `zip`, `max` and `min`; not in a call of `{name}`"
+                    ),
+                });
+            }
+        }
+    });
+    if let Some(err) = left {
+        return Err(err);
+    }
     {
         let python: HashSet<&str> = sigs
             .iter()

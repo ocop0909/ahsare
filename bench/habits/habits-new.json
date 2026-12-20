@@ -1,8 +1,8 @@
 {
  "count": {
-  "same": 179,
+  "same": 187,
   "different": 1,
-  "error": 6
+  "error": 1
  },
  "rows": [
   {
@@ -77,8 +77,8 @@
   },
   {
    "program": "closure_counter",
-   "result": "error",
-   "note": "error: `nonlocal` is not there: a function inside a function reads the outer one's names and changes its lists and maps, but cannot set its names. Keep the value in a list or a map of the outer function (`state = {\"count\": 0}`), or return the new value. Hint: a function already sees the script's names; `total += x` updates one, and a name declared with `var` at the top can be assigned"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "comprehensions",
@@ -172,8 +172,8 @@
   },
   {
    "program": "dict_merge",
-   "result": "error",
-   "note": "error: Unexpected `|` (use `or` / `veya` or `||`)"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "dict_of_lists",
@@ -506,6 +506,11 @@
    "note": ""
   },
   {
+   "program": "nonlocal_total",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "open_append",
    "result": "same",
    "note": ""
@@ -652,8 +657,8 @@
   },
   {
    "program": "set_ops",
-   "result": "error",
-   "note": "error: Unexpected `|` (use `or` / `veya` or `||`)"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "set_update_discard",
@@ -682,6 +687,11 @@
   },
   {
    "program": "single_quotes",
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "slice_assign",
    "result": "same",
    "note": ""
   },
@@ -742,13 +752,18 @@
   },
   {
    "program": "star_args",
-   "result": "error",
-   "note": "error: Expected parameter identifier, found Star"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "star_call",
-   "result": "error",
-   "note": "error: Unexpected token in expression: Star"
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "star_wrapper",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "stdin_lines",

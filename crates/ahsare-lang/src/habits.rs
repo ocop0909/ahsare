@@ -773,6 +773,51 @@ fn except_kinds(tokens: &[Token], at: usize, colon: usize) -> Option<(String, Op
     Some((kinds, bound))
 }
 
+/// `s |= t`, `s &= t`, `s ^= t` as `s = s | (t)` (docs/DESIGN_V33.md).
+fn bit_assignments(tokens: &[Token]) -> Option<Vec<Token>> {
+    let is_op = |t: &Token| {
+        matches!(&t.kind, TokenKind::Ident(w) if w == crate::lexer::BAR_MARK
+            || w == crate::lexer::AMP_MARK
+            || w == crate::lexer::CARET_MARK)
+    };
+    let found = tokens
+        .windows(2)
+        .any(|w| is_op(&w[0]) && matches!(w[1].kind, TokenKind::Eq));
+    if !found {
+        return None;
+    }
+    let mut out = Vec::with_capacity(tokens.len() + 8);
+    let mut i = 0;
+    while i < tokens.len() {
+        if starts_line(tokens, i)
+            && !matches!(
+                tokens[i].kind,
+                TokenKind::Indent | TokenKind::Dedent | TokenKind::Newline
+            )
+        {
+            let end = line_end(tokens, i);
+            let at = (i..end.saturating_sub(1))
+                .find(|k| is_op(&tokens[*k]) && matches!(tokens[k + 1].kind, TokenKind::Eq));
+            if let Some(at) = at {
+                let line = tokens[at].line;
+                let target = &tokens[i..at];
+                out.extend_from_slice(target);
+                out.push(tok(TokenKind::Eq, line));
+                out.extend_from_slice(target);
+                out.push(tokens[at].clone());
+                out.push(tok(TokenKind::LParen, line));
+                out.extend_from_slice(&tokens[at + 2..end]);
+                out.push(tok(TokenKind::RParen, line));
+                i = end;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    Some(out)
+}
+
 pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Vec<Token> {
     // A program that uses none of the words and marks is returned as it is.
     let trigger = |t: &Token| match &t.kind {
@@ -798,6 +843,9 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
                 | "raise"
                 | "global"
                 | FLOOR_DIV
+                | crate::lexer::BAR_MARK
+                | crate::lexer::AMP_MARK
+                | crate::lexer::CARET_MARK
         ),
         TokenKind::Str(_) | TokenKind::StarStar | TokenKind::Colon | TokenKind::Arrow => true,
         _ => false,
@@ -805,6 +853,14 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
     if !tokens.iter().any(trigger) {
         return tokens.to_vec();
     }
+    let bits;
+    let tokens = match bit_assignments(tokens) {
+        Some(changed) => {
+            bits = changed;
+            &bits[..]
+        }
+        None => tokens,
+    };
     let uncaused;
     let tokens = match without_raise_causes(tokens) {
         Some(changed) => {

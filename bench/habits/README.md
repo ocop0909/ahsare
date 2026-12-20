@@ -33,7 +33,8 @@ nested `def`, tuple keys):
 | twenty-sixth round, kinds of error, 178 programs ([docs/DESIGN_V26.md](../../docs/DESIGN_V26.md)) | 166 | 2 | 10 |
 | twenty-eighth round, two names for one object, 181 programs ([docs/DESIGN_V28.md](../../docs/DESIGN_V28.md)) | 170 | 1 | 10 |
 | thirtieth round, number and tuple keys, `defaultdict`, `Counter`, 184 programs ([docs/DESIGN_V30.md](../../docs/DESIGN_V30.md)) | 177 | 1 | 6 |
-| thirty-first round, maps walked in insertion order in a `.py` file, 186 programs (`habits-new.json`; [docs/DESIGN_V31.md](../../docs/DESIGN_V31.md)) | 179 | 1 | 6 |
+| thirty-first round, maps walked in insertion order in a `.py` file, 186 programs ([docs/DESIGN_V31.md](../../docs/DESIGN_V31.md)) | 179 | 1 | 6 |
+| thirty-third round, set and bit operators, `*args`, `nonlocal`, slice assignment, 189 programs (`habits-new.json`; [docs/DESIGN_V33.md](../../docs/DESIGN_V33.md)) | 187 | 1 | 1 |
 
 One still prints something else: `{:.1f}` rounds the written decimal at a half; it is in
 the suite on purpose. The 10 that stop name what is not taken: `*args` (2), Int

@@ -33,7 +33,7 @@ Python's spellings run as written: `def`, `True` / `False` / `None`, `range(n)`,
 | `a or b` gives `a` or `b` | `true` or `false`: write `a if a else b` |
 | a dict keeps the order of insertion | a map is walked in the order of its keys |
 | `a = box.items[0]`, then `a.n += 1` changes the box | `a` is a copy: change it where it is, `box.items[0].n += 1` |
-| `nonlocal`, `*args`, `yield`, `re` | not there |
+| `yield`, `re`, decorators other than `@dataclass` | not there |
 
 A function changes the list, map or record it is given. `ahsare prove` reads functions written with `fn` or `def` alike.
 
