@@ -70,6 +70,8 @@ Half the time of a proof went to allocating and freeing memory: the Omega step c
 - The first run of the trial program (its proofs included) takes 0.65 s instead of 1.36 s.
 - The prover fuzz tests at 600 programs take 160 s instead of 257 s.
 
+A second pass on the same idea: the last case of a split takes the constraints instead of a copy, an equality is normalised in place, the variables and models of the solver are kept in maps with a plain hasher (the standard one resists chosen keys and cost more than the lookups), and the uses of each variable in an elimination are counted in such a map instead of sorting every term (ties go to the lowest variable, as before). Instructions of the trial program's first run fall from 7.37 to 6.26 billion; it takes 0.57 s instead of 0.65 s; the 21 files take 5.75 s instead of 6.47 s, with byte-for-byte the same reports; the fuzz tests take about 140 s.
+
 ## Later in the round: the error report points to `ahsare prove`
 
 In the trial the Ahsare session saw a broken `invariant` line on its first run and fixed the faults by reading and by a comparer it wrote; it never ran `ahsare prove`, which names a breaking call for four of the five faults at once. The report of a broken `requires`, `ensures`, `invariant` or `decreases` line now ends with `also: \`ahsare prove\` on this file checks the lines of every function at once and prints the smallest call that breaks each one`. The `here:` line of such a report showed some names twice and the variable of a comprehension on the line as `()`; each name is shown once now, and the variable of a comprehension is left out. Tests in `v37_tests.rs`.

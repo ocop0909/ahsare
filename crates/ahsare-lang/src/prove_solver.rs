@@ -119,7 +119,7 @@ impl Lin {
     }
 
     /// The value under `model`; a variable the model does not name counts as 0.
-    pub fn eval(&self, model: &HashMap<Var, i128>) -> Option<i128> {
+    pub fn eval(&self, model: &Model) -> Option<i128> {
         let mut sum = self.k;
         for &(v, c) in &self.terms {
             sum = sum.checked_add(c.checked_mul(model.get(&v).copied().unwrap_or(0))?)?;
@@ -255,7 +255,7 @@ impl Form {
     }
 
     /// Whether the formula holds under `model` (`None`: a number left `i128`).
-    pub fn holds(&self, model: &HashMap<Var, i128>) -> Option<bool> {
+    pub fn holds(&self, model: &Model) -> Option<bool> {
         Some(match self {
             Form::True => true,
             Form::False => false,
@@ -298,7 +298,7 @@ pub(crate) enum Sat {
     /// No whole numbers make every formula true.
     Unsat,
     /// These do (a variable that is not named may be 0).
-    Sat(HashMap<Var, i128>),
+    Sat(Model),
     /// Not settled within the budget, or a number left the range.
     Unknown,
 }
@@ -330,13 +330,44 @@ fn ceil_div(a: i128, b: i128) -> i128 {
     -floor_div(-a, b)
 }
 
+/// A hasher for the solver's variables: small whole numbers it looks up millions of times,
+/// where the standard hasher, made to resist chosen keys, costs more than the lookup.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct VarHasher(u64);
+
+impl std::hash::Hasher for VarHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+/// A map keyed by the solver's variables.
+pub(crate) type VarMap<V> = HashMap<Var, V, std::hash::BuildHasherDefault<VarHasher>>;
+
+/// Values of variables that satisfy a question.
+pub(crate) type Model = VarMap<i128>;
+
 /// What is left of the budget; every case split and every elimination takes one.
 struct Work {
     left: u64,
     /// How far each unknown is from the question (the last formula given): 0 for the
     /// unknowns the question names, 1 for those that share a formula with one of them, and
     /// so on. An `or` near the question is opened before one far from it.
-    rank: HashMap<Var, u32>,
+    rank: VarMap<u32>,
 }
 
 impl Work {
@@ -439,8 +470,8 @@ fn two_valued(forms: &[Form]) -> Vec<Form> {
 }
 
 /// How far every unknown is from the last formula of `forms`, counted in formulas.
-fn ranks(forms: &[Form]) -> HashMap<Var, u32> {
-    let mut rank: HashMap<Var, u32> = HashMap::new();
+fn ranks(forms: &[Form]) -> VarMap<u32> {
+    let mut rank: VarMap<u32> = VarMap::default();
     let Some((question, rest)) = forms.split_last() else {
         return rank;
     };
@@ -610,12 +641,22 @@ fn split(pending: Vec<Form>, mut cons: Vec<Con>, mut nes: Vec<Lin>, work: &mut W
             .map_or(0, |(i, _)| i)
     });
     let chosen = ors.swap_remove(pick);
-    let rest: Vec<Form> = ors.into_iter().map(Form::Or).collect();
+    let mut rest: Vec<Form> = ors.into_iter().map(Form::Or).collect();
     let mut unknown = false;
-    for case in chosen {
-        let mut next = rest.clone();
+    let cases = chosen.len();
+    for (i, case) in chosen.into_iter().enumerate() {
+        // The last case takes what is left as it is; the others take copies.
+        let (mut next, these, others) = if i + 1 == cases {
+            (
+                std::mem::take(&mut rest),
+                std::mem::take(&mut cons),
+                std::mem::take(&mut nes),
+            )
+        } else {
+            (rest.clone(), cons.clone(), nes.clone())
+        };
         next.push(case);
-        match split(next, cons.clone(), nes.clone(), work) {
+        match split(next, these, others, work) {
             Sat::Sat(model) => return Sat::Sat(model),
             Sat::Unknown => unknown = true,
             Sat::Unsat => {}
@@ -722,18 +763,21 @@ fn leaf(cons: &[Con], nes: &[Lin], work: &mut Work) -> Sat {
 }
 
 /// Divides an equality by the gcd of its coefficients. `None`: it has no solution.
-fn normal_eq(lin: &Lin) -> Option<Lin> {
+fn normal_eq(mut lin: Lin) -> Option<Lin> {
     let g = lin.terms.iter().fold(0, |g, t| gcd(g, t.1));
     if g == 0 {
-        return (lin.k == 0).then(|| lin.clone());
+        return (lin.k == 0).then_some(lin);
     }
     if lin.k % g != 0 {
         return None;
     }
-    Some(Lin {
-        terms: lin.terms.iter().map(|&(v, c)| (v, c / g)).collect(),
-        k: lin.k / g,
-    })
+    if g > 1 {
+        for t in &mut lin.terms {
+            t.1 /= g;
+        }
+        lin.k /= g;
+    }
+    Some(lin)
 }
 
 /// Divides `lin <= 0` by the gcd of its coefficients and rounds the constant, which is exact
@@ -777,7 +821,7 @@ fn lia(cons: &[Con], work: &mut Work, depth: u32) -> Sat {
     // from the last to the first.
     let mut substs: Vec<(Var, Lin)> = Vec::new();
     while let Some(eq) = eqs.pop() {
-        let Some(mut eq) = normal_eq(&eq) else {
+        let Some(mut eq) = normal_eq(eq) else {
             return Sat::Unsat;
         };
         loop {
@@ -840,7 +884,7 @@ fn lia(cons: &[Con], work: &mut Work, depth: u32) -> Sat {
                 return Sat::Unknown;
             };
             substs.push((x, by));
-            let Some(next) = normal_eq(&next) else {
+            let Some(next) = normal_eq(next) else {
                 return Sat::Unsat;
             };
             eq = next;
@@ -887,7 +931,7 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
         }
     }
     if ineqs.is_empty() {
-        return Sat::Sat(HashMap::new());
+        return Sat::Sat(Model::default());
     }
     // An elimination costs what it reads; a system that has grown this large is given up.
     if ineqs.len() > 600 || !work.spend(ineqs.len() as u64) {
@@ -903,31 +947,22 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
         lower_unit: bool,
         seen: bool,
     }
-    let mut seen: Vec<(Var, i128)> = Vec::new();
+    let mut order: VarMap<Use> = VarMap::default();
     for lin in &ineqs {
-        seen.extend(lin.terms.iter().copied());
-    }
-    seen.sort_unstable_by_key(|t| t.0);
-    let mut order: Vec<(Var, Use)> = Vec::new();
-    for (v, c) in seen {
-        if order.last().map(|o| o.0) != Some(v) {
-            order.push((
-                v,
-                Use {
-                    upper_unit: true,
-                    lower_unit: true,
-                    ..Use::default()
-                },
-            ));
-        }
-        let u = &mut order.last_mut().expect("just pushed").1;
-        u.seen = true;
-        if c > 0 {
-            u.uppers += 1;
-            u.upper_unit &= c == 1;
-        } else {
-            u.lowers += 1;
-            u.lower_unit &= c == -1;
+        for &(v, c) in &lin.terms {
+            let u = order.entry(v).or_insert(Use {
+                upper_unit: true,
+                lower_unit: true,
+                ..Use::default()
+            });
+            u.seen = true;
+            if c > 0 {
+                u.uppers += 1;
+                u.upper_unit &= c == 1;
+            } else {
+                u.lowers += 1;
+                u.lower_unit &= c == -1;
+            }
         }
     }
     let key = |u: &Use| {
@@ -935,8 +970,10 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
         let exact = u.upper_unit || u.lower_unit;
         (u8::from(!one_sided), u8::from(!exact), u.uppers * u.lowers)
     };
-    let Some((x, usage)) = order.into_iter().min_by_key(|(_, u)| key(u)) else {
-        return Sat::Sat(HashMap::new());
+    // The cheapest; among equals the lowest variable, so the choice does not depend on the
+    // map's order.
+    let Some((x, usage)) = order.into_iter().min_by_key(|(v, u)| (key(u), *v)) else {
+        return Sat::Sat(Model::default());
     };
     let exact = usage.upper_unit || usage.lower_unit;
     // An inexact elimination may need the constraints as they are, for its splinters.
@@ -960,7 +997,7 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
         }
     }
     // A value of `x` within its bounds, once the other variables have values.
-    let place = |model: &mut HashMap<Var, i128>| -> bool {
+    let place = |model: &mut Model| -> bool {
         let mut lo: Option<i128> = None;
         let mut hi: Option<i128> = None;
         for (b, m) in &lowers {
@@ -1218,7 +1255,7 @@ mod tests {
             let width = (hi - lo + 1) as u64;
             let total = width.pow(vars);
             for code in 0..total {
-                let mut model = HashMap::new();
+                let mut model = Model::default();
                 let mut rest = code;
                 for v in 0..vars {
                     model.insert(v, lo + (rest % width) as i128);
@@ -1269,7 +1306,7 @@ mod tests {
                 Sat::Unsat => {
                     let width = 25u64;
                     for code in 0..width.pow(vars) {
-                        let mut model = HashMap::new();
+                        let mut model = Model::default();
                         let mut rest = code;
                         for v in 0..vars {
                             model.insert(v, -12 + (rest % width) as i128);
