@@ -36,9 +36,13 @@ pub(crate) const JSON_FN: &str = "__py_json";
 /// `__py_order()`: from here the program's maps are walked in the order their keys came in,
 /// as Python's are (docs/DESIGN_V31.md). The first line of a program read by Python's rules.
 pub(crate) const ORDER_FN: &str = "__py_order";
-/// `a | b`, `a & b`, `a ^ b` (docs/DESIGN_V32.md): sets (lists of distinct values), maps
+/// `a | b`, `a & b`, `a ^ b` (docs/DESIGN_V33.md): sets (lists of distinct values), maps
 /// (`|` merges) and whole numbers (their bits).
 pub(crate) const BOR_FN: &str = "__py_bor";
+/// `xs[a:b] = ys` (docs/DESIGN_V33.md): the list with that part replaced.
+pub(crate) const SETSLICE_FN: &str = "__py_setslice";
+/// `xs[a:b:step] = ys`: the list with the elements at those places replaced.
+pub(crate) const SETSTEP_FN: &str = "__py_setstep";
 pub(crate) const BAND_FN: &str = "__py_band";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a << n`, `a >> n` on whole numbers.
@@ -81,6 +85,8 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN => 0,
         APPEND_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN => 2,
+        SETSLICE_FN => 4,
+        SETSTEP_FN => 5,
         _ => return None,
     })
 }
@@ -289,6 +295,8 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             ))),
         },
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
+        SETSLICE_FN => set_slice(&args[0], &args[1], &args[2], &args[3]),
+        SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         SHL_FN | SHR_FN => match (&args[0], &args[1]) {
             (Value::Int(a), Value::Int(n)) if (0..64).contains(n) => {
                 Ok(Value::Int(if name == SHL_FN {
@@ -670,6 +678,112 @@ fn member(v: &Value, items: &[Value], keys: &Option<std::collections::HashSet<St
 }
 
 /// `a | b`, `a & b`, `a ^ b`.
+/// `xs[a:b] = ys`: bounds as Python reads them (`()` open, below 0 from the end, clamped).
+fn set_slice(xs: &Value, a: &Value, b: &Value, ys: &Value) -> Result<Value, LangError> {
+    let Value::List(list) = xs else {
+        return Err(err(format!(
+            "Only a list takes `xs[a:b] = ..`, found {}",
+            crate::stdlib::type_name(xs)
+        )));
+    };
+    let items = list.to_vec();
+    let len = items.len() as i64;
+    let bound = |v: &Value, open: i64| -> Result<usize, LangError> {
+        let n = match v {
+            Value::Unit => open,
+            Value::Int(n) if *n < 0 => (len + n).max(0),
+            Value::Int(n) => (*n).min(len),
+            other => {
+                return Err(err(format!(
+                    "A slice bound must be an Int, found {}",
+                    crate::stdlib::type_name(other)
+                )))
+            }
+        };
+        Ok(n as usize)
+    };
+    let start = bound(a, 0)?;
+    let end = bound(b, len)?.max(start);
+    let new = crate::stdlib::iteration_items(ys.clone())?;
+    let mut out = Vec::with_capacity(items.len() - (end - start) + new.len());
+    out.extend_from_slice(&items[..start]);
+    out.extend(new);
+    out.extend_from_slice(&items[end..]);
+    Ok(Value::list(out))
+}
+
+/// `xs[a:b:step] = ys`: the places Python's slice takes, each given the next element.
+fn set_step(
+    xs: &Value,
+    a: &Value,
+    b: &Value,
+    step: &Value,
+    ys: &Value,
+) -> Result<Value, LangError> {
+    let step = match step {
+        Value::Unit => 1,
+        Value::Int(0) => return Err(err("A slice step cannot be 0".to_string())),
+        Value::Int(n) => *n,
+        other => {
+            return Err(err(format!(
+                "A slice step must be an Int, found {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    };
+    if step == 1 {
+        return set_slice(xs, a, b, ys);
+    }
+    let Value::List(list) = xs else {
+        return Err(err(format!(
+            "Only a list takes `xs[a:b:step] = ..`, found {}",
+            crate::stdlib::type_name(xs)
+        )));
+    };
+    let mut items = list.to_vec();
+    let len = items.len() as i64;
+    let bound = |v: &Value, open: i64| -> Result<i64, LangError> {
+        match v {
+            Value::Unit => Ok(open),
+            Value::Int(n) => {
+                let n = if *n < 0 { n + len } else { *n };
+                Ok(if step > 0 {
+                    n.clamp(0, len)
+                } else {
+                    n.clamp(-1, len - 1)
+                })
+            }
+            other => Err(err(format!(
+                "A slice bound must be an Int, found {}",
+                crate::stdlib::type_name(other)
+            ))),
+        }
+    };
+    let (start, stop) = if step > 0 {
+        (bound(a, 0)?, bound(b, len)?)
+    } else {
+        (bound(a, len - 1)?, bound(b, -1)?)
+    };
+    let mut places = Vec::new();
+    let mut i = start;
+    while (step > 0 && i < stop) || (step < 0 && i > stop) {
+        places.push(i as usize);
+        i += step;
+    }
+    let new = crate::stdlib::iteration_items(ys.clone())?;
+    if new.len() != places.len() {
+        return Err(err(format!(
+            "attempt to assign sequence of size {} to extended slice of size {}",
+            new.len(),
+            places.len()
+        )));
+    }
+    for (at, v) in places.into_iter().zip(new) {
+        items[at] = v;
+    }
+    Ok(Value::list(items))
+}
+
 fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
     let sign = match name {
         BOR_FN => "|",

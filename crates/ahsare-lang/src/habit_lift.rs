@@ -383,6 +383,10 @@ pub(crate) fn declare_classes(
             let function_name = format!("__py_c_{}_{}", class.name, decl.name);
             let method_name = std::mem::replace(&mut decl.name, function_name.clone());
             let params: Vec<String> = decl.params[1..].iter().map(|p| p.name.clone()).collect();
+            let (rest, kw) = match &sig {
+                Some(sig) => (sig.rest.clone(), sig.kw.clone()),
+                None => (None, None),
+            };
             let defaults = match sig {
                 Some(sig) if sig.defaults.len() == params.len() + 1 => sig.defaults[1..].to_vec(),
                 _ => vec![None; params.len()],
@@ -397,6 +401,8 @@ pub(crate) fn declare_classes(
                         params,
                         defaults,
                         python: true,
+                        rest,
+                        kw,
                     },
                 },
             );
@@ -452,6 +458,8 @@ pub(crate) fn declare_classes(
                     params: init.sig.params.clone(),
                     defaults: init.sig.defaults.clone(),
                     python: true,
+                    rest: init.sig.rest.clone(),
+                    kw: init.sig.kw.clone(),
                 });
                 out.constructed.insert(class.name.clone());
             }
@@ -462,6 +470,8 @@ pub(crate) fn declare_classes(
                 params: fields.iter().map(|(name, _)| name.clone()).collect(),
                 defaults: fields.iter().map(|(_, default)| default.clone()).collect(),
                 python: true,
+                rest: None,
+                kw: None,
             }),
         }
         for (method, how) in &table {
@@ -582,6 +592,21 @@ pub(crate) struct Candidate {
     /// Its parameters after those, with their defaults.
     params: usize,
     defaults: Vec<Option<Expr>>,
+    /// `*rest` and `**named` among its parameters (after those carried), and the names of
+    /// its parameters when its head is known (docs/DESIGN_V33.md).
+    rest: Option<usize>,
+    kw: Option<usize>,
+    names: Vec<String>,
+}
+
+impl Candidate {
+    /// How many parameters take arguments without a name: those before `*rest`.
+    fn positional(&self) -> usize {
+        (0..self.params)
+            .filter(|&i| Some(i) != self.rest && Some(i) != self.kw)
+            .filter(|&i| self.rest.is_none_or(|r| i < r))
+            .count()
+    }
 }
 
 /// The rest of the work, after the calls of the program are read: functions inside
@@ -647,7 +672,30 @@ pub(crate) fn lift_values(
             .map(|s| s.defaults.clone())
     };
     let mut arities: BTreeSet<usize> = BTreeSet::new();
+    let mut applied = false;
     crate::desugar::walk_program_exprs(program, &mut |e| match e {
+        // `f(*args, **named)` for a function value `f` (docs/DESIGN_V33.md).
+        Expr::Call { name, args, line }
+            if name == APPLY && crate::habit_calls::has_spread(args) =>
+        {
+            let callee = args.remove(0);
+            let (list, named) = crate::habit_calls::gather(std::mem::take(args), *line);
+            *name = crate::habit_calls::APPLY_ALL.to_string();
+            *args = vec![callee, list, named];
+            applied = true;
+        }
+        Expr::Call { name, args, line }
+            if crate::habit_calls::has_spread(args)
+                && bound.contains(name.as_str())
+                && !declared.contains_key(name.as_str())
+                && !name.starts_with("__") =>
+        {
+            let (list, named) = crate::habit_calls::gather(std::mem::take(args), *line);
+            *args = vec![var(name, *line), list, named];
+            *name = crate::habit_calls::APPLY_ALL.to_string();
+            applied = true;
+        }
+        Expr::Call { name, .. } if name == crate::habit_calls::APPLY_ALL => applied = true,
         Expr::Var(name, line) if !bound.contains(name.as_str()) => {
             if let Some(params) = declared.get(name.as_str()) {
                 if !name.starts_with("__") {
@@ -658,6 +706,9 @@ pub(crate) fn lift_values(
                         captures: 0,
                         params: *params,
                         defaults,
+                        rest: None,
+                        kw: None,
+                        names: Vec::new(),
                     });
                     *e = text(name, *line);
                 }
@@ -666,6 +717,9 @@ pub(crate) fn lift_values(
                     captures: 0,
                     params,
                     defaults: vec![None; params],
+                    rest: None,
+                    kw: None,
+                    names: Vec::new(),
                 });
                 *e = text(name, *line);
             }
@@ -706,10 +760,266 @@ pub(crate) fn lift_values(
             }
         });
     }
+    // What the heads say of `*rest` and `**named`.
+    for (name, c) in candidates.iter_mut() {
+        let Some(sig) = sigs
+            .iter()
+            .find(|s| &s.name == name && s.params.len() >= c.params)
+        else {
+            continue;
+        };
+        let carried = sig.params.len() - c.params;
+        let at = |p: &Option<String>| {
+            p.as_ref()
+                .and_then(|p| sig.params.iter().position(|q| q == p))
+                .and_then(|i| i.checked_sub(carried))
+        };
+        c.rest = at(&sig.rest);
+        c.kw = at(&sig.kw);
+        c.names = sig.params[carried..].to_vec();
+    }
     for n in arities {
         program.functions.push(call_dispatcher(n, &candidates));
     }
+    if applied {
+        program.functions.push(apply_dispatcher(&candidates));
+    }
     Ok(())
+}
+
+/// `nonlocal a, b` until the inner functions are lifted.
+pub(crate) const NONLOCAL: &str = "__py_nonlocal";
+
+/// Every read of the names as the first element of their box, every assignment as one to it.
+fn box_names(body: &mut [Stmt], names: &BTreeSet<String>) {
+    if names.is_empty() {
+        return;
+    }
+    crate::desugar::walk_stmts(body, &mut |e| {
+        if let Expr::Var(name, line) = e {
+            if names.contains(name.as_str()) {
+                let line = *line;
+                let inner = std::mem::replace(e, Expr::UnitLit(line));
+                *e = Expr::Index {
+                    target: Box::new(inner),
+                    index: Box::new(Expr::IntLit(0, line)),
+                    line,
+                };
+            }
+        }
+    });
+    fn stmts(body: &mut [Stmt], names: &BTreeSet<String>) {
+        for s in body.iter_mut() {
+            let line = s.line();
+            let into = |name: &str, op, value: Expr| Stmt::IndexAssign {
+                target: Expr::Var(name.to_string(), line),
+                index: Expr::IntLit(0, line),
+                op,
+                value,
+                line,
+            };
+            match s {
+                Stmt::Assign { name, value, .. } | Stmt::Let { name, value, .. }
+                    if names.contains(name.as_str()) =>
+                {
+                    let value = std::mem::replace(value, Expr::UnitLit(line));
+                    *s = into(&name.clone(), None, value);
+                }
+                Stmt::CompoundAssign {
+                    name, op, value, ..
+                } if names.contains(name.as_str()) => {
+                    let value = std::mem::replace(value, Expr::UnitLit(line));
+                    *s = into(&name.clone(), Some(*op), value);
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    stmts(then_body, names);
+                    stmts(else_body, names);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => stmts(body, names),
+                Stmt::Try { body, handler, .. } => {
+                    stmts(body, names);
+                    stmts(handler, names);
+                }
+                _ => {}
+            }
+        }
+    }
+    stmts(body, names);
+}
+
+/// The value `f` names, or, for a function that carries values, its first element.
+fn function_named(f: &str, c: &Candidate, line: usize) -> (Vec<Expr>, Expr) {
+    let carried = (1..=c.captures)
+        .map(|i| Expr::Index {
+            target: Box::new(var(f, line)),
+            index: Box::new(Expr::IntLit(i as i64, line)),
+            line,
+        })
+        .collect();
+    let named = if c.captures == 0 {
+        var(f, line)
+    } else {
+        Expr::Index {
+            target: Box::new(var(f, line)),
+            index: Box::new(Expr::IntLit(0, line)),
+            line,
+        }
+    };
+    (carried, named)
+}
+
+/// The body of a dispatcher: the branches for plain functions and for those that carry
+/// values, then the error.
+fn dispatch_body(plain: Vec<Stmt>, carrying: Vec<Stmt>, f: &str, error: &str) -> Vec<Stmt> {
+    let line = 0;
+    let kind = |name: &str| {
+        eq(
+            call("type", vec![var(f, line)], line),
+            text(name, line),
+            line,
+        )
+    };
+    vec![
+        Stmt::If {
+            cond: kind("String"),
+            then_body: plain,
+            else_body: vec![Stmt::If {
+                cond: kind("List"),
+                then_body: carrying,
+                else_body: Vec::new(),
+                line,
+            }],
+            line,
+        },
+        Stmt::Raise {
+            value: Expr::Binary {
+                op: BinOp::Add,
+                left: Box::new(text(error, line)),
+                right: Box::new(call("str", vec![var(f, line)], line)),
+                line,
+            },
+            line,
+        },
+    ]
+}
+
+/// `__py_apply_all(f, xs, named)`: the call of whichever function the value `f` names, with
+/// the arguments of the list `xs` and the named ones of the map `named`.
+fn apply_dispatcher(candidates: &BTreeMap<String, Candidate>) -> FnDecl {
+    let line = 0;
+    let (f, xs, kw) = ("__py_f", "__py_xs", "__py_kw");
+    let length = || call("len", vec![var(xs, line)], line);
+    let mut plain = Vec::new();
+    let mut carrying = Vec::new();
+    for (name, c) in candidates {
+        let (mut all, named) = function_named(f, c, line);
+        let positional = c.positional();
+        let mut j = 0usize;
+        for i in 0..c.params {
+            if Some(i) == c.rest {
+                all.push(Expr::Cond {
+                    cond: Box::new(Expr::Binary {
+                        op: BinOp::Gt,
+                        left: Box::new(length()),
+                        right: Box::new(Expr::IntLit(positional as i64, line)),
+                        line,
+                    }),
+                    then_expr: Box::new(Expr::MethodCall {
+                        target: Box::new(var(xs, line)),
+                        method: "slice".to_string(),
+                        args: vec![Expr::IntLit(positional as i64, line), Expr::UnitLit(line)],
+                        line,
+                    }),
+                    else_expr: Box::new(Expr::ListLit(Vec::new(), line)),
+                    line,
+                });
+                continue;
+            }
+            if Some(i) == c.kw {
+                let taken: Vec<Expr> = c
+                    .names
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| Some(*k) != c.rest && Some(*k) != c.kw)
+                    .map(|(_, n)| text(n, line))
+                    .collect();
+                all.push(call(
+                    "__py_kwrest",
+                    vec![var(kw, line), Expr::ListLit(taken, line)],
+                    line,
+                ));
+                continue;
+            }
+            let default = c.defaults.get(i).cloned().flatten();
+            let by_name = c.names.get(i).map(|p| match &default {
+                Some(d) => Expr::MethodCall {
+                    target: Box::new(var(kw, line)),
+                    method: "get".to_string(),
+                    args: vec![text(p, line), d.clone()],
+                    line,
+                },
+                None => Expr::Index {
+                    target: Box::new(var(kw, line)),
+                    index: Box::new(text(p, line)),
+                    line,
+                },
+            });
+            let at = |k: usize| Expr::Index {
+                target: Box::new(var(xs, line)),
+                index: Box::new(Expr::IntLit(k as i64, line)),
+                line,
+            };
+            let value = if j < positional {
+                let other = by_name.or(default).unwrap_or_else(|| at(j));
+                let v = Expr::Cond {
+                    cond: Box::new(Expr::Binary {
+                        op: BinOp::Gt,
+                        left: Box::new(length()),
+                        right: Box::new(Expr::IntLit(j as i64, line)),
+                        line,
+                    }),
+                    then_expr: Box::new(at(j)),
+                    else_expr: Box::new(other),
+                    line,
+                };
+                j += 1;
+                v
+            } else {
+                by_name.or(default).unwrap_or(Expr::UnitLit(line))
+            };
+            all.push(value);
+        }
+        let branch = Stmt::If {
+            cond: eq(named, text(name, line), line),
+            then_body: vec![Stmt::Return {
+                value: Some(call(name, all, line)),
+                line,
+            }],
+            else_body: Vec::new(),
+            line,
+        };
+        if c.captures == 0 {
+            plain.push(branch);
+        } else {
+            carrying.push(branch);
+        }
+    }
+    let body = dispatch_body(
+        plain,
+        carrying,
+        f,
+        "A value is called with `*` that is no function: ",
+    );
+    function(
+        crate::habit_calls::APPLY_ALL.to_string(),
+        vec![param(f), param(xs), param(kw)],
+        body,
+        line,
+    )
 }
 
 /// `__py_call<n>(f, a1, ..)`: the call of whichever function the value `f` names.
@@ -720,6 +1030,52 @@ fn call_dispatcher(n: usize, candidates: &BTreeMap<String, Candidate>) -> FnDecl
     let mut plain = Vec::new();
     let mut carrying = Vec::new();
     for (name, c) in candidates {
+        if c.rest.is_some() || c.kw.is_some() {
+            // `*rest` takes what is past the others, `**named` an empty map.
+            let positional = c.positional();
+            let mut all = function_named(f, c, line).0;
+            let mut j = 0usize;
+            let mut fits = c.rest.is_some() || n <= positional;
+            for i in 0..c.params {
+                if Some(i) == c.rest {
+                    let past: Vec<Expr> =
+                        args.iter().skip(positional).map(|a| var(a, line)).collect();
+                    all.push(Expr::ListLit(past, line));
+                } else if Some(i) == c.kw {
+                    all.push(Expr::MapLit(Vec::new(), line));
+                } else if j < n && j < positional {
+                    all.push(var(&args[j], line));
+                    j += 1;
+                } else {
+                    match c.defaults.get(i).cloned().flatten() {
+                        Some(d) => all.push(d),
+                        None => fits = false,
+                    }
+                    if j < positional {
+                        j += 1;
+                    }
+                }
+            }
+            if !fits {
+                continue;
+            }
+            let named = function_named(f, c, line).1;
+            let branch = Stmt::If {
+                cond: eq(named, text(name, line), line),
+                then_body: vec![Stmt::Return {
+                    value: Some(call(name, all, line)),
+                    line,
+                }],
+                else_body: Vec::new(),
+                line,
+            };
+            if c.captures == 0 {
+                plain.push(branch);
+            } else {
+                carrying.push(branch);
+            }
+            continue;
+        }
         // The arguments given, then the defaults of the parameters that got none.
         let required = c.defaults.iter().filter(|d| d.is_none()).count();
         if n > c.params || n < required.min(c.params) {
@@ -827,6 +1183,64 @@ pub(crate) fn lift_nested(
                 ),
             );
         };
+        // `nonlocal count`: the outer function keeps `count` in a one-element list, which
+        // the inner functions carry and change in place.
+        let mut boxed: BTreeSet<String> = BTreeSet::new();
+        for f in &mut inner {
+            f.body.retain(|s| match s {
+                Stmt::Expr {
+                    expr: Expr::Call { name, args, .. },
+                    ..
+                } if name == NONLOCAL => {
+                    for a in args {
+                        if let Expr::StrLit(n, _) = a {
+                            boxed.insert(n.to_string());
+                        }
+                    }
+                    false
+                }
+                _ => true,
+            });
+        }
+        if !boxed.is_empty() {
+            let outer = &mut program.functions[at];
+            let mut known: BTreeSet<String> = outer.params.iter().map(|p| p.name.clone()).collect();
+            assigned(&outer.body, &mut known);
+            if let Some(missing) = boxed.iter().find(|n| !known.contains(*n)) {
+                return parse_error(
+                    outer.line,
+                    format!(
+                        "`nonlocal {missing}` names no variable of the function `{}` around it",
+                        outer.name
+                    ),
+                );
+            }
+            box_names(&mut outer.body, &boxed);
+            let line = outer.line;
+            let mut head = Vec::new();
+            for name in &boxed {
+                let first = if outer.params.iter().any(|p| &p.name == name) {
+                    var(name, line)
+                } else {
+                    Expr::UnitLit(line)
+                };
+                head.push(Stmt::Assign {
+                    name: name.clone(),
+                    value: Expr::ListLit(vec![first], line),
+                    line,
+                });
+            }
+            head.append(&mut outer.body);
+            outer.body = head;
+            for f in &mut inner {
+                let own: BTreeSet<String> = boxed
+                    .iter()
+                    .filter(|n| !f.params.iter().any(|p| &p.name == *n))
+                    .cloned()
+                    .collect();
+                box_names(&mut f.body, &own);
+            }
+        }
         let mut outer_names: BTreeSet<String> = program.functions[at]
             .params
             .iter()
@@ -956,6 +1370,9 @@ pub(crate) fn lift_nested(
                     captures: captured[k].len(),
                     params,
                     defaults,
+                    rest: None,
+                    kw: None,
+                    names: Vec::new(),
                 },
             );
             let mut all: Vec<ParamDecl> = captured[k].iter().map(|c| param(c)).collect();
@@ -1003,6 +1420,9 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
                     captures: captures.len(),
                     params: params.len(),
                     defaults: vec![None; params.len()],
+                    rest: None,
+                    kw: None,
+                    names: Vec::new(),
                 },
             );
             let mut all: Vec<ParamDecl> = captures.iter().map(|c| param(c)).collect();

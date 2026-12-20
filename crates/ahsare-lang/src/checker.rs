@@ -162,6 +162,8 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::BXOR_FN,
         crate::pyrt::SHL_FN,
         crate::pyrt::SHR_FN,
+        crate::pyrt::SETSLICE_FN,
+        crate::pyrt::SETSTEP_FN,
     ] {
         let arity = crate::pyrt::arity(name).unwrap_or(0);
         reg(name, arity, StaticType::Unknown, CapabilityMask::PURE);

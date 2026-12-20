@@ -434,8 +434,11 @@ while (): print(\"never\")\n";
 
 #[test]
 fn what_python_has_and_this_does_not_says_so() {
-    let nonlocal = err("def f():\n    n = 0\n    def g():\n        nonlocal n\n        n += 1\n    g()\n    return n\nprint(f())\n");
-    assert!(nonlocal.contains("`nonlocal` is not there"), "{nonlocal}");
+    // `nonlocal` is there since docs/DESIGN_V33.md.
+    assert_eq!(
+        out("def f():\n    n = 0\n    def g():\n        nonlocal n\n        n += 1\n    g()\n    return n\nprint(f())\n"),
+        ["1"]
+    );
     let decorator = err("class A:\n    @staticmethod\n    def f():\n        return 1\n");
     assert!(
         decorator.contains("A decorator inside a class"),
