@@ -1,0 +1,15 @@
+# Python-style programs
+
+Three loops written the way Python programmers write them, each a `.py` file that `ahsare run`
+and `python3` both run and that print the same line (twenty-ninth round, docs/DESIGN_V29.md):
+
+| Program | What it does |
+| :--- | :--- |
+| `classloop.py` | calls a method of a `class` object a million times |
+| `funcval.py` | calls lambdas kept in a map, `ops[names[i % 3]](s, i % 5)`, a million times |
+| `dictc.py` | counts `str(i % 100)` keys with `d[k] = d.get(k, 0) + 1`, 500,000 times |
+
+    for f in bench/pyspeed/*.py; do AHSARE_NATIVE=0 target/release/ahsare run $f; python3 $f; done
+
+`pyspeed.json` holds the times of the round (median of 15 interleaved runs, ms, the build of
+`main` before the round, the round's build and Python 3.13).
