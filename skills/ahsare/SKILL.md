@@ -24,7 +24,7 @@ ahsare prove main.ahs --fix      # the same, and writes the missing `example` li
 
 ## What differs from Python
 
-Python's spellings run as written: `def`, `True` / `False` / `None`, `range(n)`, f-strings, `lambda`, `class`, default and named arguments, `with open(..)`, `d.get(k, 0)`, `assert`, `7 // 2`. The Ahsare forms (`fn`, `a..b`, `"{x:.2f}"`, `d[k] else 0`, `xs where it > 0`) are shorter. A file named `.py` gets Python's results on the first three rows below and on the fifth.
+Python's spellings run as written: `def`, `True` / `False` / `None`, `range(n)`, f-strings, `lambda`, `class`, default and named arguments, `with open(..)`, `d.get(k, 0)`, `assert`, `7 // 2`. The Ahsare forms (`fn`, `a..b`, `"{x:.2f}"`, `d[k] else 0`, `xs where it > 0`) are shorter. A file named `.py` gets Python's results on the first five rows below.
 
 | Python | Ahsare, in an `.ahs` file |
 | --- | --- |
