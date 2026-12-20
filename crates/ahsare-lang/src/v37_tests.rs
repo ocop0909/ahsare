@@ -235,3 +235,65 @@ fn an_error_that_is_no_broken_line_does_not_point_to_prove() {
     let lines = report_lines("xs = [1]\nprint(xs[3])\n");
     assert!(lines.iter().all(|l| !l.starts_with("also:")), "{lines:?}");
 }
+
+#[test]
+fn the_entry_test_takes_whole_number_lists_of_every_form_and_nothing_else() {
+    // The line is false, so a run of the checked body stops at it.
+    let src = "\
+fn count(xs: List[Int]) -> Int:
+    n = 0
+    for i in 0..len(xs):
+        invariant n < 0
+        n += 1
+    return n
+
+print(count([]))
+print(count([4, 5, 6]))
+print(count([i * 2 for i in 0..5]))
+ys = [1, \"a\"]
+ys.pop()
+print(count(ys))
+print(count([1.5, 2.5]))
+";
+    let known = "ahsare proved lines 2\ng count xs:List[Int]\ngl 4\n";
+    let (out, error) = run_with_known(src, known);
+    assert_eq!(out, vec!["0", "3", "5", "1"]);
+    assert!(error.contains("Invariant broken"), "{error}");
+}
+
+#[test]
+fn both_bodies_of_a_guarded_function_give_the_same_answers() {
+    // A return inside a loop, a fall through to the end and a changed list: the body taken
+    // for whole numbers and the checked one (a list that holds a text) agree.
+    let src = "\
+fn first_neg(xs: List[Int], k: Int) -> Int:
+    ensures result >= -1
+    for i in 0..len(xs):
+        invariant i >= 0
+        if xs[i] < 0:
+            return i
+        xs[i] = xs[i] + k
+    return -1
+
+a = [3, 4, -1, 5]
+print(first_neg(a, 1))
+print(a)
+b = [3, 4, 5]
+print(first_neg(b, 2))
+print(b)
+c = [3, \"x\"]
+c.pop()
+c.push(-2)
+print(first_neg(c, 1))
+print(c)
+";
+    let known = "ahsare proved lines 2\ng first_neg xs:List[Int] k:Int\nge 2 first_neg\ngl 4\n";
+    let (out, error) = run_with_known(src, known);
+    assert_eq!(error, "");
+    assert_eq!(
+        out,
+        vec!["2", "[4, 5, -1, 5]", "-1", "[5, 6, 7]", "1", "[4, -2]"]
+    );
+    let (plain, _) = run_until_error(src);
+    assert_eq!(out, plain);
+}

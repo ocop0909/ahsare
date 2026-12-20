@@ -50,7 +50,13 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     POW_FN,
     CONTRACT_FN,
     FUEL_FN,
+    INT_LIST_FN,
 ];
+
+/// Internal name of the test a function with guarded lines makes on entry for a `List[Int]`
+/// parameter: whether a value is a list whose items are all whole numbers. A list kept as
+/// plain whole numbers answers at once; any other list is looked through.
+pub(crate) const INT_LIST_FN: &str = "__int_list";
 
 /// Internal name of the call `ahsare test` weaves into every function and loop body, so one
 /// call it makes cannot run without end: each execution takes one step from the budget.
@@ -1060,6 +1066,21 @@ pub(crate) fn call_function_checked(
     if name == FUEL_FN {
         // `true`, so that it can stand as the condition of a comprehension.
         return take_fuel().map(|()| Some(Value::Bool(true)));
+    }
+    if name == INT_LIST_FN {
+        expect_arity(name, args, 1)?;
+        let all = match &args[0] {
+            Value::List(list) => match list.items() {
+                crate::list::Items::Int(_) => true,
+                crate::list::Items::Any(values) => {
+                    values.iter().all(|v| matches!(v, Value::Int(_)))
+                }
+                crate::list::Items::Float(v) => v.is_empty(),
+                crate::list::Items::Bool(v) => v.is_empty(),
+            },
+            _ => false,
+        };
+        return Ok(Some(Value::Bool(all)));
     }
     if may_hold_secrets && name != UNPACK_FN {
         let all: Vec<&Value> = args.iter().collect();

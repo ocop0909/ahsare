@@ -246,6 +246,12 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         StaticType::Unknown,
         CapabilityMask::PURE,
     );
+    reg(
+        stdlib::INT_LIST_FN,
+        1,
+        StaticType::Bool,
+        CapabilityMask::PURE,
+    );
     reg("lcm", 2, StaticType::Int, CapabilityMask::PURE);
     reg("counts", 1, StaticType::Map, CapabilityMask::PURE);
     reg("zip", 2, StaticType::Unknown, CapabilityMask::PURE);
