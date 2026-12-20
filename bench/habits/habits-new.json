@@ -1,8 +1,8 @@
 {
  "count": {
-  "same": 170,
+  "same": 177,
   "different": 1,
-  "error": 10
+  "error": 6
  },
  "rows": [
   {
@@ -97,8 +97,13 @@
   },
   {
    "program": "counter",
-   "result": "error",
-   "note": "error: unknown symbol `Counter`"
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "counter_methods",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "counting_with_get",
@@ -122,8 +127,13 @@
   },
   {
    "program": "defaultdict",
-   "result": "error",
-   "note": "error: unknown symbol `defaultdict`"
+   "result": "same",
+   "note": ""
+  },
+  {
+   "program": "defaultdict_groups",
+   "result": "same",
+   "note": ""
   },
   {
    "program": "defaults_and_names",
@@ -301,6 +311,11 @@
    "note": ""
   },
   {
+   "program": "grid_tuple_keys",
+   "result": "same",
+   "note": ""
+  },
+  {
    "program": "heapq_basic",
    "result": "same",
    "note": ""
@@ -327,8 +342,8 @@
   },
   {
    "program": "int_keys",
-   "result": "error",
-   "note": "error: Map key must be a string, found Int"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "is_none",
@@ -842,8 +857,8 @@
   },
   {
    "program": "tuple_key",
-   "result": "error",
-   "note": "error: Map key must be a string, found List"
+   "result": "same",
+   "note": ""
   },
   {
    "program": "tuple_list",

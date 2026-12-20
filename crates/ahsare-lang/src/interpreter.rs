@@ -751,29 +751,14 @@ pub(crate) fn extract_list_index(val: &Value) -> Result<i64, LangError> {
 
 pub(crate) fn extract_map_key(val: Value) -> Result<String, LangError> {
     match val {
-        Value::Str(s) => Ok(String::from(s)),
-        Value::Secret(_) => Err(LangError::SecretLeak(
-            "Cannot use secret value as map key".into(),
-        )),
-        other => Err(LangError::RuntimeError(format!(
-            "Map key must be a string, found {}",
-            crate::stdlib::type_name(&other)
-        ))),
+        Value::Str(s) if crate::map_keys::is_plain(&s) => Ok(String::from(s)),
+        other => crate::map_keys::key_of(&other).map(|k| k.into_owned()),
     }
 }
 
-/// The key a value names, without copying it.
-pub(crate) fn extract_map_key_str(val: &Value) -> Result<&str, LangError> {
-    match val {
-        Value::Str(s) => Ok(s.as_str()),
-        Value::Secret(_) => Err(LangError::SecretLeak(
-            "Cannot use secret value as map key".into(),
-        )),
-        other => Err(LangError::RuntimeError(format!(
-            "Map key must be a string, found {}",
-            crate::stdlib::type_name(other)
-        ))),
-    }
+/// The key a value names, without copying a text key.
+pub(crate) fn extract_map_key_str(val: &Value) -> Result<std::borrow::Cow<'_, str>, LangError> {
+    crate::map_keys::key_of(val)
 }
 
 fn extract_str_arg<'a>(val: &'a Value, fn_name: &str) -> Result<&'a str, LangError> {
@@ -901,9 +886,12 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
         }
         Value::Map(map) => {
             let key = extract_map_key(index)?;
-            map.get(&key)
-                .cloned()
-                .ok_or_else(|| LangError::RuntimeError(format!("Key `{key}` not found in map")))
+            map.get(&key).cloned().ok_or_else(|| {
+                LangError::RuntimeError(format!(
+                    "Key {} not found in map",
+                    crate::map_keys::shown(&key)
+                ))
+            })
         }
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot index into a secret value".into(),
@@ -1036,12 +1024,14 @@ pub(crate) fn eval_method_call(
             }
             "keys" => {
                 check_arity(0)?;
-                Ok(Value::list(map.keys().cloned().map(Value::Str).collect()))
+                Ok(Value::list(
+                    map.keys().map(|k| crate::map_keys::value_of(k)).collect(),
+                ))
             }
             "contains" => {
                 check_arity(1)?;
                 let key = extract_map_key_str(&args[0])?;
-                Ok(Value::Bool(map.contains_key(key)))
+                Ok(Value::Bool(map.contains_key(&key)))
             }
             _ => Err(LangError::RuntimeError(format!(
                 "Map has no method `.{method}()`"
@@ -1157,7 +1147,12 @@ fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
         Value::Map(map) => {
             let mut obj = serde_json::Map::new();
             for (k, v) in map.iter() {
-                obj.insert(String::from(k.clone()), value_to_json(v)?);
+                let key = if crate::map_keys::is_plain(k) {
+                    String::from(k.clone())
+                } else {
+                    crate::map_keys::value_of(k).to_string()
+                };
+                obj.insert(key, value_to_json(v)?);
             }
             Ok(serde_json::Value::Object(obj))
         }

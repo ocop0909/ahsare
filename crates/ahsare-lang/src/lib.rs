@@ -18,6 +18,7 @@ mod fault;
 mod formatter;
 mod habit_alias;
 mod habit_calls;
+mod habit_dict;
 mod habit_lift;
 mod habit_py;
 mod habits;
@@ -32,6 +33,7 @@ mod lint;
 mod list;
 mod lookahead;
 mod lower;
+mod map_keys;
 mod modules;
 mod native_run;
 pub mod packages;
@@ -170,6 +172,8 @@ mod v26_tests;
 mod v27_tests;
 #[cfg(test)]
 mod v28_tests;
+#[cfg(test)]
+mod v29_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

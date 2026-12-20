@@ -491,7 +491,7 @@ pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
             .chars()
             .map(|c| Value::Str(crate::Text::from(c)))
             .collect()),
-        Value::Map(map) => Ok(map.keys().cloned().map(Value::Str).collect()),
+        Value::Map(map) => Ok(map.keys().map(|k| crate::map_keys::value_of(k)).collect()),
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot iterate over a secret value".into(),
         )),
@@ -1299,7 +1299,7 @@ pub(crate) fn call_function_checked(
             match &args[0] {
                 Value::Map(map) => Value::list(
                     map.iter()
-                        .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
+                        .map(|(k, v)| Value::list(vec![crate::map_keys::value_of(k), v.clone()]))
                         .collect(),
                 ),
                 other => other.clone(),
@@ -1733,27 +1733,14 @@ pub(crate) fn call_method(
             arity(0)?;
             Value::list(
                 map.iter()
-                    .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
+                    .map(|(k, v)| Value::list(vec![crate::map_keys::value_of(k), v.clone()]))
                     .collect(),
             )
         }
         (Value::Map(map), "get") => {
             arity(2)?;
-            let key = match &args[0] {
-                Value::Str(k) => k,
-                Value::Secret(_) => {
-                    return Err(LangError::SecretLeak(
-                        "Cannot use a secret value as map key".into(),
-                    ))
-                }
-                other => {
-                    return Err(err(format!(
-                        "Map key must be a String, found {}",
-                        type_name(other)
-                    )))
-                }
-            };
-            map.get(key).cloned().unwrap_or_else(|| args[1].clone())
+            let key = crate::map_keys::key_of(&args[0])?;
+            map.get(&key).cloned().unwrap_or_else(|| args[1].clone())
         }
         _ => return Ok(None),
     };
@@ -1937,16 +1924,16 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
     match slot {
         Value::Map(map) => {
             expect_arity(what, args, 1)?;
-            let Value::Str(key) = &args[0] else {
-                return Err(err(format!(
-                    "Map key must be a String, found {}",
-                    type_name(&args[0])
-                )));
-            };
+            let key = crate::map_keys::key_of(&args[0])?;
             Arc::make_mut(map)
-                .remove(key)
+                .remove(&key)
                 .map(|_| Value::Unit)
-                .ok_or_else(|| err(format!("Key `{key}` not found in map")))
+                .ok_or_else(|| {
+                    err(format!(
+                        "Key {} not found in map",
+                        crate::map_keys::shown(&key)
+                    ))
+                })
         }
         Value::List(items) => {
             expect_arity(what, args, 1)?;

@@ -557,6 +557,10 @@ typedef struct {
     size_t len, cap;
 } SB;
 
+/* Map keys that are no texts (below, with the maps). */
+static int ahs_key_plain(const AStr *s);
+static AV ahs_key_value(AV key);
+
 static void sb_put(SB *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) {
         size_t nc = b->cap ? b->cap : 32;
@@ -937,7 +941,13 @@ static void sb_put_value(SB *b, AV v, int nested) {
         sb_putc(b, '{');
         for (k = 0; k < v.u.m->len; k++) {
             if (k) sb_puts(b, ", ");
-            sb_put_debug_str(b, v.u.m->keys[k].u.s->data, v.u.m->keys[k].u.s->len);
+            if (ahs_key_plain(v.u.m->keys[k].u.s)) {
+                sb_put_debug_str(b, v.u.m->keys[k].u.s->data, v.u.m->keys[k].u.s->len);
+            } else {
+                AV key = ahs_key_value(v.u.m->keys[k]);
+                sb_put_value(b, key, 1);
+                ahs_release(key);
+            }
             sb_puts(b, ": ");
             sb_put_value(b, v.u.m->vals[k], 1);
         }
@@ -1505,19 +1515,189 @@ AHS_FN void ahs_map_set(AV map, AV key, AV val) {
     }
 }
 
-static AV ahs_key(AV k) {
-    if (k.tag != AT_STR) ahs_fail("Map key must be a String, found %s", ahs_type_name(k));
-    return k;
+/* Map keys that are not texts (docs/DESIGN_V29.md), as `map_keys.rs` keeps them: a text that
+   begins with the byte 0, then `i` and 16 hex digits for a whole number (sign bit flipped, so
+   the texts sort as the numbers), `f` and 16 for a Float, `n` for (), `l` and the items for a
+   list, each item's own key with the bytes 1 and 2 escaped by a 2 and ended by a 1; `s` for a
+   text that itself begins with the byte 0. */
+static int ahs_key_plain(const AStr *s) { return s->len == 0 || s->data[0] != 0; }
+
+static void sb_init(SB *b) {
+    b->p = NULL;
+    b->len = b->cap = 0;
 }
 
-/* The key of `m[k]` and of `m.contains(k)`, which the interpreter words in lower case. */
-static AV ahs_index_key(AV k) {
-    if (k.tag != AT_STR) ahs_fail("Map key must be a string, found %s", ahs_type_name(k));
-    return k;
+static void ahs_key_int(SB *b, int64_t n) {
+    char hex[17];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)((uint64_t)n ^ (1ULL << 63)));
+    sb_putc(b, 0);
+    sb_putc(b, 'i');
+    sb_put(b, hex, 16);
 }
 
-/* `{k: v}` literal entry and `m[k] = v` on a fresh map (key type checked). */
-AHS_FN void ahs_map_insert(AV map, AV key, AV val) { ahs_map_set(map, ahs_key(key), val); }
+static void ahs_key_enc(SB *b, AV v) {
+    size_t k;
+    switch (v.tag) {
+    case AT_STR:
+        if (!ahs_key_plain(v.u.s)) {
+            sb_putc(b, 0);
+            sb_putc(b, 's');
+        }
+        sb_put(b, v.u.s->data, v.u.s->len);
+        return;
+    case AT_INT: ahs_key_int(b, v.u.i); return;
+    case AT_BOOL: ahs_key_int(b, v.u.b ? 1 : 0); return;
+    case AT_FLOAT: {
+        double f = v.u.f;
+        uint64_t bits, ordered;
+        char hex[17];
+        if (f == floor(f) && fabs(f) < 9.0e18) {
+            ahs_key_int(b, (int64_t)f);
+            return;
+        }
+        memcpy(&bits, &f, sizeof bits);
+        ordered = (bits >> 63) ? ~bits : (bits | (1ULL << 63));
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)ordered);
+        sb_putc(b, 0);
+        sb_putc(b, 'f');
+        sb_put(b, hex, 16);
+        return;
+    }
+    case AT_UNIT:
+        sb_putc(b, 0);
+        sb_putc(b, 'n');
+        return;
+    case AT_LIST:
+        sb_putc(b, 0);
+        sb_putc(b, 'l');
+        for (k = 0; k < v.u.l->len; k++) {
+            SB one;
+            AV text;
+            size_t j;
+            sb_init(&one);
+            ahs_key_enc(&one, v.u.l->items[k]);
+            text = sb_finish(&one);
+            for (j = 0; j < text.u.s->len; j++) {
+                char c = text.u.s->data[j];
+                if (c == 1 || c == 2) sb_putc(b, 2);
+                sb_putc(b, c);
+            }
+            ahs_release(text);
+            sb_putc(b, 1);
+        }
+        return;
+    default:
+        ahs_fail("Map key must be a string, a number, a Bool or a list of these, found %s",
+                 ahs_type_name(v));
+    }
+}
+
+/* 1 when every part of `v` can be a key; else 0, with the first part that cannot in `*bad`. */
+static int ahs_keyable(AV v, AV *bad) {
+    size_t k;
+    switch (v.tag) {
+    case AT_STR: case AT_INT: case AT_BOOL: case AT_FLOAT: case AT_UNIT: return 1;
+    case AT_LIST:
+        for (k = 0; k < v.u.l->len; k++)
+            if (!ahs_keyable(v.u.l->items[k], bad)) return 0;
+        return 1;
+    default:
+        *bad = v;
+        return 0;
+    }
+}
+
+/* The text a value is kept under as a key: a reference of its own. */
+static AV ahs_key_owned(AV k) {
+    SB b;
+    AV bad;
+    if (k.tag == AT_STR && ahs_key_plain(k.u.s)) return ahs_retain(k);
+    if (!ahs_keyable(k, &bad))
+        ahs_fail("Map key must be a string, a number, a Bool or a list of these, found %s",
+                 ahs_type_name(bad));
+    sb_init(&b);
+    ahs_key_enc(&b, k);
+    return sb_finish(&b);
+}
+
+static uint64_t ahs_key_hex(const char *p, size_t n) {
+    uint64_t v = 0;
+    size_t k;
+    for (k = 0; k < n && k < 16; k++) {
+        char c = p[k];
+        v = v * 16 + (uint64_t)(c >= 'a' ? c - 'a' + 10 : c - '0');
+    }
+    return v;
+}
+
+/* The value a key stands for: a reference of its own. */
+static AV ahs_key_value_n(const char *p, size_t n) {
+    if (n == 0 || p[0] != 0) return ahs_str_new(p, n);
+    if (n >= 2 && p[1] == 's') return ahs_str_new(p + 2, n - 2);
+    if (n >= 2 && p[1] == 'i') return ahs_int((int64_t)(ahs_key_hex(p + 2, n - 2) ^ (1ULL << 63)));
+    if (n >= 2 && p[1] == 'f') {
+        uint64_t ordered = ahs_key_hex(p + 2, n - 2), bits;
+        double f;
+        bits = (ordered >> 63) ? (ordered & ~(1ULL << 63)) : ~ordered;
+        memcpy(&f, &bits, sizeof f);
+        return ahs_float(f);
+    }
+    if (n >= 2 && p[1] == 'n') return ahs_unit();
+    if (n >= 2 && p[1] == 'l') {
+        AV out = ahs_list_new(4);
+        SB one;
+        size_t k = 2;
+        sb_init(&one);
+        while (k < n) {
+            char c = p[k++];
+            if (c == 2 && k < n) {
+                sb_putc(&one, p[k++]);
+            } else if (c == 1) {
+                AV text = sb_finish(&one);
+                ahs_list_push_move(out, ahs_key_value_n(text.u.s->data, text.u.s->len));
+                ahs_release(text);
+                sb_init(&one);
+            } else {
+                sb_putc(&one, c);
+            }
+        }
+        ahs_release(sb_finish(&one));
+        return out;
+    }
+    return ahs_str_new(p, n);
+}
+
+static AV ahs_key_value(AV key) {
+    if (ahs_key_plain(key.u.s)) return ahs_retain(key);
+    return ahs_key_value_n(key.u.s->data, key.u.s->len);
+}
+
+/* `Key `a` not found in map`, a key that is no text as its value: `Key 5 not found in map`.
+   Takes the key's reference: nothing is left held when the error is caught. */
+static void ahs_key_missing(AV key) {
+    char text[1024];
+    if (ahs_key_plain(key.u.s)) {
+        snprintf(text, sizeof text, "Key `%s` not found in map", key.u.s->data);
+    } else {
+        SB b;
+        AV v = ahs_key_value(key), shown;
+        sb_init(&b);
+        sb_put_value(&b, v, 1);
+        ahs_release(v);
+        shown = sb_finish(&b);
+        snprintf(text, sizeof text, "Key %s not found in map", shown.u.s->data);
+        ahs_release(shown);
+    }
+    ahs_release(key);
+    ahs_fail("%s", text);
+}
+
+/* `{k: v}` literal entry and `m[k] = v` on a fresh map. */
+AHS_FN void ahs_map_insert(AV map, AV key, AV val) {
+    AV k = ahs_key_owned(key);
+    ahs_map_set(map, k, val);
+    ahs_release(k);
+}
 
 /* ---------------------------------------------------------------- models */
 
@@ -1601,10 +1781,12 @@ AHS_FN AV ahs_index(AV t, AV i) {
         off = utf8_offset(t.u.s->data, t.u.s->len, pos);
         return ahs_str_new(t.u.s->data + off, (size_t)utf8_len((unsigned char)t.u.s->data[off]));
     }
-    case AT_MAP:
-        if (!ahs_map_find(t.u.m, ahs_index_key(i).u.s, &pos))
-            ahs_fail("Key `%s` not found in map", i.u.s->data);
+    case AT_MAP: {
+        AV key = ahs_key_owned(i);
+        if (!ahs_map_find(t.u.m, key.u.s, &pos)) ahs_key_missing(key);
+        ahs_release(key);
         return ahs_retain(t.u.m->vals[pos]);
+    }
     default:
         ahs_fail("Cannot index into %s", ahs_type_name(t));
     }
@@ -1620,13 +1802,14 @@ AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
         return &slot->u.l->items[pos];
     }
     if (slot->tag == AT_MAP) {
-        ahs_index_key(i);
+        AV key = ahs_key_owned(i);
         ahs_own(slot);
-        if (!ahs_map_find(slot->u.m, i.u.s, &pos)) {
-            if (!insert) ahs_fail("Key `%s` not found in map", i.u.s->data);
-            ahs_map_set(*slot, i, ahs_unit());
-            ahs_map_find(slot->u.m, i.u.s, &pos);
+        if (!ahs_map_find(slot->u.m, key.u.s, &pos)) {
+            if (!insert) ahs_key_missing(key);
+            ahs_map_set(*slot, key, ahs_unit());
+            ahs_map_find(slot->u.m, key.u.s, &pos);
         }
+        ahs_release(key);
         return &slot->u.m->vals[pos];
     }
     ahs_fail("Cannot index into %s", ahs_type_name(*slot));
@@ -1895,7 +2078,7 @@ AHS_FN AV ahs_iter(AV v) {
     case AT_MAP:
         ahs_map_sort(v.u.m);
         out = ahs_list_new(v.u.m->len);
-        for (k = 0; k < v.u.m->len; k++) ahs_list_push_move(out, ahs_retain(v.u.m->keys[k]));
+        for (k = 0; k < v.u.m->len; k++) ahs_list_push_move(out, ahs_key_value(v.u.m->keys[k]));
         return out;
     default:
         ahs_fail("Cannot iterate over a %s value", ahs_type_name(v));
@@ -2627,7 +2810,7 @@ AHS_FN AV ahs_f___pairs(AV v) {
     out = ahs_list_new(v.u.m->len);
     for (k = 0; k < v.u.m->len; k++) {
         AV pair = ahs_list_new(2);
-        ahs_list_push_move(pair, ahs_retain(v.u.m->keys[k]));
+        ahs_list_push_move(pair, ahs_key_value(v.u.m->keys[k]));
         ahs_list_push_move(pair, ahs_retain(v.u.m->vals[k]));
         ahs_list_push_move(out, pair);
     }
@@ -3037,7 +3220,18 @@ static void ahs_json_put(SB *b, AV v) {
         sb_putc(b, '{');
         for (k = 0; k < v.u.m->len; k++) {
             if (k) sb_putc(b, ',');
-            ahs_json_str(b, v.u.m->keys[k].u.s->data, v.u.m->keys[k].u.s->len);
+            if (ahs_key_plain(v.u.m->keys[k].u.s)) {
+                ahs_json_str(b, v.u.m->keys[k].u.s->data, v.u.m->keys[k].u.s->len);
+            } else {
+                SB t;
+                AV key = ahs_key_value(v.u.m->keys[k]), text;
+                sb_init(&t);
+                sb_put_value(&t, key, 0);
+                text = sb_finish(&t);
+                ahs_json_str(b, text.u.s->data, text.u.s->len);
+                ahs_release(text);
+                ahs_release(key);
+            }
             sb_putc(b, ':');
             ahs_json_put(b, v.u.m->vals[k]);
         }
@@ -3497,7 +3691,7 @@ AHS_FN AV ahs_m_items(AV t) {
     out = ahs_list_new(t.u.m->len);
     for (k = 0; k < t.u.m->len; k++) {
         AV pair = ahs_list_new(2);
-        ahs_list_push_move(pair, ahs_retain(t.u.m->keys[k]));
+        ahs_list_push_move(pair, ahs_key_value(t.u.m->keys[k]));
         ahs_list_push_move(pair, ahs_retain(t.u.m->vals[k]));
         ahs_list_push_move(out, pair);
     }
@@ -3507,7 +3701,12 @@ AHS_FN AV ahs_m_items(AV t) {
 AHS_FN AV ahs_m_get(AV t, AV key, AV dflt) {
     size_t pos;
     if (t.tag != AT_MAP) ahs_no_method(t, "get");
-    if (ahs_map_find(t.u.m, ahs_key(key).u.s, &pos)) return ahs_retain(t.u.m->vals[pos]);
+    {
+        AV k = ahs_key_owned(key);
+        int found = ahs_map_find(t.u.m, k.u.s, &pos);
+        ahs_release(k);
+        if (found) return ahs_retain(t.u.m->vals[pos]);
+    }
     return ahs_retain(dflt);
 }
 
@@ -3527,8 +3726,12 @@ AHS_FN AV ahs_m_contains(AV t, AV x) {
         for (k = 0; k < t.u.l->len; k++)
             if (ahs_loose_eq(t.u.l->items[k], x)) return ahs_bool(true);
         return ahs_bool(false);
-    case AT_MAP:
-        return ahs_bool(ahs_map_find(t.u.m, ahs_index_key(x).u.s, &pos));
+    case AT_MAP: {
+        AV key = ahs_key_owned(x);
+        int found = ahs_map_find(t.u.m, key.u.s, &pos);
+        ahs_release(key);
+        return ahs_bool(found);
+    }
     case AT_STR: {
         AStr *n = ahs_need_str(x, "Str.contains");
         return ahs_bool(ahs_memmem(t.u.s->data, t.u.s->len, n->data, n->len) != NULL);
@@ -3828,10 +4031,10 @@ AHS_FN AV ahs_mm_insert(AV *slot, AV i, AV x) {
 AHS_FN AV ahs_mm_remove(AV *slot, AV x) {
     size_t k, pos;
     if (slot->tag == AT_MAP) {
-        AV key = ahs_key(x);
+        AV key = ahs_key_owned(x);
         AMap *m;
-        if (!ahs_map_find(slot->u.m, key.u.s, &pos))
-            ahs_fail("Key `%s` not found in map", key.u.s->data);
+        if (!ahs_map_find(slot->u.m, key.u.s, &pos)) ahs_key_missing(key);
+        ahs_release(key);
         ahs_own(slot);
         m = slot->u.m;
         ahs_release(m->keys[pos]);

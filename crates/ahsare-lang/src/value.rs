@@ -332,7 +332,12 @@ impl fmt::Display for Value {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{k:?}: ")?;
+                    if crate::map_keys::is_plain(k) {
+                        write!(f, "{k:?}: ")?;
+                    } else {
+                        fmt_nested_value(&crate::map_keys::value_of(k), f)?;
+                        f.write_str(": ")?;
+                    }
                     fmt_nested_value(v, f)?;
                 }
                 f.write_str("}")

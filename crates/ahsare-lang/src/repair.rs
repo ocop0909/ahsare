@@ -663,10 +663,10 @@ fn recipe(
         ));
     }
     if let Some(found) = msg
-        .strip_prefix("Map key must be a string, found ")
+        .strip_prefix("Map key must be a string, a number, a Bool or a list of these, found ")
         .or_else(|| msg.strip_prefix("Map key must be a String, found "))
     {
-        return Some((format!("map keys are text and this key is a {found}: write `m[str(k)]` (and `int(key)` when reading the keys back), or use a list when the keys are 0, 1, 2, …"), false));
+        return Some((format!("a map key is a text, a number, a Bool, `()` or a list of these, and this key is a {found}: key the map by one of its fields (`m[p.name]`)"), false));
     }
     if msg.starts_with("Maximum call depth") {
         return Some(("the calls never reached a case that returns without calling again. Compare the values of the calls listed above: the argument that should shrink toward the stopping case does not get there. A loop (`while`) has no depth limit".to_string(), false));

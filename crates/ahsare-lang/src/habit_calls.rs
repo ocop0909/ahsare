@@ -186,6 +186,59 @@ fn __py_step(xs, a, b, s):
     if text:
         return "".join(out)
     return out
+fn __py_counter(xs):
+    m = {}
+    if type(xs) == "Map":
+        for k, v in xs:
+            m[k] = v
+        return m
+    for x in xs:
+        if x in m:
+            m[x] += 1
+        else:
+            m[x] = 1
+    return m
+
+fn __py_most_common(c, n):
+    items = [[k, c[k]] for k in c]
+    items = items by -it[1]
+    if n == ():
+        return items
+    return items.slice(0, n)
+
+fn __py_counter_update(c, xs):
+    if type(xs) == "Map":
+        for k, v in xs:
+            c[k] = (c[k] else 0) + v
+        return ()
+    for x in xs:
+        c[x] = (c[x] else 0) + 1
+    return ()
+
+fn __py_counter_subtract(c, xs):
+    if type(xs) == "Map":
+        for k, v in xs:
+            c[k] = (c[k] else 0) - v
+        return ()
+    for x in xs:
+        c[x] = (c[x] else 0) - 1
+    return ()
+
+fn __py_counter_total(c):
+    t = 0
+    for k, v in c:
+        t += v
+    return t
+
+fn __py_counter_elements(c):
+    out = []
+    for k, v in c:
+        i = 0
+        while i < v:
+            out.push(k)
+            i += 1
+    return out
+
 fn __py_raised(kind, message):
     return kind + ": " + str(message)
 
@@ -286,6 +339,8 @@ fn __py_message(err, table):
         return ""
     if t.contains("not found in map") and t.starts_with("Key `"):
         return "'" + t[5..t.len - 18] + "'"
+    if t.ends_with(" not found in map") and t.starts_with("Key "):
+        return t[4..t.len - 17]
     if t.starts_with("List index ") and t.contains("out of bounds"):
         return "list index out of range"
     if t.starts_with("Cannot convert \"") and t.ends_with("\" to Int"):
@@ -1350,6 +1405,15 @@ pub(crate) fn finish(
     habit_lift::lift_nested(program, nested, sigs, &mut candidates)?;
     if kinds {
         error_kinds(program, &classes);
+    }
+    {
+        // A class or function of the program's own called `Counter` stays its own.
+        let mut own: std::collections::BTreeSet<String> =
+            program.functions.iter().map(|f| f.name.clone()).collect();
+        own.extend(program.models.iter().map(|m| m.name.clone()));
+        own.extend(classes.parents.keys().cloned());
+        own.extend(classes.errors.iter().cloned());
+        crate::habit_dict::default_maps(program, &own);
     }
     if python {
         crate::habit_py::python_rules(program);

@@ -379,7 +379,11 @@ pub(crate) fn python_text(v: &Value, repr: bool, out: &mut String) {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                python_quote(k, out);
+                if crate::map_keys::is_plain(k) {
+                    python_quote(k, out);
+                } else {
+                    python_text(&crate::map_keys::value_of(k), true, out);
+                }
                 out.push_str(": ");
                 python_text(item, true, out);
             }
@@ -436,7 +440,13 @@ fn python_json(v: &Value, out: &mut String) -> Result<(), LangError> {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                json_quote(k, out);
+                if crate::map_keys::is_plain(k) {
+                    json_quote(k, out);
+                } else {
+                    let mut shown = String::new();
+                    python_text(&crate::map_keys::value_of(k), false, &mut shown);
+                    json_quote(&shown, out);
+                }
                 out.push_str(": ");
                 python_json(item, out)?;
             }

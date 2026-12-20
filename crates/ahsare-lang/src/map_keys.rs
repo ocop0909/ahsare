@@ -1,0 +1,151 @@
+//! Map keys that are not texts (docs/DESIGN_V28.md).
+//!
+//! A map keeps its keys as texts. A key that is a whole number, a `Float`, `()` or a list of
+//! keys (a tuple, in Python's words) is kept as a text that begins with the character 0,
+//! which no ordinary key does, and is turned back into its value wherever a key becomes a
+//! value again: a `for` loop over the map, `keys`, `items`, printing. Whole numbers are
+//! written so that their texts sort as the numbers do, so a map with number keys is walked in
+//! the order of the numbers.
+
+use crate::value::{List, Value};
+use crate::LangError;
+use std::borrow::Cow;
+
+const MARK: char = '\u{0}';
+const END: char = '\u{1}';
+const ESC: char = '\u{2}';
+
+/// The text a value is kept under as a map key.
+pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
+    match v {
+        Value::Str(s) if !s.starts_with(MARK) => Ok(Cow::Borrowed(s.as_str())),
+        Value::Secret(_) => Err(LangError::SecretLeak(
+            "Cannot use secret value as map key".into(),
+        )),
+        other => {
+            let mut out = String::new();
+            encode(other, &mut out)?;
+            Ok(Cow::Owned(out))
+        }
+    }
+}
+
+fn encode(v: &Value, out: &mut String) -> Result<(), LangError> {
+    match v {
+        Value::Str(s) if !s.starts_with(MARK) => out.push_str(s),
+        Value::Str(s) => {
+            out.push(MARK);
+            out.push('s');
+            out.push_str(s);
+        }
+        Value::Int(n) => int(*n, out),
+        Value::Bool(b) => int(i64::from(*b), out),
+        Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e18 => int(*f as i64, out),
+        Value::Float(f) => {
+            let bits = f.to_bits();
+            // Negative numbers flip every bit, positive ones the sign: the texts sort as the
+            // numbers do.
+            let ordered = if bits >> 63 == 1 {
+                !bits
+            } else {
+                bits | 1 << 63
+            };
+            out.push(MARK);
+            out.push('f');
+            out.push_str(&format!("{ordered:016x}"));
+        }
+        Value::Unit => {
+            out.push(MARK);
+            out.push('n');
+        }
+        Value::List(items) => {
+            out.push(MARK);
+            out.push('l');
+            for item in items.iter() {
+                let mut one = String::new();
+                encode(&item, &mut one)?;
+                for c in one.chars() {
+                    if c == END || c == ESC {
+                        out.push(ESC);
+                    }
+                    out.push(c);
+                }
+                out.push(END);
+            }
+        }
+        Value::Secret(_) => {
+            return Err(LangError::SecretLeak(
+                "Cannot use secret value as map key".into(),
+            ))
+        }
+        other => {
+            return Err(LangError::RuntimeError(format!(
+                "Map key must be a string, a number, a Bool or a list of these, found {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    }
+    Ok(())
+}
+
+fn int(n: i64, out: &mut String) {
+    out.push(MARK);
+    out.push('i');
+    out.push_str(&format!("{:016x}", (n as u64) ^ (1 << 63)));
+}
+
+/// The value a map key stands for.
+pub(crate) fn value_of(k: &str) -> Value {
+    if !k.starts_with(MARK) {
+        return Value::Str(crate::Text::from(k));
+    }
+    decode(k).unwrap_or_else(|| Value::Str(crate::Text::from(k)))
+}
+
+fn decode(k: &str) -> Option<Value> {
+    let rest = k.strip_prefix(MARK)?;
+    let kind = rest.chars().next()?;
+    let body = &rest[kind.len_utf8()..];
+    Some(match kind {
+        's' => Value::Str(crate::Text::from(body)),
+        'i' => Value::Int((u64::from_str_radix(body, 16).ok()? ^ (1 << 63)) as i64),
+        'f' => {
+            let ordered = u64::from_str_radix(body, 16).ok()?;
+            let bits = if ordered >> 63 == 1 {
+                ordered & !(1 << 63)
+            } else {
+                !ordered
+            };
+            Value::Float(f64::from_bits(bits))
+        }
+        'n' => Value::Unit,
+        'l' => {
+            let mut items = Vec::new();
+            let mut one = String::new();
+            let mut chars = body.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    ESC => one.push(chars.next()?),
+                    END => items.push(value_of(&std::mem::take(&mut one))),
+                    c => one.push(c),
+                }
+            }
+            Value::List(List::new(items))
+        }
+        _ => return None,
+    })
+}
+
+/// Whether a map holds only text keys of its own (every map before this round).
+pub(crate) fn is_plain(k: &str) -> bool {
+    !k.starts_with(MARK)
+}
+
+/// A key as an error message names it: a text in backticks, any other key as its value.
+pub(crate) fn shown(k: &str) -> String {
+    if is_plain(k) {
+        format!("`{k}`")
+    } else {
+        value_of(k).to_string()
+    }
+}
