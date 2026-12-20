@@ -45,9 +45,11 @@ const RULE_QUERY_BUDGET: u64 = 200_000;
 /// The question with the pair facts that touch a position made up for the goal (see
 /// `query_smaller`): the one a sort's loop step needs, and the one that can take this much.
 const PAIR_QUERY_BUDGET: u64 = 2_000_000;
+/// The question about "the same elements" without what is spelled out about every element.
+const COUNT_QUERY_BUDGET: u64 = 600_000;
 /// Work the solver may spend on one function: a whole insertion sort, in order and with its
 /// elements, takes about this much.
-const UNIT_BUDGET: u64 = 4_000_000;
+const UNIT_BUDGET: u64 = 8_000_000;
 /// Statements one function may take to follow (a loop body counts again for every round of
 /// [`Prover::infer`]).
 const STEP_BUDGET: u64 = 40_000;
@@ -111,9 +113,9 @@ enum Step {
 struct Fact {
     form: Form,
     vars: Vec<Var>,
-    /// "Equal arguments, equal results" between two applications (see [`Prover::app`]): a
-    /// question is first asked without these.
-    pair: bool,
+    /// What kind of fact it is ([`TAG_PAIR`], [`TAG_INST`], or 0 for any other): a question
+    /// too large for its budget is asked again without some kinds.
+    tag: u8,
 }
 
 /// Everything a path assumes, in the order it was learned. Paths that split share what they
@@ -129,15 +131,15 @@ impl Pc {
     }
 
     fn push(&mut self, form: Form) {
-        self.push_kind(form, false);
+        self.push_kind(form, 0);
     }
 
-    fn push_kind(&mut self, form: Form, pair: bool) {
+    fn push_kind(&mut self, form: Form, tag: u8) {
         let mut vars = Vec::new();
         form.vars(&mut vars);
         vars.sort_unstable();
         vars.dedup();
-        self.0.push(Rc::new(Fact { form, vars, pair }));
+        self.0.push(Rc::new(Fact { form, vars, tag }));
     }
 
     fn extend(&mut self, forms: impl IntoIterator<Item = Form>) {
@@ -165,11 +167,6 @@ impl Pc {
     /// The first `n` facts.
     fn prefix(&self, n: usize) -> Pc {
         Pc(self.0[..n].to_vec())
-    }
-
-    /// The facts after the first `n`.
-    fn suffix(&self, n: usize) -> Vec<Form> {
-        self.0[n..].iter().map(|f| f.form.clone()).collect()
     }
 
     /// Takes the fact at `at` out, keeping the others as they are.
@@ -219,6 +216,14 @@ impl State {
         }
     }
 }
+
+/// Fact kinds (see [`Fact`]): "equal arguments, equal results" between two applications,
+/// and a statement about every element spelled out at a position.
+const TAG_PAIR: u8 = 1;
+const TAG_INST: u8 = 2;
+/// Set on a fact that holds on every path (made by [`Prover::push_free_kind`]): where paths
+/// meet it is kept outside the "one of these paths" fact.
+const TAG_FREE: u8 = 4;
 
 /// A statement about every element of a list or every number of a range, met in a contract
 /// or loop line: `all([xs[j] < target for j in 0..lo])`, `all([x != t for x in xs])`,
@@ -941,7 +946,7 @@ pub(crate) struct Prover<'p> {
     /// they leave the guard when the outermost one closes, so a read made first under an
     /// `or` still counts where the `or` is not taken.
     guard_depth: u32,
-    free: Vec<(Form, bool)>,
+    free: Vec<(Form, u8)>,
     /// Above zero while the body of such a statement is being spelled out: reads made
     /// there call for no further spelling out (a body that reads `xs[j + 1]` would walk the
     /// whole list).
@@ -1325,7 +1330,7 @@ impl<'p> Prover<'p> {
             }
         }
         for f in facts {
-            self.push_free_kind(st, f, true);
+            self.push_free_kind(st, f, TAG_PAIR);
         }
         st.apps.push((sym, args, v));
         v
@@ -1333,14 +1338,15 @@ impl<'p> Prover<'p> {
 
     /// Assumes `f`, a fact true on every path: under a guard it waits for the guard to close.
     fn push_free(&mut self, st: &mut State, f: Form) {
-        self.push_free_kind(st, f, false);
+        self.push_free_kind(st, f, 0);
     }
 
-    fn push_free_kind(&mut self, st: &mut State, f: Form, pair: bool) {
+    fn push_free_kind(&mut self, st: &mut State, f: Form, tag: u8) {
+        let tag = tag | TAG_FREE;
         if self.guard_depth == 0 {
-            st.pc.push_kind(f, pair);
+            st.pc.push_kind(f, tag);
         } else {
-            self.free.push((f, pair));
+            self.free.push((f, tag));
         }
     }
 
@@ -1470,10 +1476,45 @@ impl<'p> Prover<'p> {
                 .filter(|(_, q)| one(**q))
                 .map(|(w, _)| *w)
                 .collect();
+            // Counting needs none of what is spelled out about every element: a question
+            // about "the same elements" in a loop full of such statements is answered without
+            // them, where with them it may take millions of steps.
+            // What is said at a made-up position of a statement the path assumes is left out
+            // here too, but not all of it: its bounds and its cases are what tie it to the
+            // loop's positions. Left out is only what every path said of it (whether a store
+            // or a read was at that position), which the count of a loop step does not need.
+            let bare: Vec<Form> =
+                pc.0.iter()
+                    .zip(taken)
+                    .filter(|(f, t)| {
+                        **t > 0
+                            && f.tag & (TAG_PAIR | TAG_INST) == 0
+                            && (f.tag & TAG_FREE == 0 || !f.vars.iter().any(|v| idle.contains(v)))
+                    })
+                    .map(|(f, _)| f.form.clone())
+                    .chain(std::iter::once(negated.clone()))
+                    .collect();
+            let about_counts = {
+                let mut vs = Vec::new();
+                negated.vars(&mut vs);
+                self.rules
+                    .iter()
+                    .any(|r| matches!(r.kind, RuleKind::Same { .. }) && vs.contains(&r.q))
+            };
+            if about_counts {
+                let small = COUNT_QUERY_BUDGET.min(self.solver_left);
+                let (answer, used) = solve_counting(&bare, small);
+                self.solver_left = self.solver_left.saturating_sub(used.max(1));
+                if matches!(answer, Sat::Unsat) {
+                    return Sat::Unsat;
+                }
+            }
             let lean: Vec<Form> =
                 pc.0.iter()
                     .zip(taken)
-                    .filter(|(f, t)| **t > 0 && !f.pair && !f.vars.iter().any(|v| idle.contains(v)))
+                    .filter(|(f, t)| {
+                        **t > 0 && f.tag & TAG_PAIR == 0 && !f.vars.iter().any(|v| idle.contains(v))
+                    })
                     .map(|(f, _)| f.form.clone())
                     .chain(std::iter::once(negated.clone()))
                     .collect();
@@ -1502,7 +1543,7 @@ impl<'p> Prover<'p> {
                     .filter(|(f, t)| {
                         **t > 0
                             && !f.vars.iter().any(|v| idle.contains(v))
-                            && (!f.pair
+                            && (f.tag & TAG_PAIR == 0
                                 || (f.vars.iter().filter(|v| standing.contains(v)).count() == 1
                                     && !f.vars.iter().any(|v| {
                                         self.witnesses.contains(v) && !standing.contains(v)
@@ -1519,6 +1560,25 @@ impl<'p> Prover<'p> {
                         return Sat::Unsat;
                     }
                 }
+            }
+        }
+        // Last, the whole question once more with the larger budget: some loop steps (a
+        // partition that swaps under an `if`) need facts the smaller questions leave out.
+        if !self.rules.is_empty() && self.solver_left > 0 {
+            let forms: Vec<Form> = pc
+                .forms()
+                .zip(taken)
+                .filter(|(_, t)| **t > 0)
+                .map(|(f, _)| f.clone())
+                .chain(std::iter::once(negated.clone()))
+                .collect();
+            let small = PAIR_QUERY_BUDGET.min(self.solver_left);
+            let (answer, used) = solve_counting(&forms, small);
+            self.solver_left = self.solver_left.saturating_sub(used.max(1));
+            match answer {
+                Sat::Unsat => return Sat::Unsat,
+                Sat::Sat(model) if forms.len() == pc.len() + 1 => return Sat::Sat(model),
+                _ => {}
             }
         }
         Sat::Unknown
@@ -1953,7 +2013,20 @@ impl<'p> Prover<'p> {
         merged
             .shared
             .retain(|n| states.iter().all(|s| s.shared.contains(n)));
-        let mut cases: Vec<Vec<Form>> = states.iter().map(|s| s.pc.suffix(base)).collect();
+        // What a path learned that holds on every path (an element read twice is one value, a
+        // store's frame, a count) is kept as it is; only the rest is "one of these paths".
+        let mut cases: Vec<Vec<Form>> = Vec::with_capacity(states.len());
+        for s in &states {
+            let mut case = Vec::new();
+            for f in &s.pc.0[base..] {
+                if f.tag & TAG_FREE != 0 {
+                    merged.pc.0.push(f.clone());
+                } else {
+                    case.push(f.form.clone());
+                }
+            }
+            cases.push(case);
+        }
         let mut names: Vec<String> = states[0]
             .vars
             .keys()
@@ -2659,11 +2732,19 @@ impl<'p> Prover<'p> {
             true => Form::False,
             false => Self::is_one(q).not(),
         };
+        // An instance without its "if" holds only where the path assumed the rule.
+        let assumed = |st: &State, q: Var| !free && Self::known_one(st, q);
         let fact = Form::or(vec![unless(st, q), inside.not(), holds]);
-        self.push_free(st, fact);
+        match assumed(st, q) {
+            true => st.pc.push_kind(fact, TAG_INST),
+            false => self.push_free_kind(st, fact, TAG_INST),
+        }
         if let Some(readable) = readable {
             let fact = Form::or(vec![unless(st, readable), side]);
-            self.push_free(st, fact);
+            match assumed(st, readable) {
+                true => st.pc.push_kind(fact, TAG_INST),
+                false => self.push_free_kind(st, fact, TAG_INST),
+            }
         }
     }
 
@@ -2695,12 +2776,16 @@ impl<'p> Prover<'p> {
         );
         if let (Some(first), Some(order), Some(last), Some(elements)) = parts {
             let q = self.rules[r].q;
-            let unless = match self.guard_depth == 0 && Self::known_one(st, q) {
+            let assumed = self.guard_depth == 0 && Self::known_one(st, q);
+            let unless = match assumed {
                 true => Form::False,
                 false => Self::is_one(q).not(),
             };
             let fact = Form::or(vec![unless, first.not(), order.not(), last.not(), elements]);
-            self.push_free(st, fact);
+            match assumed {
+                true => st.pc.push_kind(fact, TAG_INST),
+                false => self.push_free_kind(st, fact, TAG_INST),
+            }
         }
     }
 
@@ -3040,12 +3125,16 @@ impl<'p> Prover<'p> {
         st.insts.push((r, v.clone(), None));
         let (ca, cb) = (self.count(st, a, elem, v), self.count(st, b, elem, v));
         let q = self.rules[r].q;
-        let unless = match self.guard_depth == 0 && Self::known_one(st, q) {
+        let assumed = self.guard_depth == 0 && Self::known_one(st, q);
+        let unless = match assumed {
             true => Form::False,
             false => Self::is_one(q).not(),
         };
         if let Some(same) = Form::eq(&ca, &cb) {
-            self.push_free(st, Form::or(vec![unless, same]));
+            match assumed {
+                true => st.pc.push(Form::or(vec![unless, same])),
+                false => self.push_free(st, Form::or(vec![unless, same])),
+            }
         }
     }
 
@@ -4173,8 +4262,8 @@ impl<'p> Prover<'p> {
             st.pc.push(Form::or(vec![guard.not(), Form::and(extras)]));
         }
         if self.guard_depth == 0 {
-            for (f, pair) in std::mem::take(&mut self.free) {
-                st.pc.push_kind(f, pair);
+            for (f, tag) in std::mem::take(&mut self.free) {
+                st.pc.push_kind(f, tag);
             }
         }
         // A side condition met under the guard is owed only where the guard holds, and a

@@ -257,6 +257,28 @@ fn sorted_copy(xs: List[Int]) -> List[Int]:
 # proved: insertion sorted_copy
 ```
 
+A swap under an `if` keeps the elements too, so a partition is proved whole: where it splits, both sides, and the elements it was given:
+
+```ahsare-prove
+fn partition(xs: List[Int], p: Int) -> Int:
+    ensures result >= 0 and result <= len(xs)
+    ensures all([xs[j] < p for j in 0..result])
+    ensures all([xs[j] >= p for j in result..len(xs)])
+    ensures xs.sorted == old(xs).sorted
+    k = 0
+    for i in 0..len(xs):
+        invariant k >= 0 and k <= i
+        invariant all([xs[j] < p for j in 0..k])
+        invariant all([xs[j] >= p for j in k..i])
+        if xs[i] < p:
+            t = xs[i]
+            xs[i] = xs[k]
+            xs[k] = t
+            k += 1
+    return k
+# proved: partition
+```
+
 | Seen | Cause | Write |
 | --- | --- | --- |
 | `FAILED` with a short list, and the message is an index error on the line itself | The line reads outside the list: `all([xs[j] <= xs[j + 1] for j in 0..len(xs)])`. | The range that can be read: `0..len(xs) - 1`. |
@@ -283,7 +305,7 @@ Planted are: a comparison turned into its neighbour (`<` and `<=`, `==` and `!=`
 | --- | --- | --- |
 | about text, a Float, a map or a record (`ensures result >= min(xs)` for `List[Float]`) | the analysis follows whole numbers, Bools and lists of whole numbers | keep the line: it is checked at run time and tested by `ahsare test` |
 | "every element is ..." for a list of text, Floats or records | lines about every element are proved for lists of whole numbers | keep the line: it is checked at run time |
-| "the result has the same elements as the input" (a sort, a shuffle) | no line can say that two lists hold the same elements | say the order (`result == result.sorted`) and the length |
+| "the same elements" for a list built by `push` into another list (a reversal) | the count is followed through stores and through a loop that only stores at an index | build it with `copy()` and swaps, or keep the line as a run-time check |
 | a product of two unknown numbers (`ensures result % w == 0` for `w * h`) | only sums and a few facts about products are decided | bound the inputs, or state the fact another way |
 | a function that calls itself | its lines are used for the calls inside, but nothing shows that the calls end | a loop with a `decreases` line |
 
