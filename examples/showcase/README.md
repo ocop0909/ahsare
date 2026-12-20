@@ -2,7 +2,7 @@
 
 What 0.4.0-alpha.9 adds, in two small programs: Python spellings that run as written, machine code with nothing to install, a function proved for every input, and a server's tools as functions.
 
-> **Türkçe özet:** Bu klasör 0.4.0-alpha.9'un dört yeniliğini iki küçük programda gösterir. `showcase.ahs` Python gibi yazılmıştır ve olduğu gibi çalışır; `showcase.py` aynı programın Python'un çalıştırdığı halidir (yalnızca iki koşul satırı eksik) ve aynı çıktıyı verir. `ahsare` programı Python'dan yaklaşık 15 kat hızlı çalıştırır (ölçüm aşağıda), `ahsare prove` `slot` fonksiyonunu her girdi için kanıtlar. `shop_report.ahs` bir araç betiğidir: on bir araç çağrısını tek programda yapar, sınırlar `tools.json` içindedir.
+> **Türkçe özet:** Bu klasör 0.4.0-alpha.9'un dört yeniliğini iki küçük programda gösterir. `showcase.ahs` Python gibi yazılmıştır ve olduğu gibi çalışır; `showcase.py` aynı programın Python'un çalıştırdığı halidir (yalnızca iki koşul satırı eksik) ve hem `python3` hem `ahsare run` ile aynı çıktıyı verir. `ahsare` programı Python'dan yaklaşık 14 kat hızlı çalıştırır (ölçüm aşağıda), `ahsare prove` `slot` fonksiyonunu her girdi için kanıtlar. `shop_report.ahs` bir araç betiğidir: on bir araç çağrısını tek programda yapar, sınırlar `tools.json` içindedir.
 
 ## 1. Written as in Python, and it runs
 
@@ -11,7 +11,10 @@ What 0.4.0-alpha.9 adds, in two small programs: Python spellings that run as wri
 ```bash
 ahsare run examples/showcase/showcase.ahs
 python3 examples/showcase/showcase.py
+ahsare run examples/showcase/showcase.py
 ```
+
+The last line runs the Python file itself: a file named `.py` is read by Python's rules where the two languages differ (`7 / 2` is `3.5` there), and it prints the same.
 
 ## 2. Fast, with nothing to install
 
@@ -19,13 +22,13 @@ The `ahsare` binary turns the hot loops into machine code while the program runs
 
 | | Whole run |
 | :--- | ---: |
-| `python3 showcase.py` (CPython 3.13.18) | 789 ms |
-| `ahsare run showcase.ahs` | 54 ms |
-| the same with machine code switched off (`AHSARE_JIT=0`) | 404 ms |
+| `python3 showcase.py` (CPython 3.13.18) | 931 ms |
+| `ahsare run showcase.ahs` | 66 ms |
+| the same with machine code switched off (`AHSARE_JIT=0`) | 514 ms |
 
 Median wall time of 15 runs (9 for the last row) on one Linux x86-64 machine, with a Linux file built the way the release workflow builds the published one, `AHSARE_NATIVE=0` so that `clang` plays no part. Another machine gives other times.
 
-The program is written with the spellings that are machine code today. Three are not yet and are slower than Python in a hot loop: `//`, `enumerate` and a map's `.get` (numbers in the [release notes](../../docs/releases/0.4.0-alpha.9.md)).
+`ahsare run showcase.py` takes 67 ms. The [release notes](../../docs/releases/0.4.0-alpha.9.md) time single Python spellings one by one, and name the ones that are still slower than Python, such as method calls on a `class` object.
 
 ## 3. Proved for every input
 

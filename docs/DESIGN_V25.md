@@ -6,7 +6,7 @@
 > - **Ölçülen.** 174 küçük alışkanlık programından Python'la aynı çıktıyı verenler 156'dan 162'ye çıktı; Python'dan başka çıktı veren 8 programdan 6'sı düzeldi. Modellerin yazdığı 30 tam programdan 14'ü değişmeden çalışıyor (önce 13).
 > - **Sınır.** Sözlük hâlâ anahtar sırasıyla gezilir (Python ekleme sırasıyla), demet liste gibi yazılır (`(1, 2)` yerine `[1, 2]`), tamsayının 64 bit sınırı var, `{:.1f}` yarımda başka yuvarlayabilir, aynı nesnenin iki adı birbirinin değişikliğini görmez.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

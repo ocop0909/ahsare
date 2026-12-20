@@ -6,7 +6,7 @@
 > - **Yol üstünde düzelen.** Bir fonksiyonun içinde aynı adla yazılmış iki iç fonksiyon (`def f` iki ayrı dalda) hep ilkini çağırıyordu; artık her kullanım kendinden önce yazılanı çağırır.
 > - **Ölçülen.** Modellerin yazdığı 30 tam Python programından değişmeden çalışan 14'ten 15'e çıktı; yeni dört alışkanlık programı Python'la aynı çıktıyı veriyor.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.9.
 
 ## Why
 

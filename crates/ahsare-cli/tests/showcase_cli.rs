@@ -1,7 +1,8 @@
 //! `examples/showcase` is what the README and the release notes of 0.4.0-alpha.9 point a
 //! first reader to, so every claim it makes about the two programs is run here: the program
-//! prints what its Python twin printed, the twin is the same text without the contract lines,
-//! `slot` is proved, and the tool script runs against the demo server with its plan.
+//! prints what its Python twin printed, the twin is the same text without the contract lines
+//! and also runs under `ahsare run` with the same output, `slot` is proved, and the tool
+//! script runs against the demo server with its plan.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -54,6 +55,13 @@ fn the_python_twin_is_the_same_text_without_the_contract_lines() {
 #[test]
 fn the_program_prints_what_its_python_twin_printed() {
     let out = ahsare(&folder(), &["run", "showcase.ahs"]);
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), read("expected.txt"));
+}
+
+#[test]
+fn the_python_twin_also_runs_under_ahsare_with_the_same_output() {
+    let out = ahsare(&folder(), &["run", "showcase.py"]);
     assert!(out.status.success(), "stderr: {}", text(&out.stderr));
     assert_eq!(text(&out.stdout), read("expected.txt"));
 }
