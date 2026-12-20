@@ -16,7 +16,7 @@ use crate::desugar::{self, PRE_FN_PREFIX};
 use crate::interpreter::AhsareInterpreter;
 use crate::prove::{self, GoalKind, GoalStatus, Prover, Unit};
 use crate::LangError;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Version of the JSON form of a [`ProveReport`].
 pub const PROVE_REPORT_VERSION: u32 = 1;
@@ -140,9 +140,10 @@ pub struct ProveReport {
     pub seed: u64,
 }
 
-/// The solver work a run spends on proofs before it starts: about half a second at worst.
-/// A program that needs more keeps all its checks.
-const RUN_WORK: u64 = 2_000_000;
+/// The solver work a run spends on proofs before it starts: about a second and a half at
+/// worst, once for each text of a program (the command line keeps what was proved). A
+/// function whose proof needs more keeps its checks.
+const RUN_WORK: u64 = 8_000_000;
 
 /// The lines whose run-time check can be left out.
 #[derive(Clone, Debug, Default)]
@@ -153,6 +154,14 @@ pub(crate) struct ProvedLines {
     pub requires: HashSet<(String, usize)>,
     /// `invariant` and `decreases` lines, by source line.
     pub loops: HashSet<usize>,
+    /// `ensures` lines proved for a function that hold whenever it is entered with arguments
+    /// of the kinds its parameters declare: checked only on a call that passes other kinds.
+    pub guarded_ensures: HashSet<(String, usize)>,
+    /// `invariant` lines that hold on the same condition, by source line.
+    pub guarded_loops: HashSet<usize>,
+    /// For each function with such lines, the parameters whose kinds are tested on entry
+    /// (`Int`, `Bool`, `List` or `List[Int]`).
+    pub guards: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl ProvedLines {
@@ -168,8 +177,20 @@ impl ProvedLines {
         for line in &self.loops {
             lines.push(format!("l {line}"));
         }
+        for (name, line) in &self.guarded_ensures {
+            lines.push(format!("ge {line} {name}"));
+        }
+        for line in &self.guarded_loops {
+            lines.push(format!("gl {line}"));
+        }
+        for (name, params) in &self.guards {
+            let kinds: Vec<String> = params.iter().map(|(p, k)| format!("{p}:{k}")).collect();
+            lines.push(format!("g {name} {}", kinds.join(" ")));
+        }
         lines.sort();
-        let mut text = String::from("ahsare proved lines 1\n");
+        // The first form, when there is nothing it cannot say.
+        let version = if self.guards.is_empty() { 1 } else { 2 };
+        let mut text = format!("ahsare proved lines {version}\n");
         for l in lines {
             text.push_str(&l);
             text.push('\n');
@@ -181,10 +202,24 @@ impl ProvedLines {
     pub fn from_text(text: &str) -> Option<ProvedLines> {
         let mut out = ProvedLines::default();
         let mut lines = text.lines();
-        if lines.next()? != "ahsare proved lines 1" {
+        if !matches!(
+            lines.next()?,
+            "ahsare proved lines 1" | "ahsare proved lines 2"
+        ) {
             return None;
         }
         for l in lines {
+            if let Some(rest) = l.strip_prefix("g ") {
+                let mut parts = rest.split(' ');
+                let name = parts.next()?.to_string();
+                let mut params = Vec::new();
+                for p in parts.filter(|p| !p.is_empty()) {
+                    let (param, kind) = p.split_once(':')?;
+                    params.push((param.to_string(), kind.to_string()));
+                }
+                out.guards.insert(name, params);
+                continue;
+            }
             let mut parts = l.splitn(3, ' ');
             let kind = parts.next()?;
             let line: usize = parts.next()?.parse().ok()?;
@@ -192,6 +227,8 @@ impl ProvedLines {
                 ("e", Some(name)) => out.ensures.insert((name.to_string(), line)),
                 ("r", Some(name)) => out.requires.insert((name.to_string(), line)),
                 ("l", None) => out.loops.insert(line),
+                ("ge", Some(name)) => out.guarded_ensures.insert((name.to_string(), line)),
+                ("gl", None) => out.guarded_loops.insert(line),
                 _ => return None,
             };
         }
@@ -236,11 +273,80 @@ fn has_loop_lines(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Every expression of `stmts` that stands directly in a statement, nested blocks included.
+fn each_expr(stmts: &[Stmt], look: &mut dyn FnMut(&Expr)) {
+    for s in stmts {
+        match s {
+            Stmt::Let { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::CompoundAssign { value, .. }
+            | Stmt::Raise { value, .. } => look(value),
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => {
+                look(target);
+                look(index);
+                look(value);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                look(target);
+                look(value);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                look(cond);
+                each_expr(then_body, look);
+                each_expr(else_body, look);
+            }
+            Stmt::While { cond, body, .. } => {
+                look(cond);
+                each_expr(body, look);
+            }
+            Stmt::For { iter, body, .. } => {
+                look(iter);
+                each_expr(body, look);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    look(v);
+                }
+            }
+            Stmt::Expr { expr, .. } => look(expr),
+            Stmt::Try { body, handler, .. } => {
+                each_expr(body, look);
+                each_expr(handler, look);
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+}
+
 /// Functions of the program that are called from a place the analysis does not follow: a
 /// list comprehension, the condition of a contract or loop line, or method syntax.
 fn unfollowed_calls(program: &Program) -> HashSet<String> {
     let names: HashSet<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
     let mut out = HashSet::new();
+    for f in &program.functions {
+        out.extend(unfollowed_in(&f.body, &[], &names));
+    }
+    out.extend(unfollowed_in(&program.top_stmts, &program.globals, &names));
+    out
+}
+
+/// The functions named in `names` that `stmts` (and the initial values of `globals`) call
+/// from a place the analysis does not follow.
+fn unfollowed_in(
+    stmts: &[Stmt],
+    globals: &[crate::ast::GlobalVarDecl],
+    names: &HashSet<&str>,
+) -> HashSet<String> {
     let note_inside = |e: &Expr, out: &mut HashSet<String>| {
         prove::visit(e, &mut |inner| {
             if let Expr::Call { name, .. } = inner {
@@ -262,69 +368,87 @@ fn unfollowed_calls(program: &Program) -> HashSet<String> {
             _ => {}
         });
     };
-    fn walk(stmts: &[Stmt], look: &mut dyn FnMut(&Expr)) {
-        for s in stmts {
-            match s {
-                Stmt::Let { value, .. }
-                | Stmt::Assign { value, .. }
-                | Stmt::CompoundAssign { value, .. }
-                | Stmt::Raise { value, .. } => look(value),
-                Stmt::IndexAssign {
-                    target,
-                    index,
-                    value,
-                    ..
-                } => {
-                    look(target);
-                    look(index);
-                    look(value);
-                }
-                Stmt::FieldAssign { target, value, .. } => {
-                    look(target);
-                    look(value);
-                }
-                Stmt::If {
-                    cond,
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    look(cond);
-                    walk(then_body, look);
-                    walk(else_body, look);
-                }
-                Stmt::While { cond, body, .. } => {
-                    look(cond);
-                    walk(body, look);
-                }
-                Stmt::For { iter, body, .. } => {
-                    look(iter);
-                    walk(body, look);
-                }
-                Stmt::Return { value, .. } => {
-                    if let Some(v) = value {
-                        look(v);
-                    }
-                }
-                Stmt::Expr { expr, .. } => look(expr),
-                Stmt::Try { body, handler, .. } => {
-                    walk(body, look);
-                    walk(handler, look);
-                }
-                Stmt::Break { .. } | Stmt::Continue { .. } => {}
-            }
-        }
-    }
     let mut found = HashSet::new();
     let mut each = |e: &Expr| look(e, &mut found);
-    for f in &program.functions {
-        walk(&f.body, &mut each);
-    }
-    walk(&program.top_stmts, &mut each);
-    for g in &program.globals {
+    each_expr(stmts, &mut each);
+    for g in globals {
         each(&g.init);
     }
-    out.extend(found);
+    found
+}
+
+/// The functions named in `names` that `stmts` call, wherever the call stands.
+fn calls_in(stmts: &[Stmt], names: &HashSet<&str>) -> HashSet<String> {
+    let mut found = HashSet::new();
+    each_expr(stmts, &mut |e| {
+        prove::visit(e, &mut |inner| match inner {
+            Expr::Call { name, .. } if names.contains(name.as_str()) => {
+                found.insert(name.clone());
+            }
+            Expr::MethodCall { method, .. } if names.contains(method.as_str()) => {
+                found.insert(method.clone());
+            }
+            _ => {}
+        });
+    });
+    found
+}
+
+/// The functions whose proved lines hold whenever they are entered with arguments of the
+/// kinds their parameters declare, though the program as a whole does not show that every
+/// call passes such arguments.
+///
+/// A function qualifies when it, and every function it reaches through calls, was followed
+/// to the end, passes declared kinds wherever it calls a function, returns its declared kind,
+/// and makes no call from a place the analysis does not follow. Entered with arguments of
+/// its declared kinds, such a function then calls each of those functions with arguments of
+/// their declared kinds, by induction over the calls, and gets back values of the declared
+/// kinds; a line its analysis proved holds. Each of them tests its own arguments on entry, so
+/// a call from elsewhere with other kinds runs its checks.
+fn trusted_functions(program: &Program, units: &[Unit]) -> HashSet<String> {
+    let names: HashSet<&str> = program.functions.iter().map(|f| f.name.as_str()).collect();
+    let unit_of: HashMap<&str, &Unit> = units.iter().map(|u| (u.name.as_str(), u)).collect();
+    let sound = |f: &crate::ast::FnDecl| {
+        unit_of.get(f.name.as_str()).is_some_and(|u| {
+            u.gave_up.is_none()
+                && u.goals
+                    .iter()
+                    .filter(|g| matches!(g.kind, GoalKind::ArgKinds | GoalKind::RetKind))
+                    .all(|g| matches!(g.status, GoalStatus::Proved))
+        }) && unfollowed_in(&f.body, &[], &names).is_empty()
+    };
+    let good: HashSet<&str> = program
+        .functions
+        .iter()
+        .filter(|f| sound(f))
+        .map(|f| f.name.as_str())
+        .collect();
+    let callees: HashMap<&str, HashSet<String>> = program
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), calls_in(&f.body, &names)))
+        .collect();
+    let mut out = HashSet::new();
+    for f in &program.functions {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut todo = vec![f.name.as_str()];
+        let mut all_good = true;
+        while let Some(name) = todo.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            if !good.contains(name) {
+                all_good = false;
+                break;
+            }
+            if let Some(next) = callees.get(name) {
+                todo.extend(next.iter().map(String::as_str));
+            }
+        }
+        if all_good {
+            out.insert(f.name.clone());
+        }
+    }
     out
 }
 
@@ -363,9 +487,7 @@ pub(crate) fn proved_lines(program: &Program) -> ProvedLines {
                 .filter(|g| matches!(g.kind, GoalKind::ArgKinds | GoalKind::RetKind))
                 .all(|g| matches!(g.status, GoalStatus::Proved))
     });
-    if !clean || !unfollowed_calls(program).is_empty() {
-        return out;
-    }
+    let whole = clean && unfollowed_calls(program).is_empty();
     // A line is proved when every goal about it is. Goals about a loop line are asked only
     // where the loop stands (a unit that follows a function into a call assumes that
     // function's loop lines: they are proved there or checked when the program runs).
@@ -395,6 +517,41 @@ pub(crate) fn proved_lines(program: &Program) -> ProvedLines {
         .filter(|g| g.kind == GoalKind::LineFits && !matches!(g.status, GoalStatus::Proved))
         .map(|g| g.decl_line)
         .collect();
+    if !whole {
+        // Not every call in the program is shown to pass the declared kinds: a function whose
+        // reach is sound keeps its proved lines, checked only when a call passes other kinds.
+        let trusted = trusted_functions(program, &units);
+        let mut guarded: HashSet<String> = HashSet::new();
+        for ((class, line), (proved, unit)) in lines {
+            if !proved || may_overflow.contains(&line) || !trusted.contains(&unit) {
+                continue;
+            }
+            match class {
+                0 => {
+                    out.guarded_ensures.insert((unit.clone(), line));
+                }
+                1 => {
+                    out.guarded_loops.insert(line);
+                }
+                _ => continue,
+            }
+            guarded.insert(unit);
+        }
+        for u in &units {
+            if guarded.contains(&u.name) {
+                let tested = u
+                    .params
+                    .iter()
+                    .filter(|(_, kind)| {
+                        matches!(kind.as_str(), "Int" | "Bool" | "List" | "List[Int]")
+                    })
+                    .cloned()
+                    .collect();
+                out.guards.insert(u.name.clone(), tested);
+            }
+        }
+        return out;
+    }
     for ((class, line), (proved, unit)) in lines {
         if !proved || may_overflow.contains(&line) {
             continue;
