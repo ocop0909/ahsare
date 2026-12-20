@@ -185,6 +185,7 @@ print(show([1, 1, 2]))
     let loose = src.replace("fn uniq(xs: List[Int])", "fn uniq(xs: List)");
     let found = worked_out(&loose);
     assert!(!found.guards.contains_key("uniq"), "{found:?}");
+}
 
 /// The lines the error report adds after the plain diagnostic, without their lead.
 fn report_lines(src: &str) -> Vec<String> {
