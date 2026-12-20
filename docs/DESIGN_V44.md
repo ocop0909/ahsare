@@ -25,6 +25,7 @@ Built with clang 18 on the cloud machine:
 | `m["a"].push(len(m["a"]))`, 50,000 times | 2.4 s | 0.004 s | |
 | `r.v.push(r.v[i - 1] + 1)` (a record's list), 50,000 times | 2.5 s | 0.004 s | |
 | `g[0].push(g[0][i - 1] + 1)`, 50,000 times | 2.2 s | 0.004 s | |
+| longest common subsequence of two 1,200-character texts (with the text positions of round forty-three) | 2.8 s | 0.067 s | 0.12 s |
 
 ## Checked
 
