@@ -184,6 +184,8 @@ mod v32_tests;
 #[cfg(test)]
 mod v33_tests;
 #[cfg(test)]
+mod v34_tests;
+#[cfg(test)]
 mod v35_tests;
 #[cfg(test)]
 mod v4_tests;

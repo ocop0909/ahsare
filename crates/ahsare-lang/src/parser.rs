@@ -1927,9 +1927,7 @@ impl<'a> Parser<'a> {
                         ),
                     });
                 }
-                let (wrapper, memo) = Self::cached(&mut decl, line);
-                made.push(wrapper);
-                stmts.push(memo);
+                stmts.push(Self::cached(&mut decl, line));
                 continue;
             }
             if path.len() > 1
@@ -1976,13 +1974,7 @@ impl<'a> Parser<'a> {
                     sig.name = hidden.clone();
                 }
             }
-            // The cached wrapper, if any, is what the decorator above it takes.
-            match made.first_mut() {
-                Some(wrapper) => {
-                    wrapper.name = hidden;
-                }
-                None => decl.name = hidden,
-            }
+            decl.name = hidden;
             stmts.push(Stmt::Assign {
                 name: name.clone(),
                 value,
@@ -1993,28 +1985,86 @@ impl<'a> Parser<'a> {
         Ok(Some((made, stmts)))
     }
 
-    /// `@cache` above `def f(a, b)`: `f` keeps each result in a map by `[a, b]` and calls the
-    /// function, now `__py_raw_f`, only for arguments it has not seen.
-    fn cached(decl: &mut FnDecl, line: usize) -> (FnDecl, Stmt) {
-        let name = decl.name.clone();
-        let raw = format!("__py_raw_{name}");
-        let memo = format!("__py_memo_{name}");
-        let params: Vec<Expr> = decl
-            .params
-            .iter()
-            .map(|p| Expr::Var(p.name.clone(), line))
-            .collect();
+    /// `@cache` above `def f(a, b)`: `f` first looks for its arguments `[a, b]` in a map of
+    /// the script and keeps what each `return` gives there. One frame per call, as before.
+    fn cached(decl: &mut FnDecl, line: usize) -> Stmt {
+        let memo = format!("__py_memo_{}", decl.name);
+        let var = |n: &str| Expr::Var(n.to_string(), line);
+        let params: Vec<Expr> = decl.params.iter().map(|p| var(&p.name)).collect();
         let key = match params.as_slice() {
             [one] => one.clone(),
             _ => Expr::ListLit(params.clone(), line),
         };
-        let var = |n: &str| Expr::Var(n.to_string(), line);
-        let at = |k: Expr| Expr::Index {
-            target: Box::new(var(&memo)),
-            index: Box::new(k),
-            line,
-        };
-        let body = vec![
+        fn keep(body: Vec<Stmt>, memo: &str) -> Vec<Stmt> {
+            let mut out = Vec::with_capacity(body.len());
+            for s in body {
+                match s {
+                    Stmt::Return { value, line } => {
+                        let var = |n: &str| Expr::Var(n.to_string(), line);
+                        out.push(Stmt::Assign {
+                            name: "__py_value".into(),
+                            value: value.unwrap_or(Expr::UnitLit(line)),
+                            line,
+                        });
+                        out.push(Stmt::IndexAssign {
+                            target: var(memo),
+                            index: var("__py_key"),
+                            op: None,
+                            value: var("__py_value"),
+                            line,
+                        });
+                        out.push(Stmt::Return {
+                            value: Some(var("__py_value")),
+                            line,
+                        });
+                    }
+                    Stmt::If {
+                        cond,
+                        then_body,
+                        else_body,
+                        line,
+                    } => out.push(Stmt::If {
+                        cond,
+                        then_body: keep(then_body, memo),
+                        else_body: keep(else_body, memo),
+                        line,
+                    }),
+                    Stmt::While { cond, body, line } => out.push(Stmt::While {
+                        cond,
+                        body: keep(body, memo),
+                        line,
+                    }),
+                    Stmt::For {
+                        var,
+                        iter,
+                        body,
+                        line,
+                    } => out.push(Stmt::For {
+                        var,
+                        iter,
+                        body: keep(body, memo),
+                        line,
+                    }),
+                    Stmt::Try {
+                        body,
+                        err_name,
+                        handler,
+                        recover_only,
+                        line,
+                    } => out.push(Stmt::Try {
+                        body: keep(body, memo),
+                        err_name,
+                        handler: keep(handler, memo),
+                        recover_only,
+                        line,
+                    }),
+                    other => out.push(other),
+                }
+            }
+            out
+        }
+        let body = std::mem::take(&mut decl.body);
+        let mut all = vec![
             Stmt::Assign {
                 name: "__py_key".into(),
                 value: key,
@@ -2028,50 +2078,24 @@ impl<'a> Parser<'a> {
                     line,
                 },
                 then_body: vec![Stmt::Return {
-                    value: Some(at(var("__py_key"))),
+                    value: Some(Expr::Index {
+                        target: Box::new(var(&memo)),
+                        index: Box::new(var("__py_key")),
+                        line,
+                    }),
                     line,
                 }],
                 else_body: Vec::new(),
                 line,
             },
-            Stmt::Assign {
-                name: "__py_value".into(),
-                value: Expr::Call {
-                    name: raw.clone(),
-                    args: params,
-                    line,
-                },
-                line,
-            },
-            Stmt::IndexAssign {
-                target: var(&memo),
-                index: var("__py_key"),
-                op: None,
-                value: var("__py_value"),
-                line,
-            },
-            Stmt::Return {
-                value: Some(var("__py_value")),
-                line,
-            },
         ];
-        let wrapper = FnDecl {
-            name,
-            params: decl.params.clone(),
-            return_type: decl.return_type.clone(),
-            capabilities: decl.capabilities,
-            body,
+        all.extend(keep(body, &memo));
+        decl.body = all;
+        Stmt::Assign {
+            name: memo,
+            value: Expr::MapLit(Vec::new(), line),
             line,
-        };
-        decl.name = raw;
-        (
-            wrapper,
-            Stmt::Assign {
-                name: memo,
-                value: Expr::MapLit(Vec::new(), line),
-                line,
-            },
-        )
+        }
     }
 
     /// `class Name:` / `class Name(Base):` with its methods and the names set at its head.

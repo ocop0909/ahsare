@@ -85,7 +85,9 @@ enum Inst {
     Save(usize),
     Backref(usize),
     Mark(usize),
-    Check(usize),
+    /// Leaves the loop when its body took nothing since the mark, as Python does: the
+    /// empty turn counts, the loop ends.
+    Check(usize, usize),
     Look {
         ahead: bool,
         negated: bool,
@@ -102,6 +104,34 @@ pub(crate) struct Regex {
     pub names: Vec<(String, usize)>,
     flags: i64,
     registers: usize,
+    /// What the first character of a match must be, when every match takes one: a search
+    /// skips the places where none of these fits.
+    first: Option<Vec<Inst>>,
+}
+
+/// The steps that can take a match's first character, or `None` when a match can start
+/// without taking one (an empty match, an assertion, a back reference).
+fn first_steps(prog: &[Inst]) -> Option<Vec<Inst>> {
+    let mut seen = vec![false; prog.len()];
+    let mut todo = vec![0usize];
+    let mut out = Vec::new();
+    while let Some(pc) = todo.pop() {
+        if pc >= prog.len() || seen[pc] {
+            continue;
+        }
+        seen[pc] = true;
+        match &prog[pc] {
+            Inst::Char(_) | Inst::Any | Inst::Class(_) => out.push(prog[pc].clone()),
+            Inst::Split(a, b) => {
+                todo.push(*a);
+                todo.push(*b);
+            }
+            Inst::Jmp(a) => todo.push(*a),
+            Inst::Save(_) | Inst::Mark(_) => todo.push(pc + 1),
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 struct Parser<'a> {
@@ -637,11 +667,16 @@ impl Compiler {
                             self.emit(prog, Inst::Mark(register))?;
                         }
                         self.node(prog, node)?;
-                        if empty {
-                            self.emit(prog, Inst::Check(register))?;
-                        }
+                        let check = if empty {
+                            Some(self.emit(prog, Inst::Check(register, 0))?)
+                        } else {
+                            None
+                        };
                         self.emit(prog, Inst::Jmp(top))?;
                         let out = self.here(prog);
+                        if let Some(at) = check {
+                            self.patch(prog, at, Inst::Check(register, out));
+                        }
                         self.patch(
                             prog,
                             top,
@@ -716,12 +751,14 @@ impl Regex {
         };
         c.node(0, &node)?;
         c.emit(0, Inst::Match)?;
+        let first = first_steps(&c.progs[0]);
         Ok(Regex {
             progs: c.progs,
             groups: p.groups + 1,
             names: p.names,
             flags: p.flags,
             registers: c.registers,
+            first,
         })
     }
 }
@@ -764,6 +801,8 @@ pub(crate) struct Run<'a> {
     pub caps: Vec<Option<usize>>,
     registers: Vec<usize>,
     steps: u64,
+    /// The backtracking stack, kept between searches.
+    spare: Vec<Frame>,
 }
 
 impl<'a> Run<'a> {
@@ -774,6 +813,7 @@ impl<'a> Run<'a> {
             caps: vec![None; 2 * re.groups],
             registers: vec![usize::MAX; re.registers],
             steps: 0,
+            spare: Vec::new(),
         }
     }
 
@@ -809,7 +849,8 @@ impl<'a> Run<'a> {
         let text = self.text;
         let ignore_case = re.flags & IGNORECASE != 0;
         let dotall = re.flags & DOTALL != 0;
-        let mut stack: Vec<Frame> = Vec::new();
+        let mut stack: Vec<Frame> = std::mem::take(&mut self.spare);
+        stack.clear();
         let (mut pc, mut sp) = (0usize, start);
         loop {
             self.steps += 1;
@@ -870,9 +911,13 @@ impl<'a> Run<'a> {
                     pc += 1;
                     true
                 }
-                Inst::Check(r) => {
-                    pc += 1;
-                    self.registers[*r] != sp
+                Inst::Check(r, out) => {
+                    pc = if self.registers[*r] == sp {
+                        *out
+                    } else {
+                        pc + 1
+                    };
+                    true
                 }
                 Inst::Backref(g) => match (self.caps[2 * g], self.caps[2 * g + 1]) {
                     (Some(a), Some(b)) if b >= a => {
@@ -918,6 +963,8 @@ impl<'a> Run<'a> {
                 Inst::Match => {
                     let fits = end.is_none_or(|e| e == sp) && !(nonempty && sp == start);
                     if fits {
+                        stack.clear();
+                        self.spare = stack;
                         return Ok(Some(sp));
                     }
                     false
@@ -928,7 +975,10 @@ impl<'a> Run<'a> {
             }
             loop {
                 match stack.pop() {
-                    None => return Ok(None),
+                    None => {
+                        self.spare = stack;
+                        return Ok(None);
+                    }
                     Some(Frame::Branch(p, s)) => {
                         pc = p;
                         sp = s;
@@ -951,7 +1001,23 @@ impl<'a> Run<'a> {
         nonempty: bool,
     ) -> Result<bool, LangError> {
         let last = if anchored { from } else { self.text.len() };
+        let ignore_case = self.re.flags & IGNORECASE != 0;
+        let dotall = self.re.flags & DOTALL != 0;
         for start in from..=last {
+            if let Some(first) = &self.re.first {
+                let fits = self.text.get(start).is_some_and(|&c| {
+                    first.iter().any(|step| match step {
+                        Inst::Char(x) => c == *x || (ignore_case && fold(c) == fold(*x)),
+                        Inst::Any => dotall || c != '\n',
+                        Inst::Class(class) => class.holds(c, ignore_case),
+                        _ => true,
+                    })
+                });
+                if !fits {
+                    continue;
+                }
+            }
+            // A group set inside a look-ahead is not taken back by the try that fails later.
             self.caps.iter_mut().for_each(|c| *c = None);
             let end = whole.then_some(self.text.len());
             if let Some(stop) = self.exec(0, start, end, nonempty && start == from)? {
@@ -1341,7 +1407,10 @@ pub(crate) fn escape(s: &Value) -> Result<Value, LangError> {
     Ok(Value::Str(crate::Text::from(out)))
 }
 
-fn as_match(m: &Value) -> Result<(&crate::Dict, Vec<(i64, i64)>), LangError> {
+/// A match's map and the place of each of its groups.
+type MatchParts<'a> = (&'a crate::Dict, Vec<(i64, i64)>);
+
+fn as_match(m: &Value) -> Result<MatchParts<'_>, LangError> {
     let Value::Map(d) = m else {
         return Err(err(format!(
             "A match was expected, found {} (did the search find nothing?)",
