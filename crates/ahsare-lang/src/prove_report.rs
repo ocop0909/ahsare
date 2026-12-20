@@ -129,6 +129,9 @@ pub struct UnnoticedFault {
 pub struct ProveReport {
     /// The error that kept the program from starting, with its line.
     pub error: Option<(LangError, Option<usize>)>,
+    /// The error that stopped the program's top-level statements, with its line, when the
+    /// functions were tried without those statements.
+    pub script_stopped: Option<(String, Option<usize>)>,
     /// The `example` lines, in source order.
     pub examples: Vec<ExampleResult>,
     /// The functions with contract or loop lines, in source order.
@@ -540,6 +543,7 @@ pub fn prove_source(source: &str, opts: &ProveOptions) -> ProveReport {
     }
     let mut report = ProveReport {
         error: tested.error,
+        script_stopped: tested.script_stopped,
         examples: tested.examples,
         functions: Vec::new(),
         seed: opts.test.seed,
@@ -581,16 +585,10 @@ pub fn prove_source(source: &str, opts: &ProveOptions) -> ProveReport {
     }
     // The running program, to try what the solver proposes. Its calls are bounded by the
     // step budget, like the calls of `ahsare test`.
-    desugar::set_contracts_checked(true);
-    desugar::set_steps_counted(true);
-    crate::stdlib::set_fuel(opts.test.steps.saturating_mul(50));
-    let started = AhsareInterpreter::from_source_keeping_output(source);
-    desugar::set_steps_counted(false);
-    crate::stdlib::set_fuel(u64::MAX);
-    let mut interp = match started {
-        Ok(interp) => interp,
-        Err((e, _)) => {
-            report.error = Some((e, crate::error::fault_line()));
+    let mut interp = match crate::contracts::start_for_tests(source, opts.test.steps) {
+        Ok((interp, _)) => interp,
+        Err(error) => {
+            report.error = Some(error);
             return report;
         }
     };
@@ -656,7 +654,15 @@ pub fn prove_source(source: &str, opts: &ProveOptions) -> ProveReport {
         ));
     }
     if opts.faults {
-        plant_all(&marked, &mut report, opts);
+        // The changed bodies run in a program of their own: without the script's statements
+        // where those stopped, as for the functions themselves.
+        let bare = report
+            .script_stopped
+            .is_some()
+            .then(|| crate::contracts::without_script(source))
+            .flatten()
+            .and_then(|bare| parse_marked(&bare).ok());
+        plant_all(bare.as_ref().unwrap_or(&marked), &mut report, opts);
     }
     crate::error::clear_fault();
     report
@@ -1328,6 +1334,7 @@ impl ProveReport {
     /// Turns the lines and names of the joined source of a program with imports into those
     /// of its files.
     pub fn relocate(&mut self, bundle: &crate::SourceBundle) {
+        crate::contracts::relocate_stopped(&mut self.script_stopped, bundle);
         let place = |line: usize| {
             let (file, local) = bundle.locate(line);
             (local, (file != bundle.entry()).then(|| file.to_string()))
@@ -1373,7 +1380,7 @@ impl ProveReport {
             Some(file) => format!("{file}:{line}"),
             None => format!("line {line}"),
         };
-        let mut out = String::new();
+        let mut out = crate::contracts::stopped_note(&self.script_stopped);
         if self.examples.is_empty() && self.functions.is_empty() {
             out.push_str(
                 "nothing to prove: no `example` line and no function with `requires`, `ensures`, `invariant` or `decreases` lines\n",
@@ -1662,7 +1669,7 @@ impl ProveReport {
                 o
             })
             .collect();
-        json!({
+        let mut out = json!({
             "kind": "prove",
             "prove_report_version": PROVE_REPORT_VERSION,
             "ok": self.ok(),
@@ -1672,6 +1679,10 @@ impl ProveReport {
             "open": self.open(),
             "examples": examples,
             "functions": functions,
-        })
+        });
+        if let Some((message, line)) = &self.script_stopped {
+            out["script_stopped"] = json!({ "message": message, "line": line });
+        }
+        out
     }
 }
