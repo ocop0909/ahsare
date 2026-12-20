@@ -1462,7 +1462,7 @@ fn count_in_loops(program: &mut Program) {
     /// the same error comes first), and the loop takes them up to the shorter one's length.
     #[allow(clippy::too_many_arguments)]
     fn zip_loop(
-        var: &mut String,
+        var: &str,
         iter: &mut Expr,
         body: &mut Vec<Stmt>,
         line: usize,
@@ -1516,7 +1516,7 @@ fn count_in_loops(program: &mut Program) {
         };
         let at = |name: &str| Expr::Index {
             target: Box::new(Expr::Var(name.to_string(), line)),
-            index: Box::new(Expr::Var(var.clone(), line)),
+            index: Box::new(Expr::Var(var.to_string(), line)),
             line,
         };
         body.drain(..2);
