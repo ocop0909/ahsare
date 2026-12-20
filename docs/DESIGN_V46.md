@@ -62,6 +62,14 @@ A map, a text or a list that a temporary holds (`rows.push({"id": i, ...})`, `ou
 
 Median of 21 interleaved runs, processor time in ms, before (this round's first step) / after; instructions after against before: maps written in a loop 76.7 / 72.4 (0.89; Python 78), `textmap/wordfreq` 60.4 / 57.5 (0.93), `textmap/tokens` (0.975); `textmap/groups` and the other programs above unchanged. Checked: 600 comprehension, 400 method, 600 text and map and 150 class programs, the repository's programs, 3,708 edge programs, 2,000 random programs (one differs in the byte count of an out-of-memory message, seed 1873, as before) and 14,928 programs at the limits, old against new: 0 different; machine code off against from the first pass: 3,706 edge, 400 push and 500 generated programs, 0 different; `cargo test -p ahsare-lang` 520 passed, with the new test `values_moved_into_lists_by_machine_code` (a list shared half way).
 
+## A second later step: loops get machine code sooner
+
+A list asked for machine code after 4096 calls or about 32,000 passes of its loops (`vmjit.rs`: two heat per sixteen passes). A pass of a loop does more work than the entry of a call, and loops of 8,000 to 32,000 passes ran in the interpreter although their compilation (one to three milliseconds) paid back sooner, so passes now count four times as much (eight heat per sixteen passes, about 8,000 passes); the threshold for calls is unchanged. Two quicker compilations were tried and dropped: Cranelift's single-pass register allocation halves the time a compilation takes (13 to 7 ms over the showcase's seven) but makes the code slower by up to half again (`loops/collatz` 44 to 71 ms), and asking at 64 or 256 calls made a program of sixty small functions six times slower (9 to 57 ms), all of it compilation.
+
+Median of 15 interleaved runs, processor time in ms, before / after: `examples/showcase/showcase.ahs` 68.4 / 60.5, `loops/records` 18.8 / 17.0, `loops/bubble` 18.2 / 16.7, `loops/calls` 12.7 / 11.5, `fill/grid` 24.7 / 23.0, `fill/table` 38.0 / 36.0, `pyspeed/classloop` 16.1 / 14.9, `textmap/groups` 57.1 / 55.4; the other programs within 2%. A made-up worst case, sixty functions with a loop each, each function called a hundred times with 200 passes (20,000 passes each, so every one is now compiled), takes 33.8 ms against 29.1 (Python 53); with fewer passes per function (`stress`, `stress2`, `stress3` in the round's files) nothing changes.
+
+CHECKS6
+
 ## Next
 
 - Reads of a map by a literal key with a guess of the entry's place, instead of helper calls.

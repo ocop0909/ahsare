@@ -422,6 +422,21 @@ AHS_FN AV ahs_str_new(const char *p, size_t n) {
     return v;
 }
 
+/* A text of one character at `p` (`n` bytes). A one-byte (ASCII) character is the same
+   immortal text every time, made on first use, so walking a text or indexing it one ASCII
+   character at a time allocates nothing. Texts are never changed in place unless their one
+   owner holds them (an immortal text has none), so sharing is safe. */
+static AV ahs_ascii_char[128];
+static AV ahs_str_lit(const char *p, size_t n);
+static AV ahs_str_char(const char *p, size_t n) {
+    unsigned char c = (unsigned char)p[0];
+    if (n == 1 && c < 128) {
+        if (!ahs_ascii_char[c].u.s) ahs_ascii_char[c] = ahs_str_lit(p, 1);
+        return ahs_ascii_char[c];
+    }
+    return ahs_str_new(p, n);
+}
+
 /* Literals live for the whole run; the pool keeps them reachable for leak checkers even when
    the compiler keeps the program's own handle in a register. */
 static AStr **ahs_lit_pool = NULL;
@@ -1916,7 +1931,7 @@ AHS_FN AV ahs_index(AV t, AV i) {
         size_t len = ahs_str_chars(t.u.s), off;
         pos = ahs_resolve_index(i, len, "String");
         off = ahs_str_offset(t.u.s, pos);
-        return ahs_str_new(t.u.s->data + off, (size_t)utf8_len((unsigned char)t.u.s->data[off]));
+        return ahs_str_char(t.u.s->data + off, (size_t)utf8_len((unsigned char)t.u.s->data[off]));
     }
     case AT_MAP: {
         AV key = ahs_key_owned(i);
@@ -2208,7 +2223,7 @@ AHS_FN AV ahs_iter(AV v) {
         out = ahs_list_new(v.u.s->len);
         for (k = 0; k < v.u.s->len;) {
             size_t n = (size_t)utf8_len((unsigned char)v.u.s->data[k]);
-            ahs_list_push_move(out, ahs_str_new(v.u.s->data + k, n));
+            ahs_list_push_move(out, ahs_str_char(v.u.s->data + k, n));
             k += n;
         }
         return out;

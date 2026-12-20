@@ -86,12 +86,14 @@ mod on {
     /// their calls.
     const STACK_ROOM: usize = 8 * 1024 * 1024;
     /// The thresholds. Making machine code for a list costs one to three milliseconds, so
-    /// a list asks for it once it has run for about one: 4096 calls, or 32,000 passes of
+    /// a list asks for it once it has run for about one: 4096 calls, or 8,192 passes of
     /// its loops, counted sixteen at a time so that a short loop that runs often counts
-    /// too. A program that ends sooner never pays.
+    /// too. A program that ends sooner never pays. (A pass of a loop does more work than
+    /// a call's entry, so passes count four times as much as they did before DESIGN_V46:
+    /// loops of 8,000 to 32,000 passes gained more than their compilation cost.)
     const TICK: usize = 15;
     const HOT: usize = 4096;
-    const TICK_HEAT: usize = 2;
+    const TICK_HEAT: usize = 8;
 
     /// What the environment asks for, read once.
     struct Config {
