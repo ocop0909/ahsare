@@ -438,6 +438,11 @@ mod on {
             FK_METH => ahs_fast::<FK_METH>,
             FK_FORIN => ahs_fast::<FK_FORIN>,
             FK_CMP => ahs_fast::<FK_CMP>,
+            FK_COMP => ahs_fast::<FK_COMP>,
+            FK_CPUSH => ahs_fast::<FK_CPUSH>,
+            FK_NEW => ahs_fast::<FK_NEW>,
+            FK_MUT => ahs_fast::<FK_MUT>,
+            FK_TRUTH => ahs_fast::<FK_TRUTH>,
             _ => ahs_fast::<FK_SETG>,
         }) as usize
     }
@@ -734,7 +739,10 @@ mod on {
             // compiled for one of its loops and is now called often, or a loop the first
             // compilation did not reach.
             let wanted = nat.wanted.fetch_add(1, Ordering::Relaxed);
-            if !(64..u32::MAX / 2).contains(&wanted) {
+            // Asked for 64 times (fewer under a test's low threshold) before it is
+            // compiled again for the place.
+            let need = config().hot.min(64) as u32;
+            if !(need..u32::MAX / 2).contains(&wanted) {
                 return Enter::At(pc);
             }
             native = compile(interp, code, vc, slots, info, pc);
@@ -873,8 +881,16 @@ mod on {
             return std::ptr::null_mut();
         };
         let key = vc as *const VmCode as usize;
-        let mut meta: Meta = module.metas.remove(&key).unwrap_or_default();
         let old = cell.code.load(Ordering::Acquire);
+        if old.is_null()
+            && module
+                .metas
+                .get(&key)
+                .is_some_and(|meta| meta.nothing_at.contains(&(pc as u32)))
+        {
+            return old;
+        }
+        let mut meta: Meta = module.metas.remove(&key).unwrap_or_default();
         if meta.compiles >= MAX_COMPILES {
             module.metas.insert(key, meta);
             if !old.is_null() {
@@ -931,7 +947,15 @@ mod on {
             }
             None => {
                 if old.is_null() {
-                    cell.state.store(NEVER, Ordering::Relaxed);
+                    // Once more from another start, unless the list has had its tries.
+                    match module.metas.get_mut(&key) {
+                        Some(meta) if meta.compiles < MAX_COMPILES => {
+                            meta.nothing_at.push(pc as u32);
+                            // It asks again only once it is hot again.
+                            cell.state.store(0, Ordering::Relaxed);
+                        }
+                        _ => cell.state.store(NEVER, Ordering::Relaxed),
+                    }
                 } else {
                     // SAFETY: as above.
                     unsafe { (*old).stale.store(false, Ordering::Relaxed) };
