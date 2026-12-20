@@ -88,10 +88,11 @@ fn int_expr(rng: &mut Rng, texts: &[String], ints: &[String], depth: u32) -> Str
         ),
         4 => {
             let x = &texts[rng.below(texts.len())];
-            match rng.below(4) {
+            match rng.below(5) {
                 0 => format!("{x}.count({})", text_expr(rng, texts, ints, 0)),
                 1 => format!("len({x}.split())"),
                 2 => format!("len({x}.lines())"),
+                3 => format!("len({x}.split({}))", text_expr(rng, texts, ints, 0)),
                 _ => format!("len(sorted({x}))"),
             }
         }
@@ -105,7 +106,7 @@ fn make_fn(rng: &mut Rng, name: &str) -> (String, String) {
     let mut ints = vec!["n".to_string(), "k".to_string()];
     let mut body = String::from("    k = 0\n");
     for step in 0..2 + rng.below(4) {
-        match rng.below(9) {
+        match rng.below(10) {
             0 | 1 => {
                 let u = format!("u{step}");
                 body.push_str(&format!("    {u} = {}\n", text_expr(rng, &texts, &ints, 2)));
@@ -134,6 +135,24 @@ fn make_fn(rng: &mut Rng, name: &str) -> (String, String) {
             6 => {
                 let x = &texts[rng.below(texts.len())];
                 body.push_str(&format!("    k = k + len({x}.chars)\n"));
+            }
+            // The pieces of a text: each no longer than the text.
+            9 => {
+                let x = texts[rng.below(texts.len())].clone();
+                let y = LITERALS[rng.below(LITERALS.len())];
+                let split = match rng.below(3) {
+                    0 => format!("{x}.split()"),
+                    1 => format!("{x}.lines()"),
+                    _ => format!("{x}.split({y})"),
+                };
+                body.push_str(&format!(
+                    "    for w in {split}:\n        k = k + len(w)\n        if len(w) > 0:\n            k = k + len(w[0])\n"
+                ));
+                if rng.chance(2) {
+                    body.push_str(&format!(
+                        "    ps = {split}\n    if len(ps) > 0:\n        k = k + len(ps[len(ps) - 1])\n"
+                    ));
+                }
             }
             // The characters of a text, walked directly or through `.chars`.
             7 => {

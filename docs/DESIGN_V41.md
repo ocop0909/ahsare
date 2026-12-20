@@ -41,7 +41,7 @@ Models write a great deal of text handling (padding, wrapping, tokenizing, parsi
 
 - `s.find(t)` of two texts cannot fail; its value is -1 or a place where `t` fits: `0 <= r` and `r + len(t) <= len(s)` (counted in characters, as the interpreter and `ahsare build` count).
 - `s.count(t)` cannot fail and lies in `0 .. len(s) + 1` (the empty text fits around every character).
-- `s.split()` and `s.lines()` cannot fail; they give a list of texts no longer than `s` has characters, and an element read from it is known to be a text.
+- `s.split()` and `s.lines()` cannot fail; they give a list of texts no longer than `s` has characters, and an element read from it is known to be a text. Later in the round: an element is also known to be no longer than `s` (the list remembers which text it was cut from), and `s.split(sep)` of two texts cannot fail and gives at most `len(s) + 1` pieces, at least one when `sep` is not empty (the empty separator splits at white space, as `split()` does), each no longer than `s`. So `line.split(",")[0]` is proved free of errors. The random text test then also writes `len(x.split(y))` and loops over the pieces of `split()`, `lines()` and `split(y)` reading `len(w)`, `w[0]` and the last piece; seeds 1, 7 and 99 at 600 programs: 1,933 lines proved, 1,123 functions free of errors, 5,400 whole runs compared, nothing refuted.
 - `reversed(s)` of a text is a text as long as `s`; `sorted(s)` is the list of its characters, as many as `len(s)`. Neither can fail, and neither can `sorted` or `reversed` of a list of whole numbers or of characters (they could fail only on elements that cannot be put in order).
 - `sep.join(xs)` of a list of texts or characters is a text. It may fail (a joined text has a size limit); with characters and a separator whose length is a known number `k`, its length is 0 for no elements and `len(xs) * (1 + k) - k` otherwise, so `" ".join(s.chars)` is proved to be `2 * len(s) - 1` long.
 - Measured: ten functions written for this part (the first space, the text before a colon, a key's place, word count, the longest word, two reversals, spacing out the letters, sorted letters, counting a pair): `main` proved one, now all ten are proved and nine are free of errors (the join is not). The file is `text_methods.ahs` in `ahsare-dream/prove-corpus`, whose other 46 files give the same reports as before.
@@ -50,5 +50,5 @@ Models write a great deal of text handling (padding, wrapping, tokenizing, parsi
 ## Left open
 
 - What a character is: `s[0] == "a"` is a fact about a name, nothing more.
-- `replace`, `repeat` and `split` with a separator give values about which nothing is known.
+- `replace` and `repeat` give values about which nothing is known.
 - A comparison of two texts (`a < b`) is read as possibly failing.
