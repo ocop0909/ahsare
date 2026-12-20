@@ -1708,7 +1708,7 @@ impl<'p> Prover<'p> {
     }
 
     /// Arguments for the function being analysed, read from a model of the solver.
-    fn inputs(&self, model: &HashMap<Var, i128>, st: &State) -> Option<Vec<Value>> {
+    fn inputs(&self, model: &crate::prove_solver::Model, st: &State) -> Option<Vec<Value>> {
         let int =
             |v: &Var| -> Option<i64> { i64::try_from(model.get(v).copied().unwrap_or(0)).ok() };
         let mut args = Vec::with_capacity(self.params.len());
