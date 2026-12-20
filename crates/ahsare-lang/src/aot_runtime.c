@@ -4162,6 +4162,9 @@ AHS_FN AV ahs_mm_pop_at(AV *slot, AV i) {
     return out;
 }
 
+/* Lists this long or longer make room before their front when something goes in there. */
+#define AHS_FRONT_ROOM_MIN 32
+
 /* `xs.insert(i, v)`: `v` goes before position `i`, which is clamped to the list. */
 AHS_FN AV ahs_mm_insert(AV *slot, AV i, AV x) {
     AList *l = ahs_mut_list(slot, "insert");
@@ -4170,6 +4173,17 @@ AHS_FN AV ahs_mm_insert(AV *slot, AV i, AV x) {
     if (i.tag != AT_INT)
         ahs_fail("`.insert()` position must be an integer, found %s", ahs_type_name(i));
     pos = i.u.i < 0 ? (i.u.i < -len ? 0 : len + i.u.i) : (i.u.i > len ? len : i.u.i);
+    if (pos == 0 && !l->off && len >= AHS_FRONT_ROOM_MIN) {
+        /* No room before the front: the items move once into a new allocation with as many
+           free slots before them as there are items, so the next inserts at the front cost
+           nothing until that room is used up (each move pays for as many inserts). */
+        size_t front = (size_t)len;
+        AV *base = (AV *)ahs_alloc(sizeof(AV) * (front + l->cap));
+        memcpy(base + front, l->items, sizeof(AV) * (size_t)len);
+        free(l->items);
+        l->items = base + front;
+        l->off = front;
+    }
     if (pos == 0 && l->off) {
         /* Room that `pop(0)` left before the front: the list starts one slot earlier. */
         if (l->len + 1 > AHS_MAX_BUILT) ahs_fail("List would exceed %zu elements", AHS_MAX_BUILT);
