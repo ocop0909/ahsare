@@ -145,7 +145,11 @@ fn read_source_file(file_path: &str) -> Result<String> {
     if !path.exists() {
         return Err(CliError::FileNotFound(file_path.to_string()));
     }
-    Ok(std::fs::read_to_string(path)?)
+    // A file whose name ends in `.py` is read by Python's rules (docs/DESIGN_V25.md).
+    Ok(ahsare_lang::source_for_path(
+        path,
+        std::fs::read_to_string(path)?,
+    ))
 }
 
 /// Loads a program file together with the modules it imports (`import "x.ahs"`).

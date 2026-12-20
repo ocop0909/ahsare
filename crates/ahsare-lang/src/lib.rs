@@ -17,6 +17,7 @@ mod fault;
 mod formatter;
 mod habit_calls;
 mod habit_lift;
+mod habit_py;
 mod habits;
 mod hints;
 mod interpreter;
@@ -91,6 +92,7 @@ pub use interpreter::AhsareInterpreter;
 #[cfg(feature = "jit")]
 pub use jit::{jit_run, JitOutcome, JitRun};
 pub use json_numbers::to_text as json_text;
+pub use lexer::{has_python_rules, source_for_path, PYTHON_RULES_LINE};
 pub use lookahead::{set_tool_lookahead, ToolAheadHost, ANSWER_KEY};
 pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
@@ -155,6 +157,8 @@ mod v22_tests;
 mod v23_tests;
 #[cfg(test)]
 mod v24_tests;
+#[cfg(test)]
+mod v25_tests;
 #[cfg(test)]
 mod v4_tests;
 #[cfg(test)]

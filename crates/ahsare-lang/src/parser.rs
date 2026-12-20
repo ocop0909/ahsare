@@ -13,6 +13,17 @@ use ahsare_ast::{CapabilityMask, DimVec};
 
 /// Parses a slice of lexed [`Token`]s into a [`Program`].
 pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
+    // A program read by Python's rules ends with the lexer's mark after `Eof`
+    // (docs/DESIGN_V25.md).
+    let python = matches!(
+        tokens.last().map(|t| &t.kind),
+        Some(TokenKind::Ident(m)) if m == crate::lexer::PYTHON_RULES_MARK
+    );
+    let tokens = if python {
+        &tokens[..tokens.len() - 1]
+    } else {
+        tokens
+    };
     // Spellings of other languages are read as Ahsare first (docs/DESIGN_V21.md).
     let written = tokens;
     let tokens = &crate::habits::normalize(tokens, false)[..];
@@ -34,6 +45,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         fn_line: 0,
         nested: Vec::new(),
         classes: Vec::new(),
+        python,
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -63,6 +75,7 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         fn_line: 0,
         nested: Vec::new(),
         classes: Vec::new(),
+        python: false,
         plain_words: Vec::new(),
         examples: Vec::new(),
         example_fns: Vec::new(),
@@ -111,6 +124,8 @@ struct Parser<'a> {
     /// plain functions once the file is parsed (`habit_lift.rs`).
     nested: Vec<crate::habit_lift::Nested>,
     classes: Vec<crate::habit_lift::ClassDecl>,
+    /// The program is read by Python's rules (docs/DESIGN_V25.md).
+    python: bool,
     /// Only the declarations are wanted: no pass runs over them (the helper functions of
     /// `habit_calls.rs` are read this way).
     raw: bool,
@@ -250,6 +265,51 @@ enum MultiRhs {
     Values(Vec<Expr>),
     /// `= pair`: one list value, unpacked element by element.
     Unpack(Expr),
+}
+
+/// The fields of a format string whose braces are text: `{}`, `{0}`, `{name:>4}`; a doubled
+/// brace is a brace.
+fn format_fields(parts: Vec<StrPart>, line: usize) -> Vec<StrPart> {
+    let mut out = Vec::new();
+    let mut lit = String::new();
+    for part in parts {
+        let StrPart::Lit(text) = part else {
+            if !lit.is_empty() {
+                out.push(StrPart::Lit(std::mem::take(&mut lit)));
+            }
+            out.push(part);
+            continue;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if (c == '{' || c == '}') && chars.get(i + 1) == Some(&c) {
+                lit.push(c);
+                i += 2;
+                continue;
+            }
+            if c == '{' {
+                if let Some(end) = chars[i + 1..].iter().position(|&d| d == '}') {
+                    if !lit.is_empty() {
+                        out.push(StrPart::Lit(std::mem::take(&mut lit)));
+                    }
+                    out.push(StrPart::Expr {
+                        src: chars[i + 1..i + 1 + end].iter().collect(),
+                        line,
+                    });
+                    i += end + 2;
+                    continue;
+                }
+            }
+            lit.push(c);
+            i += 1;
+        }
+    }
+    if !lit.is_empty() {
+        out.push(StrPart::Lit(lit));
+    }
+    out
 }
 
 impl<'a> Parser<'a> {
@@ -500,7 +560,7 @@ impl<'a> Parser<'a> {
         }
         let nested = std::mem::take(&mut self.nested);
         let classes = std::mem::take(&mut self.classes);
-        crate::habit_calls::finish(&mut program, &mut self.sigs, nested, classes)?;
+        crate::habit_calls::finish(&mut program, &mut self.sigs, nested, classes, self.python)?;
         crate::desugar::run(&mut program, std::mem::take(&mut self.methods))?;
         Ok(program)
     }
@@ -1897,6 +1957,13 @@ impl<'a> Parser<'a> {
         self.expect_kind(&TokenKind::RParen, ")")?;
         let bad = |msg: String| LangError::ParseError { line, msg };
         let mut next = 0usize;
+        // In a program read by Python's rules a string keeps its braces as text: the
+        // fields of `.format` are found here (docs/DESIGN_V25.md).
+        let parts = if self.python {
+            format_fields(parts, line)
+        } else {
+            parts
+        };
         let mut out = Vec::with_capacity(parts.len());
         for part in parts {
             let src = match part {
@@ -3945,6 +4012,7 @@ impl<'a> Parser<'a> {
                         fn_line: 0,
                         nested: Vec::new(),
                         classes: Vec::new(),
+                        python: false,
                         plain_words: Vec::new(),
                         examples: Vec::new(),
                         example_fns: Vec::new(),
@@ -4011,6 +4079,7 @@ impl<'a> Parser<'a> {
             fn_line: 0,
             nested: Vec::new(),
             classes: Vec::new(),
+            python: false,
             plain_words: Vec::new(),
             examples: Vec::new(),
             example_fns: Vec::new(),
