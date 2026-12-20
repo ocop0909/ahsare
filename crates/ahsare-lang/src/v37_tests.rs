@@ -186,3 +186,52 @@ print(show([1, 1, 2]))
     let found = worked_out(&loose);
     assert!(!found.guards.contains_key("uniq"), "{found:?}");
 }
+
+/// The lines the error report adds after the plain diagnostic, without their lead.
+fn report_lines(src: &str) -> Vec<String> {
+    let mut read = |_: &std::path::Path| -> std::io::Result<String> {
+        Err(std::io::ErrorKind::NotFound.into())
+    };
+    let bundle = crate::bundle_from(std::path::Path::new("main.ahs"), src.to_string(), &mut read)
+        .unwrap_or_else(|e| panic!("{}", e.format_diagnostic()));
+    let run = crate::run_source(&bundle.source);
+    let error = run.error.expect("an error");
+    let plain = bundle.format_diagnostic_at(&error, run.error_line);
+    let full = bundle.format_repair(&error, run.error_line, run.fault.as_ref());
+    full[plain.len()..]
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.trim_start_matches("   = ").to_string())
+        .collect()
+}
+
+#[test]
+fn a_broken_loop_line_shows_each_name_once_and_points_to_prove() {
+    let lines = report_lines(
+        "\
+fn first_at_least(xs: List[Int], t: Int) -> Int:
+    lo = 0
+    while lo < len(xs) and xs[lo] <= t:
+        invariant all([xs[j] < t for j in 0..lo])
+        lo += 1
+    return lo
+
+print(first_at_least([1, 2, 2, 5], 2))
+",
+    );
+    assert!(
+        lines[0].starts_with("here, in `first_at_least`: xs = [1, 2, 2, 5] (len 4), t = 2, lo = "),
+        "{lines:?}"
+    );
+    assert!(!lines[0].contains("j = "), "{lines:?}");
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("also: `ahsare prove` on this file checks the lines of every function at once and prints the smallest call that breaks each one")
+    );
+}
+
+#[test]
+fn an_error_that_is_no_broken_line_does_not_point_to_prove() {
+    let lines = report_lines("xs = [1]\nprint(xs[3])\n");
+    assert!(lines.iter().all(|l| !l.starts_with("also:")), "{lines:?}");
+}

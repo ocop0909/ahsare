@@ -738,15 +738,16 @@ fn normal_eq(lin: &Lin) -> Option<Lin> {
 
 /// Divides `lin <= 0` by the gcd of its coefficients and rounds the constant, which is exact
 /// on the integers.
-fn normal_le(lin: &Lin) -> Lin {
+fn normal_le(mut lin: Lin) -> Lin {
     let g = lin.terms.iter().fold(0, |g, t| gcd(g, t.1));
     if g <= 1 {
-        return lin.clone();
+        return lin;
     }
-    Lin {
-        terms: lin.terms.iter().map(|&(v, c)| (v, c / g)).collect(),
-        k: ceil_div(lin.k, g),
+    for t in &mut lin.terms {
+        t.1 /= g;
     }
+    lin.k = ceil_div(lin.k, g);
+    lin
 }
 
 /// Satisfiability of a conjunction of linear constraints over the integers.
@@ -866,7 +867,7 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
     // Tighten, drop what always holds, and keep the strictest of the constraints that differ
     // only in the constant.
     let mut all: Vec<Lin> = Vec::with_capacity(ineqs.len());
-    for lin in &ineqs {
+    for lin in ineqs {
         let lin = normal_le(lin);
         if lin.terms.is_empty() {
             if lin.k > 0 {
@@ -937,22 +938,25 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
     let Some((x, usage)) = order.into_iter().min_by_key(|(_, u)| key(u)) else {
         return Sat::Sat(HashMap::new());
     };
+    let exact = usage.upper_unit || usage.lower_unit;
+    // An inexact elimination may need the constraints as they are, for its splinters.
+    let splinters = !exact && usage.uppers > 0 && usage.lowers > 0;
+    let kept: Vec<Lin> = if splinters { ineqs.clone() } else { Vec::new() };
     let mut rest: Vec<Lin> = Vec::new();
     // `a*x + L <= 0` with a > 0, kept as (a, L); `-b*x + M <= 0` with b > 0, kept as (b, M).
     let mut uppers: Vec<(i128, Lin)> = Vec::new();
     let mut lowers: Vec<(i128, Lin)> = Vec::new();
-    for lin in &ineqs {
+    for mut lin in ineqs {
         let c = lin.coef(x);
         if c == 0 {
-            rest.push(lin.clone());
+            rest.push(lin);
             continue;
         }
-        let mut without = lin.clone();
-        without.terms.retain(|t| t.0 != x);
+        lin.terms.retain(|t| t.0 != x);
         if c > 0 {
-            uppers.push((c, without));
+            uppers.push((c, lin));
         } else {
-            lowers.push((-c, without));
+            lowers.push((-c, lin));
         }
     }
     // A value of `x` within its bounds, once the other variables have values.
@@ -998,26 +1002,28 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
     if uppers.len() * lowers.len() > 900 || !work.spend((uppers.len() * lowers.len()) as u64) {
         return Sat::Unknown;
     }
-    // b*(a*x + L) + a*(-b*x + M) = b*L + a*M <= 0: what every real solution satisfies.
-    let mut real = rest.clone();
-    let mut dark = rest.clone();
+    // b*(a*x + L) + a*(-b*x + M) = b*L + a*M <= 0: what every real solution satisfies. An
+    // exact elimination needs nothing more, so its dark shadow is not made.
+    let mut dark = if exact { Vec::new() } else { rest.clone() };
+    let mut real = rest;
     for (a, l) in &uppers {
         for (b, m) in &lowers {
             let Some(sum) = l.scale(*b).and_then(|bl| bl.add_scaled(m, *a)) else {
                 return Sat::Unknown;
             };
-            // With (a-1)*(b-1) added, a solution leaves room for an integer `x`.
-            let Some(darker) = (a - 1)
-                .checked_mul(b - 1)
-                .and_then(|gap| sum.add_const(gap))
-            else {
-                return Sat::Unknown;
-            };
+            if !exact {
+                // With (a-1)*(b-1) added, a solution leaves room for an integer `x`.
+                let Some(darker) = (a - 1)
+                    .checked_mul(b - 1)
+                    .and_then(|gap| sum.add_const(gap))
+                else {
+                    return Sat::Unknown;
+                };
+                dark.push(darker);
+            }
             real.push(sum);
-            dark.push(darker);
         }
     }
-    let exact = usage.upper_unit || usage.lower_unit;
     if exact {
         return match omega(real, work, depth) {
             Sat::Sat(mut model) => {
@@ -1053,13 +1059,7 @@ fn omega(ineqs: Vec<Lin>, work: &mut Work, depth: u32) -> Sat {
         return Sat::Unknown;
     }
     let a_max = uppers.iter().map(|u| u.0).max().unwrap_or(1);
-    let base: Vec<Con> = ineqs
-        .iter()
-        .map(|lin| Con {
-            lin: lin.clone(),
-            eq: false,
-        })
-        .collect();
+    let base: Vec<Con> = kept.into_iter().map(|lin| Con { lin, eq: false }).collect();
     let mut unknown = false;
     for (b, m) in &lowers {
         let Some(top) = a_max

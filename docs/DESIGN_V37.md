@@ -61,3 +61,15 @@ On the cloud machine, `main` 9a13450 against this branch, interpreter (`AHSARE_N
 ## Later in the round: lists built from elements
 
 A function that starts with `out = []` and pushes elements of a `List[Int]` parameter (`out.push(xs[i])`) returned a list the analysis did not know to hold whole numbers, so its declared `List[Int]` return was not shown and the function was not trusted (in the trial program, the dedupe). An element of a list of whole numbers, and a length, now count as whole numbers for a loop that only pushes them into an empty list. A test in `v37_tests.rs` covers it, and a list of unknown kind (`xs: List`) still does not count.
+
+## Later in the round: the solver makes fewer copies
+
+Half the time of a proof went to allocating and freeing memory: the Omega step copied every constraint it kept, built the dark shadow even for an exact elimination (where it is the real shadow and is never asked), and copied the constraints once more for splinters it did not need. It now moves what it keeps, makes the dark shadow only for an inexact elimination and keeps the constraints only where splinters may follow. The work it counts against its budget is the same, so every answer is the same.
+
+- The `ahsare prove --json` reports of the 21 example and trial files are byte for byte the same; together they take 6.4 s instead of 12.3 s.
+- The first run of the trial program (its proofs included) takes 0.65 s instead of 1.36 s.
+- The prover fuzz tests at 600 programs take 160 s instead of 257 s.
+
+## Later in the round: the error report points to `ahsare prove`
+
+In the trial the Ahsare session saw a broken `invariant` line on its first run and fixed the faults by reading and by a comparer it wrote; it never ran `ahsare prove`, which names a breaking call for four of the five faults at once. The report of a broken `requires`, `ensures`, `invariant` or `decreases` line now ends with `also: \`ahsare prove\` on this file checks the lines of every function at once and prints the smallest call that breaks each one`. The `here:` line of such a report showed some names twice and the variable of a comprehension on the line as `()`; each name is shown once now, and the variable of a comprehension is left out. Tests in `v37_tests.rs`.
