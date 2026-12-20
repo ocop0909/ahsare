@@ -41,12 +41,10 @@ fn hash_of(key: &str) -> u64 {
     const K1: u64 = 0xe703_7ed1_a0b4_28db;
     let bytes = key.as_bytes();
     let mut h = (bytes.len() as u64) ^ K0;
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let w = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
-        h = fold(h ^ w, K1);
+    let (chunks, rest) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        h = fold(h ^ u64::from_le_bytes(*chunk), K1);
     }
-    let rest = chunks.remainder();
     if !rest.is_empty() {
         let mut tail = [0u8; 8];
         tail[..rest.len()].copy_from_slice(rest);
