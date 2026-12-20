@@ -61,6 +61,8 @@ const INLINE_DEPTH: usize = 3;
 enum Elem {
     Int,
     Any,
+    /// Texts of one character each (what `s.chars` gives).
+    Char,
 }
 
 /// A value, as far as it is known.
@@ -2328,6 +2330,19 @@ impl<'p> Prover<'p> {
                             var,
                             list: Some((id, len, elem)),
                         },
+                        // `for ch in s`: the characters of the text, as `s.chars` gives them.
+                        SVal::Opaque(c) if self.texts.contains(&c) => {
+                            match self.text_method(&mut st, c, "chars", &[], &[]) {
+                                Some(SVal::List { id, len, elem }) => LoopKind::Each {
+                                    var,
+                                    list: Some((id, len, elem)),
+                                },
+                                _ => {
+                                    self.may_fail();
+                                    LoopKind::Each { var, list: None }
+                                }
+                            }
+                        }
                         _ => {
                             self.may_fail();
                             LoopKind::Each { var, list: None }
@@ -2616,6 +2631,14 @@ impl<'p> Prover<'p> {
                 SVal::Int(lin)
             }
             Elem::Any => SVal::Opaque(v),
+            Elem::Char => {
+                self.texts.insert(v);
+                let n = self.text_len(st, v);
+                if let Some(f) = Form::eq(&n, &Lin::konst(1)) {
+                    st.pc.push(f);
+                }
+                SVal::Opaque(v)
+            }
         }
     }
 
@@ -3697,7 +3720,7 @@ impl<'p> Prover<'p> {
                     | (Some(SVal::Opaque(_)), _)
                     | (None, _) => true,
                     (Some(SVal::List { elem: was, .. }), Some(SVal::List { elem: is, .. })) => {
-                        *was == Elem::Any || *is == Elem::Int
+                        *was == Elem::Any || was == is
                     }
                     _ => false,
                 };
@@ -5508,7 +5531,7 @@ impl<'p> Prover<'p> {
             ("slice", 2) if bounds => Some(self.shorter_text(st, c)),
             ("chars", 0) => {
                 let n = self.text_len(st, c);
-                let out = self.fresh_list(st, Elem::Any);
+                let out = self.fresh_list(st, Elem::Char);
                 if let SVal::List { len, .. } = &out {
                     if let Some(f) = Form::eq(len, &n) {
                         st.pc.push(f);

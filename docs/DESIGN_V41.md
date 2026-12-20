@@ -29,8 +29,16 @@ Models write a great deal of text handling (padding, wrapping, tokenizing, parsi
 - `crates/ahsare-lang/src/prove_text_fuzz_tests.rs`, new random test: two functions of 2 to 5 statements over two texts and a whole number (joins, positions, slices, `upper`, `trim`, `{..}` texts, loops over positions, `contains`, `len(x.chars)`), guessed `ensures` lines. Every proved line and every "free of errors" claim is tried with 300 calls on texts with spaces, `é` and `ß` and the empty text; the program as a whole is run with and without the checks of its proved lines, half the time with a whole number or a list passed for a text. Seeds 1, 7 and 99 at 600 programs: 1,978 lines proved, 1,206 functions free of errors, 5,400 whole runs compared (477 with checks left out, 3,222 with an entry test), no claim refuted and no run changed.
 - `skills/ahsare/references/proving.md` has a section on texts whose programs the skill test proves.
 
+## Later in the round: the characters of a text
+
+- An element of `s.chars` is known to be a text of length 1 (the list remembers that its elements are characters, as a list of whole numbers remembers that its elements are numbers). A list made from it by `sorted`, `reversed`, `sort`, `reverse`, `pop` or `remove` keeps that; a write, `push` or `insert` of anything makes it a list of unknown elements again, as before.
+- `for ch in s` over a text walks the characters of `s`, read as `for ch in s.chars` (it was read as a loop over something unknown, so it might fail and nothing in it was followed). The loop's position counter is there as for a list, so a count bounded by `len(s)` is proved without an `invariant` line.
+- The values the search for an input starts with now hold `"Straße"`: a line that needs a character's `upper()` to stay one character long is refuted with `"ß"`. Before, 300 calls on texts without `ß` found no counterexample and the line stayed open.
+- Measured: of four tokenizing functions (count digits through `.chars`, count spaces with `for ch in s`, the first word, shouting), two were proved and free of errors before; now all four are. The vowel count of the nine functions above is now free of errors too, so eight are proved and eight free of errors. The 46 files of `ahsare-dream/prove-corpus` give the same reports apart from that one function (`no_error` now true), in the same time.
+- Tested: two tests in `v41_tests.rs` (characters are texts of length 1, through `.chars`, `for ch in s` and `cs[0]`; `"ß".upper()` refutes a line that needs length 1). The random text test also writes `for ch in x` and `for ch in x.chars` loops with `len(ch)`, `ch[0]`, `contains(ch)` and `ch.upper()`; seeds 1, 7 and 99 at 600 programs: 2,021 lines proved, 1,247 functions free of errors, 5,400 whole runs compared, nothing refuted.
+
 ## Left open
 
-- The characters of a text: `s[0] == "a"` is a fact about a name, nothing more; `count_vowels`-style calls on the elements of `s.chars` are read as possibly failing.
+- What a character is: `s[0] == "a"` is a fact about a name, nothing more.
 - `split`, `join`, `replace`, `find` and `index` give values about which nothing is known.
 - A comparison of two texts (`a < b`) is read as possibly failing.
