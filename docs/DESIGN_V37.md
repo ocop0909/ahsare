@@ -1,0 +1,59 @@
+# Ahsare 0.4, thirty-seventh round: proofs that pay off when the program runs
+
+> **Türkçe özet:** Bir yapay zekâ denemesinde, her fonksiyonu tam kanıtlı bir program (ikili arama, eklemeli sıralama, bölme) 500 sayılık girdide 133 saniye sürdü; denetimler kapalıyken 0,05 saniye. Sebep: `ahsare run` kanıtlı satırların denetimini yalnızca programın bütünü için her çağrının bildirilen türleri geçtiği gösterilebilirse atıyordu. Girdiyi okuyan türsüz bir yardımcı fonksiyon bunu imkânsız kılıyordu; her döngü turunda listenin tamamını yürüyen satırlar denetlenmeye devam ediyordu.
+> - **Ne değişti.** Artık güven fonksiyon başına: kendisi ve çağırdığı her fonksiyon sonuna kadar izlenmişse, çağırdığı yerlere bildirilen türleri geçtiği ve bildirdiği türü döndürdüğü kanıtlanmışsa, kanıtlanan satırları koşarken denetlenmiyor. Bu fonksiyon girişte argümanlarının türünü bir kez sınıyor (`Int`, `Bool`, `List`, `List[Int]`); başka türden bir argümanla çağrılırsa bütün satırları denetleniyor. Koşunun kanıta ayırdığı iş 2 milyondan 8 milyon birime çıktı.
+> - **Ölçülen.** Deneme programı: 133 sn yerine ilk koşuda 1,5 sn (kanıt dahil), sonraki koşularda 0,1 sn (Python ikizi 0,8 sn; `ahsare build` ile 0,06 sn). Depodaki örnek programların süresi değişmedi.
+> - **Bedeli.** Kanıtı zor bir programın, metni değiştikten sonraki ilk koşusu daha uzun sürüyor: en ağır deneme dosyasında 0,8 sn yerine 2,9 sn. Kanıt metne göre saklandığından sonraki koşular beklemiyor.
+
+Not released yet: in `main` after 0.4.0-alpha.9.
+
+## Why
+
+The trial of this round asked two model sessions to repair a program of five functions with proof lines: a binary search, an insertion sort, a partition, a count and a dedupe, called from untyped code that reads `input.txt`. Both repaired it. The Ahsare session then noticed that the repaired program took 8 seconds on 500 numbers and rewrote it to sort once. Measured on the original repaired program: 133 s with checks, 0.05 s with `--no-contracts`, 0.8 s for its Python twin.
+
+`ahsare prove` proved every line of the five functions. `ahsare run` left out none of their checks. Since DESIGN_V15 the run trusted proofs only when the whole program was shown to pass the declared kinds at every call (a proof reads `xs: List[Int]` as a list of whole numbers, and nothing checks a declared type when the program runs). One untyped helper (`sorted_copy(xs)` calling `sort_in_place(ys)`) made that impossible, and so every `invariant all([xs[a] <= xs[a + 1] for a in 0..i - 1])` walked the list on every pass of the inner loop. Besides, the run's proof budget (2,000,000 units shared by the whole program) ran out in the sort, and the rest of the program gave up.
+
+## What changed
+
+### Trust by function (`prove_report.rs`, `desugar.rs`)
+
+When the whole program is not shown sound, `proved_lines` now looks at each function. A function is trusted when it and every function it reaches through calls
+
+- was followed to the end (did not give up),
+- passes the declared kinds at every call it makes and returns its declared kind (the `ArgKinds` and `RetKind` goals),
+- makes no call from a place the analysis does not follow (a list comprehension, a contract line, method syntax).
+
+Entered with arguments of its declared kinds, such a function calls every function it reaches with arguments of their declared kinds and gets back values of the declared kinds (by induction over the calls), so a line its analysis proved holds. Its proved `ensures` and `invariant` lines become guarded lines: `ProvedLines` holds them with the parameters to test (`Int`, `Bool`, `List`, `List[Int]`; other declared kinds are not assumed by the proofs). `decreases` lines and `requires` lines keep the whole-program rule.
+
+The run weaves `__trusted = type(xs) == "List" and all([type(e) == "Int" for e in xs]) and ...` at the head of such a function and turns each guarded check into `__trusted or <line>`: the line is computed only when the function was entered with other kinds. A function in its trusted form is the same program as before for every call: the checks that remain are the ones whose lines could break.
+
+The text the command line keeps for a program (`ahsare proved lines`) has a second form with the guarded lines (`ge`, `gl`, `g name param:kind ...`); the first form is still written when nothing is guarded, and both are read.
+
+### The run's budget
+
+The work a run spends on proofs before it starts is 8,000,000 units instead of 2,000,000: the sort and the partition of DESIGN_V32 and DESIGN_V35 need more than the old budget for the whole program. It is spent once for each text of a program; the command line keeps the proved lines by the text's hash.
+
+## Measured
+
+On the cloud machine, `main` 9a13450 against this branch, interpreter (`AHSARE_NATIVE=0`).
+
+| Program | `main` | this branch, first run | later runs |
+| --- | --- | --- | --- |
+| trial program, 500 numbers, 120 queries | 132.8 s | 1.48 s | 0.10 s |
+| the same with `--no-contracts` | 0.05 s | 0.05 s | 0.05 s |
+| its Python twin | 0.82 s | | |
+| `examples/contracts.ahs` | 0.015 s | 0.015 s | 0.008 s |
+| `examples/showcase/showcase.ahs` | 0.145 s | 0.153 s | 0.061 s |
+| insertion and selection sort trial file | 0.76 s | 2.94 s | cached |
+
+`ahsare build` of the trial program prints the same output in 0.056 s. The prover fuzz tests pass with two further seeds at 600 programs each (they now take about 260 s instead of 200 s, the larger run budget being spent on every generated program).
+
+## Left open
+
+- `requires` lines still need the whole program: in the trial program `requires xs == xs.sorted` of the binary search stays checked on every call (it costs a sort of the list each time).
+- A function that reaches an untyped function keeps its checks, even where the untyped function cannot touch what the lines speak of.
+- The kind test walks a `List[Int]` argument once per call.
+
+## Tests
+
+`crates/ahsare-lang/src/v37_tests.rs`: a guarded `ensures` line and a guarded loop line run their checks exactly when a call passes other kinds; a sort called from untyped code keeps its proofs (guarded) and runs; a function that reaches one with an unproved kind keeps its checks while that one is trusted; the proved-lines text reads back in both forms.
