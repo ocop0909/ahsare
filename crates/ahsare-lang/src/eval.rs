@@ -1823,6 +1823,27 @@ impl AhsareInterpreter {
         self.lend_finish(fc, false, places, args, unread, act, n1)
     }
 
+    /// `f(.., name, ..)` where the whole name is lent and its value moves into argument
+    /// `pos`, with the other arguments evaluated: the general way of `lend_moved_index`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lend_moved_name(
+        &mut self,
+        fc: &FnCode,
+        root: VarRef,
+        root_name: &str,
+        pos: usize,
+        args: &mut [Value],
+        act: &mut Act<'_>,
+        n1: usize,
+    ) -> Result<Value, LangError> {
+        if self.var_ref(root, act.slots).is_none() {
+            return Err(LangError::UnknownSymbol(root_name.to_string()));
+        }
+        let mut places: Few<LentPlace<'_>> = Few::new();
+        places.push((pos, root, root_name, true, Steps::Many(Vec::new())));
+        self.lend_finish(fc, false, places, args, true, act, n1)
+    }
+
     /// The call itself, once the arguments of a lending call are evaluated: the places
     /// give their values, the function runs, the places take the values back.
     #[allow(clippy::too_many_arguments)]

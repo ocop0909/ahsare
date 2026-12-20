@@ -1,0 +1,10 @@
+{
+  "runs": 15,
+  "unit": "ms",
+  "python": "3.13",
+  "programs": {
+    "classloop": {"before": 298.7, "after": 72.6, "python": 84.1},
+    "dictc": {"before": 73.2, "after": 43.4, "python": 75.7},
+    "funcval": {"before": 443.3, "after": 128.2, "python": 97.5}
+  }
+}
