@@ -954,7 +954,10 @@ static void sb_put_json_float(SB *b, double x) {
     }
 }
 
-/* Rust `{:?}` for strings. */
+static int ahs_in_ranges(const uint32_t (*tab)[2], size_t n, uint32_t c);
+
+/* Rust `{:?}` for strings: from U+00A0 on, the characters `ahs_escaped_tab` lists (combining
+   marks, unassigned and invisible ones) are written as `\u{..}`, as the interpreter does. */
 static void sb_put_debug_str(SB *b, const char *p, size_t n) {
     size_t k = 0;
     char tmp[16];
@@ -982,7 +985,8 @@ static void sb_put_debug_str(SB *b, const char *p, size_t n) {
             sb_puts(b, "\\0");
             break;
         default:
-            if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp < 0xA0)) {
+            if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp < 0xA0) ||
+                (cp >= 0xA0 && ahs_in_ranges(ahs_escaped_tab, ahs_escaped_tab_n, cp))) {
                 snprintf(tmp, sizeof tmp, "\\u{%x}", (unsigned)cp);
                 sb_puts(b, tmp);
             } else {
@@ -3764,9 +3768,35 @@ static int ahs_ignorable_then_cased(const AStr *s, size_t k, int forward) {
 static AV ahs_case_map(AStr *s, int upper) {
     SB b = {NULL, 0, 0};
     size_t k = 0;
+    /* A text of ASCII bytes alone maps byte by byte (the tables map only A-Z and a-z among
+       them, to each other), into a text of the same length. */
+    for (k = 0; k < s->len && (unsigned char)s->data[k] < 0x80; k++) {
+    }
+    if (k == s->len) {
+        AV out = ahs_str_new(s->data, s->len);
+        char *d = out.u.s->data;
+        if (upper) {
+            for (k = 0; k < s->len; k++)
+                if (d[k] >= 'a' && d[k] <= 'z') d[k] = (char)(d[k] - 32);
+        } else {
+            for (k = 0; k < s->len; k++)
+                if (d[k] >= 'A' && d[k] <= 'Z') d[k] = (char)(d[k] + 32);
+        }
+        return out;
+    }
+    k = 0;
     while (k < s->len) {
         int cl, i;
-        uint32_t cp = utf8_decode(s->data + k, &cl);
+        uint32_t cp;
+        if ((unsigned char)s->data[k] < 0x80) {
+            char c = s->data[k];
+            if (upper && c >= 'a' && c <= 'z') c = (char)(c - 32);
+            if (!upper && c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            sb_putc(&b, c);
+            k++;
+            continue;
+        }
+        cp = utf8_decode(s->data + k, &cl);
         if (!upper && cp == 0x3A3) {
             int final = ahs_ignorable_then_cased(s, k, 0) &&
                         !ahs_ignorable_then_cased(s, k + (size_t)cl, 1);

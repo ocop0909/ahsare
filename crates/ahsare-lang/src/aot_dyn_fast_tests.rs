@@ -282,6 +282,9 @@ print([lo * hi for k in lo..hi], [x for x in 0..3 if [x, x][0] > 0])
     // A large map loses keys in constant time: the last entry fills the gap, the table
     // follows, and the keys still come out in order; a shared copy keeps its own.
     "m = {}\nfor i in 0..300:\n    m[i * 7 % 500] = i\n    m[\"k{i}\"] = i\nc = m\nfor i in 0..400:\n    if i % 3 == 0 and i in m:\n        m.remove(i)\n    if \"k{i * 2}\" in m:\n        m.remove(\"k{i * 2}\")\nt = 0\nfor i in 0..500:\n    t += m[i] else 0\nks = [k for k, v in m]\nprint(len(m), len(c), t, ks[0], ks[len(ks) - 1])\nprint(m)\nm[3] = 9\nm.remove(4)\nprint(m[3], 4 in m, len(m))\n",
+    // Case mapping of ASCII texts byte by byte and of mixed ones, and the characters a
+    // quoted text writes as `\u{..}` (combining marks, invisible and unassigned ones).
+    "t = \"Item 9: value=27 ~[]^\"\nprint(t.upper(), t.lower(), \"aΣ b ß İ é\".upper(), \"ΑΣ ΣA\".lower())\nprint([\"i\u{307}\", \"a\u{200b}b\", \"\u{feff}x\", \"e\u{301}\", \"\u{378}\", \"\u{a0}\", \"😀\"])\n",
 ];
 
 /// Programs that stop with an error: the lines before it and the error are compared.
