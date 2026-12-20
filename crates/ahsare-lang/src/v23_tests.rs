@@ -547,3 +547,124 @@ fn leaves_quietly(xs: List[Int], t: Int) -> Bool:
     }
     assert_eq!(function(&report, "leaves_quietly").status, "failed");
 }
+
+/// `while` loops with no `decreases` line whose end is read off their condition.
+const ENDS: &str = "\
+fn digits(n: Int) -> Int:
+    requires n >= 0
+    ensures result >= 1
+    count = 1
+    while n >= 10:
+        n = n / 10
+        count += 1
+    return count
+
+fn gcd(a: Int, b: Int) -> Int:
+    requires a > 0 and b >= 0
+    ensures result > 0
+    while b != 0:
+        invariant a > 0 and b >= 0
+        t = a % b
+        a = b
+        b = t
+    return a
+
+fn drain(xs: List[Int]) -> Int:
+    ensures len(xs) == 0
+    while len(xs) > 0:
+        xs.pop()
+    return 0
+
+fn stuck(n: Int) -> Int:
+    requires n >= 0
+    ensures result >= 0
+    i = 0
+    while i < n:
+        i = i
+    return i
+
+fn collatz(n: Int) -> Int:
+    requires n >= 1 and n <= 1000
+    ensures result >= 0
+    steps = 0
+    while n != 1:
+        if n % 2 == 0:
+            n = n / 2
+        else:
+            n = 3 * n + 1
+        steps += 1
+    return steps
+";
+
+#[test]
+fn a_while_loop_is_shown_to_end_without_a_decreases_line() {
+    let report = proved(ENDS);
+    let ends = |name: &str| -> Vec<String> {
+        function(&report, name)
+            .loops_end
+            .iter()
+            .map(|l| l.amount.clone())
+            .collect()
+    };
+    assert_eq!(ends("digits"), ["n - 9"]);
+    assert_eq!(ends("gcd"), ["b"]);
+    assert_eq!(ends("drain"), ["len(xs)"]);
+    // A loop that does not end, and one nobody knows to end, get no such line.
+    assert!(ends("stuck").is_empty());
+    assert!(ends("collatz").is_empty());
+    assert!(report.to_text().contains(
+        "the `while` loop on line 5 ends: `n - 9` is 0 or more and smaller after every pass"
+    ));
+    // The binary search of this round: `hi - lo`.
+    let report = proved(BSEARCH);
+    let f = function(&report, "bsearch");
+    assert_eq!(f.loops_end.len(), 1);
+    assert_eq!(f.loops_end[0].amount, "hi - lo");
+    assert!(report.to_json()["functions"][0]["loops_end"][0]["amount"] == "hi - lo");
+}
+
+#[test]
+fn a_loop_line_about_an_unknown_range_is_not_taken_as_true() {
+    // Found by the random tests: `b` walks a range whose end is not a number the analysis
+    // reads, and one pass pushes twice, so the line is wrong.
+    let src = "\
+fn f(xs: List, x: Int) -> Int:
+    ensures result != 12345
+    a = xs[x]
+    ys = []
+    for b in 0..min(2 + a, 6):
+        invariant len(ys) == b
+        ys.push(1)
+        if b == 3: ys.push(1)
+    return 0
+";
+    let report = proved(src);
+    let f = function(&report, "f");
+    let line = f.lines.iter().find(|l| l.kind == "invariant").unwrap();
+    assert_ne!(line.status, "proved", "{f:?}");
+}
+
+#[test]
+fn a_call_that_may_overflow_takes_the_callers_in_range_claim_away() {
+    // Found by the random tests: `g` is proved but its sum may leave 64 bits; `f` called it
+    // and was said to keep every number inside 64 bits.
+    let src = "\
+fn g(x: Int) -> Int:
+    ensures result != -12345
+    b = 1
+    b += x
+    return 0
+
+fn f(x: Int) -> Int:
+    requires x >= 2
+    ensures result == 5
+    a = g(x)
+    return 5
+";
+    let report = proved(src);
+    for name in ["g", "f"] {
+        let f = function(&report, name);
+        assert_eq!(f.status, "proved", "{name}");
+        assert!(!f.in_range, "{name}: {f:?}");
+    }
+}

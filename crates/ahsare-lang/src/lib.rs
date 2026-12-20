@@ -73,8 +73,8 @@ pub use desugar::{set_contracts_checked, set_proved_known, set_proved_skipped, t
 pub use error::LangError;
 pub use fault::{set_caught_reported, CaughtError, Fault, FaultFrame, FaultValue, Role};
 pub use prove_report::{
-    prove_source, with_example_lines, FaultReport, ProveOptions, ProveReport, ProvedFunction,
-    ProvedLine, UnnoticedFault, PROVE_REPORT_VERSION,
+    prove_source, with_example_lines, FaultReport, LoopEnd, ProveOptions, ProveReport,
+    ProvedFunction, ProvedLine, UnnoticedFault, PROVE_REPORT_VERSION,
 };
 
 /// Source line of the statement the last failed check or run on this thread stopped at,

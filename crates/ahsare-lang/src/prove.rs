@@ -530,8 +530,11 @@ pub(crate) struct Unit {
     pub raises: bool,
     /// What would let more be proved, in the order it was noticed.
     pub hints: Vec<String>,
-    /// `while` loops with no `decreases` line.
+    /// `while` loops with no `decreases` line and no amount found that shows they end.
     pub open_loops: Vec<usize>,
+    /// `while` loops with no `decreases` line that were shown to end all the same: the
+    /// line of each and the amount that is 0 or more and smaller after every pass.
+    pub found_measures: Vec<(usize, String)>,
     /// Loops with no `invariant` line: the line of each and the names it changes.
     pub plain_loops: Vec<(usize, Vec<String>)>,
     /// The function calls itself, or a function that was not followed.
@@ -540,6 +543,9 @@ pub(crate) struct Unit {
     pub params: Vec<(String, String)>,
     /// Functions it calls that were not known to be free of errors when it was analysed.
     pub waits_on: HashSet<String>,
+    /// It calls, without following it, a function whose numbers were not shown to stay
+    /// inside 64 bits: an overflow in there is not ruled out here either.
+    pub calls_may_overflow: bool,
     /// The `requires` lines contradict each other: no input meets them, and everything
     /// said about the function is said about no call at all.
     pub no_input: bool,
@@ -762,6 +768,15 @@ struct Cand {
     k: i128,
 }
 
+/// An amount read off the condition of a `while` loop (`hi - lo` for `lo < hi`) that may
+/// show the loop ends: `hi - lo + k`, and its value at the start of a pass.
+struct Guess<'p> {
+    hi: &'p Expr,
+    lo: &'p Expr,
+    k: i128,
+    start: Lin,
+}
+
 /// The hidden name of "how many elements the `for var in list` loop has passed".
 fn each_position(var: &str) -> String {
     format!("#{var}")
@@ -851,6 +866,8 @@ pub(crate) struct Prover<'p> {
     pub program_left: Option<u64>,
     /// Functions already analysed that no input stops with an error.
     error_free: HashSet<String>,
+    /// Functions whose numbers, and those of what they call, were shown to fit 64 bits.
+    in_range: HashSet<String>,
     /// The statements about every element met in the unit being analysed.
     rules: Vec<Rule<'p>>,
     /// The positions made up for them ("where it is false, this position shows it").
@@ -893,6 +910,18 @@ impl Unit {
     /// Whether no input can stop the unit with an error: every index, divisor, `pop` and
     /// call is proved fine, nothing in it fails in a way that is not followed, and every
     /// line of its own is proved (a broken line is an error too).
+    /// Whether every number the unit computes, and those of the functions it calls without
+    /// following them, is shown to fit 64 bits.
+    pub fn numbers_fit(&self) -> bool {
+        self.gave_up.is_none()
+            && !self.calls_may_overflow
+            && self
+                .goals
+                .iter()
+                .filter(|g| matches!(g.kind, GoalKind::Overflow | GoalKind::LineFits))
+                .all(|g| matches!(g.status, GoalStatus::Proved))
+    }
+
     pub fn error_free(&self) -> bool {
         self.lines_proved()
             && !self.may_fail
@@ -945,6 +974,7 @@ impl<'p> Prover<'p> {
             overflow_goals: true,
             program_left: None,
             error_free: HashSet::new(),
+            in_range: HashSet::new(),
             rules: Vec::new(),
             witnesses: HashSet::new(),
             witness_of: HashMap::new(),
@@ -961,6 +991,16 @@ impl<'p> Prover<'p> {
     /// errors, so that one function can be read again alone.
     pub fn trust_error_free(&mut self, names: impl IntoIterator<Item = String>) {
         self.error_free.extend(names);
+    }
+
+    /// The same for the functions whose numbers were shown to fit 64 bits.
+    pub fn trust_in_range(&mut self, names: impl IntoIterator<Item = String>) {
+        self.in_range.extend(names);
+    }
+
+    /// Whether the function has been analysed and its numbers shown to fit 64 bits.
+    pub fn is_in_range(&self, name: &str) -> bool {
+        self.in_range.contains(name)
     }
 
     /// Whether the function has been analysed and found free of errors.
@@ -1605,6 +1645,11 @@ impl<'p> Prover<'p> {
             } else {
                 self.error_free.remove(&unit.name);
             }
+            if unit.numbers_fit() {
+                self.in_range.insert(unit.name.clone());
+            } else {
+                self.in_range.remove(&unit.name);
+            }
         }
         unit
     }
@@ -1945,13 +1990,18 @@ impl<'p> Prover<'p> {
                     Expr::Range { start, end, .. } => {
                         let a = self.eval(start, &mut st);
                         let b = self.eval(end, &mut st);
-                        match (a, b) {
-                            (SVal::Int(from), SVal::Int(to)) => LoopKind::Range { var, from, to },
+                        // A range of anything but whole numbers stops the program, so where
+                        // the loop runs both ends are whole numbers, if unknown ones.
+                        let whole = |v: SVal, me: &mut Self, st: &mut State| match v {
+                            SVal::Int(l) => l,
                             _ => {
-                                self.may_fail();
-                                LoopKind::Each { var, list: None }
+                                me.may_fail();
+                                me.fresh_int(st)
                             }
-                        }
+                        };
+                        let from = whole(a, self, &mut st);
+                        let to = whole(b, self, &mut st);
+                        LoopKind::Range { var, from, to }
                     }
                     _ => match self.eval(iter, &mut st) {
                         SVal::List { id, len, elem } => LoopKind::Each {
@@ -2707,7 +2757,14 @@ impl<'p> Prover<'p> {
                     self.guarded(st, g.clone(), |me, st| me.contract_cond(line.0, st, None));
                 Form::or(vec![g.not(), inner])
             }
-            (true, None) => Form::True,
+            // Where a pass starts is not known (a `for` over something that is not a list
+            // this file reads): the line holds where it does, and that is all.
+            (true, None) => {
+                let g = self.fresh_bool(st);
+                let inner =
+                    self.guarded(st, g.clone(), |me, st| me.contract_cond(line.0, st, None));
+                Form::or(vec![g.not(), inner])
+            }
             _ => self.contract_cond(line.0, st, None),
         }
     }
@@ -2847,10 +2904,48 @@ impl<'p> Prover<'p> {
                 )),
             }
         }
+        // A `while` loop with no `decreases` line: an amount read off its condition that is 0
+        // or more where a pass starts and smaller where it ends shows the loop ends.
+        let mut guesses: Vec<Guess<'p>> = Vec::new();
+        if let LoopKind::While { cond } = &kind {
+            if measures.is_empty() && self.quiet == 0 && self.following.len() <= 1 {
+                guesses = self.guess_measures(cond, &mut pass);
+            }
+        }
         let o = self.block(body, pass);
         out.returns.extend(o.returns);
         let mut ends = o.normal;
         ends.extend(o.continues);
+        for end in &mut ends {
+            let mut kept = Vec::with_capacity(guesses.len());
+            for g in guesses {
+                let smaller = self
+                    .measure_of(g.hi, g.lo, g.k, end)
+                    .and_then(|now| Form::lt(&now, &g.start))
+                    .is_some_and(|less| self.holds(end, &less));
+                if smaller {
+                    kept.push(g);
+                }
+            }
+            guesses = kept;
+        }
+        let found_end = guesses.first().map(|g| {
+            let shown = match (show_amount(g.hi), show_amount(g.lo), g.lo) {
+                // `n >= 10` gives `n - 9`, not `n - 10 + 1`.
+                (Some(h), _, Expr::IntLit(c, _)) => match i128::from(*c) - g.k {
+                    0 => h,
+                    d if d > 0 => format!("{h} - {d}"),
+                    d => format!("{h} + {}", -d),
+                },
+                (Some(h), Some(l), _) => match g.k {
+                    0 => format!("{h} - {l}"),
+                    k if k > 0 => format!("{h} - {l} + {k}"),
+                    k => format!("{h} - {l} - {}", -k),
+                },
+                _ => String::new(),
+            };
+            (line, shown)
+        });
         for mut end in ends {
             // Every name the pass changed must still be of the kind it had: the head assumed so.
             for n in &changes {
@@ -2899,7 +2994,14 @@ impl<'p> Prover<'p> {
             }
         }
         if matches!(kind, LoopKind::While { .. }) && measures.is_empty() && self.quiet == 0 {
-            self.unit.open_loops.push(line);
+            match found_end {
+                Some(found) if self.following.len() <= 1 => {
+                    if !self.unit.found_measures.iter().any(|(l, _)| *l == line) {
+                        self.unit.found_measures.push(found);
+                    }
+                }
+                _ => self.unit.open_loops.push(line),
+            }
         }
         if invariants.is_empty()
             && self.quiet == 0
@@ -2994,6 +3096,71 @@ impl<'p> Prover<'p> {
             }
             LoopKind::While { .. } => {}
         }
+    }
+
+    /// Amounts read off the condition of a `while` loop that are 0 or more where a pass
+    /// starts (`st` holds the condition): `hi - lo` for `lo < hi`, `hi - lo + 1` for
+    /// `lo <= hi`, either way round for `!=`, for each part of an `and`.
+    fn guess_measures(&mut self, cond: &'p Expr, st: &mut State) -> Vec<Guess<'p>> {
+        fn parts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+            match e {
+                Expr::Binary {
+                    op: BinOp::And,
+                    left,
+                    right,
+                    ..
+                } => {
+                    parts(left, out);
+                    parts(right, out);
+                }
+                other => out.push(other),
+            }
+        }
+        let mut conds = Vec::new();
+        parts(cond, &mut conds);
+        let mut out = Vec::new();
+        for c in conds {
+            let Expr::Binary {
+                op, left, right, ..
+            } = c
+            else {
+                continue;
+            };
+            let (l, r): (&'p Expr, &'p Expr) = (left, right);
+            let pairs = match op {
+                BinOp::Lt => vec![(r, l, 0)],
+                BinOp::Le => vec![(r, l, 1)],
+                BinOp::Gt => vec![(l, r, 0)],
+                BinOp::Ge => vec![(l, r, 1)],
+                BinOp::Ne => vec![(l, r, 0), (r, l, 0)],
+                _ => Vec::new(),
+            };
+            for (hi, lo, k) in pairs {
+                if out.len() >= 4 {
+                    break;
+                }
+                let Some(start) = self.measure_of(hi, lo, k, st) else {
+                    continue;
+                };
+                let bounded = Form::le(&Lin::konst(0), &start).is_some_and(|f| self.holds(st, &f));
+                if bounded {
+                    out.push(Guess { hi, lo, k, start });
+                }
+            }
+        }
+        out
+    }
+
+    /// `hi - lo + k` at `st`, read without a goal; `None` when a side is not a whole number.
+    fn measure_of(&mut self, hi: &'p Expr, lo: &'p Expr, k: i128, st: &mut State) -> Option<Lin> {
+        self.quiet += 1;
+        let a = self.amount(hi, st);
+        let b = self.amount(lo, st);
+        self.quiet -= 1;
+        // Nothing here is a line of the program: no goal about its numbers is owed.
+        self.line_range = Form::True;
+        let ((a, _), (b, _)) = (a?, b?);
+        a.sub(&b)?.add_const(k)
     }
 
     /// "None of the elements a `for var in list` loop has passed met `cond`", at `st`: a
@@ -4298,6 +4465,11 @@ impl<'p> Prover<'p> {
                 self.unit.waits_on.insert(name.to_string());
             }
         }
+        // Nor, unless its analysis showed it, that its numbers fit 64 bits.
+        if !self.in_range.contains(name) && self.quiet == 0 {
+            self.unit.calls_may_overflow = true;
+            self.unit.waits_on.insert(name.to_string());
+        }
         let mut frame: HashMap<String, SVal> = HashMap::new();
         for (p, v) in callee.params.iter().zip(&vals) {
             frame.insert(p.name.clone(), v.clone());
@@ -4771,6 +4943,49 @@ pub(crate) fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 /// Names the statements assign to.
+/// An amount as it would be written, for the report: names, whole numbers, `len(name)`,
+/// `name[index]` and `+ - * / %`. `None` for anything else.
+fn show_amount(e: &Expr) -> Option<String> {
+    fn go(e: &Expr, top: bool) -> Option<String> {
+        Some(match e {
+            Expr::IntLit(n, _) => n.to_string(),
+            Expr::Var(n, _) => n.clone(),
+            Expr::Call { name, args, .. } if name == "len" => match args.as_slice() {
+                [a] => format!("len({})", go(a, true)?),
+                _ => return None,
+            },
+            Expr::Index { target, index, .. } => {
+                format!("{}[{}]", go(target, false)?, go(index, true)?)
+            }
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                expr,
+                ..
+            } => format!("-{}", go(expr, false)?),
+            Expr::Binary {
+                op, left, right, ..
+            } => {
+                let sign = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::Rem => "%",
+                    _ => return None,
+                };
+                let text = format!("{} {sign} {}", go(left, false)?, go(right, false)?);
+                if top {
+                    text
+                } else {
+                    format!("({text})")
+                }
+            }
+            _ => return None,
+        })
+    }
+    go(e, true)
+}
+
 /// The conditions of the `if` statements of a loop body that leave the loop (a `return` or
 /// a `break` among the statements they run), not counting loops inside the body.
 fn early_exits<'p>(stmts: &'p [Stmt], out: &mut Vec<&'p Expr>) {

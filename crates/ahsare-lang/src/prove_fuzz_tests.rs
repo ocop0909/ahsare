@@ -628,6 +628,7 @@ fn proved_lines_hold_on_every_input_tried() {
     let (mut proved, mut failed, mut open, mut no_error, mut skipped) = (0, 0, 0, 0, 0);
     // Lines about every element (`all([..])`, `xs == xs.sorted`): written, and proved.
     let (mut every, mut every_proved) = (0, 0);
+    let mut ends = 0;
     for round in 0..programs {
         let Some((fns, source)) = make_program(&mut rng) else {
             skipped += 1;
@@ -662,6 +663,7 @@ fn proved_lines_hold_on_every_input_tried() {
             if pf.no_error {
                 no_error += 1;
             }
+            ends += pf.loops_end.len();
             for l in &pf.lines {
                 if l.text.contains("all([")
                     || l.text.contains("any([")
@@ -720,6 +722,19 @@ fn proved_lines_hold_on_every_input_tried() {
                         );
                     }
                     Outcome::TooSlow(message) => {
+                        // Every `while` loop shown to end: the call cannot run out of steps
+                        // (the other loops run at most a few passes, and nothing recurses).
+                        let whiles = f.body.matches("while ").count();
+                        assert!(
+                            !(whiles > 0
+                                && pf.loops_end.len() == whiles
+                                && message.starts_with(crate::error::TEST_BUDGET)),
+                            "round {round} (seed {seed}): `prove` says every loop ends.\n\
+                             function {} with {:?}: {message}\nreport: {}\nprogram:\n{source}",
+                            f.name,
+                            args,
+                            report.to_text()
+                        );
                         assert!(
                             !(pf.no_error && pf.in_range && message.contains("verflow")),
                             "round {round} (seed {seed}): `prove` says no number leaves 64 bits.\n\
@@ -734,7 +749,7 @@ fn proved_lines_hold_on_every_input_tried() {
         }
     }
     eprintln!(
-        "prove fuzz: {programs} programs ({skipped} skipped): {proved} functions proved, {failed} failed, {open} open, {no_error} free of errors; lines about every element: {every} written, {every_proved} proved"
+        "prove fuzz: {programs} programs ({skipped} skipped): {proved} functions proved, {failed} failed, {open} open, {no_error} free of errors; lines about every element: {every} written, {every_proved} proved; {ends} `while` loops shown to end without a line"
     );
     assert!(
         skipped * 2 < programs.max(1),

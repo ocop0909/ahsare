@@ -201,7 +201,7 @@ sum_to(4)
 # 10
 ```
 
-`invariant cond` must hold at the start of every pass and where the loop ends; `decreases amount` names a whole number that is 0 or more and smaller on every pass, which is the reason a `while` loop ends. Both are checked when the program runs (`Invariant broken`, `Loop does not get closer to its end`) and proved by `ahsare prove`. Simple facts are found without a line: a counter stays in its range, a count stays at or below the number of elements passed, a list keeps its length or grows with the counter.
+`invariant cond` must hold at the start of every pass and where the loop ends; `decreases amount` names a whole number that is 0 or more and smaller on every pass, which is the reason a `while` loop ends. Both are checked when the program runs (`Invariant broken`, `Loop does not get closer to its end`) and proved by `ahsare prove`. Simple facts are found without a line: a counter stays in its range, a count stays at or below the number of elements passed, a list keeps its length or grows with the counter. A `while` loop whose condition compares two amounts (`lo < hi`, `n >= 10`, `b != 0`, `len(xs) > 0`) needs no `decreases` line when that difference gets smaller every pass: the report says ``the `while` loop on line 6 ends: `hi - lo` is 0 or more and smaller after every pass``.
 
 ### Lines about every element
 

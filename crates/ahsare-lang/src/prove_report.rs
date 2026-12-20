@@ -69,9 +69,23 @@ pub struct ProvedFunction {
     pub hints: Vec<String>,
     /// With `--faults`, for a proved function: what its lines notice of planted faults.
     pub faults: Option<FaultReport>,
+    /// `while` loops with no `decreases` line that are shown to end.
+    pub loops_end: Vec<LoopEnd>,
     /// The `requires` lines contradict each other: no input meets them, so what is proved
     /// is proved of no call at all.
     pub no_input: bool,
+}
+
+/// A `while` loop with no `decreases` line that is shown to end all the same.
+#[derive(Clone, Debug)]
+pub struct LoopEnd {
+    /// Source line of the loop.
+    pub line: usize,
+    /// The imported file it is in (`None`: the file that was given).
+    pub file: Option<String>,
+    /// The amount read off its condition that is 0 or more and smaller after every pass
+    /// (`hi - lo`); empty when it cannot be written out.
+    pub amount: String,
 }
 
 /// What the lines of one proved function notice when its body is changed in small ways.
@@ -475,7 +489,7 @@ pub fn prove_source(source: &str, opts: &ProveOptions) -> ProveReport {
                 let settled_since = unit
                     .waits_on
                     .iter()
-                    .any(|callee| prover.is_error_free(callee));
+                    .any(|callee| prover.is_error_free(callee) || prover.is_in_range(callee));
                 if !settled_since {
                     continue;
                 }
@@ -661,6 +675,12 @@ fn plant_all(marked: &Program, report: &mut ProveReport, opts: &ProveOptions) {
         .filter(|f| f.no_error)
         .map(|f| f.name.clone())
         .collect();
+    let ranged: Vec<String> = report
+        .functions
+        .iter()
+        .filter(|f| f.in_range)
+        .map(|f| f.name.clone())
+        .collect();
     let mut open = Vec::new();
     for at in 0..report.functions.len() {
         let original = &report.functions[at];
@@ -687,6 +707,7 @@ fn plant_all(marked: &Program, report: &mut ProveReport, opts: &ProveOptions) {
             crate::prove_faults::plant(&mut changed.functions[index].body, k);
             let mut prover = Prover::new(&changed);
             prover.trust_error_free(free.iter().filter(|n| **n != original.name).cloned());
+            prover.trust_in_range(ranged.iter().filter(|n| **n != original.name).cloned());
             let unit = prover.function(&changed.functions[index]);
             let s = summarise(
                 String::new(),
@@ -1195,12 +1216,7 @@ fn summarise(
     }
     lines.sort_by_key(|l| l.line);
     let errors_ruled_out = unit.error_free();
-    let in_range = followed
-        && unit
-            .goals
-            .iter()
-            .filter(|g| matches!(g.kind, GoalKind::Overflow | GoalKind::LineFits))
-            .all(|g| matches!(g.status, GoalStatus::Proved));
+    let in_range = followed && unit.numbers_fit();
     let lines_proved = lines.iter().all(|l| l.status == "proved");
     let no_error = errors_ruled_out && lines_proved;
     let status = if counterexample.is_some() {
@@ -1247,6 +1263,19 @@ fn summarise(
         hints,
         faults: None,
         no_input: unit.no_input && status == "proved",
+        loops_end: if followed {
+            unit.found_measures
+                .iter()
+                .filter(|(l, _)| !unit.open_loops.contains(l))
+                .map(|(line, amount)| LoopEnd {
+                    line: *line,
+                    file: None,
+                    amount: amount.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -1297,6 +1326,9 @@ impl ProveReport {
             f.name = bundle.demangle(&f.name);
             f.reason = f.reason.as_deref().map(|r| bundle.demangle(r));
             for l in &mut f.lines {
+                (l.line, l.file) = place(l.line);
+            }
+            for l in &mut f.loops_end {
                 (l.line, l.file) = place(l.line);
             }
             if let Some(c) = &mut f.counterexample {
@@ -1364,6 +1396,19 @@ impl ProveReport {
                             "{pad}{} {}  ({})\n",
                             l.kind,
                             l.text,
+                            locate(&l.file, l.line)
+                        ));
+                    }
+                    for l in &f.loops_end {
+                        let amount = match l.amount.is_empty() {
+                            true => String::new(),
+                            false => format!(
+                                ": `{}` is 0 or more and smaller after every pass",
+                                l.amount
+                            ),
+                        };
+                        out.push_str(&format!(
+                            "{pad}the `while` loop on {} ends{amount}\n",
                             locate(&l.file, l.line)
                         ));
                     }
@@ -1557,6 +1602,19 @@ impl ProveReport {
                 }
                 if f.no_input {
                     o["no_input"] = json!(true);
+                }
+                if !f.loops_end.is_empty() {
+                    o["loops_end"] = f
+                        .loops_end
+                        .iter()
+                        .map(|l| {
+                            let mut e = json!({ "line": l.line, "amount": l.amount });
+                            if let Some(file) = &l.file {
+                                e["file"] = json!(file);
+                            }
+                            e
+                        })
+                        .collect();
                 }
                 if let Some(faults) = &f.faults {
                     let not_noticed: Vec<serde_json::Value> = faults
