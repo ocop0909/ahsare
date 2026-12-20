@@ -276,6 +276,12 @@ lo = 2
 hi = lo + 4
 print([lo * hi for k in lo..hi], [x for x in 0..3 if [x, x][0] > 0])
 "#,
+    // Two names in a comprehension under a `try`: the names leave the roots before the
+    // unpacked item does (this stopped with "unbalanced value roots").
+    "fn f(m):\n    try:\n        print([k + 1 for k, v in m if v > 0])\n        raise \"x\"\n    except:\n        print(\"caught\")\n    try:\n        print([q for q, w in 5])\n    except:\n        print(\"caught2\")\n    return [a * b for a, b in [[1, 2], [3, 4]]]\nprint(f({1: 1, 2: 0, 3: 5}))\n",
+    // A large map loses keys in constant time: the last entry fills the gap, the table
+    // follows, and the keys still come out in order; a shared copy keeps its own.
+    "m = {}\nfor i in 0..300:\n    m[i * 7 % 500] = i\n    m[\"k{i}\"] = i\nc = m\nfor i in 0..400:\n    if i % 3 == 0 and i in m:\n        m.remove(i)\n    if \"k{i * 2}\" in m:\n        m.remove(\"k{i * 2}\")\nt = 0\nfor i in 0..500:\n    t += m[i] else 0\nks = [k for k, v in m]\nprint(len(m), len(c), t, ks[0], ks[len(ks) - 1])\nprint(m)\nm[3] = 9\nm.remove(4)\nprint(m[3], 4 in m, len(m))\n",
 ];
 
 /// Programs that stop with an error: the lines before it and the error are compared.
