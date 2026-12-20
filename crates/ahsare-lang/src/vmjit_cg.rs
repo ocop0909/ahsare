@@ -3060,10 +3060,37 @@ impl<'a> Cg<'a> {
                     // the list has one.
                     return self.step(st, None);
                 }
-                let (true, Some(keep @ Keep::Plain(kind))) = (
+                let guessed = (
                     self.heap_guess(st, loc, 2, TAG_LIST),
                     self.keep_guess(3, kept),
-                ) else {
+                );
+                if let (true, Some(Keep::Values)) = guessed {
+                    // A value a temporary holds (a map, a text, a list) moves into room a
+                    // list of whole values has: its 40 bytes are copied and the temporary
+                    // holds nothing.
+                    let Some(t) = self.loc_of(val).filter(|_| val.kind() == TEMP) else {
+                        return self.fast(st, None);
+                    };
+                    if st.ty[t] != Ty::Unk {
+                        return self.fast(st, None);
+                    }
+                    let (ptr, len, shared) = self.list_of(loc, 2);
+                    self.guard_keep(shared, Keep::Values, 3);
+                    self.guard_unshared(shared);
+                    self.guard_room(shared, len);
+                    let addr = self.kept_addr(ptr, len, Keep::Values);
+                    let (base, off) = self.addr(t);
+                    let from = self.b.ins().iadd_imm(base, off as i64);
+                    self.move_value(from, addr);
+                    let more = self.b.ins().iadd_imm(len, 1);
+                    self.b
+                        .ins()
+                        .store(MemFlags::trusted(), more, shared, layout().vec_len);
+                    st.ty[t] = Ty::U;
+                    st.phys[t] = Phys::UnitMem;
+                    return true;
+                }
+                let (true, Some(keep @ Keep::Plain(kind))) = guessed else {
                     return self.fast(st, None);
                 };
                 let Read::Val(tv, v) = self.read(st, val, 0) else {
@@ -3075,21 +3102,7 @@ impl<'a> Cg<'a> {
                 let (ptr, len, shared) = self.list_of(loc, 2);
                 self.guard_keep(shared, keep, 3);
                 self.guard_unshared(shared);
-                let cap =
-                    self.b
-                        .ins()
-                        .load(types::I64, MemFlags::trusted(), shared, layout().vec_cap);
-                let full = self
-                    .b
-                    .ins()
-                    .icmp(IntCC::UnsignedGreaterThanOrEqual, len, cap);
-                self.guard(full);
-                let most = self.b.ins().icmp_imm(
-                    IntCC::UnsignedGreaterThanOrEqual,
-                    len,
-                    crate::limits::MAX_BUILT_LEN as i64,
-                );
-                self.guard(most);
+                self.guard_room(shared, len);
                 let addr = self.kept_addr(ptr, len, keep);
                 if kind == Ty::B {
                     self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
@@ -4019,6 +4032,26 @@ impl<'a> Cg<'a> {
             }
         }
         true
+    }
+
+    /// Leaves to the instruction list unless the list whose shared block is `shared` and
+    /// whose length is `len` has room for one more item, within the limit on built lists.
+    fn guard_room(&mut self, shared: CValue, len: CValue) {
+        let cap = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), shared, layout().vec_cap);
+        let full = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, len, cap);
+        self.guard(full);
+        let most = self.b.ins().icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            len,
+            crate::limits::MAX_BUILT_LEN as i64,
+        );
+        self.guard(most);
     }
 
     fn move_value(&mut self, from: CValue, to: CValue) {

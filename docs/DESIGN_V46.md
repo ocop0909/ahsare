@@ -56,9 +56,15 @@ Of the maps program's 527 million instructions before, 128 million were the free
 
 Old build (420f720) against new, exit status, output and errors byte for byte, with `AHSARE_NATIVE=0` (and, for the generated programs, the new build three ways: as it is, machine code from the first pass, no machine code): 1,500 random comprehension programs with full error reports and 800 more with plain ones (`comp_gen`), 600 method programs (`meth_gen`), 600 text and map programs (`tm_gen`), 150 function-value and 150 class programs, 106 programs of the repository, 3,708 edge programs, 2,000 random programs and 14,928 programs at the limits: 0 different (two edge programs and one generated program time out on both builds). Machine code off against from the first pass on the new build: 3,706 edge programs and 600 generated ones, 0 different. The 192 programs of `bench/habits`: the same rows as before. `cargo test -p ahsare-lang`: 516 passed (a new test, `lists_in_maps_texts_and_loops_reached_late_in_machine_code`, covers each new path, with failing cases); clippy; a build without the `jit` feature; the browser build, 153 checks, 0 failures.
 
+## A later step: values moved into a list by machine code
+
+A map, a text or a list that a temporary holds (`rows.push({"id": i, ...})`, `out.push("w{i}")`) went into a list of whole values through the push fast case, a call out of machine code for every item. Machine code now moves it itself when the list is not shared, keeps whole values and has room: the value's 40 bytes are copied into the room and the temporary holds nothing afterwards (`vmjit_cg.rs`, `guard_room` shared with the push of plain numbers). A shared, full or other list is the fast case's, as before.
+
+Median of 21 interleaved runs, processor time in ms, before (this round's first step) / after; instructions after against before: maps written in a loop 76.7 / 72.4 (0.89; Python 78), `textmap/wordfreq` 60.4 / 57.5 (0.93), `textmap/tokens` (0.975); `textmap/groups` and the other programs above unchanged. Checked: 600 comprehension, 400 method, 600 text and map and 150 class programs, the repository's programs, 3,708 edge programs, 2,000 random programs (one differs in the byte count of an out-of-memory message, seed 1873, as before) and 14,928 programs at the limits, old against new: 0 different; machine code off against from the first pass: 3,706 edge, 400 push and 500 generated programs, 0 different; `cargo test -p ahsare-lang` 520 passed, with the new test `values_moved_into_lists_by_machine_code` (a list shared half way).
+
 ## Next
 
-- Values moved into a list of whole values by machine code itself (`rows.append({...})`), and reads of a map by a literal key with a guess of the entry's place, instead of helper calls.
+- Reads of a map by a literal key with a guess of the entry's place, instead of helper calls.
 - Every function compiled on its first calls.
 - Fewer allocations per small map (the entries inside the map's own block).
 - Found on the way, not changed: a `.py` map key that starts with the character 0 (`chr(0) + "s0"`) is shown back as another key (`'0'`), in every engine alike.
