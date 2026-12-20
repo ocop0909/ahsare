@@ -477,7 +477,7 @@ route STREAM "/v2/ingest" (inbound: chan<IngestPacket>, outbound: chan<Ack>)
 
 ## 3. Rust + wgpu/GPUI + MLIR/LLVM Mimari ve Klasör Yapısı Planı
 
-> **Planlanan / uygulanmadı:** Bu bölüm hedef mimariyi anlatır. Depoda yalnızca 8 kasa vardır (`ahsare-ast`, `ahsare-lang`, `ahsare-matrix`, `ahsare-ai-dsl`, `ahsare-gpu`, `ahsare-safetensors`, `ahsare-mcp`, `ahsare-cli`); aşağıdaki 29 kasalık ağacın çoğu (studio, jit, store, borrowck, contracts, mesh, polyglot vb.) yoktur.
+> **Planlanan / uygulanmadı:** Bu bölüm hedef mimariyi anlatır. Depoda yalnızca 9 kasa vardır (`ahsare-ast`, `ahsare-lang`, `ahsare-matrix`, `ahsare-ai-dsl`, `ahsare-gpu`, `ahsare-safetensors`, `ahsare-mcp`, `ahsare-cli`, `ahsare-web`); aşağıdaki 29 kasalık ağacın çoğu (studio, store, borrowck, mesh, polyglot vb.) yoktur. JIT ve koşul satırları (`requires` / `ensures`, `ahsare prove`) ayrı kasa olarak değil, `ahsare-lang` içinde vardır.
 
 VS Code, Language Server Protocol (LSP) ve düz metin tabanlı derleyici mimarisi tamamen dışlanmıştır. Tüm **Ahsare** motoru ve **Ahsare Studio** arayüzü tek bir **Rust Cargo Workspace** içinde, sıkı katman sınırlarıyla organize edilir.
 
@@ -529,7 +529,7 @@ flowchart TD
 
 ### 3.2. Eksiksiz Rust Workspace Klasör ve Modül Planı
 
-> **Planlanan / uygulanmadı:** Hedef klasör planı; bugünkü depo yalnızca 8 kasa içerir.
+> **Planlanan / uygulanmadı:** Hedef klasör planı; bugünkü depo yalnızca 9 kasa içerir.
 
 ```text
 ahsare/

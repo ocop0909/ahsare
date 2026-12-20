@@ -6,16 +6,19 @@ The left column is the start of what `ahsare run` or `ahsare check` prints. Most
 
 | Seen | Cause | Write |
 | --- | --- | --- |
-| ``Expected end of line, found Ident("f"). Hint: a function starts with `fn` `` | `def f(x):` | `fn f(x):` or `f(x) = expr` |
-| ``unknown symbol `True` `` (`False`, `None`) | Python's spellings | `true`, `false`; there is no null: `a else fallback` |
-| ``unknown symbol `range` `` | `range(n)` | `0..n` (end excluded), `1 to n` (end included) |
+Python's own spellings (`def`, `True`, `None`, `range`, f-strings, `lambda`, `class`, `import math`, `assert`) run as written and give no error. These habits do not:
+
+| Seen | Cause | Write |
+| --- | --- | --- |
+| ``Expected end of line, found Ident("f"). Hint: a function starts with `fn` `` | JavaScript's `function f(a) {` | `fn f(a):` or `def f(a):` |
+| ``unknown symbol `null` `` | JavaScript's `null` | `None` (the empty value `()`), or `a else fallback` |
 | ``Cannot access field `length` `` | `xs.length` | `len(xs)` or `xs.len` |
-| ``Expected `)`, found Str(...)`` after `f"` | an `f` before a string | `"{name}"` interpolates without a prefix |
+| ``List has no method `.size()` `` | `xs.size()` | `len(xs)` or `xs.len` |
 | ``Expected `:`, found LBrace`` | braces around a block | `:` and an indented body |
 | ``Unexpected token in expression: Plus. Hint: there is no `++` `` | `x++` | `x += 1` |
-| ``Hint: there are no anonymous functions`` | `lambda` | `[expr for x in xs]`, `xs where cond`, `xs by key`, or a named function |
-| ``Hint: `import` takes a file path in quotes`` | `import math` | nothing: the math, text and list functions are built in |
-| ``Hint: there is no `assert` `` | `assert cond` | a `requires` or `ensures` line, or `if not cond: raise "message"` |
+| ``Hint: `import` takes a file path in quotes`` | `import re`, `import numpy` | `math`, `json`, `typing`, `sys`, `os`, `time`, `heapq`, `bisect` and `collections` are known; a file of your own is `import "m"` |
+| ``Expected parameter identifier, found Star`` | `*args` | one list parameter |
+| `` `nonlocal` is not there`` | `nonlocal n` in an inner function | keep the value in a list or map of the outer function, or return it |
 
 ## While the program runs
 
@@ -27,7 +30,7 @@ The left column is the start of what `ahsare run` or `ahsare check` prints. Most
 | `Division by zero` | the divisor is 0 for this input | test it first, or `a / d else fallback` |
 | ``Cannot apply `+` to String and Int`` | text and a number | `"{text}{n}"` or `text + str(n)` |
 | ``Cannot convert "x1" to Int`` | `int()` of text that is no number | clean the text, or `int(text) else fallback` |
-| `Map key must be a string, found Int` | a number as a map key | `m[str(k)]`, or a list when the keys are 0, 1, 2, ... |
+| `Map key must be a string, a number, a Bool or a list of these, found Model` | a record as a map key | key it by a field, `m[p.id]` |
 | ``Maximum call depth (1000) exceeded calling `f` `` | a recursion that never reaches its stopping case | fix the stopping case, or use a `while` loop |
 | `Loop iteration limit` | a loop ran 10,000,000 passes | the condition never became false: check what changes in the body |
 | ``inside a function makes a new local variable`` | `total = total + v` in a function, meaning the script's `total` | `total += v` |
