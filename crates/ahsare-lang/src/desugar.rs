@@ -62,10 +62,11 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     } else {
         crate::prove_report::ProvedLines::default()
     };
-    weave_loop_lines(program, checked, &proved);
-    weave_contracts(program, &proved);
-    if checked {
-        weave_trust(program, &proved);
+    if checked && !proved.guards.is_empty() {
+        weave_two_ways(program, &proved);
+    } else {
+        weave_loop_lines(program, checked, &proved);
+        weave_contracts(program, &proved);
     }
     if STEPS_COUNTED.with(std::cell::Cell::get) {
         count_steps(program);
@@ -269,19 +270,8 @@ fn names_read(cond: &Expr, text: &str) -> Vec<String> {
 /// its parameters declare (see [`crate::prove_report::ProvedLines::guards`]).
 pub(crate) const TRUSTED_NAME: &str = "__trusted";
 
-/// `__trusted or cond`: a line proved for the declared kinds is checked only when the
-/// function was entered with other kinds.
-fn unless_trusted(cond: Expr, line: usize) -> Expr {
-    Expr::Binary {
-        op: BinOp::Or,
-        left: Box::new(Expr::Var(TRUSTED_NAME.to_string(), line)),
-        right: Box::new(cond),
-        line,
-    }
-}
-
-/// `__trusted = type(a) == "Int" and type(xs) == "List" and all([type(e) == "Int" for e
-/// in xs]) ...`, for the parameters of a function with guarded lines.
+/// `__trusted = type(a) == "Int" and __int_list(xs) ...`, for the parameters of a function
+/// with guarded lines.
 fn trust_test(params: &[(String, String)], line: usize) -> Stmt {
     let is = |value: Expr, kind: &str| Expr::Binary {
         op: BinOp::Eq,
@@ -301,21 +291,11 @@ fn trust_test(params: &[(String, String)], line: usize) -> Stmt {
             "Int" => parts.push(is(var, "Int")),
             "Bool" => parts.push(is(var, "Bool")),
             "List" => parts.push(is(var, "List")),
-            "List[Int]" => {
-                parts.push(is(var.clone(), "List"));
-                let item = "__trusted_item".to_string();
-                parts.push(Expr::Call {
-                    name: "all".to_string(),
-                    args: vec![Expr::ListComp {
-                        item: Box::new(is(Expr::Var(item.clone(), line), "Int")),
-                        vars: vec![item],
-                        iter: Box::new(var),
-                        cond: None,
-                        line,
-                    }],
-                    line,
-                });
-            }
+            "List[Int]" => parts.push(Expr::Call {
+                name: stdlib::INT_LIST_FN.to_string(),
+                args: vec![var],
+                line,
+            }),
             _ => {}
         }
         for part in parts {
@@ -338,12 +318,49 @@ fn trust_test(params: &[(String, String)], line: usize) -> Stmt {
     }
 }
 
-/// Puts the test of [`trust_test`] at the head of every function with guarded lines.
-fn weave_trust(program: &mut Program, proved: &crate::prove_report::ProvedLines) {
+/// Weaves a program with guarded lines (see [`crate::prove_report::ProvedLines::guards`]) so
+/// that every function with such lines has two bodies: one with the guarded lines left out,
+/// taken when [`trust_test`] says the function was entered with the kinds its parameters
+/// declare, and one with every unproved line checked. The first is the body `--no-contracts`
+/// would give for those lines, so a loop in it runs as fast as a loop without lines.
+fn weave_two_ways(program: &mut Program, proved: &crate::prove_report::ProvedLines) {
+    let mut checked_view = proved.clone();
+    checked_view.guarded_ensures.clear();
+    checked_view.guarded_loops.clear();
+    checked_view.guards.clear();
+    let mut plain_view = checked_view.clone();
+    plain_view
+        .ensures
+        .extend(proved.guarded_ensures.iter().cloned());
+    plain_view
+        .loops
+        .extend(proved.guarded_loops.iter().copied());
+    let mut plain = program.clone();
+    weave_loop_lines(program, true, &checked_view);
+    weave_contracts(program, &checked_view);
+    weave_loop_lines(&mut plain, true, &plain_view);
+    weave_contracts(&mut plain, &plain_view);
+    let mut plain_bodies: HashMap<String, Vec<Stmt>> = plain
+        .functions
+        .into_iter()
+        .filter(|f| proved.guards.contains_key(&f.name))
+        .map(|f| (f.name, f.body))
+        .collect();
     for f in &mut program.functions {
-        if let Some(params) = proved.guards.get(&f.name) {
-            f.body.insert(0, trust_test(params, f.line));
-        }
+        let (Some(params), Some(fast)) = (proved.guards.get(&f.name), plain_bodies.remove(&f.name))
+        else {
+            continue;
+        };
+        let checked_body = std::mem::take(&mut f.body);
+        f.body = vec![
+            trust_test(params, f.line),
+            Stmt::If {
+                cond: Expr::Var(TRUSTED_NAME.to_string(), f.line),
+                then_body: fast,
+                else_body: checked_body,
+                line: f.line,
+            },
+        ];
     }
 }
 
@@ -725,7 +742,6 @@ impl LoopLines<'_> {
         self.count += 1;
         let n = self.count;
         let var = |name: String, line: usize| Expr::Var(name, line);
-        let guarded = &self.proved.guarded_loops;
         let check = |l: &ContractLine, cond: Expr, shown: Vec<(String, Expr)>| {
             let head = format!(
                 "{}: the loop on line {loop_line} keeps {} (line {})",
@@ -733,11 +749,6 @@ impl LoopLines<'_> {
                 l.text,
                 l.line
             );
-            let cond = if guarded.contains(&l.line) {
-                unless_trusted(cond, l.line)
-            } else {
-                cond
-            };
             contract_check(cond, head, 0, shown, l.line)
         };
         let shown_of = |l: &ContractLine| -> Vec<(String, Expr)> {
@@ -1057,9 +1068,6 @@ fn weave_contracts(program: &mut Program, proved: &crate::prove_report::ProvedLi
                 .collect();
             shown.sort_by_key(|(name, _)| g.text.find(name.as_str()).unwrap_or(usize::MAX));
             shown.truncate(CONTRACT_NAMES_SHOWN);
-            if proved.guarded_ensures.contains(&(f.name.clone(), g.line)) {
-                cond = unless_trusted(cond, g.line);
-            }
             guarantees.push(Guarantee {
                 cond,
                 head: format!(

@@ -10,7 +10,7 @@
 //! `AHSARE_PROVE_FUZZ=<n>` sets the number of programs (the default keeps the test short),
 //! `AHSARE_PROVE_FUZZ_SEED=<n>` the seed.
 
-use crate::contracts::{written_call, Hunt, Outcome};
+use crate::contracts::{written, written_call, Hunt, Outcome};
 use crate::desugar::PRE_FN_PREFIX;
 use crate::interpreter::AhsareInterpreter;
 use crate::prove_report::{prove_source, ProveOptions};
@@ -809,17 +809,34 @@ fn leaving_out_proved_checks_changes_nothing() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0x5EED_0002);
     let mut rng = Rng(seed | 1);
-    let (mut runs, mut with_proofs, mut too_long) = (0, 0, 0);
+    let (mut runs, mut with_proofs, mut too_long, mut two_bodies) = (0, 0, 0, 0);
     for round in 0..programs {
         let Some((fns, source)) = make_program(&mut rng) else {
             continue;
         };
         for _ in 0..4 {
-            let mut script = String::new();
+            // Every other script passes its arguments through an untyped function, so the
+            // program is not shown to pass the declared kinds and each function with proved
+            // lines runs with an entry test and two bodies (docs/DESIGN_V37.md).
+            let untyped = rng.chance(2);
+            let mut script = String::from(if untyped {
+                "fn via(a):\n    return a\n\n"
+            } else {
+                ""
+            });
             for _ in 0..3 {
                 let f = &fns[rng.below(fns.len())];
                 let wild = rng.chance(4);
-                let call = written_call(&f.name, &args_for(&mut rng, f, wild));
+                let args = args_for(&mut rng, f, wild);
+                let call = if untyped {
+                    let args: Vec<String> = args
+                        .iter()
+                        .map(|a| format!("via({})", written(a)))
+                        .collect();
+                    format!("{}({})", f.name, args.join(", "))
+                } else {
+                    written_call(&f.name, &args)
+                };
                 match rng.below(3) {
                     0 => script.push_str(&format!("print({call})\n")),
                     1 => script.push_str(&format!("print(({call}) else -7)\n")),
@@ -854,11 +871,14 @@ fn leaving_out_proved_checks_changes_nothing() {
                 {
                     with_proofs += 1;
                 }
+                if !lines.guards.is_empty() {
+                    two_bodies += 1;
+                }
             }
         }
     }
     eprintln!(
-        "skip fuzz: {runs} runs compared ({too_long} too long), {with_proofs} of them with a check left out"
+        "skip fuzz: {runs} runs compared ({too_long} too long), {with_proofs} of them with a check left out, {two_bodies} with two bodies"
     );
 }
 

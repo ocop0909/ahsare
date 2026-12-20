@@ -63,6 +63,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (stdlib::PAIRS_FN, &[1]),
     (stdlib::CONTRACT_FN, &[4]),
     (stdlib::FUEL_FN, &[0]),
+    (stdlib::INT_LIST_FN, &[1]),
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
@@ -2478,6 +2479,7 @@ impl<'p> Emitter<'p> {
             (stdlib::CONTRACT_FN, 4) => format!("ahs_f_contract({joined})"),
             // Only `ahsare test` weaves it, and that command runs on the interpreter.
             (stdlib::FUEL_FN, 0) => "ahs_unit()".to_string(),
+            (stdlib::INT_LIST_FN, 1) => format!("ahs_f_int_list({joined})"),
             ("lcm", 2) => format!("ahs_f_gcd_lcm({joined}, 1)"),
             ("min", 1) => format!("ahs_f_min_max1({joined}, 1)"),
             ("max", 1) => format!("ahs_f_min_max1({joined}, 0)"),

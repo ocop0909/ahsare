@@ -2823,6 +2823,16 @@ AHS_FN AV ahs_f_type(AV v) {
     return ahs_str_new(name, strlen(name));
 }
 
+/* `__int_list(x)`: whether x is a list whose items are all whole numbers (the entry test of a
+   function with guarded proved lines). */
+AHS_FN AV ahs_f_int_list(AV v) {
+    size_t k;
+    if (v.tag != AT_LIST) return ahs_bool(false);
+    for (k = 0; k < v.u.l->len; k++)
+        if (v.u.l->items[k].tag != AT_INT) return ahs_bool(false);
+    return ahs_bool(true);
+}
+
 AHS_FN AV ahs_f_even(AV v) {
     if (v.tag != AT_INT) ahs_fail("`even` expects an Int, found %s", ahs_type_name(v));
     return ahs_bool(v.u.i % 2 == 0);

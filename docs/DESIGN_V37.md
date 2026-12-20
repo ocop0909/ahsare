@@ -25,7 +25,7 @@ When the whole program is not shown sound, `proved_lines` now looks at each func
 
 Entered with arguments of its declared kinds, such a function calls every function it reaches with arguments of their declared kinds and gets back values of the declared kinds (by induction over the calls), so a line its analysis proved holds. Its proved `ensures` and `invariant` lines become guarded lines: `ProvedLines` holds them with the parameters to test (`Int`, `Bool`, `List`, `List[Int]`; other declared kinds are not assumed by the proofs). `decreases` lines and `requires` lines keep the whole-program rule.
 
-The run weaves `__trusted = type(xs) == "List" and all([type(e) == "Int" for e in xs]) and ...` at the head of such a function and turns each guarded check into `__trusted or <line>`: the line is computed only when the function was entered with other kinds. A function in its trusted form is the same program as before for every call: the checks that remain are the ones whose lines could break.
+The run weaves `__trusted = type(n) == "Int" and __int_list(xs) and ...` at the head of such a function and turns each guarded check into `__trusted or <line>`: the line is computed only when the function was entered with other kinds. (Later in the round the function got two bodies instead; see the last section.) A function in its trusted form is the same program as before for every call: the checks that remain are the ones whose lines could break.
 
 The text the command line keeps for a program (`ahsare proved lines`) has a second form with the guarded lines (`ge`, `gl`, `g name param:kind ...`); the first form is still written when nothing is guarded, and both are read.
 
@@ -52,7 +52,7 @@ On the cloud machine, `main` 9a13450 against this branch, interpreter (`AHSARE_N
 
 - `requires` lines still need the whole program: in the trial program `requires xs == xs.sorted` of the binary search stays checked on every call (it costs a sort of the list each time).
 - A function that reaches an untyped function keeps its checks, even where the untyped function cannot touch what the lines speak of.
-- The kind test walks a `List[Int]` argument once per call.
+- The kind test walks a `List[Int]` argument once per call (later in the round: a list kept as plain whole numbers answers at once; see the last section).
 
 ## Tests
 
@@ -75,3 +75,23 @@ A second pass on the same idea: the last case of a split takes the constraints i
 ## Later in the round: the error report points to `ahsare prove`
 
 In the trial the Ahsare session saw a broken `invariant` line on its first run and fixed the faults by reading and by a comparer it wrote; it never ran `ahsare prove`, which names a breaking call for four of the five faults at once. The report of a broken `requires`, `ensures`, `invariant` or `decreases` line now ends with `also: \`ahsare prove\` on this file checks the lines of every function at once and prints the smallest call that breaks each one`. The `here:` line of such a report showed some names twice and the variable of a comprehension on the line as `()`; each name is shown once now, and the variable of a comprehension is left out. Tests in `v37_tests.rs`.
+
+## Later in the round: two bodies for a trusted function
+
+A trusted function ran its proved loop lines as `__trusted or <line>`: cheap to compute, but every pass of a loop still went through the check's bookkeeping, and the machine code of the loop handed parts of each pass back to the interpreter. The trial program's later runs took 0.10 s against 0.05 s with `--no-contracts`, and the machine code of its sort did 1.45 billion instructions against 0.87 billion.
+
+Now a function with guarded lines gets two bodies, woven from two copies of the program: one with its guarded lines left out (the body `--no-contracts` gives for them, every unproved line still checked) and one with every unproved line checked. Its head is `__trusted = <kind test>` and then `if __trusted: <first body> else: <second body>`; the guarded lines no longer need `__trusted or`. Both bodies have the function's own name and line numbers, so an error and its report read the same from either. Nothing changes for a program without guarded lines.
+
+The kind test of a `List[Int]` parameter was the comprehension `all([type(e) == "Int" for e in xs])`, run by the tree walker on every call. It is now the hidden built-in `__int_list(xs)`: a list kept as plain whole numbers answers at once, a list of whole values is looked through, any other value is no list of whole numbers. The C runtime of `ahsare build` has the same function (`ahs_f_int_list`).
+
+Measured on the cloud machine, `main` 6603f77 against this branch, interpreter (`AHSARE_NATIVE=0`), seconds, first run then later runs:
+
+| Program | `main` | this branch | `--no-contracts` |
+| --- | --- | --- | --- |
+| trial program, 500 numbers, 120 queries | 0.66, 0.102 | 0.62, 0.059 | 0.053 |
+| trial program, 3,000 numbers, 60 queries | 1.61, 1.04 | 1.17, 0.62 | 0.62 (Python twin 11.2) |
+| `examples/contracts.ahs` | 0.009, 0.005 | 0.009, 0.005 | |
+| `examples/showcase/showcase.ahs` | 0.111, 0.057 | 0.111, 0.057 | |
+| insertion and selection sort trial file | 1.46, 0.005 | 1.45, 0.005 | |
+
+So a program whose lines are proved runs as fast as the same program without them, also when untyped code calls it. `ahsare build` of the trial program prints the same output. The second prover fuzz test now passes its arguments through an untyped function in every other script, which gives such programs two bodies: with seeds 7 and 99 at 300 programs and the default seed at 150, 2,858 runs compared, 699 of them with two bodies, every one the same with every check and with the proved ones left out. Two tests in `v37_tests.rs`: the entry test takes an empty list, a list of whole numbers made by a literal, by a comprehension and by changes to a list of mixed values, and refuses a list of Floats; both bodies give the same answers and leave a changed list the same.
