@@ -2065,6 +2065,7 @@ pub(crate) fn finish(
     }
     if python {
         habit_lift::write_back_loops(program);
+        crate::habit_loopvar::loop_names_live_on(program);
         let own: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
         crate::habit_alias::share_elements(program, &own);
     }
@@ -2112,13 +2113,15 @@ pub(crate) fn finish(
         return Err(err);
     }
     {
+        // A `.py` file with no function of its own still reads its script by Python's rules.
+        let py_file = python;
         let python: HashSet<&str> = sigs
             .iter()
             .filter(|s| s.python)
             .map(|s| s.name.as_str())
             .collect();
         habit_lift::fast_loops(program, &python);
-        if lifts || !python.is_empty() {
+        if lifts || py_file || !python.is_empty() {
             habit_lift::keep_block_names(program, &python, true);
         }
     }
