@@ -11,7 +11,7 @@ use crate::value::{List, Value};
 use crate::LangError;
 use std::borrow::Cow;
 
-const MARK: char = '\u{0}';
+pub(crate) const MARK: char = '\u{0}';
 const END: char = '\u{1}';
 const ESC: char = '\u{2}';
 
