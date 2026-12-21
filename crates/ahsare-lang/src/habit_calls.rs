@@ -225,12 +225,7 @@ fn __py_counter(xs):
         for k, v in xs:
             m[k] = v
         return m
-    for x in xs:
-        if x in m:
-            m[x] += 1
-        else:
-            m[x] = 1
-    return m
+    return __tally(xs)
 
 fn __py_most_common(c, n):
     items = [[k, c[k]] for k in c]
