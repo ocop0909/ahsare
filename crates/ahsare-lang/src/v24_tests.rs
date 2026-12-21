@@ -455,7 +455,8 @@ fn what_python_has_and_this_does_not_says_so() {
 
 /// Nothing here changes a program that ran: a name that is both a function and a variable
 /// stays the variable, a block's name still ends with its block in an `fn` function, and
-/// an `fn` function's call line still shows its value.
+/// an `fn` function's call line still shows its value. (A `def` function's own name that
+/// the script also has changed with docs/DESIGN_V62.md.)
 #[test]
 fn programs_that_ran_before_run_the_same() {
     assert_eq!(
@@ -464,9 +465,11 @@ fn programs_that_ran_before_run_the_same() {
     );
     let scoped = err("fn f(c):\n    if c:\n        t = 1\n    return t\nprint(f(true))\n");
     assert!(scoped.contains("nknown symbol"), "{scoped}");
+    // A `def` function that sets `t` has its own `t`, as in Python, though the script has
+    // one too (docs/DESIGN_V62.md; before, this read the script's 10).
     assert_eq!(
         out("t = 10\ndef f(c):\n    if c:\n        t = 1\n    return t\nprint(f(True))\n"),
-        ["10"]
+        ["1"]
     );
     assert_eq!(out("fn two() = 2\ntwo()\n"), ["2"]);
 }

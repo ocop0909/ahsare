@@ -21,6 +21,7 @@ mod habit_alias;
 mod habit_calls;
 mod habit_dict;
 mod habit_lift;
+mod habit_loopvar;
 mod habit_py;
 mod habit_set;
 mod habits;
@@ -210,6 +211,8 @@ mod v5_tests;
 mod v60_tests;
 #[cfg(test)]
 mod v61_tests;
+#[cfg(test)]
+mod v62_tests;
 #[cfg(test)]
 mod v63_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]

@@ -1485,12 +1485,12 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
 /// Python. In Ahsare a name set in a block ends with the block, so such a read was an
 /// unknown symbol; here the function sets the name to `()` at its start, and a loop whose
 /// variable is read after the loop hands it on through a plain name. Only the functions in
-/// `python` (and the script, with `script` set) are read this way. A name the script has
-/// is left alone: a function reads the script's.
+/// `python` (and the script, with `script` set) are read this way. A name a `global` line
+/// gives the script is left alone: a function sets the script's.
 pub(crate) fn keep_block_names(program: &mut Program, python: &HashSet<&str>, script: bool) {
     let mut script_names: BTreeSet<String> = BTreeSet::new();
     assigned(&program.top_stmts, &mut script_names);
-    script_names.extend(program.globals.iter().map(|g| g.name.clone()));
+    let script_vars: BTreeSet<String> = program.globals.iter().map(|g| g.name.clone()).collect();
     for f in &mut program.functions {
         let ours = python.contains(f.name.as_str())
             || f.name.starts_with("__py_c_")
@@ -1500,7 +1500,12 @@ pub(crate) fn keep_block_names(program: &mut Program, python: &HashSet<&str>, sc
         }
         let mut names = BTreeSet::new();
         assigned(&f.body, &mut names);
-        names.retain(|n| !script_names.contains(n) && !f.params.iter().any(|p| p.name == *n));
+        // In Python a function that sets a name has its own, unless a `global` line (a `var`
+        // here) gives it the script's: a plain script name is the function's own too.
+        names.retain(|n| {
+            !(script_vars.contains(n) || (n.starts_with("__") && script_names.contains(n)))
+                && !f.params.iter().any(|p| p.name == *n)
+        });
         keep_in(&mut f.body, names, f.line);
     }
     if script {
