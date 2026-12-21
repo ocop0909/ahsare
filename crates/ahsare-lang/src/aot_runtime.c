@@ -4975,6 +4975,69 @@ AHS_FN AV ahs_mm_pop_at(AV *slot, AV i) {
     return out;
 }
 
+/* Python's `a < b` as `heapq` uses it: lists element by element, then by length (stdlib.rs,
+   `heap_less`). */
+static int ahs_heap_less(AV a, AV b) {
+    if (a.tag == AT_LIST && b.tag == AT_LIST) {
+        size_t n = a.u.l->len < b.u.l->len ? a.u.l->len : b.u.l->len, i;
+        for (i = 0; i < n; i++) {
+            if (ahs_heap_less(a.u.l->items[i], b.u.l->items[i])) return 1;
+            if (ahs_heap_less(b.u.l->items[i], a.u.l->items[i])) return 0;
+        }
+        return a.u.l->len < b.u.l->len;
+    }
+    return ahs_cmp(AHS_LT, a, b).u.b;
+}
+
+/* `heapq.heappush(h, v)` and `heapq.heappop(h)` (stdlib.rs, `heap_step`). */
+AHS_FN AV ahs_mm_heappush(AV *slot, AV x) {
+    AList *l;
+    size_t i;
+    if (slot->tag != AT_LIST) ahs_fail("`heapq.heappush` needs a list, found %s", ahs_type_name(*slot));
+    ahs_mut_list(slot, "heappush");
+    ahs_list_push_move(*slot, ahs_retain(x));
+    l = slot->u.l;
+    i = l->len - 1;
+    while (i > 0) {
+        size_t p = (i - 1) / 2;
+        if (ahs_heap_less(l->items[i], l->items[p])) {
+            AV t = l->items[i];
+            l->items[i] = l->items[p];
+            l->items[p] = t;
+            i = p;
+        } else {
+            break;
+        }
+    }
+    return ahs_unit();
+}
+
+AHS_FN AV ahs_mm_heappop(AV *slot) {
+    AList *l;
+    AV top, last;
+    size_t n, i = 0;
+    if (slot->tag != AT_LIST) ahs_fail("`heapq.heappop` needs a list, found %s", ahs_type_name(*slot));
+    l = ahs_mut_list(slot, "heappop");
+    if (!l->len) ahs_fail("`heapq.heappop` from an empty list");
+    last = l->items[--l->len];
+    n = l->len;
+    if (n == 0) return last;
+    top = l->items[0];
+    l->items[0] = last;
+    for (;;) {
+        size_t lc = 2 * i + 1, rc = lc + 1, m = i;
+        AV t;
+        if (lc < n && ahs_heap_less(l->items[lc], l->items[m])) m = lc;
+        if (rc < n && ahs_heap_less(l->items[rc], l->items[m])) m = rc;
+        if (m == i) break;
+        t = l->items[i];
+        l->items[i] = l->items[m];
+        l->items[m] = t;
+        i = m;
+    }
+    return top;
+}
+
 /* Lists this long or longer make room before their front when something goes in there. */
 #define AHS_FRONT_ROOM_MIN 32
 

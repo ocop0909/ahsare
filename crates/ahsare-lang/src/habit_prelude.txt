@@ -146,45 +146,10 @@ fn __py_lt(a, b):
     return a < b
 
 fn __py_heappush(h, v):
-    h.push(v)
-    i = len(h) - 1
-    while i > 0:
-        p = (i - 1) / 2
-        if __py_lt(h[i], h[p]):
-            t = h[i]
-            h[i] = h[p]
-            h[p] = t
-            i = p
-        else:
-            break
+    h.__heappush(v)
 
 fn __py_heappop(h):
-    n = len(h)
-    if n == 0:
-        raise "heappop: the heap is empty (IndexError)"
-    top = h[0]
-    last = h.pop()
-    n -= 1
-    if n > 0:
-        h[0] = last
-        i = 0
-        while true:
-            l = 2 * i + 1
-            r = l + 1
-            m = i
-            if l < n:
-                if __py_lt(h[l], h[m]):
-                    m = l
-            if r < n:
-                if __py_lt(h[r], h[m]):
-                    m = r
-            if m == i:
-                break
-            t = h[i]
-            h[i] = h[m]
-            h[m] = t
-            i = m
-    return top
+    return h.__heappop()
 
 fn __py_heapify(h):
     items = [v for v in h]

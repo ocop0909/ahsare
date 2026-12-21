@@ -26,26 +26,27 @@ pub(crate) const PAR_PRE: &str = "__par_pre";
 
 /// Methods that change the value they are called on.
 fn changes_target(method: &str) -> bool {
-    matches!(
-        method,
-        "push"
-            | "append"
-            | "pop"
-            | "insert"
-            | "remove"
-            | "remove_at"
-            | "sort"
-            | "extend"
-            | "clear"
-            | "update"
-            | "add"
-            | "discard"
-            | "setdefault"
-            | "reverse"
-            | "appendleft"
-            | "popleft"
-            | "set"
-    )
+    crate::stdlib::is_mutating_list_method(method)
+        || matches!(
+            method,
+            "push"
+                | "append"
+                | "pop"
+                | "insert"
+                | "remove"
+                | "remove_at"
+                | "sort"
+                | "extend"
+                | "clear"
+                | "update"
+                | "add"
+                | "discard"
+                | "setdefault"
+                | "reverse"
+                | "appendleft"
+                | "popleft"
+                | "set"
+        )
 }
 
 /// Built-ins that reach outside the program or change its state.
