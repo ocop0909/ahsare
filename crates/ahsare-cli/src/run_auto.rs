@@ -127,9 +127,11 @@ fn keep_found_for(source: &str, found: String) {
     if create_cache_dir(&entry.dir).is_err() {
         return;
     }
+    // Not `.proved` until the rename: a reader counting proved files must not see one half
+    // written (the cache sweep clears any `tmp-` file that is left).
     let temp = entry
         .dir
-        .join(format!("tmp-{}-{}.proved", entry.key, std::process::id()));
+        .join(format!("tmp-{}-{}.part", entry.key, std::process::id()));
     if std::fs::write(&temp, found).is_ok() && std::fs::rename(&temp, entry.proved()).is_err() {
         let _ = std::fs::remove_file(&temp);
     }
