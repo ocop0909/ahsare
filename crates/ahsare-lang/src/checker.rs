@@ -224,6 +224,13 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
     reg("floor", 1, StaticType::Int, CapabilityMask::PURE);
     reg("ceil", 1, StaticType::Int, CapabilityMask::PURE);
     reg("sqrt", 1, StaticType::Float, CapabilityMask::PURE);
+    for name in [
+        "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log", "log2", "log10",
+    ] {
+        reg(name, 1, StaticType::Float, CapabilityMask::PURE);
+    }
+    reg("atan2", 2, StaticType::Float, CapabilityMask::PURE);
+    reg("hypot", 2, StaticType::Float, CapabilityMask::PURE);
     reg("pow", 2, StaticType::Unknown, CapabilityMask::PURE);
     reg(stdlib::POW_FN, 2, StaticType::Unknown, CapabilityMask::PURE);
     reg("fmt", 2, StaticType::Str, CapabilityMask::PURE);
@@ -1301,7 +1308,8 @@ impl<'a> Checker<'a> {
                 let one_arg_extreme =
                     sig.builtin && matches!(name.as_str(), "min" | "max") && args.len() == 1;
                 // `round(x)` and `round(x, places)`.
-                let round_places = sig.builtin && name == "round" && args.len() == 2;
+                let round_places =
+                    sig.builtin && (name == "round" || name == "log") && args.len() == 2;
                 // `tool("name")` and `tool("name", {..})`.
                 let tool_no_args = sig.builtin && name == "tool" && args.len() == 1;
                 if args.len() != sig.arity && !one_arg_extreme && !round_places && !tool_no_args {
@@ -1777,7 +1785,8 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
             StaticType::Int | StaticType::Float => first,
             _ => StaticType::Unknown,
         },
-        "sqrt" => StaticType::Float,
+        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" | "log"
+        | "log2" | "log10" | "hypot" => StaticType::Float,
         "pow" | stdlib::POW_FN => {
             let second = arg_tys.get(1).cloned().unwrap_or(StaticType::Unknown);
             match (&first, &second) {

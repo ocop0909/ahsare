@@ -487,7 +487,10 @@ fn foreign_type_end(tokens: &[Token], at: usize) -> Option<usize> {
 }
 
 /// The math functions a program may write as `math.name(..)`: the built-in of that name.
-const MATH_FUNCTIONS: [&str; 6] = ["sqrt", "floor", "ceil", "pow", "gcd", "fabs"];
+const MATH_FUNCTIONS: [&str; 18] = [
+    "sqrt", "floor", "ceil", "pow", "gcd", "fabs", "sin", "cos", "tan", "asin", "acos", "atan",
+    "atan2", "exp", "log", "log2", "log10", "hypot",
+];
 
 /// Modules whose import line is dropped: what a program uses of them is built in or mapped
 /// by [`normalize`] and `habit_calls.rs`.
@@ -1097,6 +1100,7 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
                     Some("pi") => out.push(tok(TokenKind::Float(std::f64::consts::PI), line)),
                     Some("e") => out.push(tok(TokenKind::Float(std::f64::consts::E), line)),
                     Some("inf") => out.push(tok(TokenKind::Float(f64::INFINITY), line)),
+                    Some("tau") => out.push(tok(TokenKind::Float(std::f64::consts::TAU), line)),
                     Some(name) if MATH_FUNCTIONS.contains(&name) => {
                         let name = if name == "fabs" { "abs" } else { name };
                         out.push(tok(TokenKind::Ident(name.to_string()), line));
