@@ -1407,6 +1407,18 @@ impl Rewriter<'_> {
                     };
                     return Ok(());
                 }
+                // `xs[::-1]`: the list or text reversed, in one step.
+                if name == STEP_FN
+                    && args.len() == 4
+                    && matches!(args[1], Expr::UnitLit(_))
+                    && matches!(args[2], Expr::UnitLit(_))
+                    && is_minus_one(&args[3])
+                    && !self.user.contains_key("reversed")
+                {
+                    let list = std::mem::replace(&mut args[0], Expr::UnitLit(line));
+                    *e = call("reversed", vec![list], line);
+                    return Ok(());
+                }
                 if name == FLOOR_DIV_FN && args.len() == 2 {
                     if let Some(fast) = habit_lift::floor_div(&args[0], &args[1], line) {
                         *e = fast;
@@ -1968,6 +1980,19 @@ fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
         .into_iter()
         .filter(|f| wanted.contains(&f.name))
         .collect())
+}
+
+/// `-1` as written: the literal or the negated `1`.
+fn is_minus_one(e: &Expr) -> bool {
+    match e {
+        Expr::IntLit(-1, _) => true,
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+            ..
+        } => matches!(**expr, Expr::IntLit(1, _)),
+        _ => false,
+    }
 }
 
 /// Runs over a parsed program: resolves named arguments and defaults, turns the calls this

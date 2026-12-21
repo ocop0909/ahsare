@@ -23,12 +23,28 @@ pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
             "Cannot use secret value as map key".into(),
         )),
         other => {
-            let mut out = String::with_capacity(20);
+            let room = match other {
+                Value::List(items) => 2 + 19 * items.len(),
+                _ => 20,
+            };
+            let mut out = String::with_capacity(room);
             encode(other, &mut out)?;
             Ok(Cow::Owned(out))
         }
     }
 }
+
+/// The two hex digits of every byte.
+const HEX_PAIRS: [[u8; 2]; 256] = {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut t = [[0u8; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = [HEX[i >> 4], HEX[i & 15]];
+        i += 1;
+    }
+    t
+};
 
 fn encode(v: &Value, out: &mut String) -> Result<(), LangError> {
     match v {
@@ -59,16 +75,26 @@ fn encode(v: &Value, out: &mut String) -> Result<(), LangError> {
             out.push('n');
         }
         Value::List(items) => {
+            out.reserve(2 + 19 * items.len());
             out.push(MARK);
             out.push('l');
             for item in items.iter() {
-                let mut one = String::new();
-                encode(&item, &mut one)?;
-                for c in one.chars() {
-                    if c == END || c == ESC {
-                        out.push(ESC);
+                match &item {
+                    // These keys hold neither END nor ESC: written in place, nothing to escape.
+                    Value::Int(_) | Value::Bool(_) | Value::Float(_) | Value::Unit => {
+                        encode(&item, out)?
                     }
-                    out.push(c);
+                    Value::Str(t) if !t.as_str().bytes().any(|b| b <= 2) => encode(&item, out)?,
+                    _ => {
+                        let mut one = String::new();
+                        encode(&item, &mut one)?;
+                        for c in one.chars() {
+                            if c == END || c == ESC {
+                                out.push(ESC);
+                            }
+                            out.push(c);
+                        }
+                    }
                 }
                 out.push(END);
             }
@@ -93,11 +119,12 @@ fn int(n: i64, out: &mut String) {
     out.push('i');
     // The sixteen hex digits of `{:016x}`, written without the formatting machinery: a map
     // with number keys works this out on every read and write.
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let bits = (n as u64) ^ (1 << 63);
     let mut digits = [0u8; 16];
-    for (i, d) in digits.iter_mut().enumerate() {
-        *d = HEX[((bits >> (60 - 4 * i)) & 0xF) as usize];
+    for (i, byte) in bits.to_be_bytes().iter().enumerate() {
+        let pair = HEX_PAIRS[*byte as usize];
+        digits[2 * i] = pair[0];
+        digits[2 * i + 1] = pair[1];
     }
     // SAFETY: every byte pushed is an ASCII hex digit, so the text stays UTF-8.
     unsafe { out.as_mut_vec().extend_from_slice(&digits) };
