@@ -376,6 +376,13 @@ pub(crate) const HEAP_POP: &str = "__heappop";
 /// Python's `a < b` as `heapq` uses it: lists (tuples) element by element, then by length;
 /// anything else by `<`.
 fn heap_less(a: &Value, b: &Value) -> Result<bool, LangError> {
+    // The answers `eval_cmp` gives for these kinds, without copying either value.
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => return Ok(x < y),
+        (Value::Float(x), Value::Float(y)) => return Ok(x < y),
+        (Value::Str(x), Value::Str(y)) => return Ok(x.cmp(y) == Ordering::Less),
+        _ => {}
+    }
     if let (Value::List(x), Value::List(y)) = (a, b) {
         let n = x.len().min(y.len());
         for i in 0..n {

@@ -1388,6 +1388,24 @@ impl Rewriter<'_> {
             }
             Expr::Call { name, args, line } => {
                 let line = *line;
+                // `heapq.heappush(h, v)` / `heapq.heappop(h)` on a name: the list method
+                // itself, without the call of the prelude's helper around it.
+                let heap = match (name.as_str(), args.len()) {
+                    ("__py_heappush", 2) => Some(crate::stdlib::HEAP_PUSH),
+                    ("__py_heappop", 1) => Some(crate::stdlib::HEAP_POP),
+                    _ => None,
+                };
+                if let (Some(method), Some(Expr::Var(..))) = (heap, args.first()) {
+                    let mut rest = std::mem::take(args);
+                    let target = rest.remove(0);
+                    *e = Expr::MethodCall {
+                        target: Box::new(target),
+                        method: method.to_string(),
+                        args: rest,
+                        line,
+                    };
+                    return Ok(());
+                }
                 if let Some(sig) = self.user.get(name.as_str()) {
                     if sig.rest.is_some() || sig.kw.is_some() || has_spread(args) {
                         if let Some(through) = Self::bind_starred(sig, args, line)? {
