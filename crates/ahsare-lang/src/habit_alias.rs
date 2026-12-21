@@ -173,7 +173,7 @@ fn changes_in_place(s: &mut Stmt, name: &str, own: &HashSet<String>) -> bool {
                 hit |= root(target) == Some(name);
             }
             Expr::Call { name: f, args, .. }
-                if f.starts_with("__py_")
+                if (f.starts_with("__py_") && !shows_only(f))
                     || own.contains(f.as_str())
                     || matches!(f.as_str(), "insort" | "insort_left") =>
             {
@@ -185,6 +185,115 @@ fn changes_in_place(s: &mut Stmt, name: &str, own: &HashSet<String>) -> bool {
         })
     });
     hit
+}
+
+/// A write-back puts the same element back; another name for an element of that container
+/// reads it again, in case it names the same one (`a = d["k"]`, `b = d["k"]`).
+fn read_others(
+    active: &[Alias],
+    changed: &[String],
+    assigned: Option<&str>,
+    line: usize,
+) -> Vec<Stmt> {
+    let written: Vec<&str> = active
+        .iter()
+        .filter(|a| changed.contains(&a.name))
+        .filter_map(|a| root(&a.place))
+        .collect();
+    active
+        .iter()
+        .filter(|b| {
+            !changed.contains(&b.name)
+                && assigned != Some(b.name.as_str())
+                && !b.by_get
+                && root(&b.place).is_some_and(|r| written.contains(&r))
+        })
+        .map(|b| read_again(b, line))
+        .collect()
+}
+
+/// `name = place[key]` (or `.field`, or the other name): the alias reads its element again.
+fn read_again(a: &Alias, line: usize) -> Stmt {
+    let value = match &a.slot {
+        Slot::Key(key) => Expr::Index {
+            target: Box::new(a.place.clone()),
+            index: Box::new(key.clone()),
+            line,
+        },
+        Slot::Field(field) => Expr::FieldAccess {
+            target: Box::new(a.place.clone()),
+            field: field.clone(),
+            line,
+        },
+        Slot::Whole => a.place.clone(),
+    };
+    Stmt::Assign {
+        name: a.name.clone(),
+        value,
+        line,
+    }
+}
+
+/// Whether `inner` is `outer` or a part of it (`xs`, `xs[0]`, `xs[0].n` are parts of `xs`).
+fn within(inner: &Expr, outer: &Expr) -> bool {
+    let (i, o) = (shape(inner), shape(outer));
+    if o.contains('?') || i.contains('?') {
+        return true;
+    }
+    i == o || i.starts_with(&format!("{o}[")) || i.starts_with(&format!("{o}."))
+}
+
+/// Whether a statement may put another element in the alias's slot or move it: a store into
+/// the container or above it, a list method on the container or above it, or a call that
+/// is given any part of it.
+fn replaces(s: &mut Stmt, a: &Alias, own: &HashSet<String>) -> bool {
+    let place = &a.place;
+    let mut hit = match s {
+        Stmt::IndexAssign { target, .. } | Stmt::FieldAssign { target, .. } => {
+            within(place, target)
+        }
+        _ => false,
+    };
+    let r = root(place).unwrap_or_default().to_string();
+    head_exprs(s, &mut |e| {
+        crate::desugar::walk_expr(e, &mut |e| match e {
+            Expr::MethodCall { target, .. } => {
+                // Any method: one this pass does not know may change what it is called on.
+                if root(target) == Some(r.as_str()) && within(place, target) {
+                    hit = true;
+                }
+            }
+            Expr::Call { name: f, args, .. }
+                if (f.starts_with("__py_") && !shows_only(f))
+                    || own.contains(f.as_str())
+                    || matches!(f.as_str(), "insort" | "insort_left") =>
+            {
+                // A method of the program called on one element changes that element; it
+                // cannot reach the container's slots unless it is given the container.
+                hit |= args
+                    .iter()
+                    .any(|x| root(x) == Some(r.as_str()) && within(place, x));
+            }
+            _ => {}
+        })
+    });
+    hit
+}
+
+/// The helpers that only read their arguments: `print(a.x)` and `str(a)` change nothing.
+fn shows_only(f: &str) -> bool {
+    use crate::pyrt::*;
+    [
+        STR_FN,
+        REPR_FN,
+        OUT_FN,
+        ERR_FN,
+        JSON_FN,
+        ORD_FN,
+        CHR_FN,
+        crate::habit_lift::SHOWN,
+    ]
+    .contains(&f)
 }
 
 /// The expressions a statement holds itself; the blocks under it are left out.
@@ -395,6 +504,30 @@ fn slot(s: &Slot) -> String {
     }
 }
 
+/// Whether two sets of aliases are the same.
+fn same(a: &[Alias], b: &[Alias]) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|x| {
+            b.iter().any(|y| {
+                y.name == x.name
+                    && shape(&y.place) == shape(&x.place)
+                    && slot(&y.slot) == slot(&x.slot)
+                    && y.by_get == x.by_get
+            })
+        })
+}
+
+/// Whether a loop body holds `break` or `continue` (its own or a nested loop's).
+fn jumps(stmts: &mut [Stmt]) -> bool {
+    let mut found = false;
+    each_mut(stmts, &mut |s| {
+        if matches!(s, Stmt::Break { .. } | Stmt::Continue { .. }) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// The aliases both ways of a branch leave.
 fn meet(a: Vec<Alias>, b: Vec<Alias>) -> Vec<Alias> {
     a.into_iter()
@@ -430,31 +563,80 @@ fn flow(
             _ => None,
         };
         if let Some(var) = loop_var {
+            // `for i in 0..3` runs its body at least once.
+            let runs = matches!(
+                &stmts[i],
+                Stmt::For { iter: Expr::Range { start, end, .. }, .. }
+                    if matches!((&**start, &**end), (Expr::IntLit(a, _), Expr::IntLit(b, _)) if b > a)
+            );
             let body = match &mut stmts[i] {
                 Stmt::While { body, .. } | Stmt::For { body, .. } => body,
                 _ => unreachable!(),
             };
-            let (names, roots) = touched(body, own);
-            let mut inside = active.clone();
-            forget(&mut inside, &names, &roots);
             if let Some(var) = &var {
-                inside.retain(|a| a.name != *var && !reads(a).contains(var));
                 active.retain(|a| a.name != *var && !reads(a).contains(var));
             }
-            flow(body, inside, own, params);
-            forget(&mut active, &names, &roots);
+            // The aliases that hold at the head of every pass: those that hold before the
+            // loop and still hold, with the same element, at the end of the body. A body
+            // that can leave or skip ahead (`break`, `continue`) keeps the older rule: an
+            // alias the body may break is not followed in it.
+            let mut inside = active.clone();
+            let mut settled = !jumps(body);
+            if settled {
+                settled = false;
+                for _ in 0..8 {
+                    let mut copy = body.clone();
+                    let out = flow(&mut copy, inside.clone(), own, params);
+                    let next = meet(inside.clone(), out);
+                    if same(&next, &inside) {
+                        settled = true;
+                        break;
+                    }
+                    inside = next;
+                }
+            }
+            if settled {
+                let out = flow(body, inside.clone(), own, params);
+                active = if runs { out } else { meet(active, out) };
+            } else {
+                let (names, roots) = touched(body, own);
+                let mut inside = active.clone();
+                forget(&mut inside, &names, &roots);
+                flow(body, inside, own, params);
+                forget(&mut active, &names, &roots);
+            }
             i += 1;
             continue;
         }
         match &mut stmts[i] {
-            Stmt::If {
-                then_body,
-                else_body,
-                ..
-            } => {
+            Stmt::If { .. } => {
+                // `if a.withdraw(x):` changes `a` in its test: both ways start by putting it
+                // back.
+                let changed: Vec<String> = active
+                    .iter()
+                    .filter(|a| changes_in_place(&mut stmts[i], &a.name, own))
+                    .map(|a| a.name.clone())
+                    .collect();
+                let mut backs: Vec<Stmt> = active
+                    .iter()
+                    .filter(|a| changed.contains(&a.name))
+                    .map(|a| put_back(a, line))
+                    .collect();
+                backs.extend(read_others(&active, &changed, None, line));
+                let Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } = &mut stmts[i]
+                else {
+                    unreachable!()
+                };
                 let a = flow(then_body, active.clone(), own, params);
                 let b = flow(else_body, active.clone(), own, params);
                 active = meet(a, b);
+                for body in [then_body, else_body] {
+                    body.splice(0..0, backs.iter().cloned());
+                }
                 i += 1;
                 continue;
             }
@@ -506,6 +688,16 @@ fn flow(
             }
             changed.push(holder);
         }
+        // A write-back puts the same element back; another name for an element of that
+        // container reads it again, in case it names the same one (`a = d["k"]`,
+        // `b = d["k"]`).
+        let assigned = match &stmts[i] {
+            Stmt::Let { name, .. }
+            | Stmt::Assign { name, .. }
+            | Stmt::CompoundAssign { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        let again = read_others(&active, &changed, assigned.as_deref(), line);
         // What it gives another value or changes.
         let mut set: BTreeSet<String> = BTreeSet::new();
         match &stmts[i] {
@@ -616,12 +808,68 @@ fn flow(
             }
             _ => None,
         };
-        forget(&mut active, &set, &changed_roots);
+        // `x = x` changes nothing.
+        if let Stmt::Assign {
+            name,
+            value: Expr::Var(other, _),
+            ..
+        } = &stmts[i]
+        {
+            if name == other {
+                set.clear();
+            }
+        }
+        // A change inside the container that leaves the element's slot as it is
+        // (`d["a"].v = 2`, `xs[3].v = 1`, `xs[0].n.append(x)`) leaves the alias naming the
+        // same element: it is read again. A change that may put another element in its
+        // slot or move it (`xs[0] = y`, `xs.insert(0, y)`, a call) ends the alias.
+        let mut refresh: Vec<Stmt> = Vec::new();
+        if !changed_roots.is_empty() {
+            let mut keep: Vec<Alias> = Vec::new();
+            for a in &active {
+                let hit = root(&a.place).is_some_and(|r| changed_roots.iter().any(|c| c == r));
+                if hit
+                    && !a.by_get
+                    && !set.contains(&a.name)
+                    && !reads(a).iter().any(|r| set.contains(r))
+                    && !changed.contains(&a.name)
+                    && !replaces(&mut stmts[i], a, own)
+                {
+                    refresh.push(read_again(a, line));
+                    keep.push(a.clone());
+                }
+            }
+            forget(&mut active, &set, &changed_roots);
+            for a in keep {
+                let at = active.len();
+                active.insert(at, a);
+            }
+        } else {
+            forget(&mut active, &set, &changed_roots);
+        }
         if let Some(a) = new_alias {
             if !reads(&a).contains(&a.name) {
                 active.push(a);
             }
         }
+        // `b = a` where `a` names an element: `b` names the same element.
+        let both = match both {
+            Some((name, other, l)) => {
+                let element = active
+                    .iter()
+                    .find(|a| a.name == other && !a.by_get && !matches!(a.slot, Slot::Whole))
+                    .cloned();
+                match element {
+                    Some(e) if !reads(&e).contains(&name) => {
+                        active.retain(|a| a.name != name);
+                        active.push(Alias { name, ..e });
+                        None
+                    }
+                    _ => Some((name, other, l)),
+                }
+            }
+            None => None,
+        };
         if let Some((name, other, l)) = both {
             for (x, y) in [(&name, &other), (&other, &name)] {
                 // A parameter given a new value is no longer the caller's: it is left as
@@ -637,6 +885,8 @@ fn flow(
                 });
             }
         }
+        backs.extend(again);
+        backs.extend(refresh);
         let n = backs.len();
         for (k, b) in backs.into_iter().enumerate() {
             stmts.insert(i + 1 + k, b);

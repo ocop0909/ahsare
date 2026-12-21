@@ -108,3 +108,70 @@ fn a_number_taken_out_is_a_copy() {
     let src = "c = {\"k\": 1}\nn = c[\"k\"]\nn += 1\nprint(c, n)\n";
     assert_eq!(out(&python(src)), ["{'k': 1} 2"]);
 }
+
+/// docs/DESIGN_V58.md: a change made in the test of an `if` goes back, `print(a.v)` keeps the
+/// name, a store inside the container reads the name again, `c = b` names `b`'s element,
+/// and a name that holds through a loop body is followed inside it.
+const MORE: &str = r#"class Acct:
+    def __init__(self, v):
+        self.v = v
+        self.log = []
+    def take(self, k):
+        if k > self.v:
+            return False
+        self.v -= k
+        return True
+    def put(self, k):
+        self.v += k
+xs = [Acct(10), Acct(20), Acct(30)]
+d = {"a": Acct(1), "b": Acct(2)}
+fails = 0
+for step in range(12):
+    a = xs[step % 3]
+    if step % 4 == 0:
+        a.put(5)
+    elif not a.take(7):
+        fails += 1
+print(fails, [x.v for x in xs])
+a = xs[0]
+a.v += 1
+print(xs[0].v, a.v)
+a.v = 9
+print(xs[0].v, a.v)
+if a.take(4):
+    print("took", xs[0].v)
+b = d["a"]
+c = b
+c.put(3)
+b.log.append("x")
+d["a"].v += 10
+print(d["a"].v, b.v, c.v, d["a"].log, c.log)
+e = d["b"]
+for i in range(3):
+    e.put(i)
+    xs[1].v += 1
+    e.log.append(xs[1].v)
+print(d["b"].v, d["b"].log, xs[1].v)
+"#;
+
+const MORE_OUT: &[&str] = &[
+    "1 [1, 4, 14]",
+    "2 2",
+    "9 9",
+    "took 5",
+    "14 14 14 ['x'] ['x']",
+    "5 [5, 6, 7] 7",
+];
+
+#[test]
+fn changes_in_tests_prints_and_loops_go_back() {
+    assert_eq!(out(&python(MORE)), MORE_OUT);
+}
+
+#[test]
+fn an_alias_given_another_element_in_a_loop_is_not_put_back_late() {
+    // The body gives `a` another element at its end: `a` is not followed into the next pass,
+    // and nothing older is written over the second element.
+    let src = "xs = [[0], [0]]\na = xs[0]\nfor i in range(2):\n    xs[1].append(i)\n    a = xs[1]\nprint(xs)\n";
+    assert_eq!(out(&python(src)), ["[[0], [0, 0, 1]]"]);
+}
