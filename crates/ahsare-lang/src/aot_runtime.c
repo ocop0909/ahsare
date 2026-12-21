@@ -2934,10 +2934,704 @@ AHS_FN double ahs_dd_exp(double th, double tl) {
     return ahs_scale_by_power_of_two(sum, isnan(n) ? 0 : (int64_t)n);
 }
 
+#pragma STDC FP_CONTRACT OFF
+/* ------------------------------------------------ deterministic math (det_math.rs)
+ * sin, cos, tan, asin, acos, atan, atan2, exp, log, log2, log10 and hypot with the same
+ * bits on every platform: the steps of det_math.rs, one for one. The pragma above keeps every
+ * rounding apart: no compiler fuses a multiply with an add here. */
+
+typedef struct {
+    double h, l;
+} ADm;
+
+static inline ADm dm(double h, double l) {
+    ADm r;
+    r.h = h;
+    r.l = l;
+    return r;
+}
+static ADm dm_neg(ADm x) { return dm(-x.h, -x.l); }
+static inline ADm dm_two_sum(double a, double b) {
+    double s = a + b, bb = s - a;
+    return dm(s, (a - (s - bb)) + (b - bb));
+}
+static inline ADm dm_two_prod(double a, double b) {
+    double p = a * b, ca = 134217729.0 * a, cb = 134217729.0 * b;
+    double ah = ca - (ca - a), al = a - ah, bh = cb - (cb - b), bl = b - bh;
+    return dm(p, ((ah * bh - p) + ah * bl + al * bh) + al * bl);
+}
+static inline ADm dm_add(ADm x, ADm y) {
+    ADm se = dm_two_sum(x.h, y.h);
+    double e = se.l + (x.l + y.l), hi = se.h + e;
+    return dm(hi, e - (hi - se.h));
+}
+static inline ADm dm_mul(ADm x, ADm y) {
+    ADm pe = dm_two_prod(x.h, y.h);
+    double err = pe.l + (x.h * y.l + x.l * y.h), hi = pe.h + err;
+    return dm(hi, err - (hi - pe.h));
+}
+static inline ADm dm_div(ADm x, ADm y) {
+    double q1 = x.h / y.h, q2, hi;
+    ADm p = dm_mul(y, dm(q1, 0.0)), r = dm_add(x, dm(-p.h, -p.l));
+    q2 = r.h / y.h;
+    hi = q1 + q2;
+    return dm(hi, q2 - (hi - q1));
+}
+static double dm_round(ADm x) {
+    double s = x.h + x.l;
+    return s;
+}
+
+static const double AHS_PIO2[4] = {1.5707963267948966, 6.123233995736766e-17,
+                                   -1.4973849048591698e-33, 5.562271104316826e-50};
+#define AHS_PIO2_DD dm(1.5707963267948966, 6.123233995736766e-17)
+#define AHS_PI_DD dm(3.141592653589793, 1.2246467991473532e-16)
+#define AHS_PIO4_DD dm(0.7853981633974483, 3.061616997868383e-17)
+#define AHS_LN10_DD dm(2.302585092994046, -2.1707562233822494e-16)
+#define AHS_QUICK_ERR 1.3552527156068805e-20
+
+static const double AHS_INV_FACT_DD[8][2] = {
+    {1.0, 0.0},
+    {1.0, 0.0},
+    {0.5, 0.0},
+    {0.16666666666666666, 9.25185853854297e-18},
+    {0.041666666666666664, 2.3129646346357427e-18},
+    {0.008333333333333333, 1.1564823173178714e-19},
+    {0.001388888888888889, -5.300543954373577e-20},
+    {0.0001984126984126984, 1.7209558293420705e-22},
+};
+#define AHS_IFD(k) dm(AHS_INV_FACT_DD[k][0], AHS_INV_FACT_DD[k][1])
+static const double AHS_INV_FACT[30] = {
+    1.0, 1.0, 0.5, 0.16666666666666666, 0.041666666666666664, 0.008333333333333333,
+    0.001388888888888889, 0.0001984126984126984, 2.48015873015873e-05, 2.7557319223985893e-06,
+    2.755731922398589e-07, 2.505210838544172e-08, 2.08767569878681e-09, 1.6059043836821613e-10,
+    1.1470745597729725e-11, 7.647163731819816e-13, 4.779477332387385e-14,
+    2.8114572543455206e-15, 1.5619206968586225e-16, 8.22063524662433e-18,
+    4.110317623312165e-19, 1.9572941063391263e-20, 8.896791392450574e-22,
+    3.868170170630684e-23, 1.6117375710961184e-24, 6.446950284384474e-26,
+    2.4795962632247976e-27, 9.183689863795546e-29, 3.279889237069838e-30,
+    1.1309962886447716e-31};
+#define AHS_THIRD dm(0.3333333333333333, 1.850371707708594e-17)
+#define AHS_FIFTH dm(0.2, -1.1102230246251566e-17)
+#define AHS_SEVENTH dm(0.14285714285714285, 7.93016446160826e-18)
+static const double AHS_ATAN_EIGHTHS[9][2] = {
+    {0.0, 0.0},
+    {0.12435499454676144, -3.1253241424539383e-18},
+    {0.24497866312686414, 1.0698755618734451e-17},
+    {0.35877067027057225, -2.4623815582638635e-17},
+    {0.4636476090008061, 2.2698777452961687e-17},
+    {0.5585993153435624, -5.4556305485916264e-18},
+    {0.6435011087932844, 1.5834785051444286e-17},
+    {0.7188299996216245, -2.1478388444456983e-17},
+    {0.7853981633974483, 3.061616997868383e-17},
+};
+static const uint64_t AHS_TWO_OVER_PI[22] = {
+    0xa2f9836e4e441529ULL, 0xfc2757d1f534ddc0ULL, 0xdb6295993c439041ULL, 0xfe5163abdebbc561ULL,
+    0xb7246e3a424dd2e0ULL, 0x06492eea09d1921cULL, 0xfe1deb1cb129a73eULL, 0xe88235f52ebb4484ULL,
+    0xe99c7026b45f7e41ULL, 0x3991d639835339f4ULL, 0x9c845f8bbdf9283bULL, 0x1ff897ffde05980fULL,
+    0xef2f118b5a0a6d1fULL, 0x6d367ecf27cb09b7ULL, 0x4f463f669e5fea2dULL, 0x7527bac7ebe5f17bULL,
+    0x3d0739f78a5292eaULL, 0x6bfb5fb11f8d5d08ULL, 0x56033046fc7b6babULL, 0xf0cfbc209af4361dULL,
+    0xa9e391615ee61b08ULL, 0x6599855f14a06840ULL};
+
+static uint64_t dm_bits(double x) {
+    uint64_t b;
+    memcpy(&b, &x, sizeof b);
+    return b;
+}
+static double dm_from_bits(uint64_t b) {
+    double x;
+    memcpy(&x, &b, sizeof x);
+    return x;
+}
+
+static ADm dm_sqrt(ADm x) {
+    double s = sqrt(x.h), p, e;
+    double r, t, two_s;
+    ADm pe;
+    if (s == 0.0) return dm(0.0, 0.0);
+    pe = dm_two_prod(s, s);
+    p = pe.h;
+    e = pe.l;
+    r = x.h - p;
+    r = r - e;
+    r = r + x.l;
+    two_s = 2.0 * s;
+    t = r / two_s;
+    return dm_two_sum(s, t);
+}
+
+static uint32_t dm_bit_of_two_over_pi(int64_t i) {
+    if (i < 1) return 0;
+    i -= 1;
+    return (uint32_t)((AHS_TWO_OVER_PI[i / 64] >> (63 - (i % 64))) & 1);
+}
+
+/* x mod pi/2 for a finite x >= 0 (det_math.rs, `reduce`). */
+static ADm dm_reduce(double x, uint32_t *quarter_out) {
+    uint64_t bits, m;
+    int64_t e;
+    uint32_t window[6], ml[2], limbs[8], low[6], quarter, v;
+    uint64_t prod[8][2]; /* each slot as a high and a low 64-bit half */
+    int j, b, k, a, negative = 0;
+    uint64_t carry_hi, carry_lo;
+    uint64_t hi_bits, lo_bits;
+    ADm f, r;
+    if (x <= 0.7853981633974483) {
+        *quarter_out = 0;
+        return dm(x, 0.0);
+    }
+    if (x < 4503599627370496.0) {
+        double scaled = x * 0.6366197723675814;
+        double kk;
+        scaled = scaled + 0.5;
+        kk = floor(scaled);
+        r = dm(x, 0.0);
+        for (j = 0; j < 4; j++) r = dm_add(r, dm_neg(dm_two_prod(kk, AHS_PIO2[j])));
+        *quarter_out = (uint32_t)fmod(kk, 4.0);
+        return r;
+    }
+    bits = dm_bits(x);
+    e = (int64_t)((bits >> 52) & 0x7ff) - 1075;
+    m = (bits & ((1ULL << 52) - 1)) | (1ULL << 52);
+    for (j = 0; j < 6; j++) {
+        v = 0;
+        for (b = 0; b < 32; b++) v = (v << 1) | dm_bit_of_two_over_pi(e - 1 + (int64_t)j * 32 + b);
+        window[j] = v;
+    }
+    ml[0] = (uint32_t)(m >> 32);
+    ml[1] = (uint32_t)m;
+    memset(prod, 0, sizeof prod);
+    for (a = 0; a < 2; a++) {
+        for (b = 0; b < 6; b++) {
+            uint64_t p = (uint64_t)ml[a] * (uint64_t)window[b];
+            uint64_t *slot = prod[a + b + 1];
+            uint64_t before = slot[1];
+            slot[1] += p;
+            if (slot[1] < before) slot[0] += 1;
+        }
+    }
+    carry_hi = 0;
+    carry_lo = 0;
+    for (k = 7; k >= 0; k--) {
+        /* value = prod[k] + carry, a number of up to 128 bits */
+        uint64_t lo = prod[k][1] + carry_lo;
+        uint64_t hi = prod[k][0] + carry_hi + (lo < carry_lo ? 1 : 0);
+        limbs[k] = (uint32_t)lo;
+        carry_lo = (lo >> 32) | (hi << 32);
+        carry_hi = hi >> 32;
+    }
+    for (k = 0; k < 6; k++) low[k] = limbs[k + 2];
+    quarter = low[0] >> 30;
+    low[0] &= 0x3fffffffU;
+    if (low[0] & 0x20000000U) {
+        int64_t borrow = 0;
+        quarter = (quarter + 1) & 3;
+        negative = 1;
+        for (k = 5; k >= 0; k--) {
+            int64_t top = k == 0 ? 0x40000000LL : 0;
+            int64_t vv = top - (int64_t)low[k] - borrow;
+            if (vv < 0) {
+                low[k] = (uint32_t)(vv + (1LL << 32));
+                borrow = 1;
+            } else {
+                low[k] = (uint32_t)vv;
+                borrow = 0;
+            }
+        }
+    }
+    hi_bits = 0;
+    lo_bits = 0;
+    for (b = 0; b < 106; b++) {
+        int pos = b + 2;
+        uint64_t bit = (low[pos / 32] >> (31 - pos % 32)) & 1;
+        if (b < 53)
+            hi_bits = (hi_bits << 1) | bit;
+        else
+            lo_bits = (lo_bits << 1) | bit;
+    }
+    {
+        double hv = (double)hi_bits, lv = (double)lo_bits;
+        hv = hv * 1.1102230246251565e-16;
+        lv = lv * 1.232595164407831e-32;
+        f = dm_two_sum(hv, lv);
+    }
+    r = dm_mul(f, AHS_PIO2_DD);
+    if (negative) r = dm_neg(r);
+    *quarter_out = quarter;
+    return r;
+}
+
+static int dm_settled(ADm v, double rel, double *out) {
+    ADm s = dm_two_sum(v.h, v.l);
+    double h = s.h, l = s.l, a, e, up, down, lm;
+    double t1, t2, half_up, half_down;
+    uint64_t bits;
+    if (!isfinite(h)) return 0;
+    if (h == 0.0) {
+        if (l == 0.0) {
+            *out = h;
+            return 1;
+        }
+        return 0;
+    }
+    a = fabs(h);
+    if (a < 1e-290) return 0;
+    e = a * rel;
+    bits = dm_bits(a);
+    up = dm_from_bits(bits + 1) - a;
+    down = a - dm_from_bits(bits - 1);
+    lm = h > 0.0 ? l : -l;
+    t1 = lm + e;
+    t2 = lm - e;
+    half_up = up * 0.5;
+    half_down = -down * 0.5;
+    if (t1 < half_up && t2 > half_down) {
+        *out = h;
+        return 1;
+    }
+    return 0;
+}
+
+static ADm dm_sin_quick(ADm r) {
+    ADm z = dm_mul(r, r), a;
+    double zh = z.h;
+    double p = AHS_INV_FACT[29], t;
+    int k;
+    for (k = 27; k >= 9; k -= 2) {
+        t = zh * p;
+        p = AHS_INV_FACT[k] - t;
+    }
+    a = dm_add(dm_neg(AHS_IFD(7)), dm_mul(z, dm(p, 0.0)));
+    a = dm_add(AHS_IFD(5), dm_mul(z, a));
+    a = dm_add(dm_neg(AHS_IFD(3)), dm_mul(z, a));
+    return dm_add(r, dm_mul(r, dm_mul(z, a)));
+}
+
+static ADm dm_cos_quick(ADm r) {
+    ADm z = dm_mul(r, r), a;
+    double zh = z.h;
+    double p = AHS_INV_FACT[28], t;
+    int k;
+    for (k = 26; k >= 8; k -= 2) {
+        t = zh * p;
+        p = AHS_INV_FACT[k] - t;
+    }
+    a = dm_add(dm_neg(AHS_IFD(6)), dm_mul(z, dm(p, 0.0)));
+    a = dm_add(AHS_IFD(4), dm_mul(z, a));
+    a = dm_add(dm(-0.5, 0.0), dm_mul(z, a));
+    return dm_add(dm(1.0, 0.0), dm_mul(z, a));
+}
+
+static void dm_turn(uint32_t q, ADm *s, ADm *c) {
+    ADm s0 = *s, c0 = *c;
+    switch (q) {
+    case 0: break;
+    case 1: *s = c0; *c = dm_neg(s0); break;
+    case 2: *s = dm_neg(s0); *c = dm_neg(c0); break;
+    default: *s = dm_neg(c0); *c = s0; break;
+    }
+}
+
+static int dm_sin_cos_quick(double x, ADm *s, ADm *c) {
+    double ax = fabs(x);
+    uint32_t q;
+    ADm r;
+    if (ax >= 1048576.0) return 0;
+    r = dm_reduce(ax, &q);
+    if (fabs(r.h) < 9.313225746154785e-10 && ax > 0.7853981633974483) return 0;
+    *s = dm_sin_quick(r);
+    *c = dm_cos_quick(r);
+    dm_turn(q, s, c);
+    if (x < 0.0) *s = dm_neg(*s);
+    return 1;
+}
+
+static ADm dm_atan_quick(ADm x) {
+    double scaled, q, t1, inv;
+    double j, c, wh, odd;
+    ADm t, w, a;
+    if (x.h > 1.0) return dm_add(AHS_PIO2_DD, dm_neg(dm_atan_quick(dm_div(dm(1.0, 0.0), x))));
+    scaled = x.h * 8.0;
+    scaled = scaled + 0.5;
+    j = floor(scaled);
+    c = j * 0.125;
+    t = dm_div(dm_add(x, dm(-c, 0.0)), dm_add(dm(1.0, 0.0), dm_mul(x, dm(c, 0.0))));
+    w = dm_mul(t, t);
+    wh = w.h;
+    q = 1.0 / 23.0;
+    for (odd = 21.0; odd >= 5.0; odd -= 2.0) {
+        t1 = wh * q;
+        inv = 1.0 / odd;
+        q = inv - t1;
+    }
+    a = dm_add(dm_neg(AHS_THIRD), dm_mul(w, dm(q, 0.0)));
+    a = dm_add(dm(1.0, 0.0), dm_mul(w, a));
+    return dm_add(dm(AHS_ATAN_EIGHTHS[(int)j][0], AHS_ATAN_EIGHTHS[(int)j][1]), dm_mul(t, a));
+}
+
+/* x = m * 2^k with m in [sqrt(1/2), sqrt(2)) (stdlib.rs, `split_exponent`). */
+static double dm_split_exponent(double value, int64_t *k_out) {
+    double x = value, m;
+    uint64_t bits;
+    int64_t k = 0;
+    bits = dm_bits(value);
+    if (((bits >> 52) & 0x7ff) == 0) {
+        x = x * 18014398509481984.0;
+        k = -54;
+        value = x;
+        bits = dm_bits(value);
+    }
+    k += (int64_t)((bits >> 52) & 0x7ff) - 1023;
+    bits = (bits & ~((uint64_t)0x7ff << 52)) | ((uint64_t)1023 << 52);
+    m = dm_from_bits(bits);
+    if (m >= 1.4142135623730951) {
+        m = m * 0.5;
+        k += 1;
+    }
+    *k_out = k;
+    return m;
+}
+
+static ADm dm_ln_quick(double x) {
+    int64_t k;
+    double m = dm_split_exponent(x, &k), wh, odd;
+    double mm1 = m - 1.0, q, t1, inv;
+    ADm z, w, a, lnm;
+    z = dm_div(dm(mm1, 0.0), dm_two_sum(m, 1.0));
+    w = dm_mul(z, z);
+    wh = w.h;
+    q = 1.0 / 29.0;
+    for (odd = 27.0; odd >= 9.0; odd -= 2.0) {
+        t1 = wh * q;
+        inv = 1.0 / odd;
+        q = inv + t1;
+    }
+    a = dm_add(AHS_SEVENTH, dm_mul(w, dm(q, 0.0)));
+    a = dm_add(AHS_FIFTH, dm_mul(w, a));
+    a = dm_add(AHS_THIRD, dm_mul(w, a));
+    a = dm_add(dm(1.0, 0.0), dm_mul(w, a));
+    lnm = dm_mul(z, a);
+    return dm_add(dm_mul(dm(AHS_LN2_HI, AHS_LN2_LO), dm((double)k, 0.0)),
+                  dm(2.0 * lnm.h, 2.0 * lnm.l));
+}
+
+static int dm_exp_quick(ADm t, double slack, double *out) {
+    double scaled, q, t1, err;
+    double n, rh, v;
+    int k;
+    ADm r, a;
+    if (!(t.h > -707.0 && t.h < 709.0)) return 0;
+    scaled = t.h * 1.4426950408889634;
+    scaled = scaled + 0.5;
+    n = floor(scaled);
+    r = dm_add(t, dm_neg(dm_mul(dm(AHS_LN2_HI, AHS_LN2_LO), dm(n, 0.0))));
+    rh = r.h;
+    q = AHS_INV_FACT[18];
+    for (k = 17; k >= 6; k--) {
+        t1 = rh * q;
+        q = AHS_INV_FACT[k] + t1;
+    }
+    a = dm_add(AHS_IFD(5), dm_mul(r, dm(q, 0.0)));
+    a = dm_add(AHS_IFD(4), dm_mul(r, a));
+    a = dm_add(AHS_IFD(3), dm_mul(r, a));
+    a = dm_add(dm(0.5, 0.0), dm_mul(r, a));
+    a = dm_add(dm(1.0, 0.0), dm_mul(r, a));
+    a = dm_add(dm(1.0, 0.0), dm_mul(r, a));
+    err = AHS_QUICK_ERR + slack;
+    if (!dm_settled(a, err, &v)) return 0;
+    *out = ahs_scale_by_power_of_two(v, (int64_t)n);
+    return 1;
+}
+
+/* b ** e for finite b > 0 and e, the quick way (det_math.rs, `power_quick`). */
+static int dm_power_quick(double b, double e, double *out) {
+    ADm t = dm_mul(dm_ln_quick(b), dm(e, 0.0));
+    double slack = fabs(t.h) * AHS_QUICK_ERR;
+    return dm_exp_quick(t, slack, out);
+}
+
+static ADm dm_sin_kernel(ADm r) {
+    ADm z = dm_mul(r, r), acc = dm(1.0, 0.0);
+    double j;
+    double d, j2;
+    for (j = 14.0; j >= 1.0; j -= 1.0) {
+        j2 = 2.0 * j;
+        d = j2 + 1.0;
+        d = j2 * d;
+        acc = dm_add(dm(1.0, 0.0), dm_neg(dm_div(dm_mul(z, acc), dm(d, 0.0))));
+    }
+    return dm_mul(r, acc);
+}
+
+static ADm dm_cos_kernel(ADm r) {
+    ADm z = dm_mul(r, r), acc = dm(1.0, 0.0);
+    double j;
+    double d, j2;
+    for (j = 14.0; j >= 1.0; j -= 1.0) {
+        j2 = 2.0 * j;
+        d = j2 - 1.0;
+        d = d * j2;
+        acc = dm_add(dm(1.0, 0.0), dm_neg(dm_div(dm_mul(z, acc), dm(d, 0.0))));
+    }
+    return acc;
+}
+
+static void dm_sin_cos(double x, ADm *s, ADm *c) {
+    uint32_t q;
+    ADm r = dm_reduce(fabs(x), &q);
+    *s = dm_sin_kernel(r);
+    *c = dm_cos_kernel(r);
+    dm_turn(q, s, c);
+    if (x < 0.0) *s = dm_neg(*s);
+}
+
+static ADm dm_atan_dd(ADm x) {
+    ADm t, z, acc, a, root;
+    double odd;
+    int i;
+    if (x.h > 1.0) return dm_add(AHS_PIO2_DD, dm_neg(dm_atan_dd(dm_div(dm(1.0, 0.0), x))));
+    t = x;
+    for (i = 0; i < 3; i++) {
+        root = dm_sqrt(dm_add(dm(1.0, 0.0), dm_mul(t, t)));
+        t = dm_div(t, dm_add(dm(1.0, 0.0), root));
+    }
+    z = dm_mul(t, t);
+    acc = dm_div(dm(1.0, 0.0), dm(33.0, 0.0));
+    for (odd = 31.0; odd >= 1.0; odd -= 2.0) acc = dm_add(dm_div(dm(1.0, 0.0), dm(odd, 0.0)), dm_neg(dm_mul(z, acc)));
+    a = dm_mul(t, acc);
+    return dm(a.h * 8.0, a.l * 8.0);
+}
+
+static double dm_atan(double x) {
+    double v;
+    if (isnan(x) || x == 0.0) return x;
+    if (isinf(x)) return copysign(1.5707963267948966, x);
+    if (!dm_settled(dm_atan_quick(dm(fabs(x), 0.0)), AHS_QUICK_ERR, &v))
+        v = dm_round(dm_atan_dd(dm(fabs(x), 0.0)));
+    return copysign(v, x);
+}
+
+static double dm_atan2(double y, double x) {
+    ADm ratio, a;
+    double v;
+    if (isnan(y) || isnan(x)) return NAN;
+    if (y == 0.0) return (x > 0.0 || (x == 0.0 && !signbit(x))) ? y : copysign(3.141592653589793, y);
+    if (x == 0.0) return copysign(1.5707963267948966, y);
+    if (isinf(y)) {
+        double r = isinf(x) ? (x > 0.0 ? 0.7853981633974483 : dm_round(dm_mul(AHS_PIO4_DD, dm(3.0, 0.0))))
+                            : 1.5707963267948966;
+        return copysign(r, y);
+    }
+    if (isinf(x)) return x > 0.0 ? copysign(0.0, y) : copysign(3.141592653589793, y);
+    ratio = dm_div(dm(fabs(y), 0.0), dm(fabs(x), 0.0));
+    if (isinf(ratio.h) || ratio.h == 0.0 || !isnormal(ratio.h)) {
+        a = isinf(ratio.h) ? AHS_PIO2_DD : dm_atan_dd(ratio);
+        if (x < 0.0) a = dm_add(AHS_PI_DD, dm_neg(a));
+        return copysign(dm_round(a), y);
+    }
+    a = dm_atan_quick(ratio);
+    if (x < 0.0) a = dm_add(AHS_PI_DD, dm_neg(a));
+    if (!dm_settled(a, 2.0 * AHS_QUICK_ERR, &v)) {
+        a = dm_atan_dd(ratio);
+        if (x < 0.0) a = dm_add(AHS_PI_DD, dm_neg(a));
+        v = dm_round(a);
+    }
+    return copysign(v, y);
+}
+
+static ADm dm_root_one_minus_square(double ax) {
+    return dm_sqrt(dm_mul(dm_two_sum(1.0, -ax), dm_two_sum(1.0, ax)));
+}
+
+static void dm_fail_domain(const char *name, double x) {
+    AV shown = ahs_to_str(ahs_float(x));
+    if (!strcmp(name, "sin") || !strcmp(name, "cos") || !strcmp(name, "tan"))
+        ahs_fail("`%s` of an infinite number (%s)", name, shown.u.s->data);
+    if (!strcmp(name, "asin") || !strcmp(name, "acos"))
+        ahs_fail("`%s` needs a number from -1 to 1, found %s", name, shown.u.s->data);
+    if (!strcmp(name, "exp")) ahs_fail("`exp(%s)` is too large for a Float", shown.u.s->data);
+    ahs_fail("`%s` needs a positive number, found %s", name, shown.u.s->data);
+}
+
+static double dm_need_num(AV v, const char *name) {
+    if (!ahs_is_num(v)) ahs_fail("`%s` expects a number, found %s", name, ahs_type_name(v));
+    return ahs_num(v);
+}
+
+AHS_FN AV ahs_f_sin(AV v) {
+    double x = dm_need_num(v, "sin"), out;
+    ADm s, c;
+    if (isnan(x) || x == 0.0) return ahs_float(x);
+    if (isinf(x)) dm_fail_domain("sin", x);
+    if (dm_sin_cos_quick(x, &s, &c) && dm_settled(s, AHS_QUICK_ERR, &out)) return ahs_float(out);
+    dm_sin_cos(x, &s, &c);
+    return ahs_float(dm_round(s));
+}
+
+AHS_FN AV ahs_f_cos(AV v) {
+    double x = dm_need_num(v, "cos"), out;
+    ADm s, c;
+    if (isnan(x)) return ahs_float(x);
+    if (isinf(x)) dm_fail_domain("cos", x);
+    if (dm_sin_cos_quick(x, &s, &c) && dm_settled(c, AHS_QUICK_ERR, &out)) return ahs_float(out);
+    dm_sin_cos(x, &s, &c);
+    return ahs_float(dm_round(c));
+}
+
+AHS_FN AV ahs_f_tan(AV v) {
+    double x = dm_need_num(v, "tan"), out;
+    ADm s, c;
+    if (isnan(x) || x == 0.0) return ahs_float(x);
+    if (isinf(x)) dm_fail_domain("tan", x);
+    if (dm_sin_cos_quick(x, &s, &c) && dm_settled(dm_div(s, c), 2.0 * AHS_QUICK_ERR, &out))
+        return ahs_float(out);
+    dm_sin_cos(x, &s, &c);
+    return ahs_float(dm_round(dm_div(s, c)));
+}
+
+AHS_FN AV ahs_f_atan(AV v) { return ahs_float(dm_atan(dm_need_num(v, "atan"))); }
+
+AHS_FN AV ahs_f_atan2(AV y, AV x) {
+    double yy = dm_need_num(y, "atan2"), xx = dm_need_num(x, "atan2");
+    return ahs_float(dm_atan2(yy, xx));
+}
+
+AHS_FN AV ahs_f_asin(AV v) {
+    double x = dm_need_num(v, "asin"), out;
+    ADm ratio;
+    if (isnan(x)) return ahs_float(x);
+    if (fabs(x) > 1.0) dm_fail_domain("asin", x);
+    if (x == 0.0) return ahs_float(x);
+    if (fabs(x) == 1.0) return ahs_float(copysign(1.5707963267948966, x));
+    ratio = dm_div(dm(fabs(x), 0.0), dm_root_one_minus_square(fabs(x)));
+    if (!dm_settled(dm_atan_quick(ratio), 2.0 * AHS_QUICK_ERR, &out)) out = dm_round(dm_atan_dd(ratio));
+    return ahs_float(copysign(out, x));
+}
+
+AHS_FN AV ahs_f_acos(AV v) {
+    double x = dm_need_num(v, "acos"), out;
+    ADm ratio, a;
+    if (isnan(x)) return ahs_float(x);
+    if (fabs(x) > 1.0) dm_fail_domain("acos", x);
+    if (x == 1.0) return ahs_float(0.0);
+    if (x == -1.0) return ahs_float(3.141592653589793);
+    if (x == 0.0) return ahs_float(1.5707963267948966);
+    ratio = dm_div(dm_root_one_minus_square(fabs(x)), dm(fabs(x), 0.0));
+    a = dm_atan_quick(ratio);
+    if (x < 0.0) a = dm_add(AHS_PI_DD, dm_neg(a));
+    if (!dm_settled(a, 2.0 * AHS_QUICK_ERR, &out)) {
+        a = dm_atan_dd(ratio);
+        if (x < 0.0) a = dm_add(AHS_PI_DD, dm_neg(a));
+        out = dm_round(a);
+    }
+    return ahs_float(out);
+}
+
+AHS_FN AV ahs_f_exp(AV v) {
+    double x = dm_need_num(v, "exp"), out;
+    if (isnan(x) || x == INFINITY) return ahs_float(x);
+    if (x < -746.0) return ahs_float(0.0);
+    if (x > 710.0) dm_fail_domain("exp", x);
+    if (dm_exp_quick(dm(x, 0.0), 0.0, &out)) return ahs_float(out);
+    out = ahs_dd_exp(x, 0.0);
+    if (isinf(out)) dm_fail_domain("exp", x);
+    return ahs_float(out);
+}
+
+/* The logarithm of x in a base given as its natural logarithm (`has_base` 0 for ln). */
+static int dm_log_in(double x, int has_base, ADm base, double *out) {
+    ADm quick;
+    double lh, ll;
+    int ok;
+    if (isnan(x)) {
+        *out = x;
+        return 1;
+    }
+    if (x <= 0.0) return 0;
+    if (x == INFINITY) {
+        *out = x;
+        return 1;
+    }
+    quick = dm_ln_quick(x);
+    ok = has_base ? dm_settled(dm_div(quick, base), 2.0 * AHS_QUICK_ERR, out)
+                  : dm_settled(quick, AHS_QUICK_ERR, out);
+    if (ok) return 1;
+    ahs_dd_ln(x, &lh, &ll);
+    *out = has_base ? dm_round(dm_div(dm(lh, ll), base)) : dm_round(dm(lh, ll));
+    return 1;
+}
+
+AHS_FN AV ahs_f_log(AV v) {
+    double x = dm_need_num(v, "log"), out;
+    if (!dm_log_in(x, 0, dm(0.0, 0.0), &out)) dm_fail_domain("log", x);
+    return ahs_float(out);
+}
+
+AHS_FN AV ahs_f_log_base(AV v, AV b) {
+    double x = dm_need_num(v, "log"), base = dm_need_num(b, "log"), out, lh, ll;
+    if (isnan(base)) return ahs_float(base);
+    if (base <= 0.0 || base == 1.0) {
+        if (x > 0.0 || isnan(x)) {
+            AV shown = ahs_to_str(b);
+            ahs_fail("`log` needs a base that is positive and not 1, found %s", shown.u.s->data);
+        }
+        dm_fail_domain("log", x);
+    }
+    if (base == INFINITY) {
+        if (!dm_log_in(x, 0, dm(0.0, 0.0), &out)) dm_fail_domain("log", x);
+        return ahs_float(0.0);
+    }
+    ahs_dd_ln(base, &lh, &ll);
+    if (!dm_log_in(x, 1, dm(lh, ll), &out)) dm_fail_domain("log", x);
+    return ahs_float(out);
+}
+
+AHS_FN AV ahs_f_log2(AV v) {
+    double x = dm_need_num(v, "log2"), out;
+    if (!dm_log_in(x, 1, dm(AHS_LN2_HI, AHS_LN2_LO), &out)) dm_fail_domain("log2", x);
+    return ahs_float(out);
+}
+
+AHS_FN AV ahs_f_log10(AV v) {
+    double x = dm_need_num(v, "log10"), out;
+    if (!dm_log_in(x, 1, AHS_LN10_DD, &out)) dm_fail_domain("log10", x);
+    return ahs_float(out);
+}
+
+AHS_FN AV ahs_f_hypot(AV xv, AV yv) {
+    double x = dm_need_num(xv, "hypot"), y = dm_need_num(yv, "hypot"), a, b, big, up, down;
+    double sa, sb, res;
+    ADm s;
+    if (isinf(x) || isinf(y)) return ahs_float(INFINITY);
+    if (isnan(x) || isnan(y)) return ahs_float(NAN);
+    a = fabs(x);
+    b = fabs(y);
+    big = a > b ? a : b;
+    if (big == 0.0) return ahs_float(0.0);
+    if (big > 1e300) {
+        up = ahs_power_of_two(-600);
+        down = ahs_power_of_two(600);
+    } else if (big < 1e-300) {
+        up = ahs_power_of_two(600);
+        down = ahs_power_of_two(-600);
+    } else {
+        up = 1.0;
+        down = 1.0;
+    }
+    sa = a * up;
+    sb = b * up;
+    s = dm_add(dm_two_prod(sa, sa), dm_two_prod(sb, sb));
+    res = dm_round(dm_sqrt(s));
+    res = res * down;
+    return ahs_float(res);
+}
+#pragma STDC FP_CONTRACT DEFAULT
+
 /* b ** e for a finite b > 0 and a finite e (stdlib.rs, `general_power`). */
 AHS_FN double ahs_general_power(double b, double e) {
-    double lh, ll, th, tl;
+    double lh, ll, th, tl, quick;
     volatile double rough;
+    if (dm_power_quick(b, e, &quick)) return quick;
     ahs_dd_ln(b, &lh, &ll);
     rough = lh * e;
     if (rough > 710.0) return INFINITY;

@@ -41,6 +41,18 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     "floor",
     "ceil",
     "sqrt",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+    "exp",
+    "log",
+    "log2",
+    "log10",
+    "hypot",
     "pow",
     "fmt",
     FMT_FN,
@@ -416,6 +428,31 @@ fn reject_secrets(what: &str, values: &[&Value]) -> Result<(), LangError> {
         )));
     }
     Ok(())
+}
+
+/// A number given to a math function, as a Float.
+fn number_arg(name: &str, v: &Value) -> Result<f64, LangError> {
+    match v {
+        Value::Int(n) => Ok(*n as f64),
+        Value::Float(f) => Ok(*f),
+        other => Err(err(format!(
+            "`{name}` expects a number, found {}",
+            type_name(other)
+        ))),
+    }
+}
+
+/// The error of a math function given a number outside what it takes.
+#[cold]
+#[inline(never)]
+fn math_domain(name: &str, x: f64) -> LangError {
+    let shown = Value::Float(x).to_string();
+    err(match name {
+        "sin" | "cos" | "tan" => format!("`{name}` of an infinite number ({shown})"),
+        "asin" | "acos" => format!("`{name}` needs a number from -1 to 1, found {shown}"),
+        "exp" => format!("`exp({shown})` is too large for a Float"),
+        _ => format!("`{name}` needs a positive number, found {shown}"),
+    })
 }
 
 fn expect_arity(what: &str, args: &[Value], expected: usize) -> Result<(), LangError> {
@@ -876,7 +913,7 @@ fn float_power(b: f64, e: f64) -> f64 {
 }
 
 /// `ln 2` as a double-double: the nearest Float and what it leaves out.
-const LN2: (f64, f64) = (std::f64::consts::LN_2, 2.319_046_813_846_299_6e-17);
+pub(crate) const LN2: (f64, f64) = (std::f64::consts::LN_2, 2.319_046_813_846_299_6e-17);
 /// `1 / ln 2`, to pick the power of two nearest a result.
 const INV_LN2: f64 = std::f64::consts::LOG2_E;
 
@@ -884,6 +921,9 @@ const INV_LN2: f64 = std::f64::consts::LOG2_E;
 /// double-double arithmetic. The roughly 100 bits carried leave the rounded result equal to
 /// the correctly rounded one in every case tried (see `v4_tests`).
 fn general_power(b: f64, e: f64) -> f64 {
+    if let Some(v) = crate::det_math::power_quick(b, e) {
+        return v;
+    }
     let log = dd_ln(b);
     // Far outside the range of a Float: decide before the product itself can overflow.
     let rough = log.0 * e;
@@ -898,7 +938,7 @@ fn general_power(b: f64, e: f64) -> f64 {
 
 /// `ln(x)` for a finite `x > 0`: `x = m * 2^k` with `m` in `[sqrt(1/2), sqrt(2))`, then
 /// `ln(m) = 2 * atanh(z)` with `z = (m - 1) / (m + 1)`, summed as a fixed 23-term series.
-fn dd_ln(x: f64) -> (f64, f64) {
+pub(crate) fn dd_ln(x: f64) -> (f64, f64) {
     let (m, k) = split_exponent(x);
     let z = dd_div((m - 1.0, 0.0), two_sum(m, 1.0));
     let z2 = dd_mul(z, z);
@@ -917,7 +957,7 @@ fn dd_ln(x: f64) -> (f64, f64) {
 
 /// `e ** t` rounded to a Float: `t = n * ln 2 + r`, the Taylor series of `exp(r / 512)` to
 /// eleven terms, nine squarings, then an exact scaling by `2^n`.
-fn dd_exp(t: (f64, f64)) -> f64 {
+pub(crate) fn dd_exp(t: (f64, f64)) -> f64 {
     let n = (t.0 * INV_LN2 + 0.5).floor();
     let shift = dd_mul(LN2, (n, 0.0));
     let r = dd_add(t, (-shift.0, -shift.1));
@@ -935,7 +975,7 @@ fn dd_exp(t: (f64, f64)) -> f64 {
 }
 
 /// `x = m * 2^k` with `m` in `[sqrt(1/2), sqrt(2))`, for a finite `x > 0`.
-fn split_exponent(x: f64) -> (f64, i64) {
+pub(crate) fn split_exponent(x: f64) -> (f64, i64) {
     let mut x = x;
     let mut k = 0i64;
     if (x.to_bits() >> 52) & 0x7ff == 0 {
@@ -959,7 +999,7 @@ fn power_of_two(n: i64) -> f64 {
 }
 
 /// `x * 2^n`, exact unless the result is subnormal or overflows (then rounded once).
-fn scale_by_power_of_two(x: f64, n: i64) -> f64 {
+pub(crate) fn scale_by_power_of_two(x: f64, n: i64) -> f64 {
     let mut x = x;
     let mut n = n;
     while n > 1000 {
@@ -974,20 +1014,20 @@ fn scale_by_power_of_two(x: f64, n: i64) -> f64 {
 }
 
 /// `a + b` as a rounded sum and its exact rounding error.
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
     let bb = s - a;
     (s, (a - (s - bb)) + (b - bb))
 }
 
-fn dd_add(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+pub(crate) fn dd_add(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
     let (s, e) = two_sum(x.0, y.0);
     let e = e + (x.1 + y.1);
     let hi = s + e;
     (hi, e - (hi - s))
 }
 
-fn dd_div(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+pub(crate) fn dd_div(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
     let q1 = x.0 / y.0;
     let p = dd_mul(y, (q1, 0.0));
     let r = dd_add(x, (-p.0, -p.1));
@@ -1066,7 +1106,7 @@ fn dd_split(a: f64) -> (f64, f64) {
 }
 
 /// `a * b` as a rounded product and its exact rounding error.
-fn two_prod(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     let (ah, al) = dd_split(a);
     let (bh, bl) = dd_split(b);
@@ -1075,7 +1115,7 @@ fn two_prod(a: f64, b: f64) -> (f64, f64) {
 }
 
 /// The product of two double-double numbers.
-fn dd_mul(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+pub(crate) fn dd_mul(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
     let (p, err) = two_prod(x.0, y.0);
     let err = err + (x.0 * y.1 + x.1 * y.0);
     let hi = p + err;
@@ -1269,6 +1309,51 @@ pub(crate) fn call_function_checked(
                 return Err(err("`sqrt` of a negative number"));
             }
             Value::Float(x.sqrt())
+        }
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log2" | "log10" => {
+            expect_arity(name, args, 1)?;
+            let x = number_arg(name, &args[0])?;
+            let found = match name {
+                "sin" => crate::det_math::sin(x),
+                "cos" => crate::det_math::cos(x),
+                "tan" => crate::det_math::tan(x),
+                "asin" => crate::det_math::asin(x),
+                "acos" => crate::det_math::acos(x),
+                "atan" => Some(crate::det_math::atan(x)),
+                "exp" => crate::det_math::exp(x),
+                "log2" => crate::det_math::log2(x),
+                _ => crate::det_math::log10(x),
+            };
+            Value::Float(found.ok_or_else(|| math_domain(name, x))?)
+        }
+        "log" if args.len() == 2 => {
+            let x = number_arg(name, &args[0])?;
+            let base = number_arg(name, &args[1])?;
+            match crate::det_math::log_base(x, base) {
+                Some(v) => Value::Float(v),
+                None if x > 0.0 || x.is_nan() => {
+                    return Err(err(format!(
+                        "`log` needs a base that is positive and not 1, found {}",
+                        args[1]
+                    )))
+                }
+                None => return Err(math_domain(name, x)),
+            }
+        }
+        "log" => {
+            expect_arity(name, args, 1)?;
+            let x = number_arg(name, &args[0])?;
+            Value::Float(crate::det_math::log(x).ok_or_else(|| math_domain(name, x))?)
+        }
+        "atan2" | "hypot" => {
+            expect_arity(name, args, 2)?;
+            let a = number_arg(name, &args[0])?;
+            let b = number_arg(name, &args[1])?;
+            Value::Float(if name == "atan2" {
+                crate::det_math::atan2(a, b)
+            } else {
+                crate::det_math::hypot(a, b)
+            })
         }
         "pow" | POW_FN => {
             expect_arity("pow", args, 2)?;
