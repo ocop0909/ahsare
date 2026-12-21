@@ -3717,6 +3717,24 @@ AHS_FN AV ahs_f___pairs(AV v) {
     return out;
 }
 
+/* `__flat(xs)`: the lists of a list joined into one (a comprehension with two `for`s). */
+AHS_FN AV ahs_f___flat(AV v) {
+    AList *parts = ahs_need_list(v, "__flat");
+    size_t k, j, n = 0;
+    AV out;
+    for (k = 0; k < parts->len; k++) {
+        if (parts->items[k].tag != AT_LIST)
+            ahs_fail("`__flat` expects a List of Lists, found %s", ahs_type_name(parts->items[k]));
+        n += parts->items[k].u.l->len;
+    }
+    out = ahs_list_new(n);
+    for (k = 0; k < parts->len; k++) {
+        AList *in = parts->items[k].u.l;
+        for (j = 0; j < in->len; j++) ahs_list_push_move(out, ahs_retain(in->items[j]));
+    }
+    return out;
+}
+
 /* `type(x)`: the model name of a record, otherwise the type name. */
 AHS_FN AV ahs_f_type(AV v) {
     const char *name = v.tag == AT_MODEL ? v.u.d->name : ahs_type_name(v);

@@ -22,6 +22,7 @@ mod habit_calls;
 mod habit_dict;
 mod habit_lift;
 mod habit_py;
+mod habit_set;
 mod habits;
 mod hints;
 mod interpreter;
@@ -201,6 +202,8 @@ mod v38_tests;
 mod v41_tests;
 #[cfg(test)]
 mod v4_tests;
+#[cfg(test)]
+mod v59_tests;
 #[cfg(test)]
 mod v5_tests;
 #[cfg(test)]

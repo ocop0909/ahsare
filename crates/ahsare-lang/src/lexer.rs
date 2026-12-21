@@ -745,6 +745,18 @@ fn lex_with_base_line(
                         {
                             TokenKind::Ident(word)
                         }
+                        // So do `var`, `let` and `sync` (`var = 3`, `print(let)`); `sync`
+                        // also opens a line as `sync var x`.
+                        Some(Keyword::Var | Keyword::Let | Keyword::Sync)
+                            if !(tokens.len() == line_start_tok_count
+                                || matches!(
+                                    tokens.last().map(|t| &t.kind),
+                                    Some(TokenKind::Kw(Keyword::Sync) | TokenKind::Semicolon)
+                                ))
+                                || !declaration_follows(&chars, pos, false) =>
+                        {
+                            TokenKind::Ident(word)
+                        }
                         Some(kw) => TokenKind::Kw(kw),
                         None => TokenKind::Ident(word),
                     };

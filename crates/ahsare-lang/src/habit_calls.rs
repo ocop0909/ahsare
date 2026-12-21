@@ -36,7 +36,7 @@ pub(crate) struct Signature {
 }
 
 /// A named argument until its call is resolved: `__named("name", value)`.
-const NAMED: &str = "__named";
+pub(crate) const NAMED: &str = "__named";
 /// A `lambda` until what takes it is resolved: `__lambda([params], body)`.
 const LAMBDA: &str = "__lambda";
 
@@ -1995,6 +1995,9 @@ pub(crate) fn finish(
         own.extend(classes.parents.keys().cloned());
         own.extend(classes.errors.iter().cloned());
         crate::habit_dict::default_maps(program, &own);
+        if python {
+            crate::habit_set::sets_as_maps(program, &own);
+        }
     }
     if python {
         crate::habit_py::python_rules(program);

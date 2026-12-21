@@ -63,7 +63,12 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     CONTRACT_FN,
     FUEL_FN,
     INT_LIST_FN,
+    FLAT_FN,
 ];
+
+/// Internal name of the function that joins the lists of a list into one: how a
+/// comprehension with two `for` clauses is read.
+pub(crate) const FLAT_FN: &str = "__flat";
 
 /// Internal name of the test a function with guarded lines makes on entry for a `List[Int]`
 /// parameter: whether a value is a list whose items are all whole numbers. A list kept as
@@ -1495,6 +1500,32 @@ pub(crate) fn call_function_checked(
             match &args[0] {
                 Value::Model(record) => Value::Str(crate::Text::from(record.name())),
                 other => Value::Str(crate::Text::from(type_name(other))),
+            }
+        }
+        FLAT_FN => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                Value::List(parts) => {
+                    let mut out: Vec<Value> = Vec::new();
+                    for part in parts.iter() {
+                        match part {
+                            Value::List(inner) => out.extend(inner.iter()),
+                            other => {
+                                return Err(err(format!(
+                                    "`{name}` expects a List of Lists, found {}",
+                                    type_name(&other)
+                                )))
+                            }
+                        }
+                    }
+                    Value::list(out)
+                }
+                other => {
+                    return Err(err(format!(
+                        "`{name}` expects a List of Lists, found {}",
+                        type_name(other)
+                    )))
+                }
             }
         }
         PAIRS_FN => {

@@ -76,6 +76,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (stdlib::CONTRACT_FN, &[4]),
     (stdlib::FUEL_FN, &[0]),
     (stdlib::INT_LIST_FN, &[1]),
+    (stdlib::FLAT_FN, &[1]),
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
