@@ -353,8 +353,99 @@ pub(crate) use crate::limits::MAX_BUILT_LEN;
 /// Methods that change the list (or, for `remove`, the map) stored in a variable, field or
 /// element in place.
 pub(crate) const MUTATING_LIST_METHODS: &[&str] = &[
-    "push", "append", "pop", "sort", "reverse", "insert", "remove",
+    "push", "append", "pop", "sort", "reverse", "insert", "remove", HEAP_PUSH, HEAP_POP,
 ];
+
+/// `heapq.heappush(h, v)` and `heapq.heappop(h)` of a `.py` file, as list methods that change
+/// the list in place (docs/DESIGN_V61.md).
+pub(crate) const HEAP_PUSH: &str = "__heappush";
+pub(crate) const HEAP_POP: &str = "__heappop";
+
+/// Python's `a < b` as `heapq` uses it: lists (tuples) element by element, then by length;
+/// anything else by `<`.
+fn heap_less(a: &Value, b: &Value) -> Result<bool, LangError> {
+    if let (Value::List(x), Value::List(y)) = (a, b) {
+        let n = x.len().min(y.len());
+        for i in 0..n {
+            let (p, q) = (
+                x.get(i).unwrap_or(Value::Unit),
+                y.get(i).unwrap_or(Value::Unit),
+            );
+            if heap_less(&p, &q)? {
+                return Ok(true);
+            }
+            if heap_less(&q, &p)? {
+                return Ok(false);
+            }
+        }
+        return Ok(x.len() < y.len());
+    }
+    match crate::value::eval_cmp("<", a.clone(), b.clone())? {
+        Value::Bool(t) => Ok(t),
+        _ => Ok(false),
+    }
+}
+
+/// `h.__heappush(v)` and `h.__heappop()`: the steps of Python's `heapq`.
+fn heap_step(slot: &mut Value, method: &str, args: Vec<Value>) -> Result<Value, LangError> {
+    let Value::List(list) = slot else {
+        return Err(err(format!(
+            "`heapq.{}` needs a list, found {}",
+            if method == HEAP_PUSH {
+                "heappush"
+            } else {
+                "heappop"
+            },
+            type_name(slot)
+        )));
+    };
+    if method == HEAP_PUSH {
+        expect_arity("heappush", &args, 1)?;
+        check_len(list.len() + 1, "heappush")?;
+        let h = list.values_mut();
+        h.extend(args);
+        let mut i = h.len() - 1;
+        while i > 0 {
+            let p = (i - 1) / 2;
+            if heap_less(&h[i], &h[p])? {
+                h.swap(i, p);
+                i = p;
+            } else {
+                break;
+            }
+        }
+        return Ok(Value::Unit);
+    }
+    expect_arity("heappop", &args, 0)?;
+    if list.is_empty() {
+        return Err(err("`heapq.heappop` from an empty list"));
+    }
+    let h = list.values_mut();
+    let last = h.pop().unwrap_or(Value::Unit);
+    let n = h.len();
+    if n == 0 {
+        return Ok(last);
+    }
+    let top = std::mem::replace(&mut h[0], last);
+    let mut i = 0;
+    loop {
+        let l = 2 * i + 1;
+        let r = l + 1;
+        let mut m = i;
+        if l < n && heap_less(&h[l], &h[m])? {
+            m = l;
+        }
+        if r < n && heap_less(&h[r], &h[m])? {
+            m = r;
+        }
+        if m == i {
+            break;
+        }
+        h.swap(i, m);
+        i = m;
+    }
+    Ok(top)
+}
 
 pub(crate) fn is_stdlib_function(name: &str) -> bool {
     STDLIB_FUNCTIONS.contains(&name)
@@ -1962,6 +2053,9 @@ pub(crate) fn mutate_list(
     method: &str,
     args: Vec<Value>,
 ) -> Result<Value, LangError> {
+    if method == HEAP_PUSH || method == HEAP_POP {
+        return heap_step(slot, method, args);
+    }
     let label = MethodLabel::new(method);
     let what: &str = &label;
     if method == "remove" {

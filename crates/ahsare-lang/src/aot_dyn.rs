@@ -2654,6 +2654,8 @@ impl<'p> Emitter<'p> {
                 ("remove", 1) => format!("ahs_mm_remove({slot}, {})", vals[0]),
                 ("sort", 0) => format!("ahs_mm_sort({slot})"),
                 ("reverse", 0) => format!("ahs_mm_reverse({slot})"),
+                (stdlib::HEAP_PUSH, 1) => format!("ahs_mm_heappush({slot}, {})", vals[0]),
+                (stdlib::HEAP_POP, 0) => format!("ahs_mm_heappop({slot})"),
                 _ => {
                     return Err(LangError::RuntimeError(format!(
                         "Method `.{method}()` expects a different number of arguments"

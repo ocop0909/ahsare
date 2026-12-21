@@ -1845,6 +1845,8 @@ fn stdlib_method_type(
         (T::List(_), "append") => (1, T::Unit),
         (T::List(t), "pop") => (arg_tys.len().min(1), (**t).clone()),
         (T::List(_), "insert") => (2, T::Unit),
+        (T::List(_), stdlib::HEAP_PUSH) => (1, T::Unit),
+        (T::List(t), stdlib::HEAP_POP) => (0, (**t).clone()),
         (T::List(_) | T::Map, "remove") => (1, T::Unit),
         (T::List(_) | T::Str, "count") => (1, T::Int),
         (T::List(_), "sort" | "reverse") => (0, T::Unit),
