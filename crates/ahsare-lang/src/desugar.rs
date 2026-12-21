@@ -1349,7 +1349,8 @@ fn count_in_loops(program: &mut Program) {
         .functions
         .iter()
         .any(|f| matches!(f.name.as_str(), "zip" | "len" | "min"));
-    if own_enumerate && own_zip {
+    let own_type = program.functions.iter().any(|f| f.name == "type");
+    if own_enumerate && own_zip && own_type {
         return;
     }
     fn unpacked(e: &Expr, item: &str, at: i64) -> bool {
@@ -1366,7 +1367,8 @@ fn count_in_loops(program: &mut Program) {
     }
     /// The statements that go before the loop, when `st` is such a loop (which it then
     /// changes).
-    fn rewrite(st: &mut Stmt, n: &mut usize, enumerate: bool, zip: bool) -> Option<Vec<Stmt>> {
+    fn rewrite(st: &mut Stmt, n: &mut usize, flags: (bool, bool, bool)) -> Option<Vec<Stmt>> {
+        let (enumerate, zip, maps) = flags;
         let Stmt::For {
             var,
             iter,
@@ -1385,6 +1387,7 @@ fn count_in_loops(program: &mut Program) {
                     {
                         (name.clone(), args.clone())
                     }
+                    other if maps && !has_pair_loop(body) => (String::new(), vec![other.clone()]),
                     _ => return None,
                 }
             }
@@ -1406,6 +1409,10 @@ fn count_in_loops(program: &mut Program) {
         let line = *line;
         if inner.0 == "zip" {
             return Some(zip_loop(var, iter, body, line, *n, inner.1, index_name, item_name));
+        }
+        if inner.0.is_empty() {
+            let pairs = inner.1.into_iter().next().unwrap_or(Expr::UnitLit(line));
+            return Some(map_loop(st, *n, line, pairs, index_name, item_name));
         }
         let items = inner.1[0].clone();
         let counter = format!("__enum_count_{n}");
@@ -1446,6 +1453,114 @@ fn count_in_loops(program: &mut Program) {
             value: Expr::IntLit(0, line),
             line,
         }])
+    }
+    /// Whether a loop over pairs stands anywhere in `stmts`: only the innermost such loop is
+    /// written twice by [`map_loop`], so no body is copied more than once.
+    fn has_pair_loop(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|st| match st {
+            Stmt::For { iter, body, .. } => {
+                matches!(iter, Expr::Call { name, .. } if name == stdlib::PAIRS_FN)
+                    || has_pair_loop(body)
+            }
+            Stmt::While { body, .. } => has_pair_loop(body),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => has_pair_loop(then_body) || has_pair_loop(else_body),
+            Stmt::Try { body, handler, .. } => has_pair_loop(body) || has_pair_loop(handler),
+            _ => false,
+        })
+    }
+    /// `for k, v in pairs:` as
+    ///
+    /// ```text
+    /// __pairs_of_1 = pairs
+    /// if type(__pairs_of_1) == "Map":
+    ///     for __for_item_1 in __pairs_of_1:
+    ///         k = __for_item_1
+    ///         v = __pairs_of_1[__for_item_1]
+    ///         ...
+    /// else:
+    ///     (the loop as the parser wrote it, over __pairs_of_1)
+    /// ```
+    ///
+    /// A map is walked by its keys (in the order `__pairs` gives them) and each value is read
+    /// from the same map, held under a hidden name, so changes the body makes to the map's own
+    /// name do not reach the values the loop reads, as with the list of pairs; no pair is
+    /// built. Anything else takes the loop unchanged.
+    fn map_loop(
+        st: &mut Stmt,
+        n: usize,
+        line: usize,
+        pairs: Expr,
+        key_name: String,
+        value_name: String,
+    ) -> Vec<Stmt> {
+        let held = format!("__pairs_of_{n}");
+        let Stmt::For {
+            var, iter, body, ..
+        } = st
+        else {
+            return Vec::new();
+        };
+        *iter = Expr::Call {
+            name: stdlib::PAIRS_FN.to_string(),
+            args: vec![Expr::Var(held.clone(), line)],
+            line,
+        };
+        let mut map_body = body.clone();
+        map_body.drain(..2);
+        map_body.insert(
+            0,
+            Stmt::Let {
+                name: key_name,
+                ty: None,
+                value: Expr::Var(var.clone(), line),
+                line,
+            },
+        );
+        map_body.insert(
+            1,
+            Stmt::Let {
+                name: value_name,
+                ty: None,
+                value: Expr::Index {
+                    target: Box::new(Expr::Var(held.clone(), line)),
+                    index: Box::new(Expr::Var(var.clone(), line)),
+                    line,
+                },
+                line,
+            },
+        );
+        let map_for = Stmt::For {
+            var: var.clone(),
+            iter: Expr::Var(held.clone(), line),
+            body: map_body,
+            line,
+        };
+        let list_for = std::mem::replace(st, Stmt::Break { line });
+        *st = Stmt::If {
+            cond: Expr::Binary {
+                op: BinOp::Eq,
+                left: Box::new(Expr::Call {
+                    name: "type".into(),
+                    args: vec![Expr::Var(held.clone(), line)],
+                    line,
+                }),
+                right: Box::new(Expr::StrLit("Map".into(), line)),
+                line,
+            },
+            then_body: vec![map_for],
+            else_body: vec![list_for],
+            line,
+        };
+        vec![Stmt::Let {
+            name: held,
+            ty: None,
+            value: pairs,
+            line,
+        }]
     }
     /// `for a, b in zip(xs, ys):` as
     ///
@@ -1540,7 +1655,7 @@ fn count_in_loops(program: &mut Program) {
         );
         before
     }
-    fn block(stmts: &mut Vec<Stmt>, n: &mut usize, enumerate: bool, zip: bool) {
+    fn block(stmts: &mut Vec<Stmt>, n: &mut usize, flags: (bool, bool, bool)) {
         let mut i = 0;
         while i < stmts.len() {
             match &mut stmts[i] {
@@ -1549,19 +1664,17 @@ fn count_in_loops(program: &mut Program) {
                     else_body,
                     ..
                 } => {
-                    block(then_body, n, enumerate, zip);
-                    block(else_body, n, enumerate, zip);
+                    block(then_body, n, flags);
+                    block(else_body, n, flags);
                 }
-                Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                    block(body, n, enumerate, zip)
-                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => block(body, n, flags),
                 Stmt::Try { body, handler, .. } => {
-                    block(body, n, enumerate, zip);
-                    block(handler, n, enumerate, zip);
+                    block(body, n, flags);
+                    block(handler, n, flags);
                 }
                 _ => {}
             }
-            if let Some(before) = rewrite(&mut stmts[i], n, enumerate, zip) {
+            if let Some(before) = rewrite(&mut stmts[i], n, flags) {
                 let k = before.len();
                 stmts.splice(i..i, before);
                 i += k;
@@ -1569,15 +1682,15 @@ fn count_in_loops(program: &mut Program) {
             i += 1;
         }
     }
-    let (enumerate, zip) = (!own_enumerate, !own_zip);
+    let flags = (!own_enumerate, !own_zip, !own_type);
     let mut n = 0;
     for func in &mut program.functions {
-        block(&mut func.body, &mut n, enumerate, zip);
+        block(&mut func.body, &mut n, flags);
     }
     for r in &mut program.routes {
-        block(&mut r.body, &mut n, enumerate, zip);
+        block(&mut r.body, &mut n, flags);
     }
-    block(&mut program.top_stmts, &mut n, enumerate, zip);
+    block(&mut program.top_stmts, &mut n, flags);
 }
 
 /// Built-in functions that `x.name` (no parentheses) calls as `name(x)`.
