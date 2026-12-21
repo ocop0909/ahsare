@@ -2651,6 +2651,20 @@ fn meth_call(
             let x = peek(script, slots, consts, *x)?;
             eval_method_call(target, &m.name, std::slice::from_ref(x))
         }
+        // `m.get(key, default)` with a text key: read in place, nothing copied but the answer.
+        [k, d] if &*m.name == "get" && matches!(target, Value::Map(_)) => {
+            let key = peek(script, slots, consts, *k)?;
+            let default = peek(script, slots, consts, *d)?;
+            match (target, key) {
+                (Value::Map(map), Value::Str(key)) if !key.starts_with(crate::map_keys::MARK) => {
+                    Ok(map
+                        .get(key.as_str())
+                        .cloned()
+                        .unwrap_or_else(|| default.clone()))
+                }
+                _ => eval_method_call(target, &m.name, &[key.clone(), default.clone()]),
+            }
+        }
         many => {
             let mut args = [Value::Unit, Value::Unit, Value::Unit, Value::Unit];
             for (slot, src) in args.iter_mut().zip(many.iter()) {
@@ -2911,6 +2925,23 @@ fn comp_push(slots: &mut [Value], b: usize, t: usize) {
             items.push(value);
         }
     }
+}
+
+/// One step of a `for` loop over a text: the character at byte `at` of the text in
+/// `slots[b]` goes to `slots[var]`, and `slots[b + 1]` moves past it; false at the end. The
+/// text is walked where it lies, not first cut into a list of one-character texts.
+#[inline]
+fn text_next(slots: &mut [Value], b: usize, var: usize, at: usize) -> bool {
+    let c = match &slots[b] {
+        Value::Str(t) => match t.as_str().get(at..).and_then(|rest| rest.chars().next()) {
+            Some(c) => c,
+            None => return false,
+        },
+        _ => return false,
+    };
+    put(&mut slots[var], Value::Str(crate::Text::from(c)));
+    set_int(&mut slots[b + 1], (at + c.len_utf8()) as i64);
+    true
 }
 
 /// `*slot = n` for a place only the loop itself writes: it holds a count, nothing to free.
@@ -3456,6 +3487,13 @@ impl AhsareInterpreter {
                 };
                 let found = match &slots[b] {
                     Value::List(items) => items.items().item(at),
+                    Value::Str(_) => {
+                        let stepped = text_next(slots, b, var as usize, at);
+                        return match (stepped, more) {
+                            (true, true) | (false, false) => FAST_DONE,
+                            _ => FAST_NEXT,
+                        };
+                    }
                     _ => return FAST_SLOW,
                 };
                 let Some(found) = found else {
@@ -4293,11 +4331,12 @@ impl AhsareInterpreter {
                     }
                     Op::ForInPrep { base } => {
                         let b = base as usize;
-                        let items = match std::mem::replace(&mut slots[b], Value::Unit) {
-                            Value::List(items) => items,
-                            other => List::new(tri!(stdlib::iteration_items(other))),
+                        slots[b] = match std::mem::replace(&mut slots[b], Value::Unit) {
+                            Value::List(items) => Value::List(items),
+                            // A text is walked where it lies (see `text_next`).
+                            Value::Str(t) if t.len() < MAX_LOOP_ITERATIONS => Value::Str(t),
+                            other => Value::List(List::new(tri!(stdlib::iteration_items(other)))),
                         };
-                        slots[b] = Value::List(items);
                         put(&mut slots[b + 1], Value::Int(0));
                     }
                     Op::ForInNext { base, var, exit } => {
@@ -4305,6 +4344,14 @@ impl AhsareInterpreter {
                         let at = int_at(slots, b + 1) as usize;
                         let found = match &slots[b] {
                             Value::List(items) => items.items().item(at),
+                            Value::Str(_) => {
+                                if !text_next(slots, b, var as usize, at) {
+                                    pc = exit as usize;
+                                    continue;
+                                }
+                                pc += 1;
+                                continue;
+                            }
                             _ => None,
                         };
                         let Some(found) = found else {
@@ -4328,6 +4375,18 @@ impl AhsareInterpreter {
                         let at = int_at(slots, b + 1) as usize;
                         let found = match &slots[b] {
                             Value::List(items) => items.items().item(at),
+                            Value::Str(_) => {
+                                if text_next(slots, b, var as usize, at) {
+                                    pc = body as usize;
+                                    if at & self.jit_tick == self.jit_tick
+                                        && vc.jit.heated(self.jit_heat, self.jit_calls)
+                                    {
+                                        native!();
+                                    }
+                                    continue;
+                                }
+                                None
+                            }
                             _ => None,
                         };
                         if let Some(found) = found {

@@ -79,9 +79,13 @@ fn hash_of(key: &str) -> u64 {
         h = fold(h ^ u64::from_le_bytes(*chunk), K1);
     }
     if !rest.is_empty() {
-        let mut tail = [0u8; 8];
-        tail[..rest.len()].copy_from_slice(rest);
-        h = fold(h ^ u64::from_le_bytes(tail), K1);
+        // The tail as `u64::from_le_bytes` of it padded with zeros, without a call to copy
+        // (most keys are short: one letter, a word).
+        let mut tail = 0u64;
+        for (i, b) in rest.iter().enumerate() {
+            tail |= (*b as u64) << (8 * i);
+        }
+        h = fold(h ^ tail, K1);
     }
     fold(h, K0 ^ K1)
 }

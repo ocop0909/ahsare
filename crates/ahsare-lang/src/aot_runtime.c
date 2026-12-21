@@ -3735,6 +3735,23 @@ AHS_FN AV ahs_f___flat(AV v) {
     return out;
 }
 
+/* `__tally(xs)`: the items of a list, the characters of a text or the keys of a map counted
+   into a new map, in the order they first come; each item is its own key (`Counter(xs)`). */
+AHS_FN AV ahs_f___tally(AV v) {
+    AV items = ahs_iter(v), out = ahs_map_new();
+    size_t k, pos;
+    for (k = 0; k < items.u.l->len; k++) {
+        AV key = ahs_key_owned(items.u.l->items[k]);
+        if (ahs_map_find(out.u.m, key.u.s, &pos))
+            out.u.m->vals[pos].u.i++;
+        else
+            ahs_map_set(out, key, ahs_int(1));
+        ahs_release(key);
+    }
+    ahs_release(items);
+    return out;
+}
+
 /* `type(x)`: the model name of a record, otherwise the type name. */
 AHS_FN AV ahs_f_type(AV v) {
     const char *name = v.tag == AT_MODEL ? v.u.d->name : ahs_type_name(v);
