@@ -64,11 +64,17 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     FUEL_FN,
     INT_LIST_FN,
     FLAT_FN,
+    TALLY_FN,
 ];
 
 /// Internal name of the function that joins the lists of a list into one: how a
 /// comprehension with two `for` clauses is read.
 pub(crate) const FLAT_FN: &str = "__flat";
+
+/// Internal name of the function that counts the items of a list, the characters of a text
+/// or the keys of a map into a new map, in the order they first come (`Counter(xs)` of a
+/// `.py` file): each item is its own key, as `m[x]` keeps it.
+pub(crate) const TALLY_FN: &str = "__tally";
 
 /// Internal name of the test a function with guarded lines makes on entry for a `List[Int]`
 /// parameter: whether a value is a list whose items are all whole numbers. A list kept as
@@ -1592,6 +1598,38 @@ pub(crate) fn call_function_checked(
                 Value::Model(record) => Value::Str(crate::Text::from(record.name())),
                 other => Value::Str(crate::Text::from(type_name(other))),
             }
+        }
+        TALLY_FN => {
+            expect_arity(name, args, 1)?;
+            let mut out = crate::Dict::new();
+            let mut count = |item: &Value| -> Result<(), LangError> {
+                let key = crate::map_keys::key_of(item)?;
+                match out.get_mut(&key) {
+                    Some(Value::Int(n)) => *n += 1,
+                    _ => {
+                        out.insert(crate::Text::from(key.as_ref()), Value::Int(1));
+                    }
+                }
+                Ok(())
+            };
+            match &args[0] {
+                Value::Str(s) => {
+                    for c in s.chars() {
+                        count(&Value::Str(crate::Text::from(c)))?;
+                    }
+                }
+                Value::List(items) => {
+                    for item in items.iter() {
+                        count(&item)?;
+                    }
+                }
+                other => {
+                    for item in iteration_items(other.clone())? {
+                        count(&item)?;
+                    }
+                }
+            }
+            Value::map(out)
         }
         FLAT_FN => {
             expect_arity(name, args, 1)?;

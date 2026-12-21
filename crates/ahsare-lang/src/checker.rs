@@ -222,6 +222,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         StaticType::Unknown,
         CapabilityMask::PURE,
     );
+    reg(stdlib::TALLY_FN, 1, StaticType::Map, CapabilityMask::PURE);
     reg("int", 1, StaticType::Int, CapabilityMask::PURE);
     reg("float", 1, StaticType::Float, CapabilityMask::PURE);
     reg("str", 1, StaticType::Str, CapabilityMask::PURE);
