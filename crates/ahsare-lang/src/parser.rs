@@ -3729,31 +3729,64 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Parses `for names in iter [if cond]` after `item` (the caller saw `for`).
+    /// Parses `for names in iter [if cond]` after `item` (the caller saw `for`), and any
+    /// further `for .. in .. [if ..]` clauses: `[x * y for x in xs for y in ys if y > x]` is
+    /// one list, read as `__flat([[x * y for y in ys if y > x] for x in xs])`.
     fn parse_comp_tail(&mut self, item: Expr, line: usize) -> Result<Expr, LangError> {
-        self.advance();
-        let vars = self.parse_loop_names()?;
-        let mut iter = self.parse_expr_no_cond()?;
-        if vars.len() > 1 {
-            // As in a `for` statement, two names over a map are its keys and values.
-            iter = Expr::Call {
-                name: stdlib::PAIRS_FN.to_string(),
-                args: vec![iter],
+        let mut clauses: Vec<(Vec<String>, Expr, Option<Box<Expr>>)> = Vec::new();
+        loop {
+            self.advance();
+            let vars = self.parse_loop_names()?;
+            let mut iter = self.parse_expr_no_cond()?;
+            if vars.len() > 1 {
+                // As in a `for` statement, two names over a map are its keys and values.
+                iter = Expr::Call {
+                    name: stdlib::PAIRS_FN.to_string(),
+                    args: vec![iter],
+                    line,
+                };
+            }
+            let mut cond: Option<Box<Expr>> = None;
+            // `if a if b` is `if a and b`.
+            while self.match_kw(Keyword::If) {
+                let next = self.parse_expr_no_cond()?;
+                cond = Some(Box::new(match cond {
+                    None => next,
+                    Some(before) => Expr::Binary {
+                        op: BinOp::And,
+                        left: before,
+                        right: Box::new(next),
+                        line,
+                    },
+                }));
+            }
+            clauses.push((vars, iter, cond));
+            if !matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
+                break;
+            }
+            self.bump_depth()?;
+        }
+        let mut expr = item;
+        let last = clauses.len() - 1;
+        for (k, (vars, iter, cond)) in clauses.into_iter().enumerate().rev() {
+            let comp = Expr::ListComp {
+                item: Box::new(expr),
+                vars,
+                iter: Box::new(iter),
+                cond,
                 line,
             };
+            expr = if k == last {
+                comp
+            } else {
+                Expr::Call {
+                    name: stdlib::FLAT_FN.to_string(),
+                    args: vec![comp],
+                    line,
+                }
+            };
         }
-        let cond = if self.match_kw(Keyword::If) {
-            Some(Box::new(self.parse_expr_no_cond()?))
-        } else {
-            None
-        };
-        Ok(Expr::ListComp {
-            item: Box::new(item),
-            vars,
-            iter: Box::new(iter),
-            cond,
-            line,
-        })
+        Ok(expr)
     }
 
     fn parse_range(&mut self) -> Result<Expr, LangError> {
