@@ -28,3 +28,7 @@ Interpreter, median of 7 interleaved runs, ms; main before / after (Python 3.13)
 - A heap passed to a function, a heap in a map, a heap in a class's field, `heapify` then push, pushes inside a comprehension, and pops in a `while` loop print the same as before.
 - Every `.py` and `.ahs` program of the repository (378) prints the same as before.
 - `bench/habits`: 191 of 192 the same as Python, as before; library tests of ahsare-lang pass, new tests in `v64_tests.rs`.
+
+## A later step: pairs compared where they lie
+
+`heap_less` copied each item of the two tuples it compared and compared them twice (less, then the other way). Two whole numbers or two Floats (not NaN) are now read where they lie and settle the item in one comparison; equal ones go on to the next item, as before; any other pair takes the old way. Dijkstra on 20,000 nodes in the interpreter: 754 → 628 million instructions, 92 → 80 ms. The order of every queue is the same: 300 generated heap programs and a queue of mixed tuples (ties, `-0.0` and `0.0`, tuples of different lengths) print the same as before.
