@@ -14,15 +14,26 @@ fn __py_keepends(text):
 
 fn __py_open(path, mode) uses FS:
     if mode == "r" or mode == "rt":
+        text = file_read(path)
+        if text.contains("\r\n"):
+            text = text.replace("\r\n", "\n")
+        return __py_keepends(text)
+    if mode == "rb":
         return __py_keepends(file_read(path))
-    if mode == "w" or mode == "wt":
+    if mode == "w" or mode == "wt" or mode == "wb":
         file_write(path, "")
         return {"__file": path, "mode": "w"}
-    if mode == "a" or mode == "at":
+    if mode == "a" or mode == "at" or mode == "ab":
         return {"__file": path, "mode": "a"}
     raise "open(): the mode \"" + str(mode) + "\" is not supported; a file is opened with \"r\", \"w\" or \"a\""
 
 fn __py_fwrite(f, text) uses FS:
+    if type(f) == "Int":
+        if f == 2:
+            __py_err(text)
+        else:
+            __py_out(text)
+        return ()
     if type(f) != "Map":
         raise "`.write()` needs a file opened for writing (`open(path, \"w\")`), found " + type(f)
     if not ("__file" in f):
@@ -398,3 +409,133 @@ fn __py_nsmallest(n, xs):
 fn __py_nlargest(n, xs):
     s = reversed(sorted(__py_list(xs)))
     return s.slice(0, min(n, len(s)))
+
+fn __py_keep(message, fields):
+    text = str(message)
+    __py_lib("keep", [text, fields])
+    return text
+
+fn __py_next(it):
+    if type(it) != "List":
+        raise "TypeError: `next` needs an iterator (`iter(xs)`), found " + type(it)
+    if len(it) == 0:
+        raise "StopIteration"
+    return it.pop(0)
+
+fn __py_next_or(it, d):
+    if type(it) != "List":
+        raise "TypeError: `next` needs an iterator (`iter(xs)`), found " + type(it)
+    if len(it) == 0:
+        return d
+    return it.pop(0)
+
+fn __py_title(s):
+    out = []
+    inside = false
+    for c in s.chars:
+        if c.lower() == c.upper():
+            out.push(c)
+            inside = false
+        else:
+            if inside:
+                out.push(c.lower())
+            else:
+                out.push(c.upper())
+            inside = true
+    return "".join(out)
+
+fn __py_swapcase(s):
+    return "".join([(c.lower() if c == c.upper() else c.upper()) for c in s.chars])
+
+fn __py_partition(s, sep):
+    i = s.find(sep)
+    if i < 0:
+        return [s, "", ""]
+    return [s.slice(0, i), sep, s.slice(i + len(sep), len(s))]
+
+fn __py_rpartition(s, sep):
+    i = __py_rfind(s, sep)
+    if i < 0:
+        return ["", "", s]
+    return [s.slice(0, i), sep, s.slice(i + len(sep), len(s))]
+
+fn __py_rsplit(s, sep, n):
+    parts = s.split(sep)
+    k = len(parts) - n
+    if n < 0 or k <= 1:
+        return parts
+    head = sep.join(parts.slice(0, k))
+    return [head] + parts.slice(k, len(parts))
+
+fn __py_removeprefix(s, p):
+    if p != "" and s.starts_with(p):
+        return s.slice(len(p), len(s))
+    return s
+
+fn __py_removesuffix(s, p):
+    if p != "" and s.ends_with(p):
+        return s.slice(0, len(s) - len(p))
+    return s
+
+fn __py_expandtabs(s, n):
+    out = ""
+    at = 0
+    for c in s.chars:
+        if c == "\t":
+            k = n - at % n
+            out += " ".repeat(k)
+            at += k
+        else:
+            out += c
+            at += 1
+            if c == "\n":
+                at = 0
+    return out
+
+fn __py_issubset(a, b):
+    other = __py_list(b)
+    for v in __py_list(a):
+        if not (v in other):
+            return false
+    return true
+
+fn __py_isdisjoint(a, b):
+    other = __py_list(b)
+    for v in __py_list(a):
+        if v in other:
+            return false
+    return true
+
+fn __py_symdiff(a, b):
+    return __py_difference(a, b) + __py_difference(b, a)
+
+fn __py_typename(x):
+    t = type(x)
+    if t == "Int":
+        return "int"
+    if t == "Float":
+        return "float"
+    if t == "String":
+        return "str"
+    if t == "Bool":
+        return "bool"
+    if t == "List":
+        return "list"
+    if t == "Map":
+        return "dict"
+    if x == ():
+        return "NoneType"
+    return t
+
+fn __py_typeshown(x):
+    n = __py_typename(x)
+    if n == type(x):
+        return "<class '__main__." + n + "'>"
+    return "<class '" + n + "'>"
+
+fn __py_error_repr(kind, message):
+    if message == "":
+        return kind + "()"
+    if kind == "KeyError":
+        return "KeyError(" + message + ")"
+    return kind + "(" + __py_repr(message) + ")"

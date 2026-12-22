@@ -1,0 +1,841 @@
+//! Python's format language beyond what `{x:.2f}` of the language takes (docs/DESIGN_V64.md):
+//! `{n:,}`, `{share:.1%}`, `{n:+d}`, `{n:#x}`, `{x:e}`, and the dates of the library, which
+//! are texts (`2026-03-01`, `2026-03-01 10:30:00`): `strftime`, `strptime`.
+
+use crate::{LangError, Value};
+
+fn err(msg: impl Into<String>) -> LangError {
+    LangError::RuntimeError(msg.into())
+}
+
+/// Whether `spec` is a format of Python's that this file reads (the parser asks before the
+/// program runs).
+pub(crate) fn known(spec: &str) -> bool {
+    spec.contains('%') && !spec.ends_with('%') || Spec::read(spec).is_some()
+}
+
+struct Spec {
+    fill: char,
+    align: Option<char>,
+    sign: char,
+    alternate: bool,
+    width: usize,
+    group: Option<char>,
+    places: Option<usize>,
+    kind: Option<char>,
+}
+
+impl Spec {
+    fn read(spec: &str) -> Option<Spec> {
+        let c: Vec<char> = spec.chars().collect();
+        let is_align = |c: Option<&char>| c.is_some_and(|c| "<>^=".contains(*c));
+        let mut s = Spec {
+            fill: ' ',
+            align: None,
+            sign: '-',
+            alternate: false,
+            width: 0,
+            group: None,
+            places: None,
+            kind: None,
+        };
+        let mut i = 0;
+        if is_align(c.get(1)) {
+            s.fill = c[0];
+            s.align = Some(c[1]);
+            i = 2;
+        } else if is_align(c.first()) {
+            s.align = Some(c[0]);
+            i = 1;
+        }
+        if let Some(sign @ ('+' | '-' | ' ')) = c.get(i) {
+            s.sign = *sign;
+            i += 1;
+        }
+        if c.get(i) == Some(&'#') {
+            s.alternate = true;
+            i += 1;
+        }
+        if c.get(i) == Some(&'0') {
+            if s.align.is_none() {
+                s.fill = '0';
+                s.align = Some('=');
+            }
+            i += 1;
+        }
+        let number = |i: &mut usize| {
+            let start = *i;
+            while c.get(*i).is_some_and(char::is_ascii_digit) {
+                *i += 1;
+            }
+            c[start..*i]
+                .iter()
+                .collect::<String>()
+                .parse::<usize>()
+                .ok()
+        };
+        s.width = number(&mut i).unwrap_or(0);
+        if let Some(g @ (',' | '_')) = c.get(i) {
+            s.group = Some(*g);
+            i += 1;
+        }
+        if c.get(i) == Some(&'.') {
+            i += 1;
+            s.places = Some(number(&mut i)?);
+        }
+        if let Some(k) = c.get(i) {
+            if !"bcdeEfFgGnosxX%".contains(*k) {
+                return None;
+            }
+            s.kind = Some(*k);
+            i += 1;
+        }
+        let small = s.width <= crate::stdlib::MAX_FORMAT_WIDTH && s.places.unwrap_or(0) <= 340;
+        (i == c.len() && small).then_some(s)
+    }
+
+    /// The text at its width: `sign` stays in front of zeros.
+    fn pad(&self, sign: &str, body: &str, default: char) -> String {
+        let have = sign.chars().count() + body.chars().count();
+        let gap = self.width.saturating_sub(have);
+        let fill = |n: usize| self.fill.to_string().repeat(n);
+        match self.align.unwrap_or(default) {
+            '<' => format!("{sign}{body}{}", fill(gap)),
+            '^' => format!("{}{sign}{body}{}", fill(gap / 2), fill(gap - gap / 2)),
+            '=' => format!("{sign}{}{body}", fill(gap)),
+            _ => format!("{}{sign}{body}", fill(gap)),
+        }
+    }
+
+    fn sign_of(&self, negative: bool) -> &'static str {
+        match (negative, self.sign) {
+            (true, _) => "-",
+            (false, '+') => "+",
+            (false, ' ') => " ",
+            _ => "",
+        }
+    }
+
+    /// `digits` with its separators, filled with zeros up to the width where asked.
+    fn grouped(&self, digits: &str, every: usize, room: usize) -> String {
+        let Some(g) = self.group else {
+            return digits.to_string();
+        };
+        let group = |digits: &str| {
+            let n = digits.len();
+            let mut out = String::with_capacity(n + n / every);
+            for (i, c) in digits.chars().enumerate() {
+                if i > 0 && (n - i).is_multiple_of(every) {
+                    out.push(g);
+                }
+                out.push(c);
+            }
+            out
+        };
+        let mut digits = digits.to_string();
+        let mut out = group(&digits);
+        if self.fill == '0' && self.align == Some('=') {
+            while out.len() < room {
+                digits.insert(0, '0');
+                out = group(&digits);
+            }
+        }
+        out
+    }
+
+    fn whole(&self, n: i64, spec: &str) -> Result<String, LangError> {
+        let abs = n.unsigned_abs();
+        let (prefix, digits, every) = match self.kind {
+            Some('b') => ("0b", format!("{abs:b}"), 4),
+            Some('o') => ("0o", format!("{abs:o}"), 4),
+            Some('x') => ("0x", format!("{abs:x}"), 4),
+            Some('X') => ("0X", format!("{abs:X}"), 4),
+            Some('c') => {
+                let c = u32::try_from(n)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| err("OverflowError: %c arg not in range(0x110000)"))?;
+                return Ok(self.pad("", &c.to_string(), '<'));
+            }
+            None | Some('d' | 'n') => ("", abs.to_string(), 3),
+            _ => return Err(unknown(spec, "int")),
+        };
+        if self.places.is_some() {
+            return Err(err(
+                "ValueError: Precision not allowed in integer format specifier",
+            ));
+        }
+        let mut sign = self.sign_of(n < 0).to_string();
+        if self.alternate {
+            sign.push_str(prefix);
+        }
+        let body = self.grouped(&digits, every, self.width.saturating_sub(sign.len()));
+        Ok(self.pad(&sign, &body, '>'))
+    }
+
+    fn number(&self, x: f64, spec: &str) -> Result<String, LangError> {
+        let sign = self.sign_of(x.is_sign_negative() && !x.is_nan());
+        let a = x.abs();
+        let upper = matches!(self.kind, Some('E' | 'F' | 'G'));
+        let places = self.places.unwrap_or(6);
+        let mut body = if !a.is_finite() {
+            if a.is_nan() { "nan" } else { "inf" }.to_string()
+        } else {
+            match self.kind {
+                Some('f' | 'F') => format!("{a:.places$}"),
+                Some('%') => format!("{:.places$}", a * 100.0),
+                Some('e' | 'E') => exponent(a, places),
+                Some('g' | 'G' | 'n') => general(a, places.max(1), false),
+                None if self.places.is_some() => general(a, places.max(1), true),
+                None => {
+                    let mut s = String::new();
+                    crate::pyrt::python_text(&Value::Float(a), false, &mut s);
+                    s
+                }
+                _ => return Err(unknown(spec, "float")),
+            }
+        };
+        if self.group.is_some() && a.is_finite() {
+            let at = body.find(['.', 'e']).unwrap_or(body.len());
+            let tail = body.split_off(at);
+            let percent = usize::from(self.kind == Some('%'));
+            let room = self.width.saturating_sub(sign.len() + tail.len() + percent);
+            body = self.grouped(&body, 3, room) + &tail;
+        }
+        if self.kind == Some('%') {
+            body.push('%');
+        }
+        if upper {
+            body = body.to_uppercase();
+        }
+        Ok(self.pad(sign, &body, '>'))
+    }
+}
+
+fn unknown(spec: &str, of: &str) -> LangError {
+    err(format!(
+        "ValueError: Unknown format code '{}' for object of type '{of}'",
+        spec.chars().last().unwrap_or(' ')
+    ))
+}
+
+/// `1.5e+03`: at least two digits in the exponent, always a sign.
+fn exponent(a: f64, places: usize) -> String {
+    let s = format!("{a:.places$e}");
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    let e: i32 = e.parse().unwrap_or(0);
+    let sign = if e < 0 { '-' } else { '+' };
+    format!("{m}e{sign}{:02}", e.abs())
+}
+
+/// `places` significant digits, with an exponent for the very large and the very small.
+fn general(a: f64, places: usize, keep_point: bool) -> String {
+    if a == 0.0 {
+        return if keep_point { "0.0" } else { "0" }.to_string();
+    }
+    let e = exponent(a, places - 1);
+    let (_, exp) = e.split_once('e').unwrap_or(("", "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let trim = |s: String| {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s
+        }
+    };
+    let limit = places as i32 - i32::from(keep_point);
+    if exp < -4 || exp >= limit.max(i32::from(!keep_point)) {
+        let (m, tail) = e.split_once('e').unwrap_or((&e, "+00"));
+        return format!("{}e{tail}", trim(m.to_string()));
+    }
+    let after = (places as i32 - 1 - exp).max(0) as usize;
+    let s = trim(format!("{a:.after$}"));
+    if keep_point && !s.contains('.') {
+        s + ".0"
+    } else {
+        s
+    }
+}
+
+/// `format(value, spec)`, `f"{value:spec}"`.
+pub(crate) fn format(v: &Value, spec: &str) -> Result<String, LangError> {
+    if let (Value::Str(s), true) = (v, spec.contains('%')) {
+        return strftime(s, spec);
+    }
+    let Some(s) = Spec::read(spec) else {
+        return Err(err(format!(
+            "ValueError: Invalid format specifier '{spec}'"
+        )));
+    };
+    match v {
+        Value::Bool(b) if s.kind.is_some_and(|k| k != 's') => s.whole(i64::from(*b), spec),
+        Value::Int(n) if s.kind.is_some_and(|k| "eEfFgG%".contains(k)) => s.number(*n as f64, spec),
+        Value::Int(n) => s.whole(*n, spec),
+        Value::Float(x) => s.number(*x, spec),
+        other => {
+            if s.kind.is_some_and(|k| k != 's') || s.group.is_some() {
+                return Err(unknown(spec, "str"));
+            }
+            let mut shown = String::new();
+            crate::pyrt::python_text(other, false, &mut shown);
+            if let Some(n) = s.places {
+                shown = shown.chars().take(n).collect();
+            }
+            Ok(s.pad("", &shown, '<'))
+        }
+    }
+}
+
+/// Whether a `%` format asks for more than the helpers of the language write: a sign, `e`,
+/// `g`, `o`, `#x`.
+pub(crate) fn wide_percent(format: &str) -> bool {
+    pieces(format).iter().any(|(_, spec)| {
+        spec.as_ref()
+            .is_some_and(|(flags, kind)| flags.contains(['+', ' ', '#']) || "eEgGo".contains(*kind))
+    })
+}
+
+/// A `%` format as its texts, each with the format that follows it.
+#[allow(clippy::type_complexity)]
+fn pieces(format: &str) -> Vec<(String, Option<(String, char)>)> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut c = format.chars().peekable();
+    while let Some(ch) = c.next() {
+        if ch != '%' {
+            text.push(ch);
+            continue;
+        }
+        if c.peek() == Some(&'%') {
+            c.next();
+            text.push('%');
+            continue;
+        }
+        let mut flags = String::new();
+        while let Some(f) = c.next_if(|c| "-+ #0123456789.".contains(*c)) {
+            flags.push(f);
+        }
+        let kind = c.next().unwrap_or(' ');
+        out.push((std::mem::take(&mut text), Some((flags, kind))));
+    }
+    out.push((text, None));
+    out
+}
+
+/// `"%+.1f %e" % (a, b)`.
+pub(crate) fn percent(text: &str, args: &Value) -> Result<String, LangError> {
+    let args: Vec<Value> = match args {
+        Value::List(xs) => xs.to_vec(),
+        one => vec![one.clone()],
+    };
+    let mut next = args.iter();
+    let mut out = String::new();
+    for (lit, spec) in pieces(text) {
+        out.push_str(&lit);
+        let Some((flags, kind)) = spec else {
+            break;
+        };
+        let v = next
+            .next()
+            .ok_or_else(|| err("TypeError: not enough arguments for format string"))?;
+        let left = flags.contains('-');
+        let rest: String = flags.chars().filter(|c| *c != '-').collect();
+        let shown = match kind {
+            'd' | 'i' | 'u' => {
+                let whole = match v {
+                    Value::Float(x) => Value::Int(x.trunc() as i64),
+                    other => other.clone(),
+                };
+                format(&whole, &format!("{}{rest}d", if left { "<" } else { "" }))?
+            }
+            'e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'o' | 'x' | 'X' => {
+                format(v, &format!("{}{rest}{kind}", if left { "<" } else { "" }))?
+            }
+            's' | 'r' => {
+                let mut s = String::new();
+                crate::pyrt::python_text(v, kind == 'r', &mut s);
+                let side = if left { '<' } else { '>' };
+                format(&Value::Str(s.into()), &format!("{side}{rest}s"))?
+            }
+            other => {
+                return Err(err(format!(
+                    "ValueError: unsupported format character '{other}'"
+                )))
+            }
+        };
+        out.push_str(&shown);
+    }
+    if next.next().is_some() {
+        return Err(err(
+            "TypeError: not all arguments converted during string formatting",
+        ));
+    }
+    Ok(out)
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// A date or a date with a time, read from the text the library keeps it as.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Moment {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    /// Microseconds since midnight; `None` is a date alone.
+    pub time: Option<i64>,
+    /// Seconds ahead of UTC, for a time that says so.
+    pub offset: Option<i64>,
+}
+
+impl Moment {
+    /// `2026-03-01`, `2026-03-01 10:30`, `2026-03-01T10:30:00.123456+03:00`, `..Z`.
+    pub(crate) fn read(s: &str) -> Result<Moment, LangError> {
+        let bad = || err(format!("ValueError: Invalid isoformat string: '{s}'"));
+        let b = s.as_bytes();
+        let two = |at: usize| -> Option<i64> {
+            let d = b.get(at..at + 2)?;
+            d.iter()
+                .all(u8::is_ascii_digit)
+                .then(|| i64::from(d[0] - b'0') * 10 + i64::from(d[1] - b'0'))
+        };
+        let read = || -> Option<Moment> {
+            let mut m = Moment {
+                year: two(0)? * 100 + two(2)?,
+                month: two(5)?,
+                day: two(8)?,
+                ..Moment::default()
+            };
+            if b[4] != b'-' || b[7] != b'-' {
+                return None;
+            }
+            if b.len() == 10 {
+                return Some(m);
+            }
+            if !matches!(b[10], b' ' | b'T') {
+                return None;
+            }
+            let (h, min) = (two(11)?, if b.len() > 13 { two(14)? } else { 0 });
+            let mut at = if b.len() > 13 { 16 } else { 13 };
+            let (mut sec, mut us) = (0, 0);
+            if b.get(at) == Some(&b':') {
+                sec = two(at + 1)?;
+                at += 3;
+            }
+            if b.get(at) == Some(&b'.') {
+                at += 1;
+                let mut unit = 100_000;
+                while b.get(at).is_some_and(u8::is_ascii_digit) {
+                    us += i64::from(b[at] - b'0') * unit;
+                    unit /= 10;
+                    at += 1;
+                }
+            }
+            if h > 23 || min > 59 || sec > 59 {
+                return None;
+            }
+            m.time = Some(((h * 60 + min) * 60 + sec) * 1_000_000 + us);
+            match b.get(at) {
+                None => {}
+                Some(b'Z') if at + 1 == b.len() => m.offset = Some(0),
+                Some(sign @ (b'+' | b'-')) => {
+                    let far = two(at + 1)? * 3600
+                        + if b.get(at + 3) == Some(&b':') {
+                            two(at + 4)?
+                        } else {
+                            two(at + 3).unwrap_or(0)
+                        } * 60;
+                    m.offset = Some(if *sign == b'-' { -far } else { far });
+                }
+                _ => return None,
+            }
+            Some(m)
+        };
+        if b.len() < 10 {
+            return Err(bad());
+        }
+        let m = read().ok_or_else(bad)?;
+        crate::pysys::check_date(m.year, m.month, m.day)?;
+        Ok(m)
+    }
+
+    pub(crate) fn days(&self) -> i64 {
+        crate::pysys::days_from_civil(self.year, self.month, self.day)
+    }
+
+    pub(crate) fn at(
+        days: i64,
+        time: Option<i64>,
+        offset: Option<i64>,
+    ) -> Result<Moment, LangError> {
+        let (year, month, day) = crate::pysys::civil_from_days(days);
+        if !(1..=9999).contains(&year) {
+            return Err(err("OverflowError: date value out of range"));
+        }
+        Ok(Moment {
+            year,
+            month,
+            day,
+            time,
+            offset,
+        })
+    }
+
+    fn clock(&self) -> (i64, i64, i64, i64) {
+        let us = self.time.unwrap_or(0);
+        let s = us / 1_000_000;
+        (s / 3600, s / 60 % 60, s % 60, us % 1_000_000)
+    }
+
+    /// The text the library keeps, which is what Python's `str` gives.
+    pub(crate) fn text(&self) -> String {
+        let mut out = format!("{:04}-{:02}-{:02}", self.year, self.month, self.day);
+        if self.time.is_some() {
+            let (h, m, s, us) = self.clock();
+            out.push_str(&format!(" {h:02}:{m:02}:{s:02}"));
+            if us > 0 {
+                out.push_str(&format!(".{us:06}"));
+            }
+            if let Some(far) = self.offset {
+                out.push_str(&offset_text(far, ":"));
+            }
+        }
+        out
+    }
+}
+
+fn offset_text(far: i64, between: &str) -> String {
+    let sign = if far < 0 { '-' } else { '+' };
+    let far = far.abs();
+    format!("{sign}{:02}{between}{:02}", far / 3600, far / 60 % 60)
+}
+
+pub(crate) fn strftime(text: &str, format: &str) -> Result<String, LangError> {
+    let m = Moment::read(text)?;
+    let (hour, minute, second, us) = m.clock();
+    let weekday = (m.days() + 3).rem_euclid(7);
+    let of_year = m.days() - crate::pysys::days_from_civil(m.year, 1, 1) + 1;
+    let month = MONTHS[(m.month - 1) as usize];
+    let day = DAYS[weekday as usize];
+    let mut out = String::new();
+    let mut c = format.chars();
+    while let Some(ch) = c.next() {
+        if ch != '%' {
+            out.push(ch);
+            continue;
+        }
+        let Some(code) = c.next() else {
+            out.push('%');
+            break;
+        };
+        // `%-d`: without the zero in front.
+        let (code, bare) = if code == '-' {
+            (c.next().unwrap_or('-'), true)
+        } else {
+            (code, false)
+        };
+        let twelve = if hour % 12 == 0 { 12 } else { hour % 12 };
+        let mut two = |n: i64| {
+            out.push_str(&if bare {
+                n.to_string()
+            } else {
+                format!("{n:02}")
+            })
+        };
+        match code {
+            'd' => two(m.day),
+            'm' => two(m.month),
+            'y' => two(m.year % 100),
+            'H' => two(hour),
+            'I' => two(twelve),
+            'M' => two(minute),
+            'S' => two(second),
+            'Y' => out.push_str(&m.year.to_string()),
+            'G' | 'V' => {
+                let (y, w, _) = iso_week(&m);
+                if code == 'G' {
+                    out.push_str(&y.to_string());
+                } else {
+                    two(w);
+                }
+            }
+            'U' => two((of_year + 6 - (weekday + 1) % 7) / 7),
+            'W' => two((of_year + 6 - weekday) / 7),
+            'j' => out.push_str(&if bare {
+                of_year.to_string()
+            } else {
+                format!("{of_year:03}")
+            }),
+            'f' => out.push_str(&format!("{us:06}")),
+            'p' => out.push_str(if hour < 12 { "AM" } else { "PM" }),
+            'B' => out.push_str(month),
+            'b' | 'h' => out.push_str(&month[..3]),
+            'A' => out.push_str(day),
+            'a' => out.push_str(&day[..3]),
+            'w' => out.push_str(&((weekday + 1) % 7).to_string()),
+            'u' => out.push_str(&(weekday + 1).to_string()),
+            'z' => out.push_str(&m.offset.map(|f| offset_text(f, "")).unwrap_or_default()),
+            'Z' => out.push_str(&match m.offset {
+                None => String::new(),
+                Some(0) => "UTC".to_string(),
+                Some(f) => format!("UTC{}", offset_text(f, ":")),
+            }),
+            'F' => out.push_str(&strftime(text, "%Y-%m-%d")?),
+            'T' | 'X' => out.push_str(&strftime(text, "%H:%M:%S")?),
+            'D' | 'x' => out.push_str(&strftime(text, "%m/%d/%y")?),
+            'R' => out.push_str(&strftime(text, "%H:%M")?),
+            'c' => {
+                out.push_str(&strftime(text, "%a %b ")?);
+                out.push_str(&format!("{:2} ", m.day));
+                out.push_str(&strftime(text, "%H:%M:%S %Y")?);
+            }
+            's' => {
+                let seconds = m.days() * 86_400 + m.time.unwrap_or(0) / 1_000_000;
+                let far = m
+                    .offset
+                    .unwrap_or_else(|| crate::pysys::local_offset(seconds));
+                out.push_str(&(seconds - far).to_string());
+            }
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            '%' => out.push('%'),
+            other => {
+                return Err(err(format!(
+                    "ValueError: the date format `%{other}` is not there"
+                )))
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The year, the week and the weekday (1 is Monday) of the ISO calendar.
+pub(crate) fn iso_week(m: &Moment) -> (i64, i64, i64) {
+    let days = m.days();
+    let weekday = (days + 3).rem_euclid(7);
+    // The Thursday of the week says which year it belongs to.
+    let thursday = days - weekday + 3;
+    let (year, _, _) = crate::pysys::civil_from_days(thursday);
+    let first = crate::pysys::days_from_civil(year, 1, 1);
+    (year, (thursday - first) / 7 + 1, weekday + 1)
+}
+
+pub(crate) fn strptime(text: &str, format: &str) -> Result<String, LangError> {
+    let bad = || {
+        err(format!(
+            "ValueError: time data '{text}' does not match format '{format}'"
+        ))
+    };
+    // The formats that stand for several.
+    let whole = format
+        .replace("%T", "%H:%M:%S")
+        .replace("%F", "%Y-%m-%d")
+        .replace("%R", "%H:%M")
+        .replace("%D", "%m/%d/%y");
+    let s: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let mut m = Moment {
+        year: 1900,
+        month: 1,
+        day: 1,
+        ..Moment::default()
+    };
+    let (mut hour, mut minute, mut second, mut us) = (0, 0, 0, 0);
+    let mut twelve: Option<bool> = None;
+    let mut of_year = None;
+    let digits = |i: &mut usize, most: usize| -> Option<i64> {
+        let start = *i;
+        while *i < s.len() && *i - start < most && s[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        s[start..*i].iter().collect::<String>().parse().ok()
+    };
+    let word = |i: &mut usize, words: &[&str], short: bool| -> Option<i64> {
+        let rest: String = s[*i..].iter().collect::<String>().to_lowercase();
+        for (k, w) in words.iter().enumerate() {
+            let w = if short { &w[..3] } else { w }.to_lowercase();
+            if rest.starts_with(&w) {
+                *i += w.chars().count();
+                return Some(k as i64 + 1);
+            }
+        }
+        None
+    };
+    let mut c = whole.chars();
+    while let Some(ch) = c.next() {
+        if ch.is_whitespace() {
+            while i < s.len() && s[i].is_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        if ch != '%' {
+            if s.get(i) != Some(&ch) {
+                return Err(bad());
+            }
+            i += 1;
+            continue;
+        }
+        let code = c.next().ok_or_else(bad)?;
+        let in_range = |n: Option<i64>, low: i64, high: i64| {
+            n.filter(|n| (low..=high).contains(n)).ok_or_else(bad)
+        };
+        match code {
+            'Y' => {
+                let start = i;
+                m.year = digits(&mut i, 4).ok_or_else(bad)?;
+                if i - start != 4 {
+                    return Err(bad());
+                }
+            }
+            'y' => {
+                let y = digits(&mut i, 2).ok_or_else(bad)?;
+                m.year = if y < 69 { 2000 + y } else { 1900 + y };
+            }
+            'm' => m.month = in_range(digits(&mut i, 2), 1, 12)?,
+            'd' => m.day = in_range(digits(&mut i, 2), 1, 31)?,
+            'H' => hour = in_range(digits(&mut i, 2), 0, 23)?,
+            'I' => {
+                hour = in_range(digits(&mut i, 2), 1, 12)?;
+                twelve = twelve.or(Some(false));
+            }
+            'M' => minute = in_range(digits(&mut i, 2), 0, 59)?,
+            'S' => second = in_range(digits(&mut i, 2), 0, 59)?,
+            'j' => of_year = Some(in_range(digits(&mut i, 3), 1, 366)?),
+            'f' => {
+                let start = i;
+                let n = digits(&mut i, 6).ok_or_else(bad)?;
+                us = n * 10i64.pow(6 - (i - start) as u32);
+            }
+            'p' => {
+                twelve = Some(
+                    word(&mut i, &["am ", "pm "].map(|w| &w[..2]), false).ok_or_else(bad)? == 2,
+                )
+            }
+            'B' => m.month = word(&mut i, &MONTHS, false).ok_or_else(bad)?,
+            'b' | 'h' => m.month = word(&mut i, &MONTHS, true).ok_or_else(bad)?,
+            'A' => {
+                word(&mut i, &DAYS, false).ok_or_else(bad)?;
+            }
+            'a' => {
+                word(&mut i, &DAYS, true).ok_or_else(bad)?;
+            }
+            'z' => {
+                if s.get(i) == Some(&'Z') {
+                    i += 1;
+                    m.offset = Some(0);
+                } else {
+                    let sign = match s.get(i) {
+                        Some('+') => 1,
+                        Some('-') => -1,
+                        _ => return Err(bad()),
+                    };
+                    i += 1;
+                    let h = digits(&mut i, 2).ok_or_else(bad)?;
+                    if s.get(i) == Some(&':') {
+                        i += 1;
+                    }
+                    let min = digits(&mut i, 2).ok_or_else(bad)?;
+                    m.offset = Some(sign * (h * 3600 + min * 60));
+                }
+            }
+            '%' => {
+                if s.get(i) != Some(&'%') {
+                    return Err(bad());
+                }
+                i += 1;
+            }
+            other => {
+                return Err(err(format!(
+                    "ValueError: the date format `%{other}` is not there"
+                )))
+            }
+        }
+    }
+    if i != s.len() {
+        let rest: String = s[i..].iter().collect();
+        return Err(err(format!("ValueError: unconverted data remains: {rest}")));
+    }
+    if let Some(after_noon) = twelve {
+        hour = hour % 12 + if after_noon { 12 } else { 0 };
+    }
+    m.time = Some(((hour * 60 + minute) * 60 + second) * 1_000_000 + us);
+    if let Some(n) = of_year {
+        m = Moment::at(
+            crate::pysys::days_from_civil(m.year, 1, 1) + n - 1,
+            m.time,
+            m.offset,
+        )?;
+    }
+    crate::pysys::check_date(m.year, m.month, m.day)?;
+    Ok(m.text())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(v: Value, spec: &str) -> String {
+        format(&v, spec).unwrap_or_else(|e| e.to_string())
+    }
+
+    #[test]
+    fn numbers_as_python_formats_them() {
+        for (v, spec, want) in [
+            (Value::Int(1_234_567), ",", "1,234,567"),
+            (Value::Int(-1234), "_d", "-1_234"),
+            (Value::Int(1234), "010,", "00,001,234"),
+            (Value::Int(5), "+d", "+5"),
+            (Value::Int(255), "#x", "0xff"),
+            (Value::Int(255), "08b", "11111111"),
+            (Value::Float(1234.5), ",.2f", "1,234.50"),
+            (Value::Float(0.256), ".1%", "25.6%"),
+            (Value::Float(1500.0), ".2e", "1.50e+03"),
+            (Value::Float(0.0001), "g", "0.0001"),
+            (Value::Float(1e20), "g", "1e+20"),
+            (Value::Float(-2.5), ">8.1f", "    -2.5"),
+            (Value::Float(-2.5), "08.1f", "-00002.5"),
+        ] {
+            assert_eq!(f(v, spec), want, "{spec}");
+        }
+    }
+
+    #[test]
+    fn dates_are_written_and_read() {
+        let t = "2026-03-01 09:05:07";
+        assert_eq!(
+            strftime(t, "%d %b %Y %-I:%M %p %a %j W%V").unwrap(),
+            "01 Mar 2026 9:05 AM Sun 060 W09"
+        );
+        assert_eq!(
+            strptime("01/03/26 9PM", "%d/%m/%y %I%p").unwrap(),
+            "2026-03-01 21:00:00"
+        );
+        assert!(strptime("2026-02-30", "%Y-%m-%d").is_err());
+        assert_eq!(
+            Moment::read("2026-03-01T10:00:00.5+03:00").unwrap().text(),
+            "2026-03-01 10:00:00.500000+03:00"
+        );
+    }
+}

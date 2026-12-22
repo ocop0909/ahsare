@@ -490,6 +490,13 @@ pub fn load_bundle(path: &Path) -> Result<SourceBundle, ModuleError> {
     Ok(bundle)
 }
 
+/// The bundle of a program that is no file (`ahsare -c "..."`, standard input): `name` is
+/// what error reports call it. Its imports are looked up from the current folder.
+pub fn load_bundle_text(name: &str, text: String) -> Result<SourceBundle, ModuleError> {
+    let mut read = |p: &Path| std::fs::read_to_string(p);
+    bundle_from(Path::new(name), text, &mut read)
+}
+
 /// One loaded file of a bundle under construction.
 struct Loaded {
     display: String,

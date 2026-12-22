@@ -329,8 +329,10 @@ fn lex_with_base_line(
                     // expression is the floor division of other languages (`n // 2`,
                     // `total // count`, `x //= 2`). The token pass decides with the names
                     // the program binds whether a tail made of words is one (`crate::habits`).
+                    // A file read by Python's rules has no other use for `//`.
                     if after_value
-                        && (is_division_tail(rest.trim())
+                        && (python
+                            || is_division_tail(rest.trim())
                             || crate::habits::reads_as_expression(rest.trim()))
                     {
                         tokens.push(Token {

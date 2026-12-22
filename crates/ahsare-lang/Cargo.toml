@@ -13,11 +13,19 @@ thiserror.workspace = true
 serde.workspace = true
 blake3.workspace = true
 toml = "1.1"
+sha1 = "0.10"
+sha2 = "0.10"
+md-5 = "0.10"
+base64 = "0.22"
 cranelift-codegen = { workspace = true, optional = true }
 cranelift-frontend = { workspace = true, optional = true }
 cranelift-jit = { workspace = true, optional = true }
 cranelift-module = { workspace = true, optional = true }
 cranelift-native = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The local time zone, for `datetime.now()` and file times.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [features]
 # In-process Cranelift code generation: `ahsare run --jit` for integer/bool programs, and

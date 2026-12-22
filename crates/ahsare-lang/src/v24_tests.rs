@@ -439,9 +439,9 @@ fn what_python_has_and_this_does_not_says_so() {
         out("def f():\n    n = 0\n    def g():\n        nonlocal n\n        n += 1\n    g()\n    return n\nprint(f())\n"),
         ["1"]
     );
-    let decorator = err("class A:\n    @staticmethod\n    def f():\n        return 1\n");
+    let decorator = err("class A:\n    @other\n    def f():\n        return 1\n");
     assert!(
-        decorator.contains("A decorator inside a class"),
+        decorator.contains("inside a class is not there"),
         "{decorator}"
     );
     let called = err("def f(a):\n    return a\nops = [f]\nprint(ops[0](1, 2, 3))\n");

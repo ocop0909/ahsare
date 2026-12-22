@@ -173,6 +173,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::RX_COMPILE,
         crate::pyrt::RX_ESCAPE,
         crate::pyrt::RX_METHOD,
+        crate::pysys::LIB_FN,
     ] {
         let arity = crate::pyrt::arity(name).unwrap_or(0);
         reg(name, arity, StaticType::Unknown, CapabilityMask::PURE);
@@ -181,6 +182,12 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::EXISTS_FN,
         1,
         StaticType::Bool,
+        CapabilityMask::FS,
+    );
+    reg(
+        crate::pysys::SYS_FN,
+        2,
+        StaticType::Unknown,
         CapabilityMask::FS,
     );
     reg(

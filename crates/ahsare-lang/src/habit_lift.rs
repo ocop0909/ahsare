@@ -21,7 +21,7 @@
 //! As everywhere in the habit passes, only a program that was an error reads differently.
 
 use crate::ast::{BinOp, Expr, FnDecl, ModelDecl, ModelFieldDecl, ParamDecl, Program, Stmt};
-use crate::habit_calls::Signature;
+use crate::habit_calls::{is_plain_default, Signature};
 use crate::LangError;
 use ahsare_ast::CapabilityMask;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -44,6 +44,10 @@ pub(crate) struct ClassDecl {
     /// Names set at the head of the class, with their values and lines.
     pub fields: Vec<(String, Option<Expr>, usize)>,
     pub dataclass: bool,
+    /// Methods read without brackets (`@property`).
+    pub properties: Vec<String>,
+    /// Functions without `self`: `false` for `@staticmethod`, `true` for `@classmethod`.
+    pub statics: Vec<(FnDecl, Option<Signature>, bool)>,
     pub line: usize,
 }
 
@@ -67,8 +71,20 @@ pub(crate) struct Classes {
     pub errors: HashSet<String>,
     /// The kind each of those comes from (docs/DESIGN_V26.md).
     pub error_bases: Vec<(String, String)>,
+    /// The function that gives the message of an error whose class has an `__init__`.
+    pub error_functions: HashMap<String, String>,
     /// The functions behind each method name.
     pub methods: BTreeMap<String, Vec<Method>>,
+    /// The names of all `@property` methods.
+    pub properties: BTreeSet<String>,
+    /// The functions of `Name.make(..)`, by class and name.
+    pub statics: HashMap<(String, String), String>,
+    /// The values of `Name.LIMIT`, set at the head of a class.
+    pub constants: HashMap<(String, String), Expr>,
+    /// The fields of each class in the order it declares them.
+    pub orders: Vec<(String, Vec<String>)>,
+    /// The classes over `Enum`, each with its members.
+    pub enums: HashMap<String, Vec<Expr>>,
 }
 
 impl Classes {
@@ -287,7 +303,24 @@ pub(crate) fn declare_classes(
             {
                 out.error_bases.push((class.name.clone(), base.clone()));
             }
+            if let Some(made) = error_function(program, &class, sigs)? {
+                out.error_functions.insert(class.name.clone(), made);
+            } else if let Some(above) = class
+                .bases
+                .iter()
+                .find_map(|b| out.error_functions.get(b).cloned())
+            {
+                out.error_functions.insert(class.name.clone(), above);
+            }
             out.errors.insert(class.name);
+            continue;
+        }
+        if class
+            .bases
+            .iter()
+            .any(|b| matches!(b.as_str(), "Enum" | "IntEnum" | "StrEnum"))
+        {
+            enum_members(class, &mut out)?;
             continue;
         }
         if out.parents.contains_key(&class.name)
@@ -324,6 +357,7 @@ pub(crate) fn declare_classes(
         }
         let inherited = table.clone();
         for (name, default, _) in &class.fields {
+            let default = &default.as_ref().map(field_default);
             // A dataclass's field without a value must be given; any other name set at
             // the head of a class is a field every object starts with.
             let default = match default {
@@ -336,6 +370,57 @@ pub(crate) fn declare_classes(
                 Some(have) => have.1 = default,
                 None => fields.push((name.clone(), default)),
             }
+        }
+        for (name, default, _) in &class.fields {
+            if let Some(d) = default.as_ref().filter(|d| is_plain_default(d)) {
+                out.constants
+                    .insert((class.name.clone(), name.clone()), d.clone());
+            }
+        }
+        for ancestor in &ancestors {
+            let above: Vec<_> = out
+                .statics
+                .iter()
+                .filter(|((c, _), _)| c == ancestor)
+                .map(|((_, m), f)| (m.clone(), f.clone()))
+                .collect();
+            for (m, f) in above {
+                out.statics.entry((class.name.clone(), m)).or_insert(f);
+            }
+        }
+        for (decl, _, _) in &class.statics {
+            out.statics.insert(
+                (class.name.clone(), decl.name.clone()),
+                format!("__py_s_{}_{}", class.name, decl.name),
+            );
+        }
+        out.properties.extend(class.properties.iter().cloned());
+        for (mut decl, sig, of_class) in class.statics {
+            let function_name = format!("__py_s_{}_{}", class.name, decl.name);
+            decl.name = function_name.clone();
+            let mut sig = sig.unwrap_or(Signature {
+                name: function_name.clone(),
+                params: decl.params.iter().map(|p| p.name.clone()).collect(),
+                defaults: vec![None; decl.params.len()],
+                python: true,
+                rest: None,
+                kw: None,
+            });
+            if of_class && !decl.params.is_empty() {
+                // `cls(..)`, `cls.LIMIT`, `cls.other()`: the class's own name.
+                let cls = decl.params.remove(0).name;
+                sig.params.remove(0);
+                sig.defaults.remove(0);
+                let own = class.name.clone();
+                crate::desugar::walk_stmts(&mut decl.body, &mut |e| match e {
+                    Expr::Call { name, .. } if *name == cls => *name = own.clone(),
+                    Expr::Var(name, _) if *name == cls => *name = own.clone(),
+                    _ => {}
+                });
+            }
+            sig.name = function_name;
+            sigs.push(sig);
+            program.functions.push(decl);
         }
         for (mut decl, sig) in class.methods {
             let Some(this) = decl.params.first().map(|p| p.name.clone()) else {
@@ -408,6 +493,10 @@ pub(crate) fn declare_classes(
             );
             program.functions.push(decl);
         }
+        out.orders.push((
+            class.name.clone(),
+            fields.iter().map(|(name, _)| name.clone()).collect(),
+        ));
         program.models.push(ModelDecl {
             name: class.name.clone(),
             fields: fields
@@ -487,6 +576,240 @@ pub(crate) fn declare_classes(
         table_of.insert(class.name, table);
     }
     Ok(out)
+}
+
+/// `field(default_factory=list)`, `field(default=3)` of a dataclass: the first value itself.
+fn field_default(e: &Expr) -> Expr {
+    let Expr::Call { name, args, line } = e else {
+        return e.clone();
+    };
+    if name != "field" {
+        return e.clone();
+    }
+    for a in args {
+        match crate::habit_calls::named_parts(a) {
+            Some(("default", v)) => return v.clone(),
+            Some(("default_factory", v)) => {
+                if let Some((params, body)) = crate::habit_calls::lambda_parts(v) {
+                    if params.is_empty() {
+                        return body;
+                    }
+                }
+                return match v {
+                    Expr::Var(n, _) => match n.as_str() {
+                        "list" | "set" | "tuple" => Expr::ListLit(Vec::new(), *line),
+                        "dict" => Expr::MapLit(Vec::new(), *line),
+                        made => call(made, Vec::new(), *line),
+                    },
+                    _ => e.clone(),
+                };
+            }
+            _ => {}
+        }
+    }
+    e.clone()
+}
+
+/// `class Color(Enum): RED = 1`: each member is an object of the library's with its class,
+/// its name and its value; `Color.RED` stands for it wherever it is written.
+fn enum_members(class: ClassDecl, out: &mut Classes) -> Result<(), LangError> {
+    if let Some((decl, _)) = class.methods.first() {
+        return parse_error(
+            decl.line,
+            format!(
+                "`{}` is an Enum: it holds names and values, and methods like `{}` are not there; write a function that takes the member",
+                class.name, decl.name
+            ),
+        );
+    }
+    let mut all = Vec::new();
+    let mut last = 0i64;
+    for (name, value, line) in &class.fields {
+        let value = match value {
+            Some(Expr::Call { name, args, line }) if name == "auto" && args.is_empty() => {
+                Expr::IntLit(last + 1, *line)
+            }
+            Some(v) => v.clone(),
+            None => continue,
+        };
+        if let Expr::IntLit(n, _) = value {
+            last = n;
+        }
+        let member = call(
+            "__pl_enum_Member",
+            vec![text(&class.name, *line), text(name, *line), value],
+            *line,
+        );
+        out.constants
+            .insert((class.name.clone(), name.clone()), member.clone());
+        all.push(member);
+    }
+    out.enums.insert(class.name, all);
+    Ok(())
+}
+
+/// An error class with an `__init__`: a function with its parameters that gives the message
+/// `super().__init__(..)` is given and keeps what is set on `self`, so that
+/// `except Refused as e: e.code` finds it.
+fn error_function(
+    program: &mut Program,
+    class: &ClassDecl,
+    sigs: &mut Vec<Signature>,
+) -> Result<Option<String>, LangError> {
+    if let Some((decl, _)) = class
+        .methods
+        .iter()
+        .find(|(d, _)| d.name != "__init__" || d.params.is_empty())
+    {
+        return parse_error(
+            decl.line,
+            format!(
+                "`{}` is a kind of error: its class may have an `__init__`, and no other method like `{}`",
+                class.name, decl.name
+            ),
+        );
+    }
+    let Some((decl, sig)) = class.methods.first() else {
+        return Ok(None);
+    };
+    const MESSAGE: &str = "__py_text";
+    let line = decl.line;
+    let this = decl.params[0].name.clone();
+    let mut body = decl.body.clone();
+    let mut fields: BTreeSet<String> = BTreeSet::new();
+    let held = |field: &str| format!("__py_f_{field}");
+    fn each(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
+        for s in body {
+            f(s);
+            match s {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    each(then_body, f);
+                    each(else_body, f);
+                }
+                Stmt::For { body, .. } | Stmt::While { body, .. } => each(body, f),
+                _ => {}
+            }
+        }
+    }
+    each(&mut body, &mut |s| {
+        // The mark a line that is only a value carries.
+        if let Stmt::Expr {
+            expr: Expr::Call { name, args, .. },
+            line,
+        } = s
+        {
+            if name == crate::desugar::SHOW_MARK && args.len() == 1 {
+                *s = Stmt::Expr {
+                    expr: args.remove(0),
+                    line: *line,
+                };
+            }
+        }
+        let new = match s {
+            Stmt::FieldAssign {
+                target: Expr::Var(n, _),
+                field,
+                op: None,
+                value,
+                line,
+            } if *n == this => {
+                fields.insert(field.clone());
+                Stmt::Assign {
+                    name: held(field),
+                    value: value.clone(),
+                    line: *line,
+                }
+            }
+            Stmt::Expr {
+                expr:
+                    Expr::MethodCall {
+                        target,
+                        method,
+                        args,
+                        ..
+                    },
+                line,
+            } if method == "__init__"
+                && matches!(&**target, Expr::Call { name, .. } if name == "super") =>
+            {
+                Stmt::Assign {
+                    name: MESSAGE.into(),
+                    value: args.first().cloned().unwrap_or(text("", *line)),
+                    line: *line,
+                }
+            }
+            _ => return,
+        };
+        *s = new;
+    });
+    crate::desugar::walk_stmts(&mut body, &mut |e| {
+        if let Expr::FieldAccess {
+            target,
+            field,
+            line,
+        } = e
+        {
+            if matches!(&**target, Expr::Var(n, _) if *n == this) {
+                *e = var(&held(field), *line);
+            }
+        }
+    });
+    let params: Vec<ParamDecl> = decl.params[1..].to_vec();
+    // Without a call of `super().__init__` Python shows the arguments.
+    let shown = match params.as_slice() {
+        [] => text("", line),
+        [one] => var(&one.name, line),
+        more => Expr::ListLit(more.iter().map(|p| var(&p.name, line)).collect(), line),
+    };
+    let mut all = vec![Stmt::Assign {
+        name: MESSAGE.into(),
+        value: shown,
+        line,
+    }];
+    all.extend(fields.iter().map(|f| Stmt::Assign {
+        name: held(f),
+        value: Expr::UnitLit(line),
+        line,
+    }));
+    all.extend(body);
+    all.push(Stmt::Return {
+        value: Some(call(
+            "__py_keep",
+            vec![
+                var(MESSAGE, line),
+                Expr::MapLit(
+                    fields
+                        .iter()
+                        .map(|f| (text(f, line), var(&held(f), line)))
+                        .collect(),
+                    line,
+                ),
+            ],
+            line,
+        )),
+        line,
+    });
+    let name = format!("__py_e_{}", class.name);
+    let defaults = match sig {
+        Some(s) if s.defaults.len() == params.len() + 1 => s.defaults[1..].to_vec(),
+        _ => vec![None; params.len()],
+    };
+    sigs.push(Signature {
+        name: name.clone(),
+        params: params.iter().map(|p| p.name.clone()).collect(),
+        defaults,
+        python: true,
+        rest: sig.as_ref().and_then(|s| s.rest.clone()),
+        kw: sig.as_ref().and_then(|s| s.kw.clone()),
+    });
+    program
+        .functions
+        .push(function(name.clone(), params, all, line));
+    Ok(Some(name))
 }
 
 /// The function a method call is: the class's own when one class has a method of that
@@ -1728,7 +2051,7 @@ pub(crate) fn has_shown(classes: &Classes) -> bool {
 }
 
 /// `__py_shown(v)`.
-pub(crate) fn shown_function(classes: &Classes) -> FnDecl {
+pub(crate) fn shown_function(classes: &Classes, nested: bool) -> FnDecl {
     let line = 0;
     let v = "__py_v";
     let mut body = vec![Stmt::Assign {
@@ -1752,6 +2075,18 @@ pub(crate) fn shown_function(classes: &Classes) -> FnDecl {
                 line,
             });
         }
+    }
+    if nested {
+        // A list or a map with such objects inside: each by its own `__repr__`.
+        body.push(Stmt::If {
+            cond: crate::habit_calls::library_call("holds_record", vec![var(v, line)], line),
+            then_body: vec![Stmt::Return {
+                value: Some(call("__py_reprd", vec![var(v, line)], line)),
+                line,
+            }],
+            else_body: Vec::new(),
+            line,
+        });
     }
     body.push(Stmt::Return {
         value: Some(var(v, line)),

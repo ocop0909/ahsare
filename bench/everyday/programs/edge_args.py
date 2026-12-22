@@ -1,0 +1,12 @@
+import argparse
+p = argparse.ArgumentParser(prog="tool", description="Do it.")
+p.add_argument("files", nargs="+", help="the files")
+p.add_argument("-o", "--out-dir", default="build", help="where (default: %(default)s)")
+p.add_argument("-n", type=int, default=1)
+p.add_argument("--mode", choices=["fast", "slow"], default="fast")
+p.add_argument("--tag", action="append")
+p.add_argument("-q", "--quiet", action="store_true")
+a = p.parse_args("a b --out-dir=x -n5 --tag p --tag q -q".split())
+print(a.files, a.out_dir, a.n, a.mode, a.tag, a.quiet)
+print(p.parse_args(["z"]).tag, vars(p.parse_args(["z"]))["n"])
+p.parse_args(["z", "--mode", "bad"])

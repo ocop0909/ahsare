@@ -183,8 +183,8 @@ fn a_cached_function_runs_once_per_argument() {
 
 #[test]
 fn what_is_not_there_says_so() {
-    let e = err("class A:\n    @staticmethod\n    def f():\n        return 1\n");
-    assert!(e.contains("A decorator inside a class"), "{e}");
+    let e = err("class A:\n    @other\n    def f():\n        return 1\n");
+    assert!(e.contains("inside a class is not there"), "{e}");
     let e = err("import re\nprint(re.findall(\"(a\", \"a\"))\n");
     assert!(e.contains("missing ), unterminated subpattern"), "{e}");
     let e = err("import re\nprint(re.sub(\"a\", \"b\", \"aa\", nope=1))\n");

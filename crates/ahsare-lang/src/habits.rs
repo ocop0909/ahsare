@@ -911,6 +911,12 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
         .filter(|w| matches!(w[0].kind, TokenKind::Kw(Keyword::Model)))
         .filter_map(|w| ident(Some(&w[1])))
         .collect();
+    // `class AppError(Exception):`: the program's own kinds, whose class says what they take.
+    let own_errors: Vec<&str> = tokens
+        .windows(2)
+        .filter(|w| is_word(Some(&w[0]), "class"))
+        .filter_map(|w| ident(Some(&w[1])))
+        .collect();
     let not_a_model = |word: &str| !models.contains(&word);
     let mut out: Vec<Token> = Vec::with_capacity(tokens.len() + 8);
     // Names `global` lines ask for: their first top-level assignment becomes a `var`.
@@ -974,7 +980,11 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
                 out.push(tok(TokenKind::LParen, line));
                 out.push(tok(TokenKind::RParen, line));
             }
-            TokenKind::Ident(w) if w == "__name__" && free("__name__") => {
+            TokenKind::Ident(w)
+                if w == "__name__"
+                    && free("__name__")
+                    && !(i > 0 && is(tokens.get(i - 1), &TokenKind::Dot)) =>
+            {
                 out.push(tok(
                     TokenKind::Str(vec![StrPart::Lit("__main__".into())]),
                     line,
@@ -1136,8 +1146,12 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
             // `raise ValueError("message")`: the message is what is raised.
             TokenKind::Ident(w)
                 if w == "raise"
-                    && at_start
-                    && ident(tokens.get(i + 1)).is_some_and(|n| is_error_type(n) && free(n)) =>
+                    && (at_start
+                        // `if n < 0: raise ValueError("x")`.
+                        || i > 0 && !inline && is(tokens.get(i - 1), &TokenKind::Colon))
+                    && ident(tokens.get(i + 1)).is_some_and(|n| {
+                        is_error_type(n) && free(n) && !(kinds && own_errors.contains(&n))
+                    }) =>
             {
                 out.push(t.clone());
                 let name = ident(tokens.get(i + 1)).unwrap_or_default();
@@ -1299,7 +1313,8 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
                         )
                         || matches!(tokens[at - 1].kind, TokenKind::Dot)
                 });
-                if known && end > i + 1 {
+                // Python has no comment of this kind (line 0: the library, written in it).
+                if (known || python || line == 0) && end > i + 1 {
                     out.push(t.clone());
                 } else {
                     // Drop the comment; brackets it seemed to close stay open for the
