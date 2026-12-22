@@ -1408,7 +1408,9 @@ fn count_in_loops(program: &mut Program) {
         *n += 1;
         let line = *line;
         if inner.0 == "zip" {
-            return Some(zip_loop(var, iter, body, line, *n, inner.1, index_name, item_name));
+            return Some(zip_loop(
+                var, iter, body, line, *n, inner.1, index_name, item_name,
+            ));
         }
         if inner.0.is_empty() {
             let pairs = inner.1.into_iter().next().unwrap_or(Expr::UnitLit(line));

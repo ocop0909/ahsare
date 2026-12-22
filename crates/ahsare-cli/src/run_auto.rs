@@ -471,6 +471,8 @@ fn build_into_cache(
         std::process::id(),
         if cfg!(windows) { "exe" } else { "bin" }
     ));
+    // Only `ahsare run` uses this program: built for a short build, as fast to run.
+    ahsare_lang::set_quick_native_build(true);
     let built = ahsare_lang::compile_general_native(&bundle.source, file_path, &temp);
     // What the C compiler leaves beside an executable built with debug information.
     for extra in ["bin.dSYM", "pdb", "ilk"] {

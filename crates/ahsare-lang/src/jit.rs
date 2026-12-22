@@ -1769,6 +1769,26 @@ struct Entry {
 }
 
 /// A fully compiled program, ready to run.
+/// Machine code was just written at `code..code + len` and made runnable: the processor's
+/// instruction cache must not keep what those bytes held before. Cranelift's JIT relies on
+/// `mprotect` for this on Apple's ARM processors, which the system does not promise
+/// (its icache support does nothing there); macOS's own call does it. Elsewhere Cranelift
+/// already does what is needed (Linux and Windows on ARM; x86 keeps its caches coherent).
+pub(crate) fn code_written(code: *const u8, len: usize) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        extern "C" {
+            fn sys_icache_invalidate(start: *mut std::ffi::c_void, len: usize);
+        }
+        if !code.is_null() && len > 0 {
+            // SAFETY: `code..code + len` is the function the JIT just finalized; the call
+            // only drops cached instructions for those addresses.
+            unsafe { sys_icache_invalidate(code as *mut std::ffi::c_void, len) };
+        }
+    }
+    let _ = (code, len);
+}
+
 struct Compiled<'p> {
     module: ManuallyDrop<JITModule>,
     init: FuncId,
@@ -1776,6 +1796,8 @@ struct Compiled<'p> {
     entry: Entry,
     sh: Shared<'p>,
     mem: Mem,
+    /// The size of each function's machine code, for [`code_written`].
+    sizes: Vec<(FuncId, usize)>,
 }
 
 fn signature(module: &JITModule, nparams: usize) -> Signature {
@@ -1863,6 +1885,7 @@ fn compile(prog: &Program) -> R<Compiled<'_>> {
         entry: Entry { named, first },
         sh,
         mem,
+        sizes: Vec::new(),
     };
     compiled.generate()?;
     Ok(compiled)
@@ -1878,7 +1901,11 @@ impl Compiled<'_> {
         }
         self.module
             .finalize_definitions()
-            .map_err(|e| Unsup(format!("finalizing machine code: {e}")))
+            .map_err(|e| Unsup(format!("finalizing machine code: {e}")))?;
+        for (id, len) in std::mem::take(&mut self.sizes) {
+            code_written(self.module.get_finalized_function(id), len);
+        }
+        Ok(())
     }
 
     fn define(
@@ -1976,6 +2003,8 @@ impl Compiled<'_> {
         self.module
             .define_function(id, cctx)
             .map_err(|e| Unsup(format!("code generation failed: {e}")))?;
+        let len = cctx.compiled_code().map_or(0, |c| c.code_buffer().len());
+        self.sizes.push((id, len));
         self.module.clear_context(cctx);
         Ok(())
     }
