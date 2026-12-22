@@ -68,7 +68,7 @@ A list asked for machine code after 4096 calls or about 32,000 passes of its loo
 
 Median of 15 interleaved runs, processor time in ms, before / after: `examples/showcase/showcase.ahs` 68.4 / 60.5, `loops/records` 18.8 / 17.0, `loops/bubble` 18.2 / 16.7, `loops/calls` 12.7 / 11.5, `fill/grid` 24.7 / 23.0, `fill/table` 38.0 / 36.0, `pyspeed/classloop` 16.1 / 14.9, `textmap/groups` 57.1 / 55.4; the other programs within 2%. A made-up worst case, sixty functions with a loop each, each function called a hundred times with 200 passes (20,000 passes each, so every one is now compiled), takes 33.8 ms against 29.1 (Python 53); with fewer passes per function (`stress`, `stress2`, `stress3` in the round's files) nothing changes.
 
-CHECKS6
+On the newest `main` (ceef409) the same rows read 70.7 / 62.7, 19.2 / 17.6, 19.8 / 18.0, 14.0 / 12.7, 26.4 / 24.9, 41.1 / 39.3, 16.3 / 15.3 and 60.6 / 57.0. Checked, old against new (only when machine code is asked for changes, so the output must not): 600 comprehension, 400 method, 600 text and map and 150 class programs, the repository's programs (again on ceef409), 3,708 edge programs, 2,000 random programs (seed 1873 differs in the byte count of an out-of-memory message, as before) and 14,928 programs at the limits: 0 different; machine code off against from the first pass on 3,706 edge, 400 list and 500 generated programs: 0 different; the machine-code tests of `ahsare-lang`.
 
 ## Next
 

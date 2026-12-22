@@ -894,9 +894,14 @@ pub(crate) fn compile(
         jit.clear_context(&mut module.cctx);
         return None;
     }
+    let len = module
+        .cctx
+        .compiled_code()
+        .map_or(0, |c| c.code_buffer().len());
     jit.clear_context(&mut module.cctx);
     jit.finalize_definitions().ok()?;
     let code = jit.get_finalized_function(id);
+    crate::jit::code_written(code, len);
     // SAFETY: the function was compiled with the signature `sig`, which is this type in
     // the host's calling convention.
     let func = unsafe {
