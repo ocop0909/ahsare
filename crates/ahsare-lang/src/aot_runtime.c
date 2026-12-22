@@ -3144,8 +3144,11 @@ AHS_FN void ahs_dd_mul(double xh, double xl, double yh, double yl, double *hi, d
 }
 
 AHS_FN double ahs_whole_power(double b, uint64_t n, int negative) {
-    double plain = ahs_plain_power(b, n), ah = 1.0, al = 0.0, sh = b, sl = 0.0, p, e;
+    double plain, ah = 1.0, al = 0.0, sh = b, sl = 0.0, p, e;
     volatile double q, r, t;
+    /* One multiplication is already correctly rounded: `x ** 2` needs no wider arithmetic. */
+    if (!negative && (n == 1 || n == 2)) return n == 2 ? b * b : b;
+    plain = ahs_plain_power(b, n);
     if (!(fabs(plain) >= 1e-280 && fabs(plain) <= 1e280))
         return negative ? ahs_plain_power(1.0 / b, n) : plain;
     while (n > 0) {
