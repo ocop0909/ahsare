@@ -5276,6 +5276,23 @@ impl AhsareInterpreter {
             }
             return self.par_map(&args, (depth, nest), false);
         }
+        // The internal helpers of `a, b = pair` and `for a, b in xs`, the most frequent calls
+        // of all, answered before the tables of named functions: a list of the right length,
+        // and a list walked as it is, are moved out of their places, not copied.
+        if argc >= 1 {
+            let quick = match (name, &slots[base]) {
+                (stdlib::UNPACK_FN, Value::List(items)) if argc == 2 => {
+                    matches!(&slots[base + 1], Value::Int(want) if items.len() as i64 == *want)
+                }
+                (stdlib::PAIRS_FN, Value::List(_)) => argc == 1,
+                _ => false,
+            };
+            if quick {
+                let v = std::mem::replace(&mut slots[base], Value::Unit);
+                clear(slots, base as Slot, (base + argc) as Slot);
+                return Ok(v);
+            }
+        }
         let res = self.try_eval_builtin(name, &slots[base..base + argc], info);
         clear(slots, base as Slot, (base + argc) as Slot);
         if let Some(val) = res? {
