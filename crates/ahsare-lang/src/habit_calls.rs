@@ -2141,49 +2141,100 @@ fn name_kinds(body: &mut [Stmt]) {
 
 /// The helper functions of [`PRELUDE`] named in `wanted`.
 fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
-    let mut all: Vec<FnDecl> = Vec::new();
     // The second text is read only by a program that asks for one of its helpers.
     let first = |name: &String| PRELUDE.contains(&format!("fn {name}("));
-    let sources: &[&str] = if wanted.iter().all(first) {
-        &[PRELUDE]
-    } else {
-        &[PRELUDE, PRELUDE_FILES]
-    };
-    for source in sources {
-        let mut tokens = crate::lexer::lex_plain(source)?;
-        // Line 0: a helper is not a line of the program, and a report shows none of its
-        // names.
-        for t in &mut tokens {
-            t.line = 0;
-        }
-        all.extend(crate::parser::parse_raw(&tokens)?.functions);
-    }
-    // A helper may call another: those come along.
+    let texts = if wanted.iter().all(first) { 1 } else { 2 };
+    let chunks = prelude_chunks();
+    // A helper may call another: those come along. Only the helpers asked for are read
+    // (each once per process), not the whole of both texts.
     let mut wanted = wanted.clone();
-    let needs: Vec<(String, HashSet<String>)> = all
-        .iter_mut()
-        .map(|f| (f.name.clone(), calls_of(&mut f.body)))
-        .collect();
+    let mut found: Vec<(usize, FnDecl)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     loop {
-        let before = wanted.len();
-        for (name, calls) in &needs {
-            if wanted.contains(name) {
-                wanted.extend(
-                    calls
-                        .iter()
-                        .filter(|c| c.starts_with("__py_") && !pyrt::is_builtin(c))
-                        .cloned(),
-                );
-            }
-        }
-        if wanted.len() == before {
+        let todo: Vec<String> = wanted
+            .iter()
+            .filter(|n| !seen.contains(*n))
+            .cloned()
+            .collect();
+        if todo.is_empty() {
             break;
         }
+        for name in todo {
+            seen.insert(name.clone());
+            let Some(&(at, text)) = chunks.get(name.as_str()) else {
+                continue;
+            };
+            if at.0 >= texts {
+                continue;
+            }
+            let (decl, calls) = prelude_fn(&name, text)?;
+            wanted.extend(
+                calls
+                    .into_iter()
+                    .filter(|c| c.starts_with("__py_") && !pyrt::is_builtin(c)),
+            );
+            found.push((at.0 << 32 | at.1, decl));
+        }
     }
-    Ok(all
-        .into_iter()
-        .filter(|f| wanted.contains(&f.name))
-        .collect())
+    // In the order the texts give them, as when both texts were read whole.
+    found.sort_by_key(|(at, _)| *at);
+    Ok(found.into_iter().map(|(_, f)| f).collect())
+}
+
+/// Each helper of the two prelude texts: which text (0 or 1), where in it, and its text.
+#[allow(clippy::type_complexity)]
+fn prelude_chunks() -> &'static HashMap<&'static str, ((usize, usize), &'static str)> {
+    static CHUNKS: std::sync::OnceLock<HashMap<&'static str, ((usize, usize), &'static str)>> =
+        std::sync::OnceLock::new();
+    CHUNKS.get_or_init(|| {
+        let mut out = HashMap::new();
+        for (which, text) in [PRELUDE, PRELUDE_FILES].into_iter().enumerate() {
+            // A helper starts at a line `fn name(` and runs to the next one.
+            let mut starts: Vec<usize> = Vec::new();
+            if text.starts_with("fn ") {
+                starts.push(0);
+            }
+            starts.extend(text.match_indices("\nfn ").map(|(at, _)| at + 1));
+            for (k, &at) in starts.iter().enumerate() {
+                let end = starts.get(k + 1).copied().unwrap_or(text.len());
+                let chunk = &text[at..end];
+                let name = chunk["fn ".len()..]
+                    .split(|c: char| c == '(' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("");
+                out.insert(name, ((which, at), chunk));
+            }
+        }
+        out
+    })
+}
+
+/// The helper `name` read from its text, and the names it calls; read once per process.
+fn prelude_fn(name: &str, text: &str) -> Result<(FnDecl, HashSet<String>), LangError> {
+    type Read = HashMap<String, (FnDecl, HashSet<String>)>;
+    static READ: std::sync::OnceLock<std::sync::Mutex<Read>> = std::sync::OnceLock::new();
+    let read = READ.get_or_init(Default::default);
+    if let Some(hit) = read.lock().ok().and_then(|m| m.get(name).cloned()) {
+        return Ok(hit);
+    }
+    let mut tokens = crate::lexer::lex_plain(text)?;
+    // Line 0: a helper is not a line of the program, and a report shows none of its names.
+    for t in &mut tokens {
+        t.line = 0;
+    }
+    let mut fns = crate::parser::parse_raw(&tokens)?.functions;
+    let Some(pos) = fns.iter().position(|f| f.name == name) else {
+        return Err(LangError::ParseError {
+            line: 0,
+            msg: format!("internal: helper `{name}` not read"),
+        });
+    };
+    let mut decl = fns.swap_remove(pos);
+    let calls = calls_of(&mut decl.body);
+    if let Ok(mut m) = read.lock() {
+        m.insert(name.to_string(), (decl.clone(), calls.clone()));
+    }
+    Ok((decl, calls))
 }
 
 /// `-1` as written: the literal or the negated `1`.
@@ -2570,4 +2621,111 @@ fn map_names(program: &Program) -> HashSet<String> {
     }
     maps.retain(|m| !other.contains(m));
     maps
+}
+
+#[cfg(test)]
+mod prelude_tests {
+    use super::*;
+
+    /// The helpers as they were found before: both texts read whole, then the wanted ones
+    /// and those they call kept.
+    fn whole(wanted: &BTreeSet<String>) -> Vec<FnDecl> {
+        let first = |name: &String| PRELUDE.contains(&format!("fn {name}("));
+        let sources: &[&str] = if wanted.iter().all(first) {
+            &[PRELUDE]
+        } else {
+            &[PRELUDE, PRELUDE_FILES]
+        };
+        let mut all: Vec<FnDecl> = Vec::new();
+        for source in sources {
+            let mut tokens = crate::lexer::lex_plain(source).unwrap();
+            for t in &mut tokens {
+                t.line = 0;
+            }
+            all.extend(crate::parser::parse_raw(&tokens).unwrap().functions);
+        }
+        let mut wanted = wanted.clone();
+        let needs: Vec<(String, HashSet<String>)> = all
+            .iter_mut()
+            .map(|f| (f.name.clone(), calls_of(&mut f.body)))
+            .collect();
+        loop {
+            let before = wanted.len();
+            for (name, calls) in &needs {
+                if wanted.contains(name) {
+                    wanted.extend(
+                        calls
+                            .iter()
+                            .filter(|c| c.starts_with("__py_") && !pyrt::is_builtin(c))
+                            .cloned(),
+                    );
+                }
+            }
+            if wanted.len() == before {
+                break;
+            }
+        }
+        all.into_iter()
+            .filter(|f| wanted.contains(&f.name))
+            .collect()
+    }
+
+    /// The helpers as text, with the parser's hidden names (`__for_item_7`) numbered in the
+    /// order they first appear: reading one helper alone numbers them from 1, and they are
+    /// names inside the helper only.
+    fn shown(fns: &[FnDecl]) -> String {
+        let text = format!("{fns:?}");
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("\"__") {
+            out.push_str(&rest[..at + 1]);
+            let tail = &rest[at + 1..];
+            let end = tail.find('"').unwrap_or(tail.len());
+            let name = &tail[..end];
+            let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            if digits > 0 && name[..name.len() - digits].ends_with('_') {
+                let n = seen.len() + 1;
+                let k = *seen.entry(name.to_string()).or_insert(n);
+                out.push_str(&format!("{}{k}", &name[..name.len() - digits]));
+            } else {
+                out.push_str(name);
+            }
+            rest = &tail[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn each_helper_read_alone_is_the_helper_read_with_the_whole_text() {
+        let names: Vec<String> = prelude_chunks().keys().map(|n| n.to_string()).collect();
+        assert!(names.len() > 60, "{}", names.len());
+        for name in &names {
+            let wanted: BTreeSet<String> = [name.clone()].into_iter().collect();
+            let (alone, read) = (prelude(&wanted).unwrap(), whole(&wanted));
+            assert_eq!(alone.len(), read.len(), "{name}");
+            for (a, b) in alone.iter().zip(&read) {
+                assert_eq!(
+                    shown(std::slice::from_ref(a)),
+                    shown(std::slice::from_ref(b)),
+                    "{name}"
+                );
+            }
+        }
+        // Several at once, from both texts, and a name that is no helper.
+        let mut all: BTreeSet<String> = names.iter().cloned().collect();
+        all.insert("__py_no_such_helper".into());
+        let names_of = |fns: &[FnDecl]| fns.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let read = whole(&all);
+        assert_eq!(names_of(&prelude(&all).unwrap()), names_of(&read));
+        // Read twice: the second time from what the process kept.
+        let again = prelude(&all).unwrap();
+        for (a, b) in again.iter().zip(&read) {
+            assert_eq!(
+                shown(std::slice::from_ref(a)),
+                shown(std::slice::from_ref(b))
+            );
+        }
+    }
 }
