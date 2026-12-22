@@ -83,3 +83,14 @@ fn appending_to_a_file_keeps_what_was_there() {
     assert_same_run(&python(&src));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn many_number_tuple_and_text_keys_with_removals_match_the_interpreter() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    // Long keys take the eight-bytes-a-step hash, short ones the byte-by-byte one; enough
+    // entries for the table to be built again several times, and removals in between.
+    let src = "m = {}\nfor i in range(3000):\n    m[(i * 7919) % 10007] = i\n    m[(i, i % 7)] = i\n    m[str(i)] = i\n    m[\"key-number-\" + str(i)] = i\nfor i in range(0, 3000, 3):\n    del m[(i * 7919) % 10007]\n    m.pop((i, i % 7))\n    if i % 2 == 0:\n        del m[\"key-number-\" + str(i)]\ns = 0\nfor i in range(3000):\n    s += m.get((i * 7919) % 10007, 0) + m.get((i, i % 7), 0) + m.get(\"key-number-\" + str(i), 0)\nprint(len(m), s)\nst = set()\nfor i in range(5000):\n    st.add(-i * 31)\n    st.add(float(i) + 0.5)\nprint(len(st), (-31 * 500) in st, 7.5 in st, 7.25 in st)\n";
+    assert_same_run(&python(src));
+}
