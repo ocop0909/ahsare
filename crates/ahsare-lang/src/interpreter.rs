@@ -891,12 +891,17 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
         }
         Value::Map(map) => {
             let key = extract_map_key(index)?;
-            map.get(&key).cloned().ok_or_else(|| {
-                LangError::RuntimeError(format!(
-                    "Key {} not found in map",
-                    crate::map_keys::shown(&key)
-                ))
-            })
+            match map.get(&key) {
+                Some(v) => Ok(v.clone()),
+                // `m[1]`, `m["name"]` of a match of `re` is its group.
+                None => crate::pyre::group_at(map, &crate::map_keys::value_of(&key))
+                    .unwrap_or_else(|| {
+                        Err(LangError::RuntimeError(format!(
+                            "Key {} not found in map",
+                            crate::map_keys::shown(&key)
+                        )))
+                    }),
+            }
         }
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot index into a secret value".into(),

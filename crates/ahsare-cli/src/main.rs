@@ -35,8 +35,78 @@ fn main() {
     }
 }
 
+/// `ahsare -c "..."`, `ahsare -`, `ahsare py ..` and `ahsare file.py`, written as the `run`
+/// command they are. A program that is no file is kept for `run` to find under its name.
+fn with_inline_program(mut args: Vec<String>) -> Vec<String> {
+    let Some(first) = args.get(1).cloned() else {
+        return args;
+    };
+    let python = first == "py";
+    if python {
+        args.remove(1);
+        if args.len() < 2 {
+            args.push("-".into());
+        }
+    } else if first == "run" {
+        // `ahsare run - ..`, `ahsare run -c ".." ..`.
+        if args.get(2).is_some_and(|a| a == "-" || a == "-c") {
+            args.remove(1);
+        } else {
+            return args;
+        }
+    }
+    let (name, text, used) = match args[1].as_str() {
+        "-c" => {
+            let Some(text) = args.get(2).cloned() else {
+                eprintln!("Error: '-c' needs a program: ahsare -c \"print(1 + 1)\"");
+                std::process::exit(1);
+            };
+            ("-c", text, 2)
+        }
+        "-" => {
+            let mut text = String::new();
+            if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                eprintln!("Error: the program on standard input cannot be read: {e}");
+                std::process::exit(1);
+            }
+            ("<stdin>", text, 1)
+        }
+        file => {
+            let path = std::path::Path::new(file);
+            let program = path
+                .extension()
+                .is_some_and(|e| e == "ahs" || e.eq_ignore_ascii_case("py"));
+            if !(python || program && path.is_file()) {
+                return args;
+            }
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) if python => text,
+                // Not named `.py`: the file itself, with `run` reading and reporting it.
+                _ => {
+                    let rest = args.split_off(2);
+                    args.insert(1, "run".into());
+                    args.push("--".into());
+                    args.extend(rest);
+                    return args;
+                }
+            };
+            commands::set_inline_program(file, text, true);
+            let rest = args.split_off(2);
+            args.insert(1, "run".into());
+            args.push("--".into());
+            args.extend(rest);
+            return args;
+        }
+    };
+    commands::set_inline_program(name, text, python);
+    let rest = args.split_off(1 + used);
+    let mut out = vec![args[0].clone(), "run".into(), name.into(), "--".into()];
+    out.extend(rest);
+    out
+}
+
 fn cli_main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = with_inline_program(std::env::args().collect());
 
     if args.len() < 2 {
         commands::print_help();

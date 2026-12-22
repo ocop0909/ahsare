@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V65.md: the helpers of `a, b = pair` and `for a, b in xs` answer
+//! Tests for docs/DESIGN_V66.md: the helpers of `a, b = pair` and `for a, b in xs` answer
 //! before the tables of named functions, with the same results and errors.
 
 use super::*;

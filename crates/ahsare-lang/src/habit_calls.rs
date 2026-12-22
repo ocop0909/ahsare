@@ -298,6 +298,8 @@ fn __py_kind(err, table):
         return "ZeroDivisionError"
     if t.contains("out of bounds") or t.contains("from an empty list"):
         return "IndexError"
+    if t.contains("JSON decoding failed"):
+        return "JSONDecodeError"
     if t.contains("not found in map"):
         return "KeyError"
     if t.contains("Maximum call depth"):
@@ -387,6 +389,15 @@ fn __py_message(err, table):
         return "[Errno 2] No such file or directory: '" + t.split("`")[1] + "'"
     return t
 "#;
+
+/// A call of an operation of the library on values alone (`pysys.rs`).
+pub(crate) fn library_call(op: &str, args: Vec<Expr>, line: usize) -> Expr {
+    call(
+        crate::pysys::LIB_FN,
+        vec![Expr::StrLit(op.into(), line), Expr::ListLit(args, line)],
+        line,
+    )
+}
 
 pub(crate) fn named(name: String, value: Expr, line: usize) -> Expr {
     Expr::Call {
@@ -689,6 +700,8 @@ impl Rewriter<'_> {
                 },
                 line,
             },
+            // `key=operator.itemgetter(1)`: a call that gives the function.
+            Expr::Call { .. } => call(habit_lift::APPLY, vec![f.clone(), element], line),
             _ => {
                 return parse_error(
                     line,
@@ -1265,6 +1278,35 @@ impl Rewriter<'_> {
             ("readlines", []) => helper("__py_flines", &[]),
             ("write", [text]) => helper(FWRITE_FN, &[text]),
             ("close" | "flush", []) => helper("__py_fclose", &[]),
+            // Bytes are kept as the text they hold (docs/DESIGN_V64.md).
+            ("encode" | "decode", _) => Some(target.clone()),
+            ("title", []) => helper("__py_title", &[]),
+            ("swapcase", []) => helper("__py_swapcase", &[]),
+            ("casefold", []) => Some(Expr::MethodCall {
+                target: Box::new(target.clone()),
+                method: "lower".into(),
+                args: Vec::new(),
+                line,
+            }),
+            ("partition", [sep]) => helper("__py_partition", &[sep]),
+            ("rpartition", [sep]) => helper("__py_rpartition", &[sep]),
+            ("rsplit", [sep, n]) => helper("__py_rsplit", &[sep, n]),
+            ("rsplit", [sep]) => Some(Expr::MethodCall {
+                target: Box::new(target.clone()),
+                method: "split".into(),
+                args: vec![sep.clone()],
+                line,
+            }),
+            ("removeprefix", [p]) => helper("__py_removeprefix", &[p]),
+            ("removesuffix", [p]) => helper("__py_removesuffix", &[p]),
+            ("expandtabs", []) => helper("__py_expandtabs", &[&Expr::IntLit(8, line)]),
+            ("expandtabs", [n]) => helper("__py_expandtabs", &[n]),
+            ("issubset", [o]) => helper("__py_issubset", &[o]),
+            ("issuperset", [o]) => {
+                Some(call("__py_issubset", vec![o.clone(), target.clone()], line))
+            }
+            ("isdisjoint", [o]) => helper("__py_isdisjoint", &[o]),
+            ("symmetric_difference", [o]) => helper("__py_symdiff", &[o]),
             ("splitlines", []) => helper("__py_splitlines", &[]),
             ("add", [v]) => match target {
                 // `groups.setdefault(key, set()).add(v)`.
@@ -1350,6 +1392,13 @@ impl Rewriter<'_> {
                 }
             };
             match e {
+                Expr::Call { name, args, .. }
+                    if name == pyrt::REPR_FN
+                        && args.len() == 1
+                        && self.classes.methods.contains_key("__repr__") =>
+                {
+                    *name = "__py_reprd".into();
+                }
                 Expr::Call { name, args, line }
                     if (name == "str" || name == pyrt::STR_FN)
                         && args.len() == 1
@@ -1467,7 +1516,13 @@ impl Rewriter<'_> {
                         })
                     }
                     ("filter", [f, list]) if named.is_empty() => {
-                        let (applied, x) = self.applied(f, line)?;
+                        // `filter(None, xs)`: what is not empty.
+                        let (applied, x) = if matches!(f, Expr::UnitLit(_)) {
+                            let x = self.fresh();
+                            (var(&x, line), x)
+                        } else {
+                            self.applied(f, line)?
+                        };
                         Some(Expr::ListComp {
                             item: Box::new(var(&x, line)),
                             vars: vec![x],
@@ -1475,6 +1530,10 @@ impl Rewriter<'_> {
                             cond: Some(Box::new(applied)),
                             line,
                         })
+                    }
+                    // `vars(args)`: what `parse_args` gives is a map; an object is its fields.
+                    ("asdict" | "vars", [v]) if named.is_empty() => {
+                        Some(library_call("asdict", vec![v.clone()], line))
                     }
                     ("range", [end]) if named.is_empty() => Some(Expr::Range {
                         start: Box::new(Expr::IntLit(0, line)),
@@ -1529,6 +1588,39 @@ impl Rewriter<'_> {
                             .collect(),
                         line,
                     )),
+                    // `json.dumps(x, indent=2, sort_keys=True)`: as Python writes it.
+                    ("json_encode", [v]) if !named.is_empty() && only(&JSON_NAMES) => {
+                        Some(json_text(v, &get, line))
+                    }
+                    // `format(x, ",.2f")`.
+                    ("format", [v, spec]) if named.is_empty() => {
+                        Some(library_call("fmt", vec![v.clone(), spec.clone()], line))
+                    }
+                    ("iter", [v]) if named.is_empty() => Some(call(LIST_FN, vec![v.clone()], line)),
+                    ("next", [v]) if named.is_empty() => {
+                        Some(call("__py_next", vec![v.clone()], line))
+                    }
+                    ("next", [v, d]) if named.is_empty() => {
+                        Some(call("__py_next_or", vec![v.clone(), d.clone()], line))
+                    }
+                    ("hex", [v]) if named.is_empty() => Some(library_call(
+                        "fmt",
+                        vec![v.clone(), Expr::StrLit("#x".into(), line)],
+                        line,
+                    )),
+                    ("oct", [v]) if named.is_empty() => Some(library_call(
+                        "fmt",
+                        vec![v.clone(), Expr::StrLit("#o".into(), line)],
+                        line,
+                    )),
+                    ("bin", [v]) if named.is_empty() => Some(library_call(
+                        "fmt",
+                        vec![v.clone(), Expr::StrLit("#b".into(), line)],
+                        line,
+                    )),
+                    ("int", [v, base]) if named.is_empty() => {
+                        Some(library_call("int", vec![v.clone(), base.clone()], line))
+                    }
                     // Files, the command line and standard input (docs/DESIGN_V22.md).
                     ("open", [path]) if only(&["mode", "encoding", "newline", "errors"]) => {
                         let mode = get("mode")
@@ -1579,7 +1671,14 @@ impl Rewriter<'_> {
                         vec![call("__py_fread", vec![file.clone()], line)],
                         line,
                     )),
-                    (JSON_DUMP, [value, file]) if only(&["ensure_ascii"]) => Some(call(
+                    (JSON_DUMP, [value, file]) if !named.is_empty() && only(&JSON_NAMES) => {
+                        Some(call(
+                            FWRITE_FN,
+                            vec![file.clone(), json_text(value, &get, line)],
+                            line,
+                        ))
+                    }
+                    (JSON_DUMP, [value, file]) if named.is_empty() => Some(call(
                         FWRITE_FN,
                         vec![file.clone(), call("json_encode", vec![value.clone()], line)],
                         line,
@@ -1735,6 +1834,10 @@ impl Rewriter<'_> {
                 right,
                 line,
             } if matches!(**left, Expr::StrLit(..)) => {
+                if matches!(&**left, Expr::StrLit(f, _) if crate::pyfmt::wide_percent(f)) {
+                    *e = library_call("percent", vec![(**left).clone(), (**right).clone()], *line);
+                    return Ok(());
+                }
                 *e = call(
                     "__py_percent",
                     vec![(**left).clone(), (**right).clone()],
@@ -1745,6 +1848,32 @@ impl Rewriter<'_> {
             _ => Ok(()),
         }
     }
+}
+
+/// The named arguments of `json.dumps` that are read; `default=str` is what the library's
+/// paths and dates are already.
+const JSON_NAMES: [&str; 5] = [
+    "indent",
+    "sort_keys",
+    "ensure_ascii",
+    "separators",
+    "default",
+];
+
+/// `json.dumps(v, ..)` with named arguments.
+fn json_text<'a>(v: &Expr, get: &dyn Fn(&str) -> Option<&'a Expr>, line: usize) -> Expr {
+    let of = |key: &str| get(key).cloned().unwrap_or(Expr::UnitLit(line));
+    library_call(
+        "json",
+        vec![
+            v.clone(),
+            of("indent"),
+            of("sort_keys"),
+            of("ensure_ascii"),
+            of("separators"),
+        ],
+        line,
+    )
 }
 
 /// Whether the program calls `re`: the token pass wrote its functions as `__py_re_..`.
@@ -1864,6 +1993,11 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
         if let Expr::Call { name, args, .. } = value {
             if classes.errors.contains(name.as_str()) {
                 let kind = Expr::StrLit(name.clone(), *line);
+                if let Some(function) = classes.error_functions.get(name.as_str()) {
+                    let message = call(function, std::mem::take(args), *line);
+                    *value = call("__py_raised", vec![kind, message], *line);
+                    return;
+                }
                 *value = match args.first() {
                     Some(message) => Expr::Call {
                         name: "__py_raised".into(),
@@ -1890,6 +2024,10 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
         }
     });
     if !bound.is_empty() {
+        for f in &mut program.functions {
+            name_kinds(&mut f.body);
+        }
+        name_kinds(&mut program.top_stmts);
         crate::desugar::walk_program_exprs(program, &mut |e| {
             let Expr::FieldAccess {
                 target,
@@ -1908,8 +2046,20 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
             let held = Expr::Var(name.clone(), *line);
             match field.as_str() {
                 "args" => *e = Expr::ListLit(vec![held], *line),
-                "msg" | "message" | "reason" | "detail" | "text" | "error" => *e = held,
-                _ => {}
+                "msg" | "message" | "reason" | "detail" | "text" | "error" => {
+                    *e = library_call(
+                        "kept_or",
+                        vec![held, Expr::StrLit(field.clone(), *line)],
+                        *line,
+                    )
+                }
+                _ => {
+                    *e = library_call(
+                        "kept",
+                        vec![held, Expr::StrLit(field.clone(), *line)],
+                        *line,
+                    )
+                }
             }
         });
     }
@@ -1920,7 +2070,7 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
         if let Expr::Call { name, args, line } = e {
             let at = match name.as_str() {
                 "__py_caught" => 2,
-                "__py_message" => 1,
+                "__py_message" | "__py_kind" => 1,
                 _ => return,
             };
             if let Some(slot) = args.get_mut(at) {
@@ -1928,6 +2078,65 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
             }
         }
     });
+}
+
+/// `type(e).__name__` and `repr(e)` in the handler that took `e`: the kind of the error,
+/// which its text alone no longer says.
+fn name_kinds(body: &mut [Stmt]) {
+    let mut at = 0;
+    while at < body.len() {
+        let taken = match &body[at] {
+            Stmt::Assign {
+                name,
+                value: Expr::Call {
+                    name: called, args, ..
+                },
+                ..
+            } if called == "__py_message" && args.len() == 2 => Some((name.clone(), args.clone())),
+            _ => None,
+        };
+        if let Some((held, args)) = taken {
+            crate::desugar::walk_stmts(&mut body[at + 1..], &mut |e| {
+                let line = match e {
+                    Expr::FieldAccess { line, .. } | Expr::Call { line, .. } => *line,
+                    _ => return,
+                };
+                let of_held = |e: &Expr, f: &str| {
+                    matches!(e, Expr::Call { name, args, .. } if name == f
+                        && matches!(args.as_slice(), [Expr::Var(n, _)] if *n == held))
+                };
+                let kind = || call("__py_kind", args.clone(), line);
+                if matches!(e, Expr::FieldAccess { target, field, .. }
+                    if field == "__name__" && of_held(target, "type"))
+                {
+                    *e = kind();
+                } else if of_held(e, "repr") {
+                    *e = call(
+                        "__py_error_repr",
+                        vec![kind(), Expr::Var(held.clone(), line)],
+                        line,
+                    );
+                }
+            });
+        }
+        match &mut body[at] {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                name_kinds(then_body);
+                name_kinds(else_body);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => name_kinds(body),
+            Stmt::Try { body, handler, .. } => {
+                name_kinds(body);
+                name_kinds(handler);
+            }
+            _ => {}
+        }
+        at += 1;
+    }
 }
 
 /// The helper functions of [`PRELUDE`] named in `wanted`.
@@ -2007,6 +2216,11 @@ pub(crate) fn finish(
     if kinds {
         error_kinds(program, &classes);
     }
+    if python {
+        crate::habit_ops::split_chains(program, &classes);
+        crate::habit_ops::type_names(program, &classes);
+    }
+    crate::habit_ops::operators(program, &classes)?;
     {
         // A class or function of the program's own called `Counter` stays its own.
         let mut own: std::collections::BTreeSet<String> =
@@ -2021,6 +2235,24 @@ pub(crate) fn finish(
     }
     if python {
         crate::habit_py::python_rules(program);
+        // Records are shown with their fields as their class declares them.
+        for (class, fields) in classes.orders.iter().rev() {
+            if fields.len() < 2 || class.starts_with("__") || fields.is_sorted() {
+                continue;
+            }
+            let names = fields.iter().map(|f| Expr::StrLit(f.clone(), 0)).collect();
+            program.top_stmts.insert(
+                0,
+                Stmt::Expr {
+                    expr: library_call(
+                        "order",
+                        vec![Expr::StrLit(class.clone(), 0), Expr::ListLit(names, 0)],
+                        0,
+                    ),
+                    line: 0,
+                },
+            );
+        }
     }
     let sigs: &[Signature] = sigs;
     let mut user: HashMap<&str, &Signature> = HashMap::new();
@@ -2053,7 +2285,13 @@ pub(crate) fn finish(
     }
     if rewriter.shown {
         rewriter.shown = false;
-        program.functions.push(habit_lift::shown_function(&classes));
+        let nested = python && classes.methods.contains_key("__repr__");
+        program
+            .functions
+            .push(habit_lift::shown_function(&classes, nested));
+        if nested {
+            crate::habit_ops::nested_reprs(program, &classes)?;
+        }
     }
     if !classes.parents.is_empty() && !python {
         habit_lift::write_back_loops(program);

@@ -22,6 +22,7 @@ mod habit_calls;
 mod habit_dict;
 mod habit_lift;
 mod habit_loopvar;
+mod habit_ops;
 mod habit_py;
 mod habit_set;
 mod habits;
@@ -46,8 +47,11 @@ mod prove;
 mod prove_faults;
 mod prove_report;
 mod prove_solver;
+mod pyfmt;
+mod pylib;
 mod pyre;
 mod pyrt;
+mod pysys;
 mod repair;
 mod resolve;
 mod run;
@@ -105,7 +109,9 @@ pub use jit::{jit_run, JitOutcome, JitRun};
 pub use json_numbers::to_text as json_text;
 pub use lexer::{has_python_rules, source_for_path, PYTHON_RULES_LINE};
 pub use lookahead::{set_tool_lookahead, ToolAheadHost, ANSWER_KEY};
-pub use modules::{bundle_from, load_bundle, ModuleError, SourceBundle, MAX_MODULES};
+pub use modules::{
+    bundle_from, load_bundle, load_bundle_text, ModuleError, SourceBundle, MAX_MODULES,
+};
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
 pub use pyrt::set_program_args;
 pub use run::{run_source, set_run_ends_process, ProgramRun};
@@ -216,6 +222,8 @@ mod v62_tests;
 #[cfg(test)]
 mod v63_tests;
 #[cfg(test)]
-mod v65_tests;
+mod v64_tests;
+#[cfg(test)]
+mod v66_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_tests;

@@ -350,7 +350,14 @@ fn hoist_keys(s: &mut Stmt, kinds: &Kinds, line: usize) -> Vec<Stmt> {
             index,
             op: Some(_),
             ..
-        } if wanted(target, index) => take(index, &mut out),
+        } if wanted(target, index)
+            || (place_of(target).is_some_and(|p| kinds.counters.contains(&p))
+                && !steady(index)
+                && steady(target)
+                && !has_comprehension(index)) =>
+        {
+            take(index, &mut out)
+        }
         Stmt::IndexAssign { target, .. } | Stmt::FieldAssign { target, .. } => {
             if let Expr::Index {
                 target: t,

@@ -40,6 +40,12 @@ pub fn print_help() {
         env!("CARGO_PKG_VERSION")
     );
     println!("Usage:");
+    println!(
+        "  ahsare -c \"<program>\" [arguments]        Run a program given on the command line"
+    );
+    println!("  ahsare - [arguments]                     Run the program on standard input (`ahsare - <<'EOF'`)");
+    println!("  ahsare py [-c \"<program>\" | - | <file>] [arguments]\n                                           The same by Python's rules, as `python3` is called:\n                                           `7 / 2` is 3.5, `print` writes `True` and `['a']`");
+    println!("  ahsare <file.ahs|file.py> [arguments]    The same as `ahsare run <file>`");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
     println!("  ahsare run <file.ahs> [arguments] [-- arguments]\n                                           What follows the file is the program's own command line\n                                           (`sys.argv`); its standard input is `input()` and `sys.stdin`");
     println!(
@@ -152,8 +158,26 @@ fn read_source_file(file_path: &str) -> Result<String> {
     ))
 }
 
+/// A program that is no file: the name it goes by (`-c`, `<stdin>`) and its text.
+static INLINE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// Gives [`load_program`] the text of `ahsare -c "..."` or of standard input. With `python`
+/// it is read by Python's rules, as a file named `.py` is.
+pub(crate) fn set_inline_program(name: &str, text: String, python: bool) {
+    let text = if python {
+        ahsare_lang::source_for_path(Path::new("inline.py"), text)
+    } else {
+        text
+    };
+    let _ = INLINE.set((name.to_string(), text));
+}
+
 /// Loads a program file together with the modules it imports (`import "x.ahs"`).
 pub(crate) fn load_program(file_path: &str) -> Result<SourceBundle> {
+    if let Some((_, text)) = INLINE.get().filter(|(name, _)| name == file_path) {
+        return ahsare_lang::load_bundle_text(file_path, text.clone())
+            .map_err(|e| CliError::Diagnostic(e.format_diagnostic()));
+    }
     let path = Path::new(file_path);
     if !path.exists() {
         return Err(CliError::FileNotFound(file_path.to_string()));

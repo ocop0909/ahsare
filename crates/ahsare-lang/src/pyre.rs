@@ -1462,6 +1462,18 @@ fn group_index(d: &crate::Dict, spans: &[(i64, i64)], g: &Value) -> Result<usize
 
 /// A match's `group`, `groups`, `groupdict`, `start`, `end`, `span`; `args` is the list of
 /// the arguments the method was given.
+/// `m[1]`, `m["name"]`: the group of a match, or `None` when the map is no match.
+#[cold]
+pub(crate) fn group_at(
+    map: &std::sync::Arc<crate::dict::Dict>,
+    index: &Value,
+) -> Option<Result<Value, LangError>> {
+    let m = Value::Map(map.clone());
+    as_match(&m).ok()?;
+    let group = Value::Str("group".into());
+    Some(match_method(&m, &group, &Value::list(vec![index.clone()])))
+}
+
 pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Value, LangError> {
     let (d, spans) = as_match(m)?;
     let text: Vec<char> = match d.get("string") {

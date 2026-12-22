@@ -25,6 +25,10 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         tokens
     };
     // Spellings of other languages are read as Ahsare first (docs/DESIGN_V21.md).
+    // Python's modules, `yield` and `with` over a class (docs/DESIGN_V64.md).
+    let _reading = crate::pylib::begin();
+    let spliced = crate::pylib::splice(tokens)?;
+    let tokens = spliced.as_deref().unwrap_or(tokens);
     let written = tokens;
     let tokens = &crate::habits::normalize_with(tokens, false, python)[..];
     let mut parser = Parser {
@@ -2129,6 +2133,8 @@ impl<'a> Parser<'a> {
             methods: Vec::new(),
             fields: Vec::new(),
             dataclass,
+            properties: Vec::new(),
+            statics: Vec::new(),
             line,
         };
         if !matches!(self.peek_kind(), TokenKind::Newline) {
@@ -2150,10 +2156,38 @@ impl<'a> Parser<'a> {
                     class.methods.push((decl, sig));
                 }
                 TokenKind::At => {
-                    return Err(LangError::ParseError {
-                        line: at,
-                        msg: "A decorator inside a class (`@property`, `@staticmethod`) is not there: write a method that takes `self`, or a plain function outside the class".into(),
-                    });
+                    self.advance();
+                    let mut word = self.expect_ident("the decorator")?;
+                    while matches!(self.peek_kind(), TokenKind::Dot) {
+                        self.advance();
+                        word = self.expect_ident("the decorator")?;
+                    }
+                    self.consume_newline_or_eof()?;
+                    self.skip_newlines();
+                    if !matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn)) {
+                        return Err(LangError::ParseError {
+                            line: at,
+                            msg: format!("`@{word}` in a class stands right above a method"),
+                        });
+                    }
+                    let decl = self.parse_fn_decl()?;
+                    let sig = self.sigs.pop();
+                    match word.as_str() {
+                        // `@cached_property` works its value out again: the same value.
+                        "property" | "cached_property" => {
+                            class.properties.push(decl.name.clone());
+                            class.methods.push((decl, sig));
+                        }
+                        "abstractmethod" => class.methods.push((decl, sig)),
+                        "staticmethod" => class.statics.push((decl, sig, false)),
+                        "classmethod" => class.statics.push((decl, sig, true)),
+                        _ => {
+                            return Err(LangError::ParseError {
+                                line: at,
+                                msg: format!("The decorator `@{word}` inside a class is not there: `@property`, `@staticmethod` and `@classmethod` are"),
+                            })
+                        }
+                    }
                 }
                 TokenKind::Ident(word) if word == "pass" => {
                     self.advance();
@@ -2233,7 +2267,8 @@ impl<'a> Parser<'a> {
                 TokenKind::Newline | TokenKind::Eof if depth == 0 => break,
                 _ => {}
             }
-            last_colon = matches!(t.kind, TokenKind::Colon);
+            // `with open(p) as f: f.write(x)`: the block on the line itself.
+            last_colon |= depth == 0 && matches!(t.kind, TokenKind::Colon);
             k += 1;
         }
         last_colon
@@ -2321,12 +2356,20 @@ impl<'a> Parser<'a> {
             };
             out.push(InterpPart::Expr(match format {
                 Some(format) => {
-                    let format = format.strip_suffix('d').unwrap_or(format);
-                    if !format.contains('{') && !format.is_empty() {
+                    let wide = self.wider_format(format);
+                    let format = if wide {
+                        format
+                    } else {
+                        format.strip_suffix('d').unwrap_or(format)
+                    };
+                    if !format.contains('{') && !format.is_empty() && !wide {
                         crate::stdlib::parse_format(format).map_err(&bad)?;
                     }
                     if format.is_empty() {
                         value
+                    } else if wide {
+                        let spec = self.format_expr(format, line)?;
+                        crate::habit_calls::library_call("fmt", vec![value, spec], line)
                     } else {
                         Expr::Call {
                             name: crate::stdlib::FMT_FN.to_string(),
@@ -4442,6 +4485,9 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LBracket => {
                 let mut items = Vec::new();
+                if matches!(self.peek_kind(), TokenKind::Star) {
+                    return self.parse_list_spread(items, line);
+                }
                 if !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
                     let first = self.parse_expr()?;
                     if matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
@@ -4459,6 +4505,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                    if matches!(self.peek_kind(), TokenKind::Star) {
+                        return self.parse_list_spread(items, line);
+                    }
                     items.push(self.parse_expr()?);
                     if matches!(self.peek_kind(), TokenKind::Comma) {
                         self.advance();
@@ -4495,12 +4544,63 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `[*xs, 1, *ys]`: the rest of a list from its first `*`, read as the lists joined.
+    #[inline(never)]
+    fn parse_list_spread(&mut self, mut items: Vec<Expr>, line: usize) -> Result<Expr, LangError> {
+        while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+            if matches!(self.peek_kind(), TokenKind::Star) {
+                self.advance();
+                let list = self.parse_expr()?;
+                items.push(crate::habit_calls::spread(list, false, line));
+            } else {
+                items.push(self.parse_expr()?);
+            }
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect_kind(&TokenKind::RBracket, "]")?;
+        // One list alone is copied: `[*xs]` is a list of its own.
+        if items.len() == 1 {
+            items.push(crate::habit_calls::spread(
+                Expr::ListLit(Vec::new(), line),
+                false,
+                line,
+            ));
+        }
+        Ok(crate::habit_calls::gather(items, line).0)
+    }
+
     /// `{..}` after its brace: a map, a set or a comprehension of either. Kept out of
     /// `parse_primary`, whose frame every nested bracket pays for.
     #[inline(never)]
     fn parse_brace(&mut self, line: usize) -> Result<Expr, LangError> {
         let mut entries = Vec::new();
+        // `{**base, "k": v}`: what stands before it is put under what follows.
+        let mut under: Option<Expr> = None;
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if matches!(self.peek_kind(), TokenKind::StarStar) {
+                self.advance();
+                let more = self.parse_expr()?;
+                let mut pieces = Vec::new();
+                pieces.extend(under.take());
+                if !entries.is_empty() || pieces.is_empty() {
+                    pieces.push(Expr::MapLit(std::mem::take(&mut entries), line));
+                }
+                pieces.push(more);
+                under = pieces.into_iter().reduce(|a, b| Expr::Call {
+                    name: crate::pyrt::BOR_FN.to_string(),
+                    args: vec![a, b],
+                    line,
+                });
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
             let key = self.parse_expr()?;
             if entries.is_empty()
                 && matches!(
@@ -4523,6 +4623,16 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect_kind(&TokenKind::RBrace, "}")?;
+        if let Some(under) = under {
+            if entries.is_empty() {
+                return Ok(under);
+            }
+            return Ok(Expr::Call {
+                name: crate::pyrt::BOR_FN.to_string(),
+                args: vec![under, Expr::MapLit(entries, line)],
+                line,
+            });
+        }
         Ok(Expr::MapLit(entries, line))
     }
 
@@ -4581,6 +4691,27 @@ impl<'a> Parser<'a> {
                     }
                     // `{value:format}`: the format becomes the second argument of a call.
                     let (src, format) = split_format(&src);
+                    // `{total=}`: the text before the value too.
+                    let mut quoted = false;
+                    let src = match src.trim_end().strip_suffix('=') {
+                        Some(before) if self.python && !before.ends_with(['=', '!', '<', '>']) => {
+                            interp_parts.push(InterpPart::Lit(src.to_string()));
+                            quoted = format.is_none();
+                            before
+                        }
+                        _ => src,
+                    };
+                    // `{name!r}`.
+                    let src = match src.trim_end().strip_suffix("!r") {
+                        Some(before) if self.python => {
+                            quoted = true;
+                            before
+                        }
+                        _ => match src.trim_end().strip_suffix("!s") {
+                            Some(before) if self.python => before,
+                            _ => src,
+                        },
+                    };
                     if let Some(format) = format {
                         if src.trim().is_empty() {
                             return Err(LangError::ParseError {
@@ -4590,7 +4721,7 @@ impl<'a> Parser<'a> {
                         }
                         // A format with a `{value}` of its own (`{name:>{width}}`) is put
                         // together and checked when the line runs.
-                        if !format.contains('{') {
+                        if !format.contains('{') && !self.wider_format(format) {
                             crate::stdlib::parse_format(format).map_err(|msg| {
                                 LangError::ParseError {
                                     line: expr_line,
@@ -4599,7 +4730,8 @@ impl<'a> Parser<'a> {
                             })?;
                         }
                     }
-                    let toks = crate::habits::normalize(&lex_inline_expr(src, expr_line)?, true);
+                    let inner = crate::pylib::resolve_inline(lex_inline_expr(src, expr_line)?)?;
+                    let toks = crate::habits::normalize(&inner, true);
                     let mut sub_parser = Parser {
                         tokens: &toks,
                         pos: 0,
@@ -4641,7 +4773,20 @@ impl<'a> Parser<'a> {
                             ),
                         });
                     }
+                    let expr = if quoted {
+                        Expr::Call {
+                            name: "repr".to_string(),
+                            args: vec![expr],
+                            line: expr_line,
+                        }
+                    } else {
+                        expr
+                    };
                     let expr = match format {
+                        Some(format) if self.wider_format(format) => {
+                            let spec = self.format_expr(format, expr_line)?;
+                            crate::habit_calls::library_call("fmt", vec![expr, spec], expr_line)
+                        }
                         Some(format) => Expr::Call {
                             name: crate::stdlib::FMT_FN.to_string(),
                             args: vec![expr, self.format_expr(format, expr_line)?],
@@ -4654,6 +4799,18 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Expr::StrInterp(interp_parts, line))
+    }
+
+    /// Whether a format is one of Python's that `fmt` does not read (`,`, `.1%`, `+d`, `x`,
+    /// a date's `%Y`): `pyfmt.rs` writes it, which only the interpreter runs.
+    fn wider_format(&self, format: &str) -> bool {
+        if format.contains('{') {
+            // Put together when the line runs: Python's formats in a program of its rules.
+            return self.python;
+        }
+        crate::stdlib::parse_format(format).is_err()
+            && crate::pyfmt::known(format)
+            && (self.python || format.contains([',', '%', '+', '#', '_']))
     }
 
     /// The format of `{value:format}` as an expression: its text, or, when it holds a

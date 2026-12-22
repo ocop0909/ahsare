@@ -309,7 +309,7 @@ fn a_programs_own_names_and_a_lists_pop_stay() {
 
 #[test]
 fn what_is_not_supported_says_so() {
-    let e = err("f = open(\"x\", \"rb\")\n");
+    let e = err("f = open(\"x\", \"r+\")\n");
     assert!(e.contains("\"r\", \"w\" or \"a\""), "{e}");
     let e = err("xs = [1]\nxs.write(\"a\")\n");
     assert!(e.contains("opened for writing"), "{e}");
