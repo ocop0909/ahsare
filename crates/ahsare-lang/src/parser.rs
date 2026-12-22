@@ -2440,7 +2440,47 @@ impl<'a> Parser<'a> {
     fn habit_assignment(&mut self, lhs: &Expr, line: usize) -> Result<Vec<Stmt>, LangError> {
         let (target, value) =
             crate::habit_calls::as_assignment(lhs).unwrap_or((lhs.clone(), Expr::UnitLit(line)));
+        if self.python {
+            // The list itself changes, under every name it has (docs/DESIGN_V69.md).
+            let place = matches!(
+                target,
+                Expr::Var(..) | Expr::Index { .. } | Expr::FieldAccess { .. }
+            );
+            return Ok(vec![match value {
+                // `m.setdefault(k, []).extend(xs)`: the list a call gives.
+                Expr::Binary {
+                    op: BinOp::Add,
+                    right,
+                    ..
+                } if !place => Stmt::Expr {
+                    expr: Expr::Call {
+                        name: "__py_extend".to_string(),
+                        args: vec![target, *right],
+                        line,
+                    },
+                    line,
+                },
+                Expr::Binary {
+                    op: BinOp::Add,
+                    right,
+                    ..
+                } => Self::make_assign(target, Some(CompoundOp::AddAssign), *right, line)?,
+                sorted => Self::fill(target, sorted, line),
+            }]);
+        }
         Ok(vec![Self::make_assign(target, None, value, line)?])
+    }
+
+    /// `xs` holds what `value` gives, as the list it is.
+    fn fill(target: Expr, value: Expr, line: usize) -> Stmt {
+        Stmt::Expr {
+            expr: Expr::Call {
+                name: crate::pyrt::FILL_FN.to_string(),
+                args: vec![target, value],
+                line,
+            },
+            line,
+        }
     }
 
     /// `a = b = 0`, after `a = b` was read: every name gets the value, worked out once.
@@ -4014,6 +4054,33 @@ impl<'a> Parser<'a> {
                     }
                 } else {
                     contains
+                };
+                chain = None;
+                continue;
+            }
+            let object = match self.peek_kind() {
+                TokenKind::Ident(s) if s == crate::habits::IS_MARK => Some(true),
+                TokenKind::Ident(s) if s == crate::habits::IS_NOT_MARK => Some(false),
+                _ => None,
+            };
+            if let Some(yes) = object {
+                let line = self.line();
+                self.bump_depth()?;
+                self.advance();
+                let right = self.parse_bitor()?;
+                let same = Expr::Call {
+                    name: crate::pyrt::IS_FN.to_string(),
+                    args: vec![left, right],
+                    line,
+                };
+                left = if yes {
+                    same
+                } else {
+                    Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(same),
+                        line,
+                    }
                 };
                 chain = None;
                 continue;

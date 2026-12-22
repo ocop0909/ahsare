@@ -19,7 +19,6 @@ mod error;
 mod eval;
 mod fault;
 mod formatter;
-mod habit_alias;
 mod habit_calls;
 mod habit_dict;
 mod habit_lift;
@@ -233,6 +232,8 @@ mod v65_tests;
 mod v66_tests;
 #[cfg(test)]
 mod v67_tests;
+#[cfg(test)]
+mod v69_tests;
 #[cfg(test)]
 mod v71_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]

@@ -170,7 +170,7 @@ pub(crate) fn walk_place<'v>(
                     let key = extract_map_key_str(idx_val)?;
                     let key: &str = &key;
                     if is_last && insert_last_map_key {
-                        let map = Arc::make_mut(map);
+                        let map = crate::value::to_change(map);
                         // An existing key keeps its allocation; only a new key is copied.
                         if !map.contains_key(key) {
                             map.insert(key.to_string(), Value::Unit);
@@ -183,7 +183,7 @@ pub(crate) fn walk_place<'v>(
                                 crate::map_keys::shown(key)
                             )));
                         }
-                        curr = Arc::make_mut(map)
+                        curr = crate::value::to_change(map)
                             .get_mut(key)
                             .expect("key was just checked");
                     }
@@ -752,7 +752,7 @@ impl AhsareInterpreter {
                         let Value::Str(key) = idx_val else {
                             unreachable!("matched as a String");
                         };
-                        let map = Arc::make_mut(map);
+                        let map = crate::value::to_change(map);
                         match map.get_mut(key.as_str()) {
                             Some(slot) => *slot = rhs,
                             None => {
@@ -1157,6 +1157,7 @@ impl AhsareInterpreter {
         if inner.is_secret() {
             Ok(inner)
         } else {
+            crate::value::note_secret(true);
             Ok(Value::Secret(Box::new(inner)))
         }
     }

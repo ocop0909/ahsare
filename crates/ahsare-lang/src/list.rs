@@ -515,16 +515,21 @@ impl List {
     /// The items, unshared, to change them.
     #[inline(always)]
     pub(crate) fn items_mut(&mut self) -> &mut Items {
-        Arc::make_mut(&mut self.0)
+        crate::value::to_change(&mut self.0)
     }
 
     /// The items as whole values, unshared, to change them in place. A list of plain
     /// numbers becomes a list of whole values.
     pub(crate) fn values_mut(&mut self) -> &mut Vec<Value> {
         if self.is_plain() {
-            self.0 = Arc::new(Items::Any(self.0.to_vec()));
+            if crate::dict::python_rules_running() {
+                // The one list every name of it holds becomes a list of whole values.
+                crate::value::to_change(&mut self.0).generalize(0);
+            } else {
+                self.0 = Arc::new(Items::Any(self.0.to_vec()));
+            }
         }
-        match Arc::make_mut(&mut self.0) {
+        match crate::value::to_change(&mut self.0) {
             Items::Any(v) => v,
             // Made a list of whole values just above.
             _ => unreachable!("the list keeps whole values"),
@@ -534,6 +539,10 @@ impl List {
     /// Adds `value` at the end.
     pub fn push(&mut self, value: Value) {
         self.items_mut().push(value);
+    }
+
+    pub(crate) fn address(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
     }
 
     /// `true` when both are the very same list, not merely equal ones.

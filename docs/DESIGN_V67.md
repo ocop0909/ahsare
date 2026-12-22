@@ -61,3 +61,13 @@ Checked: 1,600 generated programs built against the interpreter, the same; a pro
 ## A later step: a shorter build for `ahsare run`
 
 The program `ahsare run` builds beside a long run is now compiled with `-O2` and no debug information (`set_quick_native_build`, used only by the run cache); `ahsare build` keeps `-O3 -g`. On the eleven loop programs of `bench/loops` (both languages) and the Python programs above, `-O2` runs as fast as `-O3` within the noise of the measurement, while the build of a Python program takes about 0.75 s instead of 1.24 s. A run long enough to switch to the built program switches sooner: Dijkstra on 1,500,000 nodes, first run with an empty cache, 3,764 → 3,166 ms (the interpreter alone 4,722, Python 4,471, the built program alone 2,518).
+
+## A later step: `json.dumps` in built programs
+
+`json.dumps(v)` and `json.dumps(v, indent=, sort_keys=, ensure_ascii=, separators=)` are built in (`ahs_f___py_json` and the `json` operation of `__py_lib` in `aot_runtime.c`, ports of `python_json` in pyrt.rs and `JsonStyle` in pysys.rs): maps in the order of the program, keys that are numbers or Bools written as Python writes them, every character outside printable ASCII as `\uXXXX` (a pair beyond U+FFFF) unless `ensure_ascii=False`, `NaN` and `Infinity` as Python writes them. Of the 247 programs of `bench/habits` and `bench/everyday`, the seven that stopped the build at `json.dumps` now pass it.
+
+Checked: a program with every option prints the same built as in the interpreter and as in Python (`v67_tests.rs`).
+
+## A later step: error fields, `asdict` and `int(text, base)` in built programs
+
+More of the operations of Python's library that work on values alone are built in (`ahs_py_lib_more` in `aot_runtime.c`; the list `BUILT_LIB_OPS` in `aot_dyn.rs`): the fields an error's `__init__` sets on `self`, found again in `except E as e: e.code` (`keep`, `kept`, `kept_or`, the newest 64 as in pysys.rs); `dataclasses.asdict` and the test for a record inside a value that comes with it; `int(text, base)` with Python's prefixes, signs and underscores and its two error messages; the infinity and the not-a-number value that the library itself asks for (`math.isinf`, `math.isfinite`). `csv.reader` and `csv.writer` (the rows of a CSV text, and one row written as Python writes it, with all four quoting rules) and `os.path.isabs` are built in too. Of the 247 programs of `bench/habits` and `bench/everyday`, 205 now build (194 before this step); `bench/habits` gives 191 of 192 the same as Python and `bench/everyday` 47 of 55, as on the interpreter, with the built programs answering.
