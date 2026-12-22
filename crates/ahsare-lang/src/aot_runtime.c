@@ -5808,6 +5808,7 @@ static int ahs_par_spread(AhsParJob *j, int threads) {
 #else
     (void)j;
     (void)threads;
+    (void)ahs_par_work;
     return 0;
 #endif
 }
