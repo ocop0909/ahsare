@@ -9,7 +9,7 @@ def __pl_os_path_join(first, *rest):
     out = str(first)
     for piece in rest:
         p = str(piece)
-        if p.startswith("/"):
+        if __py_lib("isabs", [p]):
             out = p
         elif out == "" or out.endswith("/"):
             out = out + p
@@ -56,7 +56,7 @@ def __pl_os_path_islink(p):
     return __py_sys("islink", [p])
 
 def __pl_os_path_isabs(p):
-    return p.startswith("/")
+    return __py_lib("isabs", [p])
 
 def __pl_os_path_getsize(p):
     return __py_sys("stat", [p])[0]
@@ -398,7 +398,7 @@ def __pl_path_is_symlink(p):
     return __py_sys("islink", [p])
 
 def __pl_path_is_absolute(p):
-    return p.startswith("/")
+    return __py_lib("isabs", [p])
 
 def __pl_path_read_text(p, encoding=None, errors=None):
     return __py_sys("read", [p, errors]).replace("\r\n", "\n")
@@ -466,7 +466,7 @@ def __pl_path_resolve(p, strict=False):
     return __py_sys("realpath", [p])
 
 def __pl_path_absolute(p):
-    if p.startswith("/"):
+    if __py_lib("isabs", [p]):
         return p
     return __pl_path_slash(__py_sys("getcwd", []), p)
 

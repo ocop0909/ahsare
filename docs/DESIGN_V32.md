@@ -9,7 +9,7 @@
 > - **Eski bir kusur.** Rastgele sınama, ana kodda da olan bir kusuru buldu: `while` koşulundaki bir çağrının `requires` satırı, döngü girişinde tutmayan bir döngü satırına dayanarak kanıtlı sayılıyor ve program koşarken denetimi atlanabiliyordu (koşul, döngü satırları denetlenmeden önce çalışır). Artık döngü satırlarından biri kanıtlanmamışsa koşuldaki çağrılar denetimini koruyor.
 > - **Sınır.** Kabarcık ve seçmeli sıralamanın sıralı çıktığı hâlâ kanıtlanmıyor; başka listeye `push` ile kurulan kopya (ters çevirme) "aynı elemanlar" diye kanıtlanmıyor; `old(...)` döngü satırında yazılamıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

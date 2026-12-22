@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** Sözlükte en sık yazılan döngü `for k, v in m:` önce bütün bir `[anahtar, değer]` çift listesi kuruyor, sonra her turda çifti açıyordu. 100.000 anahtarlı bir sözlükte beş tur yorumlayıcıda 185 ms sürüyordu (Python 79 ms). Artık sözlük anahtarlarıyla yürünüyor, değer aynı sözlükten okunuyor: 89 ms. Derlenmiş programda 94 ms'den 83 ms'ye indi. Çıktı ve hata raporları aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## What changed
 

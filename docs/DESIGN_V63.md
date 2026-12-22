@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** Bir metnin harflerinde dönen döngü artık metni önce tek harflik metinlerden bir listeye kesmiyor, metni olduğu yerde harf harf geziyor. `m.get(anahtar, varsayılan)` metin anahtarla doğrudan okunuyor, eşleme anahtarının özeti kısa anahtarlarda kopyalama çağrısı yapmıyor, `.py` dosyalarındaki `Counter(xs)` tek yerel adımda sayıyor. Yapay zekânın en sık yazdığı harf sayma döngüsü 52 ms yerine 27 ms sürüyor (Python 32), `Counter(metin)` 53 yerine 13 ms (Python 20), boş bir harf döngüsü 19 yerine 9 ms (Python 15). 400 rastgele metin döngüsü programı ve depodaki 378 program eskisiyle birebir aynı çıktıyı veriyor. Sınır: `if ch in m: m[ch] += 1` biçimi hâlâ Python'a yakın (35 ms, Python 35).
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

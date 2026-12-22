@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `.py` dosyalarında döngü değişkeni artık Python'daki gibi döngüden sonra son değerini taşıyor. Önceden `i = 5`, ardından `for i in range(3)` yazılınca döngüden sonra `i` sessizce 5 kalıyordu; aynı adla iki döngü, parametreyle aynı adlı döngü değişkeni ve döngüden sonra okunan değişken de yanlış sayı veriyordu. Ayrıca betikte de bulunan bir adı fonksiyon kendi içinde atadığında artık Python'daki gibi fonksiyonun kendi değişkeni sayılıyor (`global` satırı yoksa). 400 rastgele döngü programında Python'dan farklı çıktı 267'den 7'ye indi; kalan 7'si yalnızca hata mesajının yazımında ayrılıyor. Depodaki 378 program eskisiyle aynı, hız değişmedi. Sınır: Ahsare'nin kendi `.ahs` dosyalarında döngü değişkeni yine döngüye ait.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

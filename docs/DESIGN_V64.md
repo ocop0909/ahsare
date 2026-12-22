@@ -7,7 +7,7 @@
 > - **Sessiz hatalar.** Deneme sırasında hata vermeden yanlış sonuç veren beş yer bulundu ve düzeltildi; en önemlisi `b = a`, sonra `a = f(a)` satırının `b`'yi de değiştirmesiydi.
 > - **Sınır.** Demetler ve kümeler liste gibi yazılır (`[1, 2]`), tamsayılar 64 bittir, üreteç baştan sona hesaplanır, `sqlite3` ve ağ yoktur.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

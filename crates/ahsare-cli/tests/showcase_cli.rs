@@ -1,4 +1,4 @@
-//! `examples/showcase` is what the README and the release notes of 0.4.0-alpha.9 point a
+//! `examples/showcase` is what the README and the release notes of 0.4.0-alpha.10 point a
 //! first reader to, so every claim it makes about the two programs is run here: the program
 //! prints what its Python twin printed, the twin is the same text without the contract lines
 //! and also runs under `ahsare run` with the same output, `slot` is proved, and the tool

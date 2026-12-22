@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** Uzun bir metin artık değerin her kopyasında paylaşılıyor: bir isimden okumak, fonksiyona vermek ya da bir listeye koymak metni kopyalamıyor; metin ancak başka bir değer de onu tutarken değiştirilirse kopyalanıyor. Türkçe harfli (ASCII olmayan) uzun metinde her 64. harfin yeri ilk sorulduğunda bir kez çıkarılıyor, böylece `s[i]` ve `s[a..b]` baştan yürümüyor. Türkçe bir metni kelimelere bölen deneme programı 27,7 sn yerine 0,038 sn sürüyor (Python 0,038 sn); `ahsare build` ile derlenmiş hâli 73,8 sn yerine 0,015 sn; öbür metin ve döngü programlarında işlemci işi en çok %1,4 artıyor, `strings` %9 azalıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

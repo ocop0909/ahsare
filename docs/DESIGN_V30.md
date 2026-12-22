@@ -7,7 +7,7 @@
 > - **Ölçülen.** 184 alışkanlık programında Python'la aynı çıktı 170'ten 177'ye çıktı; modellerin yazdığı 30 tam programdan değişmeden çalışan 17'den 19'a çıktı (oda ve labirent programları).
 > - **Sınır.** Demet hâlâ liste gibi yazılır (`(1, 2)` yerine `[1, 2]`); sözlük, Python'daki gibi eklenme sırasıyla değil anahtar sırasıyla gezilir.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

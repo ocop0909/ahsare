@@ -6,7 +6,7 @@
 > - **Ölçülen.** Python'la aynı çıktı veren alışkanlık programı 179 / 186'dan 187 / 189'a; modellerin yazdığı 30 tam programdan değişmeden çalışan 20'den 22'ye çıktı (`wish-4-primes` ve `wish-6-build-order` 13 durumun hepsini geçiyor). Eski ve yeni sürüm binlerce programda aynı çıktıyı veriyor; yalnız zaten hata veren iki örnek dosyanın hata metni değişti.
 > - **Sınır.** Bu yazımlar yalnız yorumlayıcıda çalışır; `ahsare build` onları almaz ve `ahsare run` yorumlayıcıya döner. Süsleyici (`@cache`, `@deco`) hâlâ yok; demetler liste olarak yazılır.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

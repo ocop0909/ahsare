@@ -4,7 +4,7 @@
 > - **Ölçülen** (11 çalıştırmanın ortancası, işlemci süresi, ms, önceki `main` / yeni / Python 3.13): `[x * 2 for x in xs if x % 3 == 0]` döngüsü 204 / 41 / 91; döngüde sözlük yazımı 180 / 126 / 82; `while xs: xs.pop()` ve `d.pop(k)` 149 / 133 / 120; groups 66 / 62 / 89; mapbuild 390 / 377 / 535.
 > - **Sınır.** Döngüde sözlük yazımı ve `pop` örneği hâlâ Python'dan yavaş (süre bellek ayırmada ve yardımcı çağrılarda); concat ve wordfreq %3-4 daha fazla iş yapıyor (daha büyük komut listesinin derlenmesi).
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

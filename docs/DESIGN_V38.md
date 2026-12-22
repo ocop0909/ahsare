@@ -6,7 +6,7 @@
 > - **Ölçülen.** 4 çekirdekli makinede, yorumlayıcı, tek çekirdeğe göre: asal sayı üreteci 1,90 s'den 0,63 s'ye (3 kat; Python 18,0 s), aynı iş `for` döngüsüyle 1,70 s'den 0,81 s'ye (2,1 kat), Mandelbrot 178 ms'den 59 ms'ye (3 kat; Python 5,0 s), 200 dosyada kelime sayma 648 ms'den 276 ms'ye (2,3 kat; Python 560 ms). Eski ve yeni sürüm binlerce programda aynı çıktıyı veriyor; 2000 rastgele programda üç kipte (tek çekirdek, her zaman paralel, otomatik) 0 fark.
 > - **Sınır.** Yalnız yorumlayıcıda çalışır; `ahsare build` ile yapılan program ve tarayıcı hâlâ tek çekirdek. Bir döngü erken biterse önceden hesaplanan birkaç çağrı boşa gitmiş olur (en çok yapılan işin iki katı kadar).
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 
