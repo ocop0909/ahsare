@@ -187,6 +187,24 @@ fn value(e: &mut Expr) {
                 }
                 None
             }
+            // `sum(n > 4 for n in xs)` counts: `True` is 1 there.
+            Expr::Call { name, args, .. }
+                if name == "sum"
+                    && !declared(name)
+                    && matches!(args.as_slice(), [Expr::ListComp { item, .. }] if is_truth(item)) =>
+            {
+                if let Expr::ListComp { item, line, .. } = &mut args[0] {
+                    let line = *line;
+                    let truth = std::mem::replace(&mut **item, Expr::UnitLit(line));
+                    **item = Expr::Cond {
+                        cond: Box::new(truth),
+                        then_expr: Box::new(Expr::IntLit(1, line)),
+                        else_expr: Box::new(Expr::IntLit(0, line)),
+                        line,
+                    };
+                }
+                None
+            }
             Expr::Call { name, args, .. }
                 if name == "json_encode" && args.len() == 1 && !declared(name) =>
             {
@@ -241,6 +259,50 @@ fn value(e: &mut Expr) {
             *x = new;
         }
     });
+}
+
+/// Whether an expression is certainly a Bool.
+fn is_truth(e: &Expr) -> bool {
+    match e {
+        Expr::BoolLit(..)
+        | Expr::Unary {
+            op: UnaryOp::Not, ..
+        }
+        | Expr::Binary {
+            op: BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
+            ..
+        } => true,
+        // Their choice was made a moment ago: `a and b` as `b if a else a`.
+        Expr::Cond {
+            then_expr,
+            else_expr,
+            ..
+        } => is_truth(then_expr) && is_truth(else_expr),
+        Expr::MethodCall { method, .. } => matches!(
+            method.as_str(),
+            "startswith"
+                | "endswith"
+                | "starts_with"
+                | "ends_with"
+                | "contains"
+                | "isdigit"
+                | "isalpha"
+                | "isalnum"
+                | "isspace"
+                | "isupper"
+                | "islower"
+                | "exists"
+                | "is_file"
+                | "is_dir"
+        ),
+        Expr::Call { name, .. } => {
+            matches!(
+                name.as_str(),
+                "isinstance" | "any" | "all" | "bool" | "contains"
+            )
+        }
+        _ => false,
+    }
 }
 
 /// `a or b` / `a and b` as one of the two values; `b` is worked out only when it is chosen.

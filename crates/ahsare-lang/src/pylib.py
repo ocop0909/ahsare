@@ -2165,3 +2165,9 @@ def __pl_operator_neg(a):
 
 def __pl_functools_partial(func, *args):
     return lambda *more: func(*args, *more)
+
+#: collections
+def __pl_collections_OrderedDict(pairs=None):
+    if pairs is None:
+        return {}
+    return dict(pairs)
