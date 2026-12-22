@@ -606,6 +606,7 @@ typedef struct {
 
 /* Map keys that are no texts (below, with the maps). */
 static int ahs_key_plain(const AStr *s);
+static int ahs_key_eq(const AStr *a, const AStr *b);
 static AV ahs_key_value(AV key);
 
 static void sb_put(SB *b, const char *s, size_t n) {
@@ -1216,7 +1217,16 @@ static void sb_put_py_float(SB *b, double x) {
 static AV ahs_py_orders = {0};
 static int ahs_py_orders_set = 0;
 
+static AV ahs_py_json_lib(AV args);
+static int ahs_py_lib_more(const AStr *op, AList *args, AV *out);
+
 AHS_FN AV ahs_f___py_lib(AV op, AV args) {
+    AV out;
+    if (op.tag == AT_STR && args.tag == AT_LIST && ahs_py_lib_more(op.u.s, args.u.l, &out))
+        return out;
+    if (op.tag == AT_STR && op.u.s->len == 4 && memcmp(op.u.s->data, "json", 4) == 0 &&
+        args.tag == AT_LIST)
+        return ahs_py_json_lib(args);
     if (op.tag == AT_STR && op.u.s->len == 5 && memcmp(op.u.s->data, "order", 5) == 0 &&
         args.tag == AT_LIST && args.u.l->len == 3 && args.u.l->items[0].tag == AT_STR) {
         if (!ahs_py_orders_set) {
@@ -1353,6 +1363,620 @@ static void sb_put_py(SB *b, AV v, int repr) {
         sb_put_value(b, v, repr);
         break;
     }
+}
+
+/* `json.dumps` as pyrt.rs and pysys.rs write it (`python_json`, `JsonStyle`). */
+typedef struct {
+    const char *indent;
+    size_t indent_n;
+    int has_indent, sort, ascii;
+    const char *between, *after;
+    size_t between_n, after_n;
+} AJsonStyle;
+
+/* A text in double quotes; with `ascii`, every character outside printable ASCII as \uXXXX
+   (two for one beyond U+FFFF), as `json_quote` does; without, only the control characters. */
+static void ahs_json_quote(SB *b, const char *p, size_t n, int ascii) {
+    size_t k = 0;
+    char hex[8];
+    sb_putc(b, '"');
+    while (k < n) {
+        unsigned char c = (unsigned char)p[k];
+        int len = 1;
+        uint32_t cp = c;
+        if (c >= 0x80) cp = utf8_decode(p + k, &len);
+        switch (cp) {
+        case '"': sb_puts(b, "\\\""); break;
+        case '\\': sb_puts(b, "\\\\"); break;
+        case '\n': sb_puts(b, "\\n"); break;
+        case '\t': sb_puts(b, "\\t"); break;
+        case '\r': sb_puts(b, "\\r"); break;
+        case 8: sb_puts(b, "\\b"); break;
+        case 12: sb_puts(b, "\\f"); break;
+        default:
+            if (cp < 0x20 || (ascii && cp > 0x7e)) {
+                if (cp >= 0x10000) {
+                    uint32_t v = cp - 0x10000;
+                    snprintf(hex, sizeof hex, "\\u%04x", (unsigned)(0xD800 + (v >> 10)));
+                    sb_puts(b, hex);
+                    snprintf(hex, sizeof hex, "\\u%04x", (unsigned)(0xDC00 + (v & 0x3FF)));
+                    sb_puts(b, hex);
+                } else {
+                    snprintf(hex, sizeof hex, "\\u%04x", (unsigned)cp);
+                    sb_puts(b, hex);
+                }
+            } else {
+                sb_put(b, p + k, (size_t)len);
+            }
+        }
+        k += (size_t)len;
+    }
+    sb_putc(b, '"');
+}
+
+static void ahs_json_line(SB *b, const AJsonStyle *st, size_t depth) {
+    size_t k;
+    if (!st->has_indent) return;
+    sb_putc(b, '\n');
+    for (k = 0; k < depth; k++) sb_put(b, st->indent, st->indent_n);
+}
+
+/* A map's key as `json.dumps` writes it (`json_key`): a text as it is, `true`, `null`, a
+   number as text. */
+static AV ahs_json_key(AV key) {
+    SB b = {NULL, 0, 0};
+    AV v;
+    if (ahs_key_plain(key.u.s)) return ahs_retain(key);
+    v = ahs_key_value(key);
+    if (v.tag == AT_BOOL) sb_puts(&b, v.u.b ? "true" : "false");
+    else if (v.tag == AT_UNIT) sb_puts(&b, "null");
+    else sb_put_py(&b, v, 0);
+    ahs_release(v);
+    return sb_finish(&b);
+}
+
+static const AV *ahs_json_sort_keys;
+static int ahs_json_key_cmp(const void *x, const void *y) {
+    const AStr *a = ahs_json_sort_keys[*(const size_t *)x].u.s;
+    const AStr *b = ahs_json_sort_keys[*(const size_t *)y].u.s;
+    size_t n = a->len < b->len ? a->len : b->len;
+    int c = memcmp(a->data, b->data, n);
+    if (c) return c;
+    return a->len < b->len ? -1 : a->len > b->len ? 1 : (*(const size_t *)x < *(const size_t *)y ? -1 : 1);
+}
+
+static void ahs_json_write(SB *b, const AJsonStyle *st, AV v, size_t depth) {
+    size_t k;
+    switch (v.tag) {
+    case AT_STR:
+        ahs_json_quote(b, v.u.s->data, v.u.s->len, st->ascii);
+        return;
+    case AT_LIST:
+        if (v.u.l->len == 0) break;
+        sb_putc(b, '[');
+        for (k = 0; k < v.u.l->len; k++) {
+            if (k) sb_put(b, st->between, st->between_n);
+            ahs_json_line(b, st, depth + 1);
+            ahs_json_write(b, st, v.u.l->items[k], depth + 1);
+        }
+        ahs_json_line(b, st, depth);
+        sb_putc(b, ']');
+        return;
+    case AT_MAP: {
+        AMap *m = v.u.m;
+        size_t n = m->len, *order;
+        AV *keys;
+        if (n == 0) break;
+        ahs_map_sort(m);
+        keys = (AV *)ahs_alloc(sizeof(AV) * n);
+        order = (size_t *)ahs_alloc(sizeof(size_t) * n);
+        for (k = 0; k < n; k++) {
+            keys[k] = ahs_json_key(m->keys[k]);
+            order[k] = k;
+        }
+        if (st->sort) {
+            ahs_json_sort_keys = keys;
+            qsort(order, n, sizeof(size_t), ahs_json_key_cmp);
+        }
+        sb_putc(b, '{');
+        for (k = 0; k < n; k++) {
+            if (k) sb_put(b, st->between, st->between_n);
+            ahs_json_line(b, st, depth + 1);
+            ahs_json_quote(b, keys[order[k]].u.s->data, keys[order[k]].u.s->len, st->ascii);
+            sb_put(b, st->after, st->after_n);
+            ahs_json_write(b, st, m->vals[order[k]], depth + 1);
+        }
+        ahs_json_line(b, st, depth);
+        sb_putc(b, '}');
+        for (k = 0; k < n; k++) ahs_release(keys[k]);
+        free(keys);
+        free(order);
+        return;
+    }
+    default:
+        break;
+    }
+    switch (v.tag) {
+    case AT_BOOL: sb_puts(b, v.u.b ? "true" : "false"); return;
+    case AT_UNIT: sb_puts(b, "null"); return;
+    case AT_INT: {
+        char num[32];
+        snprintf(num, sizeof num, "%lld", (long long)v.u.i);
+        sb_puts(b, num);
+        return;
+    }
+    case AT_FLOAT:
+        if (isnan(v.u.f)) sb_puts(b, "NaN");
+        else if (isinf(v.u.f)) sb_puts(b, v.u.f > 0 ? "Infinity" : "-Infinity");
+        else sb_put_py_float(b, v.u.f);
+        return;
+    case AT_LIST: sb_puts(b, "[]"); return;
+    case AT_MAP: sb_puts(b, "{}"); return;
+    default:
+        free(b->p);
+        b->p = NULL;
+        ahs_fail("json.dumps cannot write a value of type %s", ahs_type_name(v));
+    }
+}
+
+static AV ahs_json_dumps(AV v, const AJsonStyle *st) {
+    SB b = {NULL, 0, 0};
+    ahs_json_write(&b, st, v, 0);
+    return sb_finish(&b);
+}
+
+/* `json.dumps(v)`. */
+AHS_FN AV ahs_f___py_json(AV v) {
+    AJsonStyle st = {NULL, 0, 0, 0, 1, ", ", ": ", 2, 2};
+    return ahs_json_dumps(v, &st);
+}
+
+static const AStr *ahs_json_text(AV v) {
+    if (v.tag != AT_STR)
+        ahs_fail("TypeError: `json.dumps` needs a text, found %s", ahs_type_name(v));
+    return v.u.s;
+}
+
+/* `json.dumps(v, indent=, sort_keys=, ensure_ascii=, separators=)`: the list `[v, indent,
+   sort_keys, ensure_ascii, separators]` (`"json"` in pysys.rs). */
+static AV ahs_py_json_lib(AV args) {
+    AJsonStyle st = {NULL, 0, 0, 0, 1, ", ", ": ", 2, 2};
+    AList *l = args.u.l;
+    AV v = l->len > 0 ? l->items[0] : ahs_unit();
+    AV indent = l->len > 1 ? l->items[1] : ahs_unit();
+    AV seps = l->len > 4 ? l->items[4] : ahs_unit();
+    char spaces[65];
+    if (indent.tag == AT_INT) {
+        int64_t n = indent.u.i < 0 ? 0 : indent.u.i > 64 ? 64 : indent.u.i;
+        memset(spaces, ' ', (size_t)n);
+        st.indent = spaces;
+        st.indent_n = (size_t)n;
+        st.has_indent = 1;
+    } else if (indent.tag == AT_STR) {
+        st.indent = indent.u.s->data;
+        st.indent_n = indent.u.s->len;
+        st.has_indent = 1;
+    }
+    st.sort = l->len > 2 && l->items[2].tag == AT_BOOL && l->items[2].u.b;
+    st.ascii = !(l->len > 3 && l->items[3].tag == AT_BOOL && !l->items[3].u.b);
+    if (seps.tag == AT_LIST && seps.u.l->len == 2) {
+        const AStr *a = ahs_json_text(seps.u.l->items[0]);
+        const AStr *k = ahs_json_text(seps.u.l->items[1]);
+        st.between = a->data;
+        st.between_n = a->len;
+        st.after = k->data;
+        st.after_n = k->len;
+    } else if (st.has_indent) {
+        st.between = ",";
+        st.between_n = 1;
+    }
+    return ahs_json_dumps(v, &st);
+}
+
+/* What an error's `__init__` set on `self`, found again by the error's message (`KEPT` in
+   pysys.rs): the newest 64. */
+static AV ahs_kept_msg[64], ahs_kept_fields[64];
+static int ahs_kept_n = 0;
+
+/* A text as Rust's `{:?}` writes it, for the words of a missing attribute. */
+static void sb_put_debug_quote(SB *b, const AStr *s) {
+    size_t k;
+    char esc[16];
+    sb_putc(b, '"');
+    for (k = 0; k < s->len; k++) {
+        unsigned char c = (unsigned char)s->data[k];
+        switch (c) {
+        case '"': sb_puts(b, "\\\""); break;
+        case '\\': sb_puts(b, "\\\\"); break;
+        case '\n': sb_puts(b, "\\n"); break;
+        case '\r': sb_puts(b, "\\r"); break;
+        case '\t': sb_puts(b, "\\t"); break;
+        case 0: sb_puts(b, "\\0"); break;
+        default:
+            if (c < 0x20 || c == 0x7f) {
+                snprintf(esc, sizeof esc, "\\u{%x}", (unsigned)c);
+                sb_puts(b, esc);
+            } else {
+                sb_putc(b, (char)c);
+            }
+        }
+    }
+    sb_putc(b, '"');
+}
+
+static int ahs_holds_record(AV v) {
+    size_t k;
+    switch (v.tag) {
+    case AT_MODEL: return 1;
+    case AT_LIST:
+        for (k = 0; k < v.u.l->len; k++)
+            if (ahs_holds_record(v.u.l->items[k])) return 1;
+        return 0;
+    case AT_MAP:
+        for (k = 0; k < v.u.m->len; k++)
+            if (ahs_holds_record(v.u.m->vals[k])) return 1;
+        return 0;
+    default: return 0;
+    }
+}
+
+/* `dataclasses.asdict(v)`: a record as a map of its fields in its class's order, lists and
+   maps walked (`as_dict` in pysys.rs). */
+static AV ahs_as_dict(AV v) {
+    size_t k, j, n;
+    AV out;
+    switch (v.tag) {
+    case AT_MODEL: {
+        AList *order = NULL;
+        char *done;
+        n = v.u.d->n;
+        out = ahs_map_new();
+        if (ahs_py_orders_set) {
+            size_t pos;
+            AV name = ahs_str_new(v.u.d->name, strlen(v.u.d->name));
+            if (ahs_map_find(ahs_py_orders.u.m, name.u.s, &pos) &&
+                ahs_py_orders.u.m->vals[pos].tag == AT_LIST)
+                order = ahs_py_orders.u.m->vals[pos].u.l;
+            ahs_release(name);
+        }
+        done = (char *)calloc(n ? n : 1, 1);
+        for (j = 0; order && j < order->len; j++) {
+            AV f = order->items[j];
+            if (f.tag != AT_STR) continue;
+            for (k = 0; k < n; k++) {
+                if (!done[k] && strlen(v.u.d->names[k]) == f.u.s->len &&
+                    memcmp(v.u.d->names[k], f.u.s->data, f.u.s->len) == 0) {
+                    AV key = ahs_str_new(v.u.d->names[k], strlen(v.u.d->names[k]));
+                    AV val = ahs_as_dict(v.u.d->vals[k]);
+                    ahs_map_set(out, key, val);
+                    ahs_release(key);
+                    ahs_release(val);
+                    done[k] = 1;
+                    break;
+                }
+            }
+        }
+        for (k = 0; k < n; k++) {
+            if (done[k]) continue;
+            {
+                AV key = ahs_str_new(v.u.d->names[k], strlen(v.u.d->names[k]));
+                AV val = ahs_as_dict(v.u.d->vals[k]);
+                ahs_map_set(out, key, val);
+                ahs_release(key);
+                ahs_release(val);
+            }
+        }
+        free(done);
+        return out;
+    }
+    case AT_LIST:
+        out = ahs_list_new(v.u.l->len);
+        for (k = 0; k < v.u.l->len; k++) ahs_list_push_move(out, ahs_as_dict(v.u.l->items[k]));
+        return out;
+    case AT_MAP:
+        out = ahs_map_new();
+        ahs_map_sort(v.u.m);
+        for (k = 0; k < v.u.m->len; k++) {
+            AV val = ahs_as_dict(v.u.m->vals[k]);
+            ahs_map_set(out, v.u.m->keys[k], val);
+            ahs_release(val);
+        }
+        return out;
+    default:
+        return ahs_retain(v);
+    }
+}
+
+/* `int(text, base)` (`"int"` in pysys.rs). */
+static AV ahs_int_base(AV sv, AV bv) {
+    const char *p, *e;
+    char buf[160];
+    size_t n = 0, k, start;
+    int64_t base, b, acc = 0;
+    int neg = 0;
+    if (sv.tag != AT_STR) ahs_fail("TypeError: `int` needs a text, found %s", ahs_type_name(sv));
+    if (bv.tag == AT_INT) base = bv.u.i;
+    else if (bv.tag == AT_BOOL) base = bv.u.b;
+    else ahs_fail("TypeError: `int` needs a whole number, found %s", ahs_type_name(bv));
+    p = sv.u.s->data;
+    e = p + sv.u.s->len;
+    while (p < e && (*p == ' ' || (*p >= '\t' && *p <= '\r'))) p++;
+    while (e > p && (e[-1] == ' ' || (e[-1] >= '\t' && e[-1] <= '\r'))) e--;
+    for (; p < e && n < sizeof buf - 1; p++) {
+        char c = *p;
+        if (c == '_') continue;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        buf[n++] = c;
+    }
+    if (p < e) goto bad;
+    buf[n] = 0;
+    start = 0;
+    if (n && buf[0] == '-') {
+        neg = 1;
+        start = 1;
+    } else if (n && buf[0] == '+') {
+        start = 1;
+    }
+#define AHS_LEAD(x) (n - start >= 2 && buf[start] == '0' && buf[start + 1] == (x))
+    if (base == 0) {
+        if (AHS_LEAD('x')) b = 16, start += 2;
+        else if (AHS_LEAD('b')) b = 2, start += 2;
+        else if (AHS_LEAD('o')) b = 8, start += 2;
+        else b = 10;
+    } else if (base == 16 || base == 2 || base == 8) {
+        b = base;
+        if (AHS_LEAD(base == 16 ? 'x' : base == 2 ? 'b' : 'o')) start += 2;
+    } else if (base >= 2 && base <= 36) {
+        b = base;
+    } else {
+        ahs_fail("ValueError: int() base must be >= 2 and <= 36, or 0");
+    }
+#undef AHS_LEAD
+    if (start >= n) goto bad;
+    for (k = start; k < n; k++) {
+        int d;
+        char c = buf[k];
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
+        else goto bad;
+        if (d >= b) goto bad;
+        if (__builtin_mul_overflow(acc, b, &acc) ||
+            (neg ? __builtin_sub_overflow(acc, (int64_t)d, &acc)
+                 : __builtin_add_overflow(acc, (int64_t)d, &acc)))
+            ahs_fail("OverflowError: Integer overflow: whole numbers have 64 bits");
+    }
+    return ahs_int(acc);
+bad:
+    ahs_fail("ValueError: invalid literal for int() with base %lld: '%.*s'", (long long)base,
+             (int)sv.u.s->len, sv.u.s->data);
+}
+
+static const AStr *ahs_lib_text(AV v, const char *what) {
+    if (v.tag != AT_STR) ahs_fail("TypeError: `%s` needs a text, found %s", what, ahs_type_name(v));
+    return v.u.s;
+}
+
+/* The one character of a CSV option, or a stop with Python's words. */
+static uint32_t ahs_csv_char(const AStr *s, const char *what) {
+    int n = 0;
+    uint32_t c;
+    if (s->len == 0) ahs_fail("TypeError: \"%s\" must be a 1-character string", what);
+    c = utf8_decode(s->data, &n);
+    if ((size_t)n != s->len) ahs_fail("TypeError: \"%s\" must be a 1-character string", what);
+    return c;
+}
+
+/* The rows of a CSV text as `csv.reader` gives them (`csv_parse` in pysys.rs). */
+static AV ahs_csv_parse(const AStr *src, const AStr *delim_s, const AStr *quote_s) {
+    uint32_t delim = ahs_csv_char(delim_s, "delimiter"), quote = ahs_csv_char(quote_s, "quotechar");
+    AV rows = ahs_list_new(0), row = ahs_list_new(0);
+    SB field = {NULL, 0, 0};
+    int quoted = 0, started = 0;
+    size_t k = 0;
+    while (k < src->len) {
+        int n = 1;
+        uint32_t c = (unsigned char)src->data[k];
+        if (c >= 0x80) c = utf8_decode(src->data + k, &n);
+        if (quoted) {
+            if (c == quote) {
+                int m = 1;
+                uint32_t next = k + (size_t)n < src->len ? (unsigned char)src->data[k + n] : 0;
+                if (next >= 0x80) next = utf8_decode(src->data + k + n, &m);
+                if (k + (size_t)n < src->len && next == quote) {
+                    sb_put(&field, src->data + k, (size_t)n);
+                    k += (size_t)(n + m);
+                    continue;
+                }
+                quoted = 0;
+            } else {
+                sb_put(&field, src->data + k, (size_t)n);
+            }
+        } else if (c == quote && field.len == 0) {
+            quoted = 1;
+            started = 1;
+        } else if (c == delim) {
+            ahs_list_push_move(row, sb_finish(&field));
+            started = 1;
+        } else if (c == '\n' || c == '\r') {
+            if (c == '\r' && k + 1 < src->len && src->data[k + 1] == '\n') k++;
+            if (started) ahs_list_push_move(row, sb_finish(&field));
+            ahs_list_push_move(rows, row);
+            row = ahs_list_new(0);
+            started = 0;
+        } else {
+            sb_put(&field, src->data + k, (size_t)n);
+            started = 1;
+        }
+        k += (size_t)n;
+    }
+    if (started) {
+        ahs_list_push_move(row, sb_finish(&field));
+        ahs_list_push_move(rows, row);
+    } else {
+        free(field.p);
+        ahs_release(row);
+    }
+    return rows;
+}
+
+static int ahs_has_bytes(const char *p, size_t n, const char *q, size_t m) {
+    size_t k;
+    if (m == 0) return 1;
+    for (k = 0; k + m <= n; k++)
+        if (memcmp(p + k, q, m) == 0) return 1;
+    return 0;
+}
+
+/* One row as `csv.writer` writes it, without the line end (`csv_line` in pysys.rs). */
+static AV ahs_csv_line(AV row, const AStr *delim, int64_t quoting) {
+    SB out = {NULL, 0, 0};
+    size_t k, n;
+    if (row.tag != AT_LIST) ahs_fail("TypeError: a CSV row is a list, found %s", ahs_type_name(row));
+    n = row.u.l->len;
+    for (k = 0; k < n; k++) {
+        AV f = row.u.l->items[k];
+        SB shown = {NULL, 0, 0};
+        int number = f.tag == AT_INT || f.tag == AT_FLOAT, needs;
+        const char *p;
+        size_t len;
+        if (k) sb_put(&out, delim->data, delim->len);
+        if (f.tag != AT_UNIT) sb_put_py(&shown, f, 0);
+        p = shown.p ? shown.p : "";
+        len = shown.len;
+        needs = memchr(p, '"', len) || memchr(p, '\n', len) || memchr(p, '\r', len) ||
+                ahs_has_bytes(p, len, delim->data, delim->len) || (n == 1 && len == 0);
+        if (quoting != 3 && (needs || quoting == 1 || (quoting == 2 && !number))) {
+            size_t j;
+            sb_putc(&out, '"');
+            for (j = 0; j < len; j++) {
+                if (p[j] == '"') sb_putc(&out, '"');
+                sb_putc(&out, p[j]);
+            }
+            sb_putc(&out, '"');
+        } else {
+            sb_put(&out, p, len);
+        }
+        free(shown.p);
+    }
+    return sb_finish(&out);
+}
+
+static int ahs_op_is(const AStr *op, const char *name) {
+    size_t n = strlen(name);
+    return op->len == n && memcmp(op->data, name, n) == 0;
+}
+
+/* The operations of Python's library that work on values alone (`LIB_FN` in pysys.rs) and
+   are built in; 1 with the answer in `*out`. */
+static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
+    AV a0 = args->len > 0 ? args->items[0] : ahs_unit();
+    AV a1 = args->len > 1 ? args->items[1] : ahs_unit();
+    if (ahs_op_is(op, "keep")) {
+        int k, j;
+        if (a0.tag != AT_STR) ahs_fail("TypeError: `raise` needs a text, found %s", ahs_type_name(a0));
+        for (k = 0; k < ahs_kept_n; k++) {
+            if (ahs_key_eq(ahs_kept_msg[k].u.s, a0.u.s)) {
+                ahs_release(ahs_kept_msg[k]);
+                ahs_release(ahs_kept_fields[k]);
+                for (j = k; j + 1 < ahs_kept_n; j++) {
+                    ahs_kept_msg[j] = ahs_kept_msg[j + 1];
+                    ahs_kept_fields[j] = ahs_kept_fields[j + 1];
+                }
+                ahs_kept_n--;
+                k--;
+            }
+        }
+        if (ahs_kept_n >= 64) {
+            ahs_release(ahs_kept_msg[0]);
+            ahs_release(ahs_kept_fields[0]);
+            for (j = 0; j + 1 < ahs_kept_n; j++) {
+                ahs_kept_msg[j] = ahs_kept_msg[j + 1];
+                ahs_kept_fields[j] = ahs_kept_fields[j + 1];
+            }
+            ahs_kept_n--;
+        }
+        ahs_kept_msg[ahs_kept_n] = ahs_retain(a0);
+        ahs_kept_fields[ahs_kept_n] = ahs_retain(a1);
+        ahs_kept_n++;
+        *out = ahs_unit();
+        return 1;
+    }
+    if (ahs_op_is(op, "kept") || ahs_op_is(op, "kept_or")) {
+        int k;
+        if (a0.tag != AT_STR) ahs_fail("TypeError: `except` needs a text, found %s", ahs_type_name(a0));
+        if (a1.tag != AT_STR) ahs_fail("TypeError: `except` needs a text, found %s", ahs_type_name(a1));
+        for (k = 0; k < ahs_kept_n; k++) {
+            size_t pos;
+            if (!ahs_key_eq(ahs_kept_msg[k].u.s, a0.u.s)) continue;
+            if (ahs_kept_fields[k].tag == AT_MAP &&
+                ahs_map_find(ahs_kept_fields[k].u.m, a1.u.s, &pos)) {
+                *out = ahs_retain(ahs_kept_fields[k].u.m->vals[pos]);
+                return 1;
+            }
+            break;
+        }
+        if (ahs_op_is(op, "kept_or")) {
+            *out = ahs_retain(a0);
+            return 1;
+        }
+        {
+            SB b = {NULL, 0, 0};
+            AV text;
+            sb_puts(&b, "AttributeError: this error has no attribute '");
+            sb_put(&b, a1.u.s->data, a1.u.s->len);
+            sb_puts(&b, "'; its text is ");
+            sb_put_debug_quote(&b, a0.u.s);
+            text = sb_finish(&b);
+            ahs_fail("%.*s", (int)text.u.s->len, text.u.s->data);
+        }
+    }
+    if (ahs_op_is(op, "holds_record")) {
+        *out = ahs_bool(ahs_holds_record(a0));
+        return 1;
+    }
+    if (ahs_op_is(op, "asdict")) {
+        *out = ahs_as_dict(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "int")) {
+        *out = ahs_int_base(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "csv_parse")) {
+        AV a2 = args->len > 2 ? args->items[2] : ahs_unit();
+        *out = ahs_csv_parse(ahs_lib_text(a0, "csv.reader"), ahs_lib_text(a1, "csv.reader"),
+                             ahs_lib_text(a2, "csv.reader"));
+        return 1;
+    }
+    if (ahs_op_is(op, "csv_line")) {
+        AV a2 = args->len > 2 ? args->items[2] : ahs_unit();
+        int64_t quoting;
+        const AStr *delim = ahs_lib_text(a1, "csv.writer");
+        if (a2.tag == AT_INT) quoting = a2.u.i;
+        else if (a2.tag == AT_BOOL) quoting = a2.u.b;
+        else ahs_fail("TypeError: `csv` needs a whole number, found %s", ahs_type_name(a2));
+        *out = ahs_csv_line(a0, delim, quoting);
+        return 1;
+    }
+    if (ahs_op_is(op, "isabs")) {
+        const AStr *p = ahs_lib_text(a0, "os.path.isabs");
+        int abs_path = p->len > 0 && p->data[0] == '/';
+#ifdef _WIN32
+        if (p->len >= 3 && p->data[1] == ':' && (p->data[2] == '/' || p->data[2] == '\\'))
+            abs_path = 1;
+#endif
+        *out = ahs_bool(abs_path);
+        return 1;
+    }
+    if (ahs_op_is(op, "inf")) {
+        *out = ahs_float(INFINITY);
+        return 1;
+    }
+    if (ahs_op_is(op, "nan")) {
+        *out = ahs_float(NAN);
+        return 1;
+    }
+    return 0;
 }
 
 AHS_FN AV ahs_f___py_str(AV v) {
