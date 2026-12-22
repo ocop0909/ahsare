@@ -107,6 +107,9 @@ const BUILT_LIB_OPS: &[&str] = &[
     "int",
     "inf",
     "nan",
+    "csv_parse",
+    "csv_line",
+    "isabs",
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {

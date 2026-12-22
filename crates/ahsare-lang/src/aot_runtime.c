@@ -1742,6 +1742,116 @@ bad:
              (int)sv.u.s->len, sv.u.s->data);
 }
 
+static const AStr *ahs_lib_text(AV v, const char *what) {
+    if (v.tag != AT_STR) ahs_fail("TypeError: `%s` needs a text, found %s", what, ahs_type_name(v));
+    return v.u.s;
+}
+
+/* The one character of a CSV option, or a stop with Python's words. */
+static uint32_t ahs_csv_char(const AStr *s, const char *what) {
+    int n = 0;
+    uint32_t c;
+    if (s->len == 0) ahs_fail("TypeError: \"%s\" must be a 1-character string", what);
+    c = utf8_decode(s->data, &n);
+    if ((size_t)n != s->len) ahs_fail("TypeError: \"%s\" must be a 1-character string", what);
+    return c;
+}
+
+/* The rows of a CSV text as `csv.reader` gives them (`csv_parse` in pysys.rs). */
+static AV ahs_csv_parse(const AStr *src, const AStr *delim_s, const AStr *quote_s) {
+    uint32_t delim = ahs_csv_char(delim_s, "delimiter"), quote = ahs_csv_char(quote_s, "quotechar");
+    AV rows = ahs_list_new(0), row = ahs_list_new(0);
+    SB field = {NULL, 0, 0};
+    int quoted = 0, started = 0;
+    size_t k = 0;
+    while (k < src->len) {
+        int n = 1;
+        uint32_t c = (unsigned char)src->data[k];
+        if (c >= 0x80) c = utf8_decode(src->data + k, &n);
+        if (quoted) {
+            if (c == quote) {
+                int m = 1;
+                uint32_t next = k + (size_t)n < src->len ? (unsigned char)src->data[k + n] : 0;
+                if (next >= 0x80) next = utf8_decode(src->data + k + n, &m);
+                if (k + (size_t)n < src->len && next == quote) {
+                    sb_put(&field, src->data + k, (size_t)n);
+                    k += (size_t)(n + m);
+                    continue;
+                }
+                quoted = 0;
+            } else {
+                sb_put(&field, src->data + k, (size_t)n);
+            }
+        } else if (c == quote && field.len == 0) {
+            quoted = 1;
+            started = 1;
+        } else if (c == delim) {
+            ahs_list_push_move(row, sb_finish(&field));
+            started = 1;
+        } else if (c == '\n' || c == '\r') {
+            if (c == '\r' && k + 1 < src->len && src->data[k + 1] == '\n') k++;
+            if (started) ahs_list_push_move(row, sb_finish(&field));
+            ahs_list_push_move(rows, row);
+            row = ahs_list_new(0);
+            started = 0;
+        } else {
+            sb_put(&field, src->data + k, (size_t)n);
+            started = 1;
+        }
+        k += (size_t)n;
+    }
+    if (started) {
+        ahs_list_push_move(row, sb_finish(&field));
+        ahs_list_push_move(rows, row);
+    } else {
+        free(field.p);
+        ahs_release(row);
+    }
+    return rows;
+}
+
+static int ahs_has_bytes(const char *p, size_t n, const char *q, size_t m) {
+    size_t k;
+    if (m == 0) return 1;
+    for (k = 0; k + m <= n; k++)
+        if (memcmp(p + k, q, m) == 0) return 1;
+    return 0;
+}
+
+/* One row as `csv.writer` writes it, without the line end (`csv_line` in pysys.rs). */
+static AV ahs_csv_line(AV row, const AStr *delim, int64_t quoting) {
+    SB out = {NULL, 0, 0};
+    size_t k, n;
+    if (row.tag != AT_LIST) ahs_fail("TypeError: a CSV row is a list, found %s", ahs_type_name(row));
+    n = row.u.l->len;
+    for (k = 0; k < n; k++) {
+        AV f = row.u.l->items[k];
+        SB shown = {NULL, 0, 0};
+        int number = f.tag == AT_INT || f.tag == AT_FLOAT, needs;
+        const char *p;
+        size_t len;
+        if (k) sb_put(&out, delim->data, delim->len);
+        if (f.tag != AT_UNIT) sb_put_py(&shown, f, 0);
+        p = shown.p ? shown.p : "";
+        len = shown.len;
+        needs = memchr(p, '"', len) || memchr(p, '\n', len) || memchr(p, '\r', len) ||
+                ahs_has_bytes(p, len, delim->data, delim->len) || (n == 1 && len == 0);
+        if (quoting != 3 && (needs || quoting == 1 || (quoting == 2 && !number))) {
+            size_t j;
+            sb_putc(&out, '"');
+            for (j = 0; j < len; j++) {
+                if (p[j] == '"') sb_putc(&out, '"');
+                sb_putc(&out, p[j]);
+            }
+            sb_putc(&out, '"');
+        } else {
+            sb_put(&out, p, len);
+        }
+        free(shown.p);
+    }
+    return sb_finish(&out);
+}
+
 static int ahs_op_is(const AStr *op, const char *name) {
     size_t n = strlen(name);
     return op->len == n && memcmp(op->data, name, n) == 0;
@@ -1821,6 +1931,32 @@ static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
     }
     if (ahs_op_is(op, "int")) {
         *out = ahs_int_base(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "csv_parse")) {
+        AV a2 = args->len > 2 ? args->items[2] : ahs_unit();
+        *out = ahs_csv_parse(ahs_lib_text(a0, "csv.reader"), ahs_lib_text(a1, "csv.reader"),
+                             ahs_lib_text(a2, "csv.reader"));
+        return 1;
+    }
+    if (ahs_op_is(op, "csv_line")) {
+        AV a2 = args->len > 2 ? args->items[2] : ahs_unit();
+        int64_t quoting;
+        const AStr *delim = ahs_lib_text(a1, "csv.writer");
+        if (a2.tag == AT_INT) quoting = a2.u.i;
+        else if (a2.tag == AT_BOOL) quoting = a2.u.b;
+        else ahs_fail("TypeError: `csv` needs a whole number, found %s", ahs_type_name(a2));
+        *out = ahs_csv_line(a0, delim, quoting);
+        return 1;
+    }
+    if (ahs_op_is(op, "isabs")) {
+        const AStr *p = ahs_lib_text(a0, "os.path.isabs");
+        int abs_path = p->len > 0 && p->data[0] == '/';
+#ifdef _WIN32
+        if (p->len >= 3 && p->data[1] == ':' && (p->data[2] == '/' || p->data[2] == '\\'))
+            abs_path = 1;
+#endif
+        *out = ahs_bool(abs_path);
         return 1;
     }
     if (ahs_op_is(op, "inf")) {

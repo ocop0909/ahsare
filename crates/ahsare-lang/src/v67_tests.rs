@@ -119,3 +119,18 @@ fn error_fields_asdict_and_int_with_a_base_in_a_built_program() {
     assert_same_run(&python(src));
     assert_eq!(out(&python(src))[3], "{'name': 'a', 'tags': [1, 2], 'inner': {'x': 1}} [{'name': 'a', 'tags': [1, 2], 'inner': {'x': 1}}, {'name': 'b', 'tags': [], 'inner': {}}]");
 }
+
+#[test]
+fn csv_rows_read_and_written_in_a_built_program() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ahsare-v67-csv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("o.csv").to_string_lossy().replace('\\', "/");
+    let src = format!(
+        "import csv, io, os\ntext = 'name,age,note\\nAda,36,\"likes \"\"tea\"\", cake\"\\r\\nBob,,\"two\\nlines\"\\n\\nÇetin;x,5,é\\n'\nprint(list(csv.reader(io.StringIO(text))))\nprint(list(csv.reader(io.StringIO(\"a;b;'c;d'\\n\"), delimiter=\";\", quotechar=\"'\")))\nf = open(\"{path}\", \"w\", newline=\"\")\nw = csv.writer(f)\nw.writerow([\"a\", 1, 2.5, None, \"x,y\", 'q\"r', \"\"])\nw.writerow([\"\"])\nw = csv.writer(f, quoting=csv.QUOTE_NONNUMERIC)\nw.writerow([\"a\", 1, 2.5])\nf.close()\nprint(open(\"{path}\").read().split())\nprint(os.path.isabs(\"/tmp\"), os.path.isabs(\"rel/x\"))\n"
+    );
+    assert_same_run(&python(&src));
+    let _ = std::fs::remove_dir_all(&dir);
+}
