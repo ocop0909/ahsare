@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -1089,6 +1090,290 @@ static void sb_put_value(SB *b, AV v, int nested) {
     }
 }
 
+/* Python's rules (`pyrt.rs`), for a `.py` program built to machine code. */
+
+static int ahs_map_find(AMap *m, const AStr *key, size_t *pos);
+AHS_FN void ahs_map_set(AV map, AV key, AV val);
+
+/* `__py_order()`: from here maps are walked in the order their keys came in. */
+static int ahs_py_order = 0;
+static int ahs_any_output;
+AHS_FN AV ahs_f___py_order(void) {
+    ahs_py_order = 1;
+    return ahs_unit();
+}
+
+/* A text as Python's `repr` writes it (`python_quote` in pyrt.rs). */
+static void sb_put_py_quote(SB *b, const char *p, size_t n) {
+    char q = '\'';
+    size_t k;
+    if (memchr(p, '\'', n) && !memchr(p, '"', n)) q = '"';
+    sb_putc(b, q);
+    for (k = 0; k < n; k++) {
+        unsigned char c = (unsigned char)p[k];
+        if (c == '\\')
+            sb_puts(b, "\\\\");
+        else if (c == '\n')
+            sb_puts(b, "\\n");
+        else if (c == '\t')
+            sb_puts(b, "\\t");
+        else if (c == '\r')
+            sb_puts(b, "\\r");
+        else if (c == (unsigned char)q) {
+            sb_putc(b, '\\');
+            sb_putc(b, (char)c);
+        } else if (c < 0x20 || c == 0x7f) {
+            char hex[8];
+            snprintf(hex, sizeof hex, "\\x%02x", c);
+            sb_puts(b, hex);
+        } else
+            sb_putc(b, (char)c);
+    }
+    sb_putc(b, q);
+}
+
+/* A Float as Python's `repr` writes it (`python_float` in pyrt.rs): the shortest digits that
+   read back the same, `.0` on a whole number, powers of ten from 1e+16 and below 1e-04. The
+   digits are those of `sb_put_float` (Rust's `Display`), laid out again. */
+static void sb_put_py_float(SB *b, double x) {
+    SB t = {NULL, 0, 0};
+    char digits[400];
+    size_t k, nd = 0, start;
+    int exp10 = 0, seen_point = 0, lead = 1, neg;
+    if (isnan(x)) {
+        sb_puts(b, "nan");
+        return;
+    }
+    if (isinf(x)) {
+        sb_puts(b, x > 0 ? "inf" : "-inf");
+        return;
+    }
+    if (x == 0.0) {
+        sb_puts(b, signbit(x) ? "-0.0" : "0.0");
+        return;
+    }
+    sb_put_float(&t, x);
+    neg = t.p[0] == '-';
+    start = neg ? 1 : 0;
+    /* digits without leading zeros; exp10 = the power of ten of the first one */
+    {
+        int int_digits = 0, zeros_after_point = 0;
+        for (k = start; k < t.len; k++) {
+            char c = t.p[k];
+            if (c == '.') {
+                seen_point = 1;
+                continue;
+            }
+            if (lead && c == '0') {
+                if (seen_point) zeros_after_point++;
+                continue;
+            }
+            if (!seen_point) int_digits++;
+            lead = 0;
+            if (nd < sizeof digits) digits[nd++] = c;
+        }
+        exp10 = int_digits > 0 ? int_digits - 1 : -(zeros_after_point + 1);
+    }
+    free(t.p);
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    if (neg) sb_putc(b, '-');
+    if (exp10 >= -4 && exp10 < 16) {
+        int point = exp10 + 1;
+        if (point <= 0) {
+            sb_puts(b, "0.");
+            for (k = 0; k < (size_t)(-point); k++) sb_putc(b, '0');
+            sb_put(b, digits, nd);
+        } else if ((size_t)point >= nd) {
+            sb_put(b, digits, nd);
+            for (k = nd; k < (size_t)point; k++) sb_putc(b, '0');
+            sb_puts(b, ".0");
+        } else {
+            sb_put(b, digits, (size_t)point);
+            sb_putc(b, '.');
+            sb_put(b, digits + point, nd - (size_t)point);
+        }
+    } else {
+        char e[16];
+        sb_putc(b, digits[0]);
+        if (nd > 1) {
+            sb_putc(b, '.');
+            sb_put(b, digits + 1, nd - 1);
+        }
+        snprintf(e, sizeof e, "e%c%02d", exp10 < 0 ? '-' : '+', exp10 < 0 ? -exp10 : exp10);
+        sb_puts(b, e);
+    }
+}
+
+/* The fields of each class as it declares them (`__py_lib("order", ...)`, `ORDERS` in
+   pysys.rs): a class's record is shown with its fields in that order. */
+static AV ahs_py_orders = {0};
+static int ahs_py_orders_set = 0;
+
+AHS_FN AV ahs_f___py_lib(AV op, AV args) {
+    if (op.tag == AT_STR && op.u.s->len == 5 && memcmp(op.u.s->data, "order", 5) == 0 &&
+        args.tag == AT_LIST && args.u.l->len == 2 && args.u.l->items[0].tag == AT_STR) {
+        if (!ahs_py_orders_set) {
+            ahs_py_orders = ahs_map_new();
+            ahs_py_orders_set = 1;
+        }
+        ahs_map_set(ahs_py_orders, args.u.l->items[0], args.u.l->items[1]);
+        return ahs_unit();
+    }
+    ahs_fail("internal: this library operation is not in built programs");
+}
+
+static void sb_put_py(SB *b, AV v, int repr);
+
+/* A record as Python's rules show it: `Name(x=1, y=2)`, its fields in their class's order. */
+static void sb_put_py_model(SB *b, AV v) {
+    size_t k, j, n = v.u.d->n, shown = 0;
+    AList *order = NULL;
+    char *done;
+    if (ahs_py_orders_set) {
+        size_t pos;
+        AV name = ahs_str_new(v.u.d->name, strlen(v.u.d->name));
+        if (ahs_map_find(ahs_py_orders.u.m, name.u.s, &pos) &&
+            ahs_py_orders.u.m->vals[pos].tag == AT_LIST)
+            order = ahs_py_orders.u.m->vals[pos].u.l;
+        ahs_release(name);
+    }
+    done = (char *)calloc(n ? n : 1, 1);
+    sb_puts(b, v.u.d->name);
+    sb_putc(b, '(');
+    if (order) {
+        for (j = 0; j < order->len; j++) {
+            AV f = order->items[j];
+            if (f.tag != AT_STR) continue;
+            for (k = 0; k < n; k++) {
+                if (!done[k] && strlen(v.u.d->names[k]) == f.u.s->len &&
+                    memcmp(v.u.d->names[k], f.u.s->data, f.u.s->len) == 0) {
+                    if (shown++) sb_puts(b, ", ");
+                    sb_puts(b, v.u.d->names[k]);
+                    sb_putc(b, '=');
+                    sb_put_py(b, v.u.d->vals[k], 1);
+                    done[k] = 1;
+                    break;
+                }
+            }
+        }
+    }
+    for (k = 0; k < n; k++) {
+        if (done[k]) continue;
+        if (shown++) sb_puts(b, ", ");
+        sb_puts(b, v.u.d->names[k]);
+        sb_putc(b, '=');
+        sb_put_py(b, v.u.d->vals[k], 1);
+    }
+    free(done);
+    sb_putc(b, ')');
+}
+
+/* `ord(c)` and `chr(n)` (pyrt.rs). */
+AHS_FN AV ahs_f___py_ord(AV v) {
+    int n = 0;
+    uint32_t cp;
+    if (v.tag != AT_STR) ahs_fail("`ord` needs a text, found %s", ahs_type_name(v));
+    if (v.u.s->len == 0) ahs_fail("`ord` needs a text of one character, found one of 0");
+    cp = utf8_decode(v.u.s->data, &n);
+    if ((size_t)n != v.u.s->len)
+        ahs_fail("`ord` needs a text of one character, found one of %zu",
+                 utf8_count(v.u.s->data, v.u.s->len));
+    return ahs_int((int64_t)cp);
+}
+
+AHS_FN AV ahs_f___py_chr(AV v) {
+    SB b = {NULL, 0, 0};
+    if (v.tag != AT_INT) ahs_fail("`chr` needs an Int, found %s", ahs_type_name(v));
+    if (v.u.i < 0 || v.u.i > 0x10FFFF || (v.u.i >= 0xD800 && v.u.i <= 0xDFFF))
+        ahs_fail("`chr`: %lld is not a character's number", (long long)v.u.i);
+    sb_put_cp(&b, (uint32_t)v.u.i);
+    return sb_finish(&b);
+}
+
+/* `v` as Python's `str` (or with `repr`, Python's `repr`) shows it (`python_text`). */
+static void sb_put_py(SB *b, AV v, int repr) {
+    size_t k;
+    switch (v.tag) {
+    case AT_UNIT:
+        sb_puts(b, "None");
+        break;
+    case AT_BOOL:
+        sb_puts(b, v.u.b ? "True" : "False");
+        break;
+    case AT_INT:
+        sb_put_value(b, v, 0);
+        break;
+    case AT_FLOAT:
+        sb_put_py_float(b, v.u.f);
+        break;
+    case AT_STR:
+        if (repr)
+            sb_put_py_quote(b, v.u.s->data, v.u.s->len);
+        else
+            sb_put(b, v.u.s->data, v.u.s->len);
+        break;
+    case AT_LIST:
+        sb_putc(b, '[');
+        for (k = 0; k < v.u.l->len; k++) {
+            if (k) sb_puts(b, ", ");
+            sb_put_py(b, v.u.l->items[k], 1);
+        }
+        sb_putc(b, ']');
+        break;
+    case AT_MAP:
+        ahs_map_sort(v.u.m);
+        sb_putc(b, '{');
+        for (k = 0; k < v.u.m->len; k++) {
+            if (k) sb_puts(b, ", ");
+            if (ahs_key_plain(v.u.m->keys[k].u.s)) {
+                sb_put_py_quote(b, v.u.m->keys[k].u.s->data, v.u.m->keys[k].u.s->len);
+            } else {
+                AV key = ahs_key_value(v.u.m->keys[k]);
+                sb_put_py(b, key, 1);
+                ahs_release(key);
+            }
+            sb_puts(b, ": ");
+            sb_put_py(b, v.u.m->vals[k], 1);
+        }
+        sb_putc(b, '}');
+        break;
+    case AT_MODEL:
+        sb_put_py_model(b, v);
+        break;
+    default:
+        sb_put_value(b, v, repr);
+        break;
+    }
+}
+
+AHS_FN AV ahs_f___py_str(AV v) {
+    SB b = {NULL, 0, 0};
+    if (v.tag == AT_STR) return ahs_retain(v);
+    sb_put_py(&b, v, 0);
+    return sb_finish(&b);
+}
+
+AHS_FN AV ahs_f___py_repr(AV v) {
+    SB b = {NULL, 0, 0};
+    sb_put_py(&b, v, 1);
+    return sb_finish(&b);
+}
+
+/* `sys.stdout.write(text)` and `sys.stderr.write(text)`: the text as it is. */
+AHS_FN AV ahs_f___py_out(AV v) {
+    if (v.tag != AT_STR) ahs_fail("`sys.stdout.write` needs a text, found %s", ahs_type_name(v));
+    fwrite(v.u.s->data, 1, v.u.s->len, stdout);
+    ahs_any_output = 1;
+    return ahs_unit();
+}
+
+AHS_FN AV ahs_f___py_err(AV v) {
+    if (v.tag != AT_STR) ahs_fail("`sys.stderr.write` needs a text, found %s", ahs_type_name(v));
+    fflush(stdout);
+    fwrite(v.u.s->data, 1, v.u.s->len, stderr);
+    return ahs_unit();
+}
+
 AHS_FN AV ahs_to_str(AV v) {
     SB b = {NULL, 0, 0};
     if (v.tag == AT_STR) return ahs_retain(v);
@@ -1603,7 +1888,7 @@ static void ahs_map_sort(AMap *m) {
     uint32_t *a, *b, *t;
     AV *keys, *vals;
     size_t n = m->len, width, lo;
-    if (m->sorted) return;
+    if (m->sorted || ahs_py_order) return;
     a = (uint32_t *)ahs_alloc(sizeof(uint32_t) * n);
     b = (uint32_t *)ahs_alloc(sizeof(uint32_t) * n);
     for (lo = 0; lo < n; lo++) a[lo] = (uint32_t)lo;
@@ -1736,6 +2021,16 @@ static void ahs_key_enc(SB *b, AV v) {
             SB one;
             AV text;
             size_t j;
+            AV it = v.u.l->items[k];
+            /* A number, a Bool, () and a text with no byte 1 or 2 write no byte that needs
+               its escape: they go in directly, without a text of their own. */
+            if (it.tag == AT_INT || it.tag == AT_BOOL || it.tag == AT_UNIT || it.tag == AT_FLOAT ||
+                (it.tag == AT_STR && !memchr(it.u.s->data, 1, it.u.s->len) &&
+                 !memchr(it.u.s->data, 2, it.u.s->len))) {
+                ahs_key_enc(b, it);
+                sb_putc(b, 1);
+                continue;
+            }
             sb_init(&one);
             ahs_key_enc(&one, v.u.l->items[k]);
             text = sb_finish(&one);
@@ -1801,7 +2096,31 @@ static AV ahs_key_borrow(AV k, AKeyRoom *room) {
         n = k.u.b ? 1 : 0;
     else if (k.tag == AT_FLOAT && k.u.f == floor(k.u.f) && fabs(k.u.f) < 9.0e18)
         n = (int64_t)k.u.f;
-    else
+    else if (k.tag == AT_LIST) {
+        /* A list key (Python's tuple) is written into one text kept for these lookups: a
+           lookup holds its key only until it has searched. */
+        static SB enc = {NULL, 0, 0};
+        static AStr *scratch = NULL;
+        static size_t scratch_cap = 0;
+        AV bad;
+        if (!ahs_keyable(k, &bad)) return ahs_key_owned(k);
+        enc.len = 0;
+        ahs_key_enc(&enc, k);
+        if (enc.len > scratch_cap) {
+            scratch_cap = enc.len * 2 + 32;
+            scratch = (AStr *)ahs_realloc(scratch, sizeof(AStr) + scratch_cap + 1);
+        }
+        scratch->rc = AHS_IMMORTAL;
+        scratch->len = enc.len;
+        scratch->chars = 0;
+        scratch->marks = NULL;
+        scratch->cap = scratch_cap;
+        memcpy(scratch->data, enc.p, enc.len);
+        scratch->data[enc.len] = 0;
+        v.tag = AT_STR;
+        v.u.s = scratch;
+        return v;
+    } else
         return ahs_key_owned(k);
     s = (AStr *)(void *)room->room;
     s->rc = AHS_IMMORTAL;
@@ -2042,7 +2361,8 @@ AHS_FN AV *ahs_lend_index(AV *slot, AV i) {
         return &slot->u.l->items[real];
     }
     if (slot->tag == AT_MAP) {
-        if (i.tag != AT_STR || !ahs_map_find(slot->u.m, i.u.s, &pos)) return NULL;
+        if (i.tag != AT_STR || !ahs_key_plain(i.u.s) || !ahs_map_find(slot->u.m, i.u.s, &pos))
+            return NULL;
         ahs_own(slot);
         ahs_map_find(slot->u.m, i.u.s, &pos);
         return &slot->u.m->vals[pos];
@@ -2173,8 +2493,13 @@ static AV ahs_qty_arith(char op, AV a, AV b) {
     ahs_fail("Unsupported operands for `%c`: %s and %s", op, ahs_type_name(a), ahs_type_name(b));
 }
 
+static AV ahs_py_set_minus(AV a, AV b);
+
 AHS_FN AV ahs_arith(char op, AV a, AV b) {
     int64_t r;
+    /* In a program read by Python's rules a list is also a set: `a - b` takes out what `b`
+       has (docs/DESIGN_V33.md). */
+    if (op == '-' && ahs_py_order && a.tag == AT_LIST && b.tag == AT_LIST) return ahs_py_set_minus(a, b);
     if (op == '*' && a.tag == AT_STR && b.tag == AT_INT) return ahs_repeat_str(a.u.s, b);
     if (op == '*' && a.tag == AT_INT && b.tag == AT_STR) return ahs_repeat_str(b.u.s, a);
     if (op == '*' && a.tag == AT_LIST && b.tag == AT_INT) return ahs_repeat_list(a.u.l, b);
@@ -5105,7 +5430,7 @@ AHS_FN AV ahs_mm_remove(AV *slot, AV x) {
         ahs_release(key);
         ahs_own(slot);
         m = slot->u.m;
-        if (m->len <= AHS_MAP_KEEP_ORDER || !m->idx) {
+        if (m->len <= AHS_MAP_KEEP_ORDER || !m->idx || ahs_py_order) {
             ahs_release(m->keys[pos]);
             ahs_release(m->vals[pos]);
             memmove(m->keys + pos, m->keys + pos + 1, sizeof(AV) * (m->len - pos - 1));
