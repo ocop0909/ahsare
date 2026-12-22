@@ -3075,7 +3075,9 @@ impl AhsareInterpreter {
                     (Some(Value::List(items)), Some(Value::Int(n))) => {
                         usize::try_from(*n).ok().and_then(|n| items.get(n))
                     }
-                    (Some(Value::Map(map)), Some(Value::Str(key))) if !key.starts_with(crate::map_keys::MARK) => {
+                    (Some(Value::Map(map)), Some(Value::Str(key)))
+                        if !key.starts_with(crate::map_keys::MARK) =>
+                    {
                         map.get(key.as_str()).map(copy_of)
                     }
                     (Some(Value::Str(text)), Some(Value::Int(n))) => usize::try_from(*n)
@@ -3123,7 +3125,7 @@ impl AhsareInterpreter {
                     (Value::List(items), Value::Int(i)) => {
                         usize::try_from(*i).is_ok_and(|i| i < items.len())
                     }
-                    (Value::Map(_), Value::Str(_)) => true,
+                    (Value::Map(_), Value::Str(k)) => !k.starts_with(crate::map_keys::MARK),
                     _ => false,
                 };
                 if !fits {
@@ -3145,7 +3147,9 @@ impl AhsareInterpreter {
                     (Value::List(items), Value::Int(i)) => {
                         items.items_mut().set(*i as usize, rhs);
                     }
-                    (Value::Map(map), Value::Str(key)) if !key.starts_with(crate::map_keys::MARK) => {
+                    (Value::Map(map), Value::Str(key))
+                        if !key.starts_with(crate::map_keys::MARK) =>
+                    {
                         Arc::make_mut(map).put(key, rhs);
                     }
                     _ => {}
@@ -5012,7 +5016,9 @@ impl AhsareInterpreter {
                         };
                         // A list kept in a map under a text key: added to where it is.
                         let held = match (target, &key) {
-                            (Some(Value::Map(map)), Value::Str(k)) if !k.starts_with(crate::map_keys::MARK) => {
+                            (Some(Value::Map(map)), Value::Str(k))
+                                if !k.starts_with(crate::map_keys::MARK) =>
+                            {
                                 match Arc::make_mut(map).get_mut(k.as_str()) {
                                     Some(Value::List(items))
                                         if items.len() < stdlib::MAX_BUILT_LEN =>
@@ -5326,7 +5332,9 @@ impl AhsareInterpreter {
             (Some(Value::List(items)), Some(Value::Int(n))) => {
                 usize::try_from(*n).ok().and_then(|n| items.get(n))
             }
-            (Some(Value::Map(map)), Some(Value::Str(key))) if !key.starts_with(crate::map_keys::MARK) => {
+            (Some(Value::Map(map)), Some(Value::Str(key)))
+                if !key.starts_with(crate::map_keys::MARK) =>
+            {
                 map.get(key.as_str()).map(copy_of)
             }
             _ => None,
@@ -5493,7 +5501,9 @@ impl AhsareInterpreter {
                                 return Ok(());
                             }
                         }
-                        (Value::Map(map), Value::Str(key)) if !key.starts_with(crate::map_keys::MARK) => {
+                        (Value::Map(map), Value::Str(key))
+                            if !key.starts_with(crate::map_keys::MARK) =>
+                        {
                             Arc::make_mut(map).put(key, rhs);
                             release(act.slots, idx);
                             return Ok(());
