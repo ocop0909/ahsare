@@ -92,6 +92,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::BAND_FN, &[2]),
     (crate::pyrt::BXOR_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
+    (crate::pyrt::JSON_FN, &[1]),
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
@@ -864,9 +865,10 @@ impl<'p> Emitter<'p> {
                         }
                         None => return Err(self.unsupported(&format!("the built-in `{name}`"))),
                     }
-                    // Of Python's library only the order of a class's fields is built in.
+                    // Of Python's library only the order of a class's fields and
+                    // `json.dumps` are built in.
                     if name == crate::pysys::LIB_FN
-                        && !matches!(args.first(), Some(Expr::StrLit(op, _)) if op == "order")
+                        && !matches!(args.first(), Some(Expr::StrLit(op, _)) if op == "order" || op == "json")
                     {
                         let op = match args.first() {
                             Some(Expr::StrLit(op, _)) => op.as_str(),

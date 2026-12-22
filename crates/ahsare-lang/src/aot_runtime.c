@@ -1209,7 +1209,12 @@ static void sb_put_py_float(SB *b, double x) {
 static AV ahs_py_orders = {0};
 static int ahs_py_orders_set = 0;
 
+static AV ahs_py_json_lib(AV args);
+
 AHS_FN AV ahs_f___py_lib(AV op, AV args) {
+    if (op.tag == AT_STR && op.u.s->len == 4 && memcmp(op.u.s->data, "json", 4) == 0 &&
+        args.tag == AT_LIST)
+        return ahs_py_json_lib(args);
     if (op.tag == AT_STR && op.u.s->len == 5 && memcmp(op.u.s->data, "order", 5) == 0 &&
         args.tag == AT_LIST && args.u.l->len == 2 && args.u.l->items[0].tag == AT_STR) {
         if (!ahs_py_orders_set) {
@@ -1344,6 +1349,214 @@ static void sb_put_py(SB *b, AV v, int repr) {
         sb_put_value(b, v, repr);
         break;
     }
+}
+
+/* `json.dumps` as pyrt.rs and pysys.rs write it (`python_json`, `JsonStyle`). */
+typedef struct {
+    const char *indent;
+    size_t indent_n;
+    int has_indent, sort, ascii;
+    const char *between, *after;
+    size_t between_n, after_n;
+} AJsonStyle;
+
+/* A text in double quotes; with `ascii`, every character outside printable ASCII as \uXXXX
+   (two for one beyond U+FFFF), as `json_quote` does; without, only the control characters. */
+static void ahs_json_quote(SB *b, const char *p, size_t n, int ascii) {
+    size_t k = 0;
+    char hex[8];
+    sb_putc(b, '"');
+    while (k < n) {
+        unsigned char c = (unsigned char)p[k];
+        int len = 1;
+        uint32_t cp = c;
+        if (c >= 0x80) cp = utf8_decode(p + k, &len);
+        switch (cp) {
+        case '"': sb_puts(b, "\\\""); break;
+        case '\\': sb_puts(b, "\\\\"); break;
+        case '\n': sb_puts(b, "\\n"); break;
+        case '\t': sb_puts(b, "\\t"); break;
+        case '\r': sb_puts(b, "\\r"); break;
+        case 8: sb_puts(b, "\\b"); break;
+        case 12: sb_puts(b, "\\f"); break;
+        default:
+            if (cp < 0x20 || (ascii && cp > 0x7e)) {
+                if (cp >= 0x10000) {
+                    uint32_t v = cp - 0x10000;
+                    snprintf(hex, sizeof hex, "\\u%04x", (unsigned)(0xD800 + (v >> 10)));
+                    sb_puts(b, hex);
+                    snprintf(hex, sizeof hex, "\\u%04x", (unsigned)(0xDC00 + (v & 0x3FF)));
+                    sb_puts(b, hex);
+                } else {
+                    snprintf(hex, sizeof hex, "\\u%04x", (unsigned)cp);
+                    sb_puts(b, hex);
+                }
+            } else {
+                sb_put(b, p + k, (size_t)len);
+            }
+        }
+        k += (size_t)len;
+    }
+    sb_putc(b, '"');
+}
+
+static void ahs_json_line(SB *b, const AJsonStyle *st, size_t depth) {
+    size_t k;
+    if (!st->has_indent) return;
+    sb_putc(b, '\n');
+    for (k = 0; k < depth; k++) sb_put(b, st->indent, st->indent_n);
+}
+
+/* A map's key as `json.dumps` writes it (`json_key`): a text as it is, `true`, `null`, a
+   number as text. */
+static AV ahs_json_key(AV key) {
+    SB b = {NULL, 0, 0};
+    AV v;
+    if (ahs_key_plain(key.u.s)) return ahs_retain(key);
+    v = ahs_key_value(key);
+    if (v.tag == AT_BOOL) sb_puts(&b, v.u.b ? "true" : "false");
+    else if (v.tag == AT_UNIT) sb_puts(&b, "null");
+    else sb_put_py(&b, v, 0);
+    ahs_release(v);
+    return sb_finish(&b);
+}
+
+static const AV *ahs_json_sort_keys;
+static int ahs_json_key_cmp(const void *x, const void *y) {
+    const AStr *a = ahs_json_sort_keys[*(const size_t *)x].u.s;
+    const AStr *b = ahs_json_sort_keys[*(const size_t *)y].u.s;
+    size_t n = a->len < b->len ? a->len : b->len;
+    int c = memcmp(a->data, b->data, n);
+    if (c) return c;
+    return a->len < b->len ? -1 : a->len > b->len ? 1 : (*(const size_t *)x < *(const size_t *)y ? -1 : 1);
+}
+
+static void ahs_json_write(SB *b, const AJsonStyle *st, AV v, size_t depth) {
+    size_t k;
+    switch (v.tag) {
+    case AT_STR:
+        ahs_json_quote(b, v.u.s->data, v.u.s->len, st->ascii);
+        return;
+    case AT_LIST:
+        if (v.u.l->len == 0) break;
+        sb_putc(b, '[');
+        for (k = 0; k < v.u.l->len; k++) {
+            if (k) sb_put(b, st->between, st->between_n);
+            ahs_json_line(b, st, depth + 1);
+            ahs_json_write(b, st, v.u.l->items[k], depth + 1);
+        }
+        ahs_json_line(b, st, depth);
+        sb_putc(b, ']');
+        return;
+    case AT_MAP: {
+        AMap *m = v.u.m;
+        size_t n = m->len, *order;
+        AV *keys;
+        if (n == 0) break;
+        ahs_map_sort(m);
+        keys = (AV *)ahs_alloc(sizeof(AV) * n);
+        order = (size_t *)ahs_alloc(sizeof(size_t) * n);
+        for (k = 0; k < n; k++) {
+            keys[k] = ahs_json_key(m->keys[k]);
+            order[k] = k;
+        }
+        if (st->sort) {
+            ahs_json_sort_keys = keys;
+            qsort(order, n, sizeof(size_t), ahs_json_key_cmp);
+        }
+        sb_putc(b, '{');
+        for (k = 0; k < n; k++) {
+            if (k) sb_put(b, st->between, st->between_n);
+            ahs_json_line(b, st, depth + 1);
+            ahs_json_quote(b, keys[order[k]].u.s->data, keys[order[k]].u.s->len, st->ascii);
+            sb_put(b, st->after, st->after_n);
+            ahs_json_write(b, st, m->vals[order[k]], depth + 1);
+        }
+        ahs_json_line(b, st, depth);
+        sb_putc(b, '}');
+        for (k = 0; k < n; k++) ahs_release(keys[k]);
+        free(keys);
+        free(order);
+        return;
+    }
+    default:
+        break;
+    }
+    switch (v.tag) {
+    case AT_BOOL: sb_puts(b, v.u.b ? "true" : "false"); return;
+    case AT_UNIT: sb_puts(b, "null"); return;
+    case AT_INT: {
+        char num[32];
+        snprintf(num, sizeof num, "%lld", (long long)v.u.i);
+        sb_puts(b, num);
+        return;
+    }
+    case AT_FLOAT:
+        if (isnan(v.u.f)) sb_puts(b, "NaN");
+        else if (isinf(v.u.f)) sb_puts(b, v.u.f > 0 ? "Infinity" : "-Infinity");
+        else sb_put_py_float(b, v.u.f);
+        return;
+    case AT_LIST: sb_puts(b, "[]"); return;
+    case AT_MAP: sb_puts(b, "{}"); return;
+    default:
+        free(b->p);
+        b->p = NULL;
+        ahs_fail("json.dumps cannot write a value of type %s", ahs_type_name(v));
+    }
+}
+
+static AV ahs_json_dumps(AV v, const AJsonStyle *st) {
+    SB b = {NULL, 0, 0};
+    ahs_json_write(&b, st, v, 0);
+    return sb_finish(&b);
+}
+
+/* `json.dumps(v)`. */
+AHS_FN AV ahs_f___py_json(AV v) {
+    AJsonStyle st = {NULL, 0, 0, 0, 1, ", ", ": ", 2, 2};
+    return ahs_json_dumps(v, &st);
+}
+
+static const AStr *ahs_json_text(AV v) {
+    if (v.tag != AT_STR)
+        ahs_fail("TypeError: `json.dumps` needs a text, found %s", ahs_type_name(v));
+    return v.u.s;
+}
+
+/* `json.dumps(v, indent=, sort_keys=, ensure_ascii=, separators=)`: the list `[v, indent,
+   sort_keys, ensure_ascii, separators]` (`"json"` in pysys.rs). */
+static AV ahs_py_json_lib(AV args) {
+    AJsonStyle st = {NULL, 0, 0, 0, 1, ", ", ": ", 2, 2};
+    AList *l = args.u.l;
+    AV v = l->len > 0 ? l->items[0] : ahs_unit();
+    AV indent = l->len > 1 ? l->items[1] : ahs_unit();
+    AV seps = l->len > 4 ? l->items[4] : ahs_unit();
+    char spaces[65];
+    if (indent.tag == AT_INT) {
+        int64_t n = indent.u.i < 0 ? 0 : indent.u.i > 64 ? 64 : indent.u.i;
+        memset(spaces, ' ', (size_t)n);
+        st.indent = spaces;
+        st.indent_n = (size_t)n;
+        st.has_indent = 1;
+    } else if (indent.tag == AT_STR) {
+        st.indent = indent.u.s->data;
+        st.indent_n = indent.u.s->len;
+        st.has_indent = 1;
+    }
+    st.sort = l->len > 2 && l->items[2].tag == AT_BOOL && l->items[2].u.b;
+    st.ascii = !(l->len > 3 && l->items[3].tag == AT_BOOL && !l->items[3].u.b);
+    if (seps.tag == AT_LIST && seps.u.l->len == 2) {
+        const AStr *a = ahs_json_text(seps.u.l->items[0]);
+        const AStr *k = ahs_json_text(seps.u.l->items[1]);
+        st.between = a->data;
+        st.between_n = a->len;
+        st.after = k->data;
+        st.after_n = k->len;
+    } else if (st.has_indent) {
+        st.between = ",";
+        st.between_n = 1;
+    }
+    return ahs_json_dumps(v, &st);
 }
 
 AHS_FN AV ahs_f___py_str(AV v) {

@@ -57,3 +57,9 @@ A whole number, a Float or a tuple used as a map key is written as a text (`map_
 Built, median of 9, ms, before / after (Python): memoised recursion with tuple keys 61 → 40 (47); Dijkstra 32 → 29 (60); set of seen numbers 39 → 37 (43); letter counts 10 → 10 (32). Instructions on the first: 507 → 375 million.
 
 Checked: 1,600 generated programs built against the interpreter, the same; a program with 200,000 number, tuple and text keys, a third of them removed, the same in both engines; native_equivalence and the library tests pass, a new test in `v67_tests.rs`.
+
+## A later step: `json.dumps` in built programs
+
+`json.dumps(v)` and `json.dumps(v, indent=, sort_keys=, ensure_ascii=, separators=)` are built in (`ahs_f___py_json` and the `json` operation of `__py_lib` in `aot_runtime.c`, ports of `python_json` in pyrt.rs and `JsonStyle` in pysys.rs): maps in the order of the program, keys that are numbers or Bools written as Python writes them, every character outside printable ASCII as `\uXXXX` (a pair beyond U+FFFF) unless `ensure_ascii=False`, `NaN` and `Infinity` as Python writes them. Of the 247 programs of `bench/habits` and `bench/everyday`, the seven that stopped the build at `json.dumps` now pass it.
+
+Checked: a program with every option prints the same built as in the interpreter and as in Python (`v67_tests.rs`).
