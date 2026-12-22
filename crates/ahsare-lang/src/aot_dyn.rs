@@ -77,6 +77,14 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (stdlib::FUEL_FN, &[0]),
     (stdlib::INT_LIST_FN, &[1]),
     (stdlib::FLAT_FN, &[1]),
+    (crate::pyrt::ORDER_FN, &[0]),
+    (crate::pyrt::STR_FN, &[1]),
+    (crate::pyrt::REPR_FN, &[1]),
+    (crate::pyrt::OUT_FN, &[1]),
+    (crate::pyrt::ERR_FN, &[1]),
+    (crate::pyrt::ORD_FN, &[1]),
+    (crate::pyrt::CHR_FN, &[1]),
+    (crate::pysys::LIB_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
 ];
 
@@ -849,6 +857,16 @@ impl<'p> Emitter<'p> {
                             )))
                         }
                         None => return Err(self.unsupported(&format!("the built-in `{name}`"))),
+                    }
+                    // Of Python's library only the order of a class's fields is built in.
+                    if name == crate::pysys::LIB_FN
+                        && !matches!(args.first(), Some(Expr::StrLit(op, _)) if op == "order")
+                    {
+                        let op = match args.first() {
+                            Some(Expr::StrLit(op, _)) => op.as_str(),
+                            _ => "?",
+                        };
+                        return Err(self.unsupported(&format!("Python's library call `{op}`")));
                     }
                     if name == stdlib::UNPACK_FN && !matches!(args.get(1), Some(Expr::IntLit(..))) {
                         return Err(self.unsupported("`__unpack` with a computed width"));
