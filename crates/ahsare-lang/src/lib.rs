@@ -226,6 +226,8 @@ mod v63_tests;
 #[cfg(test)]
 mod v64_tests;
 #[cfg(test)]
+mod v65_tests;
+#[cfg(test)]
 mod v66_tests;
 #[cfg(test)]
 mod v67_tests;
