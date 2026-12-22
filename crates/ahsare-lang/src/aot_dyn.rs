@@ -95,6 +95,20 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::JSON_FN, &[1]),
 ];
 
+/// The operations of Python's library (`__py_lib`, pysys.rs) that built programs have.
+const BUILT_LIB_OPS: &[&str] = &[
+    "order",
+    "json",
+    "keep",
+    "kept",
+    "kept_or",
+    "holds_record",
+    "asdict",
+    "int",
+    "inf",
+    "nan",
+];
+
 fn unsupported_at(line: usize, what: &str) -> LangError {
     LangError::RuntimeError(format!(
         "line {line}: native compilation does not yet support {what}; run this program with `ahsare run` (interpreter)"
@@ -865,10 +879,9 @@ impl<'p> Emitter<'p> {
                         }
                         None => return Err(self.unsupported(&format!("the built-in `{name}`"))),
                     }
-                    // Of Python's library only the order of a class's fields and
-                    // `json.dumps` are built in.
+                    // Of Python's library only the operations on values alone are built in.
                     if name == crate::pysys::LIB_FN
-                        && !matches!(args.first(), Some(Expr::StrLit(op, _)) if op == "order" || op == "json")
+                        && !matches!(args.first(), Some(Expr::StrLit(op, _)) if BUILT_LIB_OPS.contains(&op.as_str()))
                     {
                         let op = match args.first() {
                             Some(Expr::StrLit(op, _)) => op.as_str(),

@@ -606,6 +606,7 @@ typedef struct {
 
 /* Map keys that are no texts (below, with the maps). */
 static int ahs_key_plain(const AStr *s);
+static int ahs_key_eq(const AStr *a, const AStr *b);
 static AV ahs_key_value(AV key);
 
 static void sb_put(SB *b, const char *s, size_t n) {
@@ -1210,8 +1211,12 @@ static AV ahs_py_orders = {0};
 static int ahs_py_orders_set = 0;
 
 static AV ahs_py_json_lib(AV args);
+static int ahs_py_lib_more(const AStr *op, AList *args, AV *out);
 
 AHS_FN AV ahs_f___py_lib(AV op, AV args) {
+    AV out;
+    if (op.tag == AT_STR && args.tag == AT_LIST && ahs_py_lib_more(op.u.s, args.u.l, &out))
+        return out;
     if (op.tag == AT_STR && op.u.s->len == 4 && memcmp(op.u.s->data, "json", 4) == 0 &&
         args.tag == AT_LIST)
         return ahs_py_json_lib(args);
@@ -1557,6 +1562,276 @@ static AV ahs_py_json_lib(AV args) {
         st.between_n = 1;
     }
     return ahs_json_dumps(v, &st);
+}
+
+/* What an error's `__init__` set on `self`, found again by the error's message (`KEPT` in
+   pysys.rs): the newest 64. */
+static AV ahs_kept_msg[64], ahs_kept_fields[64];
+static int ahs_kept_n = 0;
+
+/* A text as Rust's `{:?}` writes it, for the words of a missing attribute. */
+static void sb_put_debug_quote(SB *b, const AStr *s) {
+    size_t k;
+    char esc[16];
+    sb_putc(b, '"');
+    for (k = 0; k < s->len; k++) {
+        unsigned char c = (unsigned char)s->data[k];
+        switch (c) {
+        case '"': sb_puts(b, "\\\""); break;
+        case '\\': sb_puts(b, "\\\\"); break;
+        case '\n': sb_puts(b, "\\n"); break;
+        case '\r': sb_puts(b, "\\r"); break;
+        case '\t': sb_puts(b, "\\t"); break;
+        case 0: sb_puts(b, "\\0"); break;
+        default:
+            if (c < 0x20 || c == 0x7f) {
+                snprintf(esc, sizeof esc, "\\u{%x}", (unsigned)c);
+                sb_puts(b, esc);
+            } else {
+                sb_putc(b, (char)c);
+            }
+        }
+    }
+    sb_putc(b, '"');
+}
+
+static int ahs_holds_record(AV v) {
+    size_t k;
+    switch (v.tag) {
+    case AT_MODEL: return 1;
+    case AT_LIST:
+        for (k = 0; k < v.u.l->len; k++)
+            if (ahs_holds_record(v.u.l->items[k])) return 1;
+        return 0;
+    case AT_MAP:
+        for (k = 0; k < v.u.m->len; k++)
+            if (ahs_holds_record(v.u.m->vals[k])) return 1;
+        return 0;
+    default: return 0;
+    }
+}
+
+/* `dataclasses.asdict(v)`: a record as a map of its fields in its class's order, lists and
+   maps walked (`as_dict` in pysys.rs). */
+static AV ahs_as_dict(AV v) {
+    size_t k, j, n;
+    AV out;
+    switch (v.tag) {
+    case AT_MODEL: {
+        AList *order = NULL;
+        char *done;
+        n = v.u.d->n;
+        out = ahs_map_new();
+        if (ahs_py_orders_set) {
+            size_t pos;
+            AV name = ahs_str_new(v.u.d->name, strlen(v.u.d->name));
+            if (ahs_map_find(ahs_py_orders.u.m, name.u.s, &pos) &&
+                ahs_py_orders.u.m->vals[pos].tag == AT_LIST)
+                order = ahs_py_orders.u.m->vals[pos].u.l;
+            ahs_release(name);
+        }
+        done = (char *)calloc(n ? n : 1, 1);
+        for (j = 0; order && j < order->len; j++) {
+            AV f = order->items[j];
+            if (f.tag != AT_STR) continue;
+            for (k = 0; k < n; k++) {
+                if (!done[k] && strlen(v.u.d->names[k]) == f.u.s->len &&
+                    memcmp(v.u.d->names[k], f.u.s->data, f.u.s->len) == 0) {
+                    AV key = ahs_str_new(v.u.d->names[k], strlen(v.u.d->names[k]));
+                    AV val = ahs_as_dict(v.u.d->vals[k]);
+                    ahs_map_set(out, key, val);
+                    ahs_release(key);
+                    ahs_release(val);
+                    done[k] = 1;
+                    break;
+                }
+            }
+        }
+        for (k = 0; k < n; k++) {
+            if (done[k]) continue;
+            {
+                AV key = ahs_str_new(v.u.d->names[k], strlen(v.u.d->names[k]));
+                AV val = ahs_as_dict(v.u.d->vals[k]);
+                ahs_map_set(out, key, val);
+                ahs_release(key);
+                ahs_release(val);
+            }
+        }
+        free(done);
+        return out;
+    }
+    case AT_LIST:
+        out = ahs_list_new(v.u.l->len);
+        for (k = 0; k < v.u.l->len; k++) ahs_list_push_move(out, ahs_as_dict(v.u.l->items[k]));
+        return out;
+    case AT_MAP:
+        out = ahs_map_new();
+        ahs_map_sort(v.u.m);
+        for (k = 0; k < v.u.m->len; k++) {
+            AV val = ahs_as_dict(v.u.m->vals[k]);
+            ahs_map_set(out, v.u.m->keys[k], val);
+            ahs_release(val);
+        }
+        return out;
+    default:
+        return ahs_retain(v);
+    }
+}
+
+/* `int(text, base)` (`"int"` in pysys.rs). */
+static AV ahs_int_base(AV sv, AV bv) {
+    const char *p, *e;
+    char buf[160];
+    size_t n = 0, k, start;
+    int64_t base, b, acc = 0;
+    int neg = 0;
+    if (sv.tag != AT_STR) ahs_fail("TypeError: `int` needs a text, found %s", ahs_type_name(sv));
+    if (bv.tag == AT_INT) base = bv.u.i;
+    else if (bv.tag == AT_BOOL) base = bv.u.b;
+    else ahs_fail("TypeError: `int` needs a whole number, found %s", ahs_type_name(bv));
+    p = sv.u.s->data;
+    e = p + sv.u.s->len;
+    while (p < e && (*p == ' ' || (*p >= '\t' && *p <= '\r'))) p++;
+    while (e > p && (e[-1] == ' ' || (e[-1] >= '\t' && e[-1] <= '\r'))) e--;
+    for (; p < e && n < sizeof buf - 1; p++) {
+        char c = *p;
+        if (c == '_') continue;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        buf[n++] = c;
+    }
+    if (p < e) goto bad;
+    buf[n] = 0;
+    start = 0;
+    if (n && buf[0] == '-') {
+        neg = 1;
+        start = 1;
+    } else if (n && buf[0] == '+') {
+        start = 1;
+    }
+#define AHS_LEAD(x) (n - start >= 2 && buf[start] == '0' && buf[start + 1] == (x))
+    if (base == 0) {
+        if (AHS_LEAD('x')) b = 16, start += 2;
+        else if (AHS_LEAD('b')) b = 2, start += 2;
+        else if (AHS_LEAD('o')) b = 8, start += 2;
+        else b = 10;
+    } else if (base == 16 || base == 2 || base == 8) {
+        b = base;
+        if (AHS_LEAD(base == 16 ? 'x' : base == 2 ? 'b' : 'o')) start += 2;
+    } else if (base >= 2 && base <= 36) {
+        b = base;
+    } else {
+        ahs_fail("ValueError: int() base must be >= 2 and <= 36, or 0");
+    }
+#undef AHS_LEAD
+    if (start >= n) goto bad;
+    for (k = start; k < n; k++) {
+        int d;
+        char c = buf[k];
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
+        else goto bad;
+        if (d >= b) goto bad;
+        if (__builtin_mul_overflow(acc, b, &acc) ||
+            (neg ? __builtin_sub_overflow(acc, (int64_t)d, &acc)
+                 : __builtin_add_overflow(acc, (int64_t)d, &acc)))
+            ahs_fail("OverflowError: Integer overflow: whole numbers have 64 bits");
+    }
+    return ahs_int(acc);
+bad:
+    ahs_fail("ValueError: invalid literal for int() with base %lld: '%.*s'", (long long)base,
+             (int)sv.u.s->len, sv.u.s->data);
+}
+
+static int ahs_op_is(const AStr *op, const char *name) {
+    size_t n = strlen(name);
+    return op->len == n && memcmp(op->data, name, n) == 0;
+}
+
+/* The operations of Python's library that work on values alone (`LIB_FN` in pysys.rs) and
+   are built in; 1 with the answer in `*out`. */
+static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
+    AV a0 = args->len > 0 ? args->items[0] : ahs_unit();
+    AV a1 = args->len > 1 ? args->items[1] : ahs_unit();
+    if (ahs_op_is(op, "keep")) {
+        int k, j;
+        if (a0.tag != AT_STR) ahs_fail("TypeError: `raise` needs a text, found %s", ahs_type_name(a0));
+        for (k = 0; k < ahs_kept_n; k++) {
+            if (ahs_key_eq(ahs_kept_msg[k].u.s, a0.u.s)) {
+                ahs_release(ahs_kept_msg[k]);
+                ahs_release(ahs_kept_fields[k]);
+                for (j = k; j + 1 < ahs_kept_n; j++) {
+                    ahs_kept_msg[j] = ahs_kept_msg[j + 1];
+                    ahs_kept_fields[j] = ahs_kept_fields[j + 1];
+                }
+                ahs_kept_n--;
+                k--;
+            }
+        }
+        if (ahs_kept_n >= 64) {
+            ahs_release(ahs_kept_msg[0]);
+            ahs_release(ahs_kept_fields[0]);
+            for (j = 0; j + 1 < ahs_kept_n; j++) {
+                ahs_kept_msg[j] = ahs_kept_msg[j + 1];
+                ahs_kept_fields[j] = ahs_kept_fields[j + 1];
+            }
+            ahs_kept_n--;
+        }
+        ahs_kept_msg[ahs_kept_n] = ahs_retain(a0);
+        ahs_kept_fields[ahs_kept_n] = ahs_retain(a1);
+        ahs_kept_n++;
+        *out = ahs_unit();
+        return 1;
+    }
+    if (ahs_op_is(op, "kept") || ahs_op_is(op, "kept_or")) {
+        int k;
+        if (a0.tag != AT_STR) ahs_fail("TypeError: `except` needs a text, found %s", ahs_type_name(a0));
+        if (a1.tag != AT_STR) ahs_fail("TypeError: `except` needs a text, found %s", ahs_type_name(a1));
+        for (k = 0; k < ahs_kept_n; k++) {
+            size_t pos;
+            if (!ahs_key_eq(ahs_kept_msg[k].u.s, a0.u.s)) continue;
+            if (ahs_kept_fields[k].tag == AT_MAP &&
+                ahs_map_find(ahs_kept_fields[k].u.m, a1.u.s, &pos)) {
+                *out = ahs_retain(ahs_kept_fields[k].u.m->vals[pos]);
+                return 1;
+            }
+            break;
+        }
+        if (ahs_op_is(op, "kept_or")) {
+            *out = ahs_retain(a0);
+            return 1;
+        }
+        {
+            SB b = {NULL, 0, 0};
+            AV text;
+            sb_puts(&b, "AttributeError: this error has no attribute '");
+            sb_put(&b, a1.u.s->data, a1.u.s->len);
+            sb_puts(&b, "'; its text is ");
+            sb_put_debug_quote(&b, a0.u.s);
+            text = sb_finish(&b);
+            ahs_fail("%.*s", (int)text.u.s->len, text.u.s->data);
+        }
+    }
+    if (ahs_op_is(op, "holds_record")) {
+        *out = ahs_bool(ahs_holds_record(a0));
+        return 1;
+    }
+    if (ahs_op_is(op, "asdict")) {
+        *out = ahs_as_dict(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "int")) {
+        *out = ahs_int_base(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "inf")) {
+        *out = ahs_float(INFINITY);
+        return 1;
+    }
+    if (ahs_op_is(op, "nan")) {
+        *out = ahs_float(NAN);
+        return 1;
+    }
+    return 0;
 }
 
 AHS_FN AV ahs_f___py_str(AV v) {

@@ -109,3 +109,13 @@ fn json_dumps_in_a_built_program_writes_what_python_writes() {
         "{\"b\": [1, 2.5, null, true], \"a\": {\"x\": \"\\u00e9\\n\\\"q\\\"\", \"y\": []}, \"c\": {}, \"3\": \"three\", \"emoji\": \"\\ud83d\\ude00\\t\"}"
     );
 }
+
+#[test]
+fn error_fields_asdict_and_int_with_a_base_in_a_built_program() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    let src = "from dataclasses import dataclass, asdict\nclass AppError(Exception):\n    def __init__(self, code, what):\n        super().__init__(what)\n        self.code = code\n        self.what = what\nclass NotFound(AppError):\n    pass\ndef find(k):\n    if k > 2:\n        raise NotFound(404, \"no \" + str(k))\n    return k\ntotal = 0\nfor k in range(6):\n    try:\n        total += find(k)\n    except NotFound as e:\n        print(\"missing\", e.code, e.what, str(e))\n@dataclass\nclass P:\n    name: str\n    tags: list\n    inner: dict\nps = [P(\"a\", [1, 2], {\"x\": 1}), P(\"b\", [], {})]\nprint(asdict(ps[0]), [asdict(p) for p in ps])\nprint(int(\"ff\", 16), int(\"0x1F\", 0), int(\" -101 \", 2), int(\"z\", 36))\ntry:\n    int(\"12a\", 10)\nexcept ValueError as e:\n    print(\"bad:\", e)\nprint(total)\n";
+    assert_same_run(&python(src));
+    assert_eq!(out(&python(src))[3], "{'name': 'a', 'tags': [1, 2], 'inner': {'x': 1}} [{'name': 'a', 'tags': [1, 2], 'inner': {'x': 1}}, {'name': 'b', 'tags': [], 'inner': {}}]");
+}
