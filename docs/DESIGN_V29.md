@@ -8,7 +8,7 @@
 > - **Ölçülen** (15 çalıştırmanın ortancası, ms, eski / yeni / Python 3.13): yöntem çağrısı 299 / 73 / 84; sözlükle sayma 73 / 43 / 76; fonksiyon değeri 443 / 128 / 98. Metin kesen `tokens` 150 → 120 ms. Diğer döngü programları değişmedi.
 > - **Sınır.** Fonksiyon değerli döngü 3,5 kat hızlandı ama Python'dan hâlâ yaklaşık 1,3 kat yavaş: döngünün kendisi makine koduna girmiyor (metin listesi, metin anahtarlı sözlük ve değer çağrısı henüz makine kodunda yok).
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

@@ -7,7 +7,7 @@
 > - **Ölçülen.** 181 alışkanlık programında Python'la aynı çıktı 166'dan 170'e çıktı; modellerin yazdığı 30 tam programdan değişmeden çalışan 15'ten 17'ye çıktı (iki depo programı artık 18 durumun hepsini geçiyor).
 > - **Sınır.** Bir fonksiyonun parametresine verilen başka isim (`ys = xs; ys.append(0)`) çağırana geçmiyor; bir fonksiyonun döndürdüğü öğe ve kabın başka bir anahtarla değişmesi izlenmiyor.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

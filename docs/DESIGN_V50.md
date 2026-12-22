@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** Yorumlayıcıda iki sık yazılan şey Python'dan yavaştı. `x in xs` (ve `xs.contains`, `xs.count`, `xs.index`, `xs.remove`) her eleman için iki değer kopyalayıp genel karşılaştırmaya gidiyordu: 20.000 elemanlı listede 2.000 arama 313 ms sürüyordu (Python 87 ms). Artık sayı listesinde sayılar yerinde, diğer listelerde değerler kopyasız karşılaştırılıyor: 12 ms. `ps[i].y = ps[i].y + ps[i].x` gibi bir satır ise komut listesine hiç girmiyor, yavaş ağaç yürütücüde çalışıyordu ve her okumada kaydı kopyalıyordu: 100.000 kayıtta 20 tur 369 ms (Python 212 ms). Artık iki yeni komut alanı yerinde okuyup yazıyor: 133 ms.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Searching a list
 

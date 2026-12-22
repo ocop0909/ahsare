@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programlarda `out += "..."`, `s = s + "x"` ve `t = "{t}y"` her seferinde metnin tamamını yeni bir yere kopyalıyordu: 400.000 parçayla metin kuran `bench/textmap/concat` 3,49 sn sürüyordu (yorumlayıcı 0,028 sn). Tek sahibi olan bir metin artık yerinde büyüyor, yeri dolunca iki katına çıkıyor; aynı program 0,009 sn.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

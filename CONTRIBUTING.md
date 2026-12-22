@@ -1,6 +1,6 @@
-# Contributing to Ahsare (`0.4.0-alpha.9`)
+# Contributing to Ahsare (`0.4.0-alpha.10`)
 
-> **Türkçe Özet:** Ahsare (`0.4.0-alpha.9`), 9 Rust kasasından oluşan Apache-2.0 lisanslı deneysel bir dil çekirdeğidir. Katkı öncesi CI ile aynı komutlar yerelde de geçmelidir: `RUSTFLAGS="-D warnings" cargo test --workspace --all-targets` ve `cargo clippy --workspace --all-targets -- -D warnings`. Dokümantasyonda ölçülmemiş iddia, genelleştirilmiş benchmark sayısı veya var olmayan özellik yazılmaz.
+> **Türkçe Özet:** Ahsare (`0.4.0-alpha.10`), 9 Rust kasasından oluşan Apache-2.0 lisanslı deneysel bir dil çekirdeğidir. Katkı öncesi CI ile aynı komutlar yerelde de geçmelidir: `RUSTFLAGS="-D warnings" cargo test --workspace --all-targets` ve `cargo clippy --workspace --all-targets -- -D warnings`. Dokümantasyonda ölçülmemiş iddia, genelleştirilmiş benchmark sayısı veya var olmayan özellik yazılmaz.
 
 ## Prerequisites
 - **Rust** (stable toolchain via `rustup`)

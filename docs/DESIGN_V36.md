@@ -5,7 +5,7 @@
 > - **Örnek.** Beş hatası olan bir deneme programı: önceden `input.txt` yoksa yalnızca `file_read failed`, varsa yalnızca bir döngü satırının bozulduğu çıkıyordu. Şimdi bir saniyede dört fonksiyon için bozan çağrı yazılıyor (`lower_bound([0], 0)`, `sort_in_place([0, -1])`, `partition([0, -1], 0)`, `count_between([0], 0, 0)`).
 > - **Sınır.** Kanıtlayıcı en üstteki adları izlemez; böyle bir ada dayanan satır yine açık kalır ve denenir.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

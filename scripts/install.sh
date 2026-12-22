@@ -2,7 +2,7 @@
 # Ahsare CLI installer.
 #
 #   AHSARE_VERSION      release tag to install (default: latest). Pin it for reproducible
-#                       installs, e.g. AHSARE_VERSION=core-v0.4.0-alpha.9.
+#                       installs, e.g. AHSARE_VERSION=core-v0.4.0-alpha.10.
 #   AHSARE_INSTALL_DIR  destination directory (default: ~/.local/bin).
 #   AHSARE_RELEASE_BASE_URL  download directory holding the binary and its .sha256 file
 #                       (default: the GitHub release for AHSARE_VERSION); for mirrors and tests.
@@ -120,8 +120,8 @@ NEW_VERSION="$("${STAGING_DIR}/${CLI_BINARY}" version 2>/dev/null | head -n 1)" 
     || fail "the downloaded binary does not run on this system; nothing was installed"
 [ -n "$NEW_VERSION" ] || fail "the downloaded binary printed no version; nothing was installed"
 
-# A pinned tag must install exactly that version: `core-v0.4.0-alpha.9` and `v0.4.0-alpha.9`
-# expect `ahsare 0.4.0-alpha.9`, followed by the end of the line or ` (commit ...)`.
+# A pinned tag must install exactly that version: `core-v0.4.0-alpha.10` and `v0.4.0-alpha.10`
+# expect `ahsare 0.4.0-alpha.10`, followed by the end of the line or ` (commit ...)`.
 if [ "$AHSARE_VERSION" != "latest" ]; then
     EXPECTED_VERSION="${AHSARE_VERSION#core-}"
     EXPECTED_VERSION="${EXPECTED_VERSION#v}"

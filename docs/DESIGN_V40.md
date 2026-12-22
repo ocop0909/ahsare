@@ -4,7 +4,7 @@
 > - **Ölçülen** (11 çalıştırmanın ortancası, işlemci süresi, ms, önceki `main` / yeni / Python 3.13): tokens 109 / 78 / 166; joinsplit 98 / 95 / 125; strings 73 / 70 / 129; mapbuild 421 / 400 / 546. Sayı döngüleri değişmedi.
 > - **Sınır.** Her yöntem çağrısı hâlâ bir yardımcı çağrısı (yaklaşık yorumlayıcının bir komutu kadar iş); metin işini doğrudan makine kodu olarak yazmak sonraki aşama.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

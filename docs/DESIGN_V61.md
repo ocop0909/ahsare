@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `.py` dosyalarındaki `heapq.heappush` ve `heapq.heappop` artık Ahsare ile yazılmış yardımcı işlevler değil, listeyi yerinde değiştiren yerel yöntemler (yorumlayıcıda Rust, `ahsare build` ile derlenince C). Yapay zekânın yazdığı türden bir Dijkstra programı 340 ms yerine 117 ms sürüyor (Python 50). 300 rastgele yığın programı eskisiyle birebir aynı çıktıyı veriyor. Boş yığından alma hatası artık `except IndexError` ile yakalanıyor (önceden yakalanmıyordu). Sınır: program hâlâ Python'dan iki kat yavaş; kalan süre yığında değil, demet oluşturma ve döngüde.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 
