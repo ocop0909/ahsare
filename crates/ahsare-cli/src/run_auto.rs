@@ -174,6 +174,7 @@ fn trace(engine: &str, how: &str) {
 /// `ahsare run <file>`.
 pub fn cmd_run(file_path: &str, opts: RunOptions, engine: Engine) -> Result<()> {
     let bundle = load_for_run(file_path)?;
+    crate::way_back::begin(file_path);
     let setting = native_setting();
     let engine = match engine {
         Engine::Auto if matches!(setting.as_str(), "0" | "off" | "no" | "false") => {
@@ -470,6 +471,8 @@ fn build_into_cache(
         std::process::id(),
         if cfg!(windows) { "exe" } else { "bin" }
     ));
+    // Only `ahsare run` uses this program: built for a short build, as fast to run.
+    ahsare_lang::set_quick_native_build(true);
     let built = ahsare_lang::compile_general_native(&bundle.source, file_path, &temp);
     // What the C compiler leaves beside an executable built with debug information.
     for extra in ["bin.dSYM", "pdb", "ilk"] {

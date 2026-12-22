@@ -12,6 +12,8 @@ mod contracts;
 mod desugar;
 mod det_math;
 mod dict;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod disk;
 mod effects;
 mod error;
 mod eval;
@@ -73,7 +75,9 @@ mod vmjit_cg;
 pub const QUICK_REFERENCE: &str = include_str!("quick_reference.md");
 
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
-pub use aot::{compile_general_native, emit_general_c99, AotBuildReport, NativeBackend};
+pub use aot::{
+    compile_general_native, emit_general_c99, set_quick_native_build, AotBuildReport, NativeBackend,
+};
 pub use check_report::{
     capabilities, check_report, check_report_file, check_report_file_with, check_report_with,
     diff_reports, warnings, CheckOptions, CAPABILITIES_SCHEMA, CHECK_REPORT_VERSION,
@@ -223,6 +227,8 @@ mod v62_tests;
 mod v63_tests;
 #[cfg(test)]
 mod v64_tests;
+#[cfg(test)]
+mod v65_tests;
 #[cfg(test)]
 mod v66_tests;
 #[cfg(test)]

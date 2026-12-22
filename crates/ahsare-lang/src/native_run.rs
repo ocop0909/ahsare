@@ -90,7 +90,10 @@ static void ahs_watch_parent(void) {
 "#;
 
 /// Built-ins whose effect outlives the run.
-const LASTING_EFFECTS: &[&str] = &["file_write"];
+///
+/// They are also what `ahsare undo` takes back (docs/DESIGN_V68.md), which only the
+/// interpreter keeps a journal for.
+const LASTING_EFFECTS: &[&str] = &["file_write", crate::pyrt::APPEND_FN, crate::pysys::SYS_FN];
 
 /// `None` when the executable built from `source` may answer for `ahsare run`; otherwise the
 /// reason it may not, in words for a person.

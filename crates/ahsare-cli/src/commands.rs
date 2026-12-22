@@ -46,6 +46,11 @@ pub fn print_help() {
     println!("  ahsare - [arguments]                     Run the program on standard input (`ahsare - <<'EOF'`)");
     println!("  ahsare py [-c \"<program>\" | - | <file>] [arguments]\n                                           The same by Python's rules, as `python3` is called:\n                                           `7 / 2` is 3.5, `print` writes `True` and `['a']`");
     println!("  ahsare <file.ahs|file.py> [arguments]    The same as `ahsare run <file>`");
+    println!("  ahsare plan [--commands] [--json] <file | -c \"..\" | - | py ..>\n                                           Run a program without touching a file: shows what it\n                                           would create, change and remove, line by line");
+    println!("  ahsare apply [N]                         Carry out the last plan (or plan N), if the files are still as they were");
+    println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
+    println!("  ahsare atomic <file | -c \"..\" | - | py ..>\n                                           Run a program; if it fails, its changes to files are taken back");
+    println!("  ahsare history [N | clear]               The runs that changed files, newest first (AHSARE_UNDO=0: keep none)");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
     println!("  ahsare run <file.ahs> [arguments] [-- arguments]\n                                           What follows the file is the program's own command line\n                                           (`sys.argv`); its standard input is `input()` and `sys.stdin`");
     println!(
@@ -699,11 +704,22 @@ pub(crate) fn report_run(
         eprintln!("… and {} more errors caught by `try`", run.caught.1);
     }
     if let Some(e) = &run.error {
-        return Err(CliError::Diagnostic(if plain_errors() {
+        let mut text = if plain_errors() {
             bundle.format_diagnostic_at(e, run.error_line)
         } else {
             bundle.format_repair(e, run.error_line, run.fault.as_ref())
-        }));
+        };
+        // What the error means for the files the run had changed.
+        if let Some(note) = crate::way_back::finish(true) {
+            text.push('\n');
+            text.push_str(&note);
+        }
+        return Err(CliError::Diagnostic(text));
+    }
+    let note = crate::way_back::finish(run.exit_status.unwrap_or(0) != 0);
+    // A plain program that ends itself with a status said what it wanted to say.
+    if let Some(note) = note.filter(|n| n.starts_with("atomic")) {
+        eprintln!("{note}");
     }
     // `sys.exit(n)`: what was printed is out; the process ends with the status asked for.
     if let Some(status) = run.exit_status {

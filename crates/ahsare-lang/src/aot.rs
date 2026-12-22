@@ -432,6 +432,17 @@ pub(crate) fn typed_backend_accepts(source: &str) -> bool {
         && matches!(emit_typed_c99(&program, "program.ahs"), Ok(Some(_)))
 }
 
+/// Whether [`compile_general_native`] builds for `ahsare run`'s cache: `-O2` without debug
+/// information. On the programs measured (bench/loops, Python programs) `-O2` runs as fast as
+/// `-O3`, and the build takes about 40% less time, so a long run switches to machine code
+/// sooner. `ahsare build` keeps `-O3 -g`.
+static QUICK_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Builds from now on for `ahsare run`'s cache (see [`QUICK_BUILD`]).
+pub fn set_quick_native_build(on: bool) {
+    QUICK_BUILD.store(on, Ordering::Relaxed);
+}
+
 /// Emits C99 from `source` and compiles it to a native executable at `out_path` via `clang`.
 pub fn compile_general_native(
     source: &str,
@@ -474,10 +485,12 @@ pub fn compile_general_native(
     }
 
     let mut cmd = Command::new("clang");
-    cmd.args(["-std=c99", "-O3", "-g", "-Wall", "-Wextra"])
-        .arg(&temp_c)
-        .arg("-o")
-        .arg(&resolved_out);
+    if QUICK_BUILD.load(Ordering::Relaxed) {
+        cmd.args(["-std=c99", "-O2", "-Wall", "-Wextra"]);
+    } else {
+        cmd.args(["-std=c99", "-O3", "-g", "-Wall", "-Wextra"]);
+    }
+    cmd.arg(&temp_c).arg("-o").arg(&resolved_out);
     // `-pthread`: the dynamic runtime runs the program on a thread with a large stack.
     #[cfg(not(windows))]
     cmd.args(["-lm", "-pthread"]);
