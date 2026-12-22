@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programda `upper()` ve `lower()` her harfi büyük Unicode tablolarında arıyordu: 100.000 satırı büyük harfe çevirmek 38 ms sürüyordu, yorumlayıcıdan (22 ms) yavaştı. Artık yalnız ASCII olan metin bayt bayt çevriliyor: 15 ms (Python 42 ms). Aynı turda eski bir fark da kapandı: bir listedeki metin birleşik aksan ya da görünmez karakter taşıyorsa (`"i̇"`, sıfır genişlikli boşluk), derlenmiş program onu ham yazıyor, yorumlayıcı `\u{307}` diye yazıyordu. `ahsare run` bazen derlenmiş programın çıktısını gösterdiği için aynı program iki farklı çıktı verebiliyordu. Artık ikisi aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Case mapping
 

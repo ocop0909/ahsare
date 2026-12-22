@@ -7,7 +7,7 @@
 > - **Ölçülen.** Modellerin yazdığı 30 tam programdan değişmeden çalışan 19'dan 20'ye çıktı (envanter programı 12 durumun hepsini geçiyor); 186 alışkanlık programında Python'la aynı çıktı 179.
 > - **Sınır.** Python kuralıyla okunan bir programda anahtar sırasıyla gelen bir sözlüğü sıralamak artık gerçekten sıralama işi; `mapbuild` gibi 200.000 anahtarı `sorted(m.items())` ile gezen bir program bu yüzden 369 ms'den 568 ms'ye çıktı (Python 438 ms).
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

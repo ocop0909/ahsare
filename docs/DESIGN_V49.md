@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programda `m.remove(k)` her seferinde haritanın geri kalanını kaydırıyor ve arama tablosunu baştan kuruyordu: 100.000 anahtarlı bir haritadan yarısını silmek bir dakikada bitmedi (Python 0,034 sn). Artık silinen anahtarın yerine son anahtar geçiyor ve tablo yerinde düzeltiliyor: aynı program 0,068 sn. Bu işi sınayan rastgele programlar eski bir çökmeyi de buldu: `try` altında `[k for k, v in m]` gibi iki isimli bir liste kurgusu "internal error: unbalanced value roots" diyerek duruyordu. O da düzeldi.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Removing a key
 

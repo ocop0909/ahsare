@@ -6,7 +6,7 @@
 > - **Hız.** Önce hızlı bir yol, yalnızca sonucun yuvarlanması belirsiz kalırsa tam hesap: 1 milyon `sin` çağrısı yorumlayıcıda 168 ms, derlenince 105 ms (Python 87); `exp` derlenince 64 ms (Python 75). Mevcut `x ** 1.7` de aynı yoldan hızlandı: 810 → 289 ms, sonuçlar eskisiyle birebir.
 > - **Sınır.** Yorumlayıcıda Python'dan yaklaşık 2 kat yavaş; `math.factorial`, `math.comb` gibi tam sayı işlevleri henüz yok.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

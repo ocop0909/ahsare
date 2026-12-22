@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `for i, x in enumerate(xs):` önce `[[0, xs[0]], [1, xs[1]], ...]` diye bütün bir çift listesi kuruyor, sonra her turda o çifti açıyordu. 200.000 öğelik bir listede bu döngü yorumlayıcıda 70 ms, derlenmiş programda 26 ms sürüyordu. Artık döngü listenin kendisini yürüyor ve sırayı gizli bir sayaç veriyor: yorumlayıcıda 10 ms, derlenmiş programda 5 ms. Çıktı ve hata raporları aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## What changed
 

@@ -6,7 +6,7 @@
 > - **Ölçülen.** Hesap programı artık Python'la aynı. 800 rastgele programda farklı çıkan 653'ten 17'ye indi. 192 alışkanlık programı yine 191 aynı.
 > - **Sınır.** Döngü gövdesinin sonunda başka bir öğeye verilen ad (`a = xs[1]` gövdenin sonunda) bir sonraki turda izlenmiyor; `break` ya da `continue` olan döngüler eski kuralla çalışıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

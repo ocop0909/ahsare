@@ -7,7 +7,7 @@
 > - **Ölçülen** (7 çalıştırmanın ortancası, ms, eski / yeni / Python 3.13): class metot döngüsü 69 / 18,5 / 77; fonksiyon değeri 121 / 81 / 92; wordcount 47 / 43; kelime sıklığı 70 / 67. Sayı döngüleri değişmedi.
 > - **Sınır.** Metin yöntemleri (`split`, `strip`, `replace`…) hâlâ yorumlayıcıda; bunlar sonraki aşama.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

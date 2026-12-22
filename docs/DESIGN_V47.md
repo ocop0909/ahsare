@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programda `q.pop(0)` her seferinde listenin geri kalanını bir yer kaydırıyordu: 50.000 elemanlı bir kuyruğu boşaltmak 5,3 sn sürüyordu (Python 2,7 sn). Liste artık önden çekilince bir yer sonra başlıyor, hiçbir şey kaymıyor; `q.insert(0, x)` de önde açılan boşluğu kullanıyor. Aynı program 0,002 sn.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

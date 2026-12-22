@@ -6,7 +6,7 @@
 > - **Ölçülen.** Python'la aynı çıktı veren alışkanlık programı 191 / 192. Rastgele üretilmiş 6.000 desen ve metinde `findall`, `sub` ve `split` 5.999'unda Python'un cevabını veriyor. Düzenli ifade işinin kendisi Python'un hızında (40.000 satırlık metinde üç işlem 54 ms, Python 58 ms). Eski ve yeni sürüm binlerce programda aynı çıktıyı veriyor.
 > - **Sınır.** Bir sınıfın içindeki süsleyiciler (`@property`, `@staticmethod`) hâlâ yok. `re` yalnız yorumlayıcıda çalışır; demetler liste olarak yazılır, bu yüzden `findall` grupları `[..]` diye görünür.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 
