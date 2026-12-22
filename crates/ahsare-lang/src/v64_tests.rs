@@ -152,6 +152,22 @@ fn the_else_of_a_loop_runs_when_nothing_broke_it() {
 }
 
 #[test]
+fn names_in_brackets_take_apart_what_is_inside() {
+    assert_eq!(
+        py("x, (y, z) = 1, (2, 3)\n(a, b), c = [4, 5], 6\np, (q, (r, s)) = 1, [2, [3, 4]]\nprint(x, y, z, a, b, c, p, q, r, s)\n"),
+        ["1 2 3 4 5 6 1 2 3 4"]
+    );
+}
+
+#[test]
+fn a_sum_of_conditions_counts() {
+    assert_eq!(
+        py("xs = [5, 3, 8]\nprint(sum(n > 4 for n in xs), sum(1 for n in xs if n > 4), sum('a' in w for w in ['ab', 'c']), sum(n > 3 and n < 8 for n in xs), sum(w.startswith('a') for w in ['ab', 'c']))\n"),
+        ["2 2 1 1 1"]
+    );
+}
+
+#[test]
 fn formats_as_python_writes_them() {
     assert_eq!(
         py("n = 1234567\nx = 0.256\nprint(f'{n:,} {x:.1%} {5:+d} {255:#x} {n=} {\"a\"!r} {1500.0:.2e}')\nprint('%+.1f %e' % (2.25, 1500), '{:>9,}'.format(1234))\nprint(hex(255), bin(5), int('ff', 16), format(3.14159, '.2f'))\n"),

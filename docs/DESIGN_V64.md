@@ -75,7 +75,7 @@ How far this goes: `bench/everyday/alias_fuzz.py` makes programs of three to nin
 | `main` before | 4 | 2 | 49 |
 | now | 47 | 3 | 5 |
 
-The three that print something else show a tuple or a set as a list. The five that stop: `itertools.count`, a generator without an end, `sqlite3`, an integer beyond 64 bits, and `x, (y, z) = ..`.
+The three that print something else show a tuple or a set as a list. The five that stop: `itertools.count`, a generator without an end, `sqlite3`, an integer beyond 64 bits, and `2 ** -1`.
 
 The scripts were written by one model that also wrote the library, and the library was finished against them, so 47 of 55 says how much of this set is covered, not how a new script will do.
 
@@ -85,7 +85,7 @@ Start to end, median of 25 runs, on one Linux x86-64 machine with 4 cores: count
 
 - Every other `.py` and `.ahs` program of the repository's benchmarks and examples (400): the same output as before in 398; the two others stopped with an error before (`f"{x:g}"`, `json.dumps(.., separators=..)`) and now print what Python prints.
 - `bench/habits`: 191 of 192 the same as Python, as before.
-- The workspace tests, with 23 new ones in `v64_tests.rs`.
+- The workspace tests, with 25 new ones in `v64_tests.rs`.
 
 ## Not there
 
