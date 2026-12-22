@@ -8,6 +8,21 @@ license: Apache-2.0
 
 Ahsare reads like Python with fewer marks. The differences that cost a run are few, and the language tells you each one in its error message. Run `ahsare guide` once: it prints the whole language on one page (about 3,000 tokens) and every line of it is tested. This page adds the working order and what the guide leaves you to find out.
 
+## One-off scripts
+
+What you would give `python3 -c` or a heredoc runs as it is, with nothing to install:
+
+```text
+ahsare py - <<'EOF'                 # Python's rules: 7 / 2 is 3.5, print writes True and ['a']
+from pathlib import Path
+for p in sorted(Path("src").rglob("*.py")):
+    print(p, len(p.read_text().splitlines()))
+EOF
+ahsare -c 'for i in 1..4: i * i'    # Ahsare's own, shorter
+```
+
+`os`, `pathlib`, `glob`, `shutil`, `subprocess`, `json`, `csv`, `re`, `argparse`, `datetime`, `itertools`, `collections`, `random`, `hashlib`, `urllib.parse` and the other everyday modules are in the binary. Not there: the network, `sqlite3`, packages from PyPI, integers beyond 64 bits, a generator without an end. Tuples and sets print as lists. A name a module lacks is an error before anything runs.
+
 ## The loop
 
 ```text
@@ -33,7 +48,7 @@ Python's spellings run as written: `def`, `True` / `False` / `None`, `range(n)`,
 | `a or b` gives `a` or `b` | `true` or `false`: write `a if a else b` |
 | a dict keeps the order of insertion | a map is walked in the order of its keys |
 | `a = box.items[0]`, then `a.n += 1` changes the box | `a` is a copy: change it where it is, `box.items[0].n += 1` |
-| `yield`, decorators inside a class | not there |
+| `yield` without an end, printing between two `yield`s | refused: a generator is worked out to its end first |
 
 A function changes the list, map or record it is given. `ahsare prove` reads functions written with `fn` or `def` alike.
 

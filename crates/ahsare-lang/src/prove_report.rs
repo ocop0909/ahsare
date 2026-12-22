@@ -247,6 +247,8 @@ const EFFECTS_SEEN_TWICE: &[&str] = &[
     crate::pyrt::STDIN_FN,
     crate::pyrt::APPEND_FN,
     crate::pyrt::EXIT_FN,
+    crate::pysys::SYS_FN,
+    crate::pysys::LIB_FN,
 ];
 
 /// Whether a run of `source` whose proved lines are not known yet may be raced: the program

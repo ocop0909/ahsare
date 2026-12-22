@@ -69,6 +69,8 @@ fn has_effect(name: &str) -> bool {
             | APPEND_FN
             | EXISTS_FN
             | ORDER_FN
+            | crate::pysys::SYS_FN
+            | crate::pysys::LIB_FN
     ) || name.starts_with("__show")
 }
 

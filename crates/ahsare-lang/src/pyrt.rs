@@ -61,7 +61,7 @@ pub(crate) const SHR_FN: &str = "__py_shr";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
-    name == EXISTS_FN || name == APPEND_FN
+    name == EXISTS_FN || name == APPEND_FN || name == crate::pysys::SYS_FN
 }
 
 /// How the error starts that ends a run on the program's own wish. No `try` takes it.
@@ -102,6 +102,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         RX_FIND | RX_FINDITER | RX_SPLIT => 4,
         RX_SUB | RX_SUBN => 5,
         SETSTEP_FN => 5,
+        crate::pysys::SYS_FN | crate::pysys::LIB_FN => 2,
         _ => return None,
     })
 }
@@ -114,6 +115,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
 pub(crate) fn reset() {
     LINE_OPEN.with(|o| o.set(false));
     crate::dict::set_insertion_order(false);
+    crate::pysys::reset();
 }
 
 /// Whether the run left its last line open, and forgets it.
@@ -359,6 +361,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
                 crate::stdlib::type_name(n)
             ))),
         },
+        crate::pysys::SYS_FN | crate::pysys::LIB_FN => crate::pysys::call(name, args),
         ORDER_FN => {
             crate::dict::set_insertion_order(true);
             Ok(Value::Unit)
@@ -479,7 +482,7 @@ pub(crate) fn python_text(v: &Value, repr: bool, out: &mut String) {
         Value::Model(record) => {
             out.push_str(record.name());
             out.push('(');
-            for (i, (k, item)) in record.fields().enumerate() {
+            for (i, (k, item)) in crate::pysys::fields_in_order(record).iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");
                 }
@@ -497,7 +500,7 @@ pub(crate) fn python_text(v: &Value, repr: bool, out: &mut String) {
 
 /// `v` as Python's `json.dumps` writes it: `, ` and `: ` between items, every character
 /// outside ASCII as `\uXXXX`.
-fn python_json(v: &Value, out: &mut String) -> Result<(), LangError> {
+pub(crate) fn python_json(v: &Value, out: &mut String) -> Result<(), LangError> {
     use std::fmt::Write;
     match v {
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -527,13 +530,7 @@ fn python_json(v: &Value, out: &mut String) -> Result<(), LangError> {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                if crate::map_keys::is_plain(k) {
-                    json_quote(k, out);
-                } else {
-                    let mut shown = String::new();
-                    python_text(&crate::map_keys::value_of(k), false, &mut shown);
-                    json_quote(&shown, out);
-                }
+                json_quote(&json_key(k), out);
                 out.push_str(": ");
                 python_json(item, out)?;
             }
@@ -549,7 +546,23 @@ fn python_json(v: &Value, out: &mut String) -> Result<(), LangError> {
     Ok(())
 }
 
-fn json_quote(s: &str, out: &mut String) {
+/// A map's key as `json.dumps` writes it: `true`, `null`, numbers as text.
+pub(crate) fn json_key(k: &crate::Text) -> String {
+    if crate::map_keys::is_plain(k) {
+        return k.to_string();
+    }
+    match crate::map_keys::value_of(k) {
+        Value::Bool(b) => b.to_string(),
+        Value::Unit => "null".to_string(),
+        other => {
+            let mut shown = String::new();
+            python_text(&other, false, &mut shown);
+            shown
+        }
+    }
+}
+
+pub(crate) fn json_quote(s: &str, out: &mut String) {
     use std::fmt::Write;
     out.push('"');
     for c in s.chars() {

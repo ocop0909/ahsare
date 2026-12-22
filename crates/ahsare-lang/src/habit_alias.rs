@@ -787,6 +787,30 @@ fn flow(
             ),
             _ => None,
         };
+        // `a = b = []`, read as `__same_1 = []`, `b = __same_1`, `a = __same_1`: the two
+        // names stand for one object.
+        let twin = match (&stmts[i], i.checked_sub(1).map(|p| &stmts[p])) {
+            (
+                Stmt::Assign {
+                    name,
+                    value: Expr::Var(h, l),
+                    ..
+                },
+                Some(Stmt::Assign {
+                    name: before,
+                    value: Expr::Var(h2, _),
+                    ..
+                }),
+            ) if h == h2
+                && h.starts_with("__same_")
+                && name != before
+                && !own.contains(name.as_str())
+                && !own.contains(before.as_str()) =>
+            {
+                Some((name.clone(), before.clone(), *l))
+            }
+            _ => None,
+        };
         // `a = b`: each name follows the other.
         let both = match &stmts[i] {
             Stmt::Let {
@@ -806,7 +830,7 @@ fn flow(
             {
                 Some((name.clone(), other.clone(), *l))
             }
-            _ => None,
+            _ => twin,
         };
         // `x = x` changes nothing.
         if let Stmt::Assign {
@@ -885,8 +909,34 @@ fn flow(
                 });
             }
         }
+        // `a = f(a)` while `b` names the same object: `f` changed the object both names
+        // held, and only then is `a` given another. The value is worked out under a name of
+        // its own, the write-backs follow, and the name gets it last.
+        let mut last: Option<Stmt> = None;
+        if let (Stmt::Assign { name, .. }, false) = (&mut stmts[i], backs.is_empty()) {
+            let stored = |b: &Stmt| match b {
+                Stmt::Assign {
+                    name: to, value, ..
+                } => to == name || matches!(value, Expr::Var(n, _) if n == name),
+                Stmt::IndexAssign { target, value, .. }
+                | Stmt::FieldAssign { target, value, .. } => {
+                    root(target) == Some(name.as_str())
+                        || matches!(value, Expr::Var(n, _) if n == name)
+                }
+                _ => true,
+            };
+            if backs.iter().any(stored) {
+                let held = format!("__py_new{line}");
+                last = Some(Stmt::Assign {
+                    name: std::mem::replace(name, held.clone()),
+                    value: Expr::Var(held, line),
+                    line,
+                });
+            }
+        }
         backs.extend(again);
         backs.extend(refresh);
+        backs.extend(last);
         let n = backs.len();
         for (k, b) in backs.into_iter().enumerate() {
             stmts.insert(i + 1 + k, b);
