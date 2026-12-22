@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `for a, b in zip(xs, ys):` önce bütün bir çift listesi kuruyor, sonra her turda çifti açıyordu. 200.000 öğede bu döngü yorumlayıcıda 82 ms sürüyordu (Python 51 ms). Artık iki tarafın öğeleri birer düz listeye alınıyor ve döngü konumla ilerliyor: 25 ms. Çıktı ve hata raporları aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## What changed
 

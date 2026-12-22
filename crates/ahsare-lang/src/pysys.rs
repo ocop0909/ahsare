@@ -351,6 +351,11 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             std::thread::sleep(std::time::Duration::from_secs_f64(seconds.min(1e9)));
             Ok(Value::Unit)
         }
+        "isabs" => {
+            let p = text(args, 0, "os.path.isabs")?;
+            let drive = cfg!(windows) && p.get(1..3).is_some_and(|d| d == ":/" || d == ":\\");
+            Ok(Value::Bool(p.starts_with('/') || drive))
+        }
         "platform" => Ok(string(if cfg!(target_os = "windows") {
             "win32"
         } else if cfg!(target_os = "macos") {
@@ -1027,8 +1032,14 @@ mod outside {
         err(format!("{kind}: {text}: '{path}'"))
     }
 
+    /// A path as the library keeps it: with `/` between its parts on every system.
     fn name(p: &Path) -> Value {
-        string(p.to_string_lossy())
+        let shown = p.to_string_lossy();
+        if !cfg!(windows) {
+            return string(shown);
+        }
+        let shown = shown.replace('\\', "/");
+        string(shown.strip_prefix("//?/").unwrap_or(&shown))
     }
 
     /// `.` and `..` settled in the text of the path alone, from the current folder.
@@ -1267,10 +1278,10 @@ mod outside {
                     }
                 }
             }
-            "home" => Ok(string(
-                std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            "home" => Ok(name(Path::new(
+                &std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                     .unwrap_or_else(|_| "/".into()),
-            )),
+            ))),
             "environ" => {
                 let mut m = crate::dict::Dict::new();
                 for (k, v) in std::env::vars_os() {
@@ -1337,14 +1348,15 @@ mod outside {
         }
     }
 
+    #[cfg(unix)]
     fn private_dir(p: &Path) -> std::io::Result<()> {
-        let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            b.mode(0o700);
-        }
-        b.create(p)
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(p)
+    }
+
+    #[cfg(not(unix))]
+    fn private_dir(p: &Path) -> std::io::Result<()> {
+        std::fs::create_dir(p)
     }
 
     fn private_file(p: &Path) -> std::io::Result<()> {

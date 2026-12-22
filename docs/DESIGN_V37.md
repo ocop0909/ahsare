@@ -5,7 +5,7 @@
 > - **Ölçülen.** Deneme programı: 133 sn yerine ilk koşuda 1,5 sn (kanıt dahil), sonraki koşularda 0,1 sn (Python ikizi 0,8 sn; `ahsare build` ile 0,06 sn). Depodaki örnek programların süresi değişmedi.
 > - **Bedeli.** Kanıtı zor bir programın, metni değiştikten sonraki ilk koşusu daha uzun sürüyor: en ağır deneme dosyasında 0,8 sn yerine 2,9 sn. Kanıt metne göre saklandığından sonraki koşular beklemiyor.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

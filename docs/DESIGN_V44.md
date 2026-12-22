@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş bir programda `ys.push(ys[i - 1] + 2)` gibi, eklenen değeri aynı listeden okuyan bir ekleme her seferinde listenin tamamını kopyalıyordu: 200.000 elemanlık bir deneme 60,8 sn sürüyordu (yorumlayıcı 0,017 sn). Argümanı hesaplarken alınan fazladan başvurular artık eklemeden önce bırakılıyor; aynı deneme 0,008 sn. İç içe yerler de (`m["a"].push(...)`, `r.v.push(...)`, `g[0].push(...)`) 2,1 ila 2,5 sn yerine 4 ms.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programda her ondalık sayı yazımı (`print(x)`, `str(x)`, `"{x:.2f}"`) en kısa basamakları bulmak için `printf` ve `strtod` ile 17 kereye kadar deneme yapıyordu. 200.000 sayıyı `"{x:.2f}"` ile yazan program 307 ms sürüyordu; yorumlayıcı 75 ms, Python 58 ms. Artık sayıların çoğu `printf`'e hiç gitmiyor: aynı program 28 ms. Çıktı bir bayt bile değişmedi.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## What was slow
 

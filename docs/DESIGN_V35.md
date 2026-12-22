@@ -5,7 +5,7 @@
 > - **Ölçülen.** Deneme ve depo dosyalarında 6 fonksiyon daha kanıtlanıyor (ayırma, `if` altında yer değiştiren iki döngü, sıralama denemeleri), hiçbiri gerilemedi. Üç tohumla 1.500 rastgele programda üç sınama geçti. 300 rastgele programda kanıtın süresi aynı: 111,3 sn yerine 111,1 sn.
 > - **Sınır.** Seçmeli sıralama hâlâ açık ve bu dosyada kanıt 3,0 sn yerine 4,3 sn sürüyor (açık kalan işe daha çok bütçe harcanıyor). İki çağrının sonucunu karşılaştıran satır (`lower_bound(xs, hi + 1) >= lower_bound(xs, lo)`) açık.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

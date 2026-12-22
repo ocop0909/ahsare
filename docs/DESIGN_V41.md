@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare prove` artık metinlerin uzunluğunu, listelerin uzunluğu gibi izliyor. Bir metin sabiti, `a + b` birleştirmesi, tek harf `s[i]`, dilim `s[a..b]`, `s.chars` ve `trim()` için uzunluk biliniyor; `s[i]` okumasının metnin içinde kaldığı koşullardan kanıtlanıyor. Böylece metin işleyen fonksiyonlar için "hiçbir girdi hatayla durdurmaz" iddiası verilebiliyor ve `ensures len(result) == len(s) + 2` gibi satırlar kanıtlanıyor. Metin parametresi olan fonksiyonlar da girişte tür sınamasıyla güveniliyor (`type(s) == "String"`). Metnin içeriğine dair satırlar açık kalıp test ediliyor. Yeni rastgele sınama: 1.800 metin programında hiçbir iddia çürütülmedi.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

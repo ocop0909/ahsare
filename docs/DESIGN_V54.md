@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programda sayı anahtarlı sözlük, örneğin bir küme gibi kullanılan `seen[k] = true` ve `k in seen`, yorumlayıcıdan yavaştı: 200.000 ekleme ve 200.000 arama 106 ms sürüyordu (yorumlayıcı 67 ms, Python 58 ms). Sebebi her aramada anahtarın `printf` ile metne çevrilmesi ve bellekte yeni bir metin açılmasıydı. Artık anahtar bir tabloyla yazılıyor ve arama için yığında tutuluyor: 40 ms.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## What was slow
 

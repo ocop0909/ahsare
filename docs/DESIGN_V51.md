@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programda `xs.insert(0, v)` her seferinde bütün listeyi bir yer kaydırıyordu: 50.000 kez başa eklemek 330 ms sürüyordu (yorumlayıcı 171 ms, Python 210 ms). Artık başta boş yer yoksa liste bir kez, kendi uzunluğu kadar boş yerle yeni bir alana taşınıyor; sonraki başa eklemeler hiçbir şeyi kaydırmıyor. Aynı program 3 ms.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## What changed
 

@@ -6,7 +6,7 @@
 > - **`var` ve `let` ad olarak.** `var = 3` okuma hatası veriyordu; artık bildirim açmadıkları yerde (`var = 3`, `print(let)`, `for var in xs`) sıradan ad.
 > - **Sınır.** Küme başka bir yolla kullanılıyorsa (yazdırılıyor, işleve veriliyor, `|` ile birleşiyor) eskisi gibi liste kalıyor. Sözlük olarak tutulan kümede 2 ile 2.0 aynı değer sayılıyor (Python'daki gibi) ve dolaşırken 2 olarak çıkıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

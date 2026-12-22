@@ -4,7 +4,7 @@
 > - **Ölçülen** (11 çalıştırmanın ortancası, işlemci süresi, ms, önceki `main` / yeni / Python 3.13): döngüde sözlük yazımı 118 / 75 / 78; `while xs: xs.pop()` ve `d.pop(k)` 127 / 113 / 119; groups 57 / 50 / 89; joinsplit 83 / 78 / 125.
 > - **Sınır.** Döngüde sözlük yazımı ve `pop` örneği Python'un ancak biraz önünde; süre artık çoğunlukla bellek ayırmada (Python'un küçük nesne havuzu daha hızlı).
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

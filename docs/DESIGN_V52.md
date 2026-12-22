@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `ahsare build` ile derlenmiş programda `for ch in metin` her harf için bellekte yeni bir metin açıyordu; `metin[i]` de öyle. 640.000 harflik bir metnin harflerini saymak 66 ms sürüyordu, yani yorumlayıcıdan (56 ms) ve Python'dan (62 ms) yavaştı. Artık tek baytlık (ASCII) her harf, programın başından sonuna tek bir paylaşılan metin: aynı program 26 ms.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+First released in 0.4.0-alpha.10.
 
 ## What changed
 
