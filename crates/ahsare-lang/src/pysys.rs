@@ -1338,6 +1338,8 @@ mod outside {
     }
 
     fn private_dir(p: &Path) -> std::io::Result<()> {
+        // Only Unix sets a mode on it; elsewhere the builder is never changed.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
