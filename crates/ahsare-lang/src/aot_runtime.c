@@ -2020,6 +2020,16 @@ static void ahs_key_enc(SB *b, AV v) {
             SB one;
             AV text;
             size_t j;
+            AV it = v.u.l->items[k];
+            /* A number, a Bool, () and a text with no byte 1 or 2 write no byte that needs
+               its escape: they go in directly, without a text of their own. */
+            if (it.tag == AT_INT || it.tag == AT_BOOL || it.tag == AT_UNIT || it.tag == AT_FLOAT ||
+                (it.tag == AT_STR && !memchr(it.u.s->data, 1, it.u.s->len) &&
+                 !memchr(it.u.s->data, 2, it.u.s->len))) {
+                ahs_key_enc(b, it);
+                sb_putc(b, 1);
+                continue;
+            }
             sb_init(&one);
             ahs_key_enc(&one, v.u.l->items[k]);
             text = sb_finish(&one);
@@ -2085,7 +2095,31 @@ static AV ahs_key_borrow(AV k, AKeyRoom *room) {
         n = k.u.b ? 1 : 0;
     else if (k.tag == AT_FLOAT && k.u.f == floor(k.u.f) && fabs(k.u.f) < 9.0e18)
         n = (int64_t)k.u.f;
-    else
+    else if (k.tag == AT_LIST) {
+        /* A list key (Python's tuple) is written into one text kept for these lookups: a
+           lookup holds its key only until it has searched. */
+        static SB enc = {NULL, 0, 0};
+        static AStr *scratch = NULL;
+        static size_t scratch_cap = 0;
+        AV bad;
+        if (!ahs_keyable(k, &bad)) return ahs_key_owned(k);
+        enc.len = 0;
+        ahs_key_enc(&enc, k);
+        if (enc.len > scratch_cap) {
+            scratch_cap = enc.len * 2 + 32;
+            scratch = (AStr *)ahs_realloc(scratch, sizeof(AStr) + scratch_cap + 1);
+        }
+        scratch->rc = AHS_IMMORTAL;
+        scratch->len = enc.len;
+        scratch->chars = 0;
+        scratch->marks = NULL;
+        scratch->cap = scratch_cap;
+        memcpy(scratch->data, enc.p, enc.len);
+        scratch->data[enc.len] = 0;
+        v.tag = AT_STR;
+        v.u.s = scratch;
+        return v;
+    } else
         return ahs_key_owned(k);
     s = (AStr *)(void *)room->room;
     s->rc = AHS_IMMORTAL;

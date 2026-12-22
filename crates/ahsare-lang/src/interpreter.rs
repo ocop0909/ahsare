@@ -994,7 +994,7 @@ pub(crate) fn eval_method_call(
         (Value::Str(s), "split", [Value::Str(sep)]) => {
             return Ok(Value::list(split_text(s, sep)));
         }
-        (Value::Map(map), "contains", [Value::Str(key)]) => {
+        (Value::Map(map), "contains", [Value::Str(key)]) if !key.starts_with(crate::map_keys::MARK) => {
             return Ok(Value::Bool(map.contains_key(key)));
         }
         (Value::Str(s), "trim", []) => return Ok(Value::Str(crate::Text::from(s.trim()))),

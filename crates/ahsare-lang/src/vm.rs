@@ -3075,7 +3075,7 @@ impl AhsareInterpreter {
                     (Some(Value::List(items)), Some(Value::Int(n))) => {
                         usize::try_from(*n).ok().and_then(|n| items.get(n))
                     }
-                    (Some(Value::Map(map)), Some(Value::Str(key))) => {
+                    (Some(Value::Map(map)), Some(Value::Str(key))) if !key.starts_with(crate::map_keys::MARK) => {
                         map.get(key.as_str()).map(copy_of)
                     }
                     (Some(Value::Str(text)), Some(Value::Int(n))) => usize::try_from(*n)
@@ -3145,7 +3145,7 @@ impl AhsareInterpreter {
                     (Value::List(items), Value::Int(i)) => {
                         items.items_mut().set(*i as usize, rhs);
                     }
-                    (Value::Map(map), Value::Str(key)) => {
+                    (Value::Map(map), Value::Str(key)) if !key.starts_with(crate::map_keys::MARK) => {
                         Arc::make_mut(map).put(key, rhs);
                     }
                     _ => {}
@@ -3258,7 +3258,9 @@ impl AhsareInterpreter {
                 if let (Value::Map(map), Some(Value::Str(key))) =
                     (&mut target, peek(&self.script, slots, consts, bump.key))
                 {
-                    let held = Arc::get_mut(map).and_then(|map| map.get_mut(key.as_str()));
+                    let held = Arc::get_mut(map)
+                        .filter(|_| !key.starts_with(crate::map_keys::MARK))
+                        .and_then(|map| map.get_mut(key.as_str()));
                     if let Some(Value::Int(n)) = held {
                         if let Some(Value::Int(sum)) = int_op(bump.op, *n, bump.rhs) {
                             *n = sum;
@@ -4083,8 +4085,9 @@ impl AhsareInterpreter {
                             if let (Value::Map(map), Some(Value::Str(key))) =
                                 (&mut target, peek(&self.script, slots, consts, bump.key))
                             {
-                                let held =
-                                    Arc::get_mut(map).and_then(|map| map.get_mut(key.as_str()));
+                                let held = Arc::get_mut(map)
+                                    .filter(|_| !key.starts_with(crate::map_keys::MARK))
+                                    .and_then(|map| map.get_mut(key.as_str()));
                                 if let Some(Value::Int(n)) = held {
                                     if let Some(Value::Int(sum)) = int_op(bump.op, *n, bump.rhs) {
                                         *n = sum;
@@ -5009,7 +5012,7 @@ impl AhsareInterpreter {
                         };
                         // A list kept in a map under a text key: added to where it is.
                         let held = match (target, &key) {
-                            (Some(Value::Map(map)), Value::Str(k)) => {
+                            (Some(Value::Map(map)), Value::Str(k)) if !k.starts_with(crate::map_keys::MARK) => {
                                 match Arc::make_mut(map).get_mut(k.as_str()) {
                                     Some(Value::List(items))
                                         if items.len() < stdlib::MAX_BUILT_LEN =>
@@ -5323,7 +5326,9 @@ impl AhsareInterpreter {
             (Some(Value::List(items)), Some(Value::Int(n))) => {
                 usize::try_from(*n).ok().and_then(|n| items.get(n))
             }
-            (Some(Value::Map(map)), Some(Value::Str(key))) => map.get(key.as_str()).map(copy_of),
+            (Some(Value::Map(map)), Some(Value::Str(key))) if !key.starts_with(crate::map_keys::MARK) => {
+                map.get(key.as_str()).map(copy_of)
+            }
             _ => None,
         };
         if let Some(val) = found {
@@ -5488,7 +5493,7 @@ impl AhsareInterpreter {
                                 return Ok(());
                             }
                         }
-                        (Value::Map(map), Value::Str(key)) => {
+                        (Value::Map(map), Value::Str(key)) if !key.starts_with(crate::map_keys::MARK) => {
                             Arc::make_mut(map).put(key, rhs);
                             release(act.slots, idx);
                             return Ok(());
@@ -5502,7 +5507,9 @@ impl AhsareInterpreter {
                     Value::Int(i) => usize::try_from(*i).ok(),
                     _ => None,
                 };
-                let is_key = matches!(held(act.slots, consts, idx), Value::Str(_));
+                // A text that begins with the mark byte is kept under a key of its own
+                // (`map_keys.rs`): the general store below writes that.
+                let is_key = matches!(held(act.slots, consts, idx), Value::Str(k) if !k.starts_with(crate::map_keys::MARK));
                 match &mut act.slots[at] {
                     Value::List(items) => {
                         if let Some(i) = i.filter(|i| *i < items.len()) {

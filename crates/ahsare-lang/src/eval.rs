@@ -745,7 +745,9 @@ impl AhsareInterpreter {
                             }
                         }
                     }
-                    (Some(Value::Map(map)), Value::Str(_)) => {
+                    (Some(Value::Map(map)), Value::Str(k))
+                        if !k.starts_with(crate::map_keys::MARK) =>
+                    {
                         // A key the map has keeps its place; a new one is added.
                         let Value::Str(key) = idx_val else {
                             unreachable!("matched as a String");
@@ -1004,7 +1006,9 @@ impl AhsareInterpreter {
                                 return Ok(item);
                             }
                         }
-                        (Some(Value::Map(map)), Some(Value::Str(key))) => {
+                        (Some(Value::Map(map)), Some(Value::Str(key)))
+                            if !key.starts_with(crate::map_keys::MARK) =>
+                        {
                             if let Some(item) = map.get(key.as_str()) {
                                 return Ok(copy_of(item));
                             }
