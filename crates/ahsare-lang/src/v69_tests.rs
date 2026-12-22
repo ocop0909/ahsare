@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V68.md: a built program reads its command line (`sys.argv`) and
+//! Tests for docs/DESIGN_V69.md: a built program reads its command line (`sys.argv`) and
 //! standard input (`input()`, `sys.stdin`) as the interpreter does.
 
 use crate::aot_dyn_tests::{compile_native, native_toolchain_ready};
@@ -48,11 +48,7 @@ fn a_built_program_reads_its_arguments_and_input() {
     if !native_toolchain_ready() {
         return;
     }
-    let (ok, out, err) = built(
-        &python(READER),
-        &["one", "2"],
-        "3\r\nAda\n1 2 3\n4 5\n\n6",
-    );
+    let (ok, out, err) = built(&python(READER), &["one", "2"], "3\r\nAda\n1 2 3\n4 5\n\n6");
     assert!(ok, "{err}");
     assert_eq!(out, "3 Ada 21 ['io.py', 'one', '2']\n");
 }
@@ -76,7 +72,11 @@ fn input_at_the_end_of_input_stops_with_the_interpreters_words() {
     if !native_toolchain_ready() {
         return;
     }
-    let (ok, out, err) = built(&python("print(\"before\")\nx = input()\nprint(x)\n"), &[], "");
+    let (ok, out, err) = built(
+        &python("print(\"before\")\nx = input()\nprint(x)\n"),
+        &[],
+        "",
+    );
     assert!(!ok);
     assert_eq!(out, "before\n");
     assert_eq!(

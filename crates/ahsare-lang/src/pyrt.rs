@@ -106,7 +106,9 @@ fn read_copy(whole: bool) -> Option<Result<String, String>> {
     let n = if whole {
         rest.len()
     } else {
-        rest.iter().position(|&b| b == b'\n').map_or(rest.len(), |i| i + 1)
+        rest.iter()
+            .position(|&b| b == b'\n')
+            .map_or(rest.len(), |i| i + 1)
     };
     let piece = rest[..n].to_vec();
     *at += n;
