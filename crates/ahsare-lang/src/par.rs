@@ -1400,7 +1400,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
             let new_cond = cond
                 .as_ref()
                 .map(|c| make(format!("__par_cond_{count}"), c));
-            *item = Box::new(new_item);
+            **item = new_item;
             *cond = new_cond.map(Box::new);
             let _ = iter;
         };
@@ -1513,7 +1513,9 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 for c in &fit.captured {
                     outside.remove(c);
                 }
-                loops.reads.insert(name.clone(), outside.into_iter().collect());
+                loops
+                    .reads
+                    .insert(name.clone(), outside.into_iter().collect());
                 loops.calls.insert(name.clone(), fit.call.clone());
                 loops.made.push(element_function(
                     name.clone(),
@@ -1586,7 +1588,7 @@ fn loop_fit(
     let rest = if alias.is_some() {
         &inner[1..]
     } else {
-        &inner[..]
+        inner
     };
     let mut changes = HashSet::new();
     touched(rest, effects, &mut changes);

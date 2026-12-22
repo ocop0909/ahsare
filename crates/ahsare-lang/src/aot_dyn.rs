@@ -2099,14 +2099,16 @@ impl<'p> Emitter<'p> {
             let Some(c) = self.globals.get(read) else {
                 return Ok(None);
             };
-            let plain =
-                !self.untyped_globals.contains(read) && self.reps.global(read).is_scalar();
+            let plain = !self.untyped_globals.contains(read) && self.reps.global(read).is_scalar();
             if !plain && !dyn_reads.contains(c) {
                 dyn_reads.push(c.clone());
             }
         }
         let cond_name = name.replacen("__par_loop_", "__par_lcond_", 1);
-        let cond = self.user_fns.contains(cond_name.as_str()).then_some(cond_name.as_str());
+        let cond = self
+            .user_fns
+            .contains(cond_name.as_str())
+            .then_some(cond_name.as_str());
         let site = ParSite {
             item: name,
             cond,
@@ -2540,10 +2542,9 @@ impl<'p> Emitter<'p> {
                 let av = self.emit_tv(a)?;
                 let bv = self.emit_tv(b)?;
                 if av.rep == Rep::Int && bv.rep == Rep::Int {
-                    return Ok(self.scalar(
-                        Rep::Int,
-                        &format!("ahs_i_floormod({}, {})", av.c, bv.c),
-                    ));
+                    return Ok(
+                        self.scalar(Rep::Int, &format!("ahs_i_floormod({}, {})", av.c, bv.c))
+                    );
                 }
                 let r1 = self.emit_arith(BinOp::Rem, &av, &bv);
                 let r2 = self.emit_arith(BinOp::Add, &r1, &bv);
@@ -3230,7 +3231,9 @@ impl<'p> Emitter<'p> {
         self.line(&format!("if ({guard}) {{"));
         self.indent += 1;
         let made = self.fresh("pl");
-        self.line(&format!("AV {made} = ahs_par_list({n}, ahs_pw_{id}, &{px});"));
+        self.line(&format!(
+            "AV {made} = ahs_par_list({n}, ahs_pw_{id}, &{px});"
+        ));
         self.line(&format!("ahs_q_release({out});"));
         self.line(&format!("{out} = {made};"));
         self.indent -= 1;
@@ -3333,7 +3336,11 @@ impl<'p> Emitter<'p> {
             ParElems::List(l) => self.line(&format!("{px}.items = {l};")),
         }
         for (i, c) in caps.iter().enumerate() {
-            let v = if c.rep.is_scalar() { c.c.clone() } else { c.av() };
+            let v = if c.rep.is_scalar() {
+                c.c.clone()
+            } else {
+                c.av()
+            };
             self.line(&format!("{px}.c{i} = {v};"));
         }
         Ok((id, px, guard))
@@ -3649,10 +3656,13 @@ fn find_par_loop(body: &[Stmt]) -> Option<(&str, &[Expr])> {
         expr_children(e).into_iter().find_map(in_expr)
     }
     for st in body {
-        let found = stmt_exprs(st).into_iter().find_map(in_expr).or_else(|| match st {
-            Stmt::For { .. } | Stmt::While { .. } => None,
-            _ => stmt_blocks(st).into_iter().find_map(find_par_loop),
-        });
+        let found = stmt_exprs(st)
+            .into_iter()
+            .find_map(in_expr)
+            .or_else(|| match st {
+                Stmt::For { .. } | Stmt::While { .. } => None,
+                _ => stmt_blocks(st).into_iter().find_map(find_par_loop),
+            });
         if found.is_some() {
             return found;
         }

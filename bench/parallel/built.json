@@ -1,0 +1,65 @@
+{
+ "what": "bench/parallel built with `ahsare build`, fastest of 5 runs, ms; 4-core cloud machine, clang 18 (docs/DESIGN_V72.md)",
+ "columns": {
+  "py": "python3 (3 runs)",
+  "old": "previous main's build",
+  "new1": "this build, AHSARE_THREADS=1",
+  "new4": "this build, 4 threads"
+ },
+ "programs": {
+  "grid.py": {
+   "old": 38,
+   "new1": 42,
+   "new4": 14,
+   "py": 783
+  },
+  "mandel.py": {
+   "old": 216,
+   "new1": 211,
+   "new4": 57,
+   "py": 9615
+  },
+  "mandel_loop.py": {
+   "old": 216,
+   "new1": 211,
+   "new4": 60,
+   "py": 8222
+  },
+  "primes.ahs": {
+   "old": 786,
+   "new1": 755,
+   "new4": 240,
+   "py": null
+  },
+  "primes.py": {
+   "old": 1608,
+   "new1": 829,
+   "new4": 262,
+   "py": 29754
+  },
+  "primes_loop.ahs": {
+   "old": 712,
+   "new1": 791,
+   "new4": 311,
+   "py": null
+  },
+  "primes_loop.py": {
+   "old": 1596,
+   "new1": 719,
+   "new4": 307,
+   "py": 24837
+  },
+  "wc.py": {
+   "old": 1340,
+   "new1": 1201,
+   "new4": 554,
+   "py": 831
+  },
+  "wc_loop.py": {
+   "old": 1019,
+   "new1": 1180,
+   "new4": 565,
+   "py": 754
+  }
+ }
+}
