@@ -685,6 +685,70 @@ fn unnest_loop_names(tokens: &[Token]) -> Option<Vec<Token>> {
     Some(out)
 }
 
+/// `x, (y, z) = pair` as `x, __q1 = pair` and `y, z = __q1` on a line of its own. `None`
+/// when no line is written so.
+fn unnest_assigned(tokens: &[Token]) -> Option<Vec<Token>> {
+    // The group's brackets, the `=` and the end of the line.
+    let nested = |at: usize| -> Option<(usize, usize, usize, usize)> {
+        if !starts_line(tokens, at)
+            || !matches!(tokens[at].kind, TokenKind::Ident(_) | TokenKind::LParen)
+        {
+            return None;
+        }
+        let end = line_end(tokens, at);
+        let mut depth = 0usize;
+        let mut group = None;
+        for k in at..end {
+            match &tokens[k].kind {
+                TokenKind::LParen => {
+                    if depth == 0 && group.is_none() {
+                        // A call's bracket follows a name.
+                        if k > at && !matches!(tokens[k - 1].kind, TokenKind::Comma) {
+                            return None;
+                        }
+                        group = Some((k, closing(tokens, k)?));
+                    }
+                    depth += 1;
+                }
+                TokenKind::RParen => depth = depth.checked_sub(1)?,
+                TokenKind::Ident(_) | TokenKind::Comma => {}
+                TokenKind::Eq if depth == 0 => {
+                    let (open, close) = group?;
+                    // `(a, b) = pair` has no name beside its group: it reads as it is.
+                    let alone = open == at && close + 1 == k;
+                    return (!alone).then_some((open, close, k, end));
+                }
+                _ => return None,
+            }
+        }
+        None
+    };
+    (0..tokens.len()).find_map(nested)?;
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len() + 8);
+    let mut count = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some((open, close, _, end)) = nested(i) else {
+            out.push(tokens[i].clone());
+            i += 1;
+            continue;
+        };
+        count += 1;
+        let line = tokens[i].line;
+        let hidden = tok(TokenKind::Ident(format!("__q{count}")), line);
+        out.extend(tokens[i..open].iter().cloned());
+        out.push(hidden.clone());
+        out.extend(tokens[close + 1..end].iter().cloned());
+        out.push(tok(TokenKind::Newline, line));
+        out.extend(tokens[open + 1..close].iter().cloned());
+        out.push(tok(TokenKind::Eq, line));
+        out.push(hidden);
+        i = end;
+    }
+    // A second group of the same line, or one inside the first.
+    Some(unnest_assigned(&out).unwrap_or(out))
+}
+
 /// Rewrites the tokens of a program (or, with `inline`, of an expression inside a string)
 /// so that the habits this file knows read as Ahsare.
 pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
@@ -871,7 +935,7 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
         TokenKind::Str(_) | TokenKind::StarStar | TokenKind::Colon | TokenKind::Arrow => true,
         _ => false,
     };
-    if !tokens.iter().any(trigger) {
+    if !tokens.iter().any(trigger) && (inline || unnest_assigned(tokens).is_none()) {
         return tokens.to_vec();
     }
     let bits;
@@ -900,6 +964,18 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
         Some(changed) => {
             unnested = changed;
             &unnested[..]
+        }
+        None => tokens,
+    };
+    let split;
+    let tokens = match if inline {
+        None
+    } else {
+        unnest_assigned(tokens)
+    } {
+        Some(changed) => {
+            split = changed;
+            &split[..]
         }
         None => tokens,
     };

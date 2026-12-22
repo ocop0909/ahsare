@@ -64,6 +64,22 @@ fn a_name_given_what_a_function_makes_of_it_leaves_its_twin_alone() {
 }
 
 #[test]
+fn a_name_put_into_a_container_still_names_its_element() {
+    assert_eq!(
+        py("out = []\ncur = []\nout.append(cur)\ncur.append(1)\ncur.append(2)\nprint(out)\n"),
+        ["[[1, 2]]"]
+    );
+    assert_eq!(
+        py("a = [1]\nc = a\nd = {'k': a, 'm': [4]}\nd['m'] = [5]\na = [9]\nc.append(2)\nprint(a, c, d)\n"),
+        ["[9] [1, 2] {'k': [1, 2], 'm': [5]}"]
+    );
+    assert_eq!(
+        py("a = [1]\nd = {'k': a}\nd['m'] = a\na.append(2)\npair = [a, 0]\na.append(3)\nprint(d, pair)\n"),
+        ["{'k': [1, 2, 3], 'm': [1, 2, 3]} [[1, 2, 3], 0]"]
+    );
+}
+
+#[test]
 fn a_floor_division_is_never_a_comment_in_a_python_file() {
     assert_eq!(
         py("s = 125\nm = s // 60 if s is not None else 0\nprint(m)\n"),
@@ -132,6 +148,22 @@ fn the_else_of_a_loop_runs_when_nothing_broke_it() {
     assert_eq!(
         py("def find(xs, v):\n    for x in xs:\n        if x == v:\n            break\n    else:\n        return 'none'\n    return 'found'\nprint(find([1, 2], 2), find([1], 5))\nfor a in [1]:\n    for b in [1]:\n        break\nelse:\n    print('all')\n"),
         ["found none", "all"]
+    );
+}
+
+#[test]
+fn names_in_brackets_take_apart_what_is_inside() {
+    assert_eq!(
+        py("x, (y, z) = 1, (2, 3)\n(a, b), c = [4, 5], 6\np, (q, (r, s)) = 1, [2, [3, 4]]\nprint(x, y, z, a, b, c, p, q, r, s)\n"),
+        ["1 2 3 4 5 6 1 2 3 4"]
+    );
+}
+
+#[test]
+fn a_sum_of_conditions_counts() {
+    assert_eq!(
+        py("xs = [5, 3, 8]\nprint(sum(n > 4 for n in xs), sum(1 for n in xs if n > 4), sum('a' in w for w in ['ab', 'c']), sum(n > 3 and n < 8 for n in xs), sum(w.startswith('a') for w in ['ab', 'c']))\n"),
+        ["2 2 1 1 1"]
     );
 }
 

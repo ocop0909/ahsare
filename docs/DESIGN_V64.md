@@ -4,7 +4,7 @@
 > - **Kitaplık.** `os`, `pathlib`, `glob`, `shutil`, `tempfile`, `subprocess`, `csv`, `argparse`, `datetime`, `itertools`, `random` (aynı tohumla Python'un sayıları), `hashlib`, `base64`, `urllib.parse`, `textwrap`, `statistics`, `enum`, `namedtuple`, `json.dumps(indent=..)` ve benzerleri. Kurulacak bir şey yok; bir modülü anmayan program hiçbir şey ödemez.
 > - **Komut satırı.** `ahsare -c "..."`, `ahsare - <<'EOF'`, `ahsare dosya.py`; `ahsare py ..` aynısını Python kurallarıyla yapar.
 > - **Dil.** `yield`, `with` ile sınıf, `@property`, `@staticmethod`, `@classmethod`, `__add__`, `__lt__`, `__getitem__`, `__iter__`, döngünün `else` bölümü, `{**a, ..}`, `[*xs, ..]`, `f"{n:,}"`.
-> - **Sessiz hatalar.** Deneme sırasında hata vermeden yanlış sonuç veren beş yer bulundu ve düzeltildi; en önemlisi `b = a`, sonra `a = f(a)` satırının `b`'yi de değiştirmesiydi.
+> - **Sessiz hatalar.** Deneme sırasında hata vermeden yanlış sonuç veren altı yer bulundu ve düzeltildi; en önemlisi `b = a`, sonra `a = f(a)` satırının `b`'yi de değiştirmesiydi.
 > - **Sınır.** Demetler ve kümeler liste gibi yazılır (`[1, 2]`), tamsayılar 64 bittir, üreteç baştan sona hesaplanır, `sqlite3` ve ağ yoktur.
 
 First released in 0.4.0-alpha.10.
@@ -59,9 +59,12 @@ Trying the scripts showed places where a `.py` file gave another result than Pyt
 
 1. `b = a`, then `a = f(a)`: `b` got the new value too, and in `v = x`, `if ..: v = f(x)`, `return v` the new value was lost. The write-back of docs/DESIGN_V28.md ran after the name had its new value. Now the value is worked out first, the object both names held is put back, and the name gets the new value last.
 2. `a = b = []`, `a.append(1)`: `b` stayed empty.
-3. `m = s // 60 if s is not None else 0`: everything from `//` on was read as a comment. In a file read by Python's rules `//` is always the division.
-4. `cart.add(a).add(b)` with `return self`: the second call changed a copy.
-5. A dataclass was printed with its fields in the order of the alphabet.
+3. `out.append(cur)`, then `cur.append(x)`: the element in `out` stayed as it was; the same for `d = {"k": a}` and `pair = [a, b]`. A name put into a container now stands for the element it became, also after another key is set and after a second name for it is given another value.
+4. `m = s // 60 if s is not None else 0`: everything from `//` on was read as a comment. In a file read by Python's rules `//` is always the division.
+5. `cart.add(a).add(b)` with `return self`: the second call changed a copy.
+6. A dataclass was printed with its fields in the order of the alphabet.
+
+How far this goes: `bench/everyday/alias_fuzz.py` makes programs of three to nine random lines over four names and a map that mostly stand for one list. Of 1,500 such programs `main` printed something else than Python in 769, now it is 231. Programs people write are far tamer, but the number says plainly that an object with several names is followed by rules here, not by identity: when a list has three or more names and places at once, look at the result.
 
 ## Measured
 
@@ -72,7 +75,7 @@ Trying the scripts showed places where a `.py` file gave another result than Pyt
 | `main` before | 4 | 2 | 49 |
 | now | 47 | 3 | 5 |
 
-The three that print something else show a tuple or a set as a list. The five that stop: `itertools.count`, a generator without an end, `sqlite3`, an integer beyond 64 bits, and `x, (y, z) = ..`.
+The three that print something else show a tuple or a set as a list. The five that stop: `itertools.count`, a generator without an end, `sqlite3`, an integer beyond 64 bits, and `2 ** -1`.
 
 The scripts were written by one model that also wrote the library, and the library was finished against them, so 47 of 55 says how much of this set is covered, not how a new script will do.
 
@@ -82,7 +85,7 @@ Start to end, median of 25 runs, on one Linux x86-64 machine with 4 cores: count
 
 - Every other `.py` and `.ahs` program of the repository's benchmarks and examples (400): the same output as before in 398; the two others stopped with an error before (`f"{x:g}"`, `json.dumps(.., separators=..)`) and now print what Python prints.
 - `bench/habits`: 191 of 192 the same as Python, as before.
-- The workspace tests, with 22 new ones in `v64_tests.rs`.
+- The workspace tests, with 25 new ones in `v64_tests.rs`.
 
 ## Not there
 
