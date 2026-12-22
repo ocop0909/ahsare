@@ -2166,7 +2166,7 @@ fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
     // A helper may call another: those come along. Only the helpers asked for are read
     // (each once per process), not the whole of both texts.
     let mut wanted = wanted.clone();
-    let mut found: Vec<(usize, FnDecl)> = Vec::new();
+    let mut found: Vec<((usize, usize), FnDecl)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     loop {
         let todo: Vec<String> = wanted
@@ -2191,7 +2191,7 @@ fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
                     .into_iter()
                     .filter(|c| c.starts_with("__py_") && !pyrt::is_builtin(c)),
             );
-            found.push((at.0 << 32 | at.1, decl));
+            found.push((at, decl));
         }
     }
     // In the order the texts give them, as when both texts were read whole.

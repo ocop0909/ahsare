@@ -1,4 +1,4 @@
-# Ahsare 0.4, sixty-ninth round: Python helpers read once, and only those a program needs
+# Ahsare 0.4, seventieth round: Python helpers read once, and only those a program needs
 
 > **Türkçe özet:** Bir `.py` programı Python'un `zfill`, `rjust`, `csv`, `json`, dosya okuma gibi yardımcılarından birini kullandığında, Ahsare iki yardımcı metnin tamamını (600'e yakın satır) her açılışta baştan okuyordu, hem de bir çalıştırmada üç kez. Artık yalnız programın istediği yardımcılar (ve onların çağırdıkları) okunuyor ve her biri süreç başına bir kez okunuyor.
 > - **Ölçülen** (işlemci süresi, ms, önceki `main` / yeni / Python 3.13): tek satırlık `str_pad.py` 8,6 / 3,0 / 14; `read_splitlines.py` 9,4 / 3,8 / 15; `bench/habits`'in 192 programı toplam 932 / 671 / 2967; `bench/everyday`'in 55 programı toplam 668 / 408 / 1328 (program başına ortanca 12,6 / 5,7 / 23,5).
