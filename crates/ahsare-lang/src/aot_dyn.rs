@@ -91,9 +91,29 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::ARGV_FN, &[0]),
     (crate::pyrt::STDIN_FN, &[1]),
     (crate::pyrt::BOR_FN, &[2]),
+    (crate::pyrt::FILL_FN, &[2]),
+    (crate::pyrt::IS_FN, &[2]),
     (crate::pyrt::BAND_FN, &[2]),
     (crate::pyrt::BXOR_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
+    (crate::pyrt::JSON_FN, &[1]),
+];
+
+/// The operations of Python's library (`__py_lib`, pysys.rs) that built programs have.
+const BUILT_LIB_OPS: &[&str] = &[
+    "order",
+    "json",
+    "keep",
+    "kept",
+    "kept_or",
+    "holds_record",
+    "asdict",
+    "int",
+    "inf",
+    "nan",
+    "csv_parse",
+    "csv_line",
+    "isabs",
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
@@ -866,9 +886,9 @@ impl<'p> Emitter<'p> {
                         }
                         None => return Err(self.unsupported(&format!("the built-in `{name}`"))),
                     }
-                    // Of Python's library only the order of a class's fields is built in.
+                    // Of Python's library only the operations on values alone are built in.
                     if name == crate::pysys::LIB_FN
-                        && !matches!(args.first(), Some(Expr::StrLit(op, _)) if op == "order")
+                        && !matches!(args.first(), Some(Expr::StrLit(op, _)) if BUILT_LIB_OPS.contains(&op.as_str()))
                     {
                         let op = match args.first() {
                             Some(Expr::StrLit(op, _)) => op.as_str(),
@@ -1948,6 +1968,10 @@ impl<'p> Emitter<'p> {
     fn store_into(&mut self, p: &str, op: Option<CompoundOp>, v: &TV) {
         match op {
             None => self.line(&format!("ahs_q_store({p}, {});", v.av())),
+            // A text or a list grows where it is, as `x += v` does.
+            Some(CompoundOp::AddAssign) => {
+                self.line(&format!("ahs_append_place({p}, {});", v.av()))
+            }
             Some(cop) => {
                 let cur = TV::dynamic(format!("(*{p})"));
                 let r = self.emit_arith(cop.bin_op(), &cur, v);

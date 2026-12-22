@@ -543,6 +543,8 @@ struct FnSig {
     nparams: usize,
     caps: CapabilityMask,
     effects: Option<Arc<FnEffects>>,
+    /// The program is read by Python's rules: every name of an object is that object.
+    one_object: bool,
     /// The name is also a function built into the interpreter (and not a library function
     /// the program may redefine): a call tries the built-in first.
     builtin_first: bool,
@@ -668,7 +670,8 @@ pub(crate) fn is_interp_builtin(name: &str) -> bool {
 
 /// Resolves a checked program.
 pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
-    let effects = effects::analyze(program);
+    let effects = effects::analyze_changes(program);
+    let one_object = effects::reads_as_python(program);
     // As with a linear search, the first declaration of a name is the one that counts.
     let mut fn_index: NameMap<u32> = NameMap::default();
     let mut fn_decls: Vec<&FnDecl> = Vec::new();
@@ -683,6 +686,7 @@ pub(crate) fn resolve(program: &Program, names: &mut Names) -> Compiled {
             nparams: func.params.len(),
             caps: func.capabilities,
             effects: effects.get(&func.name).filter(|e| e.lends_any()).cloned(),
+            one_object,
             builtin_first: is_interp_builtin(&func.name)
                 && !stdlib::is_stdlib_function(&func.name)
                 && func.name != "tool",
@@ -1443,8 +1447,15 @@ impl<'p> Resolver<'p, '_> {
         if let Some(fi) = f {
             let sig = &sigs[fi as usize];
             // While a view's initial state is collected nothing is lent.
-            if let Some(eff) = sig.effects.as_ref().filter(|_| !self.ovr) {
-                return self.lending_call(fi, sig.builtin_first, eff, args);
+            // Of one object nothing has to come back, unless a variable is moved in.
+            let moves = |eff: &FnEffects| {
+                !sig.one_object
+                    || args.iter().zip(&eff.lent).any(|(a, lent)| {
+                        *lent && matches!(a, Expr::Var(n, _) if self.scope.resolve(n).is_some())
+                    })
+            };
+            if let Some(eff) = sig.effects.as_ref().filter(|e| !self.ovr && moves(e)) {
+                return self.lending_call(fi, sig.builtin_first, (eff, sig.one_object), args);
             }
             let caps_ok = !self.in_fn || sig.caps.missing_from(self.caps).is_pure();
             if !sig.builtin_first && args.len() == sig.nparams && caps_ok {
@@ -1466,7 +1477,7 @@ impl<'p> Resolver<'p, '_> {
         &mut self,
         f: u32,
         builtin_first: bool,
-        eff: &FnEffects,
+        (eff, one_object): (&FnEffects, bool),
         args: &'p [Expr],
     ) -> Ex {
         // The caller's places lent to the function, by argument position.
@@ -1488,6 +1499,14 @@ impl<'p> Resolver<'p, '_> {
                 let Some(root) = *root else {
                     return LendArg::Value(self.expr(arg));
                 };
+                // The object itself goes into the call; only a variable of the caller's own
+                // is moved there and back. An item may be gone from its place by then.
+                let twice = roots.iter().filter(|r| **r == Some(root)).count() > 1;
+                if one_object
+                    && (twice || !matches!(arg, Expr::Var(n, _) if self.scope.resolve(n).is_some()))
+                {
+                    return LendArg::Value(self.expr(arg));
+                }
                 let place = self.place(arg);
                 // A place the function cannot reach in any other way is moved into the
                 // call. One it can also reach (a script-level name it mentions, or a

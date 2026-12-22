@@ -28,7 +28,7 @@ pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
                 _ => 20,
             };
             let mut out = String::with_capacity(room);
-            encode(other, &mut out)?;
+            encode(other, &mut out, 0)?;
             Ok(Cow::Owned(out))
         }
     }
@@ -46,7 +46,7 @@ const HEX_PAIRS: [[u8; 2]; 256] = {
     t
 };
 
-fn encode(v: &Value, out: &mut String) -> Result<(), LangError> {
+fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
     match v {
         Value::Str(s) if !s.starts_with(MARK) => out.push_str(s),
         Value::Str(s) => {
@@ -79,24 +79,29 @@ fn encode(v: &Value, out: &mut String) -> Result<(), LangError> {
             out.push(MARK);
             out.push('l');
             for item in items.iter() {
-                match &item {
-                    // These keys hold neither END nor ESC: written in place, nothing to escape.
-                    Value::Int(_) | Value::Bool(_) | Value::Float(_) | Value::Unit => {
-                        encode(&item, out)?
-                    }
-                    Value::Str(t) if !t.as_str().bytes().any(|b| b <= 2) => encode(&item, out)?,
-                    _ => {
-                        let mut one = String::new();
-                        encode(&item, &mut one)?;
-                        for c in one.chars() {
-                            if c == END || c == ESC {
-                                out.push(ESC);
-                            }
-                            out.push(c);
-                        }
+                part(&item, out, depth)?;
+            }
+        }
+        // An object of a class: under Python's rules it is a key as itself, or by its value
+        // when that is what makes two of its kind equal.
+        Value::Model(record) if crate::dict::python_rules_running() => {
+            let from = out.len();
+            out.push(MARK);
+            out.push('o');
+            match record.key_parts()? {
+                None => out.push_str(&format!("{:x}", crate::value::address(v).unwrap_or(0))),
+                Some(parts) => {
+                    out.push_str(record.name());
+                    out.push(END);
+                    for p in &parts {
+                        part(p, out, depth)?;
                     }
                 }
-                out.push(END);
+            }
+            let kinds = crate::value::kinds();
+            let mut keys = kinds.keys.lock().unwrap_or_else(|e| e.into_inner());
+            if !keys.contains_key(&out[from..]) {
+                keys.insert(out[from..].to_string(), v.clone());
             }
         }
         Value::Secret(_) => {
@@ -111,6 +116,34 @@ fn encode(v: &Value, out: &mut String) -> Result<(), LangError> {
             )))
         }
     }
+    Ok(())
+}
+
+/// One item of a key made of several, and its end.
+fn part(item: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
+    if depth > 200 {
+        return Err(LangError::RuntimeError(
+            "Maximum call depth exceeded: a map key that holds itself".into(),
+        ));
+    }
+    match item {
+        // These keys hold neither END nor ESC: written in place, nothing to escape.
+        Value::Int(_) | Value::Bool(_) | Value::Float(_) | Value::Unit => {
+            encode(item, out, depth + 1)?
+        }
+        Value::Str(t) if !t.as_str().bytes().any(|b| b <= 2) => encode(item, out, depth + 1)?,
+        _ => {
+            let mut one = String::new();
+            encode(item, &mut one, depth + 1)?;
+            for c in one.chars() {
+                if c == END || c == ESC {
+                    out.push(ESC);
+                }
+                out.push(c);
+            }
+        }
+    }
+    out.push(END);
     Ok(())
 }
 
@@ -167,6 +200,11 @@ fn decode(k: &str) -> Option<Value> {
                 }
             }
             Value::List(List::new(items))
+        }
+        'o' => {
+            let kinds = crate::value::kinds();
+            let keys = kinds.keys.lock().unwrap_or_else(|e| e.into_inner());
+            keys.get(k)?.clone()
         }
         _ => return None,
     })

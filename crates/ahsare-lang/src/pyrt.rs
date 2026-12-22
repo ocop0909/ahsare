@@ -43,6 +43,11 @@ pub(crate) const BOR_FN: &str = "__py_bor";
 pub(crate) const SETSLICE_FN: &str = "__py_setslice";
 /// `xs[a:b:step] = ys`: the list with the elements at those places replaced.
 pub(crate) const SETSTEP_FN: &str = "__py_setstep";
+/// `__py_fill(xs, ys)`: the list `xs`, under all its names, holds what `ys` holds
+/// (`xs.sort(key=..)`, `xs[a:b] = ys`; docs/DESIGN_V69.md).
+pub(crate) const FILL_FN: &str = "__py_fill";
+/// `a is b`: one object, or one value where values have no identity to speak of.
+pub(crate) const IS_FN: &str = "__py_is";
 pub(crate) const BAND_FN: &str = "__py_band";
 /// Python's `re` (docs/DESIGN_V34.md), in `pyre.rs`.
 pub(crate) const RX_FIND: &str = "__py_rx_find";
@@ -130,7 +135,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN => 0,
-        APPEND_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN => 2,
+        APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN => 2,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
         RX_COMPILE => 2,
@@ -152,6 +157,8 @@ pub(crate) fn reset() {
     LINE_OPEN.with(|o| o.set(false));
     crate::dict::set_insertion_order(false);
     crate::pysys::reset();
+    crate::value::note_secret(false);
+    SHOWING.with(|s| s.borrow_mut().clear());
 }
 
 /// Whether the run left its last line open, and forgets it.
@@ -349,6 +356,28 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             ))),
         },
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
+        IS_FN => Ok(Value::Bool(match (&args[0], &args[1]) {
+            // A member of an Enum is made where it is named: each name of it is the one.
+            (Value::Model(a), Value::Model(b)) => {
+                a.same(b) || a.name() == "__pl_enum_Member" && a == b
+            }
+            (a @ (Value::List(_) | Value::Map(_)), b @ (Value::List(_) | Value::Map(_))) => {
+                crate::interpreter::same_collection(a, b)
+            }
+            (a, b) => a == b,
+        })),
+        FILL_FN => match (&args[0], &args[1]) {
+            (Value::List(xs), Value::List(ys)) => {
+                let new = ys.items().clone();
+                // The argument is one more name of the list the program holds.
+                *xs.clone().items_mut() = new;
+                Ok(Value::Unit)
+            }
+            (other, _) => Err(err(format!(
+                "Only a list can be sorted or changed in part, found {}",
+                crate::stdlib::type_name(other)
+            ))),
+        },
         SETSLICE_FN => set_slice(&args[0], &args[1], &args[2], &args[3]),
         RX_FIND => crate::pyre::find(&args[0], &args[1], &args[2], &args[3]),
         RX_FINDALL => crate::pyre::findall(&args[0], &args[1], &args[2]),
@@ -489,6 +518,58 @@ mod tests {
 /// `v` as Python's `str` (or with `repr`, Python's `repr`) shows it.
 pub(crate) fn python_text(v: &Value, repr: bool, out: &mut String) {
     use std::fmt::Write;
+    // A list that holds itself, a child that knows its parent: shown once.
+    if let Some(at) = crate::value::address(v) {
+        let inside = SHOWING.with(|s| {
+            let mut s = s.borrow_mut();
+            let inside = s.contains(&at);
+            s.push(at);
+            inside
+        });
+        if inside {
+            match v {
+                Value::List(_) => out.push_str("[...]"),
+                Value::Map(_) => out.push_str("{...}"),
+                Value::Model(r) => {
+                    let _ = write!(out, "{}(...)", r.name());
+                }
+                _ => {}
+            }
+        } else {
+            python_shown(v, repr, out);
+        }
+        SHOWING.with(|s| s.borrow_mut().pop());
+        return;
+    }
+    python_shown(v, repr, out);
+}
+
+thread_local! {
+    /// The collections being written, outermost first.
+    static SHOWING: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Begins to write the collection kept at `at`; `false` when it is being written already.
+pub(crate) fn showing(at: usize) -> bool {
+    SHOWING.with(|s| {
+        let mut s = s.borrow_mut();
+        let new = !s.contains(&at);
+        if new {
+            s.push(at);
+        }
+        new
+    })
+}
+
+/// The collection begun last is written.
+pub(crate) fn shown_whole() {
+    SHOWING.with(|s| {
+        s.borrow_mut().pop();
+    });
+}
+
+fn python_shown(v: &Value, repr: bool, out: &mut String) {
+    use std::fmt::Write;
     match v {
         Value::Bool(true) => out.push_str("True"),
         Value::Bool(false) => out.push_str("False"),
@@ -547,6 +628,33 @@ pub(crate) fn python_text(v: &Value, repr: bool, out: &mut String) {
 /// `v` as Python's `json.dumps` writes it: `, ` and `: ` between items, every character
 /// outside ASCII as `\uXXXX`.
 pub(crate) fn python_json(v: &Value, out: &mut String) -> Result<(), LangError> {
+    once(v, || python_json_value(v, out))
+}
+
+/// Runs `write` for a collection that is not being written already.
+pub(crate) fn once(
+    v: &Value,
+    write: impl FnOnce() -> Result<(), LangError>,
+) -> Result<(), LangError> {
+    let Some(at) = crate::value::address(v) else {
+        return write();
+    };
+    let inside = SHOWING.with(|s| {
+        let mut s = s.borrow_mut();
+        let inside = s.contains(&at);
+        s.push(at);
+        inside
+    });
+    let done = if inside {
+        Err(err("ValueError: Circular reference detected".to_string()))
+    } else {
+        write()
+    };
+    SHOWING.with(|s| s.borrow_mut().pop());
+    done
+}
+
+pub(crate) fn python_json_value(v: &Value, out: &mut String) -> Result<(), LangError> {
     use std::fmt::Write;
     match v {
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),

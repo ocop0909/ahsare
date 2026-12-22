@@ -22,6 +22,9 @@ thread_local! {
 
 /// Sets how the maps of the program running on this thread are walked.
 pub(crate) fn set_insertion_order(on: bool) {
+    if on {
+        EVER.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     INSERTION_ORDER.with(|c| c.set(on));
 }
 
@@ -34,6 +37,14 @@ fn insertion_order() -> bool {
 /// of its maps so).
 pub(crate) fn python_rules_running() -> bool {
     insertion_order()
+}
+
+static EVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a program of this process ran by Python's rules: its values may still be shown
+/// after it ended, and only there can one hold itself.
+pub(crate) fn python_rules_ever() -> bool {
+    EVER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Maps of at most this many entries keep no index: a scan is faster.

@@ -2126,10 +2126,10 @@ def __pl_enum_named(members, name):
 
 #: copy
 def __pl_copy_copy(x):
-    return x
+    return __py_lib("copy", [x])
 
 def __pl_copy_deepcopy(x):
-    return x
+    return __py_lib("deepcopy", [x])
 
 #: io
 def __pl_io_StringIO(initial_value=""):

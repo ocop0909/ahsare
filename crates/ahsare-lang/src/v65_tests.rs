@@ -28,3 +28,14 @@ fn pairs_of_numbers_and_texts_come_out_in_order() {
         ["1 a", "1 z", "2 b", "2.5 q", "3 c", "apple fig"]
     );
 }
+
+#[test]
+fn pairs_whose_first_numbers_tie_are_ordered_by_the_second() {
+    // The comparison reads two whole numbers or two Floats where they lie; on a tie it goes
+    // on to the next item, and anything else takes the general comparison.
+    let src = "import heapq\nh = []\nfor p in [(2, 9), (2, 1), (1.5, 7), (1.5, 2), (-0.0, 3), (0.0, 1), (2, 1, 'b'), (2, 1, 'a'), (3,), (2, 0.5)]:\n    heapq.heappush(h, p)\nout = []\nwhile h:\n    out.append(heapq.heappop(h))\nprint(out)\n";
+    assert_eq!(
+        out(&python(src)),
+        ["[[0.0, 1], [-0.0, 3], [1.5, 2], [1.5, 7], [2, 0.5], [2, 1], [2, 1, 'a'], [2, 1, 'b'], [2, 9], [3]]"]
+    );
+}
