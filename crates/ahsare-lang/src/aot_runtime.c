@@ -2457,8 +2457,13 @@ static AV ahs_qty_arith(char op, AV a, AV b) {
     ahs_fail("Unsupported operands for `%c`: %s and %s", op, ahs_type_name(a), ahs_type_name(b));
 }
 
+static AV ahs_py_set_minus(AV a, AV b);
+
 AHS_FN AV ahs_arith(char op, AV a, AV b) {
     int64_t r;
+    /* In a program read by Python's rules a list is also a set: `a - b` takes out what `b`
+       has (docs/DESIGN_V33.md). */
+    if (op == '-' && ahs_py_order && a.tag == AT_LIST && b.tag == AT_LIST) return ahs_py_set_minus(a, b);
     if (op == '*' && a.tag == AT_STR && b.tag == AT_INT) return ahs_repeat_str(a.u.s, b);
     if (op == '*' && a.tag == AT_INT && b.tag == AT_STR) return ahs_repeat_str(b.u.s, a);
     if (op == '*' && a.tag == AT_LIST && b.tag == AT_INT) return ahs_repeat_list(a.u.l, b);

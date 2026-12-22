@@ -85,6 +85,12 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::ORD_FN, &[1]),
     (crate::pyrt::CHR_FN, &[1]),
     (crate::pysys::LIB_FN, &[2]),
+    (crate::pyrt::APPEND_FN, &[2]),
+    (crate::pyrt::EXIT_FN, &[1]),
+    (crate::pyrt::NOW_FN, &[0]),
+    (crate::pyrt::BOR_FN, &[2]),
+    (crate::pyrt::BAND_FN, &[2]),
+    (crate::pyrt::BXOR_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
 ];
 

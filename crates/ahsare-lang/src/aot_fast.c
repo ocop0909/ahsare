@@ -464,7 +464,7 @@ static FILE *ahs_file_open(const char *name, const AStr *path, int writing) {
         if (!w) ahs_fatal("out of memory");
         if (wide) MultiByteToWideChar(65001U, 0, path->data, (int)path->len, w, wide);
         w[wide] = L'\0';
-        f = _wfopen(w, writing ? L"wb" : L"rb");
+        f = _wfopen(w, writing == 2 ? L"ab" : writing ? L"wb" : L"rb");
         if (!f) {
             long code = ahs_file_errno();
             free(w);
@@ -473,7 +473,7 @@ static FILE *ahs_file_open(const char *name, const AStr *path, int writing) {
         free(w);
     }
 #else
-    f = fopen(path->data, writing ? "wb" : "rb");
+    f = fopen(path->data, writing == 2 ? "ab" : writing ? "wb" : "rb");
     if (!f) ahs_file_fail(name, path, NULL, ahs_file_errno());
 #endif
     return f;
@@ -569,4 +569,130 @@ AHS_FN AV ahs_f_file_write(AV path_v, AV text_v) {
     }
     fclose(f);
     return ahs_bool(true);
+}
+
+/* Python's rules (pyrt.rs) that need the runtime above. */
+
+/* `open(path, "a").write(text)`: `text` added at the end of the file, made if needed. */
+AHS_FN AV ahs_f___py_append(AV path_v, AV text_v) {
+    FILE *f;
+    if (path_v.tag != AT_STR) ahs_fail("`write` needs a text, found %s", ahs_type_name(path_v));
+    if (text_v.tag != AT_STR) ahs_fail("`write` needs a text, found %s", ahs_type_name(text_v));
+    f = ahs_file_open("write", path_v.u.s, 2);
+    errno = 0;
+    if ((text_v.u.s->len && fwrite(text_v.u.s->data, 1, text_v.u.s->len, f) != text_v.u.s->len) ||
+        fflush(f) != 0) {
+        long code = ahs_file_errno();
+        fclose(f);
+        ahs_file_fail("write", path_v.u.s, NULL, code);
+    }
+    fclose(f);
+    return ahs_unit();
+}
+
+/* `sys.exit(status)`: the run ends with that status; a text goes to the error stream and
+   the status is 1. No `try` takes it. */
+AHS_FN AV ahs_f___py_exit(AV v) {
+    int status;
+    if (v.tag == AT_UNIT)
+        status = 0;
+    else if (v.tag == AT_INT)
+        status = (int)(v.u.i & 0xff);
+    else if (v.tag == AT_BOOL)
+        status = v.u.b ? 1 : 0;
+    else {
+        AV text = ahs_to_str(v);
+        fflush(stdout);
+        fwrite(text.u.s->data, 1, text.u.s->len, stderr);
+        fputc('\n', stderr);
+        ahs_release(text);
+        status = 1;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    exit(status);
+}
+
+/* `time.time()`, to the second (C99 has no finer clock on every system). */
+AHS_FN AV ahs_f___py_now(void) { return ahs_float((double)time(NULL)); }
+
+/* `a | b`, `a & b`, `a ^ b` (`bits` in pyrt.rs): whole numbers and Bools by their bits,
+   sets (lists of distinct values) by their members, maps merged by `|`. */
+static AV ahs_py_bits(char sign, AV a, AV b) {
+    if (a.tag == AT_INT && b.tag == AT_INT)
+        return ahs_int(sign == '|' ? (a.u.i | b.u.i) : sign == '&' ? (a.u.i & b.u.i) : (a.u.i ^ b.u.i));
+    if (a.tag == AT_BOOL && b.tag == AT_BOOL)
+        return ahs_bool(sign == '|' ? (a.u.b | b.u.b) : sign == '&' ? (a.u.b & b.u.b) : (a.u.b ^ b.u.b));
+    if (a.tag == AT_LIST && b.tag == AT_LIST) {
+        AV in_a = ahs_map_new(), in_b = ahs_map_new(), out = ahs_list_new(0);
+        size_t k, pos;
+        for (k = 0; k < a.u.l->len; k++) {
+            AV key = ahs_key_owned(a.u.l->items[k]);
+            ahs_map_set(in_a, key, ahs_unit());
+            ahs_release(key);
+        }
+        for (k = 0; k < b.u.l->len; k++) {
+            AV key = ahs_key_owned(b.u.l->items[k]);
+            ahs_map_set(in_b, key, ahs_unit());
+            ahs_release(key);
+        }
+#define AHS_MEMBER(set, v)                                                                     \
+    ({                                                                                         \
+        AV key_ = ahs_key_owned(v);                                                            \
+        int found_ = ahs_map_find((set).u.m, key_.u.s, &pos);                                  \
+        ahs_release(key_);                                                                     \
+        found_;                                                                                \
+    })
+        if (sign == '|') {
+            for (k = 0; k < a.u.l->len; k++) ahs_list_push_move(out, ahs_retain(a.u.l->items[k]));
+            for (k = 0; k < b.u.l->len; k++)
+                if (!AHS_MEMBER(in_a, b.u.l->items[k]))
+                    ahs_list_push_move(out, ahs_retain(b.u.l->items[k]));
+        } else if (sign == '&') {
+            for (k = 0; k < a.u.l->len; k++)
+                if (AHS_MEMBER(in_b, a.u.l->items[k]))
+                    ahs_list_push_move(out, ahs_retain(a.u.l->items[k]));
+        } else {
+            for (k = 0; k < a.u.l->len; k++)
+                if (!AHS_MEMBER(in_b, a.u.l->items[k]))
+                    ahs_list_push_move(out, ahs_retain(a.u.l->items[k]));
+            for (k = 0; k < b.u.l->len; k++)
+                if (!AHS_MEMBER(in_a, b.u.l->items[k]))
+                    ahs_list_push_move(out, ahs_retain(b.u.l->items[k]));
+        }
+#undef AHS_MEMBER
+        ahs_release(in_a);
+        ahs_release(in_b);
+        return out;
+    }
+    if (a.tag == AT_MAP && b.tag == AT_MAP && sign == '|') {
+        AV out = ahs_retain(a);
+        size_t k;
+        ahs_own(&out);
+        for (k = 0; k < b.u.m->len; k++) ahs_map_set(out, b.u.m->keys[k], b.u.m->vals[k]);
+        return out;
+    }
+    ahs_fail("`%c` takes two sets, two whole numbers or two Bools%s, found %s and %s", sign,
+             sign == '|' ? ", or two maps" : "", ahs_type_name(a), ahs_type_name(b));
+}
+
+AHS_FN AV ahs_f___py_bor(AV a, AV b) { return ahs_py_bits('|', a, b); }
+AHS_FN AV ahs_f___py_band(AV a, AV b) { return ahs_py_bits('&', a, b); }
+AHS_FN AV ahs_f___py_bxor(AV a, AV b) { return ahs_py_bits('^', a, b); }
+
+static AV ahs_py_set_minus(AV a, AV b) {
+    AV in_b = ahs_map_new(), out = ahs_list_new(0);
+    size_t k, pos;
+    for (k = 0; k < b.u.l->len; k++) {
+        AV key = ahs_key_owned(b.u.l->items[k]);
+        ahs_map_set(in_b, key, ahs_unit());
+        ahs_release(key);
+    }
+    for (k = 0; k < a.u.l->len; k++) {
+        AV key = ahs_key_owned(a.u.l->items[k]);
+        if (!ahs_map_find(in_b.u.m, key.u.s, &pos)) ahs_list_push_move(out, ahs_retain(a.u.l->items[k]));
+        ahs_release(key);
+    }
+    ahs_release(in_b);
+    return out;
 }
