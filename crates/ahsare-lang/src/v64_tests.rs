@@ -64,6 +64,22 @@ fn a_name_given_what_a_function_makes_of_it_leaves_its_twin_alone() {
 }
 
 #[test]
+fn a_name_put_into_a_container_still_names_its_element() {
+    assert_eq!(
+        py("out = []\ncur = []\nout.append(cur)\ncur.append(1)\ncur.append(2)\nprint(out)\n"),
+        ["[[1, 2]]"]
+    );
+    assert_eq!(
+        py("a = [1]\nc = a\nd = {'k': a, 'm': [4]}\nd['m'] = [5]\na = [9]\nc.append(2)\nprint(a, c, d)\n"),
+        ["[9] [1, 2] {'k': [1, 2], 'm': [5]}"]
+    );
+    assert_eq!(
+        py("a = [1]\nd = {'k': a}\nd['m'] = a\na.append(2)\npair = [a, 0]\na.append(3)\nprint(d, pair)\n"),
+        ["{'k': [1, 2, 3], 'm': [1, 2, 3]} [[1, 2, 3], 0]"]
+    );
+}
+
+#[test]
 fn a_floor_division_is_never_a_comment_in_a_python_file() {
     assert_eq!(
         py("s = 125\nm = s // 60 if s is not None else 0\nprint(m)\n"),
