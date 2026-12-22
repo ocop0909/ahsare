@@ -1232,6 +1232,8 @@ pub fn finish(failed: bool, atomic: bool) -> Report {
         let Some(folder) = s.folder.clone() else {
             return report;
         };
+        // An open file keeps its folder on Windows.
+        s.log = None;
         if s.steps.is_empty() {
             let _ = std::fs::remove_dir_all(&folder);
             return report;

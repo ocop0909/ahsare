@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `.py` dosyalarında `heapq.heappush(h, v)` ve `heapq.heappop(h)` artık araya bir yardımcı fonksiyon çağrısı girmeden doğrudan listenin yerel yöntemi oluyor. Yığın içindeki sayı ve metin karşılaştırmaları kopya almadan yapılıyor. 200.000 sayılık yığın programı 244 ms yerine 91 ms sürüyor (Python 166), yani artık Python'dan hızlı. Dijkstra programı 122 ms yerine 91 ms (Python 56). 300 rastgele yığın programı eskisiyle birebir aynı. Sınır: Dijkstra'da kalan süre demet oluşturma ve döngüde.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 
