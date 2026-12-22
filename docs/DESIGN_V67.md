@@ -58,6 +58,10 @@ Built, median of 9, ms, before / after (Python): memoised recursion with tuple k
 
 Checked: 1,600 generated programs built against the interpreter, the same; a program with 200,000 number, tuple and text keys, a third of them removed, the same in both engines; native_equivalence and the library tests pass, a new test in `v67_tests.rs`.
 
+## A later step: a shorter build for `ahsare run`
+
+The program `ahsare run` builds beside a long run is now compiled with `-O2` and no debug information (`set_quick_native_build`, used only by the run cache); `ahsare build` keeps `-O3 -g`. On the eleven loop programs of `bench/loops` (both languages) and the Python programs above, `-O2` runs as fast as `-O3` within the noise of the measurement, while the build of a Python program takes about 0.75 s instead of 1.24 s. A run long enough to switch to the built program switches sooner: Dijkstra on 1,500,000 nodes, first run with an empty cache, 3,764 → 3,166 ms (the interpreter alone 4,722, Python 4,471, the built program alone 2,518).
+
 ## A later step: `json.dumps` in built programs
 
 `json.dumps(v)` and `json.dumps(v, indent=, sort_keys=, ensure_ascii=, separators=)` are built in (`ahs_f___py_json` and the `json` operation of `__py_lib` in `aot_runtime.c`, ports of `python_json` in pyrt.rs and `JsonStyle` in pysys.rs): maps in the order of the program, keys that are numbers or Bools written as Python writes them, every character outside printable ASCII as `\uXXXX` (a pair beyond U+FFFF) unless `ensure_ascii=False`, `NaN` and `Infinity` as Python writes them. Of the 247 programs of `bench/habits` and `bench/everyday`, the seven that stopped the build at `json.dumps` now pass it.
