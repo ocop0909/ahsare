@@ -219,7 +219,7 @@ AHS_INLINE void ahs_q_list_reserve(AV list, size_t n) {
    evaluates `t[i]` the ordinary way). */
 AHS_INLINE int ahs_q_probe_index(AV t, AV i, AV *out) {
     size_t pos;
-    if (t.tag == AT_MAP && i.tag == AT_STR) {
+    if (t.tag == AT_MAP && i.tag == AT_STR && ahs_key_plain(i.u.s)) {
         if (!ahs_map_find(t.u.m, i.u.s, &pos)) return 2;
         *out = ahs_q_retain(t.u.m->vals[pos]);
         return 1;

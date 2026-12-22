@@ -2360,7 +2360,8 @@ AHS_FN AV *ahs_lend_index(AV *slot, AV i) {
         return &slot->u.l->items[real];
     }
     if (slot->tag == AT_MAP) {
-        if (i.tag != AT_STR || !ahs_map_find(slot->u.m, i.u.s, &pos)) return NULL;
+        if (i.tag != AT_STR || !ahs_key_plain(i.u.s) || !ahs_map_find(slot->u.m, i.u.s, &pos))
+            return NULL;
         ahs_own(slot);
         ahs_map_find(slot->u.m, i.u.s, &pos);
         return &slot->u.m->vals[pos];
