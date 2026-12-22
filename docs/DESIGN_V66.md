@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `a, b = çift` ve `for a, b in liste` satırlarının içteki yardımcı çağrıları artık yorumlayıcının uzun işlev tablolarından geçmeden, ilk adımda yanıtlanıyor; liste kopyalanmadan yerinden taşınıyor. Kuyrukla ızgarada genişlik araması yapan program 148 ms yerine 119 ms sürüyor (Python 108), Dijkstra programı da birkaç ms kazanıyor. 1.800 rastgele program ve depodaki 378 program eskisiyle birebir aynı çıktıyı veriyor; yanlış uzunluktaki çiftin hata mesajı değişmedi.
 
-Not released yet: in `main` after 0.4.0-alpha.9.
+Not released yet: in `main` after 0.4.0-alpha.10.
 
 ## Why
 
