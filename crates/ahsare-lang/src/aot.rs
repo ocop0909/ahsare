@@ -106,7 +106,7 @@ pub fn emit_general_c99(source: &str, filename: &str) -> Result<String, LangErro
     // Integer/boolean programs use the statically typed backend (plain C `int64_t` and
     // `bool`, no runtime); every other program uses the dynamic runtime backend, which
     // reproduces the interpreter's values and output exactly.
-    if validate_aot_subset(&program).is_ok() {
+    if validate_aot_subset(&program).is_ok() && !threads_pay(&program) {
         if let Ok(Some(code)) = emit_typed_c99(&program, filename) {
             return Ok(code);
         }
@@ -141,12 +141,19 @@ pub(crate) fn native_backend(
     program: &Program,
     filename: &str,
 ) -> Result<NativeBackend, LangError> {
-    if validate_aot_subset(program).is_ok() {
+    if validate_aot_subset(program).is_ok() && !threads_pay(program) {
         if let Ok(Some(_)) = emit_typed_c99(program, filename) {
             return Ok(NativeBackend::Typed);
         }
     }
     crate::aot_dyn::emit_dynamic_c99(program, filename).map(|_| NativeBackend::Runtime)
+}
+
+/// Whether the program has work the dynamic backend spreads over every core
+/// (docs/DESIGN_V72.md): the typed backend runs on one core, so such a program takes the
+/// dynamic one. Not on macOS, where built programs stay on one core.
+fn threads_pay(program: &Program) -> bool {
+    !cfg!(target_os = "macos") && crate::par::aot_has_parallel(program)
 }
 
 /// The statically typed backend; `Ok(None)` when its output would not match the interpreter.

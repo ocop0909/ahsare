@@ -12,11 +12,21 @@
 
 /* `ahs_retain`, `ahs_release` and `ahs_store`: nothing to count for a number, a Bool or Unit. */
 AHS_INLINE AV ahs_q_retain(AV v) {
-    if (v.tag >= AT_STR && *v.u.rc < AHS_IMMORTAL) (*v.u.rc)++;
+    if (v.tag >= AT_STR && *v.u.rc < AHS_IMMORTAL) {
+        if (AHS_RARE(ahs_par_on))
+            ahs_retain_shared(v.u.rc);
+        else
+            (*v.u.rc)++;
+    }
     return v;
 }
 AHS_INLINE void ahs_q_release(AV v) {
-    if (v.tag >= AT_STR && *v.u.rc < AHS_IMMORTAL && --(*v.u.rc) == 0) ahs_free_obj(v);
+    if (v.tag >= AT_STR && *v.u.rc < AHS_IMMORTAL) {
+        if (AHS_RARE(ahs_par_on))
+            ahs_release_shared(v);
+        else if (--(*v.u.rc) == 0)
+            ahs_free_obj(v);
+    }
 }
 AHS_INLINE void ahs_q_store(AV *slot, AV v) {
     AV old = *slot;
@@ -26,7 +36,7 @@ AHS_INLINE void ahs_q_store(AV *slot, AV v) {
 
 /* Makes the address of a script-level variable known outside the program's own code, so the
    compiler reads the variable from memory after `setjmp` returns for a caught error. */
-static void *volatile ahs_kept;
+static AHS_TLS void *volatile ahs_kept;
 AHS_INLINE void ahs_q_keep(void *p) { ahs_kept = p; }
 
 /* Int arithmetic: `ahs_arith` on two Ints. */
@@ -54,6 +64,13 @@ AHS_INLINE int64_t ahs_i_rem(int64_t a, int64_t b) {
     if (AHS_RARE(b == 0)) ahs_fail("Modulo by zero");
     if (AHS_RARE(a == INT64_MIN && b == -1)) ahs_fail("Integer overflow");
     return a % b;
+}
+/* `((a % b) + b) % b` (Python's `a % b`) with one division: `a % b` lies strictly between
+   `-|b|` and `|b|`, so the last step only adds `b` back where the signs differ. */
+AHS_INLINE int64_t ahs_i_floormod(int64_t a, int64_t b) {
+    int64_t r = ahs_i_rem(a, b), s;
+    if (AHS_RARE(__builtin_add_overflow(r, b, &s))) ahs_fail("Integer overflow");
+    return r != 0 && (r ^ b) < 0 ? s : r;
 }
 /* `ahs_neg` and `ahs_f_abs` on an Int. */
 AHS_INLINE int64_t ahs_i_neg(int64_t a) {
@@ -89,7 +106,7 @@ AHS_INLINE AV ahs_q_add(AV a, AV b) {
 /* `x += v` (and `x = x + v`) on the slot of `x`. A text that only `x` owns has `v`'s text
    added in place, its room doubling as it grows, so a text built piece by piece costs time in
    step with its length. Every other case is `x + v`, stored. */
-AHS_FN void ahs_append_place(AV *slot, AV v) {
+AHS_FN void ahs_append_place_any(AV *slot, AV v) {
     if (slot->tag == AT_STR && v.tag == AT_STR && slot->u.s->rc == 1 && v.u.s != slot->u.s) {
         AStr *s = slot->u.s;
         size_t add = v.u.s->len, need = s->len + add;
@@ -116,6 +133,17 @@ AHS_FN void ahs_append_place(AV *slot, AV v) {
         ahs_q_store(slot, r);
         ahs_q_release(r);
     }
+}
+/* `i += 1` on a whole number stays here, without a call. */
+AHS_INLINE void ahs_append_place(AV *slot, AV v) {
+    if (slot->tag == AT_INT && v.tag == AT_INT) {
+        int64_t r;
+        if (!AHS_RARE(__builtin_add_overflow(slot->u.i, v.u.i, &r))) {
+            slot->u.i = r;
+            return;
+        }
+    }
+    ahs_append_place_any(slot, v);
 }
 
 AHS_INLINE AV ahs_q_sub(AV a, AV b) {
