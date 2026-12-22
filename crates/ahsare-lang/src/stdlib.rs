@@ -391,7 +391,25 @@ fn heap_less(a: &Value, b: &Value) -> Result<bool, LangError> {
     }
     if let (Value::List(x), Value::List(y)) = (a, b) {
         let n = x.len().min(y.len());
+        let (xs, ys) = (x.items(), y.items());
         for i in 0..n {
+            // Two numbers of one kind settle the item in one comparison, read where they lie
+            // (a `(distance, node)` pair of Dijkstra's queue); equal ones go on to the next
+            // item, as the two comparisons below would.
+            match (xs.plain(i), ys.plain(i)) {
+                (Some(crate::value::Plain::I(a)), Some(crate::value::Plain::I(b))) => {
+                    if a != b {
+                        return Ok(a < b);
+                    }
+                    continue;
+                }
+                (Some(crate::value::Plain::F(a)), Some(crate::value::Plain::F(b)))
+                    if a != b && !a.is_nan() && !b.is_nan() =>
+                {
+                    return Ok(a < b);
+                }
+                _ => {}
+            }
             let (p, q) = (
                 x.get(i).unwrap_or(Value::Unit),
                 y.get(i).unwrap_or(Value::Unit),
