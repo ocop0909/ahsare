@@ -97,6 +97,7 @@ pub fn program_args_now() -> Option<Vec<String>> {
     program_args()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Reads from [`STDIN_COPY`] when the host gave one: all that is left (`whole`) or one line
 /// with its end. `None` when there is no copy.
 fn read_copy(whole: bool) -> Option<Result<String, String>> {
