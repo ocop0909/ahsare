@@ -2171,3 +2171,16 @@ def __pl_collections_OrderedDict(pairs=None):
     if pairs is None:
         return {}
     return dict(pairs)
+
+#: ahsare
+class __pl_ahsare_transaction:
+    def __init__(self):
+        self.mark = None
+    def __enter__(self):
+        self.mark = __py_sys("mark", [])
+        return self
+    def __exit__(self, kind, value, trace):
+        if kind is None:
+            __py_sys("release", [self.mark])
+        else:
+            __py_sys("rollback", [self.mark])

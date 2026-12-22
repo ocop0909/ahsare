@@ -360,6 +360,8 @@ fn run_case(case: &Case, program: &[String]) -> Json {
         }
     }
     let mut cmd = Command::new(&program[0]);
+    // A case runs in a folder made for it: nobody takes that back.
+    cmd.env("AHSARE_UNDO", "0");
     cmd.args(&program[1..]);
     let ran = run_limited(cmd, &dir, Duration::from_millis(case.timeout_ms));
     let _ = std::fs::remove_dir_all(&dir);

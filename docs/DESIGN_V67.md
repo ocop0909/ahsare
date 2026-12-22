@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `.py` dosyaları artık `ahsare build` ile makine koduna çevrilebiliyor; önceden hiçbiri çevrilemiyordu (`__py_order` desteklenmiyor hatası). Çevrilen program Python'un yazdığını yazıyor: ondalık sayılar (`0.30000000000000004`, `1e+16`), `None`, tırnaklar, sözlüklerin ekleme sırası, data class satırları. `ord`/`chr`, kümelerde `| & ^ -`, `open(.., "a")`, `sys.exit` de çevriliyor. `ahsare run` aynı programı ikinci çalıştırışta bu ikili dosyadan çalıştırıyor. Sınıflı banka döngüsü 10 ms (Python 59), Dijkstra 32 ms (Python 60), ızgara araması 32 ms (Python 107). Yolda yorumlayıcıda bulunan bir hata da düzeldi: sıfır baytıyla başlayan bir metin anahtarı, hızlı yolda yazılırken kayboluyordu.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 
@@ -45,3 +45,15 @@ Median of 7 runs, ms, Python 3.13 / `ahsare run` with the interpreter (`AHSARE_N
 - Built against the interpreter, output, error line and exit status: 1,700 generated programs (loop names, heaps, tuple keys, text loops, aliases, mixed) and 180 of the 192 `bench/habits` programs that build: the same, apart from the order in which one program's normal and error lines interleave (the built program flushes as Python does).
 - The ten programs above print what Python prints, except that a tuple prints as a list (`['a', 1]`), as it does in the interpreter.
 - Every `.py` and `.ahs` program of the repository prints the same in the interpreter as before; `bench/habits` 191 of 192 and `bench/everyday` 47 of 55 as before; library tests of ahsare-lang pass, new tests in `v67_tests.rs`.
+
+## A later step: map keys in built programs
+
+A whole number, a Float or a tuple used as a map key is written as a text (`map_keys.rs`), and every lookup hashes that text. Three changes in `aot_runtime.c`:
+
+- A key of eight bytes or more is hashed eight bytes a step and then mixed, so the slot depends on every byte; shorter keys (most texts a program uses) keep the byte-by-byte hash. Before, an encoded tuple of two numbers (about 40 bytes) cost forty multiply steps on every lookup.
+- A whole number's key is written in one piece, two hex digits a step from a table.
+- A key that goes into a map for the first time is looked for once, not three times (look, add, look again).
+
+Built, median of 9, ms, before / after (Python): memoised recursion with tuple keys 61 → 40 (47); Dijkstra 32 → 29 (60); set of seen numbers 39 → 37 (43); letter counts 10 → 10 (32). Instructions on the first: 507 → 375 million.
+
+Checked: 1,600 generated programs built against the interpreter, the same; a program with 200,000 number, tuple and text keys, a third of them removed, the same in both engines; native_equivalence and the library tests pass, a new test in `v67_tests.rs`.

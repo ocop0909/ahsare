@@ -12,6 +12,8 @@ mod contracts;
 mod desugar;
 mod det_math;
 mod dict;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod disk;
 mod effects;
 mod error;
 mod eval;
@@ -223,6 +225,8 @@ mod v62_tests;
 mod v63_tests;
 #[cfg(test)]
 mod v64_tests;
+#[cfg(test)]
+mod v65_tests;
 #[cfg(test)]
 mod v66_tests;
 #[cfg(test)]
