@@ -1,22 +1,40 @@
-# Ahsare 0.4: a square in one multiplication
+# Ahsare 0.4, seventieth round: Python helpers read once, and only those a program needs
 
-> **Türkçe özet:** `x ** 2` artık iki motorda da tek bir çarpma: sonuç zaten doğru yuvarlanmış olduğu için geniş aritmetiğe gerek yok, değer bit bit aynı kalıyor. Bir milyon kare toplayan döngü yorumlayıcıda 99 ms yerine 93 ms (Python 127), varyans hesaplayan derlenmiş program 52 ms yerine 46 ms.
+> **Türkçe özet:** Bir `.py` programı Python'un `zfill`, `rjust`, `csv`, `json`, dosya okuma gibi yardımcılarından birini kullandığında, Ahsare iki yardımcı metnin tamamını (600'e yakın satır) her açılışta baştan okuyordu, hem de bir çalıştırmada üç kez. Artık yalnız programın istediği yardımcılar (ve onların çağırdıkları) okunuyor ve her biri süreç başına bir kez okunuyor.
+> - **Ölçülen** (işlemci süresi, ms, önceki `main` / yeni / Python 3.13): tek satırlık `str_pad.py` 8,6 / 3,0 / 14; `read_splitlines.py` 9,4 / 3,8 / 15; `bench/habits`'in 192 programı toplam 932 / 671 / 2967; `bench/everyday`'in 55 programı toplam 668 / 408 / 1328 (program başına ortanca 12,6 / 5,7 / 23,5).
+> - **Sınır.** Yardımcı kullanmayan programlar değişmedi (zaten 2-3 ms).
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 
-Since DESIGN_V60 a Float raised to a whole power is correctly rounded on every platform: the power is worked out in double-double arithmetic and rounded once. For `x ** 2`, the most common power in programs (variance, distance, error terms), that cost about thirty multiply-and-add steps, where one multiplication gives the same bits: the product of two doubles rounded once is already the correctly rounded square. The same holds for `x ** 1`.
+A survey of every program in `bench/` and `bench/habits` against Python on `main` (84e5ac6) found all of them faster than Python under `ahsare run` with `AHSARE_NATIVE=0`; the nearest were `textmap/slices` (0.92 of Python's time) and `habits/read_splitlines` (0.84). The small habit and everyday programs, though, took 9 to 13 ms where an empty program takes 2.5: a profile of the one-line `str_pad.py` showed 35 million instructions, 32 million of them in `habit_calls::prelude`. A `.py` program that asks for any helper (`__py_*`, written in Ahsare) had both helper texts lexed and parsed whole, and a run parses its program three times (to load it, to decide whether the first run may race its proof, and to run it).
 
-## What
+## What changed (`habit_calls.rs`)
 
-`whole_power` in `stdlib.rs` and `ahs_whole_power` in `aot_runtime.c` answer exponents 1 and 2 (not negative) with `x` and `x * x`. Every other exponent goes the old way.
+The two texts are split once per process at their `fn` lines into one piece per helper (`prelude_chunks`). `prelude` reads only the helpers asked for and, as before, those their bodies call that start with `__py_`; each piece is lexed and parsed once per process and kept (`prelude_fn`, behind a mutex, so the threads of a first run share it). The rules of the old reading are kept: the second text is used only when a helper asked for is not in the first, and the helpers come out in the order the texts give them.
+
+One thing differs inside a helper: the names the parser makes for its own use (`__for_item_7`) are numbered from 1 for each helper, where reading the whole text numbered them across helpers. They are names inside the helper only, and a helper's lines are line 0, so no report shows them. The test `each_helper_read_alone_is_the_helper_read_with_the_whole_text` compares, for each of the 95 helpers and for all of them together, what is read now with what reading the whole texts gave, with those names numbered in the order they appear.
 
 ## Measured
 
-Median of 5 to 9 runs, ms. Interpreter, a loop that adds a million squares: 99 → 93 (Python 127). Built, mean and variance of 300,000 sines: 52 → 46 (Python 53).
+Processor time in ms, median of 5 runs per program (the `everyday` programs each in a fresh folder with a copy of `data/`), `ahsare run` with `AHSARE_NATIVE=0`, `main` before (5557853 and after) / this round / Python 3.13:
+
+| Programs | Before | After | Python |
+| :--- | ---: | ---: | ---: |
+| `str_pad.py` (one line, four text helpers) | 8.6 | 3.0 | 14 |
+| `read_splitlines.py` | 9.4 | 3.8 | 15 |
+| `bench/habits`, 192 programs, total | 932 | 671 | 2967 |
+| `bench/habits`, slowest program | 12.9 | 5.9 | 38.0 |
+| `bench/everyday`, 55 programs, total | 668 | 408 | 1328 |
+| `bench/everyday`, median per program | 12.6 | 5.7 | 23.5 |
+
+Programs that ask for no helper (all `.ahs` programs and most `.py` loops) do not change.
 
 ## Checked
 
-- 100,000 random Floats from 1e-100 to 1e100: `x ** 2`, `x ** 2.0`, `(-x) ** 1`, `x ** 3` and `x ** -2` print the same bits as before in the interpreter, and the built program prints the same as the interpreter. (Python's `x ** 2` goes through the C library's `pow`, which is off by one unit in the last place for about one value in forty here; Ahsare was correctly rounded before and still is.)
-- New tests in `v70_tests.rs`; library tests pass.
+Old build against new, exit status, output and errors byte for byte, `AHSARE_NATIVE=0`: the 192 habit programs and the 55 everyday programs give the same rows (and the files the everyday programs leave); 800 random programs with several names for one object (`bench/everyday/alias_fuzz.py`) differ from Python in the same 133 on both builds; the 30 model-written programs; 300 function-value and 300 class programs, 300 text and map programs, the repository's programs, 3,708 edge programs and 1,000 random programs: 0 different. `cargo test -p ahsare-lang` (582 and the new test), clippy.
+
+## Also: Apple's ARM processors drop old instructions after machine code is written (`jit.rs`, `vmjit_cg.rs`)
+
+The macOS test job of this round's first push stopped with a segmentation fault while the machine-code tests ran, as one job of PR 81 had, in code this round does not touch; Linux and Windows passed, and fifteen runs of the same tests on Linux passed. Cranelift's JIT (0.116) makes new machine code runnable with `mprotect` and asks `wasmtime-jit-icache-coherence` to clear the processor's instruction cache, which does nothing on macOS on ARM: it relies on `mprotect` doing it, which the system does not promise (Cranelift's maintainers say the same in the discussion of wasmtime PR 12077, and later versions take another approach). A processor that still holds the bytes those addresses held before runs them. Both machine-code paths now call macOS's own `sys_icache_invalidate` on each function right after it is made runnable (`jit::code_written`); on every other system it does nothing. The fault came and went, so its passing on the macOS job is a sign, not a proof.

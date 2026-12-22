@@ -672,27 +672,36 @@ fn loosely_equal(a: &Value, b: &Value) -> bool {
 /// keeps them: a list of plain numbers is searched as numbers, never turned into values.
 fn loose_matches<'a>(items: &'a List, x: &'a Value) -> Box<dyn Iterator<Item = usize> + 'a> {
     match (items.view(), x) {
-        (ListView::Int(v), Value::Int(n)) => {
-            Box::new(v.iter().enumerate().filter(move |(_, i)| *i == n).map(|(k, _)| k))
-        }
+        (ListView::Int(v), Value::Int(n)) => Box::new(
+            v.iter()
+                .enumerate()
+                .filter(move |(_, i)| *i == n)
+                .map(|(k, _)| k),
+        ),
         (ListView::Int(v), Value::Float(f)) => Box::new(
             v.iter()
                 .enumerate()
                 .filter(move |(_, i)| (**i as f64) == *f)
                 .map(|(k, _)| k),
         ),
-        (ListView::Float(v), Value::Float(f)) => {
-            Box::new(v.iter().enumerate().filter(move |(_, g)| *g == f).map(|(k, _)| k))
-        }
+        (ListView::Float(v), Value::Float(f)) => Box::new(
+            v.iter()
+                .enumerate()
+                .filter(move |(_, g)| *g == f)
+                .map(|(k, _)| k),
+        ),
         (ListView::Float(v), Value::Int(n)) => Box::new(
             v.iter()
                 .enumerate()
                 .filter(move |(_, g)| **g == (*n as f64))
                 .map(|(k, _)| k),
         ),
-        (ListView::Bool(v), Value::Bool(b)) => {
-            Box::new(v.iter().enumerate().filter(move |(_, c)| *c == b).map(|(k, _)| k))
-        }
+        (ListView::Bool(v), Value::Bool(b)) => Box::new(
+            v.iter()
+                .enumerate()
+                .filter(move |(_, c)| *c == b)
+                .map(|(k, _)| k),
+        ),
         (ListView::Any(v), _) => Box::new(
             v.iter()
                 .enumerate()

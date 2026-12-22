@@ -57,3 +57,7 @@ A whole number, a Float or a tuple used as a map key is written as a text (`map_
 Built, median of 9, ms, before / after (Python): memoised recursion with tuple keys 61 → 40 (47); Dijkstra 32 → 29 (60); set of seen numbers 39 → 37 (43); letter counts 10 → 10 (32). Instructions on the first: 507 → 375 million.
 
 Checked: 1,600 generated programs built against the interpreter, the same; a program with 200,000 number, tuple and text keys, a third of them removed, the same in both engines; native_equivalence and the library tests pass, a new test in `v67_tests.rs`.
+
+## A later step: a shorter build for `ahsare run`
+
+The program `ahsare run` builds beside a long run is now compiled with `-O2` and no debug information (`set_quick_native_build`, used only by the run cache); `ahsare build` keeps `-O3 -g`. On the eleven loop programs of `bench/loops` (both languages) and the Python programs above, `-O2` runs as fast as `-O3` within the noise of the measurement, while the build of a Python program takes about 0.75 s instead of 1.24 s. A run long enough to switch to the built program switches sooner: Dijkstra on 1,500,000 nodes, first run with an empty cache, 3,764 → 3,166 ms (the interpreter alone 4,722, Python 4,471, the built program alone 2,518).
