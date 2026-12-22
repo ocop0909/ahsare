@@ -704,19 +704,23 @@ pub(crate) fn report_run(
         eprintln!("… and {} more errors caught by `try`", run.caught.1);
     }
     if let Some(e) = &run.error {
-        // The error first, then what it means for the files the run had changed.
-        let text = if plain_errors() {
+        let mut text = if plain_errors() {
             bundle.format_diagnostic_at(e, run.error_line)
         } else {
             bundle.format_repair(e, run.error_line, run.fault.as_ref())
         };
-        eprintln!("{text}");
-        crate::way_back::finish(true);
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-        std::process::exit(1);
+        // What the error means for the files the run had changed.
+        if let Some(note) = crate::way_back::finish(true) {
+            text.push('\n');
+            text.push_str(&note);
+        }
+        return Err(CliError::Diagnostic(text));
     }
-    crate::way_back::finish(run.exit_status.unwrap_or(0) != 0);
+    let note = crate::way_back::finish(run.exit_status.unwrap_or(0) != 0);
+    // A plain program that ends itself with a status said what it wanted to say.
+    if let Some(note) = note.filter(|n| n.starts_with("atomic")) {
+        eprintln!("{note}");
+    }
     // `sys.exit(n)`: what was printed is out; the process ends with the status asked for.
     if let Some(status) = run.exit_status {
         if status != 0 {

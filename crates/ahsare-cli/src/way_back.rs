@@ -101,10 +101,15 @@ fn shown(path: &str) -> String {
     let here = std::env::current_dir()
         .and_then(|d| d.canonicalize())
         .unwrap_or_default();
-    match std::path::Path::new(path).strip_prefix(&here) {
+    let shown = match std::path::Path::new(path).strip_prefix(&here) {
         Ok(p) if !p.as_os_str().is_empty() => p.to_string_lossy().into_owned(),
         _ => path.to_string(),
+    };
+    if !cfg!(windows) {
+        return shown;
     }
+    let shown = shown.replace('\\', "/");
+    shown.strip_prefix("//?/").unwrap_or(&shown).to_string()
 }
 
 fn lines(changes: &[(&'static str, String, String)], most: usize) -> String {
@@ -135,29 +140,31 @@ fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-/// After the program ran and its output was shown.
-pub fn finish(failed: bool) {
+/// After the program ran and its output was shown. A plan is printed; what a failed run
+/// means for the files is given back, to stand behind the error.
+pub fn finish(failed: bool) -> Option<String> {
     let way = WAY.load(Ordering::Relaxed);
     let report = disk::finish(failed, way == ATOMIC);
     match way {
-        PLAN => show_plan(&report, failed),
+        PLAN => {
+            show_plan(&report, failed);
+            None
+        }
         ATOMIC if failed => {
-            eprintln!("atomic: the program failed, and its changes to files are taken back");
+            let mut note =
+                "atomic: the program failed, and its changes to files are taken back".to_string();
             if !report.commands.is_empty() {
-                eprintln!(
-                    "atomic: what these did is not: {}",
-                    report.commands.join("; ")
-                );
+                note.push_str("\natomic: what these did is not: ");
+                note.push_str(&report.commands.join("; "));
             }
+            Some(note)
         }
-        _ if failed && !report.changes.is_empty() => {
-            let id = report.id.unwrap_or(0);
-            eprintln!(
-                "   = undo: before the error the program had made {} to files; `ahsare undo {id}` takes them back",
-                count(report.changes.len(), "change")
-            );
-        }
-        _ => {}
+        _ if failed && !report.changes.is_empty() => Some(format!(
+            "   = undo: the program had made {} to files before it stopped; `ahsare undo {}` takes them back",
+            count(report.changes.len(), "change"),
+            report.id.unwrap_or(0)
+        )),
+        _ => None,
     }
 }
 
