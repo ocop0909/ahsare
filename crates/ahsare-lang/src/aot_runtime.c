@@ -1097,6 +1097,13 @@ AHS_FN void ahs_map_set(AV map, AV key, AV val);
 
 /* `__py_order()`: from here maps are walked in the order their keys came in. */
 static int ahs_py_order = 0;
+/* The classes whose objects are equal only to themselves (`OBJECT_CLASSES` in value.rs). */
+static AV ahs_object_classes = {0};
+static int ahs_object_classes_set = 0;
+static AV ahs_by_object(void);
+static AV ahs_told_apart(const char *name);
+static int ahs_field_at(AModel *d, const AStr *name);
+static void ahs_own_equality(const char *name);
 static int ahs_any_output;
 AHS_FN AV ahs_f___py_order(void) {
     ahs_py_order = 1;
@@ -1211,12 +1218,14 @@ static int ahs_py_orders_set = 0;
 
 AHS_FN AV ahs_f___py_lib(AV op, AV args) {
     if (op.tag == AT_STR && op.u.s->len == 5 && memcmp(op.u.s->data, "order", 5) == 0 &&
-        args.tag == AT_LIST && args.u.l->len == 2 && args.u.l->items[0].tag == AT_STR) {
+        args.tag == AT_LIST && args.u.l->len == 3 && args.u.l->items[0].tag == AT_STR) {
         if (!ahs_py_orders_set) {
             ahs_py_orders = ahs_map_new();
             ahs_py_orders_set = 1;
         }
         ahs_map_set(ahs_py_orders, args.u.l->items[0], args.u.l->items[1]);
+        if (args.u.l->items[2].tag != AT_BOOL || args.u.l->items[2].u.b)
+            ahs_map_set(ahs_by_object(), args.u.l->items[0], args.u.l->items[2]);
         return ahs_unit();
     }
     ahs_fail("internal: this library operation is not in built programs");
@@ -1477,9 +1486,82 @@ static int ahs_str_cmp(AStr *a, AStr *b) {
     return a->len < b->len ? -1 : (a->len > b->len ? 1 : 0);
 }
 
+static double ahs_as_number(AV v) {
+    return v.tag == AT_INT ? (double)v.u.i : v.tag == AT_BOOL ? (double)v.u.b : v.u.f;
+}
+
+static int ahs_is_number(AV v) {
+    return v.tag == AT_INT || v.tag == AT_FLOAT || v.tag == AT_BOOL;
+}
+
+/* Equality by Python's rules (value.rs, `python_equal`). */
+static int ahs_py_equal(AV a, AV b, int depth) {
+    size_t k, pos;
+    if (depth > 1000) ahs_fail("Maximum call depth exceeded in a comparison");
+    if (a.tag != b.tag && ahs_is_number(a) && ahs_is_number(b)) {
+        if (a.tag != AT_FLOAT && b.tag != AT_FLOAT)
+            return (a.tag == AT_BOOL ? a.u.b : a.u.i) == (b.tag == AT_BOOL ? b.u.b : b.u.i);
+        return ahs_as_number(a) == ahs_as_number(b);
+    }
+    if (a.tag != b.tag) return 0;
+    switch (a.tag) {
+    case AT_UNIT:
+        return 1;
+    case AT_INT:
+        return a.u.i == b.u.i;
+    case AT_FLOAT:
+        return a.u.f == b.u.f;
+    case AT_BOOL:
+        return a.u.b == b.u.b;
+    case AT_STR:
+        return ahs_str_cmp(a.u.s, b.u.s) == 0;
+    case AT_LIST:
+        if (a.u.l == b.u.l) return 1;
+        if (a.u.l->len != b.u.l->len) return 0;
+        for (k = 0; k < a.u.l->len; k++)
+            if (!ahs_py_equal(a.u.l->items[k], b.u.l->items[k], depth + 1)) return 0;
+        return 1;
+    case AT_MAP:
+        if (a.u.m == b.u.m) return 1;
+        if (a.u.m->len != b.u.m->len) return 0;
+        for (k = 0; k < a.u.m->len; k++) {
+            if (!ahs_map_find(b.u.m, a.u.m->keys[k].u.s, &pos)) return 0;
+            if (!ahs_py_equal(a.u.m->vals[k], b.u.m->vals[pos], depth + 1)) return 0;
+        }
+        return 1;
+    case AT_MODEL:
+        if (a.u.d == b.u.d) return 1;
+        if (strcmp(a.u.d->name, b.u.d->name) || a.u.d->n != b.u.d->n) return 0;
+        {
+            AV how = ahs_told_apart(a.u.d->name);
+            if (how.tag == AT_BOOL && how.u.b) return 0;
+            if (how.tag == AT_UNIT) ahs_own_equality(a.u.d->name);
+            if (how.tag == AT_LIST) {
+                for (k = 0; k < how.u.l->len; k++) {
+                    const AStr *f = how.u.l->items[k].u.s;
+                    if (!ahs_py_equal(a.u.d->vals[ahs_field_at(a.u.d, f)],
+                                      b.u.d->vals[ahs_field_at(b.u.d, f)], depth + 1))
+                        return 0;
+                }
+                return 1;
+            }
+        }
+        for (k = 0; k < a.u.d->n; k++) {
+            if (strcmp(a.u.d->names[k], b.u.d->names[k])) return 0;
+            if (!ahs_py_equal(a.u.d->vals[k], b.u.d->vals[k], depth + 1)) return 0;
+        }
+        return 1;
+    case AT_QTY:
+        return a.u.q->raw == b.u.q->raw && ahs_dim_eq(a.u.q->dim, b.u.q->dim) &&
+               strcmp(a.u.q->label, b.u.q->label) == 0;
+    }
+    return 0;
+}
+
 /* Structural equality (`derive(PartialEq)`): Int and Float differ inside collections. */
 static int ahs_struct_eq(AV a, AV b) {
     size_t k;
+    if (ahs_py_order) return ahs_py_equal(a, b, 0);
     if (a.tag != b.tag) return 0;
     switch (a.tag) {
     case AT_UNIT:
@@ -1585,6 +1667,20 @@ AHS_FN AV ahs_cmp(int op, AV a, AV b) {
     }
     if (op == AHS_EQ) return ahs_bool(ahs_struct_eq(a, b));
     if (op == AHS_NE) return ahs_bool(!ahs_struct_eq(a, b));
+    if (ahs_py_order && a.tag == AT_LIST && b.tag == AT_LIST) {
+        /* By the first items that differ, as Python orders lists. */
+        size_t k, n = a.u.l->len < b.u.l->len ? a.u.l->len : b.u.l->len;
+        for (k = 0; k < n; k++)
+            if (!ahs_struct_eq(a.u.l->items[k], b.u.l->items[k]))
+                return ahs_cmp(op, a.u.l->items[k], b.u.l->items[k]);
+        return ahs_bool(ahs_apply_ord(
+            op, a.u.l->len < b.u.l->len ? -1 : (a.u.l->len > b.u.l->len)));
+    }
+    if (ahs_py_order && ahs_is_number(a) && ahs_is_number(b)) {
+        if (a.tag == AT_BOOL) a = ahs_int(a.u.b);
+        if (b.tag == AT_BOOL) b = ahs_int(b.u.b);
+        return ahs_cmp(op, a, b);
+    }
     if (a.tag == AT_BOOL && b.tag == AT_BOOL)
         ahs_fail("Cannot apply `%s` to booleans", ahs_cmp_names[op]);
     ahs_fail("Cannot compare %s and %s with `%s`", ahs_type_name(a), ahs_type_name(b),
@@ -1773,7 +1869,7 @@ static AV ahs_model_copy(AModel *src) {
 }
 
 /* Makes `*slot` the only reference to its collection, copying it if it is shared. */
-AHS_FN void ahs_own(AV *slot) {
+AHS_FN void ahs_own_copy(AV *slot) {
     AV copy;
     if (!ahs_is_heap(*slot) || *slot->u.rc == 1) return;
     switch (slot->tag) {
@@ -1791,6 +1887,12 @@ AHS_FN void ahs_own(AV *slot) {
     }
     ahs_release(*slot);
     *slot = copy;
+}
+
+/* Before the collection in `*slot` is changed. By Python's rules every holder names the one
+   object and sees the change (docs/DESIGN_V69.md); otherwise the change is this holder's. */
+AHS_FN void ahs_own(AV *slot) {
+    if (!ahs_py_order) ahs_own_copy(slot);
 }
 
 /* ---------------------------------------------------------------- maps */
@@ -1867,6 +1969,36 @@ static int ahs_map_find(AMap *m, const AStr *key, size_t *pos) {
             return 1;
         }
     return 0;
+}
+
+static AV ahs_by_object(void) {
+    if (!ahs_object_classes_set) {
+        ahs_object_classes = ahs_map_new();
+        ahs_object_classes_set = 1;
+    }
+    return ahs_object_classes;
+}
+/* What tells two objects of a class apart (`value::tell_apart`): `true` the object, a list
+   those fields, `()` an `__eq__` that does more, `false` their values. */
+static AV ahs_told_apart(const char *name) {
+    size_t pos;
+    AV key, how = ahs_bool(false);
+    if (!ahs_object_classes_set) return how;
+    key = ahs_str_new(name, strlen(name));
+    if (ahs_map_find(ahs_object_classes.u.m, key.u.s, &pos)) how = ahs_object_classes.u.m->vals[pos];
+    ahs_release(key);
+    return how;
+}
+static int ahs_field_at(AModel *d, const AStr *name) {
+    size_t k;
+    for (k = 0; k < d->n; k++)
+        if (!strcmp(d->names[k], name->data)) return (int)k;
+    ahs_fail("internal: no field `%s`", name->data);
+}
+static void ahs_own_equality(const char *name) {
+    ahs_fail("The `__eq__` of `%s` does more than compare fields, and it is not called for objects "
+             "inside a collection, a set or a dict key: compare the objects one by one "
+             "(`any(x == y for y in ys)`)", name);
 }
 
 /* Below this many entries a removed key closes its gap and keeps the order (the table is
@@ -2021,6 +2153,37 @@ static void ahs_key_int(SB *b, int64_t n) {
     sb_put(b, key, 18);
 }
 
+/* The object behind each key that stands for one. */
+static AV ahs_object_keys = {0};
+static int ahs_object_keys_set = 0;
+static void ahs_key_enc(SB *b, AV v);
+
+/* One item of a key made of several, and its end. */
+static void ahs_key_part(SB *b, AV it) {
+    SB one;
+    AV text;
+    size_t j;
+    /* A number, a Bool, () and a text with no byte 1 or 2 write no byte that needs its
+       escape: they go in directly, without a text of their own. */
+    if (it.tag == AT_INT || it.tag == AT_BOOL || it.tag == AT_UNIT || it.tag == AT_FLOAT ||
+        (it.tag == AT_STR && !memchr(it.u.s->data, 1, it.u.s->len) &&
+         !memchr(it.u.s->data, 2, it.u.s->len))) {
+        ahs_key_enc(b, it);
+        sb_putc(b, 1);
+        return;
+    }
+    sb_init(&one);
+    ahs_key_enc(&one, it);
+    text = sb_finish(&one);
+    for (j = 0; j < text.u.s->len; j++) {
+        char c = text.u.s->data[j];
+        if (c == 1 || c == 2) sb_putc(b, 2);
+        sb_putc(b, c);
+    }
+    ahs_release(text);
+    sb_putc(b, 1);
+}
+
 static void ahs_key_enc(SB *b, AV v) {
     size_t k;
     switch (v.tag) {
@@ -2056,32 +2219,37 @@ static void ahs_key_enc(SB *b, AV v) {
     case AT_LIST:
         sb_putc(b, 0);
         sb_putc(b, 'l');
-        for (k = 0; k < v.u.l->len; k++) {
-            SB one;
-            AV text;
-            size_t j;
-            AV it = v.u.l->items[k];
-            /* A number, a Bool, () and a text with no byte 1 or 2 write no byte that needs
-               its escape: they go in directly, without a text of their own. */
-            if (it.tag == AT_INT || it.tag == AT_BOOL || it.tag == AT_UNIT || it.tag == AT_FLOAT ||
-                (it.tag == AT_STR && !memchr(it.u.s->data, 1, it.u.s->len) &&
-                 !memchr(it.u.s->data, 2, it.u.s->len))) {
-                ahs_key_enc(b, it);
-                sb_putc(b, 1);
-                continue;
-            }
-            sb_init(&one);
-            ahs_key_enc(&one, v.u.l->items[k]);
-            text = sb_finish(&one);
-            for (j = 0; j < text.u.s->len; j++) {
-                char c = text.u.s->data[j];
-                if (c == 1 || c == 2) sb_putc(b, 2);
-                sb_putc(b, c);
-            }
-            ahs_release(text);
-            sb_putc(b, 1);
-        }
+        for (k = 0; k < v.u.l->len; k++) ahs_key_part(b, v.u.l->items[k]);
         return;
+    case AT_MODEL: {
+        AV how = ahs_told_apart(v.u.d->name), text;
+        size_t from = b->len, pos;
+        sb_putc(b, 0);
+        sb_putc(b, 'o');
+        if (how.tag == AT_UNIT) ahs_own_equality(v.u.d->name);
+        if (how.tag == AT_BOOL && how.u.b) {
+            char hex[20];
+            snprintf(hex, sizeof hex, "%llx", (unsigned long long)(uintptr_t)v.u.d);
+            sb_puts(b, hex);
+        } else {
+            sb_puts(b, v.u.d->name);
+            sb_putc(b, 1);
+            if (how.tag == AT_LIST)
+                for (k = 0; k < how.u.l->len; k++)
+                    ahs_key_part(b, v.u.d->vals[ahs_field_at(v.u.d, how.u.l->items[k].u.s)]);
+            else
+                for (k = 0; k < v.u.d->n; k++) ahs_key_part(b, v.u.d->vals[k]);
+        }
+        if (!ahs_object_keys_set) {
+            ahs_object_keys = ahs_map_new();
+            ahs_object_keys_set = 1;
+        }
+        text = ahs_str_new(b->p + from, b->len - from);
+        if (!ahs_map_find(ahs_object_keys.u.m, text.u.s, &pos))
+            ahs_map_set(ahs_object_keys, text, v);
+        ahs_release(text);
+        return;
+    }
     default:
         ahs_fail("Map key must be a string, a number, a Bool or a list of these, found %s",
                  ahs_type_name(v));
@@ -2091,7 +2259,26 @@ static void ahs_key_enc(SB *b, AV v) {
 /* 1 when every part of `v` can be a key; else 0, with the first part that cannot in `*bad`. */
 static int ahs_keyable(AV v, AV *bad) {
     size_t k;
+    static int depth = 0;
     switch (v.tag) {
+    case AT_MODEL: {
+        AV how;
+        int fine = 1;
+        if (!ahs_py_order) {
+            *bad = v;
+            return 0;
+        }
+        how = ahs_told_apart(v.u.d->name);
+        if (how.tag != AT_BOOL || how.u.b) return 1;
+        if (depth > 200) {
+            depth = 0;
+            ahs_fail("Maximum call depth exceeded: a map key that holds itself");
+        }
+        depth++;
+        for (k = 0; k < v.u.d->n && fine; k++) fine = ahs_keyable(v.u.d->vals[k], bad);
+        depth--;
+        return fine;
+    }
     case AT_STR: case AT_INT: case AT_BOOL: case AT_FLOAT: case AT_UNIT: return 1;
     case AT_LIST:
         for (k = 0; k < v.u.l->len; k++)
@@ -2199,6 +2386,13 @@ static AV ahs_key_value_n(const char *p, size_t n) {
         return ahs_float(f);
     }
     if (n >= 2 && p[1] == 'n') return ahs_unit();
+    if (n >= 2 && p[1] == 'o' && ahs_object_keys_set) {
+        AV key = ahs_str_new(p, n);
+        size_t pos;
+        int found = ahs_map_find(ahs_object_keys.u.m, key.u.s, &pos);
+        ahs_release(key);
+        if (found) return ahs_retain(ahs_object_keys.u.m->vals[pos]);
+    }
     if (n >= 2 && p[1] == 'l') {
         AV out = ahs_list_new(4);
         SB one;

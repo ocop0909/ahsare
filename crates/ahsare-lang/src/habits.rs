@@ -23,6 +23,10 @@ pub(crate) const FLOOR_DIV: &str = "//";
 /// The token the lexer writes for the `|` between the alternatives of a `case`.
 pub(crate) const CASE_OR: &str = "|";
 
+/// The tokens of `a is b` and `a is not b` between two objects.
+pub(crate) const IS_MARK: &str = "__is";
+pub(crate) const IS_NOT_MARK: &str = "__is_not";
+
 /// Whether the text after a `//` that follows a value reads as the rest of an expression:
 /// names, numbers, operators and brackets, with no two words side by side (a comment is
 /// prose) and nothing an expression cannot hold. [`normalize`] then looks at the names.
@@ -859,7 +863,7 @@ fn except_kinds(tokens: &[Token], at: usize, colon: usize) -> Option<(String, Op
 }
 
 /// `s |= t`, `s &= t`, `s ^= t` as `s = s | (t)` (docs/DESIGN_V33.md).
-fn bit_assignments(tokens: &[Token]) -> Option<Vec<Token>> {
+fn bit_assignments(tokens: &[Token], python: bool) -> Option<Vec<Token>> {
     let is_op = |t: &Token| {
         matches!(&t.kind, TokenKind::Ident(w) if w == crate::lexer::BAR_MARK
             || w == crate::lexer::AMP_MARK
@@ -881,6 +885,9 @@ fn bit_assignments(tokens: &[Token]) -> Option<Vec<Token>> {
             )
         {
             let end = line_end(tokens, i);
+            let end = (i..end)
+                .find(|k| matches!(tokens[*k].kind, TokenKind::Semicolon))
+                .unwrap_or(end);
             let at = (i..end.saturating_sub(1))
                 .find(|k| is_op(&tokens[*k]) && matches!(tokens[k + 1].kind, TokenKind::Eq));
             if let Some(at) = at {
@@ -888,6 +895,19 @@ fn bit_assignments(tokens: &[Token]) -> Option<Vec<Token>> {
                 let target = &tokens[i..at];
                 out.extend_from_slice(target);
                 out.push(tok(TokenKind::Eq, line));
+                let bar =
+                    matches!(&tokens[at].kind, TokenKind::Ident(w) if w == crate::lexer::BAR_MARK);
+                if python && bar {
+                    // `seen |= more` changes the set or the map itself.
+                    out.push(tok(TokenKind::Ident("__py_ior".into()), line));
+                    out.push(tok(TokenKind::LParen, line));
+                    out.extend_from_slice(target);
+                    out.push(tok(TokenKind::Comma, line));
+                    out.extend_from_slice(&tokens[at + 2..end]);
+                    out.push(tok(TokenKind::RParen, line));
+                    i = end;
+                    continue;
+                }
                 out.extend_from_slice(target);
                 out.push(tokens[at].clone());
                 out.push(tok(TokenKind::LParen, line));
@@ -939,7 +959,7 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
         return tokens.to_vec();
     }
     let bits;
-    let tokens = match bit_assignments(tokens) {
+    let tokens = match bit_assignments(tokens, python) {
         Some(changed) => {
             bits = changed;
             &bits[..]
@@ -1083,14 +1103,32 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
                     )
                     && !starts_line(tokens, i) =>
             {
+                // `x is None`: the value; `a is b` in a file of Python's rules: the object.
+                let same = |at: usize, yes: bool| {
+                    let literal =
+                        matches!(
+                            tokens.get(at).map(|t| &t.kind),
+                            Some(
+                                TokenKind::Kw(Keyword::True | Keyword::False)
+                                    | TokenKind::Int(_)
+                                    | TokenKind::Str(_)
+                            )
+                        ) || matches!(ident(tokens.get(at)), Some("None" | "True" | "False"));
+                    match (python && !literal, yes) {
+                        (true, true) => tok(TokenKind::Ident(IS_MARK.into()), line),
+                        (true, false) => tok(TokenKind::Ident(IS_NOT_MARK.into()), line),
+                        (false, true) => tok(TokenKind::EqEq, line),
+                        (false, false) => tok(TokenKind::BangEq, line),
+                    }
+                };
                 if matches!(
                     tokens.get(i + 1).map(|t| &t.kind),
                     Some(TokenKind::Kw(Keyword::Not))
                 ) {
-                    out.push(tok(TokenKind::BangEq, line));
+                    out.push(same(i + 2, false));
                     i += 1;
                 } else {
-                    out.push(tok(TokenKind::EqEq, line));
+                    out.push(same(i + 1, true));
                 }
             }
             // `except Kind as e:`, `except (A, B) as e:`, `except (A, B):`: there are no

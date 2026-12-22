@@ -157,6 +157,8 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::REPR_FN,
         crate::pyrt::JSON_FN,
         crate::pyrt::ORDER_FN,
+        crate::pyrt::FILL_FN,
+        crate::pyrt::IS_FN,
         crate::pyrt::BOR_FN,
         crate::pyrt::BAND_FN,
         crate::pyrt::BXOR_FN,
@@ -1516,7 +1518,7 @@ impl<'a> Checker<'a> {
                 }
                 "keys" => {
                     check_arity(0)?;
-                    Ok(StaticType::List(Box::new(StaticType::Str)))
+                    Ok(StaticType::List(Box::new(StaticType::Unknown)))
                 }
                 "contains" => {
                     check_arity(1)?;
@@ -1573,7 +1575,7 @@ impl<'a> Checker<'a> {
                 }
                 "keys" => {
                     check_arity(0)?;
-                    Ok(StaticType::List(Box::new(StaticType::Str)))
+                    Ok(StaticType::List(Box::new(StaticType::Unknown)))
                 }
                 "upper" | "lower" | "trim" => {
                     check_arity(0)?;
@@ -1767,7 +1769,8 @@ fn check_binop_types(
 fn element_type(iter_ty: StaticType) -> StaticType {
     match iter_ty {
         StaticType::List(inner) => *inner,
-        StaticType::Str | StaticType::Map => StaticType::Str,
+        StaticType::Str => StaticType::Str,
+        // A map's keys are texts, numbers, lists of these or, by Python's rules, objects.
         _ => StaticType::Unknown,
     }
 }
@@ -1832,7 +1835,7 @@ fn stdlib_call_type(name: &str, arg_tys: &[StaticType]) -> Result<StaticType, La
         },
         "sorted" => match first {
             StaticType::List(inner) => StaticType::List(inner),
-            StaticType::Str | StaticType::Map => StaticType::List(Box::new(StaticType::Str)),
+            StaticType::Str => StaticType::List(Box::new(StaticType::Str)),
             _ => StaticType::List(Box::new(StaticType::Unknown)),
         },
         "reversed" => match first {

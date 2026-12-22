@@ -539,3 +539,19 @@ fn __py_error_repr(kind, message):
     if kind == "KeyError":
         return "KeyError(" + message + ")"
     return kind + "(" + __py_repr(message) + ")"
+
+fn __py_extend(xs, ys):
+    for v in [v for v in ys]:
+        xs.push(v)
+
+fn __py_ior(a, b):
+    if type(a) == "Map" and type(b) == "Map":
+        for k, v in b:
+            a[k] = v
+        return a
+    if type(a) == "List" and type(b) != "Int":
+        for v in __py_list(b):
+            if not (v in a):
+                a.push(v)
+        return a
+    return __py_bor(a, b)

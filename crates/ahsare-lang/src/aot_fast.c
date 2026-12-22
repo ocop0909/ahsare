@@ -111,6 +111,16 @@ AHS_FN void ahs_append_place(AV *slot, AV v) {
         s->marks = NULL;
         return;
     }
+    if (ahs_py_order && slot->tag == AT_LIST && v.tag == AT_LIST) {
+        /* The list itself grows, under every name it has. `v` may be the same list. */
+        AV into = ahs_retain(*slot);
+        size_t k, n = v.u.l->len;
+        if (into.u.l->len + n > AHS_MAX_BUILT)
+            ahs_release(ahs_q_add(*slot, v)); /* stops with the limit's message */
+        for (k = 0; k < n; k++) ahs_list_push_move(into, ahs_retain(v.u.l->items[k]));
+        ahs_release(into);
+        return;
+    }
     {
         AV r = ahs_q_add(*slot, v);
         ahs_q_store(slot, r);
@@ -668,7 +678,7 @@ static AV ahs_py_bits(char sign, AV a, AV b) {
     if (a.tag == AT_MAP && b.tag == AT_MAP && sign == '|') {
         AV out = ahs_retain(a);
         size_t k;
-        ahs_own(&out);
+        ahs_own_copy(&out);
         for (k = 0; k < b.u.m->len; k++) ahs_map_set(out, b.u.m->keys[k], b.u.m->vals[k]);
         return out;
     }
@@ -677,6 +687,33 @@ static AV ahs_py_bits(char sign, AV a, AV b) {
 }
 
 AHS_FN AV ahs_f___py_bor(AV a, AV b) { return ahs_py_bits('|', a, b); }
+/* `a is b`: one object, or one value where values have no identity to speak of. */
+AHS_FN AV ahs_f___py_is(AV a, AV b) {
+    if (a.tag != b.tag) return ahs_bool(false);
+    if (a.tag == AT_LIST || a.tag == AT_MAP) return ahs_bool(a.u.rc == b.u.rc);
+    if (a.tag == AT_MODEL)
+        return ahs_bool(a.u.rc == b.u.rc ||
+                        (!strcmp(a.u.d->name, "__pl_enum_Member") && ahs_struct_eq(a, b)));
+    return ahs_bool(ahs_struct_eq(a, b));
+}
+/* `__py_fill(xs, ys)`: the list itself, under all its names, holds what `ys` holds. */
+AHS_FN AV ahs_f___py_fill(AV xs, AV ys) {
+    AList *l, *n;
+    size_t k;
+    AV was;
+    if (xs.tag != AT_LIST || ys.tag != AT_LIST)
+        ahs_fail("Only a list can be sorted or changed in part, found %s", ahs_type_name(xs));
+    if (xs.u.l == ys.u.l) return ahs_unit();
+    l = xs.u.l;
+    n = ys.u.l;
+    /* The old items go after the new ones are in: they may hold the last name of either. */
+    was = ahs_list_new(l->len);
+    for (k = 0; k < l->len; k++) ahs_list_push_move(was, l->items[k]);
+    l->len = 0;
+    for (k = 0; k < n->len; k++) ahs_list_push_move(xs, ahs_retain(n->items[k]));
+    ahs_release(was);
+    return ahs_unit();
+}
 AHS_FN AV ahs_f___py_band(AV a, AV b) { return ahs_py_bits('&', a, b); }
 AHS_FN AV ahs_f___py_bxor(AV a, AV b) { return ahs_py_bits('^', a, b); }
 

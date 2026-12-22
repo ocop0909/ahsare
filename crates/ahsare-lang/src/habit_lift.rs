@@ -60,6 +60,146 @@ pub(crate) struct Method {
     pub sig: Signature,
 }
 
+/// `return NotImplemented`: two objects that are not equal, or an operator the pair has not.
+fn settle_not_implemented(body: &mut [Stmt], equality: bool) {
+    for s in body {
+        match s {
+            Stmt::Return {
+                value: Some(v),
+                line,
+            } if matches!(&*v, Expr::Var(n, _) if n == "NotImplemented") => {
+                let line = *line;
+                if equality {
+                    *v = Expr::BoolLit(false, line);
+                } else {
+                    *s = Stmt::Raise {
+                        value: Expr::StrLit(
+                            "TypeError: unsupported operand types for this operator".into(),
+                            line,
+                        ),
+                        line,
+                    };
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                settle_not_implemented(then_body, equality);
+                settle_not_implemented(else_body, equality);
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } => {
+                settle_not_implemented(body, equality)
+            }
+            Stmt::Try { body, handler, .. } => {
+                settle_not_implemented(body, equality);
+                settle_not_implemented(handler, equality);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The fields an `__eq__` compares, when comparing fields is all it does:
+/// `return isinstance(other, P) and self.x == other.x`, `(self.x, self.y) == (other.x, ..)`.
+fn compared_fields(eq: &FnDecl) -> Option<Vec<String>> {
+    let [this, other] = eq.params.as_slice() else {
+        return None;
+    };
+    let (this, other) = (this.name.as_str(), other.name.as_str());
+    let field = |e: &Expr, of: &str| match e {
+        Expr::FieldAccess { target, field, .. } if matches!(&**target, Expr::Var(n, _) if n == of) => {
+            Some(field.clone())
+        }
+        _ => None,
+    };
+    // `isinstance(other, P)`, `type(self) == type(other)`: whether they are of one class.
+    fn kind_test(e: &Expr) -> bool {
+        match e {
+            Expr::Call { name, .. } => name == "isinstance",
+            Expr::Unary {
+                op: crate::ast::UnaryOp::Not,
+                expr,
+                ..
+            } => kind_test(expr),
+            Expr::Binary { left, right, .. } => {
+                let of = |e: &Expr| {
+                    matches!(e, Expr::Call { name, .. } if name == "type")
+                        || matches!(e, Expr::FieldAccess { field, .. } if field == "__class__")
+                };
+                of(left) && of(right)
+            }
+            _ => false,
+        }
+    }
+    let mut out = Vec::new();
+    let mut last = None;
+    for s in &eq.body {
+        match s {
+            Stmt::Expr {
+                expr: Expr::StrLit(..),
+                ..
+            } => {}
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } if kind_test(cond)
+                && else_body.is_empty()
+                && matches!(then_body.as_slice(), [Stmt::Return { value: Some(v), .. }]
+                    if matches!(v, Expr::BoolLit(false, _))
+                        || matches!(v, Expr::Var(n, _) if n == "NotImplemented")) => {}
+            Stmt::Return { value: Some(v), .. } if last.is_none() => last = Some(v),
+            _ => return None,
+        }
+    }
+    let mut todo = vec![last?];
+    while let Some(e) = todo.pop() {
+        match e {
+            Expr::Binary {
+                op: BinOp::And,
+                left,
+                right,
+                ..
+            } => {
+                todo.push(right);
+                todo.push(left);
+            }
+            Expr::Binary {
+                op: BinOp::Eq,
+                left,
+                right,
+                ..
+            } => {
+                let mut pairs: Vec<(&Expr, &Expr)> = vec![(&**left, &**right)];
+                if let (Expr::ListLit(a, _), Expr::ListLit(b, _)) = (&**left, &**right) {
+                    if a.len() != b.len() {
+                        return None;
+                    }
+                    pairs = a.iter().zip(b).collect();
+                } else if kind_test(e) {
+                    continue;
+                }
+                for (a, b) in pairs {
+                    let name = match (field(a, this), field(b, other)) {
+                        (Some(x), Some(y)) if x == y => x,
+                        _ => match (field(a, other), field(b, this)) {
+                            (Some(x), Some(y)) if x == y => x,
+                            _ => return None,
+                        },
+                    };
+                    out.push(name);
+                }
+            }
+            e if kind_test(e) => {}
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// What the classes of a program became.
 #[derive(Default)]
 pub(crate) struct Classes {
@@ -81,8 +221,10 @@ pub(crate) struct Classes {
     pub statics: HashMap<(String, String), String>,
     /// The values of `Name.LIMIT`, set at the head of a class.
     pub constants: HashMap<(String, String), Expr>,
-    /// The fields of each class in the order it declares them.
-    pub orders: Vec<(String, Vec<String>)>,
+    /// The fields of each class in the order it declares them, and whether its objects are
+    /// equal only to themselves.
+    /// Last: what tells two of its objects apart (`value::tell_apart`).
+    pub orders: Vec<(String, Vec<String>, Expr)>,
     /// The classes over `Enum`, each with its members.
     pub enums: HashMap<String, Vec<Expr>>,
 }
@@ -231,10 +373,6 @@ fn each_stmt(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
     }
 }
 
-pub(crate) fn assigned_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
-    assigned(stmts, out);
-}
-
 /// The names a body sets: assigned, a loop's variable, an error's name.
 fn assigned(stmts: &[Stmt], out: &mut BTreeSet<String>) {
     each_stmt(stmts, &mut |s| match s {
@@ -289,6 +427,8 @@ pub(crate) fn declare_classes(
     let mut out = Classes::default();
     let mut fields_of: HashMap<String, Vec<(String, Option<Expr>)>> = HashMap::new();
     let mut table_of: HashMap<String, BTreeMap<String, Method>> = HashMap::new();
+    // Of each `__eq__`, the fields it compares (`None`: it does more).
+    let mut equalities: HashMap<String, Option<Vec<String>>> = HashMap::new();
     for class in classes {
         let line = class.line;
         if class
@@ -467,6 +607,10 @@ pub(crate) fn declare_classes(
             });
             let function_name = format!("__py_c_{}_{}", class.name, decl.name);
             let method_name = std::mem::replace(&mut decl.name, function_name.clone());
+            if method_name == "__eq__" {
+                equalities.insert(function_name.clone(), compared_fields(&decl));
+            }
+            settle_not_implemented(&mut decl.body, method_name == "__eq__");
             let params: Vec<String> = decl.params[1..].iter().map(|p| p.name.clone()).collect();
             let (rest, kw) = match &sig {
                 Some(sig) => (sig.rest.clone(), sig.kw.clone()),
@@ -496,6 +640,16 @@ pub(crate) fn declare_classes(
         out.orders.push((
             class.name.clone(),
             fields.iter().map(|(name, _)| name.clone()).collect(),
+            match table.get("__eq__") {
+                Some(eq) => match equalities.get(&eq.function) {
+                    Some(Some(names)) => Expr::ListLit(
+                        names.iter().map(|n| Expr::StrLit(n.clone(), 0)).collect(),
+                        0,
+                    ),
+                    _ => Expr::UnitLit(0),
+                },
+                None => Expr::BoolLit(!class.dataclass, 0),
+            },
         ));
         program.models.push(ModelDecl {
             name: class.name.clone(),

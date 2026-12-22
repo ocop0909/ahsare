@@ -1763,6 +1763,10 @@ impl<'a> Cg<'a> {
     /// Leaves unless the shared block at `shared` has one holder (and no weak one): only
     /// then is it changed in place.
     fn guard_unshared(&mut self, shared: CValue) {
+        // By Python's rules a change is every holder's (docs/DESIGN_V69.md).
+        if crate::dict::python_rules_running() {
+            return;
+        }
         let strong = self
             .b
             .ins()

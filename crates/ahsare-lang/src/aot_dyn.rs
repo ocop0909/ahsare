@@ -89,6 +89,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::EXIT_FN, &[1]),
     (crate::pyrt::NOW_FN, &[0]),
     (crate::pyrt::BOR_FN, &[2]),
+    (crate::pyrt::FILL_FN, &[2]),
+    (crate::pyrt::IS_FN, &[2]),
     (crate::pyrt::BAND_FN, &[2]),
     (crate::pyrt::BXOR_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
@@ -1946,6 +1948,10 @@ impl<'p> Emitter<'p> {
     fn store_into(&mut self, p: &str, op: Option<CompoundOp>, v: &TV) {
         match op {
             None => self.line(&format!("ahs_q_store({p}, {});", v.av())),
+            // A text or a list grows where it is, as `x += v` does.
+            Some(CompoundOp::AddAssign) => {
+                self.line(&format!("ahs_append_place({p}, {});", v.av()))
+            }
             Some(cop) => {
                 let cur = TV::dynamic(format!("(*{p})"));
                 let r = self.emit_arith(cop.bin_op(), &cur, v);

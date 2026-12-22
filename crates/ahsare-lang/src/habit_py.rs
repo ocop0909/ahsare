@@ -405,3 +405,271 @@ fn is_pure(e: &Expr) -> bool {
         _ => false,
     }
 }
+
+/// `xs = xs + ys` makes a new list, where `xs += ys` changes the one there is. The engines
+/// read the first as the second, which is quicker and the same for a text or a number; so
+/// where `xs` may be a list the sum is kept apart from its name.
+pub(crate) fn new_lists(program: &mut Program) {
+    let mut count = 0;
+    for f in &mut program.functions {
+        name_bases(&mut f.body, &mut count);
+    }
+    name_bases(&mut program.top_stmts, &mut count);
+    for f in &mut program.functions {
+        let plain = plain_names(&f.body);
+        apart(&mut f.body, &plain);
+    }
+    let plain = plain_names(&program.top_stmts);
+    apart(&mut program.top_stmts, &plain);
+}
+
+/// `print(add(1), add(2))` where both give the one list: Python works out every argument
+/// before it writes the first, so each gets a name on a line before.
+fn worked_out_first(s: &mut Stmt, count: &mut usize) -> Vec<Stmt> {
+    let mut out = Vec::new();
+    let Stmt::Expr {
+        expr: Expr::Print { args, .. },
+        line,
+    } = s
+    else {
+        return out;
+    };
+    let wraps = |e: &Expr| {
+        matches!(e, Expr::Call { name, args, .. } if args.len() == 1
+            && (name == crate::pyrt::STR_FN || name == crate::habit_lift::SHOWN))
+    };
+    let calls = |e: &Expr| {
+        let mut found = false;
+        crate::desugar::walk_expr(&mut e.clone(), &mut |x| {
+            if let Expr::Call { name, .. } = x {
+                found |= !crate::stdlib::is_stdlib_function(name) && !name.starts_with("__py_");
+                found |= name.starts_with("__py_c_") || name.starts_with("__py_m_");
+            }
+        });
+        found
+    };
+    if args.iter().filter(|a| calls(a)).count() < 2 {
+        return out;
+    }
+    for mut a in args.iter_mut() {
+        while wraps(a) {
+            let Expr::Call { args, .. } = a else {
+                break;
+            };
+            a = &mut args[0];
+        }
+        if calls(a) && !matches!(a, Expr::StrInterp(..)) {
+            *count += 1;
+            let name = format!("__py_shown{count}");
+            let value = std::mem::replace(a, Expr::Var(name.clone(), *line));
+            out.push(Stmt::Assign {
+                name,
+                value,
+                line: *line,
+            });
+        }
+    }
+    out
+}
+
+/// `find(x).name = v`, `rows()[0] = v`: the object a call gives gets a name on a line
+/// before, and that is changed.
+fn name_bases(body: &mut Vec<Stmt>, count: &mut usize) {
+    let mut i = 0;
+    while i < body.len() {
+        let line = body[i].line();
+        match &mut body[i] {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                name_bases(then_body, count);
+                name_bases(else_body, count);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => name_bases(body, count),
+            Stmt::Try { body, handler, .. } => {
+                name_bases(body, count);
+                name_bases(handler, count);
+            }
+            _ => {}
+        }
+        let before = worked_out_first(&mut body[i], count);
+        let n = before.len();
+        body.splice(i..i, before);
+        i += n;
+        let target = match &mut body[i] {
+            Stmt::IndexAssign { target, .. } | Stmt::FieldAssign { target, .. } => Some(target),
+            _ => None,
+        };
+        if let Some(mut at) = target {
+            while let Expr::Index { target, .. } | Expr::FieldAccess { target, .. } = at {
+                at = target;
+            }
+            if !matches!(at, Expr::Var(..)) {
+                *count += 1;
+                let name = format!("__py_base{count}");
+                let value = std::mem::replace(at, Expr::Var(name.clone(), line));
+                body.insert(i, Stmt::Assign { name, value, line });
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Whether a value is certainly a number or a text.
+fn is_plain(e: &Expr) -> bool {
+    match e {
+        Expr::IntLit(..)
+        | Expr::FloatLit(..)
+        | Expr::StrLit(..)
+        | Expr::StrInterp(..)
+        | Expr::BoolLit(..) => true,
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+            left,
+            right,
+            ..
+        } => is_plain(left) || is_plain(right) && !matches!(**right, Expr::IntLit(..)),
+        Expr::Call { name, .. } => {
+            matches!(
+                name.as_str(),
+                "len" | "str" | "int" | "float" | "abs" | "round"
+            ) || name == crate::pyrt::STR_FN
+                || name == crate::pyrt::CHR_FN
+                || name == crate::pyrt::ORD_FN
+        }
+        _ => false,
+    }
+}
+
+/// The names a body starts with a number or a text, and never gives a list written out.
+fn plain_names(body: &[Stmt]) -> std::collections::HashSet<String> {
+    fn visit(
+        body: &[Stmt],
+        plain: &mut std::collections::HashSet<String>,
+        other: &mut std::collections::HashSet<String>,
+    ) {
+        for s in body {
+            match s {
+                Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                    if is_plain(value) {
+                        plain.insert(name.clone());
+                    } else if !matches!(value, Expr::Binary { left, .. }
+                        if matches!(&**left, Expr::Var(n, _) if n == name))
+                    {
+                        other.insert(name.clone());
+                    }
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    visit(then_body, plain, other);
+                    visit(else_body, plain, other);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => visit(body, plain, other),
+                Stmt::Try { body, handler, .. } => {
+                    visit(body, plain, other);
+                    visit(handler, plain, other);
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut plain, mut other) = Default::default();
+    visit(body, &mut plain, &mut other);
+    plain.retain(|n: &String| !other.contains(n));
+    plain
+}
+
+/// `xs[a:b] = ys`, read as `xs = (xs with that part replaced)`: the list itself changes.
+fn part_set(s: &mut Stmt) {
+    let sliced = |e: &Expr| {
+        matches!(e, Expr::Call { name, .. }
+        if name == crate::pyrt::SETSLICE_FN || name == crate::pyrt::SETSTEP_FN)
+    };
+    let (target, value, line) = match s {
+        Stmt::Assign { name, value, line } if sliced(value) => {
+            (Expr::Var(name.clone(), *line), value, *line)
+        }
+        Stmt::IndexAssign {
+            target,
+            index,
+            op: None,
+            value,
+            line,
+        } if sliced(value) => (
+            Expr::Index {
+                target: Box::new(target.clone()),
+                index: Box::new(index.clone()),
+                line: *line,
+            },
+            value,
+            *line,
+        ),
+        Stmt::FieldAssign {
+            target,
+            field,
+            op: None,
+            value,
+            line,
+        } if sliced(value) => (
+            Expr::FieldAccess {
+                target: Box::new(target.clone()),
+                field: field.clone(),
+                line: *line,
+            },
+            value,
+            *line,
+        ),
+        _ => return,
+    };
+    let new = std::mem::replace(value, Expr::UnitLit(line));
+    *s = Stmt::Expr {
+        expr: Expr::Call {
+            name: crate::pyrt::FILL_FN.to_string(),
+            args: vec![target, new],
+            line,
+        },
+        line,
+    };
+}
+
+fn apart(body: &mut [Stmt], plain: &std::collections::HashSet<String>) {
+    for s in body {
+        part_set(s);
+        match s {
+            Stmt::Assign { name, value, line } => {
+                let grows = matches!(value, Expr::Binary { op: BinOp::Add, left, right, .. }
+                    if matches!(&**left, Expr::Var(n, _) if n == name) && !is_plain(right));
+                if grows && !plain.contains(name) {
+                    let line = *line;
+                    let sum = std::mem::replace(value, Expr::UnitLit(line));
+                    *value = Expr::Cond {
+                        cond: Box::new(Expr::BoolLit(true, line)),
+                        then_expr: Box::new(sum),
+                        else_expr: Box::new(Expr::UnitLit(line)),
+                        line,
+                    };
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                apart(then_body, plain);
+                apart(else_body, plain);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => apart(body, plain),
+            Stmt::Try { body, handler, .. } => {
+                apart(body, plain);
+                apart(handler, plain);
+            }
+            _ => {}
+        }
+    }
+}

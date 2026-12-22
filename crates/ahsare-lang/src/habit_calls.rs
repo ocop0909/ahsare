@@ -308,7 +308,7 @@ fn __py_kind(err, table):
         return "FileNotFoundError"
     if t.contains("Permission denied"):
         return "PermissionError"
-    if t.contains("Unit value") or t.contains("Cannot apply") or t.contains("value of type") or t.contains(" of a "):
+    if t.contains("Unit value") or t.contains("Cannot apply") or t.contains("Cannot compare") or t.contains("value of type") or t.contains(" of a "):
         return "TypeError"
     if t.contains("Cannot convert") or t.contains("is not a character") or t.contains("extended slice") or t.contains("step cannot be 0"):
         return "ValueError"
@@ -1575,6 +1575,20 @@ impl Rewriter<'_> {
                         let start = get("start").cloned().unwrap_or(Expr::IntLit(0, line));
                         Some(call(ENUMERATE_FN, vec![list.clone(), start], line))
                     }
+                    // Its items in order, so that two equal ones are one key.
+                    ("frozenset", [value])
+                        if self.python
+                            && named.is_empty()
+                            && !self.user.contains_key("frozenset") =>
+                    {
+                        let distinct = call(UNIQUE_FN, vec![value.clone()], line);
+                        Some(library_call("by_key", vec![distinct], line))
+                    }
+                    ("hash", [value])
+                        if self.python && named.is_empty() && !self.user.contains_key("hash") =>
+                    {
+                        Some(library_call("hash", vec![value.clone()], line))
+                    }
                     ("isinstance", [value, kinds]) if named.is_empty() => {
                         Some(is_instance(value, kinds, self.classes, line)?)
                     }
@@ -1794,7 +1808,8 @@ impl Rewriter<'_> {
                         }
                     }
                 }
-                let own = self.user.contains_key(method.as_str());
+                // Python has no `x.f()` for a function `f`: a method there is a value's own.
+                let own = !self.python && self.user.contains_key(method.as_str());
                 if self.threads && args.is_empty() && !own {
                     match method.as_str() {
                         "start" => {
@@ -2098,6 +2113,27 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
     });
 }
 
+/// `def note(x, seen=[])`: the one list every call without `seen` is given, made once.
+fn kept_defaults(program: &mut Program, sigs: &mut [Signature]) {
+    let mut made: Vec<Stmt> = Vec::new();
+    for sig in sigs.iter_mut().filter(|s| s.python) {
+        for (at, default) in sig.defaults.iter_mut().enumerate() {
+            if !matches!(default, Some(Expr::ListLit(..) | Expr::MapLit(..))) {
+                continue;
+            }
+            let name = format!("__py_kept_{}_{at}", sig.name);
+            if let Some(value) = default.replace(Expr::Var(name.clone(), 0)) {
+                made.push(Stmt::Assign {
+                    name,
+                    value,
+                    line: 0,
+                });
+            }
+        }
+    }
+    program.top_stmts.splice(0..0, made);
+}
+
 /// `type(e).__name__` and `repr(e)` in the handler that took `e`: the kind of the error,
 /// which its text alone no longer says.
 fn name_kinds(body: &mut [Stmt]) {
@@ -2279,6 +2315,9 @@ pub(crate) fn finish(
     kinds: bool,
 ) -> Result<(), LangError> {
     let lifts = !nested.is_empty() || !classes.is_empty();
+    if python {
+        kept_defaults(program, sigs);
+    }
     let classes = habit_lift::declare_classes(program, classes, sigs)?;
     let mut candidates = std::collections::BTreeMap::new();
     habit_lift::lift_nested(program, nested, sigs, &mut candidates)?;
@@ -2286,7 +2325,6 @@ pub(crate) fn finish(
         error_kinds(program, &classes);
     }
     if python {
-        crate::habit_ops::split_chains(program, &classes);
         crate::habit_ops::type_names(program, &classes);
     }
     crate::habit_ops::operators(program, &classes)?;
@@ -2305,8 +2343,9 @@ pub(crate) fn finish(
     if python {
         crate::habit_py::python_rules(program);
         // Records are shown with their fields as their class declares them.
-        for (class, fields) in classes.orders.iter().rev() {
-            if fields.len() < 2 || class.starts_with("__") || fields.is_sorted() {
+        for (class, fields, told) in classes.orders.iter().rev() {
+            let sorted = fields.len() < 2 || fields.is_sorted();
+            if class.starts_with("__") || sorted && matches!(told, Expr::BoolLit(false, _)) {
                 continue;
             }
             let names = fields.iter().map(|f| Expr::StrLit(f.clone(), 0)).collect();
@@ -2315,7 +2354,11 @@ pub(crate) fn finish(
                 Stmt::Expr {
                     expr: library_call(
                         "order",
-                        vec![Expr::StrLit(class.clone(), 0), Expr::ListLit(names, 0)],
+                        vec![
+                            Expr::StrLit(class.clone(), 0),
+                            Expr::ListLit(names, 0),
+                            told.clone(),
+                        ],
                         0,
                     ),
                     line: 0,
@@ -2366,10 +2409,10 @@ pub(crate) fn finish(
         habit_lift::write_back_loops(program);
     }
     if python {
-        habit_lift::write_back_loops(program);
+        // Two names for one object are one object there (docs/DESIGN_V69.md): nothing is
+        // written back.
         crate::habit_loopvar::loop_names_live_on(program);
-        let own: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
-        crate::habit_alias::share_elements(program, &own);
+        crate::habit_py::new_lists(program);
     }
     // The functions that find a method by the value it is called on.
     rewriter.plain_methods = true;

@@ -42,6 +42,14 @@ impl FnEffects {
     }
 }
 
+/// Whether the program was read by Python's rules: its script starts with their mark.
+pub(crate) fn reads_as_python(program: &Program) -> bool {
+    program.top_stmts.iter().take(500).any(|s| {
+        matches!(s, Stmt::Expr { expr: Expr::Call { name, .. }, .. }
+            if name == crate::pyrt::ORDER_FN)
+    })
+}
+
 /// The variable a place expression (`xs`, `xs[i]`, `p.items[0]`) starts from.
 pub(crate) fn place_root(expr: &Expr) -> Option<&str> {
     match expr {
@@ -269,6 +277,19 @@ impl Facts {
 /// The effects of every function of `program`, by name (the first declaration of a name is
 /// the one that is called).
 pub(crate) fn analyze(program: &Program) -> HashMap<String, Arc<FnEffects>> {
+    // One object under all its names (docs/DESIGN_V69.md): a function is given the object
+    // itself, so nothing is lent and nothing comes back.
+    analyze_with(program, reads_as_python(program))
+}
+
+/// [`analyze`] with every parameter a function changes marked, whatever the rules: the
+/// interpreter moves a caller's own variable into such a call and back, which is quicker
+/// than one more holder and, of one object, the same.
+pub(crate) fn analyze_changes(program: &Program) -> HashMap<String, Arc<FnEffects>> {
+    analyze_with(program, false)
+}
+
+fn analyze_with(program: &Program, one_object: bool) -> HashMap<String, Arc<FnEffects>> {
     let mut order: Vec<&FnDecl> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
     for f in &program.functions {
@@ -292,7 +313,7 @@ pub(crate) fn analyze(program: &Program) -> HashMap<String, Arc<FnEffects>> {
         .map(|(f, facts)| {
             f.params
                 .iter()
-                .map(|p| facts.changed.contains(&p.name))
+                .map(|p| !one_object && facts.changed.contains(&p.name))
                 .collect()
         })
         .collect();
