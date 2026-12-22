@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `.py` dosyaları artık `ahsare build` ile makine koduna çevrilebiliyor; önceden hiçbiri çevrilemiyordu (`__py_order` desteklenmiyor hatası). Çevrilen program Python'un yazdığını yazıyor: ondalık sayılar (`0.30000000000000004`, `1e+16`), `None`, tırnaklar, sözlüklerin ekleme sırası, data class satırları. `ord`/`chr`, kümelerde `| & ^ -`, `open(.., "a")`, `sys.exit` de çevriliyor. `ahsare run` aynı programı ikinci çalıştırışta bu ikili dosyadan çalıştırıyor. Sınıflı banka döngüsü 10 ms (Python 59), Dijkstra 32 ms (Python 60), ızgara araması 32 ms (Python 107). Yolda yorumlayıcıda bulunan bir hata da düzeldi: sıfır baytıyla başlayan bir metin anahtarı, hızlı yolda yazılırken kayboluyordu.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

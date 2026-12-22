@@ -274,19 +274,20 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
         EXISTS_FN => {
             let path = text(&args[0], "os.path.exists")?;
             crate::tools::files_allowed("os.path.exists", path)?;
-            Ok(Value::Bool(std::path::Path::new(path).exists()))
+            #[cfg(not(target_arch = "wasm32"))]
+            let there = crate::disk::is_dir(std::path::Path::new(path)).is_some();
+            #[cfg(target_arch = "wasm32")]
+            let there = false;
+            Ok(Value::Bool(there))
         }
         APPEND_FN => {
-            use std::io::Write;
             let path = text(&args[0], "write")?;
             let added = text(&args[1], "write")?;
             crate::tools::files_allowed("write", path)?;
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .and_then(|mut f| f.write_all(added.as_bytes()))
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::disk::append(std::path::Path::new(path), added.as_bytes())
                 .map_err(|e| err(format!("write failed for `{path}`: {e}")))?;
+            let _ = added;
             Ok(Value::Unit)
         }
         ORD_FN => {

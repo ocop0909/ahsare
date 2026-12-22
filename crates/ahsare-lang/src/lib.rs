@@ -12,6 +12,8 @@ mod contracts;
 mod desugar;
 mod det_math;
 mod dict;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod disk;
 mod effects;
 mod error;
 mod eval;

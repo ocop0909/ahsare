@@ -1014,6 +1014,7 @@ fn random(op: &str, args: &[Value]) -> Result<Value, LangError> {
 #[cfg(not(target_arch = "wasm32"))]
 mod outside {
     use super::*;
+    use crate::disk;
     use std::io::Write;
     use std::path::{Component, Path, PathBuf};
 
@@ -1065,20 +1066,6 @@ mod outside {
         Ok(out)
     }
 
-    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            let target = to.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                copy_tree(&entry.path(), &target)?;
-            } else {
-                std::fs::copy(entry.path(), target)?;
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn call(op: &str, args: &[Value]) -> Result<Value, LangError> {
         let path = || text(args, 0, op);
         let done = |r: std::io::Result<()>, p: &str| match r {
@@ -1088,91 +1075,63 @@ mod outside {
         match op {
             "listdir" => {
                 let p = path()?;
-                let mut names = Vec::new();
-                for entry in std::fs::read_dir(p).map_err(|e| os_error(&e, p))? {
-                    let entry = entry.map_err(|e| os_error(&e, p))?;
-                    names.push(entry.file_name().to_string_lossy().into_owned());
-                }
-                Ok(Value::list(names.into_iter().map(string).collect()))
+                let names = disk::list(Path::new(p)).map_err(|e| os_error(&e, p))?;
+                Ok(Value::list(
+                    names.into_iter().map(|(n, _)| string(n)).collect(),
+                ))
             }
             // The folders and the other names of a folder, for a walk; none when it cannot
             // be read, as `os.walk` goes on.
             "split_dir" => {
                 let (mut dirs, mut files) = (Vec::new(), Vec::new());
-                for entry in std::fs::read_dir(path()?).into_iter().flatten().flatten() {
-                    let n = string(entry.file_name().to_string_lossy());
-                    if entry.path().is_dir() {
-                        dirs.push(n);
-                    } else {
-                        files.push(n);
-                    }
+                for (n, dir) in disk::list(Path::new(path()?)).unwrap_or_default() {
+                    if dir { &mut dirs } else { &mut files }.push(string(n));
                 }
                 Ok(Value::list(vec![Value::list(dirs), Value::list(files)]))
             }
-            "exists" => Ok(Value::Bool(Path::new(path()?).exists())),
-            "isfile" => Ok(Value::Bool(Path::new(path()?).is_file())),
-            "isdir" => Ok(Value::Bool(Path::new(path()?).is_dir())),
-            "islink" => Ok(Value::Bool(Path::new(path()?).is_symlink())),
+            "exists" => Ok(Value::Bool(disk::is_dir(Path::new(path()?)).is_some())),
+            "isfile" => Ok(Value::Bool(disk::is_dir(Path::new(path()?)) == Some(false))),
+            "isdir" => Ok(Value::Bool(disk::is_dir(Path::new(path()?)) == Some(true))),
+            "islink" => Ok(Value::Bool(disk::is_link(Path::new(path()?)))),
             "stat" => {
                 let p = path()?;
-                let m = std::fs::metadata(p).map_err(|e| os_error(&e, p))?;
-                let mtime = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0);
-                #[cfg(unix)]
-                let mode = {
-                    use std::os::unix::fs::MetadataExt;
-                    i64::from(m.mode())
-                };
-                #[cfg(not(unix))]
-                let mode = if m.is_dir() { 0o040_777 } else { 0o100_666 };
+                let (len, mtime, mode) = disk::stat(Path::new(p)).map_err(|e| os_error(&e, p))?;
                 Ok(Value::list(vec![
-                    Value::Int(m.len() as i64),
+                    Value::Int(len as i64),
                     Value::Float(mtime),
-                    Value::Int(mode),
+                    Value::Int(i64::from(mode)),
                 ]))
             }
             "chmod" => {
-                let p = path()?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = int(args, 1, "os.chmod")? as u32;
-                    done(
-                        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)),
-                        p,
-                    )
-                }
-                #[cfg(not(unix))]
-                {
-                    done(std::fs::metadata(p).map(|_| ()), p)
-                }
+                let mode = int(args, 1, "os.chmod")? as u32;
+                done(disk::chmod(Path::new(path()?), mode), path()?)
             }
-            "mkdir" => done(std::fs::create_dir(path()?), path()?),
+            "mkdir" => done(disk::mkdir(Path::new(path()?)), path()?),
             "makedirs" => {
                 let p = path()?;
-                if Path::new(p).exists() && !(flag(args, 1) && Path::new(p).is_dir()) {
+                let there = disk::is_dir(Path::new(p));
+                if there.is_some() && !(flag(args, 1) && there == Some(true)) {
                     return Err(os_error(&std::io::ErrorKind::AlreadyExists.into(), p));
                 }
-                done(std::fs::create_dir_all(p), p)
+                done(disk::mkdir_all(Path::new(p)), p)
             }
-            "remove" => done(std::fs::remove_file(path()?), path()?),
-            "rmdir" => done(std::fs::remove_dir(path()?), path()?),
-            "rmtree" => done(std::fs::remove_dir_all(path()?), path()?),
-            "rename" => done(std::fs::rename(path()?, text(args, 1, op)?), path()?),
+            "remove" => done(disk::remove_file(Path::new(path()?)), path()?),
+            "rmdir" => done(disk::remove_dir(Path::new(path()?)), path()?),
+            "rmtree" => done(disk::remove_tree(Path::new(path()?)), path()?),
+            "rename" => done(
+                disk::rename(Path::new(path()?), Path::new(text(args, 1, op)?), false),
+                path()?,
+            ),
             "copy" => {
                 let p = path()?;
                 let mut to = PathBuf::from(text(args, 1, "shutil.copy")?);
-                if to.is_dir() {
+                if disk::is_dir(&to) == Some(true) {
                     if let Some(file) = Path::new(p).file_name() {
                         to = to.join(file);
                     }
                 }
-                std::fs::copy(p, &to).map_err(|e| {
-                    let missing = if Path::new(p).exists() {
+                disk::copy_file(Path::new(p), &to).map_err(|e| {
+                    let missing = if disk::is_dir(Path::new(p)).is_some() {
                         to.to_string_lossy().into_owned()
                     } else {
                         p.to_string()
@@ -1183,46 +1142,37 @@ mod outside {
             }
             "copytree" => {
                 let (p, to) = (path()?, text(args, 1, "shutil.copytree")?);
-                if Path::new(to).exists() && !flag(args, 2) {
+                if disk::is_dir(Path::new(to)).is_some() && !flag(args, 2) {
                     return Err(os_error(&std::io::ErrorKind::AlreadyExists.into(), to));
                 }
-                copy_tree(Path::new(p), Path::new(to)).map_err(|e| os_error(&e, p))?;
+                if disk::is_dir(Path::new(p)).is_none() {
+                    return Err(os_error(&std::io::ErrorKind::NotFound.into(), p));
+                }
+                disk::copy_tree(Path::new(p), Path::new(to)).map_err(|e| os_error(&e, p))?;
                 Ok(string(to))
             }
             "move" => {
                 let p = path()?;
                 let mut to = PathBuf::from(text(args, 1, "shutil.move")?);
-                if to.is_dir() {
+                if disk::is_dir(&to) == Some(true) {
                     if let Some(file) = Path::new(p).file_name() {
                         to = to.join(file);
                     }
                 }
-                // Another disk: copy, then remove.
-                if std::fs::rename(p, &to).is_err() {
-                    let from = Path::new(p);
-                    let moved = if from.is_dir() {
-                        copy_tree(from, &to).and_then(|()| std::fs::remove_dir_all(from))
-                    } else {
-                        std::fs::copy(from, &to).and_then(|_| std::fs::remove_file(from))
-                    };
-                    moved.map_err(|e| os_error(&e, p))?;
-                }
+                disk::rename(Path::new(p), &to, true).map_err(|e| os_error(&e, p))?;
                 Ok(name(&to))
             }
-            "touch" => {
-                let p = path()?;
-                done(
-                    std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(p)
-                        .and_then(|f| f.set_modified(std::time::SystemTime::now())),
-                    p,
-                )
+            "touch" => done(disk::touch(Path::new(path()?)), path()?),
+            // `with transaction():` (docs/DESIGN_V68.md).
+            "mark" => Ok(Value::Int(disk::mark())),
+            "release" => {
+                disk::release(int(args, 0, op)?);
+                Ok(Value::Unit)
             }
+            "rollback" => done(disk::rollback(int(args, 0, op)?), "transaction"),
             "read" => {
                 let p = path()?;
-                let bytes = std::fs::read(p).map_err(|e| os_error(&e, p))?;
+                let bytes = disk::read(Path::new(p)).map_err(|e| os_error(&e, p))?;
                 match String::from_utf8(bytes) {
                     Ok(s) => Ok(string(s)),
                     // `errors="ignore"` / `errors="replace"`.
@@ -1246,17 +1196,23 @@ mod outside {
             // The digest of a file's bytes, whatever they are.
             "digest" => {
                 let p = path()?;
-                let bytes = std::fs::read(p).map_err(|e| os_error(&e, p))?;
+                let bytes = disk::read(Path::new(p)).map_err(|e| os_error(&e, p))?;
                 digest(text(args, 1, "hashlib")?, &bytes)
             }
             "write" => {
                 let p = path()?;
-                done(std::fs::write(p, text(args, 1, "write_text")?), p)
+                done(
+                    disk::write(Path::new(p), text(args, 1, "write_text")?.as_bytes()),
+                    p,
+                )
             }
             "getcwd" => std::env::current_dir()
                 .map(|p| name(&p))
                 .map_err(|e| os_error(&e, ".")),
-            "chdir" => done(std::env::set_current_dir(path()?), path()?),
+            "chdir" => {
+                disk::elsewhere();
+                done(std::env::set_current_dir(path()?), path()?)
+            }
             "abspath" => Ok(name(&absolute(path()?)?)),
             // As far as the path exists its links are followed; the rest stays as written.
             "realpath" => {
@@ -1334,7 +1290,10 @@ mod outside {
                         private_file(&p)
                     };
                     match made {
-                        Ok(()) => return Ok(name(&p)),
+                        Ok(()) => {
+                            disk::own(&p);
+                            return Ok(name(&p));
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                         Err(e) => return Err(os_error(&e, &p.to_string_lossy())),
                     }
@@ -1405,6 +1364,12 @@ mod outside {
         let Some(first) = words.first() else {
             return Err(err("ValueError: `subprocess` was given an empty command"));
         };
+        if !disk::command(&words.join(" ")) {
+            return Err(err(format!(
+                "This plan does not start other programs, so `{}` did not run and what follows it is not in the plan (`--commands` lets them run, on the real disk)",
+                words.join(" ")
+            )));
+        }
         let mut cmd = if shell {
             let mut c = Command::new(if cfg!(windows) { "cmd" } else { "/bin/sh" });
             c.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(first);
