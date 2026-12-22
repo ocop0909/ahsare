@@ -18,7 +18,8 @@ use std::sync::OnceLock;
 const SOURCE: &str = include_str!("pylib.py");
 
 /// The modules that are this file's alone: a name one of them lacks is an error here.
-const MODULES: [&str; 24] = [
+const MODULES: [&str; 25] = [
+    "ahsare",
     "operator",
     "copy",
     "io",

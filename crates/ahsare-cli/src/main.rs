@@ -12,6 +12,7 @@ mod tool_demo;
 mod toolrun;
 mod tools;
 mod verify;
+mod way_back;
 
 /// Stack for the CLI's work: what the interpreter's limits need (see `ahsare_lang::stack`),
 /// far more than Windows' 1 MiB main-thread stack. This is only reserved address space, pages
@@ -106,7 +107,9 @@ fn with_inline_program(mut args: Vec<String>) -> Vec<String> {
 }
 
 fn cli_main() {
-    let args = with_inline_program(std::env::args().collect());
+    let mut args: Vec<String> = std::env::args().collect();
+    way_back::take_way(&mut args);
+    let args = with_inline_program(args);
 
     if args.len() < 2 {
         commands::print_help();
@@ -254,6 +257,13 @@ fn cli_main() {
                 argv.append(&mut program_args);
                 ahsare_lang::set_program_args(Some(argv));
             }
+            if way_back::active() && (with_tools || jit) {
+                eprintln!("Error: 'plan' and 'atomic' take a plain run: no tools, no '--sandbox', no '--jit'");
+                std::process::exit(1);
+            }
+            if way_back::active() {
+                engine = Some(run_auto::Engine::Interpreter);
+            }
             if with_tools {
                 if jit {
                     eprintln!("Error: a run with tools or '--sandbox' uses the interpreter; leave out '--jit'");
@@ -293,6 +303,10 @@ fn cli_main() {
                 None => Ok(()),
             }
         }
+        "undo" => way_back::cmd_undo(&args[2..], false),
+        "redo" => way_back::cmd_undo(&args[2..], true),
+        "apply" => way_back::cmd_apply(&args[2..]),
+        "history" => way_back::cmd_history(&args[2..]),
         "cache" => match args.get(2).map(String::as_str) {
             None => run_auto::cmd_cache(false),
             Some("clear") if args.len() == 3 => run_auto::cmd_cache(true),

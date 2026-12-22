@@ -23,6 +23,17 @@ ahsare -c 'for i in 1..4: i * i'    # Ahsare's own, shorter
 
 `os`, `pathlib`, `glob`, `shutil`, `subprocess`, `json`, `csv`, `re`, `argparse`, `datetime`, `itertools`, `collections`, `random`, `hashlib`, `urllib.parse` and the other everyday modules are in the binary. Not there: the network, `sqlite3`, packages from PyPI, integers beyond 64 bits, a generator without an end. Tuples and sets print as lists. A name a module lacks is an error before anything runs.
 
+## Changing files without fear
+
+```text
+ahsare plan fix.py        # runs it, touches nothing, prints every file and line it would change
+ahsare apply              # does exactly that plan; refuses if a file changed meanwhile
+ahsare undo               # takes back what the last run did to files, removed folders included
+ahsare atomic fix.py      # if it fails, its changes to files are taken back
+```
+
+Plan first whenever a script removes, moves or rewrites files you did not make, and show the plan to the person. Inside a program, `from ahsare import transaction` and `with transaction():` make a block happen whole or not at all. What other programs do (`subprocess.run(["git", ..])`) cannot be planned or undone.
+
 ## The loop
 
 ```text

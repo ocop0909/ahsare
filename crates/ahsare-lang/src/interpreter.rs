@@ -681,7 +681,7 @@ impl AhsareInterpreter {
                 enforce_fs_cap(info)?;
                 let path = extract_str_arg(&args[0], "file_read")?;
                 crate::tools::files_allowed("file_read", path)?;
-                let content = std::fs::read_to_string(path).map_err(|e| {
+                let content = read_text(path).map_err(|e| {
                     LangError::RuntimeError(format!("file_read failed for `{path}`: {e}"))
                 })?;
                 Ok(Some(Value::Str(crate::Text::from(content))))
@@ -692,7 +692,11 @@ impl AhsareInterpreter {
                 let path = extract_str_arg(&args[0], "file_write")?;
                 crate::tools::files_allowed("file_write", path)?;
                 let content = extract_str_arg(&args[1], "file_write")?;
-                std::fs::write(path, content).map_err(|e| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let written = crate::disk::write(std::path::Path::new(path), content.as_bytes());
+                #[cfg(target_arch = "wasm32")]
+                let written = std::fs::write(path, content);
+                written.map_err(|e| {
                     LangError::RuntimeError(format!("file_write failed for `{path}`: {e}"))
                 })?;
                 Ok(Some(Value::Bool(true)))
@@ -1757,4 +1761,19 @@ impl AhsareInterpreter {
 fn par_forget() {
     crate::fault::clear();
     crate::error::clear_fault();
+}
+
+/// The text of a file, as the run sees the disk (docs/DESIGN_V68.md).
+fn read_text(path: &str) -> std::io::Result<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::disk::read(std::path::Path::new(path)).and_then(|b| {
+        String::from_utf8(b).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        })
+    });
+    #[cfg(target_arch = "wasm32")]
+    std::fs::read_to_string(path)
 }

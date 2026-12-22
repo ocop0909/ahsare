@@ -32,7 +32,7 @@ def run(cmd, program):
         work.mkdir()
         shutil.copytree(HERE / "data", work / "data")
         shutil.copy(program, work / "p.py")
-        env = dict(os.environ, AHSARE_NATIVE="0", PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, AHSARE_NATIVE="0", AHSARE_UNDO="0", PYTHONDONTWRITEBYTECODE="1")
         r = subprocess.run(cmd + ["p.py"], cwd=work, capture_output=True, text=True, timeout=60, env=env)
         return r, files(work)
 

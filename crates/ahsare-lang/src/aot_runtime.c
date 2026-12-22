@@ -1801,11 +1801,34 @@ AHS_FN void ahs_own(AV *slot) {
 /* Maps this small are searched entry by entry and have no table. */
 #define AHS_MAP_SMALL 8
 
+/* A short key byte by byte; a longer one (an encoded number or tuple) eight bytes a step,
+   then mixed so the low bits (the slot) depend on every byte. */
 static uint32_t ahs_key_hash(const AStr *key) {
-    uint32_t h = 2166136261u;
-    size_t k;
-    for (k = 0; k < key->len; k++) h = (h ^ (unsigned char)key->data[k]) * 16777619u;
-    return h;
+    const unsigned char *p = (const unsigned char *)key->data;
+    size_t n = key->len;
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ (uint64_t)n, w;
+    if (n < 8) {
+        uint32_t f = 2166136261u;
+        while (n--) f = (f ^ *p++) * 16777619u;
+        return f;
+    }
+    while (n >= 8) {
+        memcpy(&w, p, 8);
+        h = (h ^ w) * 0xff51afd7ed558ccdull;
+        h ^= h >> 32;
+        p += 8;
+        n -= 8;
+    }
+    if (n) {
+        /* Byte by byte: a partial copy into `w` read back whole stalls the processor. */
+        w = 0;
+        while (n--) w = (w << 8) | p[n];
+        h = (h ^ w) * 0xff51afd7ed558ccdull;
+    }
+    h ^= h >> 29;
+    h *= 0xc4ceb9fe1a85ec53ull;
+    h ^= h >> 32;
+    return (uint32_t)h;
 }
 
 static int ahs_key_eq(const AStr *a, const AStr *b) {
@@ -1928,13 +1951,9 @@ static void ahs_map_sort(AMap *m) {
 }
 
 /* Inserts or replaces `key` -> `val` (both borrowed) in an owned map. */
-AHS_FN void ahs_map_set(AV map, AV key, AV val) {
-    AMap *m = map.u.m;
-    size_t pos;
-    if (ahs_map_find(m, key.u.s, &pos)) {
-        ahs_store(&m->vals[pos], val);
-        return;
-    }
+/* Adds a key the map does not hold (a reference of its own to key and value); answers its
+   position. */
+static size_t ahs_map_add_new(AMap *m, AV key, AV val) {
     if (m->len == m->cap) {
         m->cap *= 2;
         m->keys = (AV *)ahs_realloc(m->keys, sizeof(AV) * m->cap);
@@ -1953,6 +1972,17 @@ AHS_FN void ahs_map_set(AV map, AV key, AV val) {
             m->idx[i] = (uint32_t)m->len;
         }
     }
+    return m->len - 1;
+}
+
+AHS_FN void ahs_map_set(AV map, AV key, AV val) {
+    AMap *m = map.u.m;
+    size_t pos;
+    if (ahs_map_find(m, key.u.s, &pos)) {
+        ahs_store(&m->vals[pos], val);
+        return;
+    }
+    ahs_map_add_new(m, key, val);
 }
 
 /* Map keys that are not texts (docs/DESIGN_V30.md), as `map_keys.rs` keeps them: a text that
@@ -1967,22 +1997,31 @@ static void sb_init(SB *b) {
     b->len = b->cap = 0;
 }
 
-/* `v` as 16 lower-case hex digits, the most significant first (no NUL). */
+/* `v` as 16 lower-case hex digits, the most significant first (no NUL); two digits a step,
+   as a whole-number key is written on every lookup. */
 static void ahs_hex16(char *out, uint64_t v) {
-    static const char digits[] = "0123456789abcdef";
+    static const char pairs[513] =
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+        "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+        "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
+        "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+        "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+        "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
+        "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
     int k;
-    for (k = 15; k >= 0; k--) {
-        out[k] = digits[v & 15];
-        v >>= 4;
+    for (k = 7; k >= 0; k--) {
+        memcpy(out + 2 * k, pairs + 2 * (v & 255), 2);
+        v >>= 8;
     }
 }
 
 static void ahs_key_int(SB *b, int64_t n) {
-    char hex[16];
-    ahs_hex16(hex, (uint64_t)n ^ (1ULL << 63));
-    sb_putc(b, 0);
-    sb_putc(b, 'i');
-    sb_put(b, hex, 16);
+    char key[18];
+    key[0] = 0;
+    key[1] = 'i';
+    ahs_hex16(key + 2, (uint64_t)n ^ (1ULL << 63));
+    sb_put(b, key, 18);
 }
 
 static void ahs_key_enc(SB *b, AV v) {
@@ -2332,8 +2371,7 @@ AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
             /* The key goes into the map: one of its own. */
             owned = ahs_key_owned(i);
             ahs_release(key);
-            ahs_map_set(*slot, owned, ahs_unit());
-            ahs_map_find(slot->u.m, owned.u.s, &pos);
+            pos = ahs_map_add_new(slot->u.m, owned, ahs_unit());
             ahs_release(owned);
             return &slot->u.m->vals[pos];
         }
