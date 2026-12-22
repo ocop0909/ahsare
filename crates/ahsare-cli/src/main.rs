@@ -1011,7 +1011,9 @@ fn cli_main() {
     };
 
     if let Err(e) = result {
-        eprintln!("{e}");
+        if !matches!(e, commands::CliError::Reported(_)) {
+            eprintln!("{e}");
+        }
         std::process::exit(1);
     }
 }

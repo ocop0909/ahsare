@@ -28,6 +28,11 @@ pub enum CliError {
     /// Requested input file does not exist.
     #[error("File not found: {0}")]
     FileNotFound(String),
+
+    /// A run's error report, already written to stderr (with what it means for the files the
+    /// run changed after it); the command ends with status 1 and prints nothing more.
+    #[error("{0}")]
+    Reported(String),
 }
 
 /// Result alias for CLI command handlers.
@@ -714,7 +719,7 @@ pub(crate) fn report_run(
         crate::way_back::finish(true);
         use std::io::Write;
         let _ = std::io::stdout().flush();
-        std::process::exit(1);
+        return Err(CliError::Reported(text));
     }
     crate::way_back::finish(run.exit_status.unwrap_or(0) != 0);
     // `sys.exit(n)`: what was printed is out; the process ends with the status asked for.
