@@ -88,6 +88,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::APPEND_FN, &[2]),
     (crate::pyrt::EXIT_FN, &[1]),
     (crate::pyrt::NOW_FN, &[0]),
+    (crate::pyrt::ARGV_FN, &[0]),
+    (crate::pyrt::STDIN_FN, &[1]),
     (crate::pyrt::BOR_FN, &[2]),
     (crate::pyrt::BAND_FN, &[2]),
     (crate::pyrt::BXOR_FN, &[2]),
@@ -583,7 +585,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     out.push_str("    fflush(stdout);\n    return 0;\n}\n");
     out.push_str(crate::native_run::PARENT_WATCH_C);
     out.push_str(
-        "int main(void) {\n    ahs_watch_parent();\n    return ahs_run_on_big_stack(ahs_program);\n}\n",
+        "int main(int argc, char **argv) {\n    ahs_argc = argc;\n    ahs_argv = argv;\n    ahs_watch_parent();\n    return ahs_run_on_big_stack(ahs_program);\n}\n",
     );
     Ok(out)
 }

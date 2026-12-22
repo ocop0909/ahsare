@@ -646,7 +646,18 @@ fn spawn_builder(exe: &Path, file_path: &str) -> Option<Child> {
 
 // -------------------------------------------------------------------------- built programs
 
-fn built_command(program: &Path, opts: RunOptions) -> Command {
+/// Standard input read ahead for a program that reads it (see `run_auto`).
+static STDIN_COPY: std::sync::OnceLock<Arc<Vec<u8>>> = std::sync::OnceLock::new();
+
+/// Whether the program may read standard input: `input()` or `sys.stdin` in its text.
+fn reads_stdin(source: &str) -> bool {
+    source.contains("stdin") || source.contains("input(")
+}
+
+/// The built program with the program's own command line (`sys.argv`, its first item the
+/// file as the interpreter shows it) and, with `stdin`, this process's standard input;
+/// without it, a copy read ahead or none.
+fn built_command(program: &Path, opts: RunOptions, stdin: bool) -> Command {
     let mut cmd = Command::new(program);
     cmd.env(
         ahsare_lang::SHOW_RETURN_ENV,
@@ -654,8 +665,30 @@ fn built_command(program: &Path, opts: RunOptions) -> Command {
     );
     // A built program ends itself when this process is gone (stopped by a time limit, say).
     cmd.env(ahsare_lang::PARENT_PID_ENV, std::process::id().to_string());
-    cmd.stdin(Stdio::null());
+    if let Some(argv) = ahsare_lang::program_args_now() {
+        if let Some((first, rest)) = argv.split_first() {
+            cmd.env("AHSARE_ARGV0", first);
+            cmd.args(rest);
+        }
+    }
+    cmd.stdin(if stdin {
+        Stdio::inherit()
+    } else if STDIN_COPY.get().is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     cmd
+}
+
+/// Gives a built program started with a piped standard input the copy read ahead.
+fn feed_stdin(child: &mut Child) {
+    if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), STDIN_COPY.get()) {
+        let bytes = Arc::clone(bytes);
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&bytes);
+        });
+    }
 }
 
 fn show(stdout: &[u8]) {
@@ -684,7 +717,7 @@ fn run_native_only(file_path: &str, bundle: &SourceBundle, opts: RunOptions) -> 
         )));
     }
     trace("native", how);
-    let status = built_command(&entry.program(), opts)
+    let status = built_command(&entry.program(), opts, true)
         .status()
         .map_err(CliError::Io)?;
     if !status.success() {
@@ -701,6 +734,20 @@ fn run_auto(file_path: &str, bundle: &SourceBundle, opts: RunOptions, eager: boo
     };
     if entry.refused().is_some() {
         return interpret(bundle, opts, "reason=not-handed-over");
+    }
+    if reads_stdin(&bundle.source) {
+        use std::io::IsTerminal;
+        // Someone types the lines: one engine reads them, as they come.
+        if std::io::stdin().is_terminal() {
+            return interpret(bundle, opts, "reason=reads-a-terminal");
+        }
+        // Piped or from a file: read once, and both engines are given the same bytes.
+        let mut bytes = Vec::new();
+        if std::io::stdin().lock().read_to_end(&mut bytes).is_err() {
+            return interpret(bundle, opts, "reason=stdin-unreadable");
+        }
+        ahsare_lang::set_program_stdin(Some(bytes.clone()));
+        let _ = STDIN_COPY.set(Arc::new(bytes));
     }
     let program = entry.program();
     let mut how = "cache=hit";
@@ -898,13 +945,14 @@ fn run_built(shared: &Race, program: &Path, opts: RunOptions, how: &str) {
         if shared.cancelled.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(mut child) = built_command(program, opts)
+        let Ok(mut child) = built_command(program, opts, false)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
         else {
             return;
         };
+        feed_stdin(&mut child);
         let pipes = (child.stdout.take(), child.stderr.take());
         *slot = Some(child);
         pipes

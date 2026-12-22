@@ -89,6 +89,16 @@ fn native_output_of(src: &str, c: &str) -> (bool, Vec<String>, String) {
 /// [`native_output_of`]; with `show_return` the binary is run as `ahsare run` runs it, asked
 /// for the entry function's result line.
 fn native_output_with(src: &str, c: &str, show_return: bool) -> (bool, Vec<String>, String) {
+    let bin = compile_native(src, c);
+    let result = run_binary(&bin, show_return);
+    // Sanitizer binaries are large; nothing is left behind in the temporary directory.
+    let _ = std::fs::remove_file(&bin);
+    result
+}
+
+/// Compiles the C translation unit `c` (emitted for `src`) with the checks of these tests; the
+/// binary's path (the caller removes it).
+pub(crate) fn compile_native(src: &str, c: &str) -> std::path::PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = scratch_dir();
     let c_path = dir.join(format!("p{n}.c"));
@@ -115,10 +125,7 @@ fn native_output_with(src: &str, c: &str, show_return: bool) -> (bool, Vec<Strin
         "clang failed:\n{}\n{src}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let result = run_binary(&bin, show_return);
-    // Sanitizer binaries are large; nothing is left behind in the temporary directory.
-    let _ = std::fs::remove_file(&bin);
-    result
+    bin
 }
 
 /// What clang needs beyond the common flags on this platform.

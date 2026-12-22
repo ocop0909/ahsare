@@ -140,15 +140,21 @@ fn a_sandboxed_run_gets_no_file_no_input_and_no_arguments() {
 #[test]
 fn a_program_that_reaches_outside_is_not_built() {
     let dir = workdir("build");
-    std::fs::write(dir.join("p.ahs"), "import sys\nprint(len(sys.argv))\n").unwrap();
+    std::fs::write(dir.join("p.ahs"), "import os\nprint(len(os.listdir(\".\")))\n").unwrap();
     let (status, _, stderr) = run(&dir, &["build", "p.ahs", "-o", "p.out"], "");
     assert_eq!(status, 1);
     assert!(
-        stderr.contains("__py_argv") || stderr.contains("interpreter"),
+        stderr.contains("__py_sys") || stderr.contains("interpreter"),
         "{stderr}"
     );
-    let (status, stdout, _) = run(&dir, &["run", "--interp", "p.ahs", "a"], "");
+    // The command line is built in (docs/DESIGN_V68.md); both engines read the same.
+    std::fs::write(dir.join("q.ahs"), "import sys\nprint(len(sys.argv))\n").unwrap();
+    let (status, stdout, _) = run(&dir, &["run", "--interp", "q.ahs", "a"], "");
     assert_eq!((status, stdout.as_str()), (0, "2\n"));
+    if Command::new("clang").arg("--version").output().is_ok() {
+        let (status, stdout, err) = run(&dir, &["run", "--native", "q.ahs", "a"], "");
+        assert_eq!((status, stdout.as_str()), (0, "2\n"), "{err}");
+    }
 }
 
 /// A file named `.py` is read by Python's rules where the two languages differ in silence;
