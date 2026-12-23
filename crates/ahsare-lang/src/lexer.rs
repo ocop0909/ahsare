@@ -132,6 +132,22 @@ pub(crate) const EXAMPLE_WORDS: [&str; 2] = ["example", "örnek"];
 pub(crate) const INVARIANT_WORDS: [&str; 2] = ["invariant", "değişmez"];
 /// See [`INVARIANT_WORDS`].
 pub(crate) const DECREASES_WORDS: [&str; 2] = ["decreases", "azalır"];
+/// The words of the lines that become marks to prove: contract and loop lines.
+pub(crate) const MARK_WORDS: [&str; 8] = [
+    "requires",
+    "gerektirir",
+    "ensures",
+    "sağlar",
+    "invariant",
+    "değişmez",
+    "decreases",
+    "azalır",
+];
+/// Whether `src` holds a word that may start a contract, example or loop line.
+pub(crate) fn has_contract_word(src: &str) -> bool {
+    CONTRACT_WORDS.iter().any(|w| src.contains(w))
+}
+
 const CONTRACT_WORDS: [&str; 10] = [
     "requires",
     "gerektirir",

@@ -159,6 +159,33 @@ impl Given {
     }
 }
 
+thread_local! {
+    /// The text of a whole program and what it was read as, kept by the loader that read it
+    /// to check it (`modules::bundle_from`) for the run that reads it next ([`take_read`]).
+    static READ: std::cell::RefCell<Option<(String, u8, Program)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps `program`, read from `text`, for the next [`take_read`] of the same text with the
+/// same switches. Not a text with contract or loop lines: what proving finds goes into how
+/// such a text is read.
+pub(crate) fn keep_read(text: &str, program: Program) {
+    if crate::lexer::has_contract_word(text) {
+        return;
+    }
+    let switches = crate::desugar::reading_switches();
+    READ.with(|r| *r.borrow_mut() = Some((text.to_string(), switches, program)));
+}
+
+/// The program [`keep_read`] kept, when it was read from `text` as it would be read now; it
+/// is kept only once.
+pub(crate) fn take_read(text: &str) -> Option<Program> {
+    let switches = crate::desugar::reading_switches();
+    READ.with(|r| match r.borrow_mut().take() {
+        Some((kept, was, program)) if was == switches && kept == text => Some(program),
+        _ => None,
+    })
+}
+
 /// Parses a slice of lexed [`Token`]s into a [`Program`].
 pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     // A program read by Python's rules ends with the lexer's mark after `Eof`
@@ -6251,5 +6278,41 @@ fn kinds_handler(body: Vec<Stmt>, clauses: Vec<Clause>, line: usize) -> Stmt {
         handler: chain,
         recover_only: false,
         line,
+    }
+}
+
+#[cfg(test)]
+mod kept_reading_tests {
+    use super::{keep_read, parse, take_read};
+
+    fn read(text: &str) -> crate::ast::Program {
+        parse(&crate::lexer::lex(text).expect("lexes")).expect("parses")
+    }
+
+    #[test]
+    fn a_reading_is_taken_once_and_only_for_its_own_text() {
+        let text = "x = 1\nprint(x + 1)\n";
+        keep_read(text, read(text));
+        assert!(take_read("x = 2\nprint(x + 1)\n").is_none());
+        keep_read(text, read(text));
+        assert!(take_read(text).is_some());
+        assert!(take_read(text).is_none());
+    }
+
+    #[test]
+    fn a_switch_that_changes_the_reading_throws_it_away() {
+        let text = "for i in 0..3:\n    print(i)\n";
+        keep_read(text, read(text));
+        crate::desugar::set_steps_counted(true);
+        let taken = take_read(text);
+        crate::desugar::set_steps_counted(false);
+        assert!(taken.is_none());
+    }
+
+    #[test]
+    fn a_text_with_contract_lines_is_not_kept() {
+        let text = "fn f(x: Int) -> Int:\n    requires x > 0\n    return x\nprint(f(1))\n";
+        keep_read(text, read(text));
+        assert!(take_read(text).is_none());
     }
 }

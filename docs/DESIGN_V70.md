@@ -38,3 +38,25 @@ Old build against new, exit status, output and errors byte for byte, `AHSARE_NAT
 ## Also: Apple's ARM processors drop old instructions after machine code is written (`jit.rs`, `vmjit_cg.rs`)
 
 The macOS test job of this round's first push stopped with a segmentation fault while the machine-code tests ran, as one job of PR 81 had, in code this round does not touch; Linux and Windows passed, and fifteen runs of the same tests on Linux passed. Cranelift's JIT (0.116) makes new machine code runnable with `mprotect` and asks `wasmtime-jit-icache-coherence` to clear the processor's instruction cache, which does nothing on macOS on ARM: it relies on `mprotect` doing it, which the system does not promise (Cranelift's maintainers say the same in the discussion of wasmtime PR 12077, and later versions take another approach). A processor that still holds the bytes those addresses held before runs them. Both machine-code paths now call macOS's own `sys_icache_invalidate` on each function right after it is made runnable (`jit::code_written`); on every other system it does nothing. The fault came and went, so its passing on the macOS job is a sign, not a proof.
+
+## A later step: the program itself read once
+
+> **Türkçe özet:** `ahsare run` küçük bir programı her açılışta üç kez okuyordu: yükleyici hataları dosyasına göre göstermek için, çalıştırma için bir kez daha, kanıt yarışı için bir kez daha. Artık bir kez okunuyor. `try/except`'li dört satırlık bir program 12,4 → 8,3 milyon komut; 268 `.py` programının toplamı 2277 → 2193 ms, `argparse` ve tarih kullanan programlar yüzde 35 ile 44 daha hızlı (11,5 → 6,5 ms). Sınır: zaten 2 ms süren programlar değişmedi.
+
+A small program was read three times by `ahsare run`, each time with the Python helpers it asks for:
+
+- `modules::bundle_from` reads every file of the program, so that an error names its own file and line, and drops what it read.
+- The run reads the joined text again (`AhsareInterpreter::read`).
+- `prove_report::proof_race_allowed` reads it a third time, with its contract and loop lines kept, to see whether it has any.
+
+And the run lowered the whole program to the hashed form of `ahsare_ast` only to find which function starts it.
+
+Now:
+
+- The loader keeps what it read of a program of one file (`parser::keep_read`), and the run takes it when its text and the switches that change a reading (`desugar::reading_switches`: counted steps, the tool read-ahead, `ahsare why`, kept marks) are the same (`parser::take_read`). A text with a contract, example or loop word is not kept: what proving finds goes into how it is read.
+- `proof_race_allowed` answers no without reading when the text has none of the words that start a contract or loop line.
+- `run_source` finds the starting function among the functions as written.
+
+Measured (fastest of 5, ms, `main` / new, `AHSARE_NATIVE=0`): `07_argparse.py` 11.5 / 6.5, `edge_dt.py` 12.5 / 7.2, `30_dates.py` 8.0 / 4.9, `02_pathlib.py` 7.7 / 5.0; all 268 `.py` programs of `bench/habits`, `bench/everyday`, `bench/pyspeed` and `bench/loops` 2277 / 2193, none slower beyond 0.1 ms, every output the same. Instructions (callgrind) of a four-line `try/except` program: 12.4 M / 8.3 M.
+
+Checked: `cargo test -p ahsare-lang --lib`, among them three tests of the kept reading (taken once, only for its own text, thrown away when a switch changed, never for a text with contract lines); every `ahsare-cli` test file one at a time; the tool read-ahead tests caught a first version that did not compare the switches.
