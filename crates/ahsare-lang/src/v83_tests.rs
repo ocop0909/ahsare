@@ -1,6 +1,7 @@
 //! Tests for docs/DESIGN_V83.md: the interpreter's regular expressions with fewer steps of
 //! their own: a greedy loop over one character read in one go, a match's group read without
-//! a list or a search, with the matches, errors and step limit of before.
+//! a list or a search, with the matches, errors and step limit of before; patterns that
+//! never go back, matched in one pass.
 
 use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};
 
@@ -63,4 +64,36 @@ fn groups_and_helpers_called_without_the_search_by_name_answer_as_before() {
     );
     let out = crate::run_source(&src).stdout;
     assert_eq!(out, ["12 12 12-34 34 True 7", "IndexError no such group"]);
+}
+
+#[test]
+fn patterns_matched_in_one_pass_answer_as_python() {
+    // The first patterns never need to go back; the last ones do, and keep the old way.
+    let src = format!(
+        "import re\nfor p, t in [(r\"(\\d+)-(\\d+) (\\w+)=(\\w*)\", \"12-34 ab=\"), (r\"[a-c]+x{{2}}\\b\", \"abcxx y\"), (r\"\\d{{2,3}}-\", \"1234-\"), (r\"\\w+\\d\", \"ab12\"), (r\"a*a\", \"aaa\"), (r\".*-\", \"a-b-c\"), (r\"\\d+$\", \"12\\n\")]:\n    m = re.match(p, t)\n    s = re.search(p, t)\n    print(m and (m.group(0), m.groups(), m.span()), s and s.span(), re.fullmatch(p, t) is not None, re.findall(p, t))\n{}\n",
+        crate::lexer::PYTHON_RULES_LINE
+    );
+    let out = crate::run_source(&src).stdout;
+    assert_eq!(
+        out,
+        [
+            "('12-34 ab=', ('12', '34', 'ab', ''), (0, 9)) (0, 9) True [('12', '34', 'ab', '')]",
+            "('abcxx', (), (0, 5)) (0, 5) False ['abcxx']",
+            "None (1, 5) False ['234-']",
+            "('ab12', (), (0, 4)) (0, 4) True ['ab12']",
+            "('aaa', (), (0, 3)) (0, 3) True ['aaa']",
+            "('a-b-', (), (0, 4)) (0, 4) False ['a-b-']",
+            "('12', (), (0, 2)) (0, 2) False ['12']",
+        ]
+    );
+}
+
+#[test]
+fn a_match_no_name_holds_is_filled_again_and_one_held_is_not() {
+    let src = format!(
+        "import re\np = re.compile(r\"(\\w)(\\d)\")\nkept = []\nfor t in [\"a1\", \"b2\", \"c3\", \"d4\"]:\n    m = p.match(t)\n    if t in (\"a1\", \"c3\"):\n        kept.append(m)\nprint([k.group(1) for k in kept], m.group(0), m.groups())\nx = p.match(\"e5\")\ny = p.match(\"f6\")\nz = p.match(\"g7\")\nprint(x.group(0), y.group(0), z.group(0), x is y, y is z)\n{}\n",
+        crate::lexer::PYTHON_RULES_LINE
+    );
+    let out = crate::run_source(&src).stdout;
+    assert_eq!(out, ["['a', 'c'] d4 ('d', '4')", "e5 f6 g7 False False"]);
 }
