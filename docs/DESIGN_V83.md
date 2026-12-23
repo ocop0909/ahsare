@@ -4,7 +4,8 @@
 > - 200.000 satırlık kayıt ayıklama (`bench/pyspeed/logre.py`): yorumlayıcı 411 ms → 258 ms; Python 194 ms.
 > - `\d+`, `\w*`, `.*` gibi tek karakterlik açgözlü döngüler tek adımda okunuyor; adım sayısı ve geri dönüş noktaları eskisiyle birebir aynı kalıyor, bu yüzden "çok uzun geri dönüyor" sınırı da aynı yerde.
 > - `m.group(2)` liste kurmadan, eşleşme haritasında arama yapmadan okunuyor; eşleşme haritası tek seferde kuruluyor; geri dönüş yığını her aramada sıfırdan büyümüyor; `{x:02d}` biçimi bellek ayırmadan okunuyor.
-> - 23.000 rastgele desen satırı, hata yolları ve 9.000 biçim satırı eskisiyle aynı.
+> - Python'un `{x:,.2f}` biçimi de ondalığı biçim makinesine uğramadan yazıyor: biçimli rapor 297 ms → 278 ms (Python 274).
+> - 23.000 rastgele desen satırı, hata yolları, 9.000 Ahsare biçim satırı ve 22.000 Python biçim satırı eskisiyle aynı.
 
 Not released yet: in `main` after 0.4.0-alpha.10.
 
@@ -20,6 +21,7 @@ After DESIGN_V82 one program of the habit, everyday, pyspeed and loop sets was s
 - The backtracking stack of the last search is kept for the next one; texts of ASCII become characters without decoding.
 - Ahsare's own format (`{x:02d}`, `stdlib::parse_format`) reads a spec of ASCII in place.
 - The interpreter looks up a library built-in's arity once per call, not three times.
+- Python's `{x:,.2f}` and `{x:.1%}` (pyfmt.rs `fixed`) write the exact decimal without the formatting machinery when the digits fit in 52 bits: `x * 10^p` as the exact sum of two Floats, rounded to even by the sign of one more addition, the steps the runtime's `py_fmt_fixed` runs (DESIGN_V76). The format report of DESIGN_V82 goes from 297 ms to 278 (Python 274).
 
 ## Measured
 
@@ -29,4 +31,5 @@ After DESIGN_V82 one program of the habit, everyday, pyspeed and loop sets was s
 
 - The 21 random pattern files of DESIGN_V78 (23,000 lines), the named-group program and every error case: the new interpreter the same as the old one, the built program the same as the interpreter.
 - 9,000 lines of Ahsare formats with random fills, aligns, zeros, widths, places and kinds, written and refused: the same as the old interpreter.
+- The 18,000 random Python format specs of DESIGN_V76 and 4,000 Floats near decimal halfway points with 0 to 17 places: the same as the old interpreter and as Python.
 - `v83_tests.rs`; the crate's tests, clippy, `scripts/native_equivalence.py`.
