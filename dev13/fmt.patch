@@ -1,0 +1,61 @@
+diff --git a/crates/ahsare-cli/tests/do_cli.rs b/crates/ahsare-cli/tests/do_cli.rs
+index 767c433..2668b50 100644
+--- a/crates/ahsare-cli/tests/do_cli.rs
++++ b/crates/ahsare-cli/tests/do_cli.rs
+@@ -197,7 +197,11 @@ fn event(p: &Place, name: &str, id: &str, command: &str) -> String {
+         .write_all(text.to_string().as_bytes())
+         .unwrap();
+     let o = child.wait_with_output().unwrap();
+-    assert!(o.status.success() && o.stderr.is_empty(), "{}", crate::text(&o.stderr));
++    assert!(
++        o.status.success() && o.stderr.is_empty(),
++        "{}",
++        crate::text(&o.stderr)
++    );
+     crate::text(&o.stdout)
+ }
+ 
+@@ -215,8 +219,13 @@ fn a_guarded_call_is_a_run_and_a_quiet_one_is_none() {
+     assert!(p.good(&["history"]).0.contains("No run"));
+     let note = event(&p, "PostToolUseFailure", "2", "rm -r src");
+     let note: serde_json::Value = serde_json::from_str(&note).unwrap();
+-    let note = note["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+-    assert!(note.contains("removed 1 path") && note.contains("ahsare undo 1"), "{note}");
++    let note = note["hookSpecificOutput"]["additionalContext"]
++        .as_str()
++        .unwrap();
++    assert!(
++        note.contains("removed 1 path") && note.contains("ahsare undo 1"),
++        "{note}"
++    );
+     assert!(p.good(&["history"]).0.contains("Bash: rm -r src"));
+     p.good(&["undo"]);
+     assert_eq!(p.all(), before);
+diff --git a/crates/ahsare-lang/src/disk/whole.rs b/crates/ahsare-lang/src/disk/whole.rs
+index b0efa1b..ee1d7c5 100644
+--- a/crates/ahsare-lang/src/disk/whole.rs
++++ b/crates/ahsare-lang/src/disk/whole.rs
+@@ -351,8 +351,8 @@ pub fn settle_ended(home: &Path) {
+         let lock = folder.with_extension("lock");
+         // A guarded session holds it from one process to the next: it ends it itself.
+         let of = super::about(&folder);
+-        let age = nanos(std::time::SystemTime::now()) / 1_000_000_000
+-            - of["at"].as_i64().unwrap_or(0);
++        let age =
++            nanos(std::time::SystemTime::now()) / 1_000_000_000 - of["at"].as_i64().unwrap_or(0);
+         if of["guard"].is_string() && age < GUARD_AGE {
+             continue;
+         }
+@@ -545,7 +545,11 @@ fn told_already(home: &Path, root: &Path, last: u64, steps: &[Step]) -> bool {
+     let told = touched(steps, home)
+         .iter()
+         .filter(|p| !p.as_os_str().is_empty())
+-        .all(|p| inner.iter().any(|(_, t)| t.iter().any(|q| p.starts_with(q))));
++        .all(|p| {
++            inner
++                .iter()
++                .any(|(_, t)| t.iter().any(|q| p.starts_with(q)))
++        });
+     if !told {
+         for (f, _) in &inner {
+             let _ = set_about(f, "inside", json!(true));

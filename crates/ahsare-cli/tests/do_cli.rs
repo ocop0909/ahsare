@@ -176,6 +176,124 @@ fn a_file_past_the_limit_is_named_as_lost() {
     assert!(!p.work().join("big.bin").exists());
 }
 
+/// Claude Code's events, as its hooks are given them.
+fn event(p: &Place, name: &str, id: &str, command: &str) -> String {
+    use std::io::Write;
+    let text = serde_json::json!({
+        "hook_event_name": name, "session_id": "s1", "cwd": p.work(), "tool_name": "Bash",
+        "tool_use_id": id, "tool_input": {"command": command},
+    });
+    let mut child = p
+        .command(&["guard", "hook"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.to_string().as_bytes())
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success() && o.stderr.is_empty(), "{}", crate::text(&o.stderr));
+    crate::text(&o.stdout)
+}
+
+#[test]
+fn a_guarded_call_is_a_run_and_a_quiet_one_is_none() {
+    let p = Place::new("guard");
+    let before = p.all();
+    event(&p, "PreToolUse", "1", "ls");
+    assert_eq!(event(&p, "PostToolUse", "1", "ls"), "");
+    assert!(p.good(&["history"]).0.contains("No run"));
+
+    event(&p, "PreToolUse", "2", "rm -r src");
+    std::fs::remove_dir_all(p.work().join("src")).unwrap();
+    // Someone looks while the call goes on: it is not taken for one that was killed.
+    assert!(p.good(&["history"]).0.contains("No run"));
+    let note = event(&p, "PostToolUseFailure", "2", "rm -r src");
+    let note: serde_json::Value = serde_json::from_str(&note).unwrap();
+    let note = note["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(note.contains("removed 1 path") && note.contains("ahsare undo 1"), "{note}");
+    assert!(p.good(&["history"]).0.contains("Bash: rm -r src"));
+    p.good(&["undo"]);
+    assert_eq!(p.all(), before);
+}
+
+#[test]
+fn calls_that_overlap_are_one_run_and_one_that_never_ends_is_settled() {
+    let p = Place::new("overlap");
+    let before = p.all();
+    event(&p, "PreToolUse", "1", "one");
+    event(&p, "PreToolUse", "2", "two");
+    p.put("x.txt", "x");
+    event(&p, "PostToolUse", "1", "one");
+    assert!(p.good(&["history"]).0.contains("No run"));
+    p.put("a.txt", "changed by two");
+    event(&p, "PostToolUse", "2", "two");
+    assert!(p.good(&["history"]).0.contains("Bash: one | Bash: two"));
+    p.good(&["undo"]);
+    assert_eq!(p.all(), before);
+    // A call that was cancelled has no event after it; the end of the turn has.
+    event(&p, "PreToolUse", "3", "three");
+    p.put("y.txt", "y");
+    event(&p, "Stop", "", "");
+    p.good(&["undo"]);
+    assert_eq!(p.all(), before);
+}
+
+/// `ahsare undo` and `ahsare script.py`, called by the agent itself, keep logs of their own.
+#[test]
+fn ahsare_inside_a_guarded_call_is_not_told_twice() {
+    let p = Place::new("inside");
+    let before = p.all();
+    event(&p, "PreToolUse", "1", "rm a.txt");
+    std::fs::remove_file(p.work().join("a.txt")).unwrap();
+    event(&p, "PostToolUse", "1", "rm a.txt");
+    let after = p.all();
+    event(&p, "PreToolUse", "2", "ahsare undo");
+    p.good(&["undo"]);
+    event(&p, "PostToolUse", "2", "ahsare undo");
+    assert_eq!(p.all(), before);
+    p.good(&["redo"]);
+    assert_eq!(p.all(), after);
+    p.good(&["undo"]);
+    assert_eq!(p.all(), before);
+    // A script and something beside it: one run that has both.
+    event(&p, "PreToolUse", "3", "ahsare x.py; rm");
+    p.good(&["py", "-c", "open('s.txt', 'w').write('s')"]);
+    std::fs::remove_dir_all(p.work().join("notes")).unwrap();
+    event(&p, "PostToolUse", "3", "ahsare x.py; rm");
+    p.good(&["undo"]);
+    assert_eq!(p.all(), before);
+}
+
+#[test]
+fn guard_writes_its_hooks_beside_others_and_takes_them_out() {
+    let p = Place::new("settings");
+    let file = p.work().join(".claude/settings.local.json");
+    let mine = "{\"model\": \"x\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}]}}";
+    p.put(".claude/settings.local.json", mine);
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+    };
+    let first = read();
+    for _ in 0..2 {
+        p.good(&["guard", "claude"]);
+        let now = read();
+        assert_eq!(now["model"], "x");
+        assert_eq!(now["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(now["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+    }
+    p.good(&["guard", "claude", "--off"]);
+    assert_eq!(read(), first);
+    p.put(".claude/settings.local.json", "{ not json");
+    assert!(!p.ahsare(&["guard", "claude"]).status.success());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;

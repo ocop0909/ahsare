@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Bytes of one folder that are held, unless the host says otherwise.
 pub const HOLD_LIMIT: u64 = 2 << 30;
+/// Seconds after which what a guarded session left open is settled by whoever looks.
+const GUARD_AGE: i64 = 24 * 3600;
 /// A file changed this short a time before it was looked at may change again without its
 /// time telling so.
 const SLACK: i64 = 2_000_000_000;
@@ -347,6 +349,13 @@ pub fn settle_ended(home: &Path) {
     names.sort();
     for folder in names {
         let lock = folder.with_extension("lock");
+        // A guarded session holds it from one process to the next: it ends it itself.
+        let of = super::about(&folder);
+        let age = nanos(std::time::SystemTime::now()) / 1_000_000_000
+            - of["at"].as_i64().unwrap_or(0);
+        if of["guard"].is_string() && age < GUARD_AGE {
+            continue;
+        }
         let Ok(f) = File::open(&lock) else {
             continue;
         };
@@ -467,8 +476,22 @@ fn settle(home: &Path, folder: &Path, failed: bool) -> io::Result<Report> {
     }
     dirs.reverse();
 
+    if let Some(last) = about["runs_before"].as_u64() {
+        let steps: Vec<Step> = [&modes, &files, &dirs, &new]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        if told_already(home, &root, last, &steps) {
+            drop(alone);
+            std::fs::remove_dir_all(folder)?;
+            return Ok(Report::default());
+        }
+    }
     if let Some(a) = about.as_object_mut() {
-        a.remove("root");
+        for k in ["root", "runs_before", "guard", "calls"] {
+            a.remove(k);
+        }
     }
     begin(Mode::Journal, home.to_path_buf(), about, true);
     let written = with(|s| -> io::Result<()> {
@@ -497,6 +520,142 @@ fn settle(home: &Path, folder: &Path, failed: bool) -> io::Result<Report> {
     written?;
     std::fs::remove_dir_all(folder)?;
     Ok(report)
+}
+
+/// Ahsare's own runs inside a guarded call (`ahsare undo`, `ahsare script.py`) have logs of
+/// their own. Whether those tell all that `steps` tells; if not, they are marked as part of
+/// the larger run, so that `undo` does not take the same change back twice.
+fn told_already(home: &Path, root: &Path, last: u64, steps: &[Step]) -> bool {
+    let inner: Vec<(PathBuf, BTreeSet<PathBuf>)> = super::kept(home)
+        .into_iter()
+        .filter(|(n, _)| *n > last)
+        .map(|(_, f)| (touched(&steps_of(&f), home), f))
+        .filter(|(t, f)| {
+            let a = super::about(f);
+            a["guarded"] != json!(true)
+                && a["plan"] != json!(true)
+                && !t.is_empty()
+                && t.iter().all(|p| p.starts_with(root))
+        })
+        .map(|(t, f)| (f, t))
+        .collect();
+    if inner.is_empty() || steps.is_empty() {
+        return false;
+    }
+    let told = touched(steps, home)
+        .iter()
+        .filter(|p| !p.as_os_str().is_empty())
+        .all(|p| inner.iter().any(|(_, t)| t.iter().any(|q| p.starts_with(q))));
+    if !told {
+        for (f, _) in &inner {
+            let _ = set_about(f, "inside", json!(true));
+        }
+    }
+    told
+}
+
+// ---- a session of an agent: one process before each call, another after it ----
+
+fn guarded(home: &Path, session: &str) -> Vec<(PathBuf, Json)> {
+    let mut all: Vec<(PathBuf, Json)> = std::fs::read_dir(home.join("pending"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .map(|p| (super::about(&p), p))
+        .filter(|(a, _)| a["guard"].as_str() == Some(session))
+        .map(|(a, p)| (p, a))
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all
+}
+
+fn session_lock(home: &Path, session: &str) -> io::Result<File> {
+    let pending = home.join("pending");
+    private_dir(&pending)?;
+    locked(&pending.join(format!("session-{}.lock", blake(session.as_bytes()))))
+}
+
+/// Before call `id` of `session`: `root` is held, unless another call of the session that
+/// has not ended holds it. Calls that overlap are one run.
+pub fn open_call(
+    home: &Path,
+    root: &Path,
+    limit: u64,
+    session: &str,
+    id: &str,
+    label: &str,
+    mut about: Json,
+) -> io::Result<()> {
+    private_dir(home)?;
+    let (home, root) = (&home.canonicalize()?, &root.canonicalize()?);
+    let one = session_lock(home, session)?;
+    let call = json!([id, label]);
+    let open = guarded(home, session)
+        .into_iter()
+        .find(|(_, a)| a["root"].as_str() == Some(&*root.to_string_lossy()));
+    if let Some((folder, mut a)) = open {
+        if let Some(calls) = a["calls"].as_array_mut() {
+            calls.push(call.clone());
+        }
+        if let Some(all) = a["labels"].as_array_mut() {
+            all.push(json!(label));
+        }
+        std::fs::write(folder.join("about.json"), a.to_string())?;
+    } else {
+        about["guard"] = json!(session);
+        about["guarded"] = json!(true);
+        about["calls"] = json!([call]);
+        about["labels"] = json!([label]);
+        about["runs_before"] = json!(super::kept(home).last().map_or(0, |(n, _)| *n));
+        hold(home, root, limit, about)?;
+    }
+    drop(one);
+    Ok(())
+}
+
+/// After call `id`, or at the end of a turn (`None`: every call): when no call is open any
+/// more, what they did becomes a run.
+pub fn close_call(home: &Path, session: &str, id: Option<&str>) -> io::Result<Vec<Report>> {
+    let home = &home.canonicalize()?;
+    let one = session_lock(home, session)?;
+    let mut out = Vec::new();
+    for (folder, mut a) in guarded(home, session) {
+        let mut left = 0;
+        if let (Some(id), Some(calls)) = (id, a["calls"].as_array_mut()) {
+            let had = calls.len();
+            calls.retain(|c| c[0].as_str() != Some(id));
+            left = calls.len();
+            if left == had {
+                continue; // a call of another folder
+            }
+        }
+        if left == 0 {
+            let labels: Vec<&str> = a["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .collect();
+            let program: String = labels.join(" | ").chars().take(300).collect();
+            a["program"] = json!(program);
+            if let Some(a) = a.as_object_mut() {
+                a.remove("labels");
+            }
+        }
+        std::fs::write(folder.join("about.json"), a.to_string())?;
+        if left == 0 {
+            out.push(settle(home, &folder, false)?);
+            let _ = std::fs::remove_file(folder.with_extension("lock"));
+        }
+    }
+    drop(one);
+    if id.is_none() {
+        let name = format!("session-{}.lock", blake(session.as_bytes()));
+        let _ = std::fs::remove_file(home.join("pending").join(name));
+    }
+    Ok(out)
 }
 
 /// The names, sizes and times of all a folder holds: tells whether someone changed it since,

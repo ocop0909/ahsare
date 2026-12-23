@@ -1776,7 +1776,10 @@ pub fn undo(
             .rev()
             .find(|(_, f)| {
                 let a = about(f);
-                a["plan"] != json!(true) && a["undone"] != json!(true) && is_undo(&a) == redo
+                a["plan"] != json!(true)
+                    && a["undone"] != json!(true)
+                    && a["inside"] != json!(true)
+                    && is_undo(&a) == redo
             })
             .ok_or(if redo {
                 "There is no undo to take back"
