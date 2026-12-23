@@ -788,6 +788,20 @@ AHS_FN AV ahs_f___py_fill(AV xs, AV ys) {
     return ahs_unit();
 }
 AHS_FN AV ahs_f___py_band(AV a, AV b) { return ahs_py_bits('&', a, b); }
+/* What a generator that never ends was asked for (`GENB_FN` in pyrt.rs): taken once. */
+static int64_t ahs_gen_budget = 0;
+AHS_FN AV ahs_f___py_genb(void) {
+    int64_t n = ahs_gen_budget;
+    ahs_gen_budget = 0;
+    if (n == 0)
+        ahs_fail("This generator never ends, and this use of it would take all its values: walk it "
+                 "with `for` and `break`, or take a part with `islice(g(), n)` or `next(g())`");
+    return ahs_int(n);
+}
+AHS_FN AV ahs_f___py_setgenb(AV n) {
+    if (n.tag == AT_INT) ahs_gen_budget = n.u.i > 1 ? n.u.i : 1;
+    return ahs_unit();
+}
 /* `a % b` with the sign of `b` (`python_mod` in pyrt.rs): for a divisor that cannot be read
    twice. */
 AHS_FN AV ahs_f___py_mod(AV a, AV b) {

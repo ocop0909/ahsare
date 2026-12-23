@@ -799,7 +799,8 @@ fn splice_read(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
         work = loop_elses(work);
         changed = true;
     }
-    if yields {
+    // The library's own generators (`itertools.count`) come in with it.
+    if yields || work.iter().any(|t| word(t, "yield")) {
         if let Some(new) = generators(&work)? {
             work = new;
             changed = true;
@@ -1437,12 +1438,14 @@ fn loop_elses(mut tokens: Vec<Token>) -> Vec<Token> {
 }
 
 /// A function with `yield` gives the list of what it yields. That is what a caller sees
-/// that walks it, sums it or makes it a list; a function that prints between its values or
-/// never ends would show the difference, so it is refused.
+/// that walks it, sums it or makes it a list; a function that prints between its values is
+/// refused. One that never ends gives as many values as its caller asks for and is run again
+/// for more (docs/DESIGN_V91.md): it may not change anything outside itself.
 fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
     const HELD: &str = "__py_yielded";
     let mut out = tokens.to_vec();
     let mut any = false;
+    let endless_names = endless_generators(tokens);
     while let Some(at) = out
         .iter()
         .position(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "yield"))
@@ -1502,6 +1505,9 @@ fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
                 _ => {}
             }
         }
+        // A loop that never ends, in a function that changes nothing outside itself: the
+        // function gives as many values as its caller asked for (`__py_genb`).
+        let endless = ident(out.get(head + 1)).is_some_and(|f| endless_names.contains(f));
         let mut body: Vec<Token> = Vec::with_capacity(close - open + 16);
         let n = |s: &str, line: usize| name(s, line);
         let give = |line: usize| {
@@ -1519,6 +1525,16 @@ fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
             tok(TokenKind::RBracket, line),
             tok(TokenKind::Newline, line),
         ]);
+        if endless {
+            body.extend([
+                n(BUDGET, line),
+                tok(TokenKind::Eq, line),
+                n(crate::pyrt::GENB_FN, line),
+                tok(TokenKind::LParen, line),
+                tok(TokenKind::RParen, line),
+                tok(TokenKind::Newline, line),
+            ]);
+        }
         let mut k = open + 1;
         while k < close {
             let t = &out[k];
@@ -1533,25 +1549,27 @@ fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
                     msg: "This function yields its values and prints between them: Ahsare works a generator out to its end before the first value is used, so the lines would come in another order. Print where the values are used, or call a function that prints".into(),
                 });
             }
-            let endless = matches!(t.kind, TokenKind::Kw(Keyword::While))
-                && matches!(
-                    out.get(k + 1).map(|t| &t.kind),
-                    Some(TokenKind::Kw(Keyword::True) | TokenKind::Int(1))
-                )
-                || matches!(t.kind, TokenKind::Kw(Keyword::While))
-                    && ident(out.get(k + 1)) == Some("True");
-            if endless {
-                let end = block_end(&out, k);
-                let leaves = out[k..end].iter().any(|t| {
-                    matches!(&t.kind, TokenKind::Ident(w) if w == "break" || w == "return" || w == "raise")
-                        || matches!(t.kind, TokenKind::Kw(Keyword::Return))
+            if !endless && endless_loop(&out, k) {
+                return Err(LangError::ParseError {
+                    line: here,
+                    msg: "This generator never ends and changes what is outside it: Ahsare runs a generator that never ends again for more values, which would change it again. Give it a limit (`while a < limit:`), or write the loop where the values are used".into(),
                 });
-                if !leaves {
-                    return Err(LangError::ParseError {
-                        line: here,
-                        msg: "This generator never ends: Ahsare works a generator out to its end before the first value is used. Give it a limit (`while a < limit:`), or write the loop where the values are used".into(),
-                    });
-                }
+            }
+            if first && word == Some("yield") && endless {
+                // Full once it holds what the caller asked for: `return` before the next.
+                body.extend([
+                    tok(TokenKind::Kw(Keyword::If), here),
+                    n("len", here),
+                    tok(TokenKind::LParen, here),
+                    n(HELD, here),
+                    tok(TokenKind::RParen, here),
+                    tok(TokenKind::Ge, here),
+                    n(BUDGET, here),
+                    tok(TokenKind::Colon, here),
+                    tok(TokenKind::Kw(Keyword::Return), here),
+                    n(HELD, here),
+                    tok(TokenKind::Newline, here),
+                ]);
             }
             if first && word == Some("yield") {
                 // `yield x; i += 1`: the line goes on after the `;`.
@@ -1590,7 +1608,12 @@ fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
                 });
             }
             body.push(t.clone());
-            if first && returns {
+            // A bare `return`, also after `if done:` on the same line: what it yielded.
+            let bare = matches!(
+                out.get(k + 1).map(|t| &t.kind),
+                Some(TokenKind::Newline | TokenKind::Semicolon)
+            );
+            if returns && (first || bare) {
                 body.push(n(HELD, here));
             }
             k += 1;
@@ -1602,7 +1625,650 @@ fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
         out.splice(open..=close, body);
         any = true;
     }
+    if !endless_names.is_empty() {
+        out = endless_callers(out, &endless_names);
+    }
     Ok(any.then_some(out))
+}
+
+/// The name a generator that never ends keeps the number of values asked of it under.
+const BUDGET: &str = "__py_budget";
+
+/// The generators that never end and change nothing outside themselves: a `while True:`
+/// that nothing leaves, or a `for` over one of them (`enumerate` of one too) that nothing
+/// leaves, worked out until no more are found.
+fn endless_generators(tokens: &[Token]) -> HashSet<String> {
+    // Every function with a `yield` of its own: its name and body.
+    let mut gens: Vec<(String, usize, usize)> = Vec::new();
+    for k in 0..tokens.len() {
+        if ident(tokens.get(k)) != Some("def") || !starts_line(tokens, k) {
+            continue;
+        }
+        let Some(f) = ident(tokens.get(k + 1)) else {
+            continue;
+        };
+        let open = line_end(tokens, k) + 1;
+        if !is(tokens.get(open), &TokenKind::Indent) {
+            continue;
+        }
+        let close = block_end(tokens, k);
+        let mut depth = 0usize;
+        let mut own = false;
+        let mut j = open + 1;
+        while j < close {
+            if ident(tokens.get(j)) == Some("def") && starts_line(tokens, j) {
+                j = block_end(tokens, j);
+                continue;
+            }
+            match tokens[j].kind {
+                TokenKind::Indent => depth += 1,
+                TokenKind::Dedent => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            own |= ident(tokens.get(j)) == Some("yield") && starts_line(tokens, j);
+            j += 1;
+        }
+        if own && replayable(&tokens[open + 1..close]) {
+            gens.push((f.to_string(), open, close));
+        }
+    }
+    let mut endless: HashSet<String> = HashSet::new();
+    loop {
+        let before = endless.len();
+        for (f, open, close) in &gens {
+            if !endless.contains(f)
+                && (open + 1..*close).any(|k| endless_loop_with(tokens, k, &endless))
+            {
+                endless.insert(f.clone());
+            }
+        }
+        if endless.len() == before {
+            return endless;
+        }
+    }
+}
+
+/// Whether the line at `k` is a `while True:` (or `while 1:`) loop that nothing leaves.
+fn endless_loop(tokens: &[Token], k: usize) -> bool {
+    endless_loop_with(tokens, k, &HashSet::new())
+}
+
+/// [`endless_loop`], or a `for` over a call of a generator in `endless` (or `enumerate` of
+/// one) that nothing leaves.
+fn endless_loop_with(tokens: &[Token], k: usize, endless: &HashSet<String>) -> bool {
+    let t = &tokens[k];
+    let named = |at: usize| ident(tokens.get(at)).is_some_and(|w| endless.contains(w));
+    let over = matches!(t.kind, TokenKind::Kw(Keyword::For))
+        && starts_line(tokens, k)
+        && (k + 1..line_end(tokens, k)).any(|j| {
+            ident(tokens.get(j)) == Some("in")
+                && (named(j + 1)
+                    || ident(tokens.get(j + 1)) == Some("enumerate") && named(j + 3))
+        });
+    let head = over
+        || matches!(t.kind, TokenKind::Kw(Keyword::While))
+            && (matches!(
+                tokens.get(k + 1).map(|t| &t.kind),
+                Some(TokenKind::Kw(Keyword::True) | TokenKind::Int(1))
+            ) || ident(tokens.get(k + 1)) == Some("True"))
+            && is(tokens.get(k + 2), &TokenKind::Colon);
+    if !head {
+        return false;
+    }
+    let end = block_end(tokens, k);
+    !tokens[k..end].iter().any(|t| {
+        matches!(&t.kind, TokenKind::Ident(w) if w == "break" || w == "return" || w == "raise")
+            || matches!(t.kind, TokenKind::Kw(Keyword::Return))
+    })
+}
+
+/// Whether running a generator's body again changes nothing a caller can see: it names no
+/// `global`, `nonlocal` or `self`, opens nothing, and changes in place only what it made.
+fn replayable(body: &[Token]) -> bool {
+    const CHANGES: &[&str] = &[
+        "append", "extend", "insert", "pop", "remove", "clear", "update", "add", "discard",
+        "setdefault", "sort", "reverse", "popitem", "appendleft", "popleft", "write",
+    ];
+    let mut made: HashSet<&str> = HashSet::new();
+    for (k, t) in body.iter().enumerate() {
+        let Some(w) = ident(Some(t)) else {
+            continue;
+        };
+        if matches!(w, "global" | "nonlocal" | "self" | "open" | "input" | "exec" | "eval") {
+            return false;
+        }
+        // `name = ...` at the start of a line: a value of its own.
+        if starts_line(body, k) && is(body.get(k + 1), &TokenKind::Eq) {
+            made.insert(w);
+        }
+        // `name.change(...)` or `name[...] = ...` of a value it did not make.
+        let changed = is(body.get(k + 1), &TokenKind::Dot)
+            && ident(body.get(k + 2)).is_some_and(|m| CHANGES.contains(&m))
+            && is(body.get(k + 3), &TokenKind::LParen)
+            || starts_line(body, k) && is(body.get(k + 1), &TokenKind::LBracket) && {
+                let end = line_end(body, k);
+                body[k..end].iter().any(|t| {
+                    matches!(
+                        t.kind,
+                        TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq
+                    )
+                })
+            };
+        if changed && !made.contains(w) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The callers of generators that never end, rewritten to ask for as many values as they
+/// use: `for x in g(..):` takes them in growing parts, running `g` again for more;
+/// `islice(g(..), .., stop)` and `next(g(..))` ask for `stop` and one.
+/// The library's step of a generator kept in a name (`pylib.py`).
+const GEN_NEXT: &str = "__pl_gen_next";
+
+/// `__pl_gen_next(name, default, has_default)`.
+fn gen_next(held: Token, default: Option<Vec<Token>>, line: usize) -> Vec<Token> {
+    let mut v = vec![name(GEN_NEXT, line), tok(TokenKind::LParen, line), held, tok(TokenKind::Comma, line)];
+    match default {
+        Some(d) => {
+            v.extend(d);
+            v.extend([tok(TokenKind::Comma, line), tok(TokenKind::Kw(Keyword::True), line)]);
+        }
+        None => v.extend([
+            tok(TokenKind::LParen, line),
+            tok(TokenKind::RParen, line),
+            tok(TokenKind::Comma, line),
+            tok(TokenKind::Kw(Keyword::False), line),
+        ]),
+    }
+    v.push(tok(TokenKind::RParen, line));
+    v
+}
+
+fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> {
+    let is_endless = |t: Option<&Token>| ident(t).is_some_and(|w| endless.contains(w));
+    // Where the call at `at` (a name and its brackets) ends.
+    let call_end = |tokens: &[Token], at: usize| -> Option<usize> {
+        if !is(tokens.get(at + 1), &TokenKind::LParen) {
+            return None;
+        }
+        let mut depth = 0usize;
+        for (k, t) in tokens.iter().enumerate().skip(at + 1) {
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(k + 1);
+                    }
+                }
+                TokenKind::Newline | TokenKind::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    };
+    // `[__py_setgenb(budget), g(..)][1]`: the call, with what it is asked for set first.
+    let asked = |budget: Vec<Token>, call: &[Token], line: usize| -> Vec<Token> {
+        let mut v = vec![
+            tok(TokenKind::LBracket, line),
+            name(crate::pyrt::SETGENB_FN, line),
+            tok(TokenKind::LParen, line),
+        ];
+        v.extend(budget);
+        v.extend([tok(TokenKind::RParen, line), tok(TokenKind::Comma, line)]);
+        v.extend(call.iter().cloned());
+        v.extend([
+            tok(TokenKind::RBracket, line),
+            tok(TokenKind::LBracket, line),
+            tok(TokenKind::Int(1), line),
+            tok(TokenKind::RBracket, line),
+        ]);
+        v
+    };
+    // `name = g(..)` on a line of its own: the name holds the generator, walked by `next`.
+    let held: HashSet<String> = (0..tokens.len())
+        .filter(|&k| {
+            starts_line(&tokens, k)
+                && ident(tokens.get(k)).is_some()
+                && is(tokens.get(k + 1), &TokenKind::Eq)
+                && is_endless(tokens.get(k + 2))
+                && call_end(&tokens, k + 2)
+                    .is_some_and(|e| is(tokens.get(e), &TokenKind::Newline))
+        })
+        .filter_map(|k| ident(tokens.get(k)).map(str::to_string))
+        .collect();
+    let is_held = |t: Option<&Token>| ident(t).is_some_and(|w| held.contains(w));
+    let text = |s: &str, line: usize| tok(TokenKind::Str(vec![StrPart::Lit(s.to_string())]), line);
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len() + 64);
+    let mut count = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = &tokens[i];
+        let line = t.line;
+        // `name = g(..)`: `name = {"__py_gen": True, "make": lambda: g(..), ...}`, what
+        // `next(name)` takes its values from, asking `g` again for more (`__py_next`).
+        if starts_line(&tokens, i)
+            && is_held(Some(t))
+            && is(tokens.get(i + 1), &TokenKind::Eq)
+            && is_endless(tokens.get(i + 2))
+        {
+            if let Some(e) = call_end(&tokens, i + 2).filter(|&e| is(tokens.get(e), &TokenKind::Newline)) {
+                out.extend([t.clone(), tok(TokenKind::Eq, line), tok(TokenKind::LBrace, line)]);
+                let fields: [(&str, Vec<Token>); 6] = [
+                    ("__py_gen", vec![tok(TokenKind::Kw(Keyword::True), line)]),
+                    ("make", {
+                        let mut v = vec![name("lambda", line), tok(TokenKind::Colon, line)];
+                        v.extend(tokens[i + 2..e].iter().cloned());
+                        v
+                    }),
+                    ("items", vec![tok(TokenKind::LBracket, line), tok(TokenKind::RBracket, line)]),
+                    ("at", vec![tok(TokenKind::Int(0), line)]),
+                    ("budget", vec![tok(TokenKind::Int(0), line)]),
+                    ("done", vec![tok(TokenKind::Kw(Keyword::False), line)]),
+                ];
+                for (n, (key, value)) in fields.into_iter().enumerate() {
+                    if n > 0 {
+                        out.push(tok(TokenKind::Comma, line));
+                    }
+                    out.extend([text(key, line), tok(TokenKind::Colon, line)]);
+                    out.extend(value);
+                }
+                out.push(tok(TokenKind::RBrace, line));
+                i = e;
+                continue;
+            }
+        }
+        // `for target in name:` over such a name: its values one by one, by `next`.
+        if matches!(t.kind, TokenKind::Kw(Keyword::For)) && starts_line(&tokens, i) {
+            let in_at = (i + 1..line_end(&tokens, i)).find(|&k| ident(tokens.get(k)) == Some("in"));
+            if let Some(in_at) = in_at.filter(|&k| {
+                is_held(tokens.get(k + 1))
+                    && is(tokens.get(k + 2), &TokenKind::Colon)
+                    && is(tokens.get(k + 3), &TokenKind::Newline)
+                    && is(tokens.get(k + 4), &TokenKind::Indent)
+            }) {
+                count += 1;
+                let (got, end_mark) = (format!("__py_g{count}_got"), format!("__py_g{count}_end"));
+                let nl = || tok(TokenKind::Newline, line);
+                out.extend([
+                    name(&end_mark, line),
+                    tok(TokenKind::Eq, line),
+                    tok(TokenKind::LBracket, line),
+                    tok(TokenKind::RBracket, line),
+                    nl(),
+                    tok(TokenKind::Kw(Keyword::While), line),
+                    tok(TokenKind::Kw(Keyword::True), line),
+                    tok(TokenKind::Colon, line),
+                    nl(),
+                    tok(TokenKind::Indent, line),
+                    name(&got, line),
+                    tok(TokenKind::Eq, line),
+                    name(GEN_NEXT, line),
+                    tok(TokenKind::LParen, line),
+                    tokens[in_at + 1].clone(),
+                    tok(TokenKind::Comma, line),
+                    name(&end_mark, line),
+                    tok(TokenKind::Comma, line),
+                    tok(TokenKind::Kw(Keyword::True), line),
+                    tok(TokenKind::RParen, line),
+                    nl(),
+                    tok(TokenKind::Kw(Keyword::If), line),
+                    name(&got, line),
+                    name("is", line),
+                    name(&end_mark, line),
+                    tok(TokenKind::Colon, line),
+                    name("break", line),
+                    nl(),
+                ]);
+                out.extend(tokens[i + 1..in_at].iter().cloned());
+                out.extend([tok(TokenKind::Eq, line), name(&got, line), nl()]);
+                // The block as it was, without its own `Indent`: it stands in the `while`.
+                i = in_at + 5;
+                continue;
+            }
+        }
+        // `next(name)` and `next(name, default)` of such a name.
+        if ident(Some(t)) == Some("next")
+            && is(tokens.get(i + 1), &TokenKind::LParen)
+            && is_held(tokens.get(i + 2))
+        {
+            if let Some(all) = call_end(&tokens, i) {
+                let default = is(tokens.get(i + 3), &TokenKind::Comma)
+                    .then(|| tokens[i + 4..all - 1].to_vec());
+                if is(tokens.get(i + 3), &TokenKind::RParen) || default.is_some() {
+                    out.extend(gen_next(tokens[i + 2].clone(), default, line));
+                    i = all;
+                    continue;
+                }
+            }
+        }
+        // `islice(name, stop)` and `islice(name, start, stop)` of such a name.
+        if matches!(ident(Some(t)), Some("islice" | "__pl_itertools_islice"))
+            && is(tokens.get(i + 1), &TokenKind::LParen)
+            && is_held(tokens.get(i + 2))
+            && is(tokens.get(i + 3), &TokenKind::Comma)
+        {
+            if let Some(all) = call_end(&tokens, i) {
+                let rest = &tokens[i + 4..all - 1];
+                let comma = rest.iter().position(|t| matches!(t.kind, TokenKind::Comma));
+                let (start, stop) = match comma {
+                    Some(c) => (rest[..c].to_vec(), rest[c + 1..].to_vec()),
+                    None => (Vec::new(), rest.to_vec()),
+                };
+                if !stop.is_empty() && !stop.iter().any(|t| matches!(t.kind, TokenKind::Comma)) {
+                    // `[next(name) for __py_k in range(stop)][start:]`
+                    out.extend([tok(TokenKind::LBracket, line)]);
+                    out.extend(gen_next(tokens[i + 2].clone(), None, line));
+                    out.extend([
+                        tok(TokenKind::Kw(Keyword::For), line),
+                        name("__py_k", line),
+                        name("in", line),
+                        name("range", line),
+                        tok(TokenKind::LParen, line),
+                    ]);
+                    out.extend(stop);
+                    out.extend([tok(TokenKind::RParen, line), tok(TokenKind::RBracket, line)]);
+                    if !start.is_empty() {
+                        out.push(tok(TokenKind::LBracket, line));
+                        out.extend(start);
+                        out.extend([tok(TokenKind::Colon, line), tok(TokenKind::RBracket, line)]);
+                    }
+                    i = all;
+                    continue;
+                }
+            }
+        }
+        // `islice(g(..), stop)`, `islice(g(..), start, stop[, step])`.
+        let slicer = matches!(ident(Some(t)), Some("islice" | "__pl_itertools_islice"));
+        if slicer && is(tokens.get(i + 1), &TokenKind::LParen) && is_endless(tokens.get(i + 2)) {
+            if let (Some(gend), Some(all)) = (call_end(&tokens, i + 2), call_end(&tokens, i)) {
+                // The arguments after the generator, split at their top-level commas.
+                let mut args: Vec<Vec<Token>> = Vec::new();
+                let mut depth = 0usize;
+                for t in &tokens[gend..all - 1] {
+                    match t.kind {
+                        TokenKind::Comma if depth == 0 => {
+                            args.push(Vec::new());
+                            continue;
+                        }
+                        TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                        _ => {}
+                    }
+                    if let Some(last) = args.last_mut() {
+                        last.push(t.clone());
+                    }
+                }
+                let stop = match args.len() {
+                    1 => Some(args[0].clone()),
+                    2 | 3 => Some(args[1].clone()),
+                    _ => None,
+                };
+                if let Some(stop) = stop.filter(|s| !s.is_empty() && ident(s.first()) != Some("None")) {
+                    out.extend(tokens[i..i + 2].iter().cloned());
+                    let mut budget = vec![tok(TokenKind::LParen, line)];
+                    budget.extend(stop);
+                    budget.push(tok(TokenKind::RParen, line));
+                    out.extend(asked(budget, &tokens[i + 2..gend], line));
+                    out.extend(tokens[gend..all].iter().cloned());
+                    i = all;
+                    continue;
+                }
+            }
+        }
+        // `zip(xs, g(..))`: as many values as the other lists have, when they are plain
+        // names, texts, lists or `range(..)` and `len(..)` of them, worked out twice.
+        if ident(Some(t)) == Some("zip") && is(tokens.get(i + 1), &TokenKind::LParen) {
+            if let Some(all) = call_end(&tokens, i) {
+                let mut args: Vec<(usize, usize)> = Vec::new();
+                let mut depth = 0usize;
+                let mut from = i + 2;
+                for (k, arg) in tokens.iter().enumerate().take(all - 1).skip(i + 2) {
+                    match arg.kind {
+                        TokenKind::Comma if depth == 0 => {
+                            args.push((from, k));
+                            from = k + 1;
+                        }
+                        TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                        _ => {}
+                    }
+                }
+                args.push((from, all - 1));
+                let endless_arg = |&(a, b): &(usize, usize)| {
+                    is_endless(tokens.get(a)) && call_end(&tokens, a) == Some(b)
+                };
+                let plain = |&(a, b): &(usize, usize)| {
+                    let part = &tokens[a..b];
+                    part.iter().all(|t| match &t.kind {
+                        TokenKind::Ident(w) => !endless.contains(w),
+                        TokenKind::Int(_) | TokenKind::Str(_) | TokenKind::Comma => true,
+                        TokenKind::LParen | TokenKind::RParen => true,
+                        TokenKind::LBracket | TokenKind::RBracket => true,
+                        TokenKind::Plus | TokenKind::Minus | TokenKind::Dot => true,
+                        TokenKind::Colon => true,
+                        _ => false,
+                    }) && !part.windows(2).any(|w| {
+                        ident(Some(&w[0])).is_some_and(|n| !matches!(n, "range" | "len"))
+                            && is(Some(&w[1]), &TokenKind::LParen)
+                    })
+                };
+                let gens = args.iter().filter(|a| endless_arg(a)).count();
+                let others: Vec<&(usize, usize)> = args.iter().filter(|a| !endless_arg(a)).collect();
+                if gens >= 1 && !others.is_empty() && others.iter().all(|a| plain(a)) {
+                    // `len(a)`, or `min(len(a), len(b))` of the others.
+                    let mut budget = Vec::new();
+                    if others.len() > 1 {
+                        budget.extend([name("min", line), tok(TokenKind::LParen, line)]);
+                    }
+                    for (n, (a, b)) in others.iter().enumerate() {
+                        if n > 0 {
+                            budget.push(tok(TokenKind::Comma, line));
+                        }
+                        budget.extend([name("len", line), tok(TokenKind::LParen, line)]);
+                        budget.extend(tokens[*a..*b].iter().cloned());
+                        budget.push(tok(TokenKind::RParen, line));
+                    }
+                    if others.len() > 1 {
+                        budget.push(tok(TokenKind::RParen, line));
+                    }
+                    out.extend([name("zip", line), tok(TokenKind::LParen, line)]);
+                    for (n, arg) in args.iter().enumerate() {
+                        if n > 0 {
+                            out.push(tok(TokenKind::Comma, line));
+                        }
+                        if endless_arg(arg) {
+                            out.extend(asked(budget.clone(), &tokens[arg.0..arg.1], line));
+                        } else {
+                            out.extend(tokens[arg.0..arg.1].iter().cloned());
+                        }
+                    }
+                    out.push(tok(TokenKind::RParen, line));
+                    i = all;
+                    continue;
+                }
+            }
+        }
+        // `next(g(..))`: its first value.
+        if ident(Some(t)) == Some("next")
+            && is(tokens.get(i + 1), &TokenKind::LParen)
+            && is_endless(tokens.get(i + 2))
+        {
+            if let Some(gend) = call_end(&tokens, i + 2) {
+                if is(tokens.get(gend), &TokenKind::RParen) {
+                    out.extend(asked(vec![tok(TokenKind::Int(1), line)], &tokens[i + 2..gend], line));
+                    out.extend([
+                        tok(TokenKind::LBracket, line),
+                        tok(TokenKind::Int(0), line),
+                        tok(TokenKind::RBracket, line),
+                    ]);
+                    i = gend + 1;
+                    continue;
+                }
+            }
+        }
+        // `for target in g(..):` and its block.
+        if matches!(t.kind, TokenKind::Kw(Keyword::For)) && starts_line(&tokens, i) {
+            let in_at = (i + 1..line_end(&tokens, i))
+                .find(|&k| ident(tokens.get(k)) == Some("in"));
+            // `g(..)`, or `enumerate(g(..))` and `enumerate(g(..), start)`: where the call
+            // starts and ends, the `:` of the line, and the start of the count.
+            let walked = in_at.and_then(|k| {
+                if is_endless(tokens.get(k + 1)) {
+                    let gend = call_end(&tokens, k + 1)?;
+                    return Some((k + 1, gend, gend, None));
+                }
+                if ident(tokens.get(k + 1)) == Some("enumerate")
+                    && is(tokens.get(k + 2), &TokenKind::LParen)
+                    && is_endless(tokens.get(k + 3))
+                {
+                    let gend = call_end(&tokens, k + 3)?;
+                    let eend = call_end(&tokens, k + 1)?;
+                    let from: Vec<Token> = if is(tokens.get(gend), &TokenKind::Comma) {
+                        tokens[gend + 1..eend - 1].to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    return Some((k + 3, gend, eend, Some(from)));
+                }
+                None
+            });
+            if let (Some(in_at), Some((gstart, gend, colon, counted))) = (in_at, walked) {
+                if is(tokens.get(colon), &TokenKind::Colon)
+                    && is(tokens.get(colon + 1), &TokenKind::Newline)
+                    && is(tokens.get(colon + 2), &TokenKind::Indent)
+                {
+                    count += 1;
+                    let v = |what: &str| format!("__py_g{count}_{what}");
+                    let (at, budget, stop, part) = (v("at"), v("budget"), v("stop"), v("part"));
+                    let nl = || tok(TokenKind::Newline, line);
+                    let set = |var: &str, value: Vec<Token>| {
+                        let mut s = vec![name(var, line), tok(TokenKind::Eq, line)];
+                        s.extend(value);
+                        s.push(tok(TokenKind::Newline, line));
+                        s
+                    };
+                    out.extend(set(&at, vec![tok(TokenKind::Int(0), line)]));
+                    out.extend(set(&budget, vec![tok(TokenKind::Int(16), line)]));
+                    out.extend(set(&stop, vec![tok(TokenKind::Kw(Keyword::False), line)]));
+                    out.extend([
+                        tok(TokenKind::Kw(Keyword::While), line),
+                        tok(TokenKind::Kw(Keyword::Not), line),
+                        name(&stop, line),
+                        tok(TokenKind::Colon, line),
+                        nl(),
+                        tok(TokenKind::Indent, line),
+                    ]);
+                    let call = vec![name(&budget, line)];
+                    out.extend(set(&part, asked(call, &tokens[gstart..gend], line)));
+                    out.extend(set(
+                        &stop,
+                        vec![
+                            name("len", line),
+                            tok(TokenKind::LParen, line),
+                            name(&part, line),
+                            tok(TokenKind::RParen, line),
+                            tok(TokenKind::Lt, line),
+                            name(&budget, line),
+                        ],
+                    ));
+                    out.extend(set(
+                        &budget,
+                        vec![name(&budget, line), tok(TokenKind::Star, line), tok(TokenKind::Int(2), line)],
+                    ));
+                    // `for target in part[at:]:`, or `in enumerate(part[at:], first):` with
+                    // the count of the first value worked out before the loop.
+                    let first = v("first");
+                    if let Some(from) = &counted {
+                        let mut start = vec![name(&at, line)];
+                        if !from.is_empty() {
+                            start.extend([tok(TokenKind::Plus, line), tok(TokenKind::LParen, line)]);
+                            start.extend(from.iter().cloned());
+                            start.push(tok(TokenKind::RParen, line));
+                        }
+                        out.extend(set(&first, start));
+                    }
+                    out.extend(tokens[i..=in_at].iter().cloned());
+                    let rest = [
+                        name(&part, line),
+                        tok(TokenKind::LBracket, line),
+                        name(&at, line),
+                        tok(TokenKind::Colon, line),
+                        tok(TokenKind::RBracket, line),
+                    ];
+                    match &counted {
+                        None => out.extend(rest),
+                        Some(_) => {
+                            out.extend([name("enumerate", line), tok(TokenKind::LParen, line)]);
+                            out.extend(rest);
+                            out.extend([tok(TokenKind::Comma, line), name(&first, line)]);
+                            out.push(tok(TokenKind::RParen, line));
+                        }
+                    }
+                    out.extend([
+                        tok(TokenKind::Colon, line),
+                        nl(),
+                        tok(TokenKind::Indent, line),
+                        name(&at, line),
+                        tok(TokenKind::PlusEq, line),
+                        tok(TokenKind::Int(1), line),
+                        nl(),
+                    ]);
+                    // The block, its own `break`s also ending the parts.
+                    let end = block_end(&tokens, i);
+                    let mut k = colon + 3;
+                    while k < end {
+                        let b = &tokens[k];
+                        let inner = starts_line(&tokens, k)
+                            && matches!(b.kind, TokenKind::Kw(Keyword::For | Keyword::While));
+                        if inner {
+                            let e = block_end(&tokens, k).min(end);
+                            out.extend(tokens[k..e].iter().cloned());
+                            k = e;
+                            continue;
+                        }
+                        if matches!(&b.kind, TokenKind::Ident(w) if w == "break") {
+                            out.extend([
+                                name(&stop, b.line),
+                                tok(TokenKind::Eq, b.line),
+                                tok(TokenKind::Kw(Keyword::True), b.line),
+                                tok(TokenKind::Semicolon, b.line),
+                            ]);
+                        }
+                        out.push(b.clone());
+                        k += 1;
+                    }
+                    // The block's own end closes the `for`; one more closes the `while`.
+                    out.push(tok(TokenKind::Dedent, line));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        out.push(t.clone());
+        i += 1;
+    }
+    if !held.is_empty() {
+        // The library's step of a kept generator, before the end of the file.
+        if let Ok(piece) = library(BTreeSet::from([GEN_NEXT.to_string()])) {
+            let end = out
+                .iter()
+                .rposition(|t| matches!(t.kind, TokenKind::Eof))
+                .unwrap_or(out.len());
+            let tail = out.split_off(end);
+            if out
+                .last()
+                .is_some_and(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Dedent))
+            {
+                out.push(tok(TokenKind::Newline, 0));
+            }
+            out.extend(piece);
+            out.extend(tail);
+        }
+    }
+    out
 }
 
 /// Where the block of the line at `at` ends.
