@@ -34,6 +34,17 @@ ahsare resume job.py      # the mended program goes on: commands that finished d
 
 `ahsare resume py - <<'EOF'` takes the mended text as well. A last command that failed is tried again.
 
+## A result that is wrong
+
+Ask before you add `print` lines:
+
+```text
+ahsare why report.py                 # the lines, values and conditions behind the last line of output
+ahsare why --of "total" report.py    # behind the line that holds this text; after an error, behind the error
+```
+
+It touches no file.
+
 ## Changing files without fear
 
 ```text

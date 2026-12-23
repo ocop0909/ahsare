@@ -98,3 +98,23 @@ thread_local! {
 pub fn set_run_ends_process(on: bool) {
     RUN_ENDS_PROCESS.with(|c| c.set(on));
 }
+
+/// Runs a program and tells where the line of its output that holds `about`, or the error it
+/// stopped with, came from (docs/DESIGN_V73.md): the run, and the answer or why there is none. `all`: not only
+/// what is nearest.
+pub fn run_and_ask(
+    source: &str,
+    about: Option<&str>,
+    all: bool,
+) -> (ProgramRun, Result<String, String>) {
+    crate::why::begin();
+    let run = run_source(source);
+    let ended = run.error.is_some() || run.exit_status.unwrap_or(0) != 0;
+    let about = match about {
+        None if ended => crate::About::Error,
+        text => crate::About::Text(text.unwrap_or("")),
+    };
+    let answer = crate::why::answer(about, source, &run.stdout, all);
+    crate::why::end();
+    (run, answer)
+}
