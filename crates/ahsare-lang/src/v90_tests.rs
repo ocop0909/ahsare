@@ -41,3 +41,22 @@ fn taking_all_of_one_is_an_error_not_a_hang() {
     let error = format!("{:?}", r.error);
     assert!(error.contains("never ends"), "{error}");
 }
+
+const KEPT: &str = "from itertools import count, islice\ndef fib():\n    a, b = 0, 1\n    while True:\n        yield a\n        a, b = b, a + b\ngen = fib()\nprint(next(gen), next(gen), next(gen))\nfor _ in range(3):\n    print(next(gen), end=\" \")\nprint()\nprint(list(islice(gen, 4)))\nfor x in gen:\n    if x > 1000:\n        break\n    print(x, end=\" \")\nprint()\nprint(next(gen))\nids = count(100)\nprint(next(ids), next(ids))\nc = count(1, 2)\npairs = []\nfor v in c:\n    if v > 9:\n        break\n    pairs.append(v)\nprint(pairs, next(c))\n";
+
+#[test]
+fn a_generator_kept_in_a_name_goes_on_where_it_stopped() {
+    let out = crate::run_source(&python(KEPT)).stdout;
+    assert_eq!(
+        out,
+        [
+            "0 1 1",
+            "2 3 5 ",
+            "[8, 13, 21, 34]",
+            "55 89 144 233 377 610 987 ",
+            "2584",
+            "100 101",
+            "[1, 3, 5, 7, 9] 13",
+        ]
+    );
+}

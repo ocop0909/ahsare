@@ -920,6 +920,23 @@ def __pl_itertools_groupby(iterable, key=None):
         out.append(tuple([last, group]))
     return out
 
+def __pl_gen_next(it, default, has_default):
+    if it["at"] >= len(it["items"]) and not it["done"]:
+        budget = max(16, it["budget"] * 2)
+        __py_setgenb(budget)
+        make = it["make"]
+        items = make()
+        it["done"] = len(items) < budget
+        it["budget"] = budget
+        it["items"] = items
+    if it["at"] < len(it["items"]):
+        v = it["items"][it["at"]]
+        it["at"] += 1
+        return v
+    if has_default:
+        return default
+    raise StopIteration
+
 def __pl_itertools_count(start=0, step=1):
     n = start
     while True:
