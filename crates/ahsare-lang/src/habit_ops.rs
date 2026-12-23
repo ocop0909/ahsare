@@ -90,6 +90,32 @@ fn take(e: &mut Expr, line: usize) -> Expr {
     std::mem::replace(e, Expr::UnitLit(line))
 }
 
+/// Stands for the default of a parameter in the text of a function, before its place and
+/// the name of the method.
+const DEFAULT: &str = "__py_default_";
+
+/// Puts the defaults of the methods where [`cases`] left their marks.
+fn defaults(program: &mut Program, classes: &Classes, first: usize) {
+    for f in program.functions.iter_mut().skip(first) {
+        crate::desugar::walk_stmts(&mut f.body, &mut |e| {
+            let Expr::Var(name, _) = e else { return };
+            let Some((at, function)) = name
+                .strip_prefix(DEFAULT)
+                .and_then(|r| r.split_once('_'))
+            else {
+                return;
+            };
+            let given = classes
+                .methods
+                .values()
+                .flatten()
+                .find(|m| m.function == function)
+                .and_then(|m| m.sig.defaults.get(at.parse::<usize>().ok()?).cloned());
+            *e = given.flatten().unwrap_or(Expr::UnitLit(0));
+        });
+    }
+}
+
 /// The lines that hand a value of each class to its method.
 fn cases(classes: &Classes, method: &str, value: &str, args: &str, argc: usize) -> String {
     let mut out = String::new();
@@ -97,6 +123,11 @@ fn cases(classes: &Classes, method: &str, value: &str, args: &str, argc: usize) 
         // A method with more parameters than the operator gives is called with fewer.
         if m.sig.params.len() < argc {
             continue;
+        }
+        // What the operator does not give is the method's own default.
+        let mut args = args.to_string();
+        for at in argc..m.sig.params.len() {
+            let _ = write!(args, ", {DEFAULT}{at}_{}", m.function);
         }
         let _ = writeln!(
             out,
@@ -732,7 +763,10 @@ pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), 
             "fn __py_o_sum(xs, start):\n    t = start\n    for x in xs:\n        t = __py_o_add(t, x)\n    return t\n",
         );
     }
-    add(program, &text)
+    let first = program.functions.len();
+    add(program, &text)?;
+    defaults(program, classes, first);
+    Ok(())
 }
 
 /// `__py_reprd(v)`: a value as Python's `repr` shows it, objects by their own `__repr__`.

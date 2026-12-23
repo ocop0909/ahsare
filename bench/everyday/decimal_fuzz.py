@@ -12,7 +12,7 @@ kept={}
 def lib(w,a):
     if w=='keep': kept[a[0]]=a[1]
     else: return kept[a[0]]['value'] if a[0] in kept else a[0]
-g={'type':ty,'py_lib':lib,'InvalidOperation':decimal.InvalidOperation,'DivisionByZero':decimal.DivisionByZero}
+g={'type':ty,'py_lib':lib,'__py_what':lambda o:rt(o).__name__,'InvalidOperation':decimal.InvalidOperation,'DivisionByZero':decimal.DivisionByZero}
 exec(src,g); L=g['pl_decimal_Decimal']; D=decimal.Decimal
 modes=[m for m in dir(decimal) if m.startswith('ROUND_')]
 r=random.Random(int(sys.argv[1])); bad={}; tried=0

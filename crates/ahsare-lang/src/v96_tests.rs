@@ -123,3 +123,36 @@ print([y for x in [None, 2, 3] if x and (x > 2 or (z := x) == 2) and (y := x * 2
         ]
     );
 }
+
+#[test]
+fn a_default_is_worked_out_where_the_function_stands() {
+    let src = r#"import os
+LIMIT = 5
+def f(x, n=LIMIT, m=2 * 3):
+    return x + n + m
+LIMIT = 9
+print(f(1), f(1, 1), f(1, m=0))
+def here(x, d=os.getcwd()):
+    return d == os.getcwd()
+print(here(1))
+def calls():
+    print('once')
+    return 7
+def g(a=calls()):
+    return a
+print(g(), g(), g(1))
+def outer(b):
+    def inner(x, n=b + 1):
+        return x + n
+    return inner(1) + inner(1, 1)
+print(outer(4), outer(10))
+class C:
+    def h(self, n=LIMIT * 2):
+        return n
+print(C().h(), C().h(3))
+"#;
+    assert_eq!(
+        python(src),
+        ["12 8 6", "True", "once", "7 7 1", "8 14", "18 3"]
+    );
+}

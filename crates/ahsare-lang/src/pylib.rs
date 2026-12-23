@@ -341,7 +341,8 @@ impl Imports {
             };
             let next = tokens.get(i + 1).map(|t| &t.kind);
             // `date=..`: a named argument, or the program's own variable of that name.
-            if matches!(next, Some(TokenKind::Eq)) {
+            let typed = i > 0 && matches!(tokens[i - 1].kind, TokenKind::Colon | TokenKind::Arrow);
+            if matches!(next, Some(TokenKind::Eq)) && !typed {
                 out.push(t.clone());
                 i += 1;
                 continue;

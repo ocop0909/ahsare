@@ -200,6 +200,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         python,
         kinds: false,
         walrus: Vec::new(),
+        kept: Vec::new(),
         handlers: Vec::new(),
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
@@ -233,6 +234,7 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         python: false,
         kinds: false,
         walrus: Vec::new(),
+        kept: Vec::new(),
         handlers: Vec::new(),
         plain_words: Vec::new(),
         examples: Vec::new(),
@@ -288,6 +290,9 @@ struct Parser<'a> {
     kinds: bool,
     /// `(name := value)` read since the last statement: given before what they stand in.
     walrus: Vec<Given>,
+    /// `def f(x, now=time.time())`: the lines that work out such a default, once, where the
+    /// function stands.
+    kept: Vec<Stmt>,
     /// The handlers being read that name kinds: the name each binds and the hidden name that
     /// holds the whole error, so that `raise` and `raise e` raise it again.
     handlers: Vec<(Option<String>, String)>,
@@ -709,6 +714,7 @@ impl<'a> Parser<'a> {
                     });
                 }
             }
+            top_stmts.append(&mut self.kept);
             self.skip_newlines();
         }
 
@@ -1090,8 +1096,19 @@ impl<'a> Parser<'a> {
             // `fn f(a, b = 2)`: a call that leaves `b` out passes the default.
             if matches!(self.peek_kind(), TokenKind::Eq) {
                 self.advance();
-                let value = self.parse_expr()?;
-                if !crate::habit_calls::is_plain_default(&value) {
+                let mut value = self.parse_expr()?;
+                if self.python && !crate::habit_calls::is_plain_default(&value) {
+                    self.hidden += 1;
+                    let name = format!("__py_kept_d{}", self.hidden);
+                    let given = self.walrus_stmts(p_line);
+                    self.kept.extend(given);
+                    self.kept.push(Stmt::Assign {
+                        name: name.clone(),
+                        value,
+                        line: p_line,
+                    });
+                    value = Expr::Var(name, p_line);
+                } else if !crate::habit_calls::is_plain_default(&value) {
                     return Err(LangError::ParseError {
                         line: p_line,
                         msg: format!(
@@ -2022,7 +2039,7 @@ impl<'a> Parser<'a> {
             outer_line: self.fn_line,
             decl,
         });
-        Ok(Vec::new())
+        Ok(std::mem::take(&mut self.kept))
     }
 
     fn at_decorator(&self) -> bool {
@@ -5923,6 +5940,7 @@ impl<'a> Parser<'a> {
                         python: false,
                         kinds: false,
                         walrus: Vec::new(),
+                        kept: Vec::new(),
                         handlers: Vec::new(),
                         plain_words: Vec::new(),
                         examples: Vec::new(),
@@ -6024,6 +6042,7 @@ impl<'a> Parser<'a> {
             python: false,
             kinds: false,
             walrus: Vec::new(),
+            kept: Vec::new(),
             handlers: Vec::new(),
             plain_words: Vec::new(),
             examples: Vec::new(),

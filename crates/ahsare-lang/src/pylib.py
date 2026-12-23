@@ -2515,7 +2515,7 @@ def __pl_decimal_other(o, sign, turned=False):
         return o
     if type(o) == "Int" or type(o) == "Bool":
         return __pl_decimal_make(int(o), 0)
-    kind = type(o).__name__
+    kind = __py_what(o)
     if sign in "< <= > >=":
         raise TypeError("'" + sign + "' not supported between instances of 'decimal.Decimal' and '" + kind + "'")
     if turned:
@@ -2781,7 +2781,7 @@ class __pl_decimal_Decimal:
         elif isinstance(value, __pl_decimal_Decimal):
             got = [value.n, value.e, value.minus]
         else:
-            raise TypeError("conversion from " + type(value).__name__ + " to Decimal is not supported")
+            raise TypeError("conversion from " + __py_what(value) + " to Decimal is not supported")
         n = got[0]
         e = got[1]
         self.n = n
