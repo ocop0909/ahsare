@@ -5018,6 +5018,12 @@ impl<'a> Parser<'a> {
                 // `a < b < c` is `a < b and b < c`. The middle value is written once but
                 // read twice, so it must be a value that costs nothing to read again.
                 if !is_plain_value(&middle) {
+                    if self.python {
+                        if let Ok(whole) = chain_once(left, op, right, line) {
+                            left = whole;
+                            continue;
+                        }
+                    }
                     return Err(LangError::ParseError {
                         line,
                         msg: "The middle of a chained comparison (`a < b < c`) is read twice: \
@@ -5343,6 +5349,13 @@ impl<'a> Parser<'a> {
         while matches!(self.peek_kind(), TokenKind::Comma) {
             self.advance();
             names.push(self.expect_ident("loop variable")?);
+        }
+        // `for _, _, files in os.walk(d)`: the last of one name is the one that is kept, as in
+        // Python; the others get names nothing can read.
+        for i in 0..names.len() {
+            if (self.python || names[i] == "_") && names[i + 1..].contains(&names[i]) {
+                names[i] = format!("__pl_skip{i}");
+            }
         }
         let mut seen = std::collections::HashSet::new();
         for name in &names {
@@ -5971,6 +5984,57 @@ fn is_plain_value(expr: &Expr) -> bool {
         Expr::FieldAccess { target, .. } => is_plain_value(target),
         _ => false,
     }
+}
+
+/// `a < f(x) < c`, where `first` is `a < f(x)`: `[lo < mid and mid < c for lo, mid in
+/// [[a, f(x)]]][0]`. Each value is worked out once, from left to right, and `c` only if the
+/// first comparison holds. Gives `first` back when it is not such a comparison (the third
+/// link of a chain whose second one was built here).
+fn chain_once(first: Expr, op: BinOp, right: Expr, line: usize) -> Result<Expr, Expr> {
+    const LOW: &str = "__pl_low";
+    const MID: &str = "__pl_mid";
+    let ordered = |op: &BinOp| {
+        matches!(
+            op,
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
+        )
+    };
+    let (low, first_op, middle) = match first {
+        Expr::Binary {
+            op,
+            left,
+            right,
+            line: _,
+        } if ordered(&op) => (*left, op, *right),
+        other => return Err(other),
+    };
+    let name = |n: &str| Box::new(Expr::Var(n.to_string(), line));
+    let compare = |op, left, right| {
+        Box::new(Expr::Binary {
+            op,
+            left,
+            right,
+            line,
+        })
+    };
+    let item = Expr::Binary {
+        op: BinOp::And,
+        left: compare(first_op, name(LOW), name(MID)),
+        right: compare(op, name(MID), Box::new(right)),
+        line,
+    };
+    let pair = Expr::ListLit(vec![low, middle], line);
+    Ok(Expr::Index {
+        target: Box::new(Expr::ListComp {
+            item: Box::new(item),
+            vars: vec![LOW.to_string(), MID.to_string()],
+            iter: Box::new(Expr::ListLit(vec![pair], line)),
+            cond: None,
+            line,
+        }),
+        index: Box::new(Expr::IntLit(0, line)),
+        line,
+    })
 }
 
 /// One `except` line and its block.
