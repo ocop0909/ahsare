@@ -50,6 +50,7 @@ pub fn print_help() {
     println!("  ahsare apply [N]                         Carry out the last plan (or plan N), if the files are still as they were");
     println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
     println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");
+    println!("  ahsare why [--of <text>] [--all] [--commands] <file | -c \"..\" | - | py ..>\n                                           Where the last line of output (or the one that holds the text), or the\n                                           error, came from: the lines and values that led to it; touches no file");
     println!("  ahsare atomic <file | -c \"..\" | - | py ..>\n                                           Run a program; if it fails, its changes to files are taken back");
     println!("  ahsare history [N | clear]               The runs that changed files, newest first (AHSARE_UNDO=0: keep none)");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");

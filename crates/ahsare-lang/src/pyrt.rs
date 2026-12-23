@@ -58,6 +58,8 @@ pub(crate) const TUPLE_FN: &str = "__py_tuple";
 pub(crate) const WHAT_FN: &str = "__py_what";
 /// `__py_mark(m, kind)`: the map `m` as a `frozenset` or a `Counter`.
 pub(crate) const MARK_FN: &str = "__py_mark";
+/// A note of `ahsare why` (`why.rs`): the place, and a value.
+pub(crate) const WHY_FN: &str = "__py_why";
 /// Python's `re` (docs/DESIGN_V34.md), in `pyre.rs`.
 pub(crate) const RX_FIND: &str = "__py_rx_find";
 pub(crate) const RX_FINDALL: &str = "__py_rx_findall";
@@ -144,7 +146,8 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN => 0,
-        APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN => 2,
+        APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN
+        | WHY_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -371,6 +374,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             ))),
         },
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
+        WHY_FN => Ok(crate::why::take(args, logs.len())),
         WHAT_FN => Ok(Value::Str(crate::Text::from(kind_name(&args[0])))),
         TUPLE_FN => Ok(match &args[0] {
             Value::List(l) => Value::List(l.clone().into_tuple(true)),

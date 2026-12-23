@@ -70,6 +70,7 @@ mod vm;
 mod vmjit;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_cg;
+mod why;
 
 /// The one-page language reference `ahsare guide` prints (docs/QUICK_REFERENCE.md). Its
 /// program is run by the test suite and prints what the page says.
@@ -119,7 +120,7 @@ pub use modules::{
 };
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
 pub use pyrt::{program_args_now, set_program_args, set_program_stdin};
-pub use run::{run_source, set_run_ends_process, ProgramRun};
+pub use run::{run_and_ask, run_source, set_run_ends_process, ProgramRun};
 pub use text::Text;
 pub use tools::{
     set_file_access, set_tool_host, tool_call_sites, ArgKind, ToolCallSite, ToolError, ToolHost,
@@ -127,6 +128,7 @@ pub use tools::{
 pub use tracer::{trace_source, TraceEvent, TraceReport};
 pub use ui::UiNode;
 pub use value::{List, ListView, Record, Value};
+pub use why::About;
 
 #[cfg(test)]
 mod aot_dyn_tests;
@@ -239,8 +241,10 @@ mod v69_tests;
 #[cfg(test)]
 mod v71_tests;
 #[cfg(test)]
-mod v75_tests;
+mod v73_tests;
 #[cfg(test)]
 mod v74_tests;
+#[cfg(test)]
+mod v75_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_tests;
