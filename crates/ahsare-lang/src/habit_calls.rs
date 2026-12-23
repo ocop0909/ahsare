@@ -302,6 +302,8 @@ fn __py_known(word, table):
             return true
         if n > 9 and word[n - 9..n] == "Exception":
             return true
+    if word == "InvalidOperation" or word == "DivisionByZero":
+        return true
     for pair in table.split(","):
         if pair.split(">")[0] == word:
             return true
@@ -332,7 +334,7 @@ fn __py_kind(err, table):
         return "ValueError"
     if t == "`min` of an empty list" or t == "`max` of an empty list" or t == "`.remove()`: value not found in list":
         return "ValueError"
-    if t.contains("has no method") or t.contains("has no field"):
+    if t.contains("has no method") or t.contains("has no field") or __py_no_name(t) != "":
         return "AttributeError"
     if t.contains("unknown symbol") or t.contains("Unknown function"):
         return "NameError"
@@ -353,7 +355,9 @@ fn __py_parent(kind, table):
             return two[1]
     if kind == "KeyError" or kind == "IndexError":
         return "LookupError"
-    if kind == "ZeroDivisionError" or kind == "OverflowError" or kind == "FloatingPointError":
+    if kind == "DivisionByZero":
+        return "ZeroDivisionError"
+    if kind == "InvalidOperation" or kind == "ZeroDivisionError" or kind == "OverflowError" or kind == "FloatingPointError":
         return "ArithmeticError"
     if kind == "FileNotFoundError" or kind == "PermissionError" or kind == "FileExistsError" or kind == "IsADirectoryError" or kind == "NotADirectoryError" or kind == "TimeoutError" or kind == "ConnectionError":
         return "OSError"
@@ -383,6 +387,30 @@ fn __py_caught(err, kinds, table):
         kind = __py_parent(kind, table)
         steps += 1
     return false
+
+fn __py_no_name(t):
+    names = {"Int": "int", "Float": "float", "String": "str", "Str": "str", "Bool": "bool", "List": "list", "Map": "dict", "Unit": "NoneType"}
+    kind = ""
+    if t.starts_with("Type ") and t.contains(" has no method `."):
+        kind = t.split(" ")[1]
+    elif t.starts_with("String has no method `") or t.starts_with("List has no method `") or t.starts_with("Map has no method `"):
+        kind = t.split(" ")[0]
+    elif t.starts_with("Method `.") and t.contains("()` needs a List, found "):
+        kind = t.split("found ")[1]
+    elif t.starts_with("`.write()` needs a file") and t.contains("found "):
+        kind = t.split("found ")[1].replace("a Map", "Map")
+    elif t.starts_with("Cannot access field `") and t.contains("` on "):
+        kind = t.split("` on ")[1]
+    if kind == "":
+        return ""
+    if kind in names:
+        kind = names[kind]
+    name = t.split("`")[1]
+    if name.starts_with("."):
+        name = name.slice(1, name.len - 2)
+    if name == "trim":
+        name = "strip"
+    return "'" + kind + "' object has no attribute '" + name + "'"
 
 fn __py_message(err, table):
     t = str(err)
@@ -416,8 +444,8 @@ fn __py_message(err, table):
         return "could not convert string to float: '" + t[16..t.len - 10] + "'"
     if t == "Division by zero":
         return "division by zero"
-    if t.starts_with("Cannot access field `") and t.contains("` on "):
-        return "'" + ("NoneType" if t.ends_with("on Unit") else t.split("` on ")[1]) + "' object has no attribute '" + t.split("`")[1] + "'"
+    if __py_no_name(t) != "":
+        return __py_no_name(t)
     if t.starts_with("Cannot apply `") and t.contains("` to ") and t.contains(" and "):
         return __py_op_error(t)
     if t == "Modulo by zero":
@@ -1468,7 +1496,8 @@ impl Rewriter<'_> {
             ("readline", []) => helper("__py_freadline", &[]),
             ("readlines", []) => helper("__py_flines", &[]),
             ("write", [text]) => helper(FWRITE_FN, &[text]),
-            ("close" | "flush", []) => helper("__py_fclose", &[]),
+            ("close", []) => helper("__py_fclose", &[]),
+            ("flush", []) => helper("__py_fflush", &[]),
             // Python's bytes are a kind of their own (docs/DESIGN_V90.md); a program of
             // Ahsare's keeps them as the text they hold (docs/DESIGN_V64.md).
             ("encode" | "decode", _) if self.python => {

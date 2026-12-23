@@ -113,6 +113,162 @@ pub(crate) struct Regex {
     /// What the first character of a match must be, when every match takes one: a search
     /// skips the places where none of these fits.
     first: Option<Vec<Inst>>,
+    /// The pattern as steps that never need to go back, when it is one (see [`linear`]).
+    linear: Option<Vec<Step>>,
+}
+
+/// One character a [`Step`] takes.
+#[derive(Clone, Debug)]
+enum One {
+    Char(char),
+    Any,
+    Class(Box<Class>),
+}
+
+/// A step of a pattern matched in one pass.
+#[derive(Clone, Debug)]
+enum Step {
+    /// `min` to `max` characters `one` takes, as many as there are.
+    Run {
+        one: One,
+        min: u32,
+        max: u32,
+    },
+    /// These characters, in order.
+    Text(Box<[char]>),
+    Save(usize),
+    Assert(Assert),
+}
+
+/// Whether no character is taken by both `a` and `b`.
+fn disjoint(a: &One, b: &One, dotall: bool) -> bool {
+    match (a, b) {
+        (One::Char(x), One::Char(y)) => x != y,
+        (One::Char(x), One::Class(k)) | (One::Class(k), One::Char(x)) => !k.holds(*x, false),
+        (One::Any, One::Char(x)) | (One::Char(x), One::Any) => !dotall && *x == '\n',
+        (One::Class(a), One::Class(b)) => {
+            (a.ascii_only() || b.ascii_only())
+                && a.ascii[0] & b.ascii[0] == 0
+                && a.ascii[1] & b.ascii[1] == 0
+        }
+        _ => false,
+    }
+}
+
+/// The pattern `node` as steps that never go back, when it is one: characters, classes and
+/// greedy loops over one of them, groups and assertions, and every loop followed by what
+/// its own character cannot be. Then the first way the steps find is the only one, and a
+/// match at a place takes one pass over the text. `None` for any other pattern, and with
+/// case ignored.
+fn linear(node: &Node, flags: i64) -> Option<Vec<Step>> {
+    fn flat(node: &Node, out: &mut Vec<Step>) -> Option<()> {
+        let one = |n: &Node| match n {
+            Node::Char(c) => Some(One::Char(*c)),
+            Node::Any => Some(One::Any),
+            Node::Class(k) => Some(One::Class(Box::new(k.clone()))),
+            _ => None,
+        };
+        match node {
+            Node::Char(_) | Node::Any | Node::Class(_) => out.push(Step::Run {
+                one: one(node)?,
+                min: 1,
+                max: 1,
+            }),
+            Node::Assert(a) => out.push(Step::Assert(*a)),
+            Node::Group(g, inner) => {
+                if let Some(g) = g {
+                    out.push(Step::Save(2 * g));
+                }
+                flat(inner, out)?;
+                if let Some(g) = g {
+                    out.push(Step::Save(2 * g + 1));
+                }
+            }
+            Node::Concat(items) => {
+                for item in items {
+                    flat(item, out)?;
+                }
+            }
+            Node::Repeat {
+                node,
+                min,
+                max,
+                greedy,
+            } => {
+                let max = max.unwrap_or(u32::MAX);
+                if !*greedy && *min != max {
+                    return None;
+                }
+                out.push(Step::Run {
+                    one: one(node)?,
+                    min: *min,
+                    max,
+                });
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    if flags & IGNORECASE != 0 {
+        return None;
+    }
+    let dotall = flags & DOTALL != 0;
+    let mut steps = Vec::new();
+    flat(node, &mut steps)?;
+    // A loop that can take a different number of characters must be followed by what its
+    // character cannot be, up to the first step that has to take one.
+    for (i, step) in steps.iter().enumerate() {
+        let Step::Run { one, min, max } = step else {
+            continue;
+        };
+        if min == max {
+            continue;
+        }
+        let mut asserted = false;
+        let mut ended = true;
+        for next in &steps[i + 1..] {
+            match next {
+                Step::Save(_) | Step::Text(_) => {}
+                Step::Assert(_) => asserted = true,
+                Step::Run {
+                    one: other, min, ..
+                } => {
+                    if !disjoint(one, other, dotall) {
+                        return None;
+                    }
+                    if *min > 0 {
+                        ended = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if ended && asserted {
+            return None;
+        }
+    }
+    // Characters one after the other become one step.
+    let mut out: Vec<Step> = Vec::with_capacity(steps.len());
+    for step in steps {
+        if let Step::Run {
+            one: One::Char(c),
+            min: 1,
+            max: 1,
+        } = step
+        {
+            match out.last_mut() {
+                Some(Step::Text(t)) => {
+                    let mut v = t.to_vec();
+                    v.push(c);
+                    *t = v.into_boxed_slice();
+                }
+                _ => out.push(Step::Text(Box::new([c]))),
+            }
+            continue;
+        }
+        out.push(step);
+    }
+    Some(out)
 }
 
 /// The steps that can take a match's first character, or `None` when a match can start
@@ -749,6 +905,7 @@ impl Regex {
         c.node(0, &node)?;
         c.emit(0, Inst::Match)?;
         let first = first_steps(&c.progs[0]);
+        let linear = linear(&node, p.flags);
         let mut names_map = crate::Dict::new();
         for (n, i) in &p.names {
             names_map.insert(n.as_str(), Value::Int(*i as i64));
@@ -761,6 +918,7 @@ impl Regex {
             flags: p.flags,
             registers: c.registers,
             first,
+            linear,
         })
     }
 }
@@ -805,6 +963,16 @@ impl Class {
             return bits[(n >> 6) as usize] & (1 << (n & 63)) != 0;
         }
         self.holds_slow(c, ignore_case)
+    }
+
+    /// Whether every character the class takes is ASCII.
+    fn ascii_only(&self) -> bool {
+        !self.negated
+            && self.items.iter().all(|item| match item {
+                Item::Range(_, b) => (*b as u32) < 128,
+                Item::Digit(neg) => !neg,
+                _ => false,
+            })
     }
 
     fn holds_slow(&self, c: char, ignore_case: bool) -> bool {
@@ -913,6 +1081,67 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// [`Run::exec`] for a pattern that never goes back: its steps in one pass.
+    #[inline(never)]
+    fn one_pass(
+        &mut self,
+        steps: &[Step],
+        start: usize,
+        end: Option<usize>,
+        nonempty: bool,
+    ) -> Option<usize> {
+        let text = self.text;
+        let dotall = self.re.flags & DOTALL != 0;
+        let mut sp = start;
+        for step in steps {
+            match step {
+                Step::Run { one, min, max } => {
+                    let room = text.len() - sp;
+                    let most = (*max as usize).min(room);
+                    let here = &text[sp..sp + most];
+                    // The loop for each kind of character apart, so none asks which it is.
+                    let k = match one {
+                        One::Char(x) => here.iter().position(|c| c != x),
+                        One::Any if dotall => None,
+                        One::Any => here.iter().position(|c| *c == '\n'),
+                        One::Class(class) => {
+                            let bits = class.ascii;
+                            here.iter().position(|&c| {
+                                let n = c as u32;
+                                if n < 128 {
+                                    bits[(n >> 6) as usize] & (1 << (n & 63)) == 0
+                                } else {
+                                    !class.holds_slow(c, false)
+                                }
+                            })
+                        }
+                    }
+                    .unwrap_or(most);
+                    if k < *min as usize {
+                        return None;
+                    }
+                    sp += k;
+                }
+                Step::Text(t) => {
+                    if text.get(sp..sp + t.len()) != Some(&t[..]) {
+                        return None;
+                    }
+                    sp += t.len();
+                }
+                Step::Save(slot) => self.caps[*slot] = Some(sp),
+                Step::Assert(a) => {
+                    if !self.assert(*a, sp) {
+                        return None;
+                    }
+                }
+            }
+        }
+        if end.is_some_and(|e| e != sp) || (nonempty && sp == start) {
+            return None;
+        }
+        Some(sp)
+    }
+
     /// Runs program `prog` from `start`: the end of the match, if any. `end` asks for a
     /// match that ends there; `nonempty` for one that is not empty.
     fn exec(
@@ -923,6 +1152,11 @@ impl<'a> Run<'a> {
         nonempty: bool,
     ) -> Result<Option<usize>, LangError> {
         let re = self.re;
+        if prog == 0 {
+            if let Some(steps) = &re.linear {
+                return Ok(self.one_pass(steps, start, end, nonempty));
+            }
+        }
         let insts = &re.progs[prog];
         let text = self.text;
         let ignore_case = re.flags & IGNORECASE != 0;
@@ -1280,6 +1514,83 @@ fn slice(text: &[char], a: usize, b: usize) -> Value {
 
 /// A match as a map: the text, the place of each group and the names of the groups.
 fn match_value(re: &Regex, whole: &crate::Text, caps: &[Option<usize>]) -> Value {
+    if let Some(m) = MATCHES.with(|kept| reuse_match(&mut kept.borrow_mut(), re, whole, caps)) {
+        return m;
+    }
+    let m = new_match(re, whole, caps);
+    if let Value::Map(d) = &m {
+        MATCHES.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            kept.rotate_left(1);
+            kept[1] = Some(d.clone());
+        });
+    }
+    m
+}
+
+thread_local! {
+    /// The last two matches made. One no name holds any more is filled with the next match
+    /// in place: a loop that matches line after line makes no new map for each (the match
+    /// of the turn before is still held while the next is made, so two are kept).
+    static MATCHES: RefCell<[Option<std::sync::Arc<crate::Dict>>; 2]> =
+        const { RefCell::new([None, None]) };
+}
+
+/// A kept match that nothing else holds, filled with this match; `None` when there is none.
+fn reuse_match(
+    kept: &mut [Option<std::sync::Arc<crate::Dict>>; 2],
+    re: &Regex,
+    whole: &crate::Text,
+    caps: &[Option<usize>],
+) -> Option<Value> {
+    for slot in kept.iter_mut() {
+        let Some(arc) = slot else { continue };
+        let Some(d) = std::sync::Arc::get_mut(arc) else {
+            continue;
+        };
+        // Only a map still laid out as `new_match` made it (a program may have changed it).
+        let laid_out = d.len() == 4
+            && [MATCH_MARK, "string", "spans", "names"]
+                .iter()
+                .enumerate()
+                .all(|(i, key)| d.kept_entry(i).is_some_and(|(k, _)| k.as_str() == *key));
+        if !laid_out {
+            continue;
+        }
+        *d.value_at_mut(0)? = Value::Bool(true);
+        *d.value_at_mut(1)? = Value::Str(whole.clone());
+        let spans = d.value_at_mut(2)?;
+        match spans {
+            Value::List(l) if matches!(l.items(), crate::list::Items::Int(_)) => {
+                if let crate::list::Items::Int(v) = l.items_mut() {
+                    v.clear();
+                    fill_spans(v, re, caps);
+                }
+            }
+            _ => {
+                let mut v = Vec::with_capacity(2 * re.groups);
+                fill_spans(&mut v, re, caps);
+                *spans = Value::List(crate::value::List::of_ints(v));
+            }
+        }
+        *d.value_at_mut(3)? = re.names_value.clone();
+        return Some(Value::Map(arc.clone()));
+    }
+    None
+}
+
+/// The start and end of each group, one after the other; -1 for a group that took no part.
+fn fill_spans(spans: &mut Vec<i64>, re: &Regex, caps: &[Option<usize>]) {
+    spans.extend(
+        (0..re.groups).flat_map(|g| match (caps[2 * g], caps[2 * g + 1]) {
+            (Some(a), Some(b)) => [a as i64, b as i64],
+            _ => [-1, -1],
+        }),
+    );
+}
+
+/// A match as a new map.
+fn new_match(re: &Regex, whole: &crate::Text, caps: &[Option<usize>]) -> Value {
     // The start and end of each group, one after the other; -1 for a group that took no part.
     let mut spans = Vec::with_capacity(2 * re.groups);
     for g in 0..re.groups {
@@ -1605,6 +1916,15 @@ impl Spans<'_> {
     }
 
     fn get(&self, g: usize) -> (i64, i64) {
+        if let Some(l) = self.0 {
+            // The list `match_value` made: its numbers read where they are.
+            if let crate::list::Items::Int(v) = l.items() {
+                return match (v.get(2 * g), v.get(2 * g + 1)) {
+                    (Some(a), Some(b)) => (*a, *b),
+                    _ => (-1, -1),
+                };
+            }
+        }
         match self.0 {
             Some(l) => (
                 l.get(2 * g).as_ref().map_or(-1, int_of),

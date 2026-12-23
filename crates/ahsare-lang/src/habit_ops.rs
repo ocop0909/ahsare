@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 /// The operators: the method, the one of the right side, the name of the function, the sign.
-const BINARY: [(&str, &str, &str, &str); 11] = [
+const BINARY: [(&str, &str, &str, &str); 12] = [
+    ("__pow__", "__rpow__", "pow", "**"),
     ("__floordiv__", "__rfloordiv__", "floordiv", "//"),
     ("__add__", "__radd__", "add", "+"),
     ("__sub__", "__rsub__", "sub", "-"),
@@ -27,6 +28,39 @@ const BINARY: [(&str, &str, &str, &str); 11] = [
     ("__ge__", "__le__", "ge", ">="),
     ("__eq__", "", "eq", "=="),
 ];
+
+/// The calls that ask an object for a number, by the method behind each.
+const NUMBER: [(&str, &str); 5] = [
+    ("__int__", "int"),
+    ("__float__", "float"),
+    ("__abs__", "abs"),
+    ("__round__", "round"),
+    ("__str__", "text"),
+];
+
+/// The letters of the formats of `"%s has %5.2f"`, one for each value; `None` when a format
+/// takes a width from the values or a value by its name.
+fn percent_letters(text: &str) -> Option<Vec<char>> {
+    let mut out = Vec::new();
+    let mut all = text.chars();
+    while let Some(c) = all.next() {
+        if c != '%' {
+            continue;
+        }
+        loop {
+            match all.next()? {
+                '%' => break,
+                '*' | '(' => return None,
+                c if c.is_ascii_alphabetic() => {
+                    out.push(c);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(out)
+}
 
 fn sign_name(op: BinOp) -> Option<&'static str> {
     Some(match op {
@@ -56,6 +90,30 @@ fn take(e: &mut Expr, line: usize) -> Expr {
     std::mem::replace(e, Expr::UnitLit(line))
 }
 
+/// Stands for the default of a parameter in the text of a function, before its place and
+/// the name of the method.
+const DEFAULT: &str = "__py_default_";
+
+/// Puts the defaults of the methods where [`cases`] left their marks.
+fn defaults(program: &mut Program, classes: &Classes, first: usize) {
+    for f in program.functions.iter_mut().skip(first) {
+        crate::desugar::walk_stmts(&mut f.body, &mut |e| {
+            let Expr::Var(name, _) = e else { return };
+            let Some((at, function)) = name.strip_prefix(DEFAULT).and_then(|r| r.split_once('_'))
+            else {
+                return;
+            };
+            let given = classes
+                .methods
+                .values()
+                .flatten()
+                .find(|m| m.function == function)
+                .and_then(|m| m.sig.defaults.get(at.parse::<usize>().ok()?).cloned());
+            *e = given.flatten().unwrap_or(Expr::UnitLit(0));
+        });
+    }
+}
+
 /// The lines that hand a value of each class to its method.
 fn cases(classes: &Classes, method: &str, value: &str, args: &str, argc: usize) -> String {
     let mut out = String::new();
@@ -63,6 +121,11 @@ fn cases(classes: &Classes, method: &str, value: &str, args: &str, argc: usize) 
         // A method with more parameters than the operator gives is called with fewer.
         if m.sig.params.len() < argc {
             continue;
+        }
+        // What the operator does not give is the method's own default.
+        let mut args = args.to_string();
+        for at in argc..m.sig.params.len() {
+            let _ = write!(args, ", {DEFAULT}{at}_{}", m.function);
         }
         let _ = writeln!(
             out,
@@ -96,6 +159,49 @@ impl Ops<'_> {
             };
         }
         made
+    }
+
+    /// `"%s: %.2f" % (name, price)`: each object as the text or the number its format asks for.
+    fn percent(&self, text: &str, value: &mut Expr) {
+        let Some(letters) = percent_letters(text) else {
+            return;
+        };
+        let give = |x: &mut Expr, letter: char| {
+            let through = match letter {
+                's' => "text",
+                'd' | 'i' => "int",
+                'e' | 'E' | 'f' | 'F' | 'g' | 'G' => "float",
+                _ => return,
+            };
+            let literal = matches!(x, Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..));
+            if self.has(through) && !literal {
+                let line = 0;
+                let inner = take(x, line);
+                *x = call(&format!("__py_o_as_{through}"), vec![inner], line);
+            }
+        };
+        match value {
+            Expr::ListLit(all, _) => {
+                for (x, letter) in all.iter_mut().zip(&letters) {
+                    give(x, *letter);
+                }
+            }
+            Expr::Call { name, args, .. }
+                if name == crate::pyrt::TUPLE_FN
+                    && matches!(args.as_slice(), [Expr::ListLit(..)]) =>
+            {
+                if let Some(Expr::ListLit(all, _)) = args.first_mut() {
+                    for (x, letter) in all.iter_mut().zip(&letters) {
+                        give(x, *letter);
+                    }
+                }
+            }
+            one => {
+                if let [letter] = letters.as_slice() {
+                    give(one, *letter);
+                }
+            }
+        }
     }
 
     fn takes(&self, op: BinOp) -> bool {
@@ -172,6 +278,16 @@ impl Ops<'_> {
                 ..
             } => self.truth(expr),
             Expr::Binary {
+                op: BinOp::Rem,
+                left,
+                right,
+                ..
+            } if matches!(**left, Expr::StrLit(..)) => {
+                if let Expr::StrLit(text, _) = &**left {
+                    self.percent(text, right);
+                }
+            }
+            Expr::Binary {
                 op,
                 left,
                 right,
@@ -181,8 +297,12 @@ impl Ops<'_> {
                     matches!(e, Expr::IntLit(..) | Expr::FloatLit(..) | Expr::UnitLit(..))
                 };
                 // `x == None`, `n > 0`: a class's own method is asked about its own kind.
+                // A number is asked about when a class of the program's own has an `__eq__`.
+                let none = |e: &Expr| matches!(e, Expr::UnitLit(..));
                 let settled = matches!(op, BinOp::Eq | BinOp::Ne)
-                    && (literal(left) || literal(right))
+                    && (none(left)
+                        || none(right)
+                        || (literal(left) || literal(right)) && !self.has("own_eq"))
                     || literal(left) && literal(right)
                     || matches!(op, BinOp::Rem) && matches!(**left, Expr::StrLit(..));
                 if !settled {
@@ -222,6 +342,23 @@ impl Ops<'_> {
                         if self.active.contains("floordiv") =>
                     {
                         *name = "__py_o_floordiv".into()
+                    }
+                    (crate::stdlib::POW_FN | "pow", [_, _]) if self.active.contains("pow") => {
+                        *name = "__py_o_pow".into()
+                    }
+                    ("int" | "float" | "abs", [_]) if self.has(name) => {
+                        *name = format!("__py_o_{name}")
+                    }
+                    ("round", [_]) if self.has("round") => *name = "__py_o_round".into(),
+                    ("round", [_, _]) if self.has("round") => *name = "__py_o_round_to".into(),
+                    ("map", [Expr::Var(f, _), _])
+                        if matches!(f.as_str(), "int" | "float" | "abs" | "round")
+                            && self.has(f) =>
+                    {
+                        *f = format!("__py_o_{f}");
+                        if let Some(xs) = args.last_mut() {
+                            self.iterated(xs);
+                        }
                     }
                     ("len", [_]) if self.has("len") => *name = "__py_o_len".into(),
                     ("bool", [_]) if self.has("truth") => *name = "__py_o_truth".into(),
@@ -462,6 +599,20 @@ pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), 
     if there("__bool__") || there("__len__") {
         has.insert("truth");
     }
+    if classes
+        .methods
+        .get("__eq__")
+        .is_some_and(|all| all.iter().any(|m| !m.class.starts_with("__pl_")))
+    {
+        has.insert("own_eq");
+    }
+    for (method, name) in NUMBER {
+        // A function of the program's own called `round` stays its own.
+        let own = program.functions.iter().any(|f| f.name == name);
+        if there(method) && !own || name == "text" && there("__repr__") {
+            has.insert(name);
+        }
+    }
     // A method of the program's own called `contains` is no question of `in`.
     if there("__contains__") && !there("contains") {
         has.insert("contains");
@@ -518,6 +669,32 @@ pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), 
             text,
             "fn __py_o_neg(a):\n{}    return -a\n",
             cases(classes, "__neg__", "a", "a", 0)
+        );
+    }
+    for (method, name) in NUMBER {
+        if !ops.has(name) || name == "text" {
+            continue;
+        }
+        let asked = cases(classes, method, "a", "a", 0);
+        let _ = write!(
+            text,
+            "fn __py_o_{name}(a):\n{asked}    return {name}(a)\nfn __py_o_as_{name}(a):\n{asked}    return a\n"
+        );
+        if name == "round" {
+            let _ = write!(
+                text,
+                "fn __py_o_round_to(a, b):\n{}    return round(a, b)\n",
+                cases(classes, method, "a", "a, b", 1)
+            );
+        }
+    }
+    if ops.has("text") {
+        // `__str__` first: a class with both is shown by it.
+        let _ = write!(
+            text,
+            "fn __py_o_as_text(a):\n{}{}    return a\n",
+            cases(classes, "__str__", "a", "a", 0),
+            cases(classes, "__repr__", "a", "a", 0)
         );
     }
     if ops.has("len") {
@@ -595,7 +772,10 @@ pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), 
             "fn __py_o_sum(xs, start):\n    t = start\n    for x in xs:\n        t = __py_o_add(t, x)\n    return t\n",
         );
     }
-    add(program, &text)
+    let first = program.functions.len();
+    add(program, &text)?;
+    defaults(program, classes, first);
+    Ok(())
 }
 
 /// `__py_reprd(v)`: a value as Python's `repr` shows it, objects by their own `__repr__`.

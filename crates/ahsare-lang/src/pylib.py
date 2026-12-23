@@ -2354,6 +2354,604 @@ class __pl_logging_Logger:
     def critical(self, msg, *args, exc_info=None, extra=None):
         __pl_logging_write(self.name, self.level, 50, "CRITICAL", msg, args)
 
+#: decimal
+def __plc_decimal_ROUND_HALF_EVEN():
+    return "ROUND_HALF_EVEN"
+
+def __plc_decimal_ROUND_HALF_UP():
+    return "ROUND_HALF_UP"
+
+def __plc_decimal_ROUND_HALF_DOWN():
+    return "ROUND_HALF_DOWN"
+
+def __plc_decimal_ROUND_UP():
+    return "ROUND_UP"
+
+def __plc_decimal_ROUND_DOWN():
+    return "ROUND_DOWN"
+
+def __plc_decimal_ROUND_CEILING():
+    return "ROUND_CEILING"
+
+def __plc_decimal_ROUND_FLOOR():
+    return "ROUND_FLOOR"
+
+def __plc_decimal_ROUND_05UP():
+    return "ROUND_05UP"
+
+class __pl_decimal_Context:
+    def __init__(self, prec=28, rounding="ROUND_HALF_EVEN"):
+        self.prec = prec
+        self.rounding = rounding
+
+def __pl_decimal_getcontext():
+    c = __py_lib("kept_or", ["#decimal", "value"])
+    if type(c) == "String":
+        c = __pl_decimal_Context(28, "ROUND_HALF_EVEN")
+        __py_lib("keep", ["#decimal", {"value": c}])
+    return c
+
+def __pl_decimal_setcontext(c):
+    __py_lib("keep", ["#decimal", {"value": c}])
+
+class __pl_decimal_localcontext:
+    def __init__(self, ctx=None, prec=None, rounding=None):
+        self.before = __pl_decimal_getcontext()
+        base = ctx if ctx is not None else self.before
+        self.inside = __pl_decimal_Context(base.prec if prec is None else prec, base.rounding if rounding is None else rounding)
+    def __enter__(self):
+        __pl_decimal_setcontext(self.inside)
+        return self.inside
+    def __exit__(self, kind, value, trace):
+        __pl_decimal_setcontext(self.before)
+
+def __pl_decimal_wrong(what):
+    raise InvalidOperation("[<class 'decimal." + what + "'>]")
+
+def __pl_decimal_rounded(n, unit, mode):
+    a = abs(n)
+    q = a // unit
+    r = a - q * unit
+    if r != 0:
+        if mode == "ROUND_HALF_EVEN":
+            up = 2 * r > unit or (2 * r == unit and q % 2 == 1)
+        elif mode == "ROUND_HALF_UP":
+            up = 2 * r >= unit
+        elif mode == "ROUND_HALF_DOWN":
+            up = 2 * r > unit
+        elif mode == "ROUND_DOWN":
+            up = False
+        elif mode == "ROUND_UP":
+            up = True
+        elif mode == "ROUND_CEILING":
+            up = n > 0
+        elif mode == "ROUND_FLOOR":
+            up = n < 0
+        elif mode == "ROUND_05UP":
+            up = q % 5 == 0
+        else:
+            raise TypeError("valid values for rounding are:\n  [ROUND_CEILING, ROUND_FLOOR, ROUND_UP, ROUND_DOWN,\n   ROUND_HALF_UP, ROUND_HALF_DOWN, ROUND_HALF_EVEN,\n   ROUND_05UP]")
+        if up:
+            q += 1
+    if n < 0:
+        return -q
+    return q
+
+def __pl_decimal_fit(n, e, minus=False):
+    c = __pl_decimal_getcontext()
+    if abs(n) >= 10 ** c.prec:
+        over = len(str(abs(n))) - c.prec
+        n = __pl_decimal_rounded(n, 10 ** over, c.rounding)
+        e += over
+        if abs(n) == 10 ** c.prec:
+            n = n // 10
+            e += 1
+    return __pl_decimal_make(n, e, minus)
+
+def __pl_decimal_make(n, e, minus=False):
+    d = __pl_decimal_Decimal(0)
+    d.n = n
+    d.e = e
+    d.minus = n < 0 or (n == 0 and minus)
+    while n % 10 == 0 and n != 0:
+        n = n // 10
+        e += 1
+    d.kn = n
+    d.ke = e if n != 0 else 0
+    return d
+
+def __pl_decimal_digits(s):
+    if s == "":
+        return True
+    for c in s:
+        if c not in "0123456789":
+            return False
+    return True
+
+def __pl_decimal_read(text):
+    s = text.strip().replace("_", "")
+    sign = 1
+    if s[:1] == "-" or s[:1] == "+":
+        if s[0] == "-":
+            sign = -1
+        s = s[1:]
+    low = s.lower()
+    if low == "nan" or low == "snan" or low == "inf" or low == "infinity":
+        raise NotImplementedError("Ahsare's Decimal has no NaN and no Infinity")
+    e = 0
+    at = low.find("e")
+    if at >= 0:
+        power = s[at + 1:]
+        digits = power[1:] if power[:1] == "-" or power[:1] == "+" else power
+        if digits == "" or not __pl_decimal_digits(digits):
+            __pl_decimal_wrong("ConversionSyntax")
+        e = int(power)
+        s = s[:at]
+    whole = s
+    part = ""
+    dot = s.find(".")
+    if dot >= 0:
+        whole = s[:dot]
+        part = s[dot + 1:]
+    if whole + part == "" or not __pl_decimal_digits(whole) or not __pl_decimal_digits(part):
+        __pl_decimal_wrong("ConversionSyntax")
+    return [sign * int(whole + part), e - len(part), sign < 0]
+
+def __pl_decimal_from_float(x):
+    if x != x or x - x != 0.0:
+        raise NotImplementedError("Ahsare's Decimal has no NaN and no Infinity")
+    minus = str(x)[0] == "-"
+    k = 0
+    while x != int(x):
+        x = x * 2.0
+        k += 1
+    return [int(x) * 5 ** k, -k, minus]
+
+def __pl_decimal_Decimal_from_float(x):
+    return __pl_decimal_Decimal(x)
+
+def __pl_decimal_other(o, sign, turned=False):
+    if isinstance(o, __pl_decimal_Decimal):
+        return o
+    if type(o) == "Int" or type(o) == "Bool":
+        return __pl_decimal_make(int(o), 0)
+    kind = __py_what(o)
+    if sign in "< <= > >=":
+        raise TypeError("'" + sign + "' not supported between instances of 'decimal.Decimal' and '" + kind + "'")
+    if turned:
+        raise TypeError("unsupported operand type(s) for " + sign + ": '" + kind + "' and 'decimal.Decimal'")
+    raise TypeError("unsupported operand type(s) for " + sign + ": 'decimal.Decimal' and '" + kind + "'")
+
+def __pl_decimal_order(a, o, sign):
+    if type(o) == "Float":
+        o = __pl_decimal_Decimal(o)
+    b = __pl_decimal_other(o, sign)
+    if a.e == b.e:
+        return a.n - b.n
+    if a.e > b.e:
+        return a.n * 10 ** (a.e - b.e) - b.n
+    return a.n - b.n * 10 ** (b.e - a.e)
+
+def __pl_decimal_plus(a, b, s):
+    if a.e == b.e:
+        n = a.n + s * b.n
+        e = a.e
+    elif a.e > b.e:
+        n = a.n * 10 ** (a.e - b.e) + s * b.n
+        e = b.e
+    else:
+        n = a.n + s * b.n * 10 ** (b.e - a.e)
+        e = a.e
+    if n != 0:
+        return __pl_decimal_fit(n, e)
+    # The sign of a sum that is zero.
+    other = b.minus if s > 0 else not b.minus
+    if a.minus == other:
+        return __pl_decimal_make(0, e, a.minus)
+    return __pl_decimal_make(0, e, __pl_decimal_getcontext().rounding == "ROUND_FLOOR")
+
+def __pl_decimal_over(a, b):
+    if b.n == 0:
+        if a.n == 0:
+            __pl_decimal_wrong("DivisionUndefined")
+        raise DivisionByZero("[<class 'decimal.DivisionByZero'>]")
+    ideal = a.e - b.e
+    if a.n == 0:
+        return __pl_decimal_make(0, ideal, a.minus != b.minus)
+    shift = len(str(abs(b.n))) - len(str(abs(a.n))) + __pl_decimal_getcontext().prec + 1
+    x = abs(a.n)
+    y = abs(b.n)
+    if shift >= 0:
+        x = x * 10 ** shift
+    else:
+        y = y * 10 ** (-shift)
+    q = x // y
+    e = ideal - shift
+    if q * y != x:
+        if q % 5 == 0:
+            q += 1
+    else:
+        while e < ideal and q % 10 == 0:
+            q = q // 10
+            e += 1
+    if a.minus != b.minus:
+        q = -q
+    return __pl_decimal_fit(q, e)
+
+def __pl_decimal_parts(a, b, sign):
+    if b.n == 0:
+        if a.n == 0 and sign == "//":
+            __pl_decimal_wrong("DivisionUndefined")
+        if sign == "%":
+            __pl_decimal_wrong("DivisionUndefined" if a.n == 0 else "InvalidOperation")
+        raise DivisionByZero("[<class 'decimal.DivisionByZero'>]")
+    e = min(a.e, b.e)
+    x = abs(a.n) * 10 ** (a.e - e)
+    y = abs(b.n) * 10 ** (b.e - e)
+    q = x // y
+    if q >= 10 ** __pl_decimal_getcontext().prec:
+        __pl_decimal_wrong("DivisionImpossible")
+    return [q, x - q * y, e]
+
+def __pl_decimal_floor(a, b):
+    q = __pl_decimal_parts(a, b, "//")[0]
+    minus = a.minus != b.minus
+    return __pl_decimal_make(-q if minus else q, 0, minus)
+
+def __pl_decimal_rest(a, b):
+    r = __pl_decimal_parts(a, b, "%")
+    return __pl_decimal_fit(-r[1] if a.minus else r[1], r[2], a.minus)
+
+def __pl_decimal_power(a, b):
+    if b.kn != 0 and b.ke < 0:
+        if b.kn == 5 and b.ke == -1:
+            return a.sqrt()
+        raise NotImplementedError("Ahsare's Decimal is raised to whole powers only")
+    k = b.kn * 10 ** b.ke
+    if k == 0 and a.n == 0:
+        __pl_decimal_wrong("InvalidOperation")
+    minus = a.minus and k % 2 == 1
+    if a.n == 0 and k > 0:
+        return __pl_decimal_make(0, 0, minus)
+    if k >= 0:
+        return __pl_decimal_fit(a.n ** k, a.e * k, minus)
+    if a.n == 0:
+        raise NotImplementedError("Ahsare's Decimal has no NaN and no Infinity")
+    return __pl_decimal_over(__pl_decimal_make(1, 0), __pl_decimal_make(a.n ** (-k), a.e * (-k), minus))
+
+def __pl_decimal_root(n):
+    if n < 2:
+        return n
+    x = 10 ** ((len(str(n)) + 1) // 2)
+    while True:
+        y = (x + n // x) // 2
+        if y >= x:
+            return x
+        x = y
+
+def __pl_decimal_group(whole, mark, least):
+    while True:
+        if mark == "":
+            return whole.zfill(least)
+        out = ""
+        rest = whole
+        while len(rest) > 3:
+            out = mark + rest[len(rest) - 3:] + out
+            rest = rest[:len(rest) - 3]
+        out = rest + out
+        if len(out) >= least:
+            return out
+        whole = "0" + whole
+
+def __pl_decimal_shown(d, spec):
+    i = 0
+    fill = " "
+    align = ">"
+    if len(spec) > 1 and spec[1] in "<>^=":
+        fill = spec[0]
+        align = spec[1]
+        i = 2
+    elif spec[:1] != "" and spec[0] in "<>^=":
+        align = spec[0]
+        i = 1
+    plus = ""
+    if spec[i:i + 1] != "" and spec[i] in "+- ":
+        plus = "" if spec[i] == "-" else spec[i]
+        i += 1
+    if spec[i:i + 1] == "0":
+        if align == ">" and i == 0 or i == 1 and plus != "":
+            fill = "0"
+            align = "="
+        i += 1
+    width = 0
+    while spec[i:i + 1].isdigit():
+        width = width * 10 + int(spec[i])
+        i += 1
+    mark = ""
+    if spec[i:i + 1] == "," or spec[i:i + 1] == "_":
+        mark = spec[i]
+        i += 1
+    places = -1
+    if spec[i:i + 1] == ".":
+        i += 1
+        places = 0
+        while spec[i:i + 1].isdigit():
+            places = places * 10 + int(spec[i])
+            i += 1
+    kind = spec[i:]
+    if kind == "":
+        kind = "G"
+    if len(kind) != 1 or kind not in "eEfFgG%":
+        raise ValueError("invalid format string")
+    n = abs(d.n)
+    e = d.e
+    mode = __pl_decimal_getcontext().rounding
+    negative = d.minus
+    if kind == "%":
+        e += 2
+    keep = -1
+    if places >= 0:
+        if kind in "fF%":
+            if e < -places:
+                n = abs(__pl_decimal_rounded(d.n, 10 ** (-places - e), mode))
+            else:
+                n = n * 10 ** (e + places)
+            e = -places
+        elif kind in "eE":
+            keep = places + 1
+        elif places == 0:
+            keep = 1
+        else:
+            keep = places
+    elif kind in "fF%" and n == 0 and e > 0:
+        e = 0
+    digits = str(n)
+    if keep > 0 and (len(digits) > keep or kind in "eE"):
+        if len(digits) > keep:
+            over = len(digits) - keep
+            n = abs(__pl_decimal_rounded(d.n, 10 ** over, mode))
+            e += over
+            if len(str(n)) > keep:
+                n = n // 10
+                e += 1
+        elif n != 0:
+            e -= keep - len(digits)
+            n = n * 10 ** (keep - len(digits))
+        digits = str(n)
+    left = e + len(digits)
+    if kind in "eE":
+        dot = 1 - places if n == 0 and places >= 0 else 1
+    elif kind in "fF%":
+        dot = left
+    elif e <= 0 and left > -6:
+        dot = left
+    else:
+        dot = 1
+    if dot < 0:
+        whole = "0"
+        part = "0" * (-dot) + digits
+    elif dot > len(digits):
+        whole = digits + "0" * (dot - len(digits))
+        part = ""
+    else:
+        whole = digits[:dot]
+        if whole == "":
+            whole = "0"
+        part = digits[dot:]
+    tail = ""
+    if part != "":
+        tail = "." + part
+    power = left - dot
+    if power != 0 or kind in "eE":
+        tail = tail + ("E" if kind in "EG" else "e") + ("+" if power >= 0 else "") + str(power)
+    if kind == "%":
+        tail = tail + "%"
+    sign = "-" if negative else plus
+    least = width - len(tail) - len(sign) if fill == "0" and align == "=" else 0
+    body = __pl_decimal_group(whole, mark, least) + tail
+    room = width - len(sign) - len(body)
+    if room < 0:
+        room = 0
+    if align == "<":
+        return sign + body + fill * room
+    if align == "=":
+        return sign + fill * room + body
+    if align == "^":
+        half = room // 2
+        return fill * half + sign + body + fill * (room - half)
+    return fill * room + sign + body
+
+class __pl_decimal_DecimalTuple:
+    def __init__(self, sign, digits, exponent):
+        self.sign = sign
+        self.digits = digits
+        self.exponent = exponent
+    def __repr__(self):
+        return "DecimalTuple(sign=" + str(self.sign) + ", digits=" + str(self.digits) + ", exponent=" + str(self.exponent) + ")"
+
+class __pl_decimal_Decimal:
+    def __init__(self, value=0):
+        got = [0, 0, False]
+        if type(value) == "Int" or type(value) == "Bool":
+            got = [int(value), 0, False]
+        elif type(value) == "String":
+            got = __pl_decimal_read(value)
+        elif type(value) == "Float":
+            got = __pl_decimal_from_float(value)
+        elif isinstance(value, __pl_decimal_Decimal):
+            got = [value.n, value.e, value.minus]
+        else:
+            raise TypeError("conversion from " + __py_what(value) + " to Decimal is not supported")
+        n = got[0]
+        e = got[1]
+        self.n = n
+        self.e = e
+        self.minus = n < 0 or got[2]
+        while n % 10 == 0 and n != 0:
+            n = n // 10
+            e += 1
+        self.kn = n
+        self.ke = e if n != 0 else 0
+    def __str__(self):
+        digits = str(abs(self.n))
+        left = self.e + len(digits)
+        dot = left if self.e <= 0 and left > -6 else 1
+        if dot <= 0:
+            out = "0." + "0" * (-dot) + digits
+        elif dot >= len(digits):
+            out = digits + "0" * (dot - len(digits))
+        else:
+            out = digits[:dot] + "." + digits[dot:]
+        if left != dot:
+            out = out + "E" + ("+" if left > dot else "") + str(left - dot)
+        return "-" + out if self.minus else out
+    def __repr__(self):
+        return "Decimal('" + str(self) + "')"
+    def __format__(self, spec):
+        if spec == "":
+            return str(self)
+        return __pl_decimal_shown(self, spec)
+    def __add__(self, o):
+        return __pl_decimal_plus(self, __pl_decimal_other(o, "+"), 1)
+    def __radd__(self, o):
+        return __pl_decimal_plus(__pl_decimal_other(o, "+", True), self, 1)
+    def __sub__(self, o):
+        return __pl_decimal_plus(self, __pl_decimal_other(o, "-"), -1)
+    def __rsub__(self, o):
+        return __pl_decimal_plus(__pl_decimal_other(o, "-", True), self, -1)
+    def __mul__(self, o):
+        b = __pl_decimal_other(o, "*")
+        return __pl_decimal_fit(self.n * b.n, self.e + b.e, self.minus != b.minus)
+    def __rmul__(self, o):
+        b = __pl_decimal_other(o, "*", True)
+        return __pl_decimal_fit(self.n * b.n, self.e + b.e, self.minus != b.minus)
+    def __truediv__(self, o):
+        return __pl_decimal_over(self, __pl_decimal_other(o, "/"))
+    def __rtruediv__(self, o):
+        return __pl_decimal_over(__pl_decimal_other(o, "/", True), self)
+    def __floordiv__(self, o):
+        return __pl_decimal_floor(self, __pl_decimal_other(o, "//"))
+    def __rfloordiv__(self, o):
+        return __pl_decimal_floor(__pl_decimal_other(o, "//", True), self)
+    def __mod__(self, o):
+        return __pl_decimal_rest(self, __pl_decimal_other(o, "%"))
+    def __rmod__(self, o):
+        return __pl_decimal_rest(__pl_decimal_other(o, "%", True), self)
+    def __pow__(self, o):
+        return __pl_decimal_power(self, __pl_decimal_other(o, "** or pow()"))
+    def __rpow__(self, o):
+        return __pl_decimal_power(__pl_decimal_other(o, "** or pow()", True), self)
+    def __neg__(self):
+        return __pl_decimal_fit(-self.n, self.e, self.n == 0 and not self.minus and __pl_decimal_getcontext().rounding == "ROUND_FLOOR")
+    def __pos__(self):
+        return __pl_decimal_fit(self.n, self.e, self.minus and __pl_decimal_getcontext().rounding == "ROUND_FLOOR")
+    def __abs__(self):
+        return __pl_decimal_fit(abs(self.n), self.e)
+    def __bool__(self):
+        return self.n != 0
+    def __int__(self):
+        if self.e >= 0:
+            return self.n * 10 ** self.e
+        q = abs(self.n) // 10 ** (-self.e)
+        return -q if self.n < 0 else q
+    def __float__(self):
+        return float(str(self))
+    def __round__(self, places=None):
+        if places is None:
+            if self.e >= 0:
+                return self.n * 10 ** self.e
+            return __pl_decimal_rounded(self.n, 10 ** (-self.e), "ROUND_HALF_EVEN")
+        return self.quantize(__pl_decimal_make(1, -places))
+    def __eq__(self, o):
+        if type(o) == "Int" or type(o) == "Float" or type(o) == "Bool" or isinstance(o, __pl_decimal_Decimal):
+            return __pl_decimal_order(self, o, "==") == 0
+        return False
+    def __lt__(self, o):
+        return __pl_decimal_order(self, o, "<") < 0
+    def __le__(self, o):
+        return __pl_decimal_order(self, o, "<=") <= 0
+    def __gt__(self, o):
+        return __pl_decimal_order(self, o, ">") > 0
+    def __ge__(self, o):
+        return __pl_decimal_order(self, o, ">=") >= 0
+    def __hash__(self):
+        return hash((self.kn, self.ke))
+    def quantize(self, exp, rounding=None):
+        c = __pl_decimal_getcontext()
+        to = __pl_decimal_other(exp, "quantize").e
+        if self.e >= to:
+            n = self.n * 10 ** (self.e - to)
+        else:
+            n = __pl_decimal_rounded(self.n, 10 ** (to - self.e), c.rounding if rounding is None else rounding)
+        if abs(n) >= 10 ** c.prec:
+            __pl_decimal_wrong("InvalidOperation")
+        return __pl_decimal_make(n, to, self.minus)
+    def to_integral_value(self, rounding=None):
+        if self.e >= 0:
+            return self
+        mode = __pl_decimal_getcontext().rounding if rounding is None else rounding
+        return __pl_decimal_make(__pl_decimal_rounded(self.n, 10 ** (-self.e), mode), 0, self.minus)
+    def to_integral(self, rounding=None):
+        return self.to_integral_value(rounding)
+    def to_integral_exact(self, rounding=None):
+        return self.to_integral_value(rounding)
+    def normalize(self):
+        d = __pl_decimal_fit(self.n, self.e, self.minus)
+        return __pl_decimal_make(d.kn, d.ke, d.minus)
+    def sqrt(self):
+        if self.n < 0:
+            __pl_decimal_wrong("InvalidOperation")
+        if self.n == 0:
+            return __pl_decimal_make(0, self.e // 2, self.minus)
+        digits = len(str(self.n))
+        e = self.e // 2
+        c = self.n
+        if self.e % 2 == 1:
+            c = c * 10
+            size = digits // 2 + 1
+        else:
+            size = (digits + 1) // 2
+        shift = __pl_decimal_getcontext().prec + 1 - size
+        exact = True
+        if shift >= 0:
+            c = c * 100 ** shift
+        else:
+            unit = 100 ** (-shift)
+            exact = c % unit == 0
+            c = c // unit
+        e -= shift
+        n = __pl_decimal_root(c)
+        if exact and n * n == c:
+            n = n // 10 ** shift if shift >= 0 else n * 10 ** (-shift)
+            e += shift
+        elif n % 5 == 0:
+            n += 1
+        with __pl_decimal_localcontext(None, None, "ROUND_HALF_EVEN"):
+            return __pl_decimal_fit(n, e)
+    def as_tuple(self):
+        return __pl_decimal_DecimalTuple(1 if self.minus else 0, tuple([int(c) for c in str(abs(self.n))]), self.e)
+    def adjusted(self):
+        return self.e + len(str(abs(self.n))) - 1 if self.n != 0 else self.e
+    def compare(self, o):
+        way = __pl_decimal_order(self, o, "compare")
+        return __pl_decimal_make(1 if way > 0 else -1 if way < 0 else 0, 0)
+    def copy_abs(self):
+        return __pl_decimal_make(abs(self.n), self.e)
+    def copy_negate(self):
+        return __pl_decimal_make(-self.n, self.e, not self.minus)
+    def scaleb(self, k):
+        return __pl_decimal_fit(self.n, self.e + int(k), self.minus)
+    def is_zero(self):
+        return self.n == 0
+    def is_signed(self):
+        return self.minus
+    def is_nan(self):
+        return False
+    def is_finite(self):
+        return True
+    def is_infinite(self):
+        return False
+
 #: collections
 def __pl_collections_OrderedDict(pairs=None):
     if pairs is None:

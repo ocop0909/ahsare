@@ -20,7 +20,7 @@ A random sweep of list and dict methods (`index`, `count`, `pop`, `remove`, `ins
 ## What
 
 - `L.index(x, start[, end])` searches the slice Python's bounds give (`__py_index_from`), on lists and texts, and says `ValueError: 3 is not in list`.
-- `D.pop(k)` of a map the reader cannot tell is one stays the list's call; at run time, under Python's rules, a map that gets it gives up the key (stdlib.rs, `ahs_mm_pop_at`), and the checker lets a Python file call `pop` on a map. `xs.pop(i)` keeps its fast path.
+- `D.pop(k)` of a map the reader cannot tell is one stays the list's call; at run time, under Python's rules, a map that gets it gives up the key (stdlib.rs, `ahs_mm_pop_at`). `xs.pop(i)` keeps its fast path.
 - `True` and `False` sort among numbers under Python's rules, as the numbers 1 and 0 (`rank` and `total_order` in stdlib.rs, `ahs_rank` and `ahs_total_order` in the C runtime).
 - `sorted(xs, reverse=True)` without a key sorts the turned-round list and then turns the result round, so equal values (`True` and `1`) keep their first order, as with a key.
 - A missing key is shown as Python writes it (`KeyError: None`, `KeyError: (1, 2)`), in the interpreter (`map_keys::shown`) and in built programs (`ahs_key_missing`).

@@ -1,48 +1,37 @@
-# Ahsare 0.4: Python's format language and text methods with Python's rules
+# Ahsare 0.4: what still stopped an agent
 
-> **Türkçe özet:** `.py` dosyalarında `format(x, spec)` ve `f"{x:spec}"` artık Python'un kurallarıyla çalışıyor, yanlış biçimler de Python'un hatasını veriyor.
-> - `format(True, "5")` `'    1'`, `format(True, ".2f")` `'1.00'`, `format(-42, "<08")` `'-4200000'`, `format("ab", "08")` `'ab000000'`, `format(0.0, ".1")` `'0e+00'`, `z` bayrağı (`format(-0.0001, "z.2f")` `'0.00'`) Python'daki gibi.
-> - `{n:,x}`, `{c:+c}`, `{"a":=5}`, `{None:5}` gibi Python'un reddettiği biçimler artık aynı hata türü ve metniyle duruyor.
-> - 56.000 rastgele biçimde Python'dan farklı satır 12.136'dan 0'a indi; derlenmiş programlar da aynı (64 biti aşan sayılar hariç, bilinen sınır).
-> - Yolda: `for f in ["%g", "%.1f"]: print(f % x)` artık çalışıyor.
-> - Metin yöntemleri: 28.000 rastgele çağrıda Python'dan farklı sonuç 201'den 0'a indi (`split("")` ve `partition("")` Python'un hatasını veriyor, `replace("", "-")` `'-a-b-c-'`, `"ΣΑΣ".title()` `'Σας'`, `count(x, başlangıç, bitiş)`, `expandtabs(0)`, derlenmiş programda `startswith(("a", "b"))`).
+> **Türkçe özet:** Altı işlik deneyde ajanı durduran ya da yanıltan yazımlar düzeltildi.
+> - **Sessiz hata:** `if m and (t := int(m.group(2))):` satırında `:=` değeri, `m` sorulmadan hesaplanıyordu. Artık Python'daki gibi sırasını bekliyor (`and`, `or`, `x if c else y`).
+> - **`decimal`:** `Decimal`, `quantize`, yuvarlama biçimleri, `getcontext().prec`, `localcontext`, `InvalidOperation`. Python'un sonuçlarıyla rastgele değerler üzerinde karşılaştırıldı. NaN ve sonsuz yok: açık hata verir.
+> - **Zincir:** `1 <= int(x) <= 12` ortadaki değeri bir kez hesaplar.
+> - **Döngü:** `for _, _, files in os.walk(d)`.
+> - Varsayılan değer artık bir ifade olabilir: `def f(x, n=LIMIT)`.
+> - `conn = None` ve ardından `if conn: conn.close()` yüzünden program baştan reddedilmiyor.
+> - **Sessiz hata:** `nesne == 1` sınıfın `__eq__` yöntemine sormadan `False` diyordu.
+> - Bir sınıfın `__int__`, `__float__`, `__abs__`, `__round__`, `__pow__` yöntemleri ve `"%s" % nesne`; tekli `+x`.
 
-Not released yet: in `main` after 0.4.0-alpha.11.
+First released after 0.4.0-alpha.12.
 
 ## Why
 
-A random sweep of 56,000 formats (every fill, alignment, sign, `z`, `#`, `0`, width, separator, places and kind, on Ints, Floats, Bools, texts, `None`, lists and numbers past 64 bits, by `format()` and in f-strings) printed something other than Python in 12,136 lines: `True` with a width or a Float kind, `0` before the width with an alignment, a text's `0`, zero in the general format, `c` aligned left, the `z` flag, and two dozen errors Python gives that Ahsare did not (or gave with other words).
+Six small jobs were given to an agent, once with Python and once with Ahsare (`bench/agent/README.md`). With Ahsare it took more turns, and part of the turns were spent on forms of Python that Ahsare did not read. These are those forms, and what was found while they were put right.
 
 ## What
 
-- The spec is read as CPython reads it: `[[fill]align][sign][z][#][0][width][grouping][.places][kind]`. `0` is the fill when none is written, and with no alignment a number's zeros go after its sign (a text's after the text). Any one character is a kind; whether the value takes it is asked afterwards.
-- `format` in pyfmt.rs checks in Python's order: a spec for `None`, a list, a tuple or a set (`TypeError: unsupported format string passed to NoneType.__format__`), both `,` and `_`, a separator the kind does not take (`Cannot specify ',' with 'x'.`), then by the value's kind: an unknown kind, places, `z`, and a sign or `#` with `c` for whole numbers; an unknown kind, a sign, a space, `z`, `#` and `=` for texts. `True` and `False` with a spec are `1` and `0`, also with a Float kind. An invalid spec names the value's kind, as Python 3.13 does.
-- The general format writes zero as it writes any other number (exponent 0): `{0.0:.1}` is `0e+00`, `{0.0:#.1}` `0.e+00`.
-- `z`: a Float that rounds to zero is written without its minus.
-- Under Python's rules the language's own `{x:.2f}` formats go to the same code (`format_value` in stdlib.rs, `ahs_f_fmt` in the C runtime), so every format of a Python file follows one set of rules. Ahsare's own programs are unchanged.
-- The C runtime (`py_spec_read`, `py_fmt_check`, `py_fmt_general`) follows the same rules, so a built program refuses and writes what the interpreter does.
-- habit_py.rs: a loop over written-out texts gives its name only texts, so `f % x` in `for f in ["%g", "%.1f"]` formats instead of taking a remainder.
+- **`:=` waits its turn.** A name given by `:=` was given on a line before the statement, wherever it stood in it. Where it stands in the right side of `and` / `or`, or in a value of `x if c else y`, that asked for a value that was not to be asked for: `if m and (t := m["k"])` stopped on `None`, and `f(0) and (t := f(5))` called `f(5)`. The whole is now a hidden name set by an `if` (`Given::When` in `parser.rs`). In a comprehension the name stands for its value, as before.
+- **A call in the middle of a chain.** `a < f(x) < c` reads `f(x)` once, and `c` only when the first comparison holds. A middle that costs nothing to read twice stays as it was. In `.ahs` files the message stays.
+- **One name for several skipped values** in `for` and in comprehensions: the last one is kept.
+- **`decimal`** (`pylib.py`): the number is a whole number and an exponent, so sums and products are exact and rounded once to `getcontext().prec`. A `Decimal` in a list, a set or a dict key is told apart by its value (`Decimal("1.0")` is `Decimal("1.00")`); beside an Int or a Float in a list it is compared as a number, and lists of them sort. As the key of a dict or a member of a set, `Decimal(1)` and `1` are two keys, unlike in Python. `ahsare build` refuses a program with `decimal`; it runs in the interpreter.
+- **Numbers of a class.** `int(x)`, `float(x)`, `abs(x)`, `round(x)`, `x ** y`, `map(float, xs)` and the formats of `"%s %.2f" % ..` go through the class's own method when a class of the program has one.
+- **Defaults.** `def f(x, n=LIMIT, now=time.time())`: any expression, worked out once where the function stands.
+- **A line that never runs stops nothing.** `conn = None`, then `if conn: conn.close()`: a Python file was refused before it ran, because None has no `close`. It is now an `AttributeError` of the line, when the line runs.
+- **An object beside a number.** `m == 1` asks the class's `__eq__`; before, the answer was `False` without asking.
+- The library's classes are shown by Python's names (`type(d).__name__` is `Decimal`, `timedelta`).
 
-- A Float in a `%` format is written straight into the text being made (`number_into`), not into a string of its own first: `bench/pyspeed/percent.py` 114 → 108 ms (Python 135).
+## Not there
 
-## Text methods
-
-A second sweep, 28,000 random calls of text methods (`split`, `rsplit`, `partition`, `replace`, `title`, `swapcase`, `count`, `find`, `expandtabs`, `startswith` and forty more, on plain, accented, Greek and empty texts), found 201 lines unlike Python, now none:
-
-- `split("")`, `rsplit("", n)`, `partition("")` and `rpartition("")` stop with Python's `ValueError: empty separator` (Ahsare's own `split("")` still splits at white space).
-- `replace("", to[, count])` puts `to` before every character and at the end, as Python does.
-- `title` and `swapcase` write a capital sigma at the end of a word as `ς`.
-- `text.count(part, start[, end])` counts in that slice; before, the reader refused the program.
-- `expandtabs(0)` takes the tabs out instead of dividing by zero.
-- Built programs take a tuple in `startswith` and `endswith`, as the interpreter does.
+`NaN`, `Infinity`, `ln`, `exp`, `log10`, powers that are not whole (0.5 is), signals and traps. Each stops with an error that says so.
 
 ## Checked
 
-- The 56,000 random formats and 28,000 random text-method calls: the interpreter prints what Python prints in every line. Built, 3,200 of the calls print it too, and 4,800 of the formats, apart from the lines with a number past 64 bits, which built programs do not hold (`ahsare run` then reruns the interpreter).
-- The crate's tests, with `v95_tests.rs` (interpreter against Python, built program against the interpreter); two expectations of `v76_tests.rs` and `v82_tests.rs` now hold Python's own error texts.
-- Every bench, habit and everyday `.py` program prints what it printed before; no interpreter timing moved beyond noise.
-
-## Limits
-
-- `format(float("inf"), "x")` still writes `inf` where Python refuses the kind.
-- `f % 2.5` with `f` a text held by a name the reader cannot tell is a text (a function's parameter, say) and a written-out number on the right is still taken as a remainder.
+`python3 bench/everyday/decimal_fuzz.py <seed> <rounds>` runs the library's text beside CPython's `decimal`: 37 questions a round, precisions of 6, 28 and 50 and eight ways of rounding. Over 277,500 answers the only differences were `0 ** -n` (Infinity in Python, an error here) and the group mark `_` in a format, which this Python's `decimal` refuses. `v96_tests.rs` runs a program through the language itself against CPython's output.

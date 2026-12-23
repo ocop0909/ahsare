@@ -356,21 +356,30 @@ fn note_line(line: usize) {
     LAST_LINE.with(|l| l.set(line));
 }
 
-thread_local! {
-    /// The program being checked was read by Python's rules: `d.pop(k)` of a map is fine.
-    static PYTHON_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// Source line of the declaration or statement the most recent [`check_program`] call on this
 /// thread examined last (0 if none).
 pub(crate) fn last_checked_line() -> usize {
     LAST_LINE.with(|l| l.get())
 }
 
+thread_local! {
+    /// The program being checked is read by Python's rules.
+    static PYTHON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A name a value has not. In a program read by Python's rules that is an error of the line
+/// when it runs: `conn = None`, and later `if conn: conn.close()`.
+fn no_such_name(message: String) -> Result<StaticType, LangError> {
+    if PYTHON.with(std::cell::Cell::get) {
+        return Ok(StaticType::Unknown);
+    }
+    Err(LangError::RuntimeError(message))
+}
+
 /// Validates symbols, capabilities, dimensional algebra, and secret non-leakage.
 pub fn check_program(program: &Program) -> Result<(), LangError> {
+    PYTHON.with(|p| p.set(crate::effects::reads_as_python(program)));
     note_line(0);
-    PYTHON_CHECK.with(|p| p.set(crate::effects::reads_as_python(program)));
     let mut model_names: HashSet<String> = HashSet::new();
     for m in &program.models {
         note_line(m.line);
@@ -1445,9 +1454,7 @@ impl<'a> Checker<'a> {
             StaticType::List(inner) => {
                 Ok(StaticType::List(Box::new(self.field_type(*inner, field)?)))
             }
-            other => Err(LangError::RuntimeError(format!(
-                "Cannot access field `{field}` on {other:?}"
-            ))),
+            other => no_such_name(format!("Cannot access field `{field}` on {other:?}")),
         }
     }
 
@@ -1526,9 +1533,7 @@ impl<'a> Checker<'a> {
                     check_arity(1)?;
                     Ok(StaticType::Unit)
                 }
-                _ => Err(LangError::RuntimeError(format!(
-                    "List has no method `.{method}()`"
-                ))),
+                _ => no_such_name(format!("List has no method `.{method}()`")),
             },
             StaticType::Map => match method {
                 "len" => {
@@ -1548,12 +1553,7 @@ impl<'a> Checker<'a> {
                     }
                     Ok(StaticType::Bool)
                 }
-                "pop" if arg_tys.len() == 1 && PYTHON_CHECK.with(|p| p.get()) => {
-                    Ok(StaticType::Unknown)
-                }
-                _ => Err(LangError::RuntimeError(format!(
-                    "Map has no method `.{method}()`"
-                ))),
+                _ => no_such_name(format!("Map has no method `.{method}()`")),
             },
             StaticType::Str => match method {
                 "len" => {
@@ -1582,9 +1582,7 @@ impl<'a> Checker<'a> {
                     }
                     Ok(StaticType::Bool)
                 }
-                _ => Err(LangError::RuntimeError(format!(
-                    "String has no method `.{method}()`"
-                ))),
+                _ => no_such_name(format!("String has no method `.{method}()`")),
             },
             StaticType::Unknown => match method {
                 "len" => {
@@ -1623,9 +1621,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => Ok(StaticType::Unknown),
             },
-            other => Err(LangError::RuntimeError(format!(
-                "Type {other:?} has no method `.{method}()`"
-            ))),
+            other => no_such_name(format!("Type {other:?} has no method `.{method}()`")),
         }
     }
 }
