@@ -122,7 +122,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/${{ matrix.cli_artifact }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.cli_artifact }}
           path: dist/*
