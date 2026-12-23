@@ -1,6 +1,6 @@
-# Ahsare Roadmap (`0.4.0-alpha.10` → `1.0`)
+# Ahsare Roadmap (`0.4.0-alpha.11` → `1.0`)
 
-> **Türkçe Özet:** `0.4.0-alpha.10` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; `--jit` yalnız tamsayı/mantıksal programları kapsar, yorumlayıcının kendi makine kodu sayıları, listeleri, kayıtları ve çağrıları da kapsar, metin ve sözlük işini henüz kapsamaz; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
+> **Türkçe Özet:** `0.4.0-alpha.11` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; `--jit` yalnız tamsayı/mantıksal programları kapsar, yorumlayıcının kendi makine kodu sayıları, listeleri, kayıtları ve çağrıları da kapsar, metin ve sözlük işini henüz kapsamaz; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---
 
@@ -9,6 +9,7 @@
 - **Python spellings (`ahsare-lang`, first released in 0.4.0-alpha.9):** `def`, `True` / `None`, f-strings, `range`, `lambda`, default and named arguments, `match`, `with open(..)`, `sys.argv`, `class` with methods and inheritance, nested `def` and functions as values, several `except` lines, read by the front end as what the language has, so every engine runs them ([docs/DESIGN_V21.md](docs/DESIGN_V21.md), [docs/DESIGN_V22.md](docs/DESIGN_V22.md), [docs/DESIGN_V24.md](docs/DESIGN_V24.md), [docs/DESIGN_V26.md](docs/DESIGN_V26.md)); a file named `.py` gets Python's results ([docs/DESIGN_V25.md](docs/DESIGN_V25.md)). First released in 0.4.0-alpha.10: two names for one object share changes in a `.py` file ([docs/DESIGN_V28.md](docs/DESIGN_V28.md)), method calls and function values in loops at speed ([docs/DESIGN_V29.md](docs/DESIGN_V29.md)), number and tuple map keys, `defaultdict` and `Counter` ([docs/DESIGN_V30.md](docs/DESIGN_V30.md)).
 - **Programs that can be taken back (`ahsare-lang`, `ahsare-cli`, first released in 0.4.0-alpha.10):** `ahsare plan` / `apply` / `undo` / `redo` / `atomic` / `history` and `with transaction():` ([docs/DESIGN_V68.md](docs/DESIGN_V68.md)). Files only; not what other programs do.
 - **A failed run is gone on with, a result explains itself (first released in 0.4.0-alpha.10):** `ahsare resume` ([docs/DESIGN_V72.md](docs/DESIGN_V72.md)) and `ahsare why` ([docs/DESIGN_V73.md](docs/DESIGN_V73.md)).
+- **Whole numbers without a top, `bytes` and `bytearray` in `.py` files (`ahsare-lang`, first released in 0.4.0-alpha.11):** [docs/DESIGN_V89.md](docs/DESIGN_V89.md), [docs/DESIGN_V90.md](docs/DESIGN_V90.md). A built program that meets such a number is answered by the interpreter.
 - **Everyday library (`ahsare-lang`, first released in 0.4.0-alpha.10):** Python's `os`, `pathlib`, `glob`, `shutil`, `tempfile`, `subprocess`, `csv`, `argparse`, `datetime`, `itertools`, `random`, `hashlib`, `base64`, `urllib.parse`, `textwrap`, `statistics`, `enum` and others inside the binary, `ahsare -c` / `-` / `py`, `yield`, `with` over a class, `@property` and operator methods ([docs/DESIGN_V64.md](docs/DESIGN_V64.md)). Interpreter only.
 - **Tool scripts (`ahsare-cli`, first released in 0.4.0-alpha.9):** `tool("server.name", {..})` calls the tools of MCP servers from a script, with limits in the tools file, planned changes, reads asked ahead up to eight at a time, record and replay, and the `ahsare mcp --tools` gateway ([docs/DESIGN_V13.md](docs/DESIGN_V13.md), [docs/DESIGN_V16.md](docs/DESIGN_V16.md), [docs/DESIGN_V17.md](docs/DESIGN_V17.md)).
 - **Browser (`ahsare-web`):** the interpreter and the checker as an import-free WebAssembly module, tested offline against the desktop build (`scripts/build_web.sh`).
@@ -53,12 +54,12 @@
 - **Backend breadth:** `f32`, `sp24` and low-rank weights, and more than 2 projections, in the C99/WGSL/CUDA generators.
 - **Token target:** reached. The syntax in [docs/DESIGN_V2.md](docs/DESIGN_V2.md) measures 0.69x Python's tokens on the 28 tasks, and Ahsare is shorter in all of them. On eight further tasks that need the additions in [docs/DESIGN_V4.md](docs/DESIGN_V4.md) (early loop exit, list editing, powers, rounding), Ahsare went from 1.29x to 0.89x Python's tokens. Programs that models wrote in the agent trials were measured too: about as long as their Python (1.05x, [docs/DESIGN_V13.md](docs/DESIGN_V13.md)), because a model writes the same loops and names in both. The 0.69x belongs to the hand-written idiom.
 
-## 4. Next Milestones (`0.4.0-alpha.10` → `1.0`, tentative)
-- **`0.4.0` (in progress; current alpha `0.4.0-alpha.10`):**
+## 4. Next Milestones (`0.4.0-alpha.11` → `1.0`, tentative)
+- **`0.4.0` (in progress; current alpha `0.4.0-alpha.11`):**
   - Load BitNet-trained ternary checkpoints, where 1.58-bit keeps quality. 4/8-bit group weights are already done; see the README.
   - Multi-threaded inference.
   - Measure peak RSS at 7B.
   - EOS stopping, chat templates, RoPE scaling and `GGUF` import.
   - Already done: Llama/Mistral import and `tokenizer.json` (BPE) are verified on TinyLlama-1.1B.
 - **`0.5.0-alpha`:** machine code for text and map work (Floats, lists and records are already covered by the interpreter's own machine code). Continuous fuzz targets in CI. Grouped-query attention (GQA) is already done: the `.ahsq` runner caches only the key/value heads.
-- **`0.6.0-beta`:** network access in the library (files, paths and programs are there), integers beyond 64 bits and DWARF / LSP tooling.
+- **`0.6.0-beta`:** network access in the library (files, paths and programs are there), DWARF / LSP tooling.

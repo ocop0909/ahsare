@@ -6,7 +6,7 @@
 > - `.ahs` dosyalarında bir şey değişmedi: `encode` metin verir.
 > - Sınır: baytı metne çevirmeden kullanan bir program `ahsare build` ile derlenmez, `ahsare run` ile çalışır.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.11.
 
 ## Why
 

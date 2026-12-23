@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** Makine koduna çevrilen programlar artık `sys.argv`, `input()` ve `sys.stdin` okuyabiliyor; önceden bunları kullanan her program yorumlayıcıda kalıyordu. `ahsare run program.py a b < girdi.txt` ikinci çalıştırıştan sonra derlenmiş programı kullanıyor: borudan gelen girdi bir kez okunuyor ve iki motora da aynı baytlar veriliyor. Girdiyi bir insan klavyeden yazıyorsa program yorumlayıcıda kalıyor. 60.000 satırlık bir metinde kelime sayan program: Python 103 ms, yorumlayıcı 136, derlenmiş 86.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

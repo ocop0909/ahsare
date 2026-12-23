@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ahsare-ai-dsl"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "blake3",
  "thiserror 2.0.21",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-ast"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "bincode",
  "blake3",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-cli"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "ahsare-ai-dsl",
  "ahsare-gpu",
@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-gpu"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "ahsare-ai-dsl",
  "ahsare-matrix",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-lang"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "ahsare-ast",
  "ahsare-lang",
@@ -74,14 +74,14 @@ dependencies = [
 
 [[package]]
 name = "ahsare-matrix"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ahsare-mcp"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "ahsare-ai-dsl",
  "ahsare-gpu",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-safetensors"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "ahsare-matrix",
  "memmap2",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "ahsare-web"
-version = "0.4.0-alpha.10"
+version = "0.4.0-alpha.11"
 dependencies = [
  "ahsare-lang",
  "serde_json",

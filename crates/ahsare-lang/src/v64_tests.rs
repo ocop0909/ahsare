@@ -137,7 +137,12 @@ fn generators_give_what_they_yield() {
         ["[[1, 2], [3]] [1]", "[1, 2]", "[3]"]
     );
     assert!(
-        py_err("def n():\n    i = 0\n    while True:\n        yield i\n        i += 1\n")
+        py_err("def n():\n    i = 0\n    while True:\n        yield i\n        i += 1\nprint(list(n()))\n")
+            .contains("never ends")
+    );
+    // One that never ends and changes what it is given cannot be run again (DESIGN_V91).
+    assert!(
+        py_err("def n(xs):\n    while True:\n        xs.append(1)\n        yield 1\n")
             .contains("never ends")
     );
     assert!(py_err("def n():\n    print('a')\n    yield 1\n").contains("prints between"));

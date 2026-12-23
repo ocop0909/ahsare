@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `x ** 2` artık iki motorda da tek bir çarpma: sonuç zaten doğru yuvarlanmış olduğu için geniş aritmetiğe gerek yok, değer bit bit aynı kalıyor. Bir milyon kare toplayan döngü yorumlayıcıda 99 ms yerine 93 ms (Python 127), varyans hesaplayan derlenmiş program 52 ms yerine 46 ms.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

@@ -6,7 +6,7 @@
 > - Monte Carlo denemesi (`bench/pyspeed/montecarlo.py`): yorumlayıcı 188 ms → 126 ms; Python 162 ms. `random.random()` ve `randint` da artık liste kurmadan çağrılıyor.
 > - Çıktılar, çekilen sayılar ve hata metinleri değişmedi: 23.900 biçim satırı ve 25.000 rastgele sayı satırı eskisiyle birebir aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

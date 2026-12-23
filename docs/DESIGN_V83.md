@@ -7,7 +7,7 @@
 > - Python'un `{x:,.2f}` biçimi de ondalığı biçim makinesine uğramadan yazıyor: biçimli rapor 297 ms → 278 ms (Python 274).
 > - 23.000 rastgele desen satırı, hata yolları, 9.000 Ahsare biçim satırı ve 22.000 Python biçim satırı eskisiyle aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

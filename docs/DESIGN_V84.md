@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** Python kurallarıyla okunan bir programda yalnız bir değerden oluşan satır (`d.get("a")`, `5 + 5`, açıklama yerine yazılmış bir metin, `print("a") if m else print("b")`) artık ekrana bir şey yazmıyor; Python da yazmaz. Önceden iki motor da değeri yazıyordu (`1`, `10`, metnin kendisi, `()`). Ahsare programlarında değer satırları eskisi gibi gösteriliyor.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

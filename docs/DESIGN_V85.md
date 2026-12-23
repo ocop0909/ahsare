@@ -6,7 +6,7 @@
 > - Biçim bir değişkende durduğunda (`SATIR = "%-8s %5d"` sonra `SATIR % kayit`) program hiç çalışmıyordu; artık çalışıyor.
 > - `format(x, "#.0e")` ve `f"{x:#g}"` Python gibi noktayı ve sıfırları koruyor.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

@@ -5,7 +5,7 @@
 > - Karakter sınıfları (`\d`, `\w`, `[a-z]`) ASCII için bir tablodan okunuyor.
 > - **Sınır:** `re` kullanan programlar hâlâ makine koduna çevrilmiyor; sıradaki iş o.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

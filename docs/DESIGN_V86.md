@@ -7,7 +7,7 @@
 > - 4.000 rastgele çağrıda yorumlayıcı ve derlenmiş program Python'la aynı; fark yalnızca sonucu Int'e sığmayan dev sayılarda (Ahsare'de büyük tam sayı yok).
 > - Ahsare'nin kendi `round`'u (.ahs dosyaları) değişmedi.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 
