@@ -22,6 +22,8 @@ A random sweep of 56,000 formats (every fill, alignment, sign, `z`, `#`, `0`, wi
 - The C runtime (`py_spec_read`, `py_fmt_check`, `py_fmt_general`) follows the same rules, so a built program refuses and writes what the interpreter does.
 - habit_py.rs: a loop over written-out texts gives its name only texts, so `f % x` in `for f in ["%g", "%.1f"]` formats instead of taking a remainder.
 
+- A Float in a `%` format is written straight into the text being made (`number_into`), not into a string of its own first: `bench/pyspeed/percent.py` 114 → 108 ms (Python 135).
+
 ## Checked
 
 - The 56,000 random formats: the interpreter prints what Python prints in every line; 4,800 of them built print it too, apart from the lines with a number past 64 bits, which built programs do not hold (`ahsare run` then reruns the interpreter).

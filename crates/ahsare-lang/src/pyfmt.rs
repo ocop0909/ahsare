@@ -145,10 +145,25 @@ impl Spec {
         default: char,
         body: impl FnOnce(&mut String),
     ) -> String {
+        let mut out = String::new();
+        self.emit_into(&mut out, sign, chars, bytes, default, body);
+        out
+    }
+
+    /// [`Spec::emit`], at the end of `out`.
+    fn emit_into(
+        &self,
+        out: &mut String,
+        sign: &[&str],
+        chars: usize,
+        bytes: usize,
+        default: char,
+        body: impl FnOnce(&mut String),
+    ) {
         let sign_chars: usize = sign.iter().map(|t| count(t)).sum();
         let sign_bytes: usize = sign.iter().map(|t| t.len()).sum();
         let gap = self.width.saturating_sub(sign_chars + chars);
-        let mut out = String::with_capacity(sign_bytes + bytes + gap * self.fill.len_utf8());
+        out.reserve(sign_bytes + bytes + gap * self.fill.len_utf8());
         let fill = |out: &mut String, n: usize| {
             if self.fill.is_ascii() {
                 out.extend(std::iter::repeat_n(self.fill, n));
@@ -166,28 +181,27 @@ impl Spec {
         };
         match self.align.unwrap_or(default) {
             '<' => {
-                signs(&mut out);
-                body(&mut out);
-                fill(&mut out, gap);
+                signs(out);
+                body(out);
+                fill(out, gap);
             }
             '^' => {
-                fill(&mut out, gap / 2);
-                signs(&mut out);
-                body(&mut out);
-                fill(&mut out, gap - gap / 2);
+                fill(out, gap / 2);
+                signs(out);
+                body(out);
+                fill(out, gap - gap / 2);
             }
             '=' => {
-                signs(&mut out);
-                fill(&mut out, gap);
-                body(&mut out);
+                signs(out);
+                fill(out, gap);
+                body(out);
             }
             _ => {
-                fill(&mut out, gap);
-                signs(&mut out);
-                body(&mut out);
+                fill(out, gap);
+                signs(out);
+                body(out);
             }
         }
-        out
     }
 
     /// Whether the digits are filled with zeros up to the width (`{n:0=8,}`, `{n:08,}`):
@@ -375,6 +389,13 @@ impl Spec {
     }
 
     fn number(&self, x: f64, spec: &str) -> Result<String, LangError> {
+        let mut out = String::new();
+        self.number_into(x, spec, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`Spec::number`], at the end of `out`.
+    fn number_into(&self, x: f64, spec: &str, out: &mut String) -> Result<(), LangError> {
         let a = x.abs();
         let upper = matches!(self.kind, Some('E' | 'F' | 'G'));
         let places = self.places.unwrap_or(6);
@@ -414,21 +435,21 @@ impl Spec {
             let g = self.group.map_or(0, char::len_utf8);
             let chars = shown + tail.len() + usize::from(percent);
             let bytes = chars + (shown - head.len()) * (g - 1);
-            return Ok(self.emit(&[sign], chars, bytes, '>', |out| {
+            self.emit_into(out, &[sign], chars, bytes, '>', |out| {
                 self.push_grouped(out, head.as_bytes(), 3);
                 out.push_str(tail);
                 if percent {
                     out.push('%');
                 }
-            }));
+            });
+            return Ok(());
         }
         if self.kind == Some('%') && !upper && (self.group.is_none() || !a.is_finite()) {
-            return Ok(
-                self.emit(&[sign], count(&body) + 1, body.len() + 1, '>', |out| {
-                    out.push_str(&body);
-                    out.push('%');
-                }),
-            );
+            self.emit_into(out, &[sign], count(&body) + 1, body.len() + 1, '>', |out| {
+                out.push_str(&body);
+                out.push('%');
+            });
+            return Ok(());
         }
         if self.group.is_some() && a.is_finite() {
             let at = body.find(['.', 'e']).unwrap_or(body.len());
@@ -443,7 +464,10 @@ impl Spec {
         if upper {
             body = body.to_uppercase();
         }
-        Ok(self.pad(sign, &body, '>'))
+        self.emit_into(out, &[sign], count(&body), body.len(), '>', |out| {
+            out.push_str(&body)
+        });
+        Ok(())
     }
 }
 
@@ -947,7 +971,7 @@ pub(crate) fn percent(text: &str, args: &Value) -> Result<String, LangError> {
                     places: prec,
                     kind: Some(kind),
                 };
-                out.push_str(&spec.number(x, "")?);
+                spec.number_into(x, "", &mut out)?;
             }
             // A text as it is, in no width: straight into the result.
             's' if prec.is_none() && width == 0 && matches!(v, Value::Str(_)) => {
