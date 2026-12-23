@@ -94,6 +94,42 @@ fn program_args() -> Option<Vec<String>> {
     ARGS.read().ok().and_then(|a| a.clone())
 }
 
+/// Standard input read ahead by the host (`ahsare run` reads it once when the interpreter and
+/// a built program both may run the program): what is left, from the position kept beside it.
+static STDIN_COPY: std::sync::Mutex<Option<(Vec<u8>, usize)>> = std::sync::Mutex::new(None);
+
+/// Gives the program `bytes` as its standard input in place of this process's; `None` gives
+/// it this process's standard input again.
+pub fn set_program_stdin(bytes: Option<Vec<u8>>) {
+    if let Ok(mut slot) = STDIN_COPY.lock() {
+        *slot = bytes.map(|b| (b, 0));
+    }
+}
+
+/// The command line the program was given (see [`set_program_args`]).
+pub fn program_args_now() -> Option<Vec<String>> {
+    program_args()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Reads from [`STDIN_COPY`] when the host gave one: all that is left (`whole`) or one line
+/// with its end. `None` when there is no copy.
+fn read_copy(whole: bool) -> Option<Result<String, String>> {
+    let mut slot = STDIN_COPY.lock().ok()?;
+    let (bytes, at) = slot.as_mut()?;
+    let rest = &bytes[*at..];
+    let n = if whole {
+        rest.len()
+    } else {
+        rest.iter()
+            .position(|&b| b == b'\n')
+            .map_or(rest.len(), |i| i + 1)
+    };
+    let piece = rest[..n].to_vec();
+    *at += n;
+    Some(String::from_utf8(piece).map_err(|_| "stream did not contain valid UTF-8".to_string()))
+}
+
 /// Gives the program its command line (`sys.argv`: the program's path, then the arguments)
 /// and with it the standard input of this process. `None` takes both away again.
 pub fn set_program_args(args: Option<Vec<String>>) {
@@ -467,16 +503,25 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_stdin(mode: i64, what: &str) -> Result<Value, LangError> {
+pub(crate) fn read_stdin(mode: i64, what: &str) -> Result<Value, LangError> {
     use std::io::{BufRead, Read};
-    let stdin = std::io::stdin();
     let mut out = String::new();
-    let read = if mode == 0 {
-        stdin.lock().read_to_string(&mut out)
-    } else {
-        stdin.lock().read_line(&mut out)
+    let n = match read_copy(mode == 0) {
+        Some(Ok(text)) => {
+            out = text;
+            out.len()
+        }
+        Some(Err(e)) => return Err(err(format!("`{what}` could not read standard input: {e}"))),
+        None => {
+            let stdin = std::io::stdin();
+            let read = if mode == 0 {
+                stdin.lock().read_to_string(&mut out)
+            } else {
+                stdin.lock().read_line(&mut out)
+            };
+            read.map_err(|e| err(format!("`{what}` could not read standard input: {e}")))?
+        }
     };
-    let n = read.map_err(|e| err(format!("`{what}` could not read standard input: {e}")))?;
     if mode == 2 {
         if n == 0 {
             return Err(err(

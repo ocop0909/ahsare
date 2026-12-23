@@ -1115,6 +1115,9 @@ AHS_FN void ahs_map_set(AV map, AV key, AV val);
 
 /* `__py_order()`: from here maps are walked in the order their keys came in. */
 static int ahs_py_order = 0;
+/* The command line `main` was given (`sys.argv`). */
+static int ahs_argc = 0;
+static char **ahs_argv = NULL;
 /* The classes whose objects are equal only to themselves (`OBJECT_CLASSES` in value.rs). */
 static AV ahs_object_classes = {0};
 static int ahs_object_classes_set = 0;

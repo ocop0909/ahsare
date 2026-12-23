@@ -118,7 +118,7 @@ pub use modules::{
     bundle_from, load_bundle, load_bundle_text, ModuleError, SourceBundle, MAX_MODULES,
 };
 pub use native_run::{native_run_refusal, PARENT_PID_ENV, SHOW_RETURN_ENV};
-pub use pyrt::set_program_args;
+pub use pyrt::{program_args_now, set_program_args, set_program_stdin};
 pub use run::{run_source, set_run_ends_process, ProgramRun};
 pub use text::Text;
 pub use tools::{
@@ -238,5 +238,7 @@ mod v67_tests;
 mod v69_tests;
 #[cfg(test)]
 mod v71_tests;
+#[cfg(test)]
+mod v74_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_tests;
