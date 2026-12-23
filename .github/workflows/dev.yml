@@ -92,7 +92,7 @@ jobs:
           git diff > out/fmt.patch
           git checkout -q .
           cp target/release/ahsare out/ || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: dev
@@ -123,7 +123,7 @@ jobs:
       - run: |
           mkdir -p out
           scripts/build_linux_release.sh out/ahsare-linux-x86_64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: portable
           path: out/
