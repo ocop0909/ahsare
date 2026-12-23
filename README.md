@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.11 — experimental language core and 1.58-bit AI toolkit" width="100%">
+  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.12 — experimental language core and 1.58-bit AI toolkit" width="100%">
 </p>
 
 <p align="center">
@@ -37,9 +37,14 @@ $ ahsare why report.py                    which lines and values made this resul
 
 A script's own changes are taken back wherever they were made. What other programs do (`rm`, `git`, `npm`) is taken back when they run through `ahsare do` or under `ahsare guard`, inside the project's folder. Nothing brings back what went over a network or changed in a database elsewhere ([docs/DESIGN_V68.md](docs/DESIGN_V68.md), [docs/DESIGN_V92.md](docs/DESIGN_V92.md), [docs/DESIGN_V93.md](docs/DESIGN_V93.md)).
 
-Ahsare is also a language of its own, with static checks Python does not have, proofs of a function's contract, and one program that runs on an interpreter, a JIT and as a native binary with the same output. Its syntax is measured against the real tokenizers (`o200k_base`, `cl100k_base`): 28 programs take 31% fewer tokens than in Python. That is the size of the program text, not of an agent's whole bill: in our one experiment with six jobs the agent spent more with Ahsare than with Python ([bench/agent](bench/agent/README.md)).
+Ahsare is also a language of its own, with static checks Python does not have, proofs of a function's contract, and one program that runs on an interpreter, a JIT and as a native binary with the same output. Its syntax is measured against the real tokenizers (`o200k_base`, `cl100k_base`): 28 programs take 31% fewer tokens than in Python. That is the size of the program text, not of an agent's whole bill: in our experiment with six jobs, three times each, the agent spent 78% more with Ahsare than with Python and got one job wrong each time ([bench/agent](bench/agent/README.md)); the fault behind the wrong job is mended in this version, the cost is what we work on now.
 
-**New in `0.4.0-alpha.11`**, listed in the [release notes](docs/releases/0.4.0-alpha.11.md):
+**New in `0.4.0-alpha.12`**, listed in the [release notes](docs/releases/0.4.0-alpha.12.md):
+
+- **`ahsare check` runs nothing.** In every version before it ran the program it was asked to look at. Update if you or an agent use it.
+- **A long `CLAUDE.md` read only where it matters.** `ahsare slim` moves the long notes of an agent's instruction file to files the agent opens when it needs them. It helps files that have grown for months, not short ones ([docs/DESIGN_V95.md](docs/DESIGN_V95.md)).
+
+New in `0.4.0-alpha.11`:
 
 - **A guard for Claude Code.** `ahsare guard claude`, and what the agent does to the project's files can be taken back call by call, files only a shell command touched included ([docs/DESIGN_V93.md](docs/DESIGN_V93.md)).
 - **Any command can be taken back.** `ahsare do rm -rf src`, `ahsare do git clean -fdx`, and `ahsare undo` puts the project's folder back to the byte, `.git` and work nobody committed included ([docs/DESIGN_V92.md](docs/DESIGN_V92.md)).
@@ -323,7 +328,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
 
 ## What is in the box
 
-**Ahsare (`0.4.0-alpha.11`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
+**Ahsare (`0.4.0-alpha.12`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
 1. **Indented bilingual (EN/TR) syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL** (`ahsare repl`), a canonical **formatter** (`ahsare fmt`), source-mapped diagnostics and a call-tree/latency **tracer** (`ahsare trace`). Programs run on an **interpreter** that executes instruction lists and translates loops and functions that run often into machine code in process (Cranelift; no C compiler needed). Python spellings and `.py` files are read by the same front end.
 2. **Compile-time checks beyond standard types:** physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow checks and explicit function capabilities (`uses FileSystem`). These are static-checker features of the interpreter; there is no cryptographic memory pinning or wiping.
 3. **Native C99 AOT (`ahsare build`):** programs are compiled through `clang -std=c99 -O3 -g` (with `#line` directives) into native executables. Integer-only programs use plain C `int64_t`/`bool` with checked arithmetic; every other program (lists, strings, maps, models, JSON, units of measure, the standard library) uses an embedded reference-counted C runtime that reproduces the interpreter's values and output. All 28 benchmark tasks compile natively and print exactly the interpreter's output; differential tests run the native binaries under AddressSanitizer/UBSan.
@@ -638,7 +643,7 @@ Shortcut (executes a remote script without inspection; only if you trust the sou
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.11` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.12` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
 
 Build from source:
 ```bash
