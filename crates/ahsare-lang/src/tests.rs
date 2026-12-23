@@ -1407,7 +1407,7 @@ fn fib_native_example_runs_traces_and_compiles_via_aot_c99() {
     let c_code = emit_general_c99(src, "examples/fib_native.ahs").expect("emit C99 should succeed");
     assert!(c_code.contains("#line "));
     assert!(c_code.contains("examples/fib_native.ahs"));
-    assert!(c_code.contains("int main(void)"));
+    assert!(c_code.contains("int main("));
 
     let out_bin =
         std::env::temp_dir().join(format!("ahsare_fib_native_test_{}", std::process::id()));

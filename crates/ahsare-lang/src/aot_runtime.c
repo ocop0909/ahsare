@@ -35,6 +35,22 @@
 #define AHS_NORETURN
 #endif
 
+/* Every core (docs/DESIGN_V79.md): what the code of a program changes while it runs (the call
+   depth, the `try` handlers, scratch room) is kept per thread, so the functions of a
+   comprehension can run on several threads at once. macOS reaches such values through a
+   call, which would slow every program: there the program keeps one thread. */
+#if defined(__APPLE__)
+#define AHS_TLS
+#define AHS_PAR_OK 0
+#else
+#define AHS_TLS _Thread_local
+#define AHS_PAR_OK 1
+#endif
+/* Set while worker threads run: reference counts then change atomically. */
+static int ahs_par_on = 0;
+/* Set on a worker thread: an error goes to the worker's own handler. */
+static AHS_TLS int ahs_in_worker = 0;
+
 typedef enum { AT_UNIT, AT_INT, AT_FLOAT, AT_BOOL, AT_STR, AT_LIST, AT_MAP, AT_MODEL, AT_QTY } AhsTag;
 
 struct AStr;
@@ -128,7 +144,7 @@ static void ahs_map_sort(AMap *m);
 
 /* The shared execution profile (limits.rs). The emitter defines both limits before this file;
  * the fallbacks keep the runtime compilable on its own. */
-static int ahs_call_depth = 0;
+static AHS_TLS int ahs_call_depth = 0;
 #ifndef AHS_MAX_CALL_DEPTH
 #define AHS_MAX_CALL_DEPTH 1000
 #endif
@@ -149,9 +165,9 @@ typedef struct AhsTry {
     int recover_only; /* set by `a else b`: unrecoverable errors pass this handler by */
     AV err;
 } AhsTry;
-static AhsTry *ahs_try_top = NULL;
-static AV **ahs_roots = NULL;
-static size_t ahs_roots_len = 0, ahs_roots_cap = 0;
+static AHS_TLS AhsTry *ahs_try_top = NULL;
+static AHS_TLS AV **ahs_roots = NULL;
+static AHS_TLS size_t ahs_roots_len = 0, ahs_roots_cap = 0;
 static AHS_NORETURN void ahs_unwind(AhsTry *h, char *msg, size_t n, int heap);
 
 /* Which errors `a else b` recovers from: the same lists as `error.rs`
@@ -181,7 +197,7 @@ static const char *const ahs_unrecoverable_after_name[] = {
     " result too long",
     NULL,
 };
-static int ahs_raising_user = 0;
+static AHS_TLS int ahs_raising_user = 0;
 
 static int ahs_starts_with(const char *m, size_t n, const char *p) {
     size_t k = strlen(p);
@@ -291,6 +307,8 @@ AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
    and `ahsare run` then gives the program to the interpreter (docs/DESIGN_V14.md). */
 AHS_FN AHS_NORETURN void ahs_fail_built_limit(const char *fmt, ...) {
     va_list ap;
+    /* On a worker the calling thread works the element out again and stops here itself. */
+    if (ahs_in_worker) ahs_fail("built limit");
     fflush(stdout);
     fputs("error: ", stderr);
     va_start(ap, fmt);
@@ -358,16 +376,33 @@ AHS_FN AV ahs_bool(bool b) {
 
 static int ahs_is_heap(AV v) { return v.tag >= AT_STR; }
 
+static void ahs_free_obj(AV v);
+
+/* While threads work (docs/DESIGN_V79.md) counts change one at a time on every core: out of
+ * line, so the usual counting stays as short as before. */
+static __attribute__((noinline, cold)) void ahs_retain_shared(size_t *rc) {
+    __atomic_fetch_add(rc, 1, __ATOMIC_RELAXED);
+}
+static __attribute__((noinline, cold)) void ahs_release_shared(AV v) {
+    if (__atomic_sub_fetch(v.u.rc, 1, __ATOMIC_ACQ_REL) == 0) ahs_free_obj(v);
+}
+
 AHS_FN AV ahs_retain(AV v) {
-    if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) (*v.u.rc)++;
+    if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) {
+        if (__builtin_expect(ahs_par_on, 0))
+            ahs_retain_shared(v.u.rc);
+        else
+            (*v.u.rc)++;
+    }
     return v;
 }
 
-static void ahs_free_obj(AV v);
-
 AHS_FN void ahs_release(AV v) {
     if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) {
-        if (--(*v.u.rc) == 0) ahs_free_obj(v);
+        if (__builtin_expect(ahs_par_on, 0))
+            ahs_release_shared(v);
+        else if (--(*v.u.rc) == 0)
+            ahs_free_obj(v);
     }
 }
 
@@ -451,9 +486,12 @@ static AV ahs_str_char(const char *p, size_t n) {
 static AStr **ahs_lit_pool = NULL;
 static size_t ahs_lit_len = 0, ahs_lit_cap = 0;
 
+static size_t ahs_str_offset(AStr *s, size_t ci);
 AHS_FN AV ahs_str_lit(const char *p, size_t n) {
     AV v = ahs_str_new(p, n);
     v.u.s->rc = AHS_IMMORTAL;
+    /* What a text counts once is counted now: threads may read a literal at once. */
+    (void)ahs_str_offset(v.u.s, 1);
     if (ahs_lit_len == ahs_lit_cap) {
         size_t cap = ahs_lit_cap ? ahs_lit_cap * 2 : 16;
         AStr **pool = (AStr **)realloc(ahs_lit_pool, cap * sizeof(AStr *));
@@ -3571,7 +3609,7 @@ static void ahs_unwind(AhsTry *h, char *msg, size_t n, int heap) {
         *slot = ahs_unit();
     }
     ahs_call_depth = h->depth;
-    ahs_line.len = 0;
+    if (!ahs_in_worker) ahs_line.len = 0;
     longjmp(h->jb, 1);
 }
 
@@ -4602,6 +4640,11 @@ typedef struct {
    Int, a Bool or a whole Float, as `ahs_key_enc` writes them) is written into `room` and
    immortal, so releasing it does nothing and nothing is allocated; any other key is
    `ahs_key_owned`. Never stored in a map: a key that goes in is `ahs_key_owned`. */
+/* The room a list key is written into for one lookup (one per thread, see ahs_par_list). */
+static AHS_TLS SB ahs_key_enc_room = {NULL, 0, 0};
+static AHS_TLS AStr *ahs_key_scratch = NULL;
+static AHS_TLS size_t ahs_key_scratch_cap = 0;
+
 static AV ahs_key_borrow(AV k, AKeyRoom *room) {
     int64_t n;
     AStr *s;
@@ -4615,9 +4658,9 @@ static AV ahs_key_borrow(AV k, AKeyRoom *room) {
     else if (k.tag == AT_LIST) {
         /* A list key (Python's tuple) is written into one text kept for these lookups: a
            lookup holds its key only until it has searched. */
-        static SB enc = {NULL, 0, 0};
-        static AStr *scratch = NULL;
-        static size_t scratch_cap = 0;
+        SB enc = ahs_key_enc_room;
+        AStr *scratch = ahs_key_scratch;
+        size_t scratch_cap = ahs_key_scratch_cap;
         AV bad;
         if (!ahs_keyable(k, &bad)) return ahs_key_owned(k);
         enc.len = 0;
@@ -4633,6 +4676,9 @@ static AV ahs_key_borrow(AV k, AKeyRoom *room) {
         scratch->cap = scratch_cap;
         memcpy(scratch->data, enc.p, enc.len);
         scratch->data[enc.len] = 0;
+        ahs_key_enc_room = enc;
+        ahs_key_scratch = scratch;
+        ahs_key_scratch_cap = scratch_cap;
         v.tag = AT_STR;
         v.u.s = scratch;
         return v;
@@ -8053,6 +8099,7 @@ AHS_FN AV ahs_mm_reverse(AV *slot) {
  * program runs on the main thread. */
 #define AHS_STACK_BYTES ((size_t)256 << 20)
 static int (*ahs_entry)(void);
+static void ahs_par_thread_done(void);
 #ifdef _WIN32
 __declspec(dllimport) void *__stdcall CreateThread(void *, size_t,
                                                    unsigned long(__stdcall *)(void *), void *,
@@ -8060,8 +8107,11 @@ __declspec(dllimport) void *__stdcall CreateThread(void *, size_t,
 __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *, unsigned long);
 __declspec(dllimport) int __stdcall GetExitCodeThread(void *, unsigned long *);
 static unsigned long __stdcall ahs_thread(void *arg) {
+    unsigned long code;
     (void)arg;
-    return (unsigned long)ahs_entry();
+    code = (unsigned long)ahs_entry();
+    ahs_par_thread_done();
+    return code;
 }
 AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
     void *thread;
@@ -8077,8 +8127,11 @@ AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
 #else
 #include <pthread.h>
 static void *ahs_thread(void *arg) {
+    int code;
     (void)arg;
-    return (void *)(intptr_t)ahs_entry();
+    code = ahs_entry();
+    ahs_par_thread_done();
+    return (void *)(intptr_t)code;
 }
 AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
     pthread_attr_t attr;
@@ -8096,3 +8149,393 @@ AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
     return (int)(intptr_t)code;
 }
 #endif
+
+/* ---------------------------------------------------------------- every core */
+
+/* A comprehension whose elements are worked out by a function of the program that changes
+ * nothing (docs/DESIGN_V79.md). `fn(ctx, i, &out)` works out element `i`: it returns 1 and
+ * an owned value when the element is kept, 0 when its condition leaves it out. The first
+ * elements run here while the clock is read; when what is left would take a few
+ * milliseconds, threads take the rest in blocks. Results come back in element order. When an
+ * element fails on a thread, the elements before it are kept and the rest is worked out
+ * here, one by one, so the error is the one a single thread meets, where it meets it. */
+typedef int (*AhsParFn)(void *ctx, size_t i, AV *out);
+
+#if AHS_PAR_OK
+#ifdef _WIN32
+__declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount(unsigned short);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+#else
+#include <unistd.h>
+#endif
+#endif
+
+typedef struct {
+    AhsParFn fn;
+    void *ctx;
+    size_t n, from, block;
+    /* `out` and `keep` hold element `i` at `i - off`. */
+    size_t off;
+    AV *out;
+    unsigned char *keep;
+    size_t next; /* blocks taken (atomic) */
+    size_t fail; /* the first element that failed, `n` when none (atomic) */
+    int depth;
+} AhsParJob;
+
+static int ahs_par_threads(void) {
+#if AHS_PAR_OK
+    static int threads = 0;
+    if (!threads) {
+        const char *t = getenv("AHSARE_THREADS");
+        long n = t && t[0] ? strtol(t, NULL, 10) : 0;
+        if (n <= 0) {
+#ifdef _WIN32
+            n = (long)GetActiveProcessorCount(0xFFFF);
+#else
+            n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+        }
+        if (n < 1) n = 1;
+        if (n > 64) n = 64;
+        threads = (int)n;
+    }
+    return threads;
+#else
+    return 1;
+#endif
+}
+
+/* `AHSARE_PAR_EAGER=1`: threads take every comprehension at once (for tests). */
+static int ahs_par_eager(void) {
+    static int eager = -1;
+    if (eager < 0) {
+        const char *e = getenv("AHSARE_PAR_EAGER");
+        eager = e && e[0] == '1';
+    }
+    return eager;
+}
+
+static void ahs_par_note_fail(AhsParJob *j, size_t i) {
+    size_t seen = __atomic_load_n(&j->fail, __ATOMIC_ACQUIRE);
+    while (i < seen &&
+           !__atomic_compare_exchange_n(&j->fail, &seen, i, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    }
+}
+
+static void ahs_par_block(AhsParJob *j, size_t lo, size_t hi) {
+    AhsTry h;
+    volatile size_t i = lo;
+    ahs_try_enter(&h, 0);
+    if (setjmp(h.jb)) {
+        ahs_release(h.err);
+        ahs_par_note_fail(j, i);
+        return;
+    }
+    for (; i < hi; i++) j->keep[i - j->off] = (unsigned char)j->fn(j->ctx, i, &j->out[i - j->off]);
+    ahs_try_top = h.prev;
+}
+
+static void ahs_par_work(AhsParJob *j) {
+    ahs_in_worker = 1;
+    ahs_call_depth = j->depth;
+    for (;;) {
+        size_t b = __atomic_fetch_add(&j->next, 1, __ATOMIC_RELAXED);
+        size_t lo = j->from + b * j->block, hi;
+        if (lo >= j->n || lo > __atomic_load_n(&j->fail, __ATOMIC_ACQUIRE)) break;
+        hi = lo + j->block < j->n ? lo + j->block : j->n;
+        ahs_par_block(j, lo, hi);
+    }
+}
+
+/* What a worker thread made for itself, given back when it ends. */
+static void ahs_par_thread_done(void) {
+    free(ahs_roots);
+    ahs_roots = NULL;
+    ahs_roots_len = ahs_roots_cap = 0;
+    free(ahs_key_enc_room.p);
+    ahs_key_enc_room.p = NULL;
+    free(ahs_key_scratch);
+    ahs_key_scratch = NULL;
+}
+
+#if AHS_PAR_OK
+#ifdef _WIN32
+static unsigned long __stdcall ahs_par_thread(void *arg) {
+    ahs_par_work((AhsParJob *)arg);
+    ahs_par_thread_done();
+    return 0;
+}
+#else
+static void *ahs_par_thread(void *arg) {
+    ahs_par_work((AhsParJob *)arg);
+    ahs_par_thread_done();
+    return NULL;
+}
+#endif
+#endif
+
+/* Runs the job on `threads` threads (this one among them); 0 when no thread could start. */
+static int ahs_par_spread(AhsParJob *j, int threads) {
+#if AHS_PAR_OK
+    int k, made = 0;
+    int saved_depth = ahs_call_depth;
+    AhsTry *saved_try = ahs_try_top;
+    size_t saved_roots = ahs_roots_len;
+#ifdef _WIN32
+    void *th[64];
+#else
+    pthread_t th[64];
+#endif
+    /* The one-character texts are made on first use: all of them now, before threads read. */
+    for (k = 0; k < 128; k++) {
+        char c = (char)k;
+        (void)ahs_str_char(&c, 1);
+    }
+    ahs_par_on = 1;
+    for (k = 0; k < threads - 1; k++) {
+#ifdef _WIN32
+        th[made] = CreateThread(NULL, AHS_STACK_BYTES, ahs_par_thread, j, 0x00010000UL, NULL);
+        if (!th[made]) break;
+#else
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) break;
+        if (pthread_attr_setstacksize(&attr, AHS_STACK_BYTES) != 0 ||
+            pthread_create(&th[made], &attr, ahs_par_thread, j) != 0) {
+            pthread_attr_destroy(&attr);
+            break;
+        }
+        pthread_attr_destroy(&attr);
+#endif
+        made++;
+    }
+    if (!made) {
+        ahs_par_on = 0;
+        return 0;
+    }
+    /* This thread works too, as a worker, and is itself again afterwards. */
+    ahs_try_top = NULL;
+    ahs_par_work(j);
+    ahs_in_worker = 0;
+    for (k = 0; k < made; k++) {
+#ifdef _WIN32
+        WaitForSingleObject(th[k], 0xFFFFFFFFUL);
+        CloseHandle(th[k]);
+#else
+        pthread_join(th[k], NULL);
+#endif
+    }
+    ahs_par_on = 0;
+    ahs_call_depth = saved_depth;
+    ahs_try_top = saved_try;
+    ahs_roots_len = saved_roots;
+    return 1;
+#else
+    (void)j;
+    (void)threads;
+    (void)ahs_par_work;
+    return 0;
+#endif
+}
+
+static AHS_TLS int ahs_par_inside = 0;
+
+/* Whether threads may read `v`: a number, a boolean, or a text, whose counts are taken now. */
+AHS_FN int ahs_par_ready(AV v) {
+    if (v.tag < AT_STR) return 1;
+    if (v.tag != AT_STR) return 0;
+    (void)ahs_str_offset(v.u.s, 1);
+    return 1;
+}
+
+/* Whether threads may read every element of the list `l`. */
+AHS_FN int ahs_par_ready_items(AV l) {
+    size_t k;
+    if (ahs_par_threads() < 2) return 0;
+    for (k = 0; k < l.u.l->len; k++)
+        if (!ahs_par_ready(l.u.l->items[k])) return 0;
+    return 1;
+}
+
+AHS_FN AV ahs_par_list(size_t n, AhsParFn fn, void *ctx) {
+    /* The results and which elements are kept live in values registered on the root stack,
+       so an error a `try` takes releases them with everything else. */
+    AV store, keepv, res;
+    AV *out;
+    unsigned char *keep;
+    size_t i = 0, k;
+    int threads = ahs_par_inside || ahs_in_worker ? 1 : ahs_par_threads();
+    clock_t t0 = clock();
+    if (n > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();
+    store = ahs_list_new(n);
+    for (k = 0; k < n; k++) store.u.l->items[k] = ahs_unit();
+    store.u.l->len = n;
+    ahs_root(&store);
+    keepv = ahs_str_new(NULL, 0);
+    ahs_root(&keepv);
+    keepv.u.s->len = 0;
+    if (n) {
+        AStr *ks = (AStr *)ahs_alloc(sizeof(AStr) + n + 1);
+        memset(ks, 0, sizeof(AStr) + n + 1);
+        ks->rc = 1;
+        ks->len = n;
+        ks->cap = n;
+        ahs_release(keepv);
+        keepv.tag = AT_STR;
+        keepv.u.s = ks;
+    }
+    out = store.u.l->items;
+    keep = (unsigned char *)keepv.u.s->data;
+    /* The first elements here, until the clock says whether threads would pay. The clock is
+       read at the 1st, 2nd, 4th, 8th.. element: rarely, as reading it costs. */
+    while (i < n) {
+        if (threads > 1 && (ahs_par_eager() || (i >= 1 && (i & (i - 1)) == 0))) {
+            clock_t spent = clock() - t0;
+            int go = ahs_par_eager();
+            if (!go && t0 != (clock_t)-1 && spent > 0 &&
+                (double)spent * 1e6 / CLOCKS_PER_SEC >= 200.0) {
+                double rest = (double)spent / (double)i * (double)(n - i) / CLOCKS_PER_SEC;
+                if (rest >= 0.002)
+                    go = 1;
+                else if (rest < 0.0005)
+                    threads = 1;
+            }
+            if (go) {
+                AhsParJob j;
+                j.fn = fn;
+                j.ctx = ctx;
+                j.n = n;
+                j.from = i;
+                j.block = (n - i) / ((size_t)threads * 16);
+                if (j.block < 1) j.block = 1;
+                j.off = 0;
+                j.out = out;
+                j.keep = keep;
+                j.next = 0;
+                j.fail = n;
+                j.depth = ahs_call_depth;
+                ahs_par_inside = 1;
+                if (ahs_par_spread(&j, threads)) {
+                    ahs_par_inside = 0;
+                    if (j.fail < n) {
+                        /* Kept up to the element that failed; the rest goes on here. */
+                        for (k = j.fail; k < n; k++) {
+                            if (keep[k]) ahs_release(out[k]);
+                            out[k] = ahs_unit();
+                            keep[k] = 0;
+                        }
+                        i = j.fail;
+                        threads = 1;
+                        continue;
+                    }
+                    i = n;
+                    break;
+                }
+                ahs_par_inside = 0;
+                threads = 1;
+            }
+        }
+        keep[i] = (unsigned char)fn(ctx, i, &out[i]);
+        i++;
+    }
+    res = ahs_list_new(n);
+    for (k = 0; k < n; k++) {
+        if (keep[k])
+            ahs_list_push_move(res, out[k]);
+        out[k] = ahs_unit();
+    }
+    ahs_unroot(&keepv);
+    ahs_unroot(&store);
+    return res;
+}
+
+/* The calls a loop makes for its passes `from` .. on (docs/DESIGN_V79.md): worked out on every
+ * core, up to the first that fails, as a list. The part grows with `from`, from 32 passes a
+ * thread to 32,768, so a loop that ends early has made at most about twice the calls it
+ * needed. `*use` becomes 0 when threads cannot pay or are not to be had, and the loop then
+ * makes its calls itself. Nothing an element does here is reported: a pass whose call
+ * failed makes the call again in the loop's body, where the error is the program's. */
+AHS_FN AV ahs_par_window(size_t n, size_t from, AhsParFn fn, void *ctx, int *use) {
+    AV res = ahs_list_new(0);
+    AV store, keepv;
+    AhsParJob j;
+    size_t w, i, k, got;
+    int threads, go, was_worker;
+    clock_t t0;
+    if (!*use || from >= n) return res;
+    threads = ahs_par_inside || ahs_in_worker ? 1 : ahs_par_threads();
+    if (threads < 2) {
+        *use = 0;
+        return res;
+    }
+    w = from > (size_t)threads * 32 ? from : (size_t)threads * 32;
+    if (w > ((size_t)1 << 15)) w = (size_t)1 << 15;
+    if (w > n - from) w = n - from;
+    store = ahs_list_new(w);
+    for (k = 0; k < w; k++) store.u.l->items[k] = ahs_unit();
+    store.u.l->len = w;
+    ahs_root(&store);
+    keepv = ahs_str_new(NULL, 0);
+    ahs_root(&keepv);
+    {
+        AStr *ks = (AStr *)ahs_alloc(sizeof(AStr) + w + 1);
+        memset(ks, 0, sizeof(AStr) + w + 1);
+        ks->rc = 1;
+        ks->len = w;
+        ks->cap = w;
+        ahs_release(keepv);
+        keepv.tag = AT_STR;
+        keepv.u.s = ks;
+    }
+    j.fn = fn;
+    j.ctx = ctx;
+    j.n = from + w;
+    j.from = from;
+    j.off = from;
+    j.out = store.u.l->items;
+    j.keep = (unsigned char *)keepv.u.s->data;
+    j.next = 0;
+    j.fail = from + w;
+    j.depth = ahs_call_depth;
+    j.block = 1;
+    ahs_par_inside = 1;
+    was_worker = ahs_in_worker;
+    ahs_in_worker = 1;
+    go = ahs_par_eager();
+    t0 = clock();
+    /* The first passes here, one at a time, until the clock says whether threads would pay. */
+    for (i = 0; i < w; i++) {
+        if (!go && i >= 1 && (i & (i - 1)) == 0 && t0 != (clock_t)-1) {
+            clock_t spent = clock() - t0;
+            if (spent > 0 && (double)spent * 1e6 / CLOCKS_PER_SEC >= 200.0) {
+                double rest = (double)spent / (double)i * (double)(w - i) / CLOCKS_PER_SEC;
+                if (rest >= 0.002) go = 1;
+            }
+        }
+        if (go) {
+            j.from = from + i;
+            j.block = (w - i) / ((size_t)threads * 16);
+            if (j.block < 1) j.block = 1;
+            if (!ahs_par_spread(&j, threads)) {
+                ahs_in_worker = 1;
+                ahs_par_block(&j, from + i, from + w);
+            }
+            break;
+        }
+        ahs_par_block(&j, from + i, from + i + 1);
+        if (j.fail < from + w) break;
+    }
+    ahs_in_worker = was_worker;
+    ahs_par_inside = 0;
+    got = j.fail - from;
+    for (k = 0; k < w; k++) {
+        if (k < got)
+            ahs_list_push_move(res, store.u.l->items[k]);
+        else if (j.keep[k])
+            ahs_release(store.u.l->items[k]);
+        store.u.l->items[k] = ahs_unit();
+    }
+    ahs_unroot(&keepv);
+    ahs_unroot(&store);
+    return res;
+}
