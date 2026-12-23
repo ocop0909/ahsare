@@ -54,11 +54,7 @@ fn what_ahsare_lacks_is_run_by_python() {
     )
     .unwrap();
     let (status, out, err) = p.run(python, &["job.py", "a", "b"]);
-    assert_eq!(
-        (status, out.as_str()),
-        (Some(3), "4 ['a', 'b']\n"),
-        "{err}"
-    );
+    assert_eq!((status, out.as_str()), (Some(3), "4 ['a', 'b']\n"), "{err}");
     assert!(err.starts_with("ahsare: run by python"), "{err}");
     assert!(err.contains("no module `ctypes`"), "{err}");
     // The same text given to `-c`.

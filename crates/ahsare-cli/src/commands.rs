@@ -384,7 +384,9 @@ pub fn cmd_skill(args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => {
-            eprintln!("Usage: ahsare skill [language|proving|errors] | ahsare skill --install <dir>");
+            eprintln!(
+                "Usage: ahsare skill [language|proving|errors] | ahsare skill --install <dir>"
+            );
             std::process::exit(1);
         }
     }
