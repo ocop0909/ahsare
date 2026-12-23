@@ -825,8 +825,8 @@ fn loosely_equal(a: &Value, b: &Value) -> bool {
         // The answers `eval_cmp` gives for these kinds, without copying either value.
         (Value::Int(l), Value::Int(r)) => l == r,
         (Value::Float(l), Value::Float(r)) => l == r,
-        (Value::Int(l), Value::Float(r)) => (*l as f64) == *r,
-        (Value::Float(l), Value::Int(r)) => *l == (*r as f64),
+        (Value::Int(l), Value::Float(r)) => crate::value::int_float_eq(*l, *r),
+        (Value::Float(l), Value::Int(r)) => crate::value::int_float_eq(*r, *l),
         (Value::Bool(l), Value::Bool(r)) => l == r,
         (Value::Str(l), Value::Str(r)) => l.cmp(r) == Ordering::Equal,
         _ => match eval_cmp("==", a.clone(), b.clone()) {
@@ -867,7 +867,7 @@ fn loose_matches<'a>(items: &'a List, x: &'a Value) -> Box<dyn Iterator<Item = u
         (ListView::Int(v), Value::Float(f)) => Box::new(
             v.iter()
                 .enumerate()
-                .filter(move |(_, i)| (**i as f64) == *f)
+                .filter(move |(_, i)| crate::value::int_float_eq(**i, *f))
                 .map(|(k, _)| k),
         ),
         (ListView::Float(v), Value::Float(f)) => Box::new(
@@ -879,7 +879,7 @@ fn loose_matches<'a>(items: &'a List, x: &'a Value) -> Box<dyn Iterator<Item = u
         (ListView::Float(v), Value::Int(n)) => Box::new(
             v.iter()
                 .enumerate()
-                .filter(move |(_, g)| **g == (*n as f64))
+                .filter(move |(_, g)| crate::value::int_float_eq(*n, **g))
                 .map(|(k, _)| k),
         ),
         (ListView::Bool(v), Value::Bool(b)) => Box::new(
@@ -927,7 +927,7 @@ fn rank(v: &Value) -> Option<Rank> {
 }
 
 /// Exact comparison of an integer with a (non-NaN) float, without rounding the integer.
-fn cmp_int_float(i: i64, f: f64) -> Ordering {
+pub(crate) fn cmp_int_float(i: i64, f: f64) -> Ordering {
     const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
     if f >= TWO_POW_63 {
         return Ordering::Less;
