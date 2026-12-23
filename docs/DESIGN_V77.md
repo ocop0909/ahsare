@@ -27,5 +27,5 @@ Still interpreter only: the clock (`now_us`), which a portable C99 program canno
 ## Checked
 
 - 4,400 random date texts (valid, invalid, with times, fractions and offsets) under random `strftime` formats, with `moment` and `isocalendar`, plus `strptime` cases, `moment_text` at both ends of the calendar and `days`: interpreter and built program give the same lines.
-- The three everyday programs that use dates (`08_datetime.py`, `30_dates.py`, `edge_dt.py`) build and print what the interpreter prints.
+- Habit and everyday programs that build: 219 of 247 (216 with DESIGN_V76). The three everyday programs that use dates (`08_datetime.py`, `30_dates.py`, `edge_dt.py`) build and print what the interpreter prints.
 - `v77_tests.rs`; the crate's tests, clippy, `scripts/native_equivalence.py`.
