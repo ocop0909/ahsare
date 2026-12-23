@@ -113,6 +113,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::RX_COMPILE, &[2]),
     (crate::pyrt::RX_ESCAPE, &[1]),
     (crate::pyrt::RX_METHOD, &[3]),
+    (crate::pyrt::RX_GROUP, &[2]),
 ];
 
 /// The operations of Python's library (`__py_lib`, pysys.rs) that built programs have.

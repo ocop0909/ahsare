@@ -190,7 +190,20 @@ pub(crate) fn unknown_format(spec: &str) -> String {
 /// Reads a format, the part after `:` in `"{value:format}"` and the second argument of
 /// `fmt`.
 pub(crate) fn parse_format(spec: &str) -> Result<FormatSpec, String> {
+    // A spec of ASCII is read in place; only one with other characters is copied.
+    if spec.is_ascii() {
+        let bytes = spec.as_bytes();
+        return parse_format_in(spec, bytes.len(), |i| bytes.get(i).map(|b| char::from(*b)));
+    }
     let chars: Vec<char> = spec.chars().collect();
+    parse_format_in(spec, chars.len(), |i| chars.get(i).copied())
+}
+
+fn parse_format_in(
+    spec: &str,
+    len: usize,
+    at: impl Fn(usize) -> Option<char>,
+) -> Result<FormatSpec, String> {
     let is_align = |c: char| matches!(c, '<' | '>' | '^');
     let mut out = FormatSpec {
         fill: None,
@@ -201,22 +214,22 @@ pub(crate) fn parse_format(spec: &str) -> Result<FormatSpec, String> {
         kind: None,
     };
     let mut i = 0;
-    if chars.len() >= 2 && is_align(chars[1]) {
-        out.fill = Some(chars[0]);
-        out.align = Some(chars[1]);
+    if let (Some(first), Some(second)) = (at(0), at(1).filter(|c| is_align(*c))) {
+        out.fill = Some(first);
+        out.align = Some(second);
         i = 2;
-    } else if !chars.is_empty() && is_align(chars[0]) {
-        out.align = Some(chars[0]);
+    } else if let Some(first) = at(0).filter(|c| is_align(*c)) {
+        out.align = Some(first);
         i = 1;
     }
-    if chars.get(i) == Some(&'0') {
+    if at(i) == Some('0') {
         out.zero = true;
         i += 1;
     }
     let number = |i: &mut usize, limit: usize| -> Option<Option<usize>> {
         let start = *i;
         let mut n = 0usize;
-        while let Some(d) = chars.get(*i).and_then(|c| c.to_digit(10)) {
+        while let Some(d) = at(*i).and_then(|c| c.to_digit(10)) {
             n = n * 10 + d as usize;
             if n > limit {
                 return None;
@@ -229,7 +242,7 @@ pub(crate) fn parse_format(spec: &str) -> Result<FormatSpec, String> {
         Some(width) => width.unwrap_or(0),
         None => return Err(format!("A format width is at most {MAX_FORMAT_WIDTH}")),
     };
-    if chars.get(i) == Some(&'.') {
+    if at(i) == Some('.') {
         i += 1;
         out.places = match number(&mut i, MAX_ROUND_PLACES as usize) {
             Some(Some(places)) => Some(places),
@@ -241,11 +254,11 @@ pub(crate) fn parse_format(spec: &str) -> Result<FormatSpec, String> {
             }
         };
     }
-    if let Some(kind @ ('f' | 'd' | 's')) = chars.get(i).copied() {
+    if let Some(kind @ ('f' | 'd' | 's')) = at(i) {
         out.kind = Some(kind);
         i += 1;
     }
-    if i != chars.len() || (out.places.is_some() && out.kind != Some('f')) {
+    if i != len || (out.places.is_some() && out.kind != Some('f')) {
         return Err(unknown_format(spec));
     }
     Ok(out)

@@ -77,6 +77,8 @@ pub(crate) const FMT_FN: &str = "__py_fmt";
 pub(crate) const RANDOM_FN: &str = "__py_random";
 pub(crate) const BELOW_FN: &str = "__py_below";
 pub(crate) const RX_METHOD: &str = "__py_rx_m";
+/// `m.group(g)` with one group: no list of its argument, no method name.
+pub(crate) const RX_GROUP: &str = "__py_rx_g";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a << n`, `a >> n` on whole numbers.
 pub(crate) const SHL_FN: &str = "__py_shl";
@@ -163,6 +165,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         BELOW_FN => 1,
         RX_COMPILE => 2,
         RX_FINDALL | RX_METHOD => 3,
+        RX_GROUP => 2,
         RX_FIND | RX_FINDITER | RX_SPLIT => 4,
         RX_SUB | RX_SUBN => 5,
         SETSTEP_FN => 5,
@@ -265,8 +268,13 @@ pub(crate) fn exit_status(error: &LangError) -> Option<i32> {
 
 #[cold]
 #[inline(never)]
-pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result<Value, LangError> {
-    let want = arity(name).unwrap_or(0);
+/// `want` is the name's arity, as [`arity`] gives it.
+pub(crate) fn call_with_arity(
+    name: &str,
+    want: usize,
+    args: &[Value],
+    logs: &mut Vec<String>,
+) -> Result<Value, LangError> {
     if args.len() != want {
         return Err(err(format!(
             "Function `{name}` expects {want} argument(s), got {}",
@@ -480,6 +488,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
         RANDOM_FN => crate::pysys::random_unit(),
         BELOW_FN => crate::pysys::random_below(&args[0]),
         RX_METHOD => crate::pyre::match_method(&args[0], &args[1], &args[2]),
+        RX_GROUP => crate::pyre::match_group(&args[0], &args[1]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         SHL_FN | SHR_FN => match (&args[0], &args[1]) {
             (Value::Int(a), Value::Int(n)) if (0..64).contains(n) => {
@@ -595,7 +604,7 @@ mod tests {
 
     #[test]
     fn the_status_of_a_run_that_ended_itself_is_read_back() {
-        let e = call(EXIT_FN, &[Value::Int(3)], &mut Vec::new()).unwrap_err();
+        let e = call_with_arity(EXIT_FN, 1, &[Value::Int(3)], &mut Vec::new()).unwrap_err();
         assert_eq!(exit_status(&e), Some(3));
         assert_eq!(exit_status(&err("other".into())), None);
     }
