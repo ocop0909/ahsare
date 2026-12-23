@@ -303,6 +303,25 @@ fn guard_writes_its_hooks_beside_others_and_takes_them_out() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
 }
 
+/// An agent writes `ahsare check job.py && ahsare job.py`: looking at a program is not
+/// running it.
+#[test]
+fn check_runs_nothing() {
+    let p = Place::new("check");
+    let script = "import subprocess, os\nopen('made', 'w').write('x')\nos.remove('a.txt')\nsubprocess.run(['ahsare', 'version'])\nprint('ran')\nraise SystemExit('stop')\n";
+    p.put("job.py", script);
+    p.put("job.ahs", "x = [1, 2]\nprint(x[9])\n");
+    p.put("wrong.py", "print(nobody_wrote_this(1))\n");
+    let before = p.all();
+    for file in ["job.py", "job.ahs"] {
+        let (out, err) = p.good(&["check", file]);
+        assert!(out.starts_with("Check passed"), "{out}{err}");
+        assert!(!out.contains("ran\n"), "{out}");
+    }
+    assert!(!p.ahsare(&["check", "wrong.py"]).status.success());
+    assert_eq!(p.all(), before);
+}
+
 #[test]
 fn slim_moves_long_notes_and_undo_puts_them_back() {
     let p = Place::new("slim");
