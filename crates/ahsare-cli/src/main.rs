@@ -113,14 +113,18 @@ fn cli_main() {
     let args = with_inline_program(args);
 
     if args.len() < 2 {
-        commands::print_help();
+        commands::print_short_help();
         std::process::exit(0);
     }
 
     let cmd = &args[1];
     let result = match cmd.as_str() {
         "--help" | "-h" | "help" => {
-            commands::print_help();
+            if args.get(2).is_some_and(|a| a == "all") {
+                commands::print_help();
+            } else {
+                commands::print_short_help();
+            }
             Ok(())
         }
         "version" | "--version" | "-v" => {
@@ -225,7 +229,7 @@ fn cli_main() {
             }
             let Some(file) = file else {
                 eprintln!("Error: Missing <file.ahs> argument for 'run'");
-                commands::print_help();
+                commands::print_short_help();
                 std::process::exit(1);
             };
             let opts = commands::RunOptions {
@@ -524,7 +528,7 @@ fn cli_main() {
                 Some(f) => f,
                 None => {
                     eprintln!("Error: Missing source file argument for 'build'");
-                    commands::print_help();
+                    commands::print_short_help();
                     std::process::exit(1);
                 }
             };
@@ -532,7 +536,7 @@ fn cli_main() {
                 Some(o) => o,
                 None => {
                     eprintln!("Error: Missing -o <out> argument for 'build'");
-                    commands::print_help();
+                    commands::print_short_help();
                     std::process::exit(1);
                 }
             };
@@ -653,7 +657,7 @@ fn cli_main() {
                 Some(f) => f,
                 None => {
                     eprintln!("Error: Missing file argument for 'fmt'");
-                    commands::print_help();
+                    commands::print_short_help();
                     std::process::exit(1);
                 }
             };
@@ -704,7 +708,7 @@ fn cli_main() {
                 Some(f) => f,
                 None => {
                     eprintln!("Error: Missing source file argument for 'gpu-emit'");
-                    commands::print_help();
+                    commands::print_short_help();
                     std::process::exit(1);
                 }
             };
@@ -869,7 +873,7 @@ fn cli_main() {
             }
             let (Some(tokenizer_path), Some(text)) = (positional.first(), positional.get(1)) else {
                 eprintln!("Error: 'tokenize' expects <tokenizer.json> \"text\"");
-                commands::print_help();
+                commands::print_short_help();
                 std::process::exit(1);
             };
             if positional.len() > 2 {
@@ -1009,7 +1013,7 @@ fn cli_main() {
         "pkg" => pkg::cmd_pkg(&args[2..]).map(|out| print!("{out}")),
         unknown => {
             eprintln!("Error: Unknown command '{unknown}'");
-            commands::print_help();
+            commands::print_short_help();
             std::process::exit(1);
         }
     };
@@ -1025,7 +1029,7 @@ fn require_arg<'a>(args: &'a [String], idx: usize, cmd: &str, expected: &str) ->
         Some(val) => val.as_str(),
         None => {
             eprintln!("Error: Missing {expected} argument for '{cmd}'");
-            commands::print_help();
+            commands::print_short_help();
             std::process::exit(1);
         }
     }

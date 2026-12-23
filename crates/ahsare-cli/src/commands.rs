@@ -33,7 +33,31 @@ pub enum CliError {
 /// Result alias for CLI command handlers.
 pub type Result<T> = std::result::Result<T, CliError>;
 
-/// Prints CLI usage and version information.
+/// What `ahsare --help` prints: enough to run a program and to find the rest. The whole list
+/// is `ahsare help all`; a coding agent that asks for help pays for every line of it.
+pub fn print_short_help() {
+    println!(
+        "ahsare {} runs Python programs, itself: nothing else has to be installed
+
+  ahsare job.py [arguments]     run a program, as `python3 job.py` does
+  ahsare py - <<'EOF'           the same from standard input; `ahsare py -c \"..\"`
+
+A Python program runs as it is written: no guide has to be read first. What Ahsare lacks
+stops with an error that names it; write that line another way.
+
+  ahsare undo                   take back what the last run did to files
+  ahsare resume job.py          go on with a run that failed, once it is mended
+  ahsare plan job.py            show what it would change, and change nothing
+  ahsare why job.py             the lines and values that led to its last output or error
+  ahsare check job.py           look for errors without running it
+
+  ahsare job.ahs, ahsare guide  Ahsare's own language and its one page
+  ahsare help all               every command and option",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+/// Prints every command and option.
 pub fn print_help() {
     println!(
         "ahsare {} - General-Purpose & 1.58-Bit AI Systems Language\n",

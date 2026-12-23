@@ -47,6 +47,10 @@ pub(crate) const SETSTEP_FN: &str = "__py_setstep";
 /// `__py_fill(xs, ys)`: the list `xs`, under all its names, holds what `ys` holds
 /// (`xs.sort(key=..)`, `xs[a:b] = ys`; docs/DESIGN_V69.md).
 pub(crate) const FILL_FN: &str = "__py_fill";
+/// `__py_ddict(m, v)`: `m` as a `defaultdict` that gives a new `v` for a key it has not.
+pub(crate) const DDICT_FN: &str = "__py_ddict";
+/// `__py_ddnew(m, k)`: `[v]` when `m[k]` has to be made first, else `[]`.
+pub(crate) const DDNEW_FN: &str = "__py_ddnew";
 /// `a is b`: one object, or one value where values have no identity to speak of.
 pub(crate) const IS_FN: &str = "__py_is";
 pub(crate) const BAND_FN: &str = "__py_band";
@@ -160,10 +164,26 @@ fn read_copy(whole: bool) -> Option<Result<String, String>> {
 /// Gives the program its command line (`sys.argv`: the program's path, then the arguments)
 /// and with it the standard input of this process. `None` takes both away again.
 pub fn set_program_args(args: Option<Vec<String>>) {
+    if let Ok(mut slot) = PROGRAM.write() {
+        *slot = args
+            .as_ref()
+            .and_then(|a| a.first())
+            .filter(|p| std::path::Path::new(p).is_file())
+            .and_then(|p| std::path::absolute(p).ok())
+            .map(|p| p.display().to_string());
+    }
     if let Ok(mut slot) = ARGS.write() {
         *slot = args;
     }
 }
+
+/// The program's file as a whole path, worked out when it started; `None` for one that is no
+/// file.
+pub(crate) fn program_path() -> Option<String> {
+    PROGRAM.read().ok()?.clone()
+}
+
+static PROGRAM: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 /// Whether `name` is one of this file's functions, with its number of arguments.
 pub(crate) fn arity(name: &str) -> Option<usize> {
@@ -171,7 +191,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN | GENB_FN => 0,
-        APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN
+        DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN
         | WHY_FN | MOD_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN => 1,
         SETSLICE_FN => 4,
@@ -471,6 +491,27 @@ pub(crate) fn call_with_arity(
                 crate::interpreter::same_collection(a, b)
             }
             (a, b) => a == b,
+        })),
+        DDICT_FN => match &args[0] {
+            Value::Map(m) => {
+                let mut out = (**m).clone();
+                out.set_default(args[1].clone());
+                Ok(Value::Map(std::sync::Arc::new(out)))
+            }
+            other => Err(err(format!(
+                "TypeError: `defaultdict` starts from a dict, found {}",
+                crate::stdlib::type_name(other)
+            ))),
+        },
+        DDNEW_FN => Ok(Value::list(match &args[0] {
+            Value::Map(m) if m.kind() == Kind::Dict => {
+                let key = crate::map_keys::key_of(&args[1])?;
+                match m.contains_key(&key) {
+                    true => Vec::new(),
+                    false => m.made().into_iter().collect(),
+                }
+            }
+            _ => Vec::new(),
         })),
         FILL_FN => match (&args[0], &args[1]) {
             (Value::List(xs), Value::List(ys)) => {

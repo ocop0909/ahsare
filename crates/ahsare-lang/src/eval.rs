@@ -178,10 +178,13 @@ pub(crate) fn walk_place<'v>(
                         curr = map.get_mut(key).expect("key was just ensured");
                     } else {
                         if !map.contains_key(key) {
-                            return Err(LangError::RuntimeError(format!(
-                                "Key {} not found in map",
-                                crate::map_keys::shown(key)
-                            )));
+                            let Some(made) = map.made() else {
+                                return Err(LangError::RuntimeError(format!(
+                                    "Key {} not found in map",
+                                    crate::map_keys::shown(key)
+                                )));
+                            };
+                            crate::value::to_change(map).insert(key.to_string(), made);
                         }
                         curr = crate::value::to_change(map)
                             .get_mut(key)

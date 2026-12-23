@@ -675,6 +675,17 @@ pub(crate) fn is_link(p: &Path) -> bool {
     )
 }
 
+/// Where a link leads, as it says.
+pub(crate) fn link_target(p: &Path) -> io::Result<PathBuf> {
+    if !is_link(p) {
+        return Err(match is_dir(p) {
+            None => io::ErrorKind::NotFound.into(),
+            Some(_) => io::ErrorKind::InvalidInput.into(),
+        });
+    }
+    std::fs::read_link(p)
+}
+
 /// The names in a folder, each with whether it is a folder.
 pub(crate) fn list(p: &Path) -> io::Result<Vec<(String, bool)>> {
     look(

@@ -184,6 +184,12 @@ impl LangError {
                     "error: capability violation in `{fn_name}`: missing {missing}\n  --> {filename}\n   = note: declare required permissions with `uses {missing}` / `yetki {missing}`"
                 )
             }
+            LangError::UnknownSymbol(sym) if crate::lexer::has_python_rules(source) => {
+                format!(
+                    "error: unknown symbol `{sym}`\n  --> {filename}\n   = help: {}",
+                    crate::hints::PYTHON_NAME
+                )
+            }
             LangError::UnknownSymbol(sym) => match crate::hints::hint(self) {
                 Some(help) => format!(
                     "error: unknown symbol `{sym}`\n  --> {filename}\n   = help: {help}"

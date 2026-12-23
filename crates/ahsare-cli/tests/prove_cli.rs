@@ -199,7 +199,7 @@ fn the_jit_takes_a_program_whose_lines_are_all_proved() {
 #[test]
 fn help_names_the_command_and_the_option() {
     let bench = Bench::new("help");
-    let out = bench.run(&["help"]);
+    let out = bench.run(&["help", "all"]);
     let printed = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(
         printed.contains("ahsare prove <file.ahs> [--json] [--strict]"),
@@ -257,7 +257,7 @@ fn planted_faults_are_listed_with_the_call_that_shows_them() {
             .stdout,
     );
     assert!(json.contains("\"not_noticed\""), "{json}");
-    assert!(text(&bench.run(&["--help"]).stdout).contains("--faults"));
+    assert!(text(&bench.run(&["help", "all"]).stdout).contains("--faults"));
 }
 
 #[test]

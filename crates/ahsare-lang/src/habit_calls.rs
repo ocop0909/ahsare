@@ -2828,6 +2828,15 @@ pub(crate) fn finish(
         crate::habit_ops::type_names(program, &classes);
     }
     crate::habit_ops::operators(program, &classes)?;
+    if python {
+        crate::desugar::walk_program_exprs(program, &mut |e| {
+            if let Expr::Var(n, line) = e {
+                if n == "__file__" {
+                    *e = library_call("program", Vec::new(), *line);
+                }
+            }
+        });
+    }
     {
         // A class or function of the program's own called `Counter` stays its own.
         let mut own: std::collections::BTreeSet<String> =
@@ -2835,7 +2844,7 @@ pub(crate) fn finish(
         own.extend(program.models.iter().map(|m| m.name.clone()));
         own.extend(classes.parents.keys().cloned());
         own.extend(classes.errors.iter().cloned());
-        crate::habit_dict::default_maps(program, &own);
+        crate::habit_dict::default_maps(program, &own, &classes, python);
         if python {
             crate::habit_set::sets_as_maps(program, &own);
         }

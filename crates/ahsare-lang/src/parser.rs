@@ -208,7 +208,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     };
     parser
         .parse_program()
-        .map_err(|e| crate::hints::explain_parse_error(e, tokens))
+        .map_err(|e| crate::hints::explain_parse_error(e, tokens, python))
 }
 
 /// The declarations of `tokens` as written, with no pass run over them.

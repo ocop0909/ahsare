@@ -1,108 +1,529 @@
-//! `defaultdict` and `Counter` (docs/DESIGN_V30.md), read as plain maps.
+//! `defaultdict` and `Counter` (docs/DESIGN_V30.md, docs/DESIGN_V97.md), read as plain maps.
 //!
 //! `d = defaultdict(list)` is `d = {}`, and the default comes in where the program reaches
 //! for a key: before a line that changes `d[k]` (`d[k] += 1`, `d[k].append(x)`) or reads it,
-//! `if not d.contains(k): d[k] = []` puts the default in, as Python does. Where the key
-//! belongs to a comprehension, a read is `d.get(k, [])`. A `Counter` is a map of counts:
-//! `Counter(xs)` counts, a read of a missing key is `0` and puts nothing in, `most_common`,
-//! `update`, `total` and `elements` are helpers.
+//! `if not d.contains(k): d[k] = []` puts the default in, as Python does. A read that may
+//! not happen (`k in d and d[k]`) is `d.setdefault(k, [])` where it stands. A `Counter` is a
+//! map of counts: `Counter(xs)` counts, a read of a missing key is `0` and puts nothing in,
+//! `most_common`, `update`, `total` and `elements` are helpers.
+//!
+//! That needs the map to be known by its name. One that goes elsewhere (into a function, a
+//! list, out of a `return`) carries its default with it instead: `__py_ddict({}, [])`, and a
+//! read of a key in a program with such a map asks for it (`__py_dget`).
 
 use crate::ast::*;
+use crate::habit_lift::Classes;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What each name or field given a `defaultdict` or a `Counter` defaults to.
-#[derive(Default)]
-struct Kinds {
-    defaults: BTreeMap<String, Expr>,
-    counters: BTreeSet<String>,
+/// What a key a map has not gives.
+#[derive(Clone)]
+struct Made {
+    value: Expr,
+    counter: bool,
+    /// The value is a `defaultdict` itself.
+    inner: Option<Box<Made>>,
 }
 
-pub(crate) fn default_maps(program: &mut Program, own: &BTreeSet<String>) {
-    let mut kinds = Kinds::default();
-    let mut found = false;
-    crate::desugar::walk_program_exprs(program, &mut |e| match e {
-        Expr::Call { name, .. } => {
-            found |= (name == "defaultdict" || name == "Counter") && !own.contains(name);
+/// What each name or field given a `defaultdict` or a `Counter` defaults to, in one function.
+#[derive(Clone, Default)]
+struct Kinds {
+    of: BTreeMap<String, Made>,
+    /// Maps that carry their default: every read of a key asks for it.
+    carried: bool,
+}
+
+impl Kinds {
+    fn made(&self, target: &Expr) -> Option<&Made> {
+        match target {
+            Expr::Var(n, _) => self.of.get(n),
+            Expr::FieldAccess { field, .. } => self.of.get(&format!(".{field}")),
+            Expr::Index { target, .. } => self.made(target)?.inner.as_deref(),
+            _ => None,
         }
-        Expr::ModelInit { name, .. } => found |= name == "defaultdict" && !own.contains(name),
-        _ => {}
-    });
-    if !found {
-        return;
     }
-    // The names and fields first, then the calls themselves.
-    crate::desugar::walk_program_stmts(program, &mut |s| {
-        let (place, value) = match s {
-            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
-                (name.clone(), value)
+}
+
+/// The names of the program that mean something else than `collections` has.
+struct Names<'a> {
+    own: &'a BTreeSet<String>,
+    classes: &'a Classes,
+    python: bool,
+    /// Maps carry their default with them.
+    carried: bool,
+}
+
+impl Names<'_> {
+    fn is(&self, name: &str, what: &str) -> bool {
+        name == what && !self.own.contains(name)
+    }
+
+    /// What `defaultdict(..)` or `Counter(..)` gives for a missing key.
+    fn made(&self, e: &Expr) -> Option<Made> {
+        let factory = match e {
+            Expr::Call { name, .. } if self.is(name, "Counter") => {
+                return Some(Made {
+                    value: Expr::IntLit(0, 0),
+                    counter: true,
+                    inner: None,
+                })
             }
-            Stmt::FieldAssign {
-                field,
-                value,
-                op: None,
-                ..
-            } => (format!(".{field}"), value),
-            _ => return,
-        };
-        match value {
-            Expr::Call { name, args, line } if name == "defaultdict" && !own.contains(name) => {
-                if let Some(d) = args.first().and_then(|f| default_of(f, *line)) {
-                    kinds.defaults.insert(place, d);
-                }
+            Expr::Call { name, args, line } if self.is(name, "defaultdict") => {
+                default_of(args.first()?, *line)?
             }
             // `defaultdict(lambda: x)` reads as a record with the field `lambda`.
-            Expr::ModelInit { name, fields, .. }
-                if name == "defaultdict" && !own.contains(name) =>
-            {
-                if let [(field, body)] = fields.as_slice() {
-                    if field == "lambda" {
-                        kinds.defaults.insert(place, body.clone());
-                    }
+            Expr::ModelInit { name, fields, .. } if self.is(name, "defaultdict") => {
+                match fields.as_slice() {
+                    [(field, body)] if field == "lambda" => body.clone(),
+                    _ => return None,
                 }
             }
-            Expr::Call { name, .. } if name == "Counter" && !own.contains(name) => {
-                kinds.counters.insert(place.clone());
-                kinds.defaults.insert(place, Expr::IntLit(0, 0));
+            _ => return None,
+        };
+        let inner = self.made(&factory).map(Box::new);
+        let mut value = factory;
+        crate::desugar::walk_expr(&mut value, &mut |x| self.plain(x));
+        Some(Made {
+            value,
+            counter: false,
+            inner,
+        })
+    }
+
+    /// `defaultdict(..)` and `Counter(..)` as the maps they are.
+    fn plain(&self, e: &mut Expr) {
+        let line = match e {
+            Expr::Call { line, .. } | Expr::ModelInit { line, .. } => *line,
+            _ => return,
+        };
+        let made = match self.carried {
+            true => self.made(e).filter(|m| !m.counter),
+            false => None,
+        };
+        match e {
+            Expr::ModelInit { name, .. } if self.is(name, "defaultdict") => {
+                *e = Expr::MapLit(Vec::new(), line);
             }
+            // `defaultdict(int, {"a": 1})` starts from the map given.
+            Expr::Call { name, args, .. } if self.is(name, "defaultdict") => {
+                *e = match args.get(1) {
+                    Some(start) => start.clone(),
+                    None => Expr::MapLit(Vec::new(), line),
+                };
+            }
+            Expr::Call { name, args, .. } if self.is(name, "Counter") => {
+                *e = match args.first() {
+                    Some(xs) => call("__py_counter", vec![xs.clone()], line),
+                    None if self.python => call(
+                        crate::pyrt::MARK_FN,
+                        vec![
+                            Expr::MapLit(Vec::new(), line),
+                            Expr::StrLit("Counter".into(), line),
+                        ],
+                        line,
+                    ),
+                    None => Expr::MapLit(Vec::new(), line),
+                };
+            }
+            _ => return,
+        }
+        if let Some(made) = made.filter(|m| self.fixed(&m.value)) {
+            let start = std::mem::replace(e, Expr::UnitLit(line));
+            *e = call(crate::pyrt::DDICT_FN, vec![start, made.value], line);
+        }
+    }
+
+    /// Whether a default worked out once is the same each time: it can go with the map.
+    fn fixed(&self, e: &Expr) -> bool {
+        match e {
+            Expr::IntLit(..)
+            | Expr::FloatLit(..)
+            | Expr::StrLit(..)
+            | Expr::BoolLit(..)
+            | Expr::UnitLit(..) => true,
+            Expr::ListLit(items, _) => items.iter().all(|x| self.fixed(x)),
+            Expr::MapLit(items, _) => items.iter().all(|(k, v)| self.fixed(k) && self.fixed(v)),
+            Expr::Unary { expr, .. } => self.fixed(expr),
+            Expr::Call { name, args, .. } => {
+                (matches!(name.as_str(), "set" | "tuple" | "frozenset" | "Counter")
+                    || name.starts_with("__py_") && name != "__py_out"
+                    || name.starts_with("__pl_decimal_")
+                    || self.classes.parents.contains_key(name))
+                    && args.iter().all(|x| self.fixed(x))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn call(name: &str, args: Vec<Expr>, line: usize) -> Expr {
+    Expr::Call {
+        name: name.to_string(),
+        args,
+        line,
+    }
+}
+
+/// The names a function's lines give a value, each with the maps it is given.
+#[derive(Default)]
+struct Given {
+    maps: BTreeMap<String, Made>,
+    /// Given something else too, or two kinds of map.
+    mixed: BTreeSet<String>,
+}
+
+impl Given {
+    fn put(&mut self, place: String, made: Option<Made>) {
+        match made {
+            Some(m) if !self.mixed.contains(&place) => {
+                match self.maps.get(&place) {
+                    Some(have) if shape(&have.value) != shape(&m.value) => {
+                        self.maps.remove(&place);
+                        self.mixed.insert(place);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.maps.insert(place, m);
+                    }
+                };
+            }
+            _ => {
+                self.maps.remove(&place);
+                self.mixed.insert(place);
+            }
+        }
+    }
+
+    fn read(&mut self, stmts: &[Stmt], names: &Names, fields: &mut Given) {
+        for s in stmts {
+            match s {
+                Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                    self.put(name.clone(), names.made(value))
+                }
+                Stmt::FieldAssign {
+                    field,
+                    value,
+                    op: None,
+                    ..
+                } => fields.put(format!(".{field}"), names.made(value)),
+                Stmt::For { var, body, .. } => {
+                    self.put(var.clone(), None);
+                    self.read(body, names, fields);
+                }
+                Stmt::While { body, .. } => self.read(body, names, fields),
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.read(then_body, names, fields);
+                    self.read(else_body, names, fields);
+                }
+                Stmt::Try { body, handler, .. } => {
+                    self.read(body, names, fields);
+                    self.read(handler, names, fields);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// How many maps of these kinds are made, and how many a name takes right away. What makes
+/// the values of another one (`defaultdict(lambda: defaultdict(int))`) is not counted.
+fn makers(program: &mut Program, names: &Names) -> (usize, usize) {
+    let (mut all, mut given) = (0usize, 0);
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        let Some(made) = names.made(e) else {
+            return;
+        };
+        all += 1;
+        // `defaultdict(Counter)` names it only.
+        let written = |x: &Expr| match x {
+            Expr::Call { args, .. } => !matches!(args.first(), Some(Expr::Var(..))),
+            _ => true,
+        };
+        if made.inner.is_some() && written(e) {
+            all = all.saturating_sub(1);
+        }
+    });
+    crate::desugar::walk_program_stmts(program, &mut |s| {
+        if let Stmt::Let { value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::FieldAssign {
+            value, op: None, ..
+        } = s
+        {
+            given += usize::from(names.made(value).is_some());
+        }
+    });
+    (all, given)
+}
+
+/// Whether one of the maps known by name in these lines goes elsewhere: a use that is no key,
+/// no method, no loop over it and no built-in function that only reads it.
+fn leaves(stmts: &[Stmt], kinds: &Kinds, takes: &dyn Fn(&str, usize) -> bool) -> bool {
+    const READS: [&str; 14] = [
+        "len", "sorted", "list", "dict", "sum", "max", "min", "any", "all", "str", "set",
+        "tuple", "bool", "enumerate",
+    ];
+    let mut stmts = stmts.to_vec();
+    let known = |e: &Expr| matches!(e, Expr::Var(..) | Expr::FieldAccess { .. } | Expr::Index { .. }) && kinds.made(e).is_some();
+    let (mut uses, mut fine) = (0usize, 0usize);
+    crate::desugar::walk_stmts(&mut stmts, &mut |e| {
+        uses += usize::from(known(e));
+        match e {
+            Expr::Index { target, .. } | Expr::MethodCall { target, .. } => {
+                fine += usize::from(known(target));
+            }
+            Expr::ListComp { iter, .. } => fine += usize::from(known(iter)),
+            Expr::Unary { expr, .. } => fine += usize::from(known(expr)),
+            Expr::Call { name, args, .. }
+                if READS.contains(&name.as_str())
+                    || name.starts_with("__py_")
+                    || name.starts_with("json_") =>
+            {
+                fine += args.iter().filter(|a| known(a)).count();
+            }
+            Expr::Call { name, args, .. } => {
+                fine += args
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, a)| known(a) && takes(name, *n))
+                    .count();
+            }
+            Expr::Print { args, .. } => fine += args.iter().filter(|a| known(a)).count(),
             _ => {}
         }
     });
-    crate::desugar::walk_program_exprs(program, &mut |e| {
-        if let Expr::ModelInit { name, line, .. } = e {
-            if name == "defaultdict" && !own.contains(name.as_str()) {
-                *e = Expr::MapLit(Vec::new(), *line);
-            }
-            return;
-        }
-        let Expr::Call { name, args, line } = e else {
-            return;
-        };
-        if own.contains(name.as_str()) {
-            return;
-        }
-        let line = *line;
-        if name == "defaultdict" {
-            // `defaultdict(int, {"a": 1})` starts from the map given.
-            *e = match args.get(1) {
-                Some(start) => start.clone(),
-                None => Expr::MapLit(Vec::new(), line),
-            };
-        } else if name == "Counter" {
-            *e = match args.first() {
-                Some(xs) => Expr::Call {
-                    name: "__py_counter".into(),
-                    args: vec![xs.clone()],
-                    line,
-                },
-                None => Expr::MapLit(Vec::new(), line),
-            };
-        }
-    });
-    if kinds.defaults.is_empty() {
+    fn heads(stmts: &[Stmt], known: &dyn Fn(&Expr) -> bool) -> usize {
+        stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::For { iter, body, .. } => usize::from(known(iter)) + heads(body, known),
+                Stmt::While { cond, body, .. } => usize::from(known(cond)) + heads(body, known),
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => usize::from(known(cond)) + heads(then_body, known) + heads(else_body, known),
+                Stmt::Try { body, handler, .. } => heads(body, known) + heads(handler, known),
+                Stmt::IndexAssign { target, .. } => usize::from(known(target)),
+                _ => 0,
+            })
+            .sum()
+    }
+    fine += heads(&stmts, &known);
+    uses > fine
+}
+
+pub(crate) fn default_maps(
+    program: &mut Program,
+    own: &BTreeSet<String>,
+    classes: &Classes,
+    python: bool,
+) {
+    let mut names = Names {
+        own,
+        classes,
+        python,
+        carried: false,
+    };
+    let (all, given) = makers(program, &names);
+    if all == 0 {
         return;
     }
-    // The methods of a `Counter`.
-    crate::desugar::walk_program_exprs(program, &mut |e| {
+    let (top, kinds) = gather(program, &names);
+    // A name that is given one of these maps and is not known by it, or a map that leaves.
+    let takes = |name: &str, n: usize| {
+        program
+            .functions
+            .iter()
+            .zip(&kinds)
+            .find(|(f, _)| f.name == name)
+            .is_some_and(|(f, k)| f.params.get(n).is_some_and(|p| k.of.contains_key(&p.name)))
+    };
+    names.carried = python
+        && (all > given
+            || known_makers(program, &names, &top, &kinds) < given
+            || leaves(&program.top_stmts, &top, &takes)
+            || program
+                .functions
+                .iter()
+                .zip(&kinds)
+                .any(|(f, k)| leaves(&f.body, k, &takes)));
+    let (top, kinds) = gather(program, &names);
+
+    counter_methods(program, &names, &top, &kinds);
+    crate::desugar::walk_program_exprs(program, &mut |e| names.plain(e));
+    for (f, k) in program.functions.iter_mut().zip(&kinds) {
+        fill(&mut f.body, k);
+    }
+    fill(&mut program.top_stmts, &top);
+}
+
+/// What each function and the lines outside of them know their maps by.
+fn gather(program: &Program, names: &Names) -> (Kinds, Vec<Kinds>) {
+    // The names of each function and the fields of the whole program first.
+    let mut fields = Given::default();
+    let mut top = Given::default();
+    top.read(&program.top_stmts, names, &mut fields);
+    for g in &program.globals {
+        top.put(g.name.clone(), names.made(&g.init));
+    }
+    let mut each: Vec<Given> = Vec::with_capacity(program.functions.len());
+    for f in &program.functions {
+        let mut given = Given::default();
+        for p in &f.params {
+            given.put(p.name.clone(), None);
+        }
+        given.read(&f.body, names, &mut fields);
+        each.push(given);
+    }
+    let mut top_kinds = Kinds {
+        of: top.maps.clone(),
+        carried: false,
+    };
+    top_kinds.of.extend(fields.maps.clone());
+    let mut kinds: Vec<Kinds> = each
+        .iter()
+        .map(|g| {
+            let mut of = top_kinds.of.clone();
+            of.retain(|n, _| !g.mixed.contains(n));
+            of.extend(g.maps.clone());
+            Kinds { of, carried: false }
+        })
+        .collect();
+    handed_on(program, &top_kinds, &mut kinds);
+    top_kinds.carried = names.carried;
+    kinds.iter_mut().for_each(|k| k.carried = names.carried);
+    (top_kinds, kinds)
+}
+
+/// How many of the maps a name takes are known by that name afterwards.
+fn known_makers(program: &Program, names: &Names, top: &Kinds, kinds: &[Kinds]) -> usize {
+    fn count(stmts: &[Stmt], names: &Names, kinds: &Kinds) -> usize {
+        stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => usize::from(
+                    names.made(value).is_some() && kinds.of.contains_key(name),
+                ),
+                Stmt::FieldAssign {
+                    field,
+                    value,
+                    op: None,
+                    ..
+                } => usize::from(
+                    names.made(value).is_some() && kinds.of.contains_key(&format!(".{field}")),
+                ),
+                Stmt::For { body, .. } | Stmt::While { body, .. } => count(body, names, kinds),
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => count(then_body, names, kinds) + count(else_body, names, kinds),
+                Stmt::Try { body, handler, .. } => {
+                    count(body, names, kinds) + count(handler, names, kinds)
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+    count(&program.top_stmts, names, top)
+        + program
+            .functions
+            .iter()
+            .zip(kinds)
+            .map(|(f, k)| count(&f.body, names, k))
+            .sum::<usize>()
+}
+
+/// A function always given the same kind of map in one place knows it by its parameter:
+/// `def add(groups, k)`, and what an inner function takes from the one around it.
+fn handed_on(program: &Program, top: &Kinds, kinds: &mut [Kinds]) {
+    let at: BTreeMap<&str, usize> = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    for _ in 0..4 {
+        // What each parameter is given over all calls: a map, or something else.
+        let mut told: BTreeMap<(usize, usize), Option<Made>> = BTreeMap::new();
+        let mut named: BTreeSet<usize> = BTreeSet::new();
+        let mut look = |body: &[Stmt], k: &Kinds| {
+            let mut body = body.to_vec();
+            crate::desugar::walk_stmts(&mut body, &mut |e| match e {
+                Expr::Call { name, args, .. } => {
+                    let Some(&i) = at.get(name.as_str()) else {
+                        return;
+                    };
+                    for n in 0..program.functions[i].params.len() {
+                        let made = args.get(n).and_then(|a| k.made(a)).cloned();
+                        told.entry((i, n))
+                            .and_modify(|have| {
+                                let same = match (&*have, &made) {
+                                    (Some(a), Some(b)) => {
+                                        a.counter == b.counter && shape(&a.value) == shape(&b.value)
+                                    }
+                                    _ => false,
+                                };
+                                if !same {
+                                    *have = None;
+                                }
+                            })
+                            .or_insert(made);
+                    }
+                }
+                // Handed about by its name, it may be called from anywhere.
+                Expr::Var(n, _) => named.extend(at.get(n.as_str())),
+                _ => {}
+            });
+        };
+        look(&program.top_stmts, top);
+        for (f, k) in program.functions.iter().zip(kinds.iter()) {
+            look(&f.body, k);
+        }
+        let mut news = false;
+        for ((i, n), made) in told {
+            let f = &program.functions[i];
+            let param = &f.params[n].name;
+            // A method is reached through its objects too.
+            let method = f.params.first().is_some_and(|p| p.name == "self");
+            let (Some(made), false) = (made, method || named.contains(&i)) else {
+                continue;
+            };
+            if !kinds[i].of.contains_key(param) && !assigned(&f.body, param) {
+                kinds[i].of.insert(param.clone(), made);
+                news = true;
+            }
+        }
+        if !news {
+            return;
+        }
+    }
+}
+
+fn assigned(stmts: &[Stmt], name: &str) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Let { name: n, .. } | Stmt::Assign { name: n, .. } => n == name,
+        Stmt::For { var, body, .. } => var == name || assigned(body, name),
+        Stmt::While { body, .. } => assigned(body, name),
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => assigned(then_body, name) || assigned(else_body, name),
+        Stmt::Try { body, handler, .. } => assigned(body, name) || assigned(handler, name),
+        _ => false,
+    })
+}
+
+/// The methods of a `Counter`. Those no other value has are a `Counter`'s wherever it
+/// stands: `Counter(xs).most_common(1)`.
+fn counter_methods(program: &mut Program, names: &Names, top: &Kinds, kinds: &[Kinds]) {
+    let read = |e: &mut Expr, k: &Kinds| {
         let Expr::MethodCall {
             target,
             method,
@@ -112,18 +533,15 @@ pub(crate) fn default_maps(program: &mut Program, own: &BTreeSet<String>) {
         else {
             return;
         };
-        let Some(place) = place_of(target) else {
-            return;
-        };
-        if !kinds.counters.contains(&place) {
-            return;
-        }
+        let known = k.made(target).is_some_and(|m| m.counter)
+            || names.made(target).is_some_and(|m| m.counter);
+        let free = names.python && !names.classes.methods.contains_key(method.as_str());
         let helper = match method.as_str() {
-            "most_common" => "__py_most_common",
-            "update" => "__py_counter_update",
-            "subtract" => "__py_counter_subtract",
-            "total" => "__py_counter_total",
-            "elements" => "__py_counter_elements",
+            "most_common" if known || free => "__py_most_common",
+            "subtract" if known || free => "__py_counter_subtract",
+            "total" if known => "__py_counter_total",
+            "elements" if known => "__py_counter_elements",
+            "update" if known => "__py_counter_update",
             _ => return,
         };
         let mut all = vec![(**target).clone()];
@@ -131,16 +549,89 @@ pub(crate) fn default_maps(program: &mut Program, own: &BTreeSet<String>) {
         if helper == "__py_most_common" && all.len() == 1 {
             all.push(Expr::UnitLit(*line));
         }
-        *e = Expr::Call {
-            name: helper.into(),
-            args: all,
-            line: *line,
-        };
-    });
-    for f in &mut program.functions {
-        fill(&mut f.body, &kinds);
+        *e = call(helper, all, *line);
+    };
+    for m in &mut program.models {
+        for d in m.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
+            crate::desugar::walk_expr(d, &mut |e| read(e, top));
+        }
     }
-    fill(&mut program.top_stmts, &kinds);
+    for (f, k) in program.functions.iter_mut().zip(kinds) {
+        crate::desugar::walk_stmts(&mut f.body, &mut |e| read(e, k));
+    }
+    crate::desugar::walk_stmts(&mut program.top_stmts, &mut |e| read(e, top));
+}
+
+/// A read of a key where it may not be reached (`k in d and d[k]`) or stands once for each
+/// round (`[d[k] for k in ks]`, the head of a `while`): the default goes in there and then.
+fn read_in_place(e: &mut Expr, kinds: &Kinds) {
+    crate::desugar::walk_expr(e, &mut |x| {
+        let Expr::Index {
+            target,
+            index,
+            line,
+        } = x
+        else {
+            return;
+        };
+        let (t, k, line) = ((**target).clone(), (**index).clone(), *line);
+        match kinds.made(target) {
+            Some(m) if !m.counter => {
+                *x = call("__py_setdefault", vec![t, k, m.value.clone()], line)
+            }
+            _ => {}
+        }
+    });
+}
+
+fn unsure_reads(e: &mut Expr, kinds: &Kinds) {
+    crate::desugar::walk_expr(e, &mut |x| match x {
+        Expr::Binary {
+            op: BinOp::And | BinOp::Or,
+            right,
+            ..
+        } => read_in_place(right, kinds),
+        Expr::Cond {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            read_in_place(then_expr, kinds);
+            read_in_place(else_expr, kinds);
+        }
+        Expr::ListComp { item, cond, .. } => {
+            read_in_place(item, kinds);
+            if let Some(c) = cond {
+                read_in_place(c, kinds);
+            }
+        }
+        _ => {}
+    });
+}
+
+/// In a program whose maps carry their defaults, a read of a key by a name nothing is known
+/// about asks for it.
+fn carried_reads(e: &mut Expr, kinds: &Kinds) {
+    crate::desugar::walk_expr(e, &mut |x| {
+        let Expr::Index {
+            target,
+            index,
+            line,
+        } = x
+        else {
+            return;
+        };
+        let asked = |t: &Expr| matches!(t, Expr::Call { name, .. } if name == "__py_dget");
+        if kinds.made(target).is_none()
+            && (steady(target) || asked(target))
+            && !matches!(**index, Expr::IntLit(..)) {
+            *x = call(
+                "__py_dget",
+                vec![(**target).clone(), (**index).clone()],
+                *line,
+            );
+        }
+    });
 }
 
 /// `int` is `0`, `list` is `[]`, `lambda: x` is `x`, a function of the program is its call.
@@ -166,15 +657,6 @@ fn default_of(factory: &Expr, line: usize) -> Option<Expr> {
             line,
         },
     })
-}
-
-/// `d` or `self.d`, as the table above keeps it.
-fn place_of(e: &Expr) -> Option<String> {
-    match e {
-        Expr::Var(n, _) => Some(n.clone()),
-        Expr::FieldAccess { field, .. } => Some(format!(".{field}")),
-        _ => None,
-    }
 }
 
 fn steady(e: &Expr) -> bool {
@@ -228,6 +710,13 @@ fn fill(stmts: &mut Vec<Stmt>, kinds: &Kinds) {
         }
         i += h;
         let in_loop_head = matches!(stmts[i], Stmt::While { .. });
+        head(&mut stmts[i], &mut |e| {
+            if in_loop_head {
+                read_in_place(e, kinds);
+            } else {
+                unsure_reads(e, kinds);
+            }
+        });
         let mut ensure: Vec<(Expr, Expr, Expr)> = Vec::new();
         head(&mut stmts[i], &mut |e| {
             // Names a comprehension binds in this line: a key that reads one cannot be put in
@@ -248,16 +737,13 @@ fn fill(stmts: &mut Vec<Stmt>, kinds: &Kinds) {
                 else {
                     return;
                 };
-                let Some(place) = place_of(target) else {
+                let Some(made) = kinds.made(target) else {
                     return;
                 };
-                let Some(default) = kinds.defaults.get(&place) else {
-                    return;
-                };
+                let (counter, default) = (made.counter, &made.value);
                 let mut names = BTreeSet::new();
                 vars_in(index, &mut names);
                 let local = names.iter().any(|n| bound.contains(n));
-                let counter = kinds.counters.contains(&place);
                 // Python puts the default in on any read; a key worked out inside a
                 // comprehension or a loop's condition only gets it.
                 if counter || local || in_loop_head || !steady(index) || !steady(target) {
@@ -278,16 +764,14 @@ fn fill(stmts: &mut Vec<Stmt>, kinds: &Kinds) {
         });
         // The place a line changes: `d[k] += 1`, `d[k] = d[k] + 1`, `d[k].append(x)`.
         for (target, index) in changed_key(&stmts[i]) {
-            if let Some(place) = place_of(&target) {
-                if let Some(default) = kinds.defaults.get(&place) {
-                    if steady(&index)
-                        && steady(&target)
-                        && !ensure
-                            .iter()
-                            .any(|(t, k, _)| same(t, &target) && same(k, &index))
-                    {
-                        ensure.push((target, index, default.clone()));
-                    }
+            if let Some(made) = kinds.made(&target) {
+                if steady(&index)
+                    && steady(&target)
+                    && !ensure
+                        .iter()
+                        .any(|(t, k, _)| same(t, &target) && same(k, &index))
+                {
+                    ensure.push((target, index, made.value.clone()));
                 }
             }
         }
@@ -318,7 +802,11 @@ fn fill(stmts: &mut Vec<Stmt>, kinds: &Kinds) {
                 },
             );
         }
-        i += 1 + n;
+        i += n;
+        if kinds.carried {
+            head(&mut stmts[i], &mut |e| carried_reads(e, kinds));
+        }
+        i += 1;
     }
 }
 
@@ -338,8 +826,7 @@ fn hoist_keys(s: &mut Stmt, kinds: &Kinds, line: usize) -> Vec<Stmt> {
         });
     };
     let wanted = |target: &Expr, index: &Expr| {
-        place_of(target)
-            .is_some_and(|p| kinds.defaults.contains_key(&p) && !kinds.counters.contains(&p))
+        kinds.made(target).is_some_and(|m| !m.counter)
             && !steady(index)
             && steady(target)
             && !has_comprehension(index)
@@ -351,7 +838,7 @@ fn hoist_keys(s: &mut Stmt, kinds: &Kinds, line: usize) -> Vec<Stmt> {
             op: Some(_),
             ..
         } if wanted(target, index)
-            || (place_of(target).is_some_and(|p| kinds.counters.contains(&p))
+            || (kinds.made(target).is_some_and(|m| m.counter)
                 && !steady(index)
                 && steady(target)
                 && !has_comprehension(index)) =>
@@ -459,6 +946,20 @@ fn shape(e: &Expr) -> String {
                 items.iter().map(shape).collect::<Vec<_>>().join(",")
             )
         }
+        Expr::FloatLit(v, _) => format!("{v:?}"),
+        Expr::UnitLit(_) => "None".into(),
+        Expr::Call { name, args, .. } => format!(
+            "{name}({})",
+            args.iter().map(shape).collect::<Vec<_>>().join(",")
+        ),
+        Expr::MapLit(items, _) => format!(
+            "{{{}}}",
+            items
+                .iter()
+                .map(|(k, v)| format!("{}:{}", shape(k), shape(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         _ => format!("?{e:p}"),
     }
 }
