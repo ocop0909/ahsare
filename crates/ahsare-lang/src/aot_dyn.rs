@@ -2560,7 +2560,8 @@ impl<'p> Emitter<'p> {
     /// A value read from inside a collection without a reference of its own.
     fn peeked(&mut self, call: &str) -> TV {
         let t = self.fresh("t");
-        self.line(&format!("const AV {t} = {call};"));
+        // `(void)`: a statement of its own (`d[k]` to see that the key is there) uses it no more.
+        self.line(&format!("const AV {t} = {call}; (void){t};"));
         TV {
             c: t,
             rep: Rep::Dyn,

@@ -843,9 +843,12 @@ AHS_FN AV ahs_f___py_setstep(AV xs, AV a, AV b, AV step, AV ys) {
     }
     for (i = s; (st > 0 && i < e) || (st < 0 && i > e); i += st) n++;
     news = ahs_iter(ys);
-    if ((int64_t)news.u.l->len != n)
-        ahs_fail("attempt to assign sequence of size %zu to extended slice of size %lld",
-                 news.u.l->len, (long long)n);
+    if ((int64_t)news.u.l->len != n) {
+        size_t got = news.u.l->len;
+        ahs_release(news);
+        ahs_fail("attempt to assign sequence of size %zu to extended slice of size %lld", got,
+                 (long long)n);
+    }
     out = ahs_list_new((size_t)len);
     for (k = 0; k < len; k++) ahs_list_push_move(out, ahs_retain(xs.u.l->items[k]));
     for (i = s, k = 0; k < n; i += st, k++) {

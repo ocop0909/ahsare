@@ -4840,7 +4840,8 @@ static int ahs_rank(AV v) {
     case AT_STR:
         return 2;
     case AT_BOOL:
-        return 3;
+        /* Python's `True` and `False` are the numbers 1 and 0: they sort among numbers. */
+        return ahs_py_order ? 0 : 3;
     case AT_LIST:
         return 4;
     default:
@@ -4875,6 +4876,10 @@ AHS_FN int ahs_cmp_fi(int op, double f, int64_t i) {
 
 static int ahs_total_order(AV a, AV b) {
     size_t k, n;
+    if (__builtin_expect(ahs_py_order && (a.tag == AT_BOOL) != (b.tag == AT_BOOL), 0)) {
+        if (a.tag == AT_BOOL && (b.tag == AT_INT || b.tag == AT_FLOAT)) a = ahs_int(a.u.b);
+        if (b.tag == AT_BOOL && (a.tag == AT_INT || a.tag == AT_FLOAT)) b = ahs_int(b.u.b);
+    }
     if (a.tag == AT_INT && b.tag == AT_INT) return a.u.i < b.u.i ? -1 : (a.u.i > b.u.i);
     if (a.tag == AT_INT && b.tag == AT_FLOAT) return cmp_int_float(a.u.i, b.u.f);
     if (a.tag == AT_FLOAT && b.tag == AT_INT) return -cmp_int_float(b.u.i, a.u.f);
@@ -5821,7 +5826,9 @@ static void ahs_key_missing(AV key) {
         SB b;
         AV v = ahs_key_value(key), shown;
         sb_init(&b);
-        sb_put_value(&b, v, 1);
+        /* Python's `KeyError` shows the key as Python writes it: `None`, `(1, 2)`. */
+        if (ahs_py_order) sb_put_py(&b, v, 1);
+        else sb_put_value(&b, v, 1);
         ahs_release(v);
         shown = sb_finish(&b);
         snprintf(text, sizeof text, "Key %s not found in map", shown.u.s->data);

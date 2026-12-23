@@ -1605,14 +1605,10 @@ impl Rewriter<'_> {
             // A list's `pop(i)` stays the list's: only a key that is a text, or a name
             // the program gives a map, makes it the map's.
             ("pop", [k]) => {
-                // Under Python's rules a key that is not a written-out whole number may be a
-                // map's too: the helper asks the value when the line runs.
-                let index_like = matches!(k, Expr::IntLit(..))
-                    || matches!(k, Expr::Unary { op: UnaryOp::Neg, expr, .. }
-                        if matches!(**expr, Expr::IntLit(..)));
+                // Any other `x.pop(k)` stays the list's call: under Python's rules a map that
+                // gets it gives up the key when the line runs (stdlib.rs, `ahs_mm_pop_at`).
                 let of_map = matches!(k, Expr::StrLit(..) | Expr::StrInterp(..))
-                    || matches!(target, Expr::Var(n, _) if self.maps.contains(n))
-                    || (self.python && !index_like);
+                    || matches!(target, Expr::Var(n, _) if self.maps.contains(n));
                 if of_map {
                     helper("__py_mpop", &[k])
                 } else {
