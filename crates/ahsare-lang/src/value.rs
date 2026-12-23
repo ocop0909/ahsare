@@ -1636,10 +1636,7 @@ fn in_tens(v: &Value) -> Option<(crate::bigint::Big, i64)> {
                 m *= 2.0;
                 k += 1;
             }
-            Some((
-                Big::from_f64(m)?.mul(&Big::from_i64(5).pow(k)),
-                -(k as i64),
-            ))
+            Some((Big::from_f64(m)?.mul(&Big::from_i64(5).pow(k)), -(k as i64)))
         }
         Value::Model(r) => {
             let (n, e) = decimal_of(r)?;
@@ -1676,13 +1673,15 @@ pub(crate) fn decimal_order(l: &Value, r: &Value) -> Option<std::cmp::Ordering> 
         _ => {}
     }
     let ((a, ae), (b, be)) = (in_tens(l)?, in_tens(r)?);
-    let sign = |n: &crate::bigint::Big| i8::from(!n.is_zero()) * if n.is_negative() { -1 } else { 1 };
+    let sign =
+        |n: &crate::bigint::Big| i8::from(!n.is_zero()) * if n.is_negative() { -1 } else { 1 };
     let (sa, sb) = (sign(&a), sign(&b));
     if sa != sb || sa == 0 {
         return Some(sa.cmp(&sb));
     }
     // Numbers of different length are told apart without writing out their zeros.
-    let size = |n: &crate::bigint::Big, e: i64| (n.abs().to_string().len() as i64).saturating_add(e);
+    let size =
+        |n: &crate::bigint::Big, e: i64| (n.abs().to_string().len() as i64).saturating_add(e);
     let (la, lb) = (size(&a, ae), size(&b, be));
     if la != lb {
         let longer = la.cmp(&lb);

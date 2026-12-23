@@ -99,9 +99,7 @@ fn defaults(program: &mut Program, classes: &Classes, first: usize) {
     for f in program.functions.iter_mut().skip(first) {
         crate::desugar::walk_stmts(&mut f.body, &mut |e| {
             let Expr::Var(name, _) = e else { return };
-            let Some((at, function)) = name
-                .strip_prefix(DEFAULT)
-                .and_then(|r| r.split_once('_'))
+            let Some((at, function)) = name.strip_prefix(DEFAULT).and_then(|r| r.split_once('_'))
             else {
                 return;
             };

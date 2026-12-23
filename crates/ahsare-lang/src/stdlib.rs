@@ -952,11 +952,9 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         (Value::Int(x), Value::Float(y)) => cmp_int_float(*x, *y),
         (Value::Float(x), Value::Int(y)) => cmp_int_float(*y, *x).reverse(),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
-        (Value::Big(_), _) | (_, Value::Big(_)) => {
-            crate::value::big_order(a, b)
-                .or_else(|| crate::value::decimal_order(a, b))
-                .unwrap_or_else(|| rank(a).cmp(&rank(b)))
-        }
+        (Value::Big(_), _) | (_, Value::Big(_)) => crate::value::big_order(a, b)
+            .or_else(|| crate::value::decimal_order(a, b))
+            .unwrap_or_else(|| rank(a).cmp(&rank(b))),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         (

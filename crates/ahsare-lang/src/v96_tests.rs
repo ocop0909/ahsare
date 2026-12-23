@@ -34,7 +34,10 @@ fn a_chain_waits_for_what_stands_before_it() {
 #[test]
 fn a_loop_may_skip_two_values_under_one_name() {
     let src = "rows = [(1, 2, [3]), (4, 5, [6, 7])]\nprint(sum(len(f) for _, _, f in rows))\nfor _, _, f in rows:\n    print(f)\nfor a, a, _ in rows:\n    print(a)\nprint({f[0]: 1 for _, _, f in rows})\n";
-    assert_eq!(python(src), ["3", "[3]", "[6, 7]", "2", "5", "{3: 1, 6: 1}"]);
+    assert_eq!(
+        python(src),
+        ["3", "[3]", "[6, 7]", "2", "5", "{3: 1, 6: 1}"]
+    );
     let run = crate::run_source("for _, _, x in [[1, 2, 3]]:\n    print(x)\n");
     assert_eq!(run.stdout, ["3"]);
 }
@@ -118,8 +121,18 @@ print([y for x in [None, 2, 3] if x and (x > 2 or (z := x) == 2) and (y := x * 2
     assert_eq!(
         python(src),
         [
-            "f 0", "f 1", "b", "f 0", "0", "empty 0", "[0, 8]", "-1 -1", "False True False",
-            "c=3 3 3", "[6]", "[4, 6]",
+            "f 0",
+            "f 1",
+            "b",
+            "f 0",
+            "0",
+            "empty 0",
+            "[0, 8]",
+            "-1 -1",
+            "False True False",
+            "c=3 3 3",
+            "[6]",
+            "[4, 6]",
         ]
     );
 }
