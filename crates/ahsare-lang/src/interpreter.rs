@@ -184,7 +184,12 @@ impl AhsareInterpreter {
         crate::error::clear_fault();
         crate::pyrt::reset();
         let tokens = lex(src).map_err(|e| (e, Vec::new()))?;
-        let mut program = parse(&tokens).map_err(|e| (e, Vec::new()))?;
+        let mut program = if crate::why::on() {
+            crate::lookahead::without(|| parse(&tokens))
+        } else {
+            parse(&tokens)
+        }
+        .map_err(|e| (e, Vec::new()))?;
         let mut checked = check_program(&program);
         if checked.is_err() && crate::lookahead::planned() {
             // The hidden calls of the read-ahead pass must never be why a program is
@@ -195,6 +200,9 @@ impl AhsareInterpreter {
         if let Err(e) = checked {
             crate::error::note_fault(crate::checker::last_checked_line());
             return Err((e, Vec::new()));
+        }
+        if crate::why::on() {
+            crate::why::mark(&mut program);
         }
         let mut interp = Self::empty(enable_trace);
         match interp.start(program) {

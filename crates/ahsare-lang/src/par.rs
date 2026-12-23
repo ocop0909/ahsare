@@ -797,7 +797,7 @@ thread_local! {
 pub(crate) fn parallelize(program: &mut Program) {
     #[cfg(test)]
     TAKEN.with(|t| t.set((0, 0)));
-    if std::env::var_os("AHSARE_THREADS").is_some_and(|v| v == "1") {
+    if crate::why::on() || std::env::var_os("AHSARE_THREADS").is_some_and(|v| v == "1") {
         return;
     }
     let made = {

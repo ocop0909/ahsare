@@ -149,7 +149,6 @@ pub(crate) fn told(
     return crate::tape::around(crate::tape::Ask::Told, op, args, ask);
     #[cfg(target_arch = "wasm32")]
     {
-        // The browser build keeps no tape.
         let _ = (op, args);
         ask()
     }
