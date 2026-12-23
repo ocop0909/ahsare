@@ -230,10 +230,10 @@ fn a_printed_report_is_told_by_its_columns() {
 fn json_among_the_lines_of_a_log_and_one_of_many_small_files() {
     let p = Place::new("mixed");
     let mut t = String::new();
-    for i in 0..20 {
+    for i in 0..60 {
         t.push_str(&format!("10.0.0.{i} GET /a {}\n", 200 + i));
     }
-    for i in 0..20 {
+    for i in 0..60 {
         let user = if i == 3 { "{\"anon\": 1}".to_string() } else { format!("\"u{i}\"") };
         t.push_str(&format!("{{\"ip\": \"10.0.0.{i}\", \"user\": {user}}}\n"));
     }
@@ -246,9 +246,9 @@ fn json_among_the_lines_of_a_log_and_one_of_many_small_files() {
     has(
         &out,
         &[
-            "  20 lines of JSON, the first is line 21:",
-            "    ip: text \"10.0.0.0\" .. \"10.0.0.19\"; all different",
-            "    user: an object in 1 of 20; text \"u0\" .. \"u19\"; all different",
+            "  60 lines of JSON, the first is line 61:",
+            "    ip: text \"10.0.0.0\" .. \"10.0.0.59\"; all different",
+            "    user: an object in 1 of 60; text \"u0\" .. \"u59\"; all different",
             "port = 800",
         ],
     );
