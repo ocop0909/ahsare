@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V72.md: built programs spread comprehensions, `map`, generators and
+//! Tests for docs/DESIGN_V75.md: built programs spread comprehensions, `map`, generators and
 //! `for` loops (also a call under an `if`) over every core with one core's output; a counter
 //! `i += 1` in a function stays a plain number; Python's `a % b` takes one division; a
 //! function that gives a script name a value is not taken as changing nothing.

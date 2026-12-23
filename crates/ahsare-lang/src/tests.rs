@@ -1643,6 +1643,18 @@ fn lexer_strips_bom_and_rejects_out_of_range_float_literals() {
 
 #[test]
 fn parser_bounds_nesting_instead_of_overflowing_the_stack() {
+    // On a thread with the stack a run has (the command line gives the interpreter a large
+    // one): an unoptimised test build uses far larger frames than a release build, and on
+    // macOS the default test thread overflowed before the parser reached its limit.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(parser_bounds_nesting_body)
+        .expect("spawn parser thread")
+        .join()
+        .expect("parser thread");
+}
+
+fn parser_bounds_nesting_body() {
     let deep = |open: &str, inner: &str, close: &str, n: usize| {
         format!(
             "fn main():\n    return {}{inner}{}\n",

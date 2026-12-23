@@ -35,7 +35,7 @@
 #define AHS_NORETURN
 #endif
 
-/* Every core (docs/DESIGN_V72.md): what the code of a program changes while it runs (the call
+/* Every core (docs/DESIGN_V75.md): what the code of a program changes while it runs (the call
    depth, the `try` handlers, scratch room) is kept per thread, so the functions of a
    comprehension can run on several threads at once. macOS reaches such values through a
    call, which would slow every program: there the program keeps one thread. */
@@ -378,7 +378,7 @@ static int ahs_is_heap(AV v) { return v.tag >= AT_STR; }
 
 static void ahs_free_obj(AV v);
 
-/* While threads work (docs/DESIGN_V72.md) counts change one at a time on every core: out of
+/* While threads work (docs/DESIGN_V75.md) counts change one at a time on every core: out of
  * line, so the usual counting stays as short as before. */
 static __attribute__((noinline, cold)) void ahs_retain_shared(size_t *rc) {
     __atomic_fetch_add(rc, 1, __ATOMIC_RELAXED);
@@ -1153,6 +1153,9 @@ AHS_FN void ahs_map_set(AV map, AV key, AV val);
 
 /* `__py_order()`: from here maps are walked in the order their keys came in. */
 static int ahs_py_order = 0;
+/* The command line `main` was given (`sys.argv`). */
+static int ahs_argc = 0;
+static char **ahs_argv = NULL;
 /* The classes whose objects are equal only to themselves (`OBJECT_CLASSES` in value.rs). */
 static AV ahs_object_classes = {0};
 static int ahs_object_classes_set = 0;
@@ -3404,6 +3407,7 @@ AHS_FN AV *ahs_place_field(AV *slot, const char *field) {
 
 static size_t ahs_resolve_index(AV i, size_t len, const char *what) {
     int64_t real;
+    if (i.tag == AT_BOOL && ahs_py_order) i = ahs_int(i.u.b);
     if (i.tag != AT_INT) ahs_fail("List index must be an integer, found %s", ahs_type_name(i));
     real = i.u.i < 0 ? (int64_t)len + i.u.i : i.u.i;
     if (real < 0 || real >= (int64_t)len)
@@ -3621,6 +3625,12 @@ static AV ahs_py_set_minus(AV a, AV b);
 
 AHS_FN AV ahs_arith(char op, AV a, AV b) {
     int64_t r;
+    if (ahs_py_order && (a.tag == AT_BOOL || b.tag == AT_BOOL)) {
+        /* To Python a Bool is the number 0 or 1. */
+        if (a.tag == AT_BOOL) a = ahs_int(a.u.b);
+        if (b.tag == AT_BOOL) b = ahs_int(b.u.b);
+        return ahs_arith(op, a, b);
+    }
     if (op == '-' && AHS_IS_SET(a) && AHS_IS_SET(b)) return ahs_py_set_minus(a, b);
     if (op == '+' && a.tag == AT_LIST && b.tag == AT_LIST && a.u.l->tuple != b.u.l->tuple)
         ahs_fail("TypeError: can only concatenate %s (not \"%s\") to %s", ahs_kind_name(a),
@@ -3706,6 +3716,7 @@ AHS_FN AV ahs_neg(AV v) {
         return ahs_int(-v.u.i);
     }
     if (v.tag == AT_FLOAT) return ahs_float(-v.u.f);
+    if (v.tag == AT_BOOL && ahs_py_order) return ahs_int(-(int64_t)v.u.b);
     if (v.tag == AT_QTY) return ahs_qty(-v.u.q->raw, v.u.q->dim, v.u.q->label);
     ahs_fail("Cannot negate value %s", ahs_type_name(v));
 }
@@ -3995,6 +4006,8 @@ AHS_FN AV ahs_f_float(AV v) {
         free(buf);
         return ahs_float(f);
     }
+    case AT_BOOL:
+        return ahs_float(v.u.b ? 1.0 : 0.0);
     default:
         ahs_fail("Cannot convert a %s value to Float", ahs_type_name(v));
     }
@@ -6694,7 +6707,7 @@ AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
 /* ---------------------------------------------------------------- every core */
 
 /* A comprehension whose elements are worked out by a function of the program that changes
- * nothing (docs/DESIGN_V72.md). `fn(ctx, i, &out)` works out element `i`: it returns 1 and
+ * nothing (docs/DESIGN_V75.md). `fn(ctx, i, &out)` works out element `i`: it returns 1 and
  * an owned value when the element is kept, 0 when its condition leaves it out. The first
  * elements run here while the clock is read; when what is left would take a few
  * milliseconds, threads take the rest in blocks. Results come back in element order. When an
@@ -6990,7 +7003,7 @@ AHS_FN AV ahs_par_list(size_t n, AhsParFn fn, void *ctx) {
     return res;
 }
 
-/* The calls a loop makes for its passes `from` .. on (docs/DESIGN_V72.md): worked out on every
+/* The calls a loop makes for its passes `from` .. on (docs/DESIGN_V75.md): worked out on every
  * core, up to the first that fails, as a list. The part grows with `from`, from 32 passes a
  * thread to 32,768, so a loop that ends early has made at most about twice the calls it
  * needed. `*use` becomes 0 when threads cannot pay or are not to be had, and the loop then

@@ -150,7 +150,7 @@ pub(crate) fn native_backend(
 }
 
 /// Whether the program has work the dynamic backend spreads over every core
-/// (docs/DESIGN_V72.md): the typed backend runs on one core, so such a program takes the
+/// (docs/DESIGN_V75.md): the typed backend runs on one core, so such a program takes the
 /// dynamic one. Not on macOS, where built programs stay on one core.
 fn threads_pay(program: &Program) -> bool {
     !cfg!(target_os = "macos") && crate::par::aot_has_parallel(program)

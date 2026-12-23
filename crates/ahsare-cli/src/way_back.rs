@@ -1,26 +1,31 @@
 //! `ahsare plan`, `apply`, `undo`, `redo`, `history` and `atomic` (docs/DESIGN_V68.md): what
-//! a program does to files, seen before it is done and taken back after it.
+//! a program does to files, seen before it is done and taken back after it. `resume`
+//! (docs/DESIGN_V72.md): a failed run, mended and gone on with.
 
 use crate::commands::{CliError, Result};
 use ahsare_lang::disk::{self, Mode, Report};
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 const PLAIN: u8 = 0;
 const PLAN: u8 = 1;
 const ATOMIC: u8 = 2;
+const RESUME: u8 = 3;
 
 /// How the run of this process treats the disk.
 static WAY: AtomicU8 = AtomicU8::new(PLAIN);
 static COMMANDS: AtomicBool = AtomicBool::new(false);
 static JSON: AtomicBool = AtomicBool::new(false);
+/// The run `resume` was asked for by number; 0: the last one.
+static WHICH: AtomicU64 = AtomicU64::new(0);
 
 /// Takes `plan` / `atomic` and their options off the command line; what is left is the run.
 pub fn take_way(args: &mut Vec<String>) {
     let way = match args.get(1).map(String::as_str) {
         Some("plan") => PLAN,
         Some("atomic") => ATOMIC,
+        Some("resume") => RESUME,
         _ => return,
     };
     WAY.store(way, Ordering::Relaxed);
@@ -29,13 +34,17 @@ pub fn take_way(args: &mut Vec<String>) {
         match a.as_str() {
             "--commands" if way == PLAN => COMMANDS.store(true, Ordering::Relaxed),
             "--json" if way == PLAN => JSON.store(true, Ordering::Relaxed),
+            n if way == RESUME && n.parse::<u64>().is_ok() => {
+                WHICH.store(n.parse().unwrap_or(0), Ordering::Relaxed)
+            }
             _ => break,
         }
         args.remove(1);
     }
     match args.get(1).map(String::as_str) {
         None => {
-            eprintln!("Error: name the program: ahsare plan <file>, ahsare plan py - <<'EOF'");
+            let word = if way == RESUME { "resume" } else { "plan" };
+            eprintln!("Error: name the program: ahsare {word} <file>, ahsare {word} py - <<'EOF'");
             std::process::exit(1);
         }
         // A file whatever its name ends in; `-`, `-c` and `py` are read as always.
@@ -93,7 +102,18 @@ pub fn begin(program: &str) {
     };
     let folder = std::env::current_dir().unwrap_or_default();
     let about = json!({"program": program, "at": now(), "folder": folder.to_string_lossy()});
+    if way == RESUME {
+        let which = Some(WHICH.load(Ordering::Relaxed)).filter(|n| *n > 0);
+        if let Err(e) = disk::resume(home, which, about) {
+            eprintln!("Error: resume: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     disk::begin(mode, home, about, COMMANDS.load(Ordering::Relaxed));
+    if way == PLAIN {
+        disk::keep_answers();
+    }
 }
 
 /// A path as it is shown: from the current folder where it lies in it.
@@ -144,7 +164,27 @@ fn count(n: usize, what: &str) -> String {
 /// means for the files is given back, to stand behind the error.
 pub fn finish(failed: bool) -> Option<String> {
     let way = WAY.load(Ordering::Relaxed);
+    let (resumed, kept) = disk::answers(failed);
+    if let Some(note) = resumed {
+        eprintln!("{note}");
+    }
     let report = disk::finish(failed, way == ATOMIC);
+    // `ahsare resume` takes the program again, mended.
+    let go_on = kept.map(|(n, took)| {
+        format!(
+            "   = resume: {} ({took:.1} s) need not run again: mend the program, then `ahsare resume <program>`",
+            count(n, "command")
+        )
+    });
+    let undo = |report: &Report| {
+        (failed && !report.changes.is_empty()).then(|| {
+            format!(
+                "   = undo: the program had made {} to files before it stopped; `ahsare undo {}` takes them back",
+                count(report.changes.len(), "change"),
+                report.id.unwrap_or(0)
+            )
+        })
+    };
     match way {
         PLAN => {
             show_plan(&report, failed);
@@ -159,12 +199,10 @@ pub fn finish(failed: bool) -> Option<String> {
             }
             Some(note)
         }
-        _ if failed && !report.changes.is_empty() => Some(format!(
-            "   = undo: the program had made {} to files before it stopped; `ahsare undo {}` takes them back",
-            count(report.changes.len(), "change"),
-            report.id.unwrap_or(0)
-        )),
-        _ => None,
+        _ => match (undo(&report), go_on) {
+            (Some(u), Some(g)) => Some(format!("{u}\n{g}")),
+            (u, g) => u.or(g),
+        },
     }
 }
 

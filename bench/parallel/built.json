@@ -1,5 +1,5 @@
 {
- "what": "bench/parallel built with `ahsare build`, fastest of 5 runs, ms; 4-core cloud machine, clang 18 (docs/DESIGN_V72.md)",
+ "what": "bench/parallel built with `ahsare build`, fastest of 5 runs, ms; 4-core cloud machine, clang 18 (docs/DESIGN_V75.md)",
  "columns": {
   "py": "python3 (3 runs)",
   "old": "previous main's build",

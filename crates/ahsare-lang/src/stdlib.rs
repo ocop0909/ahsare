@@ -1428,6 +1428,7 @@ pub(crate) fn call_function_checked(
             expect_arity(name, args, 1)?;
             match &args[0] {
                 Value::Int(n) => Value::Float(*n as f64),
+                Value::Bool(b) => Value::Float(f64::from(u8::from(*b))),
                 Value::Float(f) => Value::Float(*f),
                 Value::Str(s) => parse_float(s)?,
                 other => {
