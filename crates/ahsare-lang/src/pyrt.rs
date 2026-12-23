@@ -69,6 +69,9 @@ pub(crate) const RX_SUBN: &str = "__py_rx_subn";
 pub(crate) const RX_SPLIT: &str = "__py_rx_split";
 pub(crate) const RX_COMPILE: &str = "__py_rx_compile";
 pub(crate) const RX_ESCAPE: &str = "__py_rx_escape";
+/// `format(x, spec)` and `f"{x:spec}"` of Python's format language (pyfmt.rs), called
+/// without a list of its two arguments.
+pub(crate) const FMT_FN: &str = "__py_fmt";
 pub(crate) const RX_METHOD: &str = "__py_rx_m";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a << n`, `a >> n` on whole numbers.
@@ -151,6 +154,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         SET_FN | TUPLE_FN | WHAT_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
+        FMT_FN => 2,
         RX_COMPILE => 2,
         RX_FINDALL | RX_METHOD => 3,
         RX_FIND | RX_FINDITER | RX_SPLIT => 4,
@@ -453,6 +457,20 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
         RX_SPLIT => crate::pyre::split(&args[0], &args[1], &args[2], &args[3]),
         RX_COMPILE => crate::pyre::compile(&args[0], &args[1]),
         RX_ESCAPE => crate::pyre::escape(&args[0]),
+        FMT_FN => match &args[1] {
+            Value::Str(spec) => {
+                if args[0].contains_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot pass a secret value to a library function".into(),
+                    ));
+                }
+                crate::pyfmt::format(&args[0], spec).map(|s| Value::Str(crate::Text::from(s)))
+            }
+            other => Err(err(format!(
+                "TypeError: `format` needs a text, found {}",
+                crate::stdlib::type_name(other)
+            ))),
+        },
         RX_METHOD => crate::pyre::match_method(&args[0], &args[1], &args[2]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         SHL_FN | SHR_FN => match (&args[0], &args[1]) {
