@@ -2027,9 +2027,9 @@ impl Rewriter<'_> {
                             .unwrap_or(Expr::StrLit("r".into(), line));
                         Some(call(self.open_fn(&mode), vec![path.clone(), mode], line))
                     }
-                    ("open", [path, mode]) if only(&["encoding", "newline", "errors"]) => {
-                        Some(call(self.open_fn(mode), vec![path.clone(), mode.clone()], line))
-                    }
+                    ("open", [path, mode]) if only(&["encoding", "newline", "errors"]) => Some(
+                        call(self.open_fn(mode), vec![path.clone(), mode.clone()], line),
+                    ),
                     ("ord", [x]) if named.is_empty() => {
                         Some(call(pyrt::ORD_FN, vec![x.clone()], line))
                     }

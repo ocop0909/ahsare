@@ -64,7 +64,10 @@ fn a_table_says_its_columns_and_where_its_odd_rows_are() {
                 9 => ("3".to_string(), "\"12,50\"".to_string()),
                 _ => ((i % 9 + 1).to_string(), format!("{}.25", i + 1)),
             };
-            t.push_str(&format!("2025-{month:02}-{:02},{region},{qty},{price}\n", i % 28 + 1));
+            t.push_str(&format!(
+                "2025-{month:02}-{:02},{region},{qty},{price}\n",
+                i % 28 + 1
+            ));
             if i == 50 && month == 2 {
                 t.push_str("day,region,qty,price\n\nshort,row\n");
             }
@@ -85,7 +88,10 @@ fn a_table_says_its_columns_and_where_its_odd_rows_are() {
             "  a row of 2 fields, not 4 x1: 2025-02.csv:55",
         ],
     );
-    assert!(out.contains("text x2 \"12,50\" (2025-01.csv:11, 2025-02.csv:11)"), "{out}");
+    assert!(
+        out.contains("text x2 \"12,50\" (2025-01.csv:11, 2025-02.csv:11)"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -98,7 +104,10 @@ fn json_says_its_paths_their_kinds_and_what_not_every_one_has() {
             format!("{{\"id\": \"u{i}\", \"profile\": {{\"{key}\": \"N\"}}, \"amount\": {amount}, \"zone\": null}}")
         })
         .collect();
-    p.put("u.json", format!("{{\"data\": {{\"users\": [{}]}}}}", users.join(", ")));
+    p.put(
+        "u.json",
+        format!("{{\"data\": {{\"users\": [{}]}}}}", users.join(", ")),
+    );
     p.put("u.jsonl", users.join("\n"));
     let (ok, out) = p.look(&["u.json"], "");
     assert!(ok, "{out}");
@@ -114,7 +123,13 @@ fn json_says_its_paths_their_kinds_and_what_not_every_one_has() {
         ],
     );
     let (_, out) = p.look(&["u.jsonl"], "");
-    has(&out, &["u.jsonl: JSON, one value on each of 100 lines", "  amount: text of a number x80 1.50..99.50; int x20 5..100; all different"]);
+    has(
+        &out,
+        &[
+            "u.jsonl: JSON, one value on each of 100 lines",
+            "  amount: text of a number x80 1.50..99.50; int x20 5..100; all different",
+        ],
+    );
 }
 
 #[test]
@@ -123,7 +138,13 @@ fn a_log_says_its_words_and_the_lines_of_another_form() {
     let mut t = String::new();
     for i in 0..200 {
         let level = if i % 50 == 0 { "ERROR" } else { "INFO" };
-        t.push_str(&format!("2025-02-03T00:{:02}:{:02}Z {level} /a/{} {}ms\n", i / 60, i % 60, i % 40, i * 7 % 199 + 1));
+        t.push_str(&format!(
+            "2025-02-03T00:{:02}:{:02}Z {level} /a/{} {}ms\n",
+            i / 60,
+            i % 60,
+            i % 40,
+            i * 7 % 199 + 1
+        ));
         if i == 100 {
             t.push_str("Traceback (most recent call last):\n  File \"app.py\", line 3\n");
         }

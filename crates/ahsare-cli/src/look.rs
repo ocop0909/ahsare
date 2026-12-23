@@ -168,8 +168,12 @@ fn profile(items: &[Item], place: Place) -> String {
     let n = items.len();
     let mut count: HashMap<&str, usize> = HashMap::new();
     let mut by: BTreeMap<Kind, Vec<&Item>> = BTreeMap::new();
-    let countable =
-        |k: Kind| !matches!(k, Kind::Null | Kind::EmptyList | Kind::EmptyObject | Kind::Empty);
+    let countable = |k: Kind| {
+        !matches!(
+            k,
+            Kind::Null | Kind::EmptyList | Kind::EmptyObject | Kind::Empty
+        )
+    };
     let mut counted = 0;
     for it in items {
         by.entry(it.kind).or_default().push(it);
@@ -234,7 +238,8 @@ fn profile(items: &[Item], place: Place) -> String {
         };
         let range = match kind {
             Kind::Int | Kind::Number | Kind::IntText | Kind::NumberText => {
-                let least = |a: &&&Item, b: &&&Item| value_of(&a.text).total_cmp(&value_of(&b.text));
+                let least =
+                    |a: &&&Item, b: &&&Item| value_of(&a.text).total_cmp(&value_of(&b.text));
                 let (lo, hi) = (g.iter().min_by(least), g.iter().max_by(least));
                 match (lo, hi) {
                     (Some(lo), Some(hi)) if lo.text == hi.text => format!(" {}", lo.text),
@@ -302,7 +307,11 @@ fn texts_of(g: &[&Item], n: usize, place: Place) -> Vec<String> {
             let all: Vec<String> = all.iter().map(|t| quoted(t)).collect();
             all.join(", ")
         } else if form.is_empty() {
-            format!("as {}, {}", quoted(all[0]), quoted(all[1.min(all.len() - 1)]))
+            format!(
+                "as {}, {}",
+                quoted(all[0]),
+                quoted(all[1.min(all.len() - 1)])
+            )
         } else {
             format!("{} .. {}", quoted(all[0]), quoted(all[all.len() - 1]))
         };
@@ -449,10 +458,17 @@ fn table(files: &[(PathBuf, String)], out: &mut String) {
         ),
         false => format!("{}: a table of {rows} rows", label_of(first)),
     };
-    out.push_str(&format!("{label}, delimiter {}{ending}\n", quoted(&delimiter.to_string())));
+    out.push_str(&format!(
+        "{label}, delimiter {}{ending}\n",
+        quoted(&delimiter.to_string())
+    ));
     for (name, items) in head.iter().zip(&columns) {
         if !items.is_empty() {
-            out.push_str(&format!("  {}: {}\n", shown(name, 60), profile(items, &place)));
+            out.push_str(&format!(
+                "  {}: {}\n",
+                shown(name, 60),
+                profile(items, &place)
+            ));
         }
     }
     for (what, g) in &odd {
@@ -631,7 +647,8 @@ impl Paths {
                 let inner = format!("{path}{{key}}");
                 self.spot(path).lengths.push(pairs.len());
                 for (k, x) in pairs {
-                    self.at.push(format!("{}{{{}}}", self.at[at], short(&k, 30)));
+                    self.at
+                        .push(format!("{}{{{}}}", self.at[at], short(&k, 30)));
                     let here = self.at.len() - 1;
                     self.spot(&inner).leaves.push(Item {
                         kind: Kind::Text,
@@ -719,7 +736,11 @@ fn json(label: &str, text: &str, out: &mut String) -> bool {
         paths.walk(v, "", 0);
     } else {
         let mut values = Vec::new();
-        for (i, l) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        for (i, l) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
             match json_of(l) {
                 Some(v) => values.push((i + 1, v)),
                 None => return false,
@@ -893,7 +914,9 @@ fn file(label: &str, p: &Path, r: &Content, out: &mut String) {
         return;
     }
     if n > MOST {
-        out.push_str(&format!("(of {label} only the first {MOST} bytes are read)\n"));
+        out.push_str(&format!(
+            "(of {label} only the first {MOST} bytes are read)\n"
+        ));
     }
     if r.text.is_empty() {
         out.push_str(&format!("{label}: empty\n"));
@@ -962,7 +985,10 @@ fn listed(p: &Path) -> String {
 fn folder(dir: &Path, done: &mut Vec<PathBuf>, out: &mut String) {
     let (mut found, mut count) = (Vec::new(), 0);
     walk(dir, &mut found, &mut count);
-    out.push_str(&format!("{}: {count} files (name and bytes)\n", dir.display()));
+    out.push_str(&format!(
+        "{}: {count} files (name and bytes)\n",
+        dir.display()
+    ));
     let mut next: Vec<PathBuf> = Vec::new();
     let mut tables: Vec<Vec<PathBuf>> = Vec::new();
     for (at, files) in found.iter().take(60) {

@@ -106,7 +106,11 @@ except SystemExit:
 "#;
     assert_eq!(
         python(src),
-        ["ok ('code', 3) ('code', 'bad') ('code', None)", "fin", "yes"]
+        [
+            "ok ('code', 3) ('code', 'bad') ('code', None)",
+            "fin",
+            "yes"
+        ]
     );
     let left = "import sys\ntry:\n    sys.exit(5)\nexcept (ValueError, SystemExit) as e:\n    print(e.code)\nsys.exit(4)\n";
     let run = crate::run_source(&format!("{left}{}\n", crate::lexer::PYTHON_RULES_LINE));

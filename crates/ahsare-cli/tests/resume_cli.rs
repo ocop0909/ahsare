@@ -252,8 +252,14 @@ fn a_look_that_came_in_between_does_not_run_a_finished_command_again() {
     let (ok, out, err) = p.ahsare(&["resume", "job.py"]);
     assert!(ok, "{err}");
     assert_eq!(out, "a\nb\n\n");
-    assert!(err.contains("2 commands of the run before were not run again"), "{err}");
-    assert_eq!((p.get("ran.txt"), p.get("c.txt")), ("a\nb\n".into(), "end".into()));
+    assert!(
+        err.contains("2 commands of the run before were not run again"),
+        "{err}"
+    );
+    assert_eq!(
+        (p.get("ran.txt"), p.get("c.txt")),
+        ("a\nb\n".into(), "end".into())
+    );
 }
 
 #[test]
