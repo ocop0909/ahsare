@@ -158,7 +158,7 @@ fn default_of(factory: &Expr, line: usize) -> Option<Expr> {
         "float" => Expr::FloatLit(0.0, line),
         "str" => Expr::StrLit(String::new(), line),
         "bool" => Expr::BoolLit(false, line),
-        "list" | "set" | "deque" => Expr::ListLit(Vec::new(), line),
+        "list" | "deque" => Expr::ListLit(Vec::new(), line),
         "dict" => Expr::MapLit(Vec::new(), line),
         other => Expr::Call {
             name: other.to_string(),

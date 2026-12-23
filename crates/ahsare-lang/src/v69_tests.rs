@@ -4,12 +4,25 @@
 use crate::{source_for_path, AhsareInterpreter};
 use std::path::Path;
 
+/// Runs on a thread with a generous stack, as `jit_tests.rs` does: comparing two lists that
+/// hold themselves goes a thousand levels deep, and unoptimised test builds use far larger
+/// frames than release builds.
 fn py(src: &str) -> Vec<String> {
     let src = source_for_path(Path::new("t.py"), src.to_string());
-    match AhsareInterpreter::from_source(&src) {
-        Ok(i) => i.logs,
-        Err(e) => panic!("{e}\n{src}"),
-    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 << 20)
+            .spawn_scoped(scope, || {
+                crate::stack::declare_stack(512 << 20);
+                match AhsareInterpreter::from_source(&src) {
+                    Ok(i) => i.logs,
+                    Err(e) => panic!("{e}\n{src}"),
+                }
+            })
+            .expect("spawn interpreter thread")
+            .join()
+            .expect("interpreter thread")
+    })
 }
 
 const NODE: &str = "class N:\n    def __init__(self, v):\n        self.v = v\n        self.up = None\n        self.kids = []\n    def add(self, k):\n        k.up = self\n        self.kids.append(k)\n        return k\n";

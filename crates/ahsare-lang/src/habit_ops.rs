@@ -510,7 +510,28 @@ pub(crate) fn nested_reprs(program: &mut Program, classes: &Classes) -> Result<(
     let mut text = String::from("fn __py_reprd(v):\n");
     text.push_str(&cases(classes, "__repr__", "v", "v", 0));
     text.push_str(
-        "    if type(v) == \"List\":\n        return \"[\" + \", \".join([__py_reprd(x) for x in v]) + \"]\"\n    if type(v) == \"Map\":\n        return \"\\{\" + \", \".join([__py_reprd(k) + \": \" + __py_reprd(v[k]) for k in v]) + \"\\}\"\n    return __py_repr(v)\n",
+        "    kind = __py_what(v)
+    if kind == \"list\":
+        return \"[\" + \", \".join([__py_reprd(x) for x in v]) + \"]\"
+    if kind == \"tuple\":
+        if len(v) == 1:
+            return \"(\" + __py_reprd(v[0]) + \",)\"
+        return \"(\" + \", \".join([__py_reprd(x) for x in v]) + \")\"
+    if (kind == \"set\" or kind == \"frozenset\") and len(v) > 0:
+        inside = \"\\{\" + \", \".join([__py_reprd(x) for x in v]) + \"\\}\"
+        if kind == \"frozenset\":
+            return \"frozenset(\" + inside + \")\"
+        return inside
+    if kind == \"dict\" or kind == \"Counter\" and len(v) > 0:
+        keys = [k for k in v]
+        if kind == \"Counter\":
+            keys = keys by -v[it]
+        inside = \"\\{\" + \", \".join([__py_reprd(k) + \": \" + __py_reprd(v[k]) for k in keys]) + \"\\}\"
+        if kind == \"Counter\":
+            return \"Counter(\" + inside + \")\"
+        return inside
+    return __py_repr(v)
+",
     );
     add(program, &text)
 }
@@ -522,8 +543,10 @@ fn python_kind(name: &str) -> Option<&'static str> {
         "float" => "Float",
         "str" => "String",
         "bool" => "Bool",
-        "list" | "tuple" => "List",
-        "dict" => "Map",
+        "list" => "list",
+        "tuple" => "tuple",
+        "set" => "set",
+        "dict" => "dict",
         _ => return None,
     })
 }
@@ -549,12 +572,40 @@ pub(crate) fn type_names(program: &mut Program, classes: &Classes) {
                 *e = call("__py_typename", vec![x], line);
             }
         }
+        // `type(x) is int`.
+        Expr::Call { name, args, line }
+            if name == crate::pyrt::IS_FN && args.len() == 2 && args.iter().any(is_type) =>
+        {
+            let line = *line;
+            let (right, left) = (args.pop(), args.pop());
+            if let (Some(left), Some(right)) = (left, right) {
+                *e = Expr::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    line,
+                };
+            }
+        }
         Expr::Binary {
             op: BinOp::Eq | BinOp::Ne,
             left,
             right,
             ..
         } if is_type(left) || is_type(right) => {
+            // `type(x) is tuple`: kinds Ahsare's own `type` does not tell apart.
+            let told = [&*left, &*right].iter().any(|side| {
+                matches!(&***side, Expr::Var(n, _) if matches!(n.as_str(), "list" | "tuple" | "set" | "dict"))
+            });
+            if told {
+                for side in [&mut *left, &mut *right] {
+                    if let Expr::Call { name, .. } = &mut **side {
+                        if name == "type" {
+                            *name = crate::pyrt::WHAT_FN.to_string();
+                        }
+                    }
+                }
+            }
             for side in [left, right] {
                 if let Expr::Var(n, line) = &**side {
                     let kind = python_kind(n)
@@ -598,10 +649,13 @@ pub(crate) fn type_names(program: &mut Program, classes: &Classes) {
         }
         _ => {}
     };
-    for f in program.functions.iter_mut().filter(|f| f.line > 0) {
-        crate::desugar::walk_stmts(&mut f.body, &mut |e| change(e));
+    // Twice: the first turns `is` between types into the `==` the second reads.
+    for _ in 0..2 {
+        for f in program.functions.iter_mut().filter(|f| f.line > 0) {
+            crate::desugar::walk_stmts(&mut f.body, &mut |e| change(e));
+        }
+        crate::desugar::walk_stmts(&mut program.top_stmts, &mut |e| change(e));
     }
-    crate::desugar::walk_stmts(&mut program.top_stmts, &mut |e| change(e));
 }
 
 /// `type(x)` as `<class 'int'>`.
