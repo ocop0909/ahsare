@@ -1,34 +1,49 @@
-# Ahsare 0.4: an Int and a Float compare exactly
+# Ahsare 0.4: any command can be taken back
 
-> **Türkçe özet:** Bir tam sayı ile bir ondalık sayı artık tam olarak karşılaştırılıyor, Python'daki gibi.
-> - `2**53 + 1 == 2.0**53` önceden `true` idi (tam sayı önce ondalığa çevrilip yuvarlanıyordu); şimdi `false`, `2**53 + 1 > 2.0**53` de `true`.
-> - Yorumlayıcıda, çalışırken üretilen makine kodunda (JIT), `ahsare build` ile derlenen programda, `in`, `.index`, `.count`, liste eşitliği ve sıralamada aynı kural.
-> - 2^53'ten küçük sayılarda hiçbir şey değişmedi; bu sayılarda karşılaştırma eskisi kadar hızlı.
+> **Türkçe özet:** `ahsare undo` şimdiye kadar yalnız Ahsare programının kendi yaptığını geri alıyordu. `ahsare do <komut>` ile artık `rm`, `git`, `npm` gibi her programın proje klasörüne yaptığı geri alınır.
+> - `ahsare do rm -rf src`, sonra `ahsare undo`: klasör bayt bayt geri gelir. `git reset --hard`, `git clean -fdx` ve silinen `.git` dahil.
+> - Komut aynen çalışır: çıktısı, girdisi ve çıkış kodu değişmez.
+> - İlk seferde projenin bir kopyası alınır, sonra yalnız değişenler.
+> - **Sınır:** yalnız proje klasörü korunur. Klasör dışına yazılan, internete gönderilen ve uzaktaki veritabanı geri gelmez.
 
-Not released yet: in `main` after 0.4.0-alpha.11.
+First released in 0.4.0-alpha.11.
 
 ## Why
 
-A Float holds every whole number only up to 2^53. Ahsare compared an Int with a Float by making the Int a Float first, so above 2^53 two different numbers could compare equal: `9007199254740993 == 9007199254740992.0` was true, `9007199254740993 > 9007199254740992.0` false, and `9007199254740993 in [9007199254740992.0]` true. Python compares the two exactly. Programs meet such Ints as timestamps in nanoseconds, hashes, ids and `2**63 - 1` bounds set beside a Float limit.
+An agent's most dangerous line is seldom a script. It is `rm -rf`, `git reset --hard`, `git clean -fdx`, or a build tool that writes over what was there. docs/DESIGN_V68.md could only name such programs, not take back what they did.
 
-## What
+## What there is
 
-- `value.rs`: `int_float_cmp` (in `eval_cmp`) and `int_float_eq` compare an Int at least 2^53 in size with a Float by `stdlib::cmp_int_float`, which compares without rounding; `NaN` is unequal to everything as before. The quick paths of the instruction loop (`number_cmp`, `number_op`, `number_plain`) keep the Float comparison while the Int is below 2^53: `number_cmp` tests the Int's Float (`|x| < 2^53` is one instruction less than the test on the Int) and answers larger ones out of line (`far_int_cmp`); `number_op` and `number_plain` leave a comparison with such an Int to `eval_cmp` and test nothing for arithmetic.
-- `stdlib.rs`: `in`, `.index`, `.count` and the searches over lists of Ints or Floats use `int_float_eq`.
-- `vmjit_cg.rs`: a comparison of an Int with a Float in machine code leaves to the instruction list when the Int is 2^53 or more in size (`iadd` + `icmp` + branch); the instruction list then compares exactly.
-- Built programs: `ahs_cmp`, `ahs_py_equal` and the typed comparison of an Int with a Float call `ahs_cmp_if` / `ahs_cmp_fi`, which compare exactly past 2^53.
+```text
+$ ahsare do git clean -fdx
+ahsare do: 0 new, 0 changed, 3 removed; `ahsare undo 12` takes it back
+$ ahsare undo
+undone 12: 3 changes
+```
 
-The change holds in Ahsare programs as well as in Python files: in both, `9007199254740993 == 9007199254740992.0` is now false.
+- `ahsare do <command>...`; one argument with a space in it is a line for the shell (`ahsare do "make && make install"`).
+- The folder that is held is the project: the nearest folder with `.git` in it, or the current one. `--in DIR` names another. A home folder or `/` is refused.
+- `undo`, `redo` and `history` are those of every run. A file changed since stops the undo with its name.
+- Input, output and exit status are the command's own. One line on standard error says what changed; a command that changed nothing says nothing.
 
-## Checked
+## How
 
-- 20 random programs of 300 comparisons each (every operator, Ints near ±2^53, ±2^62 and ±(2^63 - 1), Floats near them, `in`, list equality, `sorted`, and a hot loop long enough for the JIT): the interpreter with and without the JIT gives Python's output in all; built programs too, apart from two whose loop goes past 2^63, which stop with `Integer overflow` and are rerun by the interpreter as before.
-- The crate's tests, with three new ones in `v92_tests.rs`.
+Before the command starts, `disk/whole.rs` lists the folder and copies the files whose size, times, number or mode differ from the last time it looked; the copies stay beside the runs. After the command it lists the folder again and writes the difference as the steps of an ordinary run.
 
-## Cost
+- A file changed less than two seconds before it was looked at is compared by content, since its time cannot be trusted.
+- A folder that is new as a whole is one step: the undo moves it away.
+- What is needed to compare is on the disk before the command starts, under a lock. A run that is killed is settled by the next `ahsare do`, `undo` or `history`.
+- Links are not followed, so nothing outside the folder is copied or touched.
 
-Instructions counted by callgrind, interpreter without the JIT, 800,000 passes: `i * 0.5` as before; `i < lim` (Int against Float) about 6 more instructions a comparison (3%). With the JIT a loop of 8,000,000 such comparisons takes 13.6 ms instead of 11.9 ms. A loop whose Ints are always past 2^53 leaves machine code at its first comparison and runs in the instruction list (3,000,000 passes in 73 ms, Python 207 ms).
+## What it costs
+
+On a GitHub Linux machine, a folder of 40,000 small files (`bench/undo/do_speed.py`), for a command that does nothing: 1.7 s the first time, about 0.5 s once the copies stand. A second run within seconds of the files being made copies again those whose times cannot be trusted yet.
 
 ## Limits
 
-- An Int above 2^53 divided by `/` can still differ from Python in the last digit (the Int is made a Float first).
+- **Outside the folder** nothing is held: `rm -rf ../other`, a global `npm install -g`, `/etc`.
+- **Network, databases, other machines** are not taken back.
+- **Space.** The copy takes about as much room as the project, up to 2 GiB (`AHSARE_DO_LIMIT_MB`); past that the largest files are left out, and it is said before the command starts. 100 runs are kept, up to 4 GiB.
+- What others change in the folder while the command runs counts as the command's.
+- On Windows a program that writes other bytes of the same length and puts the old time back is not noticed.
+- Times, owners, extended attributes and hard links are not restored.

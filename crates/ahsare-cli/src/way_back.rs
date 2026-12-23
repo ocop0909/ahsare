@@ -3,7 +3,7 @@
 //! (docs/DESIGN_V72.md): a failed run, mended and gone on with.
 
 use crate::commands::{CliError, Result};
-use ahsare_lang::disk::{self, Mode, Report};
+use ahsare_lang::disk::{self, whole, Mode, Report};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -303,6 +303,7 @@ fn here() -> serde_json::Value {
 }
 
 pub fn cmd_undo(args: &[String], redo: bool) -> Result<()> {
+    whole::settle_ended(&need_home()?);
     let (id, force) = options(if redo { "redo" } else { "undo" }, args)?;
     let (id, report) =
         disk::undo(&need_home()?, id, force, redo, here()).map_err(CliError::InvalidArgs)?;
@@ -348,6 +349,7 @@ pub fn cmd_history(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let (id, _) = options("history", args)?;
+    whole::settle_ended(&home);
     let runs = disk::history(&home);
     if runs.is_empty() {
         println!("No run that is kept changed a file.");
@@ -380,6 +382,340 @@ pub fn cmd_history(args: &[String]) -> Result<()> {
         if id.is_some() {
             print!("{}", lines(&r.changes, 500));
         }
+    }
+    Ok(())
+}
+
+/// The folder `ahsare do` holds: the project (the nearest folder with `.git`), or the current
+/// folder where there is none.
+fn project(here: &std::path::Path) -> Result<PathBuf> {
+    let here = here.canonicalize()?;
+    let root = here
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .unwrap_or(&here)
+        .to_path_buf();
+    let own = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .and_then(|h| PathBuf::from(h).canonicalize().ok());
+    if root.parent().is_none() || own.is_some_and(|h| h.starts_with(&root)) {
+        return Err(CliError::InvalidArgs(format!(
+            "do: {} is not one project but everything of yours: run it in the project's folder, or name the folder with `--in`",
+            shown(&root.to_string_lossy())
+        )));
+    }
+    Ok(root)
+}
+
+/// Bytes of a folder that are held.
+fn limit() -> u64 {
+    std::env::var("AHSARE_DO_LIMIT_MB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(whole::HOLD_LIMIT, |mb| mb << 20)
+}
+
+/// `ahsare do [--in DIR] <command>...` (docs/DESIGN_V92.md): the command runs as it would
+/// without it, and what it did to the folder is kept as a run that `ahsare undo` takes back.
+/// One argument is a line for the shell.
+pub fn cmd_do(args: &[String]) -> Result<()> {
+    let mut args = args;
+    let mut root = None;
+    loop {
+        match args {
+            [a, dir, rest @ ..] if a == "--in" => {
+                root = Some(PathBuf::from(dir).canonicalize().map_err(|e| {
+                    CliError::InvalidArgs(format!("do: the folder '{dir}' cannot be held: {e}"))
+                })?);
+                args = rest;
+            }
+            [a, rest @ ..] if a == "--" => {
+                args = rest;
+                break;
+            }
+            _ => break,
+        }
+    }
+    let Some((first, rest)) = args.split_first() else {
+        return Err(CliError::InvalidArgs(
+            "name the command: ahsare do rm -rf build, ahsare do \"make && make install\"".into(),
+        ));
+    };
+    let root = match root {
+        Some(r) => r,
+        None => project(&std::env::current_dir()?)?,
+    };
+    let limit = limit();
+    let home = need_home()?;
+    let about = json!({
+        "program": format!("do {}", args.join(" ")),
+        "at": now(),
+        "folder": std::env::current_dir().unwrap_or_default().to_string_lossy(),
+    });
+    let (held, cover) = whole::hold(&home, &root, limit, about).map_err(|e| {
+        CliError::InvalidArgs(format!(
+            "do: the command was not started, its folder cannot be held: {e}"
+        ))
+    })?;
+    if cover.copied > 1000 {
+        eprintln!(
+            "ahsare do: copied {} files of {}; the next time only those that change",
+            cover.copied,
+            shown(&cover.root.to_string_lossy())
+        );
+    }
+    if cover.missing > 0 {
+        eprintln!(
+            "ahsare do: {} not held and will not come back (past {} MB, or not readable)",
+            if cover.missing == 1 {
+                "1 file is".to_string()
+            } else {
+                format!("{} files are", cover.missing)
+            },
+            limit >> 20
+        );
+    }
+    let mut command = if rest.is_empty() && first.contains(char::is_whitespace) {
+        let mut c = std::process::Command::new(if cfg!(windows) { "cmd" } else { "/bin/sh" });
+        c.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(first);
+        c
+    } else {
+        let mut c = std::process::Command::new(first);
+        c.args(rest);
+        c
+    };
+    // A run inside this one keeps no journal of its own: this one has it all.
+    let status = command.env("AHSARE_UNDO", "0").status();
+    let failed = !status.as_ref().is_ok_and(|s| s.success());
+    let report = held.settle(&home, failed).map_err(|e| {
+        CliError::InvalidArgs(format!("do: what the command did could not be kept: {e}"))
+    })?;
+    if let Some(id) = report.id {
+        let n = |k: &[&str]| report.changes.iter().filter(|c| k.contains(&c.0)).count();
+        let lost = n(&["lost"]);
+        eprintln!(
+            "ahsare do: {} new, {} changed, {} removed; `ahsare undo {id}` takes it back{}",
+            n(&["new", "moved"]),
+            n(&["changed"]),
+            n(&["removed"]),
+            if lost > 0 {
+                format!(", but for {}", count(lost, "file"))
+            } else {
+                String::new()
+            }
+        );
+    }
+    let status = status
+        .map_err(|e| CliError::InvalidArgs(format!("do: '{first}' could not be started: {e}")))?;
+    #[cfg(unix)]
+    let code = {
+        use std::os::unix::process::ExitStatusExt;
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
+    };
+    #[cfg(not(unix))]
+    let code = status.code().unwrap_or(1);
+    if code == 0 {
+        Ok(())
+    } else {
+        std::process::exit(code)
+    }
+}
+
+/// The events of Claude Code the guard listens to, and whether they are of a tool.
+const EVENTS: [(&str, bool); 6] = [
+    ("PreToolUse", true),
+    ("PostToolUse", true),
+    ("PostToolUseFailure", true),
+    ("UserPromptSubmit", false),
+    ("Stop", false),
+    ("SessionEnd", false),
+];
+const GUARDED_TOOLS: &str = "Bash|PowerShell|Edit|Write|NotebookEdit";
+
+/// `ahsare guard claude [--user] [--off]` (docs/DESIGN_V93.md): from now on every command and
+/// edit of Claude Code in this project (or in all of them) can be taken back.
+pub fn cmd_guard(args: &[String]) -> Result<()> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words == ["hook"] {
+        // An agent's work never waits for, or fails with, what only watches it.
+        if let Err(e) = guard_hook() {
+            eprintln!("ahsare guard: {e}");
+        }
+        return Ok(());
+    }
+    let (mut user, mut off) = (false, false);
+    let Some((&"claude", rest)) = words.split_first() else {
+        return Err(CliError::InvalidArgs(
+            "name the agent: ahsare guard claude [--user] [--off]".into(),
+        ));
+    };
+    for w in rest {
+        match *w {
+            "--user" => user = true,
+            "--off" => off = true,
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unexpected argument '{other}' for 'guard claude': it takes --user and --off"
+                )))
+            }
+        }
+    }
+    let folder = if user {
+        std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|h| PathBuf::from(h).join(".claude"))
+            })
+            .ok_or_else(|| CliError::InvalidArgs("guard: no home folder is known".into()))?
+    } else {
+        project(&std::env::current_dir()?)?.join(".claude")
+    };
+    let file = folder.join(if user {
+        "settings.json"
+    } else {
+        "settings.local.json"
+    });
+    let mut settings: serde_json::Value = match std::fs::read_to_string(&file) {
+        Ok(t) if t.trim().is_empty() => json!({}),
+        Ok(t) => serde_json::from_str(&t).map_err(|e| {
+            CliError::InvalidArgs(format!(
+                "guard: {} is not valid JSON and is left as it is: {e}",
+                file.display()
+            ))
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e.into()),
+    };
+    let odd = || {
+        CliError::InvalidArgs(format!(
+            "guard: the hooks in {} are not in the form Claude Code reads; the file is left as it is",
+            file.display()
+        ))
+    };
+    if !settings.is_object() || !(settings["hooks"].is_null() || settings["hooks"].is_object()) {
+        return Err(odd());
+    }
+    let me = std::env::current_exe()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut hooks = settings["hooks"].as_object().cloned().unwrap_or_default();
+    for (event, of_tool) in EVENTS {
+        let mut all = match hooks.remove(event) {
+            None => Vec::new(),
+            Some(serde_json::Value::Array(a)) => a,
+            Some(_) => return Err(odd()),
+        };
+        // What an earlier `guard` wrote.
+        all.retain(|entry| {
+            !entry["hooks"].as_array().is_some_and(|h| {
+                h.iter().any(|h| {
+                    h["command"]
+                        .as_str()
+                        .is_some_and(|c| c.ends_with(" guard hook"))
+                })
+            })
+        });
+        if !off {
+            let run = json!([{"type": "command", "command": format!("\"{me}\" guard hook"), "timeout": 60}]);
+            all.push(if of_tool {
+                json!({"matcher": GUARDED_TOOLS, "hooks": run})
+            } else {
+                json!({"hooks": run})
+            });
+        }
+        if !all.is_empty() {
+            hooks.insert(event.into(), all.into());
+        }
+    }
+    if hooks.is_empty() {
+        if let Some(s) = settings.as_object_mut() {
+            s.remove("hooks");
+        }
+    } else {
+        settings["hooks"] = hooks.into();
+    }
+    std::fs::create_dir_all(&folder)?;
+    let text = serde_json::to_string_pretty(&settings)
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    std::fs::write(&file, text + "\n")?;
+    let place = shown(&file.to_string_lossy());
+    if off {
+        println!("Claude Code is not guarded any more ({place}).");
+    } else {
+        println!(
+            "Guarded: what Claude Code does to {} can be taken back, from its next session on ({place}).\n  ahsare history    what each call changed\n  ahsare undo [N]   take the last one, or call N, back\n  ahsare guard claude{} --off",
+            if user { "your projects" } else { "this project" },
+            if user { " --user" } else { "" }
+        );
+    }
+    Ok(())
+}
+
+/// One event of Claude Code, as JSON on standard input.
+fn guard_hook() -> Result<()> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    let event: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| CliError::InvalidArgs(format!("the event cannot be read: {e}")))?;
+    if std::env::var("AHSARE_UNDO").is_ok_and(|v| v == "0") {
+        return Ok(());
+    }
+    let word = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let (name, session, id) = (
+        word(&event["hook_event_name"]),
+        word(&event["session_id"]),
+        word(&event["tool_use_id"]),
+    );
+    let home = need_home()?;
+    match name.as_str() {
+        "PreToolUse" => {
+            let cwd = PathBuf::from(word(&event["cwd"]));
+            let input = &event["tool_input"];
+            let what = ["command", "file_path", "notebook_path"]
+                .iter()
+                .find_map(|k| input[*k].as_str())
+                .unwrap_or_default();
+            let label: String = format!("{}: {what}", word(&event["tool_name"]))
+                .replace('\n', " ")
+                .chars()
+                .take(120)
+                .collect();
+            whole::open_call(
+                &home,
+                &project(&cwd)?,
+                limit(),
+                &session,
+                &id,
+                &label,
+                json!({"at": now(), "folder": cwd.to_string_lossy()}),
+            )?;
+        }
+        "PostToolUse" | "PostToolUseFailure" => {
+            for r in whole::close_call(&home, &session, Some(&id))? {
+                let gone = r.changes.iter().filter(|c| c.0 == "removed").count();
+                let Some(run) = r.id.filter(|_| gone > 0) else {
+                    continue;
+                };
+                // Only what removed something is worth the agent's tokens.
+                let note = format!(
+                    "ahsare: this removed {}; if that was not meant, `ahsare undo {run}` takes it back",
+                    count(gone, "path")
+                );
+                println!(
+                    "{}",
+                    json!({"hookSpecificOutput": {"hookEventName": name, "additionalContext": note}})
+                );
+            }
+        }
+        _ if home.is_dir() => {
+            whole::close_call(&home, &session, None)?;
+        }
+        _ => {}
     }
     Ok(())
 }

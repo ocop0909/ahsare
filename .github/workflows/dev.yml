@@ -110,4 +110,21 @@ jobs:
           (python3 bench/everyday/alias_fuzz.py $A 300 > alias.txt) &
           (python3 bench/everyday/resume_fuzz.py $A 200 > resume.txt) &
           wait
-          cat idioms.txt; tail -8 everyday.txt; tail -4 habits.txt; tail -n 4 kinds.txt; tail -n 4 alias.txt; tail -n 4 resume.txt
+          python3 bench/undo/do_speed.py $A > do.txt || true
+          cat do.txt idioms.txt; tail -8 everyday.txt; tail -4 habits.txt; tail -n 16 kinds.txt; tail -n 4 alias.txt; tail -n 4 resume.txt
+
+  # A Linux file that starts on older distributions too, to try a branch by hand.
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          mkdir -p out
+          scripts/build_linux_release.sh out/ahsare-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: out/
+          retention-days: 1

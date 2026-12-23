@@ -1551,7 +1551,7 @@ const EXACT_INT: u64 = 1 << 53;
 const EXACT_FLOAT: f64 = EXACT_INT as f64;
 
 /// `i op f` (`f op i` when `flipped`), exactly: an Int past 2^53 is not made a Float first,
-/// so `2**53 + 1 == 2.0**53` is false, as in Python (docs/DESIGN_V92.md).
+/// so `2**53 + 1 == 2.0**53` is false, as in Python (docs/DESIGN_V94.md).
 fn int_float_cmp(op: &str, i: i64, f: f64, flipped: bool) -> Result<Value, LangError> {
     if i.unsigned_abs() <= EXACT_INT || f.is_nan() {
         return if flipped {

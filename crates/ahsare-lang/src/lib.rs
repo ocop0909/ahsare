@@ -273,7 +273,7 @@ mod v87_tests;
 #[cfg(test)]
 mod v89_tests;
 #[cfg(test)]
-mod v92_tests;
+mod v94_tests;
 #[cfg(test)]
 mod v90_tests;
 #[cfg(test)]
