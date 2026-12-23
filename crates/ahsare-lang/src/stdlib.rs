@@ -1107,7 +1107,9 @@ fn python_round(args: &[Value]) -> Result<Value, LangError> {
                 return Err(err("ValueError: cannot convert float NaN to integer"));
             }
             if x.is_infinite() {
-                return Err(err("OverflowError: cannot convert float infinity to integer"));
+                return Err(err(
+                    "OverflowError: cannot convert float infinity to integer",
+                ));
             }
             let r = x.round_ties_even();
             if r < i64::MIN as f64 || r >= i64::MAX as f64 {
@@ -1129,7 +1131,10 @@ fn python_round(args: &[Value]) -> Result<Value, LangError> {
                 return Ok(Value::Int(0));
             }
             let unit = 10i128.pow(p.unsigned_abs() as u32);
-            let (q, r) = (i128::from(n).div_euclid(unit), i128::from(n).rem_euclid(unit));
+            let (q, r) = (
+                i128::from(n).div_euclid(unit),
+                i128::from(n).rem_euclid(unit),
+            );
             let up = 2 * r > unit || (2 * r == unit && q % 2 != 0);
             let whole = (q + i128::from(up)) * unit;
             i64::try_from(whole)
@@ -1156,7 +1161,9 @@ fn round_float_places(x: f64, p: i64) -> f64 {
             return x;
         }
         let places = p as usize;
-        return format!("{:.places$}", x.abs()).parse::<f64>().map_or(x, |v| v.copysign(x));
+        return format!("{:.places$}", x.abs())
+            .parse::<f64>()
+            .map_or(x, |v| v.copysign(x));
     }
     let m = p.unsigned_abs() as usize;
     if m > 400 {

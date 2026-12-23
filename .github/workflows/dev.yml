@@ -58,6 +58,21 @@ jobs:
       - name: Tests
         run: cargo test --release ${{ matrix.part }} --all-targets
 
+  # Without optimisation, as CI on main runs them: frames are far larger, and what nests too
+  # deep for the stack shows here only.
+  debug-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests without optimisation
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo test -p ahsare-lang --lib fuzz_tests
+          cargo test -p ahsare-lang --lib -- --skip fuzz_tests
+
   build:
     runs-on: ubuntu-latest
     steps:
