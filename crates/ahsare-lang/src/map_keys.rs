@@ -283,6 +283,11 @@ pub(crate) fn is_plain(k: &str) -> bool {
 pub(crate) fn shown(k: &str) -> String {
     if is_plain(k) {
         format!("`{k}`")
+    } else if crate::dict::python_rules_running() {
+        // As Python's `KeyError` shows it: `None`, `(1, 2)`.
+        let mut out = String::new();
+        crate::pyrt::python_text(&value_of(k), true, &mut out);
+        out
     } else {
         value_of(k).to_string()
     }

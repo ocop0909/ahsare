@@ -330,6 +330,8 @@ fn __py_kind(err, table):
         return "TypeError"
     if t.contains("Cannot convert") or t.contains("is not a character") or t.contains("extended slice") or t.contains("step cannot be 0"):
         return "ValueError"
+    if t == "`min` of an empty list" or t == "`max` of an empty list" or t == "`.remove()`: value not found in list":
+        return "ValueError"
     if t.contains("has no method") or t.contains("has no field"):
         return "AttributeError"
     if t.contains("unknown symbol") or t.contains("Unknown function"):
@@ -337,6 +339,12 @@ fn __py_kind(err, table):
     if t.contains("Integer overflow"):
         return "OverflowError"
     return "Exception"
+
+fn __py_kind_word(t):
+    names = {"Int": "int", "Float": "float", "String": "str", "Bool": "bool", "List": "list", "Map": "dict", "Unit": "NoneType"}
+    if t in names:
+        return names[t]
+    return t
 
 fn __py_parent(kind, table):
     for pair in table.split(","):
@@ -389,6 +397,15 @@ fn __py_message(err, table):
         return __py_repr(t[5..t.len - 18])
     if t.ends_with(" not found in map") and t.starts_with("Key "):
         return t[4..t.len - 17]
+    if t == "`min` of an empty list" or t == "`max` of an empty list":
+        return t[1..4] + "() iterable argument is empty"
+    if t == "`.remove()`: value not found in list":
+        return "list.remove(x): x not in list"
+    if t.starts_with("Cannot compare ") and t.contains(" with `"):
+        two = t[15..t.len].split(" with `")
+        kinds = two[0].split(" and ")
+        if len(kinds) == 2:
+            return "'" + two[1].replace("`", "") + "' not supported between instances of '" + __py_kind_word(kinds[0]) + "' and '" + __py_kind_word(kinds[1]) + "'"
     if t.starts_with("List index ") and t.contains("out of bounds"):
         return "list index out of range"
     if t.starts_with("Cannot convert \"") and t.ends_with("\" to Int"):
@@ -835,7 +852,8 @@ impl Rewriter<'_> {
         // then turn the result round.
         let backward = |me: &mut Self, list: Expr| -> Result<Expr, LangError> {
             let sorted = match key {
-                None => call("sorted", vec![list], line),
+                // `[True, 1]` stays in that order: equal values keep their first order too.
+                None => call("sorted", vec![call("reversed", vec![list_of(list, line)], line)], line),
                 Some(key) => me.by(key, call("reversed", vec![list_of(list, line)], line), line)?,
             };
             Ok(call("reversed", vec![sorted], line))
@@ -1517,6 +1535,12 @@ impl Rewriter<'_> {
             }
             ("splitlines", [_]) => helper("__py_splitlines_kept", &[]),
             ("index", [part]) if self.python => helper("__py_index", &[part]),
+            ("index", [part, from]) if self.python => {
+                helper("__py_index_from", &[part, from, &Expr::UnitLit(line)])
+            }
+            ("index", [part, from, to]) if self.python => {
+                helper("__py_index_from", &[part, from, to])
+            }
             ("find", [part, from]) if self.python => {
                 helper("__py_find_from", &[part, from, &Expr::UnitLit(line)])
             }
@@ -1579,8 +1603,14 @@ impl Rewriter<'_> {
             // A list's `pop(i)` stays the list's: only a key that is a text, or a name
             // the program gives a map, makes it the map's.
             ("pop", [k]) => {
+                // Under Python's rules a key that is not a written-out whole number may be a
+                // map's too: the helper asks the value when the line runs.
+                let index_like = matches!(k, Expr::IntLit(..))
+                    || matches!(k, Expr::Unary { op: UnaryOp::Neg, expr, .. }
+                        if matches!(**expr, Expr::IntLit(..)));
                 let of_map = matches!(k, Expr::StrLit(..) | Expr::StrInterp(..))
-                    || matches!(target, Expr::Var(n, _) if self.maps.contains(n));
+                    || matches!(target, Expr::Var(n, _) if self.maps.contains(n))
+                    || (self.python && !index_like);
                 if of_map {
                     helper("__py_mpop", &[k])
                 } else {

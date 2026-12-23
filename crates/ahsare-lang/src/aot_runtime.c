@@ -11163,8 +11163,17 @@ AHS_FN AV ahs_mm_pop(AV *slot) {
 }
 
 /* `xs.pop(i)`: removes and returns the element at `i` (`-1` is the last one). */
+AHS_FN AV ahs_mm_remove(AV *slot, AV x);
+
 AHS_FN AV ahs_mm_pop_at(AV *slot, AV i) {
-    AList *l = ahs_mut_list(slot, "pop");
+    AList *l;
+    /* Python's `d.pop(key)` of a map the reader could not tell was one. */
+    if (slot->tag == AT_MAP && ahs_py_order) {
+        AV out = ahs_index(*slot, i);
+        ahs_mm_remove(slot, i);
+        return out;
+    }
+    l = ahs_mut_list(slot, "pop");
     size_t pos = ahs_resolve_index(i, l->len, "List");
     AV out = l->items[pos];
     if (pos == 0) {

@@ -921,6 +921,8 @@ fn rank(v: &Value) -> Option<Rank> {
         Value::Int(_) | Value::Float(_) | Value::Big(_) => Some(Rank::Num),
         Value::Qty { dim, .. } => Some(Rank::Qty(format!("{dim:?}"))),
         Value::Str(_) => Some(Rank::Str),
+        // Python's `True` and `False` are the numbers 1 and 0: they sort among numbers.
+        Value::Bool(_) if crate::dict::python_rules_running() => Some(Rank::Num),
         Value::Bool(_) => Some(Rank::Bool),
         Value::List(_) => Some(Rank::List),
         _ => None,
@@ -957,6 +959,13 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         }
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        // Only met under Python's rules, where a Bool is a number.
+        (Value::Bool(x), Value::Int(_) | Value::Float(_)) => {
+            total_order(&Value::Int(i64::from(*x)), b)
+        }
+        (Value::Int(_) | Value::Float(_), Value::Bool(y)) => {
+            total_order(a, &Value::Int(i64::from(*y)))
+        }
         (
             Value::Qty {
                 raw: x, dim: dx, ..
@@ -2722,6 +2731,18 @@ pub(crate) fn mutate_list(
     let what: &str = &label;
     if method == "remove" {
         return remove_from(slot, what, &args);
+    }
+    // Python's `d.pop(key)` of a map the reader could not tell was one.
+    if let (Value::Map(map), "pop", [key]) = (&mut *slot, method, &args[..]) {
+        if crate::dict::python_rules_running() {
+            let key = crate::map_keys::key_of(key)?;
+            return crate::value::to_change(map).remove(&key).ok_or_else(|| {
+                err(format!(
+                    "Key {} not found in map",
+                    crate::map_keys::shown(&key)
+                ))
+            });
+        }
     }
     let items = match slot {
         Value::List(items) => items.items_mut(),
