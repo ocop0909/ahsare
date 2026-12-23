@@ -1344,7 +1344,7 @@ fn number_of(v: &Value) -> Option<Value> {
 /// `==` and `!=` as Python has them for what is inside a collection too: `[1] == [1.0]`, one
 /// object equals itself, and two of different kinds are not equal.
 fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
-    if compare_too_deep(depth) {
+    if depth > COMPARE_DEPTH {
         return Err(LangError::RuntimeError(
             "Maximum call depth exceeded in a comparison".into(),
         ));
@@ -1354,7 +1354,7 @@ fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
         (Value::Str(a), Value::Str(b)) => Ok(a == b),
         (Value::List(a), Value::List(b)) => {
             use crate::list::ListView;
-            if a.same(b) {
+            if a.block() == b.block() {
                 return Ok(true);
             }
             if a.len() != b.len() || a.is_tuple() != b.is_tuple() {
@@ -1432,29 +1432,6 @@ fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
             _ => Ok(false),
         },
     }
-}
-
-/// Whether a comparison `depth` levels into collections is to stop: past [`COMPARE_DEPTH`],
-/// or sooner where the thread's stack would not hold more (a 2 MiB thread in a debug build
-/// holds fewer levels than the limit), with the same error.
-fn compare_too_deep(depth: usize) -> bool {
-    thread_local! {
-        static FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-    if depth > COMPARE_DEPTH {
-        return true;
-    }
-    if cfg!(target_arch = "wasm32") {
-        return false;
-    }
-    if depth == 0 {
-        // At most 1 MiB below where the comparison starts: on a thread nobody sized, the
-        // interpreter's own frames may already have used much of it.
-        let floor = crate::stack::floor().max(crate::stack::here().saturating_sub(1 << 20));
-        FLOOR.with(|f| f.set(floor));
-        return false;
-    }
-    crate::stack::here() < FLOOR.with(std::cell::Cell::get)
 }
 
 /// A comparison by Python's rules: lists by their first items that differ, a Bool as 0 or 1.
