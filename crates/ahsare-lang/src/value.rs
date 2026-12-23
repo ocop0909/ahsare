@@ -917,6 +917,10 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             })
         }
 
+        // `fmt % args` of a Python program, the format held in a name.
+        ("%", Value::Str(f), r) if crate::dict::python_rules_running() => {
+            crate::pyfmt::percent(f.as_str(), &r).map(|s| Value::Str(crate::Text::from(s)))
+        }
         (op_s, l, r) => Err(LangError::RuntimeError(format!(
             "Cannot apply `{op_s}` to {} and {}",
             crate::stdlib::type_name(&l),
