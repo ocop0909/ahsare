@@ -316,6 +316,8 @@ fn __py_kind(err, table):
         return head
     if t.contains("by zero"):
         return "ZeroDivisionError"
+    if t.ends_with("` of an empty list"):
+        return "ValueError"
     if t.contains("out of bounds") or t.contains("from an empty list"):
         return "IndexError"
     if t.contains("JSON decoding failed"):
@@ -425,6 +427,8 @@ fn __py_message(err, table):
         return "could not convert string to float: '" + t[16..t.len - 10] + "'"
     if t == "Division by zero":
         return "division by zero"
+    if t.starts_with("`") and t.ends_with("` of an empty list"):
+        return t[1..t.len - 18] + "() iterable argument is empty"
     if __py_no_name(t) != "":
         return __py_no_name(t)
     if t.starts_with("Cannot apply `") and t.contains("` to ") and t.contains(" and "):

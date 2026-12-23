@@ -25,7 +25,12 @@ fn __py_open(path, mode) uses FS:
         return {"__file": path, "mode": "w"}
     if mode == "a" or mode == "at" or mode == "ab":
         return {"__file": path, "mode": "a"}
-    raise "open(): the mode \"" + str(mode) + "\" is not supported; a file is opened with \"r\", \"w\" or \"a\""
+    if mode == "x" or mode == "xt" or mode == "xb":
+        if __py_exists(path):
+            raise "FileExistsError: [Errno 17] File exists: '" + str(path) + "'"
+        file_write(path, "")
+        return {"__file": path, "mode": "w"}
+    raise "open(): the mode \"" + str(mode) + "\" is not supported; a file is opened with \"r\", \"w\", \"a\" or \"x\""
 
 fn __py_fwrite(f, text) uses FS:
     if type(f) == "Int":

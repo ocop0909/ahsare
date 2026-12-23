@@ -298,6 +298,22 @@ fn no_input(what: &str) -> LangError {
 pub(crate) fn exit_status(error: &LangError) -> Option<i32> {
     match error {
         LangError::RuntimeError(msg) => msg.strip_prefix(EXIT_PREFIX)?.parse().ok(),
+        // `sys.exit(..)` in a program with a handler for it (`__py_leave`), and none took it.
+        LangError::Raised(msg) if crate::dict::python_rules_running() => {
+            let told = msg.strip_prefix("SystemExit")?;
+            if told.is_empty() {
+                return Some(0);
+            }
+            let told = told.strip_prefix(": ")?;
+            match told.parse::<i64>() {
+                Ok(n) => Some((n & 0xff) as i32),
+                Err(_) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    eprintln!("{told}");
+                    Some(1)
+                }
+            }
+        }
         _ => None,
     }
 }

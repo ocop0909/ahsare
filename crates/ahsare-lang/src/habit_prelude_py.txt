@@ -479,3 +479,8 @@ fn __py_rangeshown(a, b, s):
     if s == 1:
         return text + ")"
     return text + ", " + __py_str(s) + ")"
+
+fn __py_leave(code):
+    if type(code) == "Unit":
+        raise "SystemExit"
+    raise "SystemExit: " + str(code)

@@ -667,7 +667,14 @@ fn plain_words(tokens: &[Token]) -> Option<Vec<Token>> {
     };
     let kept = (0..tokens.len())
         .any(|i| ident(tokens.get(i)) == Some("SystemExit") && (i == 0 || !leaves(i - 1)));
-    if !(0..tokens.len()).any(|i| dots(i) || !kept && leaves(i)) {
+    // Where a handler names it, `sys.exit(n)` is an error that travels to it.
+    let exits = |i: usize| {
+        ident(tokens.get(i)) == Some("sys")
+            && is(tokens.get(i + 1), &TokenKind::Dot)
+            && ident(tokens.get(i + 2)) == Some("exit")
+            && is(tokens.get(i + 3), &TokenKind::LParen)
+    };
+    if !(0..tokens.len()).any(|i| dots(i) || leaves(i) || kept && exits(i)) {
         return None;
     }
     let mut out = Vec::with_capacity(tokens.len());
@@ -679,7 +686,23 @@ fn plain_words(tokens: &[Token]) -> Option<Vec<Token>> {
             i += 2;
             continue;
         }
-        if !kept && leaves(i) {
+        if kept && (leaves(i) || exits(i)) {
+            i += if leaves(i) { 2 } else { 3 };
+            out.push(name("__py_leave", line));
+            out.push(tok(TokenKind::LParen, line));
+            let given = is(tokens.get(i), &TokenKind::LParen);
+            if given {
+                i += 1;
+            }
+            if !given || is(tokens.get(i), &TokenKind::RParen) {
+                out.push(name("None", line));
+            }
+            if !given {
+                out.push(tok(TokenKind::RParen, line));
+            }
+            continue;
+        }
+        if leaves(i) {
             out.extend([
                 name("sys", line),
                 tok(TokenKind::Dot, line),
