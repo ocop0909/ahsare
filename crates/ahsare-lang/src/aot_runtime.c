@@ -35,7 +35,7 @@
 #define AHS_NORETURN
 #endif
 
-/* Every core (docs/DESIGN_V75.md): what the code of a program changes while it runs (the call
+/* Every core (docs/DESIGN_V79.md): what the code of a program changes while it runs (the call
    depth, the `try` handlers, scratch room) is kept per thread, so the functions of a
    comprehension can run on several threads at once. macOS reaches such values through a
    call, which would slow every program: there the program keeps one thread. */
@@ -378,7 +378,7 @@ static int ahs_is_heap(AV v) { return v.tag >= AT_STR; }
 
 static void ahs_free_obj(AV v);
 
-/* While threads work (docs/DESIGN_V75.md) counts change one at a time on every core: out of
+/* While threads work (docs/DESIGN_V79.md) counts change one at a time on every core: out of
  * line, so the usual counting stays as short as before. */
 static __attribute__((noinline, cold)) void ahs_retain_shared(size_t *rc) {
     __atomic_fetch_add(rc, 1, __ATOMIC_RELAXED);
@@ -2380,6 +2380,604 @@ static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec
     return out;
 }
 
+/* Dates of Python's library, kept as texts (`2026-03-01`, `2026-03-01 10:30:00`), as
+   pyfmt.rs and pysys.rs have them: reading one, writing one, `strftime`, `strptime`, the ISO
+   week, and the clock. Every error is found before anything is built. */
+typedef struct {
+    int64_t year, month, day;
+    int has_time, has_offset;
+    int64_t time;   /* microseconds since midnight */
+    int64_t offset; /* seconds ahead of UTC */
+} PyMoment;
+
+static const char *const py_months[12] = {"January", "February", "March",     "April",
+                                          "May",     "June",     "July",      "August",
+                                          "September", "October", "November", "December"};
+static const char *const py_days[7] = {"Monday", "Tuesday",  "Wednesday", "Thursday",
+                                       "Friday", "Saturday", "Sunday"};
+
+static int64_t py_div_floor(int64_t a, int64_t b) {
+    int64_t q = a / b;
+    return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;
+}
+
+static int64_t py_mod_floor(int64_t a, int64_t b) { return a - py_div_floor(a, b) * b; }
+
+static int64_t py_days_from_civil(int64_t y, int64_t m, int64_t d) {
+    int64_t era, yoe, doy;
+    if (m <= 2) y -= 1;
+    era = py_div_floor(y, 400);
+    yoe = py_mod_floor(y, 400);
+    doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+static void py_civil_from_days(int64_t z, int64_t *y, int64_t *m, int64_t *d) {
+    int64_t era, doe, yoe, doy, mp;
+    z = z > INT64_MAX - 719468 ? INT64_MAX : z + 719468;
+    era = py_div_floor(z, 146097);
+    doe = py_mod_floor(z, 146097);
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153;
+    *m = mp < 10 ? mp + 3 : mp - 9;
+    *y = yoe + era * 400 + (*m <= 2);
+    *d = doy - (153 * mp + 2) / 5 + 1;
+}
+
+static int64_t py_month_days(int64_t y, int64_t m) {
+    if (m == 2) return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28;
+    if (m == 4 || m == 6 || m == 9 || m == 11) return 30;
+    return 31;
+}
+
+static void py_check_date(int64_t y, int64_t m, int64_t d) {
+    if (y < 1 || y > 9999) ahs_fail("ValueError: year %lld is out of range", (long long)y);
+    if (m < 1 || m > 12) ahs_fail("ValueError: month must be in 1..12");
+    if (d < 1 || d > py_month_days(y, m)) ahs_fail("ValueError: day is out of range for month");
+}
+
+static AHS_NORETURN void py_bad_iso(const AStr *s) {
+    ahs_fail("ValueError: Invalid isoformat string: '%.*s'", (int)s->len, s->data);
+}
+
+static int py_two(const char *b, size_t n, size_t at, int64_t *out) {
+    if (at + 2 > n || b[at] < '0' || b[at] > '9' || b[at + 1] < '0' || b[at + 1] > '9')
+        return 0;
+    *out = (b[at] - '0') * 10 + (b[at + 1] - '0');
+    return 1;
+}
+
+/* `Moment::read`: `2026-03-01`, `2026-03-01 10:30`, `..T10:30:00.123456+03:00`, `..Z`. */
+static PyMoment py_moment_read(AV v) {
+    PyMoment m;
+    const char *b;
+    size_t n, at;
+    int64_t y1 = 0, y2 = 0, h = 0, min = 0, sec = 0, us = 0;
+    memset(&m, 0, sizeof m);
+    if (v.tag != AT_STR) ahs_fail("TypeError: `datetime` needs a text, found %s", ahs_type_name(v));
+    b = v.u.s->data;
+    n = v.u.s->len;
+    if (n < 10) py_bad_iso(v.u.s);
+    if (!py_two(b, n, 0, &y1) || !py_two(b, n, 2, &y2) || !py_two(b, n, 5, &m.month) ||
+        !py_two(b, n, 8, &m.day) || b[4] != '-' || b[7] != '-')
+        py_bad_iso(v.u.s);
+    m.year = y1 * 100 + y2;
+    if (n > 10) {
+        if (b[10] != ' ' && b[10] != 'T') py_bad_iso(v.u.s);
+        if (!py_two(b, n, 11, &h)) py_bad_iso(v.u.s);
+        if (n > 13 && !py_two(b, n, 14, &min)) py_bad_iso(v.u.s);
+        at = n > 13 ? 16 : 13;
+        if (at < n && b[at] == ':') {
+            if (!py_two(b, n, at + 1, &sec)) py_bad_iso(v.u.s);
+            at += 3;
+        }
+        if (at < n && b[at] == '.') {
+            int64_t unit = 100000;
+            at++;
+            while (at < n && (b[at] >= '0' && b[at] <= '9')) {
+                us += (b[at] - '0') * unit;
+                unit /= 10;
+                at++;
+            }
+        }
+        if (h > 23 || min > 59 || sec > 59) py_bad_iso(v.u.s);
+        m.has_time = 1;
+        m.time = ((h * 60 + min) * 60 + sec) * 1000000 + us;
+        if (at < n) {
+            if (b[at] == 'Z' && at + 1 == n) {
+                m.has_offset = 1;
+                m.offset = 0;
+            } else if (b[at] == '+' || b[at] == '-') {
+                int64_t fh, fm = 0;
+                if (!py_two(b, n, at + 1, &fh)) py_bad_iso(v.u.s);
+                if (at + 3 < n && b[at + 3] == ':') {
+                    if (!py_two(b, n, at + 4, &fm)) py_bad_iso(v.u.s);
+                } else if (!py_two(b, n, at + 3, &fm)) {
+                    fm = 0;
+                }
+                m.has_offset = 1;
+                m.offset = (b[at] == '-' ? -1 : 1) * (fh * 3600 + fm * 60);
+            } else {
+                py_bad_iso(v.u.s);
+            }
+        }
+    }
+    py_check_date(m.year, m.month, m.day);
+    return m;
+}
+
+static int64_t py_moment_days(const PyMoment *m) { return py_days_from_civil(m->year, m->month, m->day); }
+
+static void py_moment_clock(const PyMoment *m, int64_t *h, int64_t *mi, int64_t *s, int64_t *us) {
+    int64_t t = m->has_time ? m->time : 0, secs = t / 1000000;
+    *h = secs / 3600;
+    *mi = secs / 60 % 60;
+    *s = secs % 60;
+    *us = t % 1000000;
+}
+
+static void fb_printf(FB *b, const char *fmt, ...) {
+    char buf[96];
+    int k;
+    va_list ap;
+    va_start(ap, fmt);
+    k = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (k > 0) fb_put(b, buf, (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1);
+}
+
+static void py_offset_text(FB *b, int64_t far, const char *between) {
+    char sign = far < 0 ? '-' : '+';
+    if (far < 0) far = -far;
+    fb_printf(b, "%c%02lld%s%02lld", sign, (long long)(far / 3600), between,
+              (long long)(far / 60 % 60));
+}
+
+static void py_moment_text(FB *b, const PyMoment *m) {
+    fb_printf(b, "%04lld-%02lld-%02lld", (long long)m->year, (long long)m->month, (long long)m->day);
+    if (m->has_time) {
+        int64_t h, mi, s, us;
+        py_moment_clock(m, &h, &mi, &s, &us);
+        fb_printf(b, " %02lld:%02lld:%02lld", (long long)h, (long long)mi, (long long)s);
+        if (us > 0) fb_printf(b, ".%06lld", (long long)us);
+        if (m->has_offset) py_offset_text(b, m->offset, ":");
+    }
+}
+
+static void py_iso_week(const PyMoment *m, int64_t *year, int64_t *week, int64_t *weekday) {
+    int64_t days = py_moment_days(m), wd = py_mod_floor(days + 3, 7), thursday = days - wd + 3;
+    int64_t y, mo, d;
+    py_civil_from_days(thursday, &y, &mo, &d);
+    *year = y;
+    *week = (thursday - py_days_from_civil(y, 1, 1)) / 7 + 1;
+    *weekday = wd + 1;
+}
+
+static int64_t py_local_offset(int64_t seconds) {
+    time_t t = (time_t)seconds;
+    struct tm local, utc;
+    {
+        /* C99 has no localtime_r: each answer is copied out at once. */
+        struct tm *p = localtime(&t);
+        if (!p) return 0;
+        local = *p;
+        p = gmtime(&t);
+        if (!p) return 0;
+        utc = *p;
+    }
+    {
+        int64_t l = py_days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday) * 86400 +
+                    local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec;
+        int64_t u = py_days_from_civil(utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday) * 86400 +
+                    utc.tm_hour * 3600 + utc.tm_min * 60 + utc.tm_sec;
+        return l - u;
+    }
+}
+
+/* A `%` code `strftime` does not know; the whole format is looked at before anything is
+   written, so the error leaves nothing behind. */
+static void py_strftime_check(const char *f, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        size_t len;
+        if (f[i] != '%') {
+            i++;
+            continue;
+        }
+        i++;
+        if (i >= n) return;
+        if (f[i] == '-') {
+            i++;
+            if (i >= n) {
+                ahs_fail("ValueError: the date format `%%-` is not there");
+            }
+        }
+        len = (size_t)utf8_len((unsigned char)f[i]);
+        if (len == 1 && f[i] && strchr("dmyHIMSYGVUWjfpBbhAawuzZFTXDxRcsnt%", f[i])) {
+            i++;
+            continue;
+        }
+        {
+            char shown[8];
+            if (i + len > n) len = n - i;
+            memcpy(shown, f + i, len);
+            shown[len] = '\0';
+            ahs_fail("ValueError: the date format `%%%s` is not there", shown);
+        }
+    }
+}
+
+static void py_strftime_into(FB *out, const PyMoment *m, const char *f, size_t n) {
+    int64_t hour, minute, second, us, days = py_moment_days(m), weekday, of_year, twelve;
+    size_t i = 0;
+    py_moment_clock(m, &hour, &minute, &second, &us);
+    weekday = py_mod_floor(days + 3, 7);
+    of_year = days - py_days_from_civil(m->year, 1, 1) + 1;
+    twelve = hour % 12 == 0 ? 12 : hour % 12;
+    while (i < n) {
+        char code;
+        int bare = 0;
+        if (f[i] != '%') {
+            size_t start = i;
+            while (i < n && f[i] != '%') i++;
+            fb_put(out, f + start, i - start);
+            continue;
+        }
+        i++;
+        if (i >= n) {
+            fb_putc(out, '%');
+            break;
+        }
+        if (f[i] == '-') {
+            bare = 1;
+            i++;
+        }
+        code = f[i++];
+#define PY_TWO(x) fb_printf(out, bare ? "%lld" : "%02lld", (long long)(x))
+        switch (code) {
+        case 'd': PY_TWO(m->day); break;
+        case 'm': PY_TWO(m->month); break;
+        case 'y': PY_TWO(m->year % 100); break;
+        case 'H': PY_TWO(hour); break;
+        case 'I': PY_TWO(twelve); break;
+        case 'M': PY_TWO(minute); break;
+        case 'S': PY_TWO(second); break;
+        case 'Y': fb_printf(out, "%lld", (long long)m->year); break;
+        case 'G':
+        case 'V': {
+            int64_t y, w, d;
+            py_iso_week(m, &y, &w, &d);
+            if (code == 'G')
+                fb_printf(out, "%lld", (long long)y);
+            else
+                PY_TWO(w);
+            break;
+        }
+        case 'U': PY_TWO((of_year + 6 - (weekday + 1) % 7) / 7); break;
+        case 'W': PY_TWO((of_year + 6 - weekday) / 7); break;
+        case 'j': fb_printf(out, bare ? "%lld" : "%03lld", (long long)of_year); break;
+        case 'f': fb_printf(out, "%06lld", (long long)us); break;
+        case 'p': fb_puts(out, hour < 12 ? "AM" : "PM"); break;
+        case 'B': fb_puts(out, py_months[m->month - 1]); break;
+        case 'b':
+        case 'h': fb_put(out, py_months[m->month - 1], 3); break;
+        case 'A': fb_puts(out, py_days[weekday]); break;
+        case 'a': fb_put(out, py_days[weekday], 3); break;
+        case 'w': fb_printf(out, "%lld", (long long)((weekday + 1) % 7)); break;
+        case 'u': fb_printf(out, "%lld", (long long)(weekday + 1)); break;
+        case 'z':
+            if (m->has_offset) py_offset_text(out, m->offset, "");
+            break;
+        case 'Z':
+            if (m->has_offset) {
+                fb_puts(out, "UTC");
+                if (m->offset != 0) py_offset_text(out, m->offset, ":");
+            }
+            break;
+        case 'F': py_strftime_into(out, m, "%Y-%m-%d", 8); break;
+        case 'T':
+        case 'X': py_strftime_into(out, m, "%H:%M:%S", 8); break;
+        case 'D':
+        case 'x': py_strftime_into(out, m, "%m/%d/%y", 8); break;
+        case 'R': py_strftime_into(out, m, "%H:%M", 5); break;
+        case 'c':
+            py_strftime_into(out, m, "%a %b ", 6);
+            fb_printf(out, "%2lld ", (long long)m->day);
+            py_strftime_into(out, m, "%H:%M:%S %Y", 11);
+            break;
+        case 's': {
+            int64_t seconds = days * 86400 + (m->has_time ? m->time : 0) / 1000000;
+            int64_t far = m->has_offset ? m->offset : py_local_offset(seconds);
+            fb_printf(out, "%lld", (long long)(seconds - far));
+            break;
+        }
+        case 'n': fb_putc(out, '\n'); break;
+        case 't': fb_putc(out, '\t'); break;
+        default: fb_putc(out, '%'); break;
+        }
+#undef PY_TWO
+    }
+}
+
+AHS_FN AV ahs_py_strftime(AV when, AV format) {
+    PyMoment m;
+    FB out;
+    if (format.tag != AT_STR)
+        ahs_fail("TypeError: `strftime` needs a text, found %s", ahs_type_name(format));
+    m = py_moment_read(when);
+    py_strftime_check(format.u.s->data, format.u.s->len);
+    fb_init(&out);
+    py_strftime_into(&out, &m, format.u.s->data, format.u.s->len);
+    return fb_finish(&out);
+}
+
+/* The length of the character Rust's `char::is_whitespace` calls white at `p`, else 0. */
+static size_t py_white(const char *p, size_t left) {
+    const unsigned char *u = (const unsigned char *)p;
+    uint32_t cp;
+    size_t len;
+    if (!left) return 0;
+    if (u[0] < 0x80) return (u[0] == ' ' || (u[0] >= 9 && u[0] <= 13)) ? 1 : 0;
+    len = (size_t)utf8_len(u[0]);
+    if (len > left || len < 2) return 0;
+    cp = len == 2 ? ((uint32_t)(u[0] & 0x1F) << 6) | (u[1] & 0x3F)
+       : len == 3 ? ((uint32_t)(u[0] & 0x0F) << 12) | ((uint32_t)(u[1] & 0x3F) << 6) | (u[2] & 0x3F)
+                  : 0;
+    if (cp == 0x85 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
+        cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000)
+        return len;
+    return 0;
+}
+
+static int py_word(const char *s, size_t n, size_t *i, const char *const *words, size_t count,
+                   int short_form, int64_t *out) {
+    size_t k;
+    for (k = 0; k < count; k++) {
+        size_t len = short_form ? 3 : strlen(words[k]), j;
+        if (*i + len > n) continue;
+        for (j = 0; j < len; j++) {
+            char a = s[*i + j], w = words[k][j];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (w >= 'A' && w <= 'Z') w = (char)(w + 32);
+            if (a != w) break;
+        }
+        if (j == len) {
+            *i += len;
+            *out = (int64_t)k + 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int py_digits(const char *s, size_t n, size_t *i, size_t most, int64_t *out) {
+    size_t start = *i;
+    int64_t v = 0;
+    while (*i < n && *i - start < most && s[*i] >= '0' && s[*i] <= '9') {
+        v = v * 10 + (s[*i] - '0');
+        (*i)++;
+    }
+    *out = v;
+    return *i > start;
+}
+
+/* `datetime.strptime(text, format)` as the text the library keeps. */
+AHS_FN AV ahs_py_strptime(AV text, AV format) {
+    const char *s, *f;
+    size_t n, fn, i = 0, k = 0;
+    PyMoment m;
+    int64_t hour = 0, minute = 0, second = 0, us = 0, of_year = -1, v;
+    int twelve = -1;
+    char whole[512];
+    size_t wn = 0;
+    FB out;
+    if (text.tag != AT_STR) ahs_fail("TypeError: `strptime` needs a text, found %s", ahs_type_name(text));
+    if (format.tag != AT_STR) ahs_fail("TypeError: `strptime` needs a text, found %s", ahs_type_name(format));
+    s = text.u.s->data;
+    n = text.u.s->len;
+    /* The formats that stand for several. */
+    for (k = 0; k < format.u.s->len && wn + 12 < sizeof whole; k++) {
+        const char *src = format.u.s->data;
+        if (src[k] == '%' && k + 1 < format.u.s->len) {
+            const char *rep = src[k + 1] == 'T' ? "%H:%M:%S" : src[k + 1] == 'F' ? "%Y-%m-%d"
+                            : src[k + 1] == 'R' ? "%H:%M" : src[k + 1] == 'D' ? "%m/%d/%y" : NULL;
+            if (rep) {
+                size_t r = strlen(rep);
+                memcpy(whole + wn, rep, r);
+                wn += r;
+                k++;
+                continue;
+            }
+            whole[wn++] = src[k++];
+        }
+        whole[wn++] = src[k];
+    }
+    if (k < format.u.s->len) ahs_fail("ValueError: the date format is too long");
+    f = whole;
+    fn = wn;
+    memset(&m, 0, sizeof m);
+    m.year = 1900;
+    m.month = 1;
+    m.day = 1;
+#define PY_BAD() goto bad
+    for (k = 0; k < fn;) {
+        size_t wl = py_white(f + k, fn - k);
+        char code;
+        if (wl) {
+            size_t sl;
+            k += wl;
+            while ((sl = py_white(s + i, n - i)) != 0) i += sl;
+            continue;
+        }
+        if (f[k] != '%') {
+            size_t len = (size_t)utf8_len((unsigned char)f[k]);
+            if (k + len > fn) len = fn - k;
+            if (i + len > n || memcmp(s + i, f + k, len) != 0) PY_BAD();
+            i += len;
+            k += len;
+            continue;
+        }
+        k++;
+        if (k >= fn) PY_BAD();
+        code = f[k++];
+        switch (code) {
+        case 'Y': {
+            size_t start = i;
+            if (!py_digits(s, n, &i, 4, &m.year) || i - start != 4) PY_BAD();
+            break;
+        }
+        case 'y':
+            if (!py_digits(s, n, &i, 2, &v)) PY_BAD();
+            m.year = v < 69 ? 2000 + v : 1900 + v;
+            break;
+        case 'm':
+            if (!py_digits(s, n, &i, 2, &v) || v < 1 || v > 12) PY_BAD();
+            m.month = v;
+            break;
+        case 'd':
+            if (!py_digits(s, n, &i, 2, &v) || v < 1 || v > 31) PY_BAD();
+            m.day = v;
+            break;
+        case 'H':
+            if (!py_digits(s, n, &i, 2, &v) || v > 23) PY_BAD();
+            hour = v;
+            break;
+        case 'I':
+            if (!py_digits(s, n, &i, 2, &v) || v < 1 || v > 12) PY_BAD();
+            hour = v;
+            if (twelve < 0) twelve = 0;
+            break;
+        case 'M':
+            if (!py_digits(s, n, &i, 2, &v) || v > 59) PY_BAD();
+            minute = v;
+            break;
+        case 'S':
+            if (!py_digits(s, n, &i, 2, &v) || v > 59) PY_BAD();
+            second = v;
+            break;
+        case 'j':
+            if (!py_digits(s, n, &i, 3, &v) || v < 1 || v > 366) PY_BAD();
+            of_year = v;
+            break;
+        case 'f': {
+            size_t start = i, d;
+            if (!py_digits(s, n, &i, 6, &v)) PY_BAD();
+            for (d = i - start; d < 6; d++) v *= 10;
+            us = v;
+            break;
+        }
+        case 'p': {
+            static const char *const ampm[2] = {"am", "pm"};
+            if (!py_word(s, n, &i, ampm, 2, 0, &v)) PY_BAD();
+            twelve = v == 2;
+            break;
+        }
+        case 'B':
+            if (!py_word(s, n, &i, py_months, 12, 0, &m.month)) PY_BAD();
+            break;
+        case 'b':
+        case 'h':
+            if (!py_word(s, n, &i, py_months, 12, 1, &m.month)) PY_BAD();
+            break;
+        case 'A':
+            if (!py_word(s, n, &i, py_days, 7, 0, &v)) PY_BAD();
+            break;
+        case 'a':
+            if (!py_word(s, n, &i, py_days, 7, 1, &v)) PY_BAD();
+            break;
+        case 'z':
+            if (i < n && s[i] == 'Z') {
+                i++;
+                m.has_offset = 1;
+                m.offset = 0;
+            } else {
+                int64_t sign, h, mi;
+                if (i >= n || (s[i] != '+' && s[i] != '-')) PY_BAD();
+                sign = s[i] == '-' ? -1 : 1;
+                i++;
+                if (!py_digits(s, n, &i, 2, &h)) PY_BAD();
+                if (i < n && s[i] == ':') i++;
+                if (!py_digits(s, n, &i, 2, &mi)) PY_BAD();
+                m.has_offset = 1;
+                m.offset = sign * (h * 3600 + mi * 60);
+            }
+            break;
+        case '%':
+            if (i >= n || s[i] != '%') PY_BAD();
+            i++;
+            break;
+        default: {
+            char shown[8];
+            size_t len = (size_t)utf8_len((unsigned char)code);
+            if (k - 1 + len > fn) len = fn - (k - 1);
+            memcpy(shown, f + k - 1, len);
+            shown[len] = '\0';
+            ahs_fail("ValueError: the date format `%%%s` is not there", shown);
+        }
+        }
+    }
+#undef PY_BAD
+    if (i != n) ahs_fail("ValueError: unconverted data remains: %.*s", (int)(n - i), s + i);
+    if (twelve >= 0) hour = hour % 12 + (twelve ? 12 : 0);
+    m.has_time = 1;
+    m.time = ((hour * 60 + minute) * 60 + second) * 1000000 + us;
+    if (of_year >= 0) {
+        int64_t days = py_days_from_civil(m.year, 1, 1) + of_year - 1;
+        py_civil_from_days(days, &m.year, &m.month, &m.day);
+        if (m.year < 1 || m.year > 9999) ahs_fail("OverflowError: date value out of range");
+    }
+    py_check_date(m.year, m.month, m.day);
+    fb_init(&out);
+    py_moment_text(&out, &m);
+    return fb_finish(&out);
+bad:
+    ahs_fail("ValueError: time data '%.*s' does not match format '%.*s'", (int)n, s,
+             (int)format.u.s->len, format.u.s->data);
+    return ahs_unit();
+}
+
+/* `[days since 1970, microseconds of the day, seconds ahead of UTC, year, month, day]`. */
+static AV ahs_py_moment(AV when) {
+    PyMoment m = py_moment_read(when);
+    AV out = ahs_list_new(6);
+    ahs_list_push_move(out, ahs_int(py_moment_days(&m)));
+    ahs_list_push_move(out, m.has_time ? ahs_int(m.time) : ahs_unit());
+    ahs_list_push_move(out, m.has_offset ? ahs_int(m.offset) : ahs_unit());
+    ahs_list_push_move(out, ahs_int(m.year));
+    ahs_list_push_move(out, ahs_int(m.month));
+    ahs_list_push_move(out, ahs_int(m.day));
+    return out;
+}
+
+static AV ahs_py_moment_text(AV days, AV time, AV offset) {
+    PyMoment m;
+    FB out;
+    if (days.tag != AT_INT && days.tag != AT_BOOL)
+        ahs_fail("TypeError: `date` needs a whole number, found %s", ahs_type_name(days));
+    memset(&m, 0, sizeof m);
+    py_civil_from_days(days.tag == AT_INT ? days.u.i : days.u.b, &m.year, &m.month, &m.day);
+    if (m.year < 1 || m.year > 9999) ahs_fail("OverflowError: date value out of range");
+    if (time.tag == AT_INT) {
+        m.has_time = 1;
+        m.time = time.u.i;
+    }
+    if (offset.tag == AT_INT) {
+        m.has_offset = 1;
+        m.offset = offset.u.i;
+    }
+    fb_init(&out);
+    py_moment_text(&out, &m);
+    return fb_finish(&out);
+}
+
+static int64_t py_date_int(AV v) {
+    if (v.tag == AT_INT) return v.u.i;
+    if (v.tag == AT_BOOL) return v.u.b;
+    ahs_fail("TypeError: `date` needs a whole number, found %s", ahs_type_name(v));
+    return 0;
+}
+
 /* Every error `format` can give for `v` and the spec, before anything is built (a `try`
    takes the error, so nothing may be held then). `owned` is freed first. */
 static void py_fmt_check(AV v, const PySpec *p, const char *s, size_t n, FB *owned) {
@@ -2456,8 +3054,8 @@ AHS_FN AV ahs_py_fmt(AV v, AV spec) {
         ahs_fail("TypeError: `format` needs a text, found %s", ahs_type_name(spec));
     s = spec.u.s->data;
     n = spec.u.s->len;
-    if (v.tag == AT_STR && memchr(s, '%', n))
-        ahs_fail("internal: dates as texts (strftime) are not in built programs");
+    /* A date kept as a text, in a date format. */
+    if (v.tag == AT_STR && memchr(s, '%', n)) return ahs_py_strftime(v, spec);
     if (!py_spec_read(s, n, &p)) py_fmt_invalid(s, n, NULL);
     py_fmt_check(v, &p, s, n, NULL);
     return py_fmt_build(v, &p, s, n);
@@ -2757,6 +3355,45 @@ static int ahs_op_is(const AStr *op, const char *name) {
 static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
     AV a0 = args->len > 0 ? args->items[0] : ahs_unit();
     AV a1 = args->len > 1 ? args->items[1] : ahs_unit();
+    if (ahs_op_is(op, "strftime")) {
+        *out = ahs_py_strftime(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "strptime")) {
+        *out = ahs_py_strptime(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "moment")) {
+        *out = ahs_py_moment(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "moment_text")) {
+        *out = ahs_py_moment_text(a0, a1, args->len > 2 ? args->items[2] : ahs_unit());
+        return 1;
+    }
+    if (ahs_op_is(op, "days")) {
+        int64_t y = py_date_int(a0), m = py_date_int(a1),
+                d = py_date_int(args->len > 2 ? args->items[2] : ahs_unit());
+        py_check_date(y, m, d);
+        *out = ahs_int(py_days_from_civil(y, m, d));
+        return 1;
+    }
+    if (ahs_op_is(op, "isocalendar")) {
+        PyMoment m = py_moment_read(a0);
+        int64_t y, w, d;
+        py_iso_week(&m, &y, &w, &d);
+        *out = ahs_list_new(3);
+        ahs_list_push_move(*out, ahs_int(y));
+        ahs_list_push_move(*out, ahs_int(w));
+        ahs_list_push_move(*out, ahs_int(d));
+        return 1;
+    }
+    if (ahs_op_is(op, "local_offset")) {
+        if (a0.tag != AT_INT && a0.tag != AT_BOOL)
+            ahs_fail("TypeError: `datetime` needs a whole number, found %s", ahs_type_name(a0));
+        *out = ahs_int(py_local_offset(a0.tag == AT_INT ? a0.u.i : a0.u.b));
+        return 1;
+    }
     if (ahs_op_is(op, "utf8len")) {
         if (a0.tag == AT_STR)
             *out = ahs_int((int64_t)a0.u.s->len);
@@ -5059,8 +5696,11 @@ AHS_FN void ahs_dd_mul(double xh, double xl, double yh, double yl, double *hi, d
 }
 
 AHS_FN double ahs_whole_power(double b, uint64_t n, int negative) {
-    double plain = ahs_plain_power(b, n), ah = 1.0, al = 0.0, sh = b, sl = 0.0, p, e;
+    double plain, ah = 1.0, al = 0.0, sh = b, sl = 0.0, p, e;
     volatile double q, r, t;
+    /* One multiplication is already correctly rounded: `x ** 2` needs no wider arithmetic. */
+    if (!negative && (n == 1 || n == 2)) return n == 2 ? b * b : b;
+    plain = ahs_plain_power(b, n);
     if (!(fabs(plain) >= 1e-280 && fabs(plain) <= 1e280))
         return negative ? ahs_plain_power(1.0 / b, n) : plain;
     while (n > 0) {
@@ -7513,7 +8153,7 @@ AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
 /* ---------------------------------------------------------------- every core */
 
 /* A comprehension whose elements are worked out by a function of the program that changes
- * nothing (docs/DESIGN_V75.md). `fn(ctx, i, &out)` works out element `i`: it returns 1 and
+ * nothing (docs/DESIGN_V79.md). `fn(ctx, i, &out)` works out element `i`: it returns 1 and
  * an owned value when the element is kept, 0 when its condition leaves it out. The first
  * elements run here while the clock is read; when what is left would take a few
  * milliseconds, threads take the rest in blocks. Results come back in element order. When an
@@ -7809,7 +8449,7 @@ AHS_FN AV ahs_par_list(size_t n, AhsParFn fn, void *ctx) {
     return res;
 }
 
-/* The calls a loop makes for its passes `from` .. on (docs/DESIGN_V75.md): worked out on every
+/* The calls a loop makes for its passes `from` .. on (docs/DESIGN_V79.md): worked out on every
  * core, up to the first that fails, as a list. The part grows with `from`, from 32 passes a
  * thread to 32,768, so a loop that ends early has made at most about twice the calls it
  * needed. `*use` becomes 0 when threads cannot pay or are not to be had, and the loop then

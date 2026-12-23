@@ -1494,7 +1494,7 @@ fn fresh_list(e: &Expr) -> bool {
 /// For `ahsare build`: comprehensions whose item and condition change nothing become
 /// `[__par_item_N(x, captured..) for x in xs if __par_cond_N(x, captured..)]`, the same
 /// program, with the work of an element in functions of its own. The dynamic C backend
-/// runs such a comprehension on every core (`aot_dyn.rs`, docs/DESIGN_V75.md). The map
+/// runs such a comprehension on every core (`aot_dyn.rs`, docs/DESIGN_V79.md). The map
 /// gives, for each generated function, the script names it reads besides its parameters:
 /// the backend takes the comprehension only when those hold plain numbers.
 pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
