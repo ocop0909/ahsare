@@ -8,6 +8,7 @@
 | 2026-12-23 (0.4.0-alpha.10) | 419 | 54 | 14 |
 | 2026-12-23, bytes and whole numbers without a top | 435 | 46 | 6 |
 | 2026-12-23, the differences without a word | 442 | 45 | 0 |
+| 2026-12-23, generators that never end | 444 | 43 | 0 |
 
 A list of work, not the share of scripts that run: when one line of a piece fails, every program that holds it fails. It was written after `bench/everyday` stood at 50 of 55, to find what that collection does not show.
 

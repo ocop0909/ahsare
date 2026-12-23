@@ -3,7 +3,7 @@
 //! (docs/DESIGN_V72.md): a failed run, mended and gone on with.
 
 use crate::commands::{CliError, Result};
-use ahsare_lang::disk::{self, Mode, Report};
+use ahsare_lang::disk::{self, whole, Mode, Report};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -303,6 +303,7 @@ fn here() -> serde_json::Value {
 }
 
 pub fn cmd_undo(args: &[String], redo: bool) -> Result<()> {
+    whole::settle_ended(&need_home()?);
     let (id, force) = options(if redo { "redo" } else { "undo" }, args)?;
     let (id, report) =
         disk::undo(&need_home()?, id, force, redo, here()).map_err(CliError::InvalidArgs)?;
@@ -348,6 +349,7 @@ pub fn cmd_history(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let (id, _) = options("history", args)?;
+    whole::settle_ended(&home);
     let runs = disk::history(&home);
     if runs.is_empty() {
         println!("No run that is kept changed a file.");
@@ -382,4 +384,136 @@ pub fn cmd_history(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The folder `ahsare do` holds: the project (the nearest folder with `.git`), or the current
+/// folder where there is none.
+fn project() -> Result<PathBuf> {
+    let here = std::env::current_dir()?.canonicalize()?;
+    let root = here
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .unwrap_or(&here)
+        .to_path_buf();
+    let own = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .and_then(|h| PathBuf::from(h).canonicalize().ok());
+    if root.parent().is_none() || own.is_some_and(|h| h.starts_with(&root)) {
+        return Err(CliError::InvalidArgs(format!(
+            "do: {} is not one project but everything of yours: run it in the project's folder, or name the folder with `--in`",
+            shown(&root.to_string_lossy())
+        )));
+    }
+    Ok(root)
+}
+
+/// `ahsare do [--in DIR] <command>...` (docs/DESIGN_V92.md): the command runs as it would
+/// without it, and what it did to the folder is kept as a run that `ahsare undo` takes back.
+/// One argument is a line for the shell.
+pub fn cmd_do(args: &[String]) -> Result<()> {
+    let mut args = args;
+    let mut root = None;
+    loop {
+        match args {
+            [a, dir, rest @ ..] if a == "--in" => {
+                root = Some(PathBuf::from(dir).canonicalize().map_err(|e| {
+                    CliError::InvalidArgs(format!("do: the folder '{dir}' cannot be held: {e}"))
+                })?);
+                args = rest;
+            }
+            [a, rest @ ..] if a == "--" => {
+                args = rest;
+                break;
+            }
+            _ => break,
+        }
+    }
+    let Some((first, rest)) = args.split_first() else {
+        return Err(CliError::InvalidArgs(
+            "name the command: ahsare do rm -rf build, ahsare do \"make && make install\"".into(),
+        ));
+    };
+    let root = match root {
+        Some(r) => r,
+        None => project()?,
+    };
+    let limit = std::env::var("AHSARE_DO_LIMIT_MB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(whole::HOLD_LIMIT, |mb| mb << 20);
+    let home = need_home()?;
+    let about = json!({
+        "program": format!("do {}", args.join(" ")),
+        "at": now(),
+        "folder": std::env::current_dir().unwrap_or_default().to_string_lossy(),
+    });
+    let (held, cover) = whole::hold(&home, &root, limit, about).map_err(|e| {
+        CliError::InvalidArgs(format!(
+            "do: the command was not started, its folder cannot be held: {e}"
+        ))
+    })?;
+    if cover.copied > 1000 {
+        eprintln!(
+            "ahsare do: copied {} files of {}; the next time only those that change",
+            cover.copied,
+            shown(&cover.root.to_string_lossy())
+        );
+    }
+    if cover.missing > 0 {
+        eprintln!(
+            "ahsare do: {} not held and will not come back (past {} MB, or not readable)",
+            if cover.missing == 1 {
+                "1 file is".to_string()
+            } else {
+                format!("{} files are", cover.missing)
+            },
+            limit >> 20
+        );
+    }
+    let mut command = if rest.is_empty() && first.contains(char::is_whitespace) {
+        let mut c = std::process::Command::new(if cfg!(windows) { "cmd" } else { "/bin/sh" });
+        c.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(first);
+        c
+    } else {
+        let mut c = std::process::Command::new(first);
+        c.args(rest);
+        c
+    };
+    // A run inside this one keeps no journal of its own: this one has it all.
+    let status = command.env("AHSARE_UNDO", "0").status();
+    let failed = !status.as_ref().is_ok_and(|s| s.success());
+    let report = held.settle(&home, failed).map_err(|e| {
+        CliError::InvalidArgs(format!("do: what the command did could not be kept: {e}"))
+    })?;
+    if let Some(id) = report.id {
+        let n = |k: &[&str]| report.changes.iter().filter(|c| k.contains(&c.0)).count();
+        let lost = n(&["lost"]);
+        eprintln!(
+            "ahsare do: {} new, {} changed, {} removed; `ahsare undo {id}` takes it back{}",
+            n(&["new", "moved"]),
+            n(&["changed"]),
+            n(&["removed"]),
+            if lost > 0 {
+                format!(", but for {}", count(lost, "file"))
+            } else {
+                String::new()
+            }
+        );
+    }
+    let status = status
+        .map_err(|e| CliError::InvalidArgs(format!("do: '{first}' could not be started: {e}")))?;
+    #[cfg(unix)]
+    let code = {
+        use std::os::unix::process::ExitStatusExt;
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
+    };
+    #[cfg(not(unix))]
+    let code = status.code().unwrap_or(1);
+    if code == 0 {
+        Ok(())
+    } else {
+        std::process::exit(code)
+    }
 }

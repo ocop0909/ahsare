@@ -17,10 +17,13 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
+pub mod whole;
+
 /// Bytes one run may copy to be able to undo (moving a removed file costs nothing).
 const COPY_LIMIT: u64 = 1 << 30;
-/// Runs that are kept.
-const RUNS_KEPT: usize = 30;
+/// Runs that are kept, and the bytes of what they keep: past either the oldest go.
+const RUNS_KEPT: usize = 100;
+const BYTES_KEPT: u64 = 4 << 30;
 
 /// What a session does with changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +55,11 @@ enum Step {
     },
     /// An empty folder was removed.
     DirGone(PathBuf),
+    /// A link was removed.
+    LinkGone {
+        path: PathBuf,
+        to: PathBuf,
+    },
     Mode {
         path: PathBuf,
         mode: u32,
@@ -71,6 +79,9 @@ impl Step {
             Step::Grew { path, len } => json!({"op": "grew", "path": s(path), "len": len}),
             Step::Moved { from, to } => json!({"op": "moved", "from": s(from), "to": s(to)}),
             Step::DirGone(p) => json!({"op": "dir_gone", "path": s(p)}),
+            Step::LinkGone { path, to } => {
+                json!({"op": "link_gone", "path": s(path), "to": s(to)})
+            }
             Step::Mode { path, mode } => json!({"op": "mode", "path": s(path), "mode": mode}),
             Step::Lost(p) => json!({"op": "lost", "path": s(p)}),
         }
@@ -93,6 +104,10 @@ impl Step {
                 to: p("to")?,
             },
             "dir_gone" => Step::DirGone(p("path")?),
+            "link_gone" => Step::LinkGone {
+                path: p("path")?,
+                to: p("to")?,
+            },
             "mode" => Step::Mode {
                 path: p("path")?,
                 mode: v["mode"].as_u64()? as u32,
@@ -286,6 +301,26 @@ fn private_dir(p: &Path) -> io::Result<()> {
     b.create(p)
 }
 
+/// Makes a link at `path` that points to `to`.
+fn make_link(path: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, path);
+    #[cfg(windows)]
+    {
+        let end = path.parent().unwrap_or(Path::new("")).join(to);
+        if end.is_dir() {
+            std::os::windows::fs::symlink_dir(to, path)
+        } else {
+            std::os::windows::fs::symlink_file(to, path)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, to);
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
 fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
     let m = std::fs::symlink_metadata(from)?;
     if m.is_symlink() {
@@ -349,8 +384,12 @@ impl Session {
         private_dir(&self.home)?;
         self.home = self.home.canonicalize()?;
         let runs = kept(&self.home);
-        for (_, old) in runs.iter().rev().skip(RUNS_KEPT - 1) {
-            let _ = std::fs::remove_dir_all(old);
+        let mut bytes = 0;
+        for (k, (_, old)) in runs.iter().rev().enumerate() {
+            bytes += about(old)["bytes"].as_u64().unwrap_or(0);
+            if k + 1 >= RUNS_KEPT || k > 0 && bytes > BYTES_KEPT {
+                let _ = std::fs::remove_dir_all(old);
+            }
         }
         let mut n = runs.last().map_or(1, |(n, _)| n + 1);
         let folder = loop {
@@ -1271,6 +1310,7 @@ fn reverse(step: &Step) -> io::Result<()> {
             carry(to, from)
         }
         Step::DirGone(p) => quiet(std::fs::create_dir(p)),
+        Step::LinkGone { path, to } => quiet(make_link(path, to)),
         Step::Mode { path, mode } => {
             #[cfg(unix)]
             {
@@ -1343,12 +1383,29 @@ pub fn finish(failed: bool, atomic: bool) -> Report {
         }
         report.changes = summary(&s.steps, &s.home);
         report.id = id_of(&folder);
+        // Folders that came as a whole: what they hold counts too.
+        let arrived: BTreeSet<&Path> = s
+            .steps
+            .iter()
+            .filter_map(|x| match x {
+                Step::Moved { from, to } if from.starts_with(&s.home) => Some(to.as_path()),
+                _ => None,
+            })
+            .collect();
         let after: BTreeMap<String, String> = touched(&s.steps, &s.home)
             .into_iter()
-            .map(|p| (p.to_string_lossy().into_owned(), signature(&p)))
+            .map(|p| {
+                let now = if arrived.contains(p.as_path()) && signature(&p) == "dir" {
+                    whole::tree_stat(&p)
+                } else {
+                    signature(&p)
+                };
+                (p.to_string_lossy().into_owned(), now)
+            })
             .collect();
         s.about["ended"] = json!(if failed { "error" } else { "ok" });
         s.about["after"] = json!(after);
+        s.about["bytes"] = json!(tree_size(&folder.join("kept")));
         s.about["commands"] = json!(report.commands);
         let _ = std::fs::write(folder.join("about.json"), s.about.to_string());
         report
@@ -1363,7 +1420,10 @@ fn touched(steps: &[Step], home: &Path) -> BTreeSet<PathBuf> {
             Step::Created(p) | Step::DirGone(p) | Step::Lost(p) => {
                 out.insert(p.clone());
             }
-            Step::Replaced { path, .. } | Step::Grew { path, .. } | Step::Mode { path, .. } => {
+            Step::Replaced { path, .. }
+            | Step::Grew { path, .. }
+            | Step::Mode { path, .. }
+            | Step::LinkGone { path, .. } => {
                 out.insert(path.clone());
             }
             Step::Moved { from, to } => {
@@ -1382,20 +1442,25 @@ fn summary(steps: &[Step], home: &Path) -> Vec<(&'static str, String, String)> {
     let mut before: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut moved: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut lost: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut folders: BTreeSet<PathBuf> = BTreeSet::new();
     for s in steps {
         let mut first = |p: &Path, was: bool| {
             before.entry(p.to_path_buf()).or_insert(was);
         };
         match s {
             Step::Created(p) => first(p, false),
-            Step::DirGone(p) => first(p, true),
+            Step::DirGone(p) => {
+                first(p, true);
+                folders.insert(p.clone());
+            }
             Step::Lost(p) => {
                 first(p, true);
                 lost.insert(p.clone());
             }
-            Step::Replaced { path, .. } | Step::Grew { path, .. } | Step::Mode { path, .. } => {
-                first(path, true)
-            }
+            Step::Replaced { path, .. }
+            | Step::Grew { path, .. }
+            | Step::Mode { path, .. }
+            | Step::LinkGone { path, .. } => first(path, true),
             Step::Moved { from, to } => {
                 first(from, true);
                 first(to, false);
@@ -1411,7 +1476,9 @@ fn summary(steps: &[Step], home: &Path) -> Vec<(&'static str, String, String)> {
         .filter(|(to, _)| to.exists())
         .map(|(_, from)| from)
         .collect();
-    let mut out = Vec::new();
+    let mut out: Vec<(&'static str, String, String)> = Vec::new();
+    // The folder that came or went last, its line, and the files in it: one line for all.
+    let mut whole: Option<(&PathBuf, usize, usize)> = None;
     for (p, was) in &before {
         if p.starts_with(home) {
             continue;
@@ -1432,8 +1499,21 @@ fn summary(steps: &[Step], home: &Path) -> Vec<(&'static str, String, String)> {
             (true, false) => "removed",
             (false, false) => continue,
         };
-        let detail = if p.is_dir() { "folder" } else { "" };
-        out.push((kind, shown, detail.to_string()));
+        let folder = p.is_dir() || kind == "removed" && folders.contains(p);
+        if let Some((up, line, files)) = &mut whole {
+            if p.starts_with(up) && out[*line].0 == kind {
+                if !folder {
+                    *files += 1;
+                    out[*line].2 =
+                        format!("folder, {files} file{}", if *files == 1 { "" } else { "s" });
+                }
+                continue;
+            }
+        }
+        if folder && matches!(kind, "removed" | "new") {
+            whole = Some((p, out.len(), 0));
+        }
+        out.push((kind, shown, if folder { "folder" } else { "" }.to_string()));
     }
     out
 }
@@ -1717,7 +1797,15 @@ pub fn undo(
             .as_object()
             .into_iter()
             .flatten()
-            .filter(|(p, sig)| Some(signature(Path::new(p)).as_str()) != sig.as_str())
+            .filter(|(p, sig)| {
+                let p = Path::new(p);
+                let now = if sig.as_str().is_some_and(|s| s.starts_with("stat:")) {
+                    whole::tree_stat(p)
+                } else {
+                    signature(p)
+                };
+                Some(now.as_str()) != sig.as_str()
+            })
             .map(|(p, _)| p.as_str())
             .collect();
         if !changed.is_empty() {
@@ -1772,7 +1860,14 @@ fn reverse_kept(step: &Step) -> io::Result<()> {
             if path.is_dir() {
                 return Err(ErrorKind::IsADirectory.into());
             }
-            copy_file(blob, path)
+            match copy_file(blob, path) {
+                // A file nobody may write to, but which was replaced all the same.
+                Err(e) if e.kind() == ErrorKind::PermissionDenied && path.is_file() => {
+                    remove_file(path)?;
+                    copy_file(blob, path)
+                }
+                other => other,
+            }
         }
         Step::Grew { path, len } => {
             let mut b = std::fs::read(path)?;
@@ -1788,6 +1883,15 @@ fn reverse_kept(step: &Step) -> io::Result<()> {
         }
         Step::DirGone(p) if gone(p) => mkdir(p),
         Step::DirGone(_) | Step::Lost(_) => Ok(()),
+        Step::LinkGone { path, to } => change(
+            |_| Err(ErrorKind::Unsupported.into()),
+            |s| {
+                if let Some(s) = s {
+                    s.log(Step::Created(key(path)))?;
+                }
+                make_link(path, to)
+            },
+        ),
         Step::Mode { path, mode } => chmod(path, *mode),
     }
 }

@@ -110,4 +110,5 @@ jobs:
           (python3 bench/everyday/alias_fuzz.py $A 300 > alias.txt) &
           (python3 bench/everyday/resume_fuzz.py $A 200 > resume.txt) &
           wait
-          cat idioms.txt; tail -8 everyday.txt; tail -4 habits.txt; tail -n 4 kinds.txt; tail -n 4 alias.txt; tail -n 4 resume.txt
+          python3 bench/undo/do_speed.py $A > do.txt || true
+          cat do.txt idioms.txt; tail -8 everyday.txt; tail -4 habits.txt; tail -n 16 kinds.txt; tail -n 4 alias.txt; tail -n 4 resume.txt

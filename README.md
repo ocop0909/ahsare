@@ -21,15 +21,18 @@ $ ahsare plan cleanup.py                  see it first: nothing on the disk is t
 $ ahsare cleanup.py                       run it
 $ ahsare undo                             and take it back, to the byte
 undone 2: 3 changes
+$ ahsare do git reset --hard              any other command, with the same way back
+$ ahsare undo
 $ ahsare why report.py                    which lines and values made this result?
 ```
 
-`undo` covers what the script itself does to files. What other programs it starts (`git`, `rm`) do, and anything sent over a network, is not taken back; the limits are in [docs/DESIGN_V68.md](docs/DESIGN_V68.md).
+A script's own changes are taken back wherever they were made. What other programs do (`rm`, `git`, `npm`) is taken back when they run through `ahsare do`, inside the project's folder. Nothing brings back what went over a network or changed in a database elsewhere ([docs/DESIGN_V68.md](docs/DESIGN_V68.md), [docs/DESIGN_V92.md](docs/DESIGN_V92.md)).
 
 Ahsare is also a language of its own, with static checks Python does not have, proofs of a function's contract, and one program that runs on an interpreter, a JIT and as a native binary with the same output. Its syntax is measured against the real tokenizers (`o200k_base`, `cl100k_base`): 28 programs take 31% fewer tokens than in Python. That is the size of the program text, not of an agent's whole bill: in our one experiment with six jobs the agent spent more with Ahsare than with Python ([bench/agent](bench/agent/README.md)).
 
 **New in `0.4.0-alpha.11`**, listed in the [release notes](docs/releases/0.4.0-alpha.11.md):
 
+- **Any command can be taken back.** `ahsare do rm -rf src`, `ahsare do git clean -fdx`, and `ahsare undo` puts the project's folder back to the byte, `.git` and work nobody committed included ([docs/DESIGN_V92.md](docs/DESIGN_V92.md)).
 - **Whole numbers without a top and real `bytes`, in `.py` files.** `2**64`, `math.factorial(30)` and hashes modulo `2**61 - 1` give Python's digits; `b"..."`, `bytearray`, `encode`, files opened with `"rb"` and `hashlib` work on bytes, not on text ([docs/DESIGN_V89.md](docs/DESIGN_V89.md), [docs/DESIGN_V90.md](docs/DESIGN_V90.md)).
 
 From the releases before:
@@ -37,7 +40,7 @@ From the releases before:
 - **A program that can be taken back.** `ahsare plan script.py` runs a script to its end without touching a file and shows what it would create, change and remove; `ahsare apply` does exactly that. `ahsare undo` takes back what a run did to your files, a deleted folder included. `with transaction():` makes a block happen whole or not at all ([docs/DESIGN_V68.md](docs/DESIGN_V68.md)).
 - **A failed script goes on from where it stopped.** Mend the line and call `ahsare resume script.py`: the clone, the build and the three-minute test run it had finished are not done again, and no line is appended twice ([docs/DESIGN_V72.md](docs/DESIGN_V72.md)).
 - **A wrong result explains itself.** `ahsare why script.py` shows which lines, values and conditions made the last line of output, back to the file the data came from, with no `print` added and no file touched ([docs/DESIGN_V73.md](docs/DESIGN_V73.md)).
-- **The scripts an agent writes every day run as they are.** `os`, `pathlib`, `subprocess`, `csv`, `json`, `re`, `argparse`, `datetime` and the other everyday modules are in one binary with nothing to install. `ahsare py - <<'EOF'` stands where `python3 - <<'EOF'` stood. On 55 such scripts, 52 give CPython's output byte for byte; before this round 4 did. They were written beside the library; of 487 everyday idioms taken one at a time, 442 print the same and none prints something else ([bench/idioms](bench/idioms/README.md)).
+- **The scripts an agent writes every day run as they are.** `os`, `pathlib`, `subprocess`, `csv`, `json`, `re`, `argparse`, `datetime` and the other everyday modules are in one binary with nothing to install. `ahsare py - <<'EOF'` stands where `python3 - <<'EOF'` stood. On 55 such scripts, 54 give CPython's output byte for byte; before this round 4 did. They were written beside the library; of 487 everyday idioms taken one at a time, 444 print the same and none prints something else ([bench/idioms](bench/idioms/README.md)).
 - **Machine code with nothing to install.** Loops, calls and list work run several times faster than CPython on the measured programs ([bench/loops](bench/loops/README.md)), text and map loops now too, and work that touches nothing outside itself runs on every core.
 - **Proved, not only tested.** `ahsare prove` settles a function's contract lines for every input, a whole sort and a partition included, and a proved line costs nothing when the program runs.
 - **A server's tools as functions.** One script replaces a long row of tool calls, with the limits in a file and changes planned before they are made.
