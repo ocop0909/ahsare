@@ -72,6 +72,8 @@ fn has_effect(name: &str) -> bool {
             | FILL_FN
             | crate::pysys::SYS_FN
             | crate::pysys::LIB_FN
+            | RANDOM_FN
+            | BELOW_FN
     ) || name.starts_with("__show")
 }
 

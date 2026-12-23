@@ -179,6 +179,8 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::RX_COMPILE,
         crate::pyrt::RX_ESCAPE,
         crate::pyrt::FMT_FN,
+        crate::pyrt::RANDOM_FN,
+        crate::pyrt::BELOW_FN,
         crate::pyrt::RX_METHOD,
         crate::pysys::LIB_FN,
     ] {

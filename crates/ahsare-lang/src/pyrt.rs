@@ -72,6 +72,10 @@ pub(crate) const RX_ESCAPE: &str = "__py_rx_escape";
 /// `format(x, spec)` and `f"{x:spec}"` of Python's format language (pyfmt.rs), called
 /// without a list of its two arguments.
 pub(crate) const FMT_FN: &str = "__py_fmt";
+/// `random.random()` and a draw from 0 to n - 1, the steps of every function of `random`,
+/// called without a list of arguments (pysys.rs keeps the generator).
+pub(crate) const RANDOM_FN: &str = "__py_random";
+pub(crate) const BELOW_FN: &str = "__py_below";
 pub(crate) const RX_METHOD: &str = "__py_rx_m";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a << n`, `a >> n` on whole numbers.
@@ -155,6 +159,8 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
         FMT_FN => 2,
+        RANDOM_FN => 0,
+        BELOW_FN => 1,
         RX_COMPILE => 2,
         RX_FINDALL | RX_METHOD => 3,
         RX_FIND | RX_FINDITER | RX_SPLIT => 4,
@@ -471,6 +477,8 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
                 crate::stdlib::type_name(other)
             ))),
         },
+        RANDOM_FN => crate::pysys::random_unit(),
+        BELOW_FN => crate::pysys::random_below(&args[0]),
         RX_METHOD => crate::pyre::match_method(&args[0], &args[1], &args[2]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         SHL_FN | SHR_FN => match (&args[0], &args[1]) {
