@@ -1501,7 +1501,7 @@ impl<'a> Cg<'a> {
                 }
                 put(hit, dst as usize);
             }
-            Op::ListNew { dst, base, n } => {
+            Op::ListNew { dst, base, n, .. } => {
                 for loc in base as usize..(base + n) as usize {
                     put(hit, loc);
                 }

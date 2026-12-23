@@ -218,10 +218,18 @@ fn is_known(module: &str) -> bool {
     is_ours(module) || SHARED.contains(&module) || SILENT.contains(&module)
 }
 
+/// Where the import at `from` ends: the line goes on after a `;`.
+fn import_end(tokens: &[Token], from: usize) -> usize {
+    let end = line_end(tokens, from);
+    (from..end)
+        .find(|k| is(tokens.get(*k), &TokenKind::Semicolon))
+        .unwrap_or(end)
+}
+
 /// The import line at `at`: the names it binds, or `None` when it names a module this
 /// language does not know (the parser then says so).
 fn import_line(tokens: &[Token], at: usize) -> Option<Vec<(String, Bound)>> {
-    let end = line_end(tokens, at);
+    let end = import_end(tokens, at);
     let mut out = Vec::new();
     if ident(tokens.get(at)) == Some("import") {
         let mut k = at + 1;
@@ -541,7 +549,7 @@ pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> 
             if let Some(names) = import_line(tokens, i) {
                 imports.names.extend(names);
                 changed = true;
-                i = line_end(tokens, i);
+                i = import_end(tokens, i);
                 if depth > 0 {
                     work.push(name("pass", t.line));
                 } else {
@@ -880,7 +888,7 @@ fn with_blocks(tokens: &[Token]) -> Option<Vec<Token>> {
         );
         let n = |s: &str| name(s, line);
         let k = |kind: TokenKind| tok(kind, line);
-        let unit = || [k(TokenKind::LParen), k(TokenKind::RParen)];
+        let unit = || [k(TokenKind::Ident("None".into()))];
         let mut new: Vec<Token> = vec![n(&cm), k(TokenKind::Eq)];
         new.extend(value);
         new.push(k(TokenKind::Newline));

@@ -1103,6 +1103,11 @@ fn int_of(v: &Value) -> i64 {
     }
 }
 
+/// A list, and by Python's rules a tuple.
+fn tuple(items: Vec<Value>) -> Value {
+    Value::List(crate::value::List::new(items).into_tuple(crate::dict::python_rules_running()))
+}
+
 fn slice(text: &[char], a: usize, b: usize) -> Value {
     Value::Str(crate::Text::from(text[a..b].iter().collect::<String>()))
 }
@@ -1189,7 +1194,7 @@ pub(crate) fn findall(p: &Value, s: &Value, flags: &Value) -> Result<Value, Lang
                 Value::Unit => empty(),
                 v => v,
             },
-            n => Value::list(
+            n => tuple(
                 (1..n)
                     .map(|g| match group_text(&text, caps, g) {
                         Value::Unit => empty(),
@@ -1349,7 +1354,7 @@ pub(crate) fn sub(
     out.extend(&text[last..]);
     let out = Value::Str(crate::Text::from(out));
     Ok(if with_count {
-        Value::list(vec![out, Value::Int(n as i64)])
+        tuple(vec![out, Value::Int(n as i64)])
     } else {
         out
     })
@@ -1508,12 +1513,12 @@ pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Va
                 for g in &args {
                     all.push(text_at(group_index(d, &spans, g)?));
                 }
-                Value::list(all)
+                tuple(all)
             }
         }
         "groups" => {
             let default = args.first().cloned().unwrap_or(Value::Unit);
-            Value::list(
+            tuple(
                 (1..spans.len())
                     .map(|g| match text_at(g) {
                         Value::Unit => default.clone(),
@@ -1543,7 +1548,7 @@ pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Va
         "end" => Value::Int(spans[one(0)?].1),
         "span" => {
             let (a, b) = spans[one(0)?];
-            Value::list(vec![Value::Int(a), Value::Int(b)])
+            tuple(vec![Value::Int(a), Value::Int(b)])
         }
         other => return Err(err(format!("A match has no method `{other}`"))),
     })

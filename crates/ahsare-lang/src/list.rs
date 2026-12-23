@@ -31,7 +31,23 @@ pub(crate) enum Items {
 /// A list: its items, shared. Cloning a list copies a pointer, and the items are copied only
 /// when a shared list is changed. Programs still see value semantics.
 #[derive(Clone, Debug)]
-pub struct List(Arc<Items>);
+pub struct List(Arc<Block>);
+
+/// What a list shares: its items first (the machine code reads them there), and whether it is
+/// a tuple of a program read by Python's rules (docs/DESIGN_V71.md).
+#[derive(Clone, Debug)]
+#[repr(C)]
+pub(crate) struct Block {
+    items: Items,
+    tuple: bool,
+}
+
+fn block(items: Items) -> Arc<Block> {
+    Arc::new(Block {
+        items,
+        tuple: false,
+    })
+}
 
 impl Items {
     /// The kind that fits `values`: plain numbers when they are all of one plain kind.
@@ -430,39 +446,62 @@ pub enum ListView<'a> {
 impl List {
     /// A list of `values`.
     pub fn new(values: Vec<Value>) -> List {
-        List(Arc::new(Items::of(values)))
+        List(block(Items::of(values)))
+    }
+
+    /// Whether the list is one of Python's tuples.
+    #[inline]
+    pub(crate) fn is_tuple(&self) -> bool {
+        self.0.tuple
+    }
+
+    /// The list as a tuple, or as a list: another block when a name may still hold this one.
+    pub(crate) fn into_tuple(mut self, tuple: bool) -> List {
+        if self.0.tuple == tuple {
+            return self;
+        }
+        match Arc::get_mut(&mut self.0) {
+            Some(own) => {
+                own.tuple = tuple;
+                self
+            }
+            None => List(Arc::new(Block {
+                items: self.0.items.clone(),
+                tuple,
+            })),
+        }
     }
 
     pub(crate) fn from_items(items: Items) -> List {
-        List(Arc::new(items))
+        List(block(items))
     }
 
     /// How many items the list has.
     #[inline]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.0.items.len()
     }
 
     /// `true` for a list without items.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.0.len() == 0
+        self.0.items.len() == 0
     }
 
     /// A copy of the item at `at`.
     #[inline]
     pub fn get(&self, at: usize) -> Option<Value> {
-        self.0.get(at)
+        self.0.items.get(at)
     }
 
     /// A copy of the first item.
     pub fn first(&self) -> Option<Value> {
-        self.0.get(0)
+        self.0.items.get(0)
     }
 
     /// The items, without copying them.
     pub fn view(&self) -> ListView<'_> {
-        match &*self.0 {
+        match &self.0.items {
             Items::Any(v) => ListView::Any(v),
             Items::Int(v) => ListView::Int(v),
             Items::Float(v) => ListView::Float(v),
@@ -473,7 +512,7 @@ impl List {
     /// The items as whole values: borrowed when the list keeps whole values, built for the
     /// call when it keeps plain numbers.
     pub fn values(&self) -> Cow<'_, [Value]> {
-        match &*self.0 {
+        match &self.0.items {
             Items::Any(v) => Cow::Borrowed(v.as_slice()),
             other => Cow::Owned(other.to_vec()),
         }
@@ -481,22 +520,22 @@ impl List {
 
     /// The items as whole values.
     pub fn to_vec(&self) -> Vec<Value> {
-        self.0.to_vec()
+        self.0.items.to_vec()
     }
 
     /// The items as whole values; they are copied only when another value still shares
     /// them.
     pub fn into_vec(self) -> Vec<Value> {
         match Arc::try_unwrap(self.0) {
-            Ok(items) => items.into_vec(),
-            Err(shared) => shared.to_vec(),
+            Ok(whole) => whole.items.into_vec(),
+            Err(shared) => shared.items.to_vec(),
         }
     }
 
     /// Copies of the items, in order.
     pub fn iter(&self) -> ListIter<'_> {
         ListIter {
-            items: &self.0,
+            items: &self.0.items,
             at: 0,
         }
     }
@@ -504,18 +543,18 @@ impl List {
     /// `true` when the list holds only plain numbers or Bools, which hold no secret.
     #[inline]
     pub(crate) fn is_plain(&self) -> bool {
-        !matches!(&*self.0, Items::Any(_))
+        !matches!(&self.0.items, Items::Any(_))
     }
 
     #[inline(always)]
     pub(crate) fn items(&self) -> &Items {
-        &self.0
+        &self.0.items
     }
 
     /// The items, unshared, to change them.
     #[inline(always)]
     pub(crate) fn items_mut(&mut self) -> &mut Items {
-        crate::value::to_change(&mut self.0)
+        &mut crate::value::to_change(&mut self.0).items
     }
 
     /// The items as whole values, unshared, to change them in place. A list of plain
@@ -524,12 +563,12 @@ impl List {
         if self.is_plain() {
             if crate::dict::python_rules_running() {
                 // The one list every name of it holds becomes a list of whole values.
-                crate::value::to_change(&mut self.0).generalize(0);
+                crate::value::to_change(&mut self.0).items.generalize(0);
             } else {
-                self.0 = Arc::new(Items::Any(self.0.to_vec()));
+                self.0 = block(Items::Any(self.0.items.to_vec()));
             }
         }
-        match crate::value::to_change(&mut self.0) {
+        match &mut crate::value::to_change(&mut self.0).items {
             Items::Any(v) => v,
             // Made a list of whole values just above.
             _ => unreachable!("the list keeps whole values"),
@@ -550,16 +589,16 @@ impl List {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    /// The address of the shared block: `vmjit_cg.rs` reads through it, and two lists with
-    /// the same block are one object (`python_equal` in value.rs).
+    /// For `vmjit_cg.rs`: the address of the shared block.
     pub(crate) fn block(&self) -> *const Items {
-        Arc::as_ptr(&self.0)
+        // The items are the first thing in the block (`repr(C)`).
+        Arc::as_ptr(&self.0).cast()
     }
 }
 
 impl PartialEq for List {
     fn eq(&self, other: &List) -> bool {
-        *self.0 == *other.0
+        self.0.items == other.0.items && self.0.tuple == other.0.tuple
     }
 }
 
@@ -605,7 +644,7 @@ impl Builder {
     }
 
     pub(crate) fn finish(self) -> List {
-        List(Arc::new(self.items))
+        List(block(self.items))
     }
 }
 

@@ -82,6 +82,24 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
                 part(&item, out, depth)?;
             }
         }
+        // A `frozenset`: its members, in an order of their own.
+        Value::Map(m) if m.is_set() => {
+            let mut keys: Vec<&str> = m.keys().map(|k| k.as_str()).collect();
+            keys.sort_unstable();
+            let from = out.len();
+            out.push(MARK);
+            out.push('t');
+            for k in keys {
+                for c in k.chars() {
+                    if c == END || c == ESC {
+                        out.push(ESC);
+                    }
+                    out.push(c);
+                }
+                out.push(END);
+            }
+            remember(&out[from..], v);
+        }
         // An object of a class: under Python's rules it is a key as itself, or by its value
         // when that is what makes two of its kind equal.
         Value::Model(record) if crate::dict::python_rules_running() => {
@@ -98,11 +116,7 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
                     }
                 }
             }
-            let kinds = crate::value::kinds();
-            let mut keys = kinds.keys.lock().unwrap_or_else(|e| e.into_inner());
-            if !keys.contains_key(&out[from..]) {
-                keys.insert(out[from..].to_string(), v.clone());
-            }
+            remember(&out[from..], v);
         }
         Value::Secret(_) => {
             return Err(LangError::SecretLeak(
@@ -117,6 +131,15 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
         }
     }
     Ok(())
+}
+
+/// Keeps the object a key stands for: reading the key gives it back.
+fn remember(key: &str, v: &Value) {
+    let kinds = crate::value::kinds();
+    let mut keys = kinds.keys.lock().unwrap_or_else(|e| e.into_inner());
+    if !keys.contains_key(key) {
+        keys.insert(key.to_string(), v.clone());
+    }
 }
 
 /// One item of a key made of several, and its end.
@@ -199,9 +222,10 @@ fn decode(k: &str) -> Option<Value> {
                     c => one.push(c),
                 }
             }
-            Value::List(List::new(items))
+            // Only a tuple can be a key of Python's.
+            Value::List(List::new(items).into_tuple(crate::dict::python_rules_running()))
         }
-        'o' => {
+        'o' | 't' => {
             let kinds = crate::value::kinds();
             let keys = kinds.keys.lock().unwrap_or_else(|e| e.into_inner());
             keys.get(k)?.clone()

@@ -1678,7 +1678,7 @@ impl<'a> Parser<'a> {
             items.push(self.parse_expr()?);
         }
         self.expect_kind(&TokenKind::RParen, ")")?;
-        Ok(Expr::ListLit(items, line))
+        Ok(Expr::ListLit(items, self.tuple_at(line)))
     }
 
     /// `print(a, b)` after the word, with `sep=` of another language.
@@ -2423,7 +2423,16 @@ impl<'a> Parser<'a> {
             self.advance();
             items.push(self.parse_expr()?);
         }
-        Ok(Expr::ListLit(items, line))
+        Ok(Expr::ListLit(items, self.tuple_at(line)))
+    }
+
+    /// The line of a literal that is a tuple where Python's rules hold.
+    fn tuple_at(&self, line: usize) -> usize {
+        if self.python {
+            tuple_line(line)
+        } else {
+            line
+        }
     }
 
     /// Whether the statement `lhs` is `xs.sort(key=.., reverse=..)` or `xs.extend(ys)`,
@@ -4534,10 +4543,14 @@ impl<'a> Parser<'a> {
             {
                 self.parse_lambda(line)
             }
+            TokenKind::Ident(name) if name == crate::habits::EMPTY_TUPLE => {
+                Ok(Expr::ListLit(Vec::new(), self.tuple_at(line)))
+            }
             TokenKind::Ident(name) => {
                 if matches!(self.peek_kind(), TokenKind::LParen) {
                     self.advance();
-                    if matches!(self.peek_kind(), TokenKind::Ident(_))
+                    // `run(lambda: 3)` is a call.
+                    if matches!(self.peek_kind(), TokenKind::Ident(first) if first != "lambda")
                         && matches!(self.peek_n(1), TokenKind::Colon)
                     {
                         self.parse_model_init(name, line)

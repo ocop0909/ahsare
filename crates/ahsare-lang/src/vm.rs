@@ -578,6 +578,8 @@ pub(crate) enum Op {
         dst: u32,
         base: u32,
         n: u32,
+        /// One of Python's tuples.
+        tuple: bool,
     },
     /// `dst =` a map of the keys `keys[x]` (literals, in the order written) and the values
     /// in the temporaries from `base`.
@@ -1052,7 +1054,7 @@ fn lendy(e: &Ex) -> bool {
         Ex::And(pair) | Ex::Or(pair) | Ex::Range(pair) | Ex::Index(pair) => {
             lendy(&pair[0]) || lendy(&pair[1])
         }
-        Ex::Print(items) | Ex::List(items) => items.iter().any(lendy),
+        Ex::Print(items) | Ex::List(items) | Ex::Tuple(items) => items.iter().any(lendy),
         Ex::Cond(parts) => parts.iter().any(lendy),
         Ex::Comp(c) => lendy(&c.iter) || c.cond.as_ref().is_some_and(lendy) || lendy(&c.item),
         Ex::Map(entries) => entries.iter().any(|(k, v)| lendy(k) || lendy(v)),
@@ -1717,7 +1719,7 @@ impl<'c> Builder<'c> {
                 self.emit(Op::CallMove { x, base, dst });
                 self.native += 1;
             }
-            Ex::List(items) if self.map.is_none() => {
+            Ex::List(items) | Ex::Tuple(items) if self.map.is_none() => {
                 let base = self.top;
                 for item in items.iter() {
                     let t = self.alloc();
@@ -1727,6 +1729,7 @@ impl<'c> Builder<'c> {
                     dst,
                     base,
                     n: items.len() as u32,
+                    tuple: matches!(e, Ex::Tuple(_)),
                 });
             }
             // Keys that are literals are made into keys here, once.
@@ -2850,12 +2853,12 @@ fn comp_prep(slots: &mut [Value], b: usize, range: bool, cond: bool) -> Result<(
 
 /// A list of the `n` values in the temporaries from `base`, taken out of them.
 #[inline(never)]
-fn list_new(slots: &mut [Value], base: usize, n: usize) -> Value {
+fn list_new(slots: &mut [Value], base: usize, n: usize, tuple: bool) -> Value {
     let mut out = crate::list::Builder::new(n);
     for slot in &mut slots[base..base + n] {
         out.push(std::mem::replace(slot, Value::Unit));
     }
-    Value::List(out.finish())
+    Value::List(out.finish().into_tuple(tuple))
 }
 
 /// A map of `keys` and the values in the temporaries from `base`, in the order written.
@@ -3368,8 +3371,13 @@ impl AhsareInterpreter {
             Op::CompPush { base, t } if K == FK_CPUSH => {
                 comp_push(slots, base as usize, t as usize);
             }
-            Op::ListNew { dst, base, n } if K == FK_NEW => {
-                let val = list_new(slots, base as usize, n as usize);
+            Op::ListNew {
+                dst,
+                base,
+                n,
+                tuple,
+            } if K == FK_NEW => {
+                let val = list_new(slots, base as usize, n as usize, tuple);
                 put(&mut slots[dst as usize], val);
             }
             Op::MapNew { dst, base, x } if K == FK_NEW => {
@@ -4444,8 +4452,13 @@ impl AhsareInterpreter {
                         clear(slots, base, base + 4);
                         put(&mut slots[dst as usize], out);
                     }
-                    Op::ListNew { dst, base, n } => {
-                        let val = list_new(slots, base as usize, n as usize);
+                    Op::ListNew {
+                        dst,
+                        base,
+                        n,
+                        tuple,
+                    } => {
+                        let val = list_new(slots, base as usize, n as usize, tuple);
                         put(&mut slots[dst as usize], val);
                     }
                     Op::MapNew { dst, base, x } => {

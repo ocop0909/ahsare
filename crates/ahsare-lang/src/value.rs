@@ -1327,7 +1327,11 @@ fn by_python(l: &Value, r: &Value) -> bool {
 }
 
 /// How deep collections inside collections are compared; one that holds itself goes past it.
-const COMPARE_DEPTH: usize = 1000;
+const COMPARE_DEPTH: usize = if cfg!(target_arch = "wasm32") {
+    200
+} else {
+    1000
+};
 
 fn number_of(v: &Value) -> Option<Value> {
     match v {
@@ -1353,7 +1357,7 @@ fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
             if a.block() == b.block() {
                 return Ok(true);
             }
-            if a.len() != b.len() {
+            if a.len() != b.len() || a.is_tuple() != b.is_tuple() {
                 return Ok(false);
             }
             match (a.view(), b.view()) {
@@ -1381,7 +1385,7 @@ fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
             if Arc::ptr_eq(a, b) {
                 return Ok(true);
             }
-            if a.len() != b.len() {
+            if a.len() != b.len() || a.is_set() != b.is_set() {
                 return Ok(false);
             }
             for (k, v) in a.iter() {
@@ -1437,7 +1441,28 @@ fn python_compare(op: &str, l: &Value, r: &Value, depth: usize) -> Result<bool, 
         "!=" => return python_equal(l, r, depth).map(|same| !same),
         _ => {}
     }
+    // Two sets: whether one lies in the other.
+    if let (Value::Map(a), Value::Map(b)) = (l, r) {
+        if a.is_set() && b.is_set() {
+            let within = |a: &crate::Dict, b: &crate::Dict| {
+                a.len() <= b.len() && a.iter().all(|(k, _)| b.contains_key(k))
+            };
+            return Ok(match op {
+                "<=" => within(a, b),
+                "<" => a.len() < b.len() && within(a, b),
+                ">=" => within(b, a),
+                _ => b.len() < a.len() && within(b, a),
+            });
+        }
+    }
     if let (Value::List(a), Value::List(b)) = (l, r) {
+        if a.is_tuple() != b.is_tuple() {
+            return Err(LangError::RuntimeError(format!(
+                "Cannot compare a {} and a {} with `{op}`",
+                crate::pyrt::kind_name(l),
+                crate::pyrt::kind_name(r)
+            )));
+        }
         for (x, y) in a.iter().zip(b.iter()) {
             if !python_equal(&x, &y, depth + 1)? {
                 return python_compare(op, &x, &y, depth + 1);

@@ -109,7 +109,7 @@ fn a_python_file_prints_what_python_prints() {
 fn without_the_line_nothing_changes() {
     let src = "print(7 / 2, -7 % 3, 3.0, 0 or 5, 'a\\n')\nprint([true, ()])\n";
     assert_eq!(out(src), ["3 -1 3 true a\\n", "[true, ()]"]);
-    assert_eq!(out(&python(src)), ["3.5 2 3.0 5 a\n", "[True, None]"]);
+    assert_eq!(out(&python(src)), ["3.5 2 3.0 5 a\n", "[True, ()]"]);
 }
 
 #[test]

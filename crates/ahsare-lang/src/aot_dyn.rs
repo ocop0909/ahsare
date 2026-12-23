@@ -93,6 +93,10 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::IS_FN, &[2]),
     (crate::pyrt::BAND_FN, &[2]),
     (crate::pyrt::BXOR_FN, &[2]),
+    (crate::pyrt::SET_FN, &[1]),
+    (crate::pyrt::TUPLE_FN, &[1]),
+    (crate::pyrt::WHAT_FN, &[1]),
+    (crate::pyrt::MARK_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
     (crate::pyrt::JSON_FN, &[1]),
 ];
@@ -2239,8 +2243,11 @@ impl<'p> Emitter<'p> {
                 self.line("ahs_print_end();");
                 Ok(TV::dynamic("ahs_unit()"))
             }
-            Expr::ListLit(items, _) => {
+            Expr::ListLit(items, line) => {
                 let l = self.owned(&format!("ahs_list_new({})", items.len()));
+                if crate::ast::is_tuple_line(*line) {
+                    self.line(&format!("{l}.u.l->tuple = 1;"));
+                }
                 for item in items {
                     let v = self.emit_expr(item)?;
                     self.line(&format!("ahs_list_push_move({l}, ahs_q_retain({v}));"));
