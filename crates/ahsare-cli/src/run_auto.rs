@@ -175,6 +175,9 @@ fn trace(engine: &str, how: &str) {
 pub fn cmd_run(file_path: &str, opts: RunOptions, engine: Engine) -> Result<()> {
     let bundle = load_for_run(file_path)?;
     crate::way_back::begin(file_path);
+    if let Some(of) = crate::way_back::asked() {
+        return crate::way_back::cmd_why(&bundle, of);
+    }
     let setting = native_setting();
     let engine = match engine {
         Engine::Auto if matches!(setting.as_str(), "0" | "off" | "no" | "false") => {

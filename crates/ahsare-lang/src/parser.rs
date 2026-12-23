@@ -4331,7 +4331,21 @@ impl<'a> Parser<'a> {
                     let start = if matches!(self.peek_kind(), TokenKind::Colon) {
                         None
                     } else {
-                        Some(self.parse_expr()?)
+                        let first = self.parse_expr()?;
+                        // `grid[x, y]`: the key is a tuple.
+                        if self.python && matches!(self.peek_kind(), TokenKind::Comma) {
+                            let mut parts = vec![first];
+                            while matches!(self.peek_kind(), TokenKind::Comma) {
+                                self.advance();
+                                if matches!(self.peek_kind(), TokenKind::RBracket) {
+                                    break;
+                                }
+                                parts.push(self.parse_expr()?);
+                            }
+                            Some(Expr::ListLit(parts, self.tuple_at(line)))
+                        } else {
+                            Some(first)
+                        }
                     };
                     if matches!(self.peek_kind(), TokenKind::Colon) {
                         // `xs[a:b]`, `xs[:b]`, `xs[a:]`: a slice, lowered to `.slice(a, b)`

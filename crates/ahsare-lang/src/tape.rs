@@ -372,6 +372,7 @@ pub(crate) fn around(
         Again,
         Given(Result<Value, LangError>),
     }
+    crate::why::outside(&text_of(op, args));
     if with(|t| t.is_none()) {
         return ask();
     }

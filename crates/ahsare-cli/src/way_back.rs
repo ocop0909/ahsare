@@ -12,9 +12,14 @@ const PLAIN: u8 = 0;
 const PLAN: u8 = 1;
 const ATOMIC: u8 = 2;
 const RESUME: u8 = 3;
+/// `ahsare why`: a plan whose answer is where a line came from.
+const WHY: u8 = 4;
 
 /// How the run of this process treats the disk.
 static WAY: AtomicU8 = AtomicU8::new(PLAIN);
+/// The text of the line `why` is asked about.
+static OF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static ALL: AtomicBool = AtomicBool::new(false);
 static COMMANDS: AtomicBool = AtomicBool::new(false);
 static JSON: AtomicBool = AtomicBool::new(false);
 /// The run `resume` was asked for by number; 0: the last one.
@@ -26,13 +31,18 @@ pub fn take_way(args: &mut Vec<String>) {
         Some("plan") => PLAN,
         Some("atomic") => ATOMIC,
         Some("resume") => RESUME,
+        Some("why") => WHY,
         _ => return,
     };
     WAY.store(way, Ordering::Relaxed);
     args.remove(1);
     while let Some(a) = args.get(1) {
         match a.as_str() {
-            "--commands" if way == PLAN => COMMANDS.store(true, Ordering::Relaxed),
+            "--of" if way == WHY && args.len() > 2 => {
+                let _ = OF.set(args.remove(2));
+            }
+            "--all" if way == WHY => ALL.store(true, Ordering::Relaxed),
+            "--commands" if way == PLAN || way == WHY => COMMANDS.store(true, Ordering::Relaxed),
             "--json" if way == PLAN => JSON.store(true, Ordering::Relaxed),
             n if way == RESUME && n.parse::<u64>().is_ok() => {
                 WHICH.store(n.parse().unwrap_or(0), Ordering::Relaxed)
@@ -43,13 +53,42 @@ pub fn take_way(args: &mut Vec<String>) {
     }
     match args.get(1).map(String::as_str) {
         None => {
-            let word = if way == RESUME { "resume" } else { "plan" };
+            let word = match way {
+                RESUME => "resume",
+                WHY => "why",
+                _ => "plan",
+            };
             eprintln!("Error: name the program: ahsare {word} <file>, ahsare {word} py - <<'EOF'");
             std::process::exit(1);
         }
         // A file whatever its name ends in; `-`, `-c` and `py` are read as always.
         Some("-" | "-c" | "py" | "run") => {}
         Some(_) => args.insert(1, "run".into()),
+    }
+}
+
+/// `ahsare why`: the line asked about, if one was named.
+pub fn asked() -> Option<Option<&'static str>> {
+    (WAY.load(Ordering::Relaxed) == WHY).then(|| OF.get().map(String::as_str))
+}
+
+/// `ahsare why <program>` (docs/DESIGN_V73.md). The program runs as a plan does: it touches
+/// no file.
+pub fn cmd_why(bundle: &ahsare_lang::SourceBundle, of: Option<&str>) -> Result<()> {
+    let (run, answer) = ahsare_lang::run_and_ask(&bundle.source, of, ALL.load(Ordering::Relaxed));
+    let _ = disk::finish(true, true);
+    if let Some(e) = &run.error {
+        eprintln!(
+            "{}\n",
+            bundle.format_repair(e, run.error_line, run.fault.as_ref())
+        );
+    }
+    match answer {
+        Ok(text) => {
+            print!("{text}");
+            Ok(())
+        }
+        Err(why) => Err(CliError::InvalidArgs(format!("why: {why}"))),
     }
 }
 
@@ -95,7 +134,7 @@ pub fn begin(program: &str) {
         }
         return;
     };
-    let mode = if way == PLAN {
+    let mode = if way == PLAN || way == WHY {
         Mode::Plan
     } else {
         Mode::Journal

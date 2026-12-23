@@ -148,7 +148,10 @@ pub(crate) fn told(
     #[cfg(not(target_arch = "wasm32"))]
     return crate::tape::around(crate::tape::Ask::Told, op, args, ask);
     #[cfg(target_arch = "wasm32")]
-    ask()
+    {
+        let _ = (op, args);
+        ask()
+    }
 }
 
 fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
