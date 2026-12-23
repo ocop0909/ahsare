@@ -5948,7 +5948,7 @@ AHS_FN AV ahs_index(AV t, AV i) {
 AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
     size_t pos;
     if (slot->tag == AT_LIST) {
-        pos = ahs_resolve_index(i, slot->u.l->len, "List");
+        pos = ahs_resolve_index(i, slot->u.l->len, insert && ahs_py_order ? "List assignment" : "List");
         ahs_own(slot);
         return &slot->u.l->items[pos];
     }
@@ -11158,7 +11158,7 @@ AHS_FN AV ahs_mm_push(AV *slot, AV x) {
 
 AHS_FN AV ahs_mm_pop(AV *slot) {
     AList *l = ahs_mut_list(slot, "pop");
-    if (!l->len) ahs_fail("`.pop()` from an empty list");
+    if (!l->len) ahs_fail(ahs_py_order ? "IndexError: pop from empty list" : "`.pop()` from an empty list");
     return l->items[--l->len];
 }
 
@@ -11174,6 +11174,11 @@ AHS_FN AV ahs_mm_pop_at(AV *slot, AV i) {
         return out;
     }
     l = ahs_mut_list(slot, "pop");
+    if (ahs_py_order && i.tag == AT_INT) {
+        long long at = i.u.i < 0 ? i.u.i + (long long)l->len : i.u.i;
+        if (at < 0 || at >= (long long)l->len)
+            ahs_fail(l->len ? "IndexError: pop index out of range" : "IndexError: pop from empty list");
+    }
     size_t pos = ahs_resolve_index(i, l->len, "List");
     AV out = l->items[pos];
     if (pos == 0) {

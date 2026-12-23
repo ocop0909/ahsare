@@ -532,3 +532,13 @@ fn __py_rangeshown(a, b, s):
     if s == 1:
         return text + ")"
     return text + ", " + __py_str(s) + ")"
+
+fn __py_del(c, k):
+    if type(c) == "Map":
+        c.remove(k)
+    else:
+        if type(k) == "Int":
+            n = len(c)
+            if k >= n or k < -n:
+                raise "IndexError: list assignment index out of range"
+        c.pop(k)

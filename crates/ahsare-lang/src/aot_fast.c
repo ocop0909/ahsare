@@ -788,6 +788,73 @@ AHS_FN AV ahs_f___py_fill(AV xs, AV ys) {
     return ahs_unit();
 }
 AHS_FN AV ahs_f___py_band(AV a, AV b) { return ahs_py_bits('&', a, b); }
+/* A bound of `xs[a:b] = ys`, clamped to the list as Python clamps it. */
+static int64_t ahs_set_bound(AV v, int64_t open, int64_t len) {
+    if (v.tag == AT_UNIT) return open;
+    if (v.tag != AT_INT) ahs_fail("A slice bound must be an Int, found %s", ahs_type_name(v));
+    if (v.u.i < 0) return v.u.i + len < 0 ? 0 : v.u.i + len;
+    return v.u.i < len ? v.u.i : len;
+}
+/* `xs[a:b] = ys`: the list with that part replaced (`set_slice` in pyrt.rs). */
+AHS_FN AV ahs_f___py_setslice(AV xs, AV a, AV b, AV ys) {
+    int64_t len, s, e, k;
+    AV news, out;
+    if (xs.tag != AT_LIST) ahs_fail("Only a list takes `xs[a:b] = ..`, found %s", ahs_type_name(xs));
+    len = (int64_t)xs.u.l->len;
+    s = ahs_set_bound(a, 0, len);
+    e = ahs_set_bound(b, len, len);
+    if (e < s) e = s;
+    news = ahs_iter(ys);
+    out = ahs_list_new((size_t)(len - (e - s)) + news.u.l->len);
+    for (k = 0; k < s; k++) ahs_list_push_move(out, ahs_retain(xs.u.l->items[k]));
+    for (k = 0; k < (int64_t)news.u.l->len; k++) ahs_list_push_move(out, ahs_retain(news.u.l->items[k]));
+    for (k = e; k < len; k++) ahs_list_push_move(out, ahs_retain(xs.u.l->items[k]));
+    ahs_release(news);
+    return out;
+}
+/* `xs[a:b:step] = ys`: the places Python's slice takes, each given the next element. */
+AHS_FN AV ahs_f___py_setstep(AV xs, AV a, AV b, AV step, AV ys) {
+    int64_t st, len, s, e, i, n = 0, k;
+    AV news, out;
+    if (step.tag == AT_UNIT) st = 1;
+    else if (step.tag != AT_INT) ahs_fail("A slice step must be an Int, found %s", ahs_type_name(step));
+    else st = step.u.i;
+    if (st == 0) ahs_fail("A slice step cannot be 0");
+    if (st == 1) return ahs_f___py_setslice(xs, a, b, ys);
+    if (xs.tag != AT_LIST) ahs_fail("Only a list takes `xs[a:b:step] = ..`, found %s", ahs_type_name(xs));
+    len = (int64_t)xs.u.l->len;
+    if (st > 0) {
+        s = a.tag == AT_UNIT ? 0 : ahs_set_bound(a, 0, len);
+        e = b.tag == AT_UNIT ? len : ahs_set_bound(b, len, len);
+    } else {
+        int64_t v;
+        if (a.tag == AT_UNIT) s = len - 1;
+        else {
+            if (a.tag != AT_INT) ahs_fail("A slice bound must be an Int, found %s", ahs_type_name(a));
+            v = a.u.i < 0 ? a.u.i + len : a.u.i;
+            s = v < -1 ? -1 : (v > len - 1 ? len - 1 : v);
+        }
+        if (b.tag == AT_UNIT) e = -1;
+        else {
+            if (b.tag != AT_INT) ahs_fail("A slice bound must be an Int, found %s", ahs_type_name(b));
+            v = b.u.i < 0 ? b.u.i + len : b.u.i;
+            e = v < -1 ? -1 : (v > len - 1 ? len - 1 : v);
+        }
+    }
+    for (i = s; (st > 0 && i < e) || (st < 0 && i > e); i += st) n++;
+    news = ahs_iter(ys);
+    if ((int64_t)news.u.l->len != n)
+        ahs_fail("attempt to assign sequence of size %zu to extended slice of size %lld",
+                 news.u.l->len, (long long)n);
+    out = ahs_list_new((size_t)len);
+    for (k = 0; k < len; k++) ahs_list_push_move(out, ahs_retain(xs.u.l->items[k]));
+    for (i = s, k = 0; k < n; i += st, k++) {
+        ahs_release(out.u.l->items[i]);
+        out.u.l->items[i] = ahs_retain(news.u.l->items[k]);
+    }
+    ahs_release(news);
+    return out;
+}
 /* What a generator that never ends was asked for (`GENB_FN` in pyrt.rs): taken once. */
 static int64_t ahs_gen_budget = 0;
 AHS_FN AV ahs_f___py_genb(void) {

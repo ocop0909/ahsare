@@ -754,6 +754,16 @@ fn str_arg<'a>(what: &str, v: &'a Value) -> Result<&'a str, LangError> {
     }
 }
 
+/// Python's words for `xs.pop(i)` that has nothing at `i`.
+#[cold]
+fn python_pop_failed(len: usize) -> &'static str {
+    if len == 0 {
+        "IndexError: pop from empty list"
+    } else {
+        "IndexError: pop index out of range"
+    }
+}
+
 /// Resolves a possibly negative (Python-style, `-1` is the last element) index.
 pub(crate) fn resolve_index(i: i64, len: usize, what: &str) -> Result<usize, LangError> {
     let len_i = len as i64;
@@ -2780,14 +2790,22 @@ pub(crate) fn mutate_list(
                     type_name(&args[0])
                 )));
             };
+            if crate::dict::python_rules_running() && resolve_index(*i, items.len(), "").is_err()
+            {
+                return Err(err(python_pop_failed(items.len())));
+            }
             let pos = resolve_index(*i, items.len(), "List")?;
             Ok(items.remove(pos))
         }
         "pop" => {
             expect_arity(what, &args, 0)?;
-            items
-                .pop()
-                .ok_or_else(|| err("`.pop()` from an empty list"))
+            items.pop().ok_or_else(|| {
+                if crate::dict::python_rules_running() {
+                    err(python_pop_failed(0))
+                } else {
+                    err("`.pop()` from an empty list")
+                }
+            })
         }
         "insert" => {
             // `xs.insert(i, v)`: `v` goes before position `i`. Like a slice bound, `i` counts

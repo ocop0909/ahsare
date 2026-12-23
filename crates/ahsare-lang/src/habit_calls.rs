@@ -408,6 +408,8 @@ fn __py_message(err, table):
             return "'" + two[1].replace("`", "") + "' not supported between instances of '" + __py_kind_word(kinds[0]) + "' and '" + __py_kind_word(kinds[1]) + "'"
     if t.starts_with("List index ") and t.contains("out of bounds"):
         return "list index out of range"
+    if t.starts_with("List assignment index ") and t.contains("out of bounds"):
+        return "list assignment index out of range"
     if t.starts_with("Cannot convert \"") and t.ends_with("\" to Int"):
         return "invalid literal for int() with base 10: '" + t[16..t.len - 8] + "'"
     if t.starts_with("Cannot convert \"") and t.ends_with("\" to Float"):

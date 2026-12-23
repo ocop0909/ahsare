@@ -356,6 +356,11 @@ fn note_line(line: usize) {
     LAST_LINE.with(|l| l.set(line));
 }
 
+thread_local! {
+    /// The program being checked was read by Python's rules: `d.pop(k)` of a map is fine.
+    static PYTHON_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Source line of the declaration or statement the most recent [`check_program`] call on this
 /// thread examined last (0 if none).
 pub(crate) fn last_checked_line() -> usize {
@@ -365,6 +370,7 @@ pub(crate) fn last_checked_line() -> usize {
 /// Validates symbols, capabilities, dimensional algebra, and secret non-leakage.
 pub fn check_program(program: &Program) -> Result<(), LangError> {
     note_line(0);
+    PYTHON_CHECK.with(|p| p.set(crate::effects::reads_as_python(program)));
     let mut model_names: HashSet<String> = HashSet::new();
     for m in &program.models {
         note_line(m.line);
@@ -1541,6 +1547,9 @@ impl<'a> Checker<'a> {
                         ));
                     }
                     Ok(StaticType::Bool)
+                }
+                "pop" if arg_tys.len() == 1 && PYTHON_CHECK.with(|p| p.get()) => {
+                    Ok(StaticType::Unknown)
                 }
                 _ => Err(LangError::RuntimeError(format!(
                     "Map has no method `.{method}()`"
