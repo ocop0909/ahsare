@@ -140,7 +140,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, LangError> {
         use crate::tape::Ask;
         let kind = match op {
             "listdir" | "split_dir" | "exists" | "isfile" | "isdir" | "islink" | "stat"
-            | "read" | "read_b" | "digest" => Ask::Look,
+            | "lstat" | "readlink" | "read" | "read_b" | "digest" => Ask::Look,
             "run" => Ask::Command,
             "chdir" => Ask::Stand,
             "mark" | "release" | "rollback" | "mkdtemp" | "mkstemp" => {
@@ -186,6 +186,11 @@ pub(crate) fn told(
 
 fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
     match op {
+        // `__file__`: the program, as a whole path.
+        "program" => match crate::pyrt::program_path() {
+            Some(p) => Ok(string(p)),
+            None => Err(err("NameError: name '__file__' is not defined")),
+        },
         "digest" => digest(
             text(args, 0, "hashlib")?,
             &only_bytes(args, 1, "hashlib", "Strings must be encoded before hashing")?,
@@ -615,6 +620,11 @@ fn duplicate(v: &Value) -> Value {
         Value::Model(r) => Value::Model(r.duplicate()),
         other => other.clone(),
     }
+}
+
+/// A copy of `v` that shares nothing with it.
+pub(crate) fn fresh(v: &Value) -> Value {
+    duplicate_deep(v, &mut Default::default())
 }
 
 /// `copy.deepcopy(v)`: every collection inside is copied once, however many names it has,
@@ -1445,6 +1455,10 @@ mod outside {
         Ok(out)
     }
 
+    fn name_len(p: &Path) -> i64 {
+        p.as_os_str().len() as i64
+    }
+
     pub(super) fn call(op: &str, args: &[Value]) -> Result<Value, LangError> {
         let path = || text(args, 0, op);
         let done = |r: std::io::Result<()>, p: &str| match r {
@@ -1480,6 +1494,31 @@ mod outside {
                     Value::Float(mtime),
                     Value::Int(i64::from(mode)),
                 ]))
+            }
+            // Of a link itself, not of what it leads to.
+            "lstat" => {
+                let p = path()?;
+                if !disk::is_link(Path::new(p)) {
+                    return call("stat", args);
+                }
+                let to = disk::link_target(Path::new(p)).map_err(|e| os_error(&e, p))?;
+                let mtime = std::fs::symlink_metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0.0, |d| d.as_secs_f64());
+                Ok(Value::list(vec![
+                    Value::Int(name_len(&to)),
+                    Value::Float(mtime),
+                    Value::Int(0o120_777),
+                ]))
+            }
+            "readlink" => {
+                let p = path()?;
+                match disk::link_target(Path::new(p)) {
+                    Ok(to) => Ok(name(&to)),
+                    Err(e) => Err(os_error(&e, p)),
+                }
             }
             "chmod" => {
                 let mode = int(args, 1, "os.chmod")? as u32;

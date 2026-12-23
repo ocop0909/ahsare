@@ -41,7 +41,15 @@ fn __py_copy(x):
         return m
     return [v for v in x]
 
+fn __py_dget(m, k):
+    new = __py_ddnew(m, k)
+    if new.len > 0:
+        m[k] = new[0]
+    return m[k]
+
 fn __py_update(m, other):
+    if __py_what(m) == "Counter":
+        return __py_counter_update(m, other)
     if __py_what(m) == "set":
         for v in __py_list(other):
             m[v] = true

@@ -350,6 +350,7 @@ impl AhsareInterpreter {
         self.install_program(program);
         let code = self.code.clone();
         let mut stack = self.begin();
+        crate::run::began();
         let res = self.start_in(&code, &mut stack);
         self.stack = stack;
         res
@@ -972,6 +973,16 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
             let key = extract_map_key(index)?;
             match map.get(&key) {
                 Some(v) => Ok(v.clone()),
+                None if map.made().is_some() => match map.made() {
+                    Some(Value::List(_) | Value::Map(_) | Value::Model(_)) => {
+                        Err(LangError::RuntimeError(
+                            "a key is read from a defaultdict that a call has just given, and \
+                             is not there: give the dict a name first, then read `name[key]`"
+                                .into(),
+                        ))
+                    }
+                    made => Ok(made.unwrap_or(Value::Unit)),
+                },
                 // `m[1]`, `m["name"]` of a match of `re` is its group.
                 None => crate::pyre::group_at(map, &crate::map_keys::value_of(&key))
                     .unwrap_or_else(|| {

@@ -22,7 +22,7 @@ pub(crate) fn hint(err: &LangError) -> Option<&'static str> {
 }
 
 /// Adds the hint for a syntax error to its message. `tokens` are the tokens of the program.
-pub(crate) fn explain_parse_error(err: LangError, tokens: &[Token]) -> LangError {
+pub(crate) fn explain_parse_error(err: LangError, tokens: &[Token], python: bool) -> LangError {
     let LangError::ParseError { line, msg } = err else {
         return err;
     };
@@ -32,11 +32,46 @@ pub(crate) fn explain_parse_error(err: LangError, tokens: &[Token]) -> LangError
         .map(|t| &t.kind)
         .filter(|k| !matches!(k, TokenKind::Indent | TokenKind::Dedent))
         .collect();
+    if python {
+        let msg = match missing_module(&on_line) {
+            Some(module) => format!("Ahsare has no module `{module}`. {PYTHON_GOES_ON}"),
+            None => format!("{msg}. {PYTHON_GOES_ON}"),
+        };
+        return LangError::ParseError { line, msg };
+    }
     let msg = match parse_hint(&msg, &on_line) {
         Some(h) => format!("{msg}. {h}"),
         None => msg,
     };
     LangError::ParseError { line, msg }
+}
+
+/// What follows an error in a program read by Python's rules. The spellings below are the
+/// other language's: to a Python program they are wrong, and whoever reads them goes on to
+/// read a guide they have no use for.
+const PYTHON_GOES_ON: &str =
+    "Write this part another way; the rest of the file stays plain Python (no guide to read)";
+
+/// [`PYTHON_GOES_ON`] for a name nothing stands behind.
+pub(crate) const PYTHON_NAME: &str = "it is given no value here, or it is a part of Python that Ahsare lacks: write this line another way; the rest of the file stays plain Python (no guide to read)";
+
+/// The module of an `import` the parser could not read.
+fn missing_module(ks: &[&TokenKind]) -> Option<String> {
+    let word = |i: usize| match ks.get(i) {
+        Some(TokenKind::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    if !matches!(word(0), Some("import" | "from")) {
+        return None;
+    }
+    let mut out = word(1)?.to_string();
+    let mut i = 2;
+    while let (Some(TokenKind::Dot), Some(next)) = (ks.get(i), word(i + 1)) {
+        out.push('.');
+        out.push_str(next);
+        i += 2;
+    }
+    Some(out)
 }
 
 fn parse_hint(msg: &str, ks: &[&TokenKind]) -> Option<&'static str> {

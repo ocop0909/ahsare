@@ -20,6 +20,9 @@ import tempfile
 import time
 from pathlib import Path
 
+# What Ahsare lacks must show as an error here, not be run by Python for it.
+os.environ["AHSARE_PYTHON"] = "0"
+
 FILES = ["a.txt", "b.txt", "c.txt", "d/e.txt", "d/f.txt"]
 
 

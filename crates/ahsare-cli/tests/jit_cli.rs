@@ -232,7 +232,7 @@ fn flag_position_and_usage_errors() {
     assert_eq!(extra.stdout, before.stdout);
     let unknown = ahsare(&["run", file, "--nope"]);
     assert_eq!(unknown.status.code(), Some(1));
-    let help = ahsare(&["help"]);
+    let help = ahsare(&["help", "all"]);
     let text = String::from_utf8_lossy(&help.stdout);
     assert!(
         text.contains("ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>"),

@@ -599,6 +599,11 @@ fn outside_name(tokens: &[Token], at: usize) -> Option<(usize, &'static str, boo
     Some((3, name, value))
 }
 
+/// Whether the dotted name at `at` is one this file reads.
+pub(crate) fn reads_name(tokens: &[Token], at: usize) -> bool {
+    outside_name(tokens, at).is_some()
+}
+
 fn is_error_type(name: &str) -> bool {
     name == "Exception"
         || name == "KeyboardInterrupt"

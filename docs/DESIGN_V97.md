@@ -1,48 +1,53 @@
-# Ahsare 0.4: Python's format language and text methods with Python's rules
+# V97: a Python program needs no guide
 
-> **Türkçe özet:** `.py` dosyalarında `format(x, spec)` ve `f"{x:spec}"` artık Python'un kurallarıyla çalışıyor, yanlış biçimler de Python'un hatasını veriyor.
-> - `format(True, "5")` `'    1'`, `format(True, ".2f")` `'1.00'`, `format(-42, "<08")` `'-4200000'`, `format("ab", "08")` `'ab000000'`, `format(0.0, ".1")` `'0e+00'`, `z` bayrağı (`format(-0.0001, "z.2f")` `'0.00'`) Python'daki gibi.
-> - `{n:,x}`, `{c:+c}`, `{"a":=5}`, `{None:5}` gibi Python'un reddettiği biçimler artık aynı hata türü ve metniyle duruyor.
-> - 56.000 rastgele biçimde Python'dan farklı satır 12.136'dan 0'a indi; derlenmiş programlar da aynı (64 biti aşan sayılar hariç, bilinen sınır).
-> - Yolda: `for f in ["%g", "%.1f"]: print(f % x)` artık çalışıyor.
-> - Metin yöntemleri: 28.000 rastgele çağrıda Python'dan farklı sonuç 201'den 0'a indi (`split("")` ve `partition("")` Python'un hatasını veriyor, `replace("", "-")` `'-a-b-c-'`, `"ΣΑΣ".title()` `'Σας'`, `count(x, başlangıç, bitiş)`, `expandtabs(0)`, derlenmiş programda `startswith(("a", "b"))`).
+> **Türkçe özet**
+>
+> - Altı işlik deneyde ajana yalnızca "Python yaz, `ahsare` ile çalıştır" dendi. Bütün işler doğru bitti, ama Python'dan pahalıya: tek bir eksik özellik ajanı 12-25 KB yardım ve 16 KB kılavuz okumaya gönderiyordu.
+> - Ajanların takıldığı eksikler kapandı: her yerde çalışan `defaultdict` ve `Counter`, `subprocess.run(.., stdout=dosya)`, `os.readlink`, `os.path.lexists`, `os.scandir`, `filecmp`, `stat`, `__file__`, `with suppress(..)`, `ThreadPoolExecutor`.
+> - **Sessiz hata düzeldi:** `if k in d and d[k]` anahtarı `defaultdict`'e, okunmadığı hâlde ekliyordu.
+> - `ahsare --help` 12,5 KB yerine yaklaşık 1 KB; tamamı `ahsare help all`. Python dosyasındaki hatalar artık Ahsare'nin kendi yazımını öğretmiyor.
 
-Not released yet: in `main` after 0.4.0-alpha.11.
+## What was measured
 
-## Why
+Six jobs (bench/agent), three times each, one model, all 54 answers right:
 
-A random sweep of 56,000 formats (every fill, alignment, sign, `z`, `#`, `0`, width, separator, places and kind, on Ints, Floats, Bools, texts, `None`, lists and numbers past 64 bits, by `format()` and in f-strings) printed something other than Python in 12,136 lines: `True` with a width or a Float kind, `0` before the width with an alignment, a text's `0`, zero in the general format, `c` aligned left, the `z` flag, and two dozen errors Python gives that Ahsare did not (or gave with other words).
+| told | turns | tokens written | tokens read | cost |
+|---|---|---|---|---|
+| Python | 4.5 | 2,102 | 113,305 | $0.103 |
+| Ahsare with its skill page | 5.2 | 2,460 | 165,511 | $0.153 |
+| "write Python, run it with `ahsare`" | 7.3 | 3,446 | 237,797 | $0.161 |
 
-## What
+Without the page, four of the six jobs cost 4% to 15% more than with Python, and two cost
+about twice as much. In those two the program met something Ahsare lacks, and the agent then
+read `--help`, the guide and the skill pages: 25 to 60 KB that stay in its context to the end.
+So the price is in what is read after an error, not in the error.
 
-- The spec is read as CPython reads it: `[[fill]align][sign][z][#][0][width][grouping][.places][kind]`. `0` is the fill when none is written, and with no alignment a number's zeros go after its sign (a text's after the text). Any one character is a kind; whether the value takes it is asked afterwards.
-- `format` in pyfmt.rs checks in Python's order: a spec for `None`, a list, a tuple or a set (`TypeError: unsupported format string passed to NoneType.__format__`), both `,` and `_`, a separator the kind does not take (`Cannot specify ',' with 'x'.`), then by the value's kind: an unknown kind, places, `z`, and a sign or `#` with `c` for whole numbers; an unknown kind, a sign, a space, `z`, `#` and `=` for texts. `True` and `False` with a spec are `1` and `0`, also with a Float kind. An invalid spec names the value's kind, as Python 3.13 does.
-- The general format writes zero as it writes any other number (exponent 0): `{0.0:.1}` is `0e+00`, `{0.0:#.1}` `0.e+00`.
-- `z`: a Float that rounds to zero is written without its minus.
-- Under Python's rules the language's own `{x:.2f}` formats go to the same code (`format_value` in stdlib.rs, `ahs_f_fmt` in the C runtime), so every format of a Python file follows one set of rules. Ahsare's own programs are unchanged.
-- The C runtime (`py_spec_read`, `py_fmt_check`, `py_fmt_general`) follows the same rules, so a built program refuses and writes what the interpreter does.
-- habit_py.rs: a loop over written-out texts gives its name only texts, so `f % x` in `for f in ["%g", "%.1f"]` formats instead of taking a remainder.
+## What changed
 
-- A Float in a `%` format is written straight into the text being made (`number_into`), not into a string of its own first: `bench/pyspeed/percent.py` 114 → 108 ms (Python 135).
+- **`defaultdict` and `Counter` anywhere.** They were known by the name they were given
+  (`d = defaultdict(list)`), and lost their default in `a, b = defaultdict(int), {}`, in a
+  function's parameter, in a list, out of a `return`. A map that goes elsewhere now carries
+  its default with it. A map that stays under its name is read as before and builds natively;
+  a program whose maps carry their default runs in the interpreter.
+- **A silent fault.** `if k in d and d[k]:` put `k` into the map before the line ran. A read
+  that may not be reached now puts its default in where it stands, or not at all.
+- **The names agents reached for:** `stdout=` and `stderr=` a file, `stdin=` a file,
+  `os.readlink`, `os.lstat`, `os.scandir`, `os.path.lexists`, `os.path.samefile`,
+  `filecmp.cmp`, `stat.S_ISREG` and its kin, `html.escape`, `__file__`,
+  `contextlib.suppress`, `concurrent.futures.ThreadPoolExecutor` (its jobs run one after
+  another, so the answers are the same and the time is not shorter).
+- **Two faults the test programs met**, both older: `s.add(1, 2)` called the program's own
+  function `add` instead of the method when both exist, and `e.name` was read as a part of an
+  error in the whole program once one handler said `except .. as e`.
+- **`Counter`s are added, taken from each other, and joined by their counts.** `a + b` and
+  `a & b` stopped with an error, and `a | b` was a silent fault: it took the counts of `b`
+  instead of the larger ones.
+- **Errors.** A name `os` has in Python and not here is named with what is there. An error in
+  a Python program no longer teaches the spelling of Ahsare's own language.
+- **`ahsare --help`** is about 1 KB, and says that a Python program needs no guide. The whole
+  list is `ahsare help all`.
 
-## Text methods
+## Not the same as in Python
 
-A second sweep, 28,000 random calls of text methods (`split`, `rsplit`, `partition`, `replace`, `title`, `swapcase`, `count`, `find`, `expandtabs`, `startswith` and forty more, on plain, accented, Greek and empty texts), found 201 lines unlike Python, now none:
-
-- `split("")`, `rsplit("", n)`, `partition("")` and `rpartition("")` stop with Python's `ValueError: empty separator` (Ahsare's own `split("")` still splits at white space).
-- `replace("", to[, count])` puts `to` before every character and at the end, as Python does.
-- `title` and `swapcase` write a capital sigma at the end of a word as `ς`.
-- `text.count(part, start[, end])` counts in that slice; before, the reader refused the program.
-- `expandtabs(0)` takes the tabs out instead of dividing by zero.
-- Built programs take a tuple in `startswith` and `endswith`, as the interpreter does.
-
-## Checked
-
-- The 56,000 random formats and 28,000 random text-method calls: the interpreter prints what Python prints in every line. Built, 3,200 of the calls print it too, and 4,800 of the formats, apart from the lines with a number past 64 bits, which built programs do not hold (`ahsare run` then reruns the interpreter).
-- The crate's tests, with `v95_tests.rs` (interpreter against Python, built program against the interpreter); two expectations of `v76_tests.rs` and `v82_tests.rs` now hold Python's own error texts.
-- Every bench, habit and everyday `.py` program prints what it printed before; no interpreter timing moved beyond noise.
-
-## Limits
-
-- `format(float("inf"), "x")` still writes `inf` where Python refuses the kind.
-- `f % 2.5` with `f` a text held by a name the reader cannot tell is a text (a function's parameter, say) and a written-out number on the right is still taken as a remainder.
+- `print(d)` of a `defaultdict` shows a plain dict.
+- `defaultdict(lambda: len(ids))` that leaves its name has no default: an error of the line.

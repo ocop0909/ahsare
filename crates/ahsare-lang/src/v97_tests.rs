@@ -1,77 +1,79 @@
-//! Tests for docs/DESIGN_V97.md: Python's format language and text methods with Python's
-//! rules and errors, in the interpreter and in built programs.
+//! What stopped an agent that was told nothing about Ahsare but "run your Python with it"
+//! (docs/DESIGN_V97.md).
 
-use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};
-
-fn python(src: &str) -> String {
-    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
+fn python(src: &str) -> Vec<String> {
+    let run = crate::run_source(&format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE));
+    assert!(run.error.is_none(), "{src}\n{:?}", run.error);
+    run.stdout
 }
 
-const SRC: &str = "cases = [(True, \"5\"), (True, \"\"), (True, \".2f\"), (-42, \"<08\"), (\"ab\", \"08\"), (0.0, \".1\"), (-0.0001, \"z.2f\"), (65, \"5c\"), (1, \",x\"), (1, \"+c\"), (\"a\", \"+\"), (\"a\", \" \"), (\"a\", \"=\"), (None, \"5\"), ([1], \">8\"), (1, \",_\"), (1, \"z\"), (1.5, \"#z\"), (1, \".2zd\")]\nfor v, s in cases:\n    try:\n        print(repr(format(v, s)))\n    except Exception as e:\n        print(type(e).__name__, e)\nfor f in [\"%g\", \"%.1f\"]:\n    print(f % 2.5)\n";
+/// The answers beside the program are CPython's.
+#[test]
+fn a_defaultdict_keeps_its_default_wherever_it_goes() {
+    let wanted: Vec<&str> = include_str!("default_maps.out").lines().collect();
+    let got = python(include_str!("default_maps.py")).join("\n");
+    let got: Vec<&str> = got.lines().collect();
+    for (k, line) in wanted.iter().enumerate() {
+        assert_eq!(got.get(k), Some(line), "line {}", k + 1);
+    }
+    assert_eq!(got.len(), wanted.len());
+}
 
 #[test]
-fn formats_answer_and_refuse_as_python() {
-    let out = crate::run_source(&python(SRC)).stdout;
+fn a_key_is_put_in_only_when_it_is_read() {
+    let src = "from collections import defaultdict\ng = defaultdict(list)\nif 'a' in g and g['a']:\n    print('no')\nx = g['b'] if 'b' in g else 0\nprint(len(g), x)\nif g['c'] or g['d']:\n    print('no')\nprint(sorted(g))\n";
+    assert_eq!(python(src), ["0 0", "['c', 'd']"]);
+}
+
+#[test]
+fn an_error_in_a_python_program_speaks_of_python() {
+    let shown = |src: &str| {
+        let src = format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE);
+        let run = crate::run_source(&src);
+        run.error.expect("an error")
+    };
+    let import = format!("{:?}", shown("import nowhere\nprint(1)\n"));
+    assert!(
+        import.contains("Ahsare has no module `nowhere`"),
+        "{import}"
+    );
+    let missing = format!("{:?}", shown("import os\nprint(os.setxattr('a'))\n"));
+    assert!(
+        missing.contains("`os.setxattr` is not in Ahsare's library; `os` has: "),
+        "{missing}"
+    );
+}
+
+#[test]
+fn a_method_is_never_the_function_of_its_name() {
+    let src = "def add(m, k):\n    m.append(k)\nclass S:\n    def __init__(self):\n        self.n = []\n    def add(self, k, v):\n        self.n.append((k, v))\nmany = {'a': S()}\nmany['a'].add('k', 1)\ns = S()\ns.add(1, 2)\nadd(s.n, 3)\nprint(many['a'].n, s.n)\n";
+    assert_eq!(python(src), ["[('k', 1)] [(1, 2), 3]"]);
+}
+
+#[test]
+fn the_name_of_an_error_is_its_own_only_in_its_handler() {
+    let src = "class P:\n    def __init__(self, name):\n        self.name = name\ndef f():\n    try:\n        int('x')\n    except Exception as e:\n        return [type(e).__name__, e.args, [e.name for e in [P('q')]]]\nprint(f())\nfor e in [P('a')]:\n    print(e.name)\nprint([e.name for e in [P('b')]])\ntry:\n    raise ValueError('one', 2)\nexcept ValueError as e:\n    print(e.args, [str(e) for _ in range(1)])\n";
     assert_eq!(
-        out,
+        python(src),
         [
-            "'    1'",
-            "'True'",
-            "'1.00'",
-            "'-4200000'",
-            "'ab000000'",
-            "'0e+00'",
-            "'0.00'",
-            "'    A'",
-            "ValueError Cannot specify ',' with 'x'.",
-            "ValueError Sign not allowed with integer format specifier 'c'",
-            "ValueError Sign not allowed in string format specifier",
-            "ValueError Space not allowed in string format specifier",
-            "ValueError '=' alignment not allowed in string format specifier",
-            "TypeError unsupported format string passed to NoneType.__format__",
-            "TypeError unsupported format string passed to list.__format__",
-            "ValueError Cannot specify both ',' and '_'.",
-            "ValueError Negative zero coercion (z) not allowed in integer format specifier",
-            "ValueError Unknown format code 'z' for object of type 'float'",
-            "ValueError Invalid format specifier '.2zd' for object of type 'int'",
-            "2.5",
-            "2.5",
+            "['ValueError', (\"invalid literal for int() with base 10: 'x'\",), ['q']]",
+            "a",
+            "['b']",
+            "('one', 2) [\"('one', 2)\"]",
         ]
     );
 }
 
 #[test]
-fn built_programs_format_as_the_interpreter_does() {
-    if native_toolchain_ready() {
-        assert_same_run(&python(SRC));
-    }
-}
-
-const TEXTS: &str = "try:\n    print(repr(\"abc\".split(\"\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"a b\".rsplit(\"\", 1)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".partition(\"\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".rpartition(\"\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".replace(\"\", \"-\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".replace(\"\", \"-\", 2)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"ΣΑΣ\".title()))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"ΣΑΣ ΣΑ\".swapcase()))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abcabc\".count(\"b\", 2)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abcabc\".count(\"\", 1, -1)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".count(\"a\", 5)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"x\\ty\".expandtabs(0)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"name.py\".startswith((\"a\", \"n\"))))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"name.py\".endswith((\".rs\", \".py\"))))\nexcept Exception as e:\n    print(type(e).__name__, e)\n";
-
-#[test]
-fn text_methods_answer_and_refuse_as_python() {
-    let out = crate::run_source(&python(TEXTS)).stdout;
+fn counters_are_added_and_compared_by_their_counts() {
+    let src = "from collections import Counter\na = Counter(\"aab\")\nb = Counter(\"bcc\")\nprint(a + b, a - b, b - a)\nprint(sorted((a | b).items()), sorted((a & b).items()))\na += b\na -= Counter(\"a\")\nprint(a, a[\"none\"])\ndef total(xs):\n    t = Counter()\n    for x in xs:\n        t += Counter(x)\n    return t\nprint(total([\"ab\", \"bc\", \"bb\"]).most_common())\n";
     assert_eq!(
-        out,
+        python(src),
         [
-            "ValueError empty separator",
-            "ValueError empty separator",
-            "ValueError empty separator",
-            "ValueError empty separator",
-            "'-a-b-c-'",
-            "'-a-bc'",
-            "'Σας'",
-            "'σας σα'",
-            "1",
-            "5",
-            "0",
-            "'xy'",
-            "True",
-            "True",
+            "Counter({'a': 2, 'b': 2, 'c': 2}) Counter({'a': 2}) Counter({'c': 2})",
+            "[('a', 2), ('b', 1), ('c', 2)] [('b', 1)]",
+            "Counter({'b': 2, 'c': 2, 'a': 1}) 0",
+            "[('b', 4), ('a', 1), ('c', 1)]",
         ]
     );
-    if native_toolchain_ready() {
-        assert_same_run(&python(TEXTS));
-    }
 }

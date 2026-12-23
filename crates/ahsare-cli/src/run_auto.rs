@@ -173,7 +173,17 @@ fn trace(engine: &str, how: &str) {
 
 /// `ahsare run <file>`.
 pub fn cmd_run(file_path: &str, opts: RunOptions, engine: Engine) -> Result<()> {
-    let bundle = load_for_run(file_path)?;
+    if engine == Engine::Auto && !crate::way_back::active() {
+        crate::hand_over::allow(file_path);
+    }
+    let bundle = load_for_run(file_path).inspect_err(|e| {
+        if let crate::commands::CliError::Diagnostic(text) = e {
+            let told = text.lines().next().unwrap_or("");
+            let told = told.strip_prefix("error: ").unwrap_or(told);
+            let source = crate::commands::source_text(file_path);
+            crate::hand_over::consider(told, None, false, &source);
+        }
+    })?;
     crate::way_back::begin(file_path);
     if let Some(of) = crate::way_back::asked() {
         return crate::way_back::cmd_why(&bundle, of);
@@ -688,6 +698,11 @@ fn built_command(program: &Path, opts: RunOptions, stdin: bool) -> Command {
 }
 
 /// Gives a built program started with a piped standard input the copy read ahead.
+/// What was read of standard input for the engines to share.
+pub(crate) fn stdin_copy() -> Option<Vec<u8>> {
+    STDIN_COPY.get().map(|bytes| bytes.to_vec())
+}
+
 fn feed_stdin(child: &mut Child) {
     if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), STDIN_COPY.get()) {
         let bytes = Arc::clone(bytes);

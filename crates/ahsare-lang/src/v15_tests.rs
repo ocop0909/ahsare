@@ -543,7 +543,7 @@ fn fenced(doc: &str, lang: &str) -> Vec<String> {
 /// its pages is run or proved here, so the pages cannot drift from the language.
 #[test]
 fn the_skill_pages_say_what_the_language_does() {
-    let page = include_str!("../../../skills/ahsare/SKILL.md");
+    let page = include_str!("../../../skills/ahsare/references/language.md");
     let proving = include_str!("../../../skills/ahsare/references/proving.md");
     let mut ran = 0;
     for doc in [page, proving] {

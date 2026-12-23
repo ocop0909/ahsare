@@ -179,3 +179,39 @@ fn a_py_file_is_read_by_pythons_rules() {
     let (code, _, err) = run(&dir, &["check", "p.py"], "");
     assert_eq!(code, 0, "{err}");
 }
+
+/// Files, links, commands and threads as agents wrote them (docs/DESIGN_V97.md); the answers
+/// beside the program are CPython's.
+#[cfg(unix)]
+#[test]
+fn a_python_program_reaches_outside_as_in_python() {
+    let dir = workdir("outside");
+    std::fs::write(dir.join("outside.py"), include_str!("data/outside.py")).unwrap();
+    let (status, stdout, stderr) = run(&dir, &["outside.py"], "");
+    let wanted: Vec<&str> = include_str!("data/outside.out").lines().collect();
+    let got: Vec<&str> = stdout.lines().collect();
+    assert_eq!(got, wanted, "{stderr}");
+    assert_eq!(status, 0, "{stderr}");
+}
+
+#[test]
+fn the_first_help_is_short_and_the_rest_is_kept() {
+    let dir = workdir("help");
+    let (_, short, _) = run(&dir, &["--help"], "");
+    assert!(short.len() < 1500, "{} bytes", short.len());
+    assert!(short.contains("ahsare help all"), "{short}");
+    let (_, all, _) = run(&dir, &["help", "all"], "");
+    assert!(all.contains("ahsare build <file.ahs>"), "{all}");
+}
+
+#[test]
+fn an_unknown_name_in_a_python_program_is_told_without_the_other_language() {
+    let dir = workdir("hint");
+    std::fs::write(dir.join("p.py"), "print(set_x)\nprint(string)\n").unwrap();
+    let (status, _, stderr) = run(&dir, &["p.py"], "");
+    assert_ne!(status, 0);
+    assert!(
+        stderr.contains("a part of Python that Ahsare lacks"),
+        "{stderr}"
+    );
+}
