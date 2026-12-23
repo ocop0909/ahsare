@@ -33,3 +33,11 @@ After DESIGN_V82 one program of the habit, everyday, pyspeed and loop sets was s
 - 9,000 lines of Ahsare formats with random fills, aligns, zeros, widths, places and kinds, written and refused: the same as the old interpreter.
 - The 18,000 random Python format specs of DESIGN_V76 and 4,000 Floats near decimal halfway points with 0 to 17 places: the same as the old interpreter and as Python.
 - `v83_tests.rs`; the crate's tests, clippy, `scripts/native_equivalence.py`.
+
+## A later step: a whole number in a width
+
+`f"{n:02d}"` and `fmt(n, "5")` of a whole number go to `stdlib::whole_in_width` before the long list of built-in names in `try_eval_builtin`: the digits on the stack, the zeros or spaces in front, and the text kept inside the value when it is short. Any other value or spec takes the way it took before.
+
+- 200,000 lines of `f"{i:02d}{i:02d}"`, median of 5, ms: Python 55; interpreter 71 before, 50 after.
+- The log lines of `bench/pyspeed/logre.py` with their `{i % 28 + 1:02d}`: building 200,000 of them 94 ms → 81 (Python 71); the whole program 258 ms → 249 (Python 198).
+- 3,000 random `fmt(n, spec)` calls of Ahsare (widths 0 to 130, with and without `0` and `d`) the same as before, 3,000 random Python `f"{n:Wd}"` the same as Python; `v83_tests.rs` compares the new step with `format_value` for every width and number it tries.

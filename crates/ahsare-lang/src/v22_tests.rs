@@ -313,8 +313,9 @@ fn what_is_not_supported_says_so() {
     assert!(e.contains("\"r\", \"w\" or \"a\""), "{e}");
     let e = err("xs = [1]\nxs.write(\"a\")\n");
     assert!(e.contains("opened for writing"), "{e}");
+    // Python's own words since docs/DESIGN_V85.md.
     let e = err("print(\"%d and %d\" % 5)\n");
-    assert!(e.contains("more values"), "{e}");
+    assert!(e.contains("not enough arguments for format string"), "{e}");
     let e = err("print(\"{} {}\".format(1))\n");
     assert!(e.contains("no value"), "{e}");
 }

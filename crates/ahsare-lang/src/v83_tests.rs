@@ -35,3 +35,22 @@ fn the_interpreter_prints_what_python_prints() {
         ]
     );
 }
+
+#[test]
+fn a_whole_number_in_a_width_reads_as_the_format_does() {
+    let specs = [
+        "1", "2", "02", "5", "05", "007", "12", "012", "99", "099", "120", "0120", "5d", "05d",
+        "00", "000",
+    ];
+    let numbers = [0, 1, -1, 7, -7, 42, -42, 12345, -12345, i64::MAX, i64::MIN];
+    for spec in specs {
+        for n in numbers {
+            let fast = crate::stdlib::whole_in_width(n, spec).map(|t| t.as_str().to_string());
+            let slow = crate::stdlib::format_value(&crate::Value::Int(n), spec).ok();
+            assert_eq!(fast, slow, "{n} in {spec}");
+        }
+    }
+    for spec in ["", "0", "1000", ">5", "5x", ".2f"] {
+        assert!(crate::stdlib::whole_in_width(3, spec).is_none(), "{spec}");
+    }
+}

@@ -18,6 +18,8 @@ use crate::ast::{BinOp, CompoundOp, Expr, Program, Stmt, UnaryOp};
 pub(crate) fn python_rules(program: &mut Program) {
     let own: Vec<String> = program.functions.iter().map(|f| f.name.clone()).collect();
     SHOWN_OWN.with(|o| *o.borrow_mut() = own);
+    let texts = text_names(program);
+    TEXT_NAMES.with(|t| *t.borrow_mut() = texts);
     for f in &mut program.functions {
         stmts(&mut f.body);
     }
@@ -26,6 +28,7 @@ pub(crate) fn python_rules(program: &mut Program) {
         value(&mut g.init);
     }
     SHOWN_OWN.with(|o| o.borrow_mut().clear());
+    TEXT_NAMES.with(|t| t.borrow_mut().clear());
     // Maps walk in the order their keys came in (docs/DESIGN_V31.md).
     program.top_stmts.insert(
         0,
@@ -43,6 +46,51 @@ pub(crate) fn python_rules(program: &mut Program) {
 thread_local! {
     /// The functions the program being read declares.
     static SHOWN_OWN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// Names the program gives only texts (`FMT = "%-10s %5d"`): `FMT % row` formats.
+    static TEXT_NAMES: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// The names that only ever hold a text written out: every assignment to them is a text or an
+/// f-string, and none is a parameter or a loop's name.
+fn text_names(program: &mut Program) -> std::collections::HashSet<String> {
+    use std::collections::HashSet;
+    let (mut text, mut other): (HashSet<String>, HashSet<String>) = Default::default();
+    for f in &program.functions {
+        other.extend(f.params.iter().map(|p| p.name.clone()));
+    }
+    for g in &program.globals {
+        if matches!(g.init, Expr::StrLit(..) | Expr::StrInterp(..)) {
+            text.insert(g.name.clone());
+        } else {
+            other.insert(g.name.clone());
+        }
+    }
+    crate::desugar::walk_program_stmts(program, &mut |st| match st {
+        Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+            if matches!(value, Expr::StrLit(..) | Expr::StrInterp(..)) {
+                text.insert(name.clone());
+            } else {
+                other.insert(name.clone());
+            }
+        }
+        Stmt::CompoundAssign { name, .. } | Stmt::For { var: name, .. } => {
+            other.insert(name.clone());
+        }
+        _ => {}
+    });
+    text.retain(|n| !other.contains(n));
+    text
+}
+
+/// Whether `a % b` is surely a format: a text on the left, or a tuple written out on the right.
+fn formats(a: &Expr, b: &Expr) -> bool {
+    matches!(a, Expr::Var(n, _) if TEXT_NAMES.with(|t| t.borrow().contains(n)))
+        || matches!(b, Expr::ListLit(..))
+        || matches!(b, Expr::Call { name, .. } if name == crate::pyrt::TUPLE_FN)
 }
 
 fn declared(name: &str) -> bool {
@@ -235,11 +283,23 @@ fn value(e: &mut Expr) {
                 left,
                 right,
                 line,
-            } if !matches!(**left, Expr::StrLit(..) | Expr::StrInterp(..)) && is_pure(right) => {
+            } if !matches!(**left, Expr::StrLit(..) | Expr::StrInterp(..)) => {
                 let line = *line;
-                let l = std::mem::replace(&mut **left, Expr::UnitLit(line));
-                let r = std::mem::replace(&mut **right, Expr::UnitLit(line));
-                Some(floored_rem(l, r, line))
+                if formats(left, right) {
+                    let l = std::mem::replace(&mut **left, Expr::UnitLit(line));
+                    let r = std::mem::replace(&mut **right, Expr::UnitLit(line));
+                    Some(Expr::Call {
+                        name: crate::pyrt::PCT_FN.to_string(),
+                        args: vec![l, r],
+                        line,
+                    })
+                } else if is_pure(right) {
+                    let l = std::mem::replace(&mut **left, Expr::UnitLit(line));
+                    let r = std::mem::replace(&mut **right, Expr::UnitLit(line));
+                    Some(floored_rem(l, r, line))
+                } else {
+                    None
+                }
             }
             Expr::Binary {
                 op: op @ (BinOp::And | BinOp::Or),

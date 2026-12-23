@@ -199,7 +199,8 @@ fn python_remainders_take_the_sign_of_the_divisor() {
 #[test]
 fn a_remainder_of_text_fails_as_before() {
     let src = "def bad(n):\n    for i in range(n):\n        v = i if i < n - 1 else \"z\"\n        w = v % 3\n    return w\nprint(bad(3000))\n";
-    assert!(fails(&python(src)).contains("Cannot apply `%` to String and Int"));
+    // A text on the left formats (docs/DESIGN_V85.md): "z" takes no value, as in Python.
+    assert!(fails(&python(src)).contains("not all arguments converted during string formatting"));
 }
 
 #[test]

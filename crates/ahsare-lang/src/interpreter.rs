@@ -599,6 +599,14 @@ impl AhsareInterpreter {
             }
         };
 
+        // `f"{n:02d}"`: a whole number in a width, before the long list of names below.
+        if name == stdlib::FMT_FN {
+            if let [Value::Int(n), Value::Str(spec)] = args {
+                if let Some(text) = stdlib::whole_in_width(*n, spec.as_str()) {
+                    return Ok(Some(Value::Str(text)));
+                }
+            }
+        }
         match name {
             "abs" => {
                 check_arity(1)?;
