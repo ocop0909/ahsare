@@ -478,6 +478,9 @@ fn holds_record(v: &Value) -> bool {
 /// `copy.copy(v)`: a collection of its own with the items of `v`.
 fn duplicate(v: &Value) -> Value {
     match v {
+        // A tuple and a frozenset never change: Python's copy is the same object.
+        Value::List(xs) if xs.is_tuple() => v.clone(),
+        Value::Map(m) if m.kind() == crate::dict::Kind::Frozen => v.clone(),
         Value::List(xs) => Value::list(xs.to_vec()),
         Value::Map(m) => Value::map((**m).clone()),
         Value::Model(r) => Value::Model(r.duplicate()),
@@ -487,12 +490,45 @@ fn duplicate(v: &Value) -> Value {
 
 /// `copy.deepcopy(v)`: every collection inside is copied once, however many names it has,
 /// so what pointed back to its parent points to the parent's copy.
+/// What `copy.deepcopy` counts as one object: a list (a list of plain numbers too), a map
+/// or a record.
+fn object_at(v: &Value) -> Option<usize> {
+    match v {
+        Value::List(xs) => Some(xs.address()),
+        other => crate::value::address(other),
+    }
+}
+
 fn duplicate_deep(v: &Value, made: &mut std::collections::HashMap<usize, Value>) -> Value {
-    let at = crate::value::address(v);
+    let at = object_at(v);
     if let Some(have) = at.and_then(|a| made.get(&a)) {
         return have.clone();
     }
-    let mut own = duplicate(v);
+    if let Value::List(xs) = v {
+        if xs.is_tuple() {
+            // Python's rule: the same tuple when every item's copy is that item.
+            let old = xs.to_vec();
+            let new: Vec<Value> = old.iter().map(|x| duplicate_deep(x, made)).collect();
+            let kept = old
+                .iter()
+                .zip(&new)
+                .all(|(a, b)| object_at(a).is_none() || object_at(a) == object_at(b));
+            let out = if kept {
+                v.clone()
+            } else {
+                Value::List(crate::value::List::new(new).into_tuple(true))
+            };
+            if let Some(a) = at {
+                made.insert(a, out.clone());
+            }
+            return out;
+        }
+    }
+    let mut own = match v {
+        // A frozenset's deep copy is a new one, as Python makes it.
+        Value::Map(m) => Value::map((**m).clone()),
+        other => duplicate(other),
+    };
     if let Some(a) = at {
         made.insert(a, own.clone());
     }

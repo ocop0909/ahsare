@@ -141,6 +141,16 @@ const BUILT_LIB_OPS: &[&str] = &[
     "days",
     "isocalendar",
     "local_offset",
+    "rnd_seed",
+    "rnd_random",
+    "rnd_bits",
+    "rnd_below",
+    "rnd_gauss",
+    "rnd_shuffle",
+    "rnd_sample",
+    "digest",
+    "copy",
+    "deepcopy",
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
@@ -2845,6 +2855,19 @@ impl<'p> Emitter<'p> {
                         "ahs_py_percent"
                     };
                     return Ok(TV::dynamic(self.owned(&format!("{f}({v}, {spec})"))));
+                }
+                // `random.random()` and a draw below a bound: plain C numbers.
+                if two.is_empty() && op == "rnd_random" {
+                    return Ok(TV::new("ahs_py_rnd_random()", Rep::Float));
+                }
+                if two.len() == 1 && op == "rnd_below" {
+                    let n = self.emit_tv(&two[0])?;
+                    let c = if n.rep == Rep::Int {
+                        format!("ahs_py_rnd_below_i({})", n.c)
+                    } else {
+                        format!("ahs_py_rnd_below({})", n.av())
+                    };
+                    return Ok(TV::new(c, Rep::Int));
                 }
             }
         }
