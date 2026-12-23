@@ -6234,6 +6234,78 @@ AHS_FN AV ahs_f_gcd_lcm(AV a, AV b, int is_lcm) {
     return ahs_int((int64_t)r);
 }
 
+/* `a * b % n` for `a`, `b` below `n` (at most 2^63): one product when it fits in 64 bits,
+   else by doubling, which never passes 2^64. */
+static uint64_t ahs_mulmod(uint64_t a, uint64_t b, uint64_t n) {
+    uint64_t r = 0;
+    if (a < 4294967296ULL && b < 4294967296ULL) return a * b % n;
+    while (b) {
+        if (b & 1) {
+            r += a;
+            if (r >= n) r -= n;
+        }
+        a += a;
+        if (a >= n) a -= n;
+        b >>= 1;
+    }
+    return r;
+}
+
+/* `pow(base, exponent, modulus)` (stdlib.rs `power_mod`): exact for every Int, a negative
+   exponent takes the inverse, the result has the sign of the modulus. */
+AHS_FN AV ahs_f_pow_mod(AV base, AV exponent, AV modulus) {
+    int64_t b, e, m;
+    uint64_t n, x, r, k;
+#define AHS_WHOLE(v, out) \
+    if ((v).tag == AT_INT) out = (v).u.i; \
+    else if ((v).tag == AT_BOOL) out = (v).u.b ? 1 : 0; \
+    else ahs_fail("TypeError: pow() 3rd argument not allowed unless all arguments are integers");
+    AHS_WHOLE(base, b)
+    AHS_WHOLE(exponent, e)
+    AHS_WHOLE(modulus, m)
+#undef AHS_WHOLE
+    if (m == 0) ahs_fail("ValueError: pow() 3rd argument cannot be 0");
+    n = m < 0 ? (uint64_t)0 - (uint64_t)m : (uint64_t)m;
+    x = b < 0 ? (n - ((uint64_t)0 - (uint64_t)b) % n) % n : (uint64_t)b % n;
+    if (e < 0) {
+        /* the inverse of x modulo n, by Euclid's steps (every value stays within n) */
+        int64_t r0, r1, s0 = 0, s1 = 1, q, t;
+        if (n > (uint64_t)INT64_MAX) {
+            /* n is 2^63: only odd numbers have an inverse, worked out in unsigned steps */
+            uint64_t y = x, inv = 1;
+            int i;
+            if (!(x & 1)) ahs_fail("ValueError: base is not invertible for the given modulus");
+            for (i = 0; i < 6; i++) inv *= 2 - y * inv;
+            x = inv & (n - 1);
+        } else {
+            r0 = (int64_t)n;
+            r1 = (int64_t)x;
+            while (r1 != 0) {
+                q = r0 / r1;
+                t = r0 - q * r1;
+                r0 = r1;
+                r1 = t;
+                t = s0 - q * s1;
+                s0 = s1;
+                s1 = t;
+            }
+            if (r0 != 1) ahs_fail("ValueError: base is not invertible for the given modulus");
+            s0 %= (int64_t)n;
+            if (s0 < 0) s0 += (int64_t)n;
+            x = (uint64_t)s0;
+        }
+    }
+    k = e < 0 ? (uint64_t)0 - (uint64_t)e : (uint64_t)e;
+    r = 1 % n;
+    while (k) {
+        if (k & 1) r = ahs_mulmod(r, x, n);
+        x = ahs_mulmod(x, x, n);
+        k >>= 1;
+    }
+    if (m < 0 && r != 0) return ahs_int((int64_t)(r - n));
+    return ahs_int((int64_t)r);
+}
+
 /* `round` (mode 0), `floor` (1) and `ceil` (2): the nearest whole number as an Int. */
 AHS_FN AV ahs_f_whole(AV v, int mode) {
     const char *name = mode == 0 ? "round" : mode == 1 ? "floor" : "ceil";

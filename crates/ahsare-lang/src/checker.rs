@@ -1332,8 +1332,9 @@ impl<'a> Checker<'a> {
                 let one_arg_extreme =
                     sig.builtin && matches!(name.as_str(), "min" | "max") && args.len() == 1;
                 // `round(x)` and `round(x, places)`.
-                let round_places =
-                    sig.builtin && (name == "round" || name == "log") && args.len() == 2;
+                let round_places = sig.builtin
+                    && ((name == "round" || name == "log") && args.len() == 2
+                        || name == "pow" && args.len() == 3);
                 // `tool("name")` and `tool("name", {..})`.
                 let tool_no_args = sig.builtin && name == "tool" && args.len() == 1;
                 if args.len() != sig.arity && !one_arg_extreme && !round_places && !tool_no_args {
