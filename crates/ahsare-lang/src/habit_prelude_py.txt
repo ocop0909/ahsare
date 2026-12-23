@@ -1,0 +1,183 @@
+fn __py_unique(xs):
+    return __py_set(xs)
+
+fn __py_enumerate(xs, start):
+    return [__py_tuple([p[0] + start, p[1]]) for p in enumerate(xs)]
+
+fn __py_zip_all(lists):
+    out = []
+    if len(lists) == 0:
+        return out
+    seqs = [__py_list(l) for l in lists]
+    n = min([len(l) for l in seqs])
+    i = 0
+    while i < n:
+        out.push(__py_tuple([l[i] for l in seqs]))
+        i += 1
+    return out
+
+fn __py_dict(pairs):
+    m = {}
+    if type(pairs) == "Map" and __py_what(pairs) != "set":
+        for k, v in pairs:
+            m[k] = v
+        return m
+    for p in pairs:
+        m[p[0]] = p[1]
+    return m
+
+fn __py_copy(x):
+    kind = __py_what(x)
+    if kind == "set":
+        return __py_set(x)
+    if kind == "tuple" or kind == "frozenset":
+        return x
+    if type(x) == "Map":
+        m = {}
+        for k, v in x:
+            m[k] = v
+        if kind == "Counter":
+            return __py_mark(m, kind)
+        return m
+    return [v for v in x]
+
+fn __py_update(m, other):
+    if __py_what(m) == "set":
+        for v in __py_list(other):
+            m[v] = true
+        return ()
+    if type(other) == "Map":
+        for k, v in other:
+            m[k] = v
+        return ()
+    for p in other:
+        m[p[0]] = p[1]
+
+fn __py_counter(xs):
+    m = {}
+    if type(xs) == "Map" and __py_what(xs) != "set":
+        for k, v in xs:
+            m[k] = v
+        return __py_mark(m, "Counter")
+    return __py_mark(__tally(xs), "Counter")
+
+fn __py_most_common(c, n):
+    items = [__py_tuple([k, c[k]]) for k in c]
+    items = items by -it[1]
+    if n == ():
+        return items
+    return items.slice(0, n)
+
+fn __py_set_add(s, v):
+    if __py_what(s) != "set":
+        raise "AttributeError: '" + __py_what(s) + "' object has no attribute 'add'"
+    s[v] = true
+
+fn __py_sd_add(m, k, d, v):
+    if not (k in m):
+        m[k] = d
+    s = m[k]
+    s[v] = true
+
+fn __py_union(a, b):
+    return __py_bor(a, __py_set(b))
+
+fn __py_intersection(a, b):
+    return __py_band(a, __py_set(b))
+
+fn __py_difference(a, b):
+    return a - __py_set(b)
+
+fn __py_symdiff(a, b):
+    return __py_bxor(a, __py_set(b))
+
+fn __py_issubset(a, b):
+    other = __py_set(b)
+    for v in __py_list(a):
+        if not (v in other):
+            return false
+    return true
+
+fn __py_isdisjoint(a, b):
+    other = __py_set(b)
+    for v in __py_list(a):
+        if v in other:
+            return false
+    return true
+
+fn __py_divmod(a, b):
+    q = __py_floordiv(a, b)
+    return __py_tuple([q, a - q * b])
+
+fn __py_partition(s, sep):
+    i = s.find(sep)
+    if i < 0:
+        return __py_tuple([s, "", ""])
+    return __py_tuple([s.slice(0, i), sep, s.slice(i + len(sep), len(s))])
+
+fn __py_rpartition(s, sep):
+    i = __py_rfind(s, sep)
+    if i < 0:
+        return __py_tuple(["", "", s])
+    return __py_tuple([s.slice(0, i), sep, s.slice(i + len(sep), len(s))])
+
+fn __py_typename(x):
+    return __py_what(x)
+
+fn __py_typeshown(x):
+    n = __py_what(x)
+    if type(x) == n:
+        return "<class '__main__." + n + "'>"
+    if n == "Counter":
+        return "<class 'collections.Counter'>"
+    return "<class '" + n + "'>"
+
+fn __py_isa(x, kind):
+    return __py_what(x) == kind or kind == "dict" and __py_what(x) == "Counter"
+
+fn __py_set_pop(s):
+    for k in s:
+        s.remove(k)
+        return k
+    raise "KeyError: 'pop from an empty set'"
+
+fn __py_ior(a, b):
+    if type(a) == "Map" and type(b) == "Map":
+        for k, v in b:
+            a[k] = v
+        return a
+    return __py_bor(a, b)
+
+fn __py_step(xs, a, b, s):
+    if s == 0:
+        raise "ValueError: slice step cannot be zero"
+    n = len(xs)
+    lo = 0
+    hi = n
+    if s < 0:
+        lo = -1
+        hi = n - 1
+    i = a
+    if a == ():
+        i = lo if s > 0 else hi
+    else:
+        if i < 0:
+            i += n
+        i = max(lo, min(hi, i))
+    end = b
+    if b == ():
+        end = hi if s > 0 else lo
+    else:
+        if end < 0:
+            end += n
+        end = max(lo, min(hi, end))
+    out = []
+    while (s > 0 and i < end) or (s < 0 and i > end):
+        out.push(xs[i])
+        i += s
+    kind = __py_what(xs)
+    if kind == "str":
+        return "".join(out)
+    if kind == "tuple":
+        return __py_tuple(out)
+    return out

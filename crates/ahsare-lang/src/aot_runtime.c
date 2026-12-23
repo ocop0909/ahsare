@@ -80,6 +80,7 @@ typedef struct AList {
        `items - off`; `cap` counts from `items`). So a list used as a queue takes from its
        front without moving what is left. */
     size_t off;
+    int tuple; /* one of Python's tuples (docs/DESIGN_V71.md) */
 } AList;
 
 /* A map keeps its keys in the order they were added (a removed key's gap taken by the last
@@ -95,7 +96,14 @@ typedef struct AMap {
     uint32_t *idx; /* positions + 1 by key hash (0: free); NULL until a larger map is searched */
     size_t idx_cap; /* a power of two, at least twice `len` */
     int sorted;
+    int kind;    /* what Python has it for: AK_DICT .. */
+    size_t room; /* the least size of CPython's table for this set (`room_for` in dict.rs) */
+    size_t gone; /* members taken out of a set */
+    int settled; /* a set of whole numbers stands in the order CPython walks it */
 } AMap;
+
+enum { AK_DICT, AK_SET, AK_FROZEN, AK_COUNTER };
+#define AHS_IS_SET(v) ((v).tag == AT_MAP && ((v).u.m->kind == AK_SET || (v).u.m->kind == AK_FROZEN))
 
 typedef struct AModel {
     size_t rc;
@@ -551,6 +559,7 @@ AHS_FN AV ahs_list_new(size_t cap) {
     l->len = 0;
     l->cap = cap ? cap : 4;
     l->off = 0;
+    l->tuple = 0;
     l->items = (AV *)ahs_alloc(sizeof(AV) * l->cap);
     v.tag = AT_LIST;
     v.u.l = l;
@@ -592,6 +601,10 @@ AHS_FN AV ahs_map_new(void) {
     m->idx = NULL;
     m->idx_cap = 0;
     m->sorted = 1;
+    m->kind = AK_DICT;
+    m->settled = 0;
+    m->room = 8;
+    m->gone = 0;
     v.tag = AT_MAP;
     v.u.m = m;
     return v;
@@ -608,6 +621,10 @@ typedef struct {
 static int ahs_key_plain(const AStr *s);
 static int ahs_key_eq(const AStr *a, const AStr *b);
 static AV ahs_key_value(AV key);
+static const char *ahs_kind_name(AV v);
+AHS_FN void ahs_map_insert(AV map, AV key, AV val);
+AHS_FN AV ahs_f_sorted(AV v);
+static AV ahs_iter(AV v);
 
 static void sb_put(SB *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) {
@@ -1312,6 +1329,34 @@ AHS_FN AV ahs_f___py_chr(AV v) {
     return sb_finish(&b);
 }
 
+static void sb_put_py(SB *b, AV v, int repr);
+/* `Counter({'a': 3, 'b': 1})`: the most common first. */
+static void sb_put_counter(SB *b, AMap *m) {
+    char *done = (char *)ahs_alloc(m->len + 1);
+    size_t k, n;
+    memset(done, 0, m->len + 1);
+    sb_puts(b, "Counter(");
+    if (m->len) sb_putc(b, '{');
+    for (n = 0; n < m->len; n++) {
+        size_t best = m->len;
+        AV key;
+        for (k = 0; k < m->len; k++)
+            if (!done[k] && (best == m->len || (m->vals[k].tag == AT_INT && m->vals[best].tag == AT_INT &&
+                                                m->vals[k].u.i > m->vals[best].u.i)))
+                best = k;
+        done[best] = 1;
+        if (n) sb_puts(b, ", ");
+        key = ahs_key_value(m->keys[best]);
+        sb_put_py(b, key, 1);
+        ahs_release(key);
+        sb_puts(b, ": ");
+        sb_put_py(b, m->vals[best], 1);
+    }
+    if (m->len) sb_putc(b, '}');
+    sb_putc(b, ')');
+    free(done);
+}
+
 /* `v` as Python's `str` (or with `repr`, Python's `repr`) shows it (`python_text`). */
 static void sb_put_py(SB *b, AV v, int repr) {
     size_t k;
@@ -1335,15 +1380,38 @@ static void sb_put_py(SB *b, AV v, int repr) {
             sb_put(b, v.u.s->data, v.u.s->len);
         break;
     case AT_LIST:
-        sb_putc(b, '[');
+        sb_putc(b, v.u.l->tuple ? '(' : '[');
         for (k = 0; k < v.u.l->len; k++) {
             if (k) sb_puts(b, ", ");
             sb_put_py(b, v.u.l->items[k], 1);
         }
-        sb_putc(b, ']');
+        if (v.u.l->tuple && v.u.l->len == 1) sb_putc(b, ',');
+        sb_putc(b, v.u.l->tuple ? ')' : ']');
         break;
     case AT_MAP:
         ahs_map_sort(v.u.m);
+        if (AHS_IS_SET(v)) {
+            int frozen = v.u.m->kind == AK_FROZEN;
+            if (frozen) sb_puts(b, "frozenset(");
+            if (v.u.m->len) {
+                sb_putc(b, '{');
+                for (k = 0; k < v.u.m->len; k++) {
+                    AV key = ahs_key_value(v.u.m->keys[k]);
+                    if (k) sb_puts(b, ", ");
+                    sb_put_py(b, key, 1);
+                    ahs_release(key);
+                }
+                sb_putc(b, '}');
+            } else if (!frozen) {
+                sb_puts(b, "set()");
+            }
+            if (frozen) sb_putc(b, ')');
+            break;
+        }
+        if (v.u.m->kind == AK_COUNTER) {
+            sb_put_counter(b, v.u.m);
+            break;
+        }
         sb_putc(b, '{');
         for (k = 0; k < v.u.m->len; k++) {
             if (k) sb_puts(b, ", ");
@@ -2121,6 +2189,23 @@ static int ahs_is_number(AV v) {
     return v.tag == AT_INT || v.tag == AT_FLOAT || v.tag == AT_BOOL;
 }
 
+/* The kind of a value by Python's name for it (`kind_name` in pyrt.rs). */
+static const char *ahs_kind_name(AV v) {
+    switch (v.tag) {
+    case AT_UNIT: return "NoneType";
+    case AT_INT: return "int";
+    case AT_FLOAT: return "float";
+    case AT_BOOL: return "bool";
+    case AT_STR: return "str";
+    case AT_LIST: return v.u.l->tuple ? "tuple" : "list";
+    case AT_MAP:
+        return v.u.m->kind == AK_SET ? "set" : v.u.m->kind == AK_FROZEN ? "frozenset"
+             : v.u.m->kind == AK_COUNTER ? "Counter" : "dict";
+    case AT_MODEL: return v.u.d->name;
+    default: return ahs_type_name(v);
+    }
+}
+
 /* Equality by Python's rules (value.rs, `python_equal`). */
 static int ahs_py_equal(AV a, AV b, int depth) {
     size_t k, pos;
@@ -2144,13 +2229,13 @@ static int ahs_py_equal(AV a, AV b, int depth) {
         return ahs_str_cmp(a.u.s, b.u.s) == 0;
     case AT_LIST:
         if (a.u.l == b.u.l) return 1;
-        if (a.u.l->len != b.u.l->len) return 0;
+        if (a.u.l->len != b.u.l->len || a.u.l->tuple != b.u.l->tuple) return 0;
         for (k = 0; k < a.u.l->len; k++)
             if (!ahs_py_equal(a.u.l->items[k], b.u.l->items[k], depth + 1)) return 0;
         return 1;
     case AT_MAP:
         if (a.u.m == b.u.m) return 1;
-        if (a.u.m->len != b.u.m->len) return 0;
+        if (a.u.m->len != b.u.m->len || AHS_IS_SET(a) != AHS_IS_SET(b)) return 0;
         for (k = 0; k < a.u.m->len; k++) {
             if (!ahs_map_find(b.u.m, a.u.m->keys[k].u.s, &pos)) return 0;
             if (!ahs_py_equal(a.u.m->vals[k], b.u.m->vals[pos], depth + 1)) return 0;
@@ -2294,6 +2379,20 @@ AHS_FN AV ahs_cmp(int op, AV a, AV b) {
     }
     if (op == AHS_EQ) return ahs_bool(ahs_struct_eq(a, b));
     if (op == AHS_NE) return ahs_bool(!ahs_struct_eq(a, b));
+    if (AHS_IS_SET(a) && AHS_IS_SET(b)) {
+        /* Whether one set lies in the other. */
+        AMap *in = op == AHS_LT || op == AHS_LE ? a.u.m : b.u.m;
+        AMap *of = op == AHS_LT || op == AHS_LE ? b.u.m : a.u.m;
+        size_t k, pos;
+        if (in->len > of->len || (in->len == of->len && (op == AHS_LT || op == AHS_GT)))
+            return ahs_bool(0);
+        for (k = 0; k < in->len; k++)
+            if (!ahs_map_find(of, in->keys[k].u.s, &pos)) return ahs_bool(0);
+        return ahs_bool(1);
+    }
+    if (ahs_py_order && a.tag == AT_LIST && b.tag == AT_LIST && a.u.l->tuple != b.u.l->tuple)
+        ahs_fail("Cannot compare a %s and a %s with `%s`", ahs_kind_name(a), ahs_kind_name(b),
+                 ahs_cmp_names[op]);
     if (ahs_py_order && a.tag == AT_LIST && b.tag == AT_LIST) {
         /* By the first items that differ, as Python orders lists. */
         size_t k, n = a.u.l->len < b.u.l->len ? a.u.l->len : b.u.l->len;
@@ -2477,6 +2576,10 @@ static AV ahs_map_copy(AMap *src) {
     }
     m->len = src->len;
     m->sorted = src->sorted;
+    m->kind = src->kind;
+    m->settled = src->settled;
+    m->room = src->room;
+    m->gone = src->gone;
     return out;
 }
 
@@ -2502,6 +2605,7 @@ AHS_FN void ahs_own_copy(AV *slot) {
     switch (slot->tag) {
     case AT_LIST:
         copy = ahs_list_copy(slot->u.l);
+        copy.u.l->tuple = slot->u.l->tuple;
         break;
     case AT_MAP:
         copy = ahs_map_copy(slot->u.m);
@@ -2666,11 +2770,19 @@ static void ahs_map_take(AMap *m, size_t pos) {
 
 /* Puts the entries in the bytewise order of their keys (a merge sort of the positions; the
    keys of a map differ, so the order is unique). */
+static uint32_t *ahs_set_walk(AMap *m);
 static void ahs_map_sort(AMap *m) {
     uint32_t *a, *b, *t;
     AV *keys, *vals;
     size_t n = m->len, width, lo;
-    if (m->sorted || ahs_py_order) return;
+    if (ahs_py_order) {
+        if (m->kind != AK_SET && m->kind != AK_FROZEN) return;
+        if (m->settled || !(a = ahs_set_walk(m))) return;
+        b = NULL;
+        m->settled = 1;
+        goto place;
+    }
+    if (m->sorted) return;
     a = (uint32_t *)ahs_alloc(sizeof(uint32_t) * n);
     b = (uint32_t *)ahs_alloc(sizeof(uint32_t) * n);
     for (lo = 0; lo < n; lo++) a[lo] = (uint32_t)lo;
@@ -2688,6 +2800,7 @@ static void ahs_map_sort(AMap *m) {
         a = b;
         b = t;
     }
+place:
     keys = (AV *)ahs_alloc(sizeof(AV) * m->cap);
     vals = (AV *)ahs_alloc(sizeof(AV) * m->cap);
     for (lo = 0; lo < n; lo++) {
@@ -2706,6 +2819,84 @@ static void ahs_map_sort(AMap *m) {
     m->sorted = 1;
 }
 
+static size_t ahs_set_table_for(size_t want) {
+    size_t size = 8;
+    while (size <= want) size *= 2;
+    return size;
+}
+/* The size of the hash table CPython would have for this set (`table_size` in dict.rs). */
+static size_t ahs_set_table_size(const AMap *m) {
+    size_t size = m->room;
+    for (;;) {
+        size_t used = ((size - 1) * 3 + 4) / 5;
+        if (used > m->len + m->gone) return size;
+        size = ahs_set_table_for(used > 50000 ? used * 2 : used * 4);
+    }
+}
+/* The order CPython walks a set of whole numbers: that of its hash table, filled one by one
+   (`set_walk` in dict.rs). NULL for members of another kind. */
+static void ahs_set_place(uint32_t *table, size_t size, const int64_t *hashes, uint32_t e) {
+    size_t mask = size - 1;
+    uint64_t perturb = (uint64_t)hashes[e];
+    size_t i = (size_t)perturb & mask, at;
+    for (;;) {
+        size_t row = i + 9 <= mask ? 9 : 0;
+        for (at = i; at <= i + row; at++)
+            if (table[at] == UINT32_MAX) {
+                table[at] = e;
+                return;
+            }
+        perturb >>= 5;
+        i = (i * 5 + 1 + (size_t)perturb) & mask;
+    }
+}
+static uint32_t *ahs_set_walk(AMap *m) {
+    size_t n = m->len, size = m->gone ? ahs_set_table_size(m) : m->room, k, at;
+    int64_t *hashes;
+    uint32_t *table, *order;
+    for (k = 0; k < n; k++) {
+        const AStr *s = m->keys[k].u.s;
+        if (s->len != 18 || s->data[0] != 0 || s->data[1] != 'i') return NULL;
+    }
+    hashes = (int64_t *)ahs_alloc(sizeof(int64_t) * (n ? n : 1));
+    for (k = 0; k < n; k++) {
+        AV v = ahs_key_value(m->keys[k]);
+        uint64_t size_of = v.u.i < 0 ? 0 - (uint64_t)v.u.i : (uint64_t)v.u.i;
+        int64_t h = (int64_t)(size_of % (((uint64_t)1 << 61) - 1));
+        if (v.u.i < 0) h = -h;
+        hashes[k] = h == -1 ? -2 : h;
+    }
+    table = (uint32_t *)ahs_alloc(sizeof(uint32_t) * size);
+    for (k = 0; k < size; k++) table[k] = UINT32_MAX;
+    for (k = 0; k < n; k++) {
+        size_t used = k + 1;
+        ahs_set_place(table, size, hashes, (uint32_t)k);
+        if (used * 5 >= (size - 1) * 3) {
+            size_t want = used > 50000 ? used * 2 : used * 4, was = size;
+            uint32_t *old = table;
+            size = 8;
+            while (size <= want) size *= 2;
+            table = (uint32_t *)ahs_alloc(sizeof(uint32_t) * size);
+            for (at = 0; at < size; at++) table[at] = UINT32_MAX;
+            for (at = 0; at < was; at++)
+                if (old[at] != UINT32_MAX) ahs_set_place(table, size, hashes, old[at]);
+            free(old);
+        }
+    }
+    order = (uint32_t *)ahs_alloc(sizeof(uint32_t) * (n ? n : 1));
+    for (at = 0, k = 0; at < size; at++)
+        if (table[at] != UINT32_MAX) order[k++] = table[at];
+    free(table);
+    free(hashes);
+    return order;
+}
+
+static void ahs_set_room_for(AMap *m, const AMap *other) {
+    size_t size = m->len ? ahs_set_table_size(m) : 8, all = m->len + other->len;
+    m->room = all * 5 >= (size - 1) * 3 ? ahs_set_table_for(all * 2) : size;
+    m->settled = 0;
+}
+
 /* Inserts or replaces `key` -> `val` (both borrowed) in an owned map. */
 /* Adds a key the map does not hold (a reference of its own to key and value); answers its
    position. */
@@ -2716,6 +2907,7 @@ static size_t ahs_map_add_new(AMap *m, AV key, AV val) {
         m->vals = (AV *)ahs_realloc(m->vals, sizeof(AV) * m->cap);
     }
     if (m->sorted && m->len && ahs_str_cmp(m->keys[m->len - 1].u.s, key.u.s) > 0) m->sorted = 0;
+    m->settled = 0;
     m->keys[m->len] = ahs_retain(key);
     m->vals[m->len] = ahs_retain(val);
     m->len++;
@@ -2785,6 +2977,18 @@ static AV ahs_object_keys = {0};
 static int ahs_object_keys_set = 0;
 static void ahs_key_enc(SB *b, AV v);
 
+/* Keeps the object a key stands for: reading the key gives it back. */
+static void ahs_key_remember(SB *b, size_t from, AV v) {
+    AV text = ahs_str_new(b->p + from, b->len - from);
+    size_t pos;
+    if (!ahs_object_keys_set) {
+        ahs_object_keys = ahs_map_new();
+        ahs_object_keys_set = 1;
+    }
+    if (!ahs_map_find(ahs_object_keys.u.m, text.u.s, &pos)) ahs_map_set(ahs_object_keys, text, v);
+    ahs_release(text);
+}
+
 /* One item of a key made of several, and its end. */
 static void ahs_key_part(SB *b, AV it) {
     SB one;
@@ -2848,9 +3052,31 @@ static void ahs_key_enc(SB *b, AV v) {
         sb_putc(b, 'l');
         for (k = 0; k < v.u.l->len; k++) ahs_key_part(b, v.u.l->items[k]);
         return;
+    case AT_MAP: {
+        /* A `frozenset`: its members, in an order of their own. */
+        AV keys = ahs_list_new(v.u.m->len), sorted;
+        size_t from = b->len;
+        for (k = 0; k < v.u.m->len; k++) ahs_list_push_move(keys, ahs_retain(v.u.m->keys[k]));
+        sorted = ahs_f_sorted(keys);
+        ahs_release(keys);
+        sb_putc(b, 0);
+        sb_putc(b, 't');
+        for (k = 0; k < sorted.u.l->len; k++) {
+            const AStr *s = sorted.u.l->items[k].u.s;
+            size_t j;
+            for (j = 0; j < s->len; j++) {
+                if (s->data[j] == 1 || s->data[j] == 2) sb_putc(b, 2);
+                sb_putc(b, s->data[j]);
+            }
+            sb_putc(b, 1);
+        }
+        ahs_release(sorted);
+        ahs_key_remember(b, from, v);
+        return;
+    }
     case AT_MODEL: {
-        AV how = ahs_told_apart(v.u.d->name), text;
-        size_t from = b->len, pos;
+        AV how = ahs_told_apart(v.u.d->name);
+        size_t from = b->len;
         sb_putc(b, 0);
         sb_putc(b, 'o');
         if (how.tag == AT_UNIT) ahs_own_equality(v.u.d->name);
@@ -2867,14 +3093,7 @@ static void ahs_key_enc(SB *b, AV v) {
             else
                 for (k = 0; k < v.u.d->n; k++) ahs_key_part(b, v.u.d->vals[k]);
         }
-        if (!ahs_object_keys_set) {
-            ahs_object_keys = ahs_map_new();
-            ahs_object_keys_set = 1;
-        }
-        text = ahs_str_new(b->p + from, b->len - from);
-        if (!ahs_map_find(ahs_object_keys.u.m, text.u.s, &pos))
-            ahs_map_set(ahs_object_keys, text, v);
-        ahs_release(text);
+        ahs_key_remember(b, from, v);
         return;
     }
     default:
@@ -2887,6 +3106,7 @@ static void ahs_key_enc(SB *b, AV v) {
 static int ahs_keyable(AV v, AV *bad) {
     size_t k;
     static int depth = 0;
+    if (AHS_IS_SET(v)) return 1;
     switch (v.tag) {
     case AT_MODEL: {
         AV how;
@@ -3013,7 +3233,7 @@ static AV ahs_key_value_n(const char *p, size_t n) {
         return ahs_float(f);
     }
     if (n >= 2 && p[1] == 'n') return ahs_unit();
-    if (n >= 2 && p[1] == 'o' && ahs_object_keys_set) {
+    if (n >= 2 && (p[1] == 'o' || p[1] == 't') && ahs_object_keys_set) {
         AV key = ahs_str_new(p, n);
         size_t pos;
         int found = ahs_map_find(ahs_object_keys.u.m, key.u.s, &pos);
@@ -3039,6 +3259,7 @@ static AV ahs_key_value_n(const char *p, size_t n) {
             }
         }
         ahs_release(sb_finish(&one));
+        out.u.l->tuple = ahs_py_order; /* only a tuple can be a key of Python's */
         return out;
     }
     return ahs_str_new(p, n);
@@ -3290,6 +3511,7 @@ static AV ahs_repeat_list(AList *l, AV n) {
     out = ahs_list_new(l->len * (size_t)count);
     for (k = 0; k < count; k++)
         for (j = 0; j < l->len; j++) ahs_list_push_move(out, ahs_retain(l->items[j]));
+    out.u.l->tuple = l->tuple;
     return out;
 }
 
@@ -3356,9 +3578,10 @@ static AV ahs_py_set_minus(AV a, AV b);
 
 AHS_FN AV ahs_arith(char op, AV a, AV b) {
     int64_t r;
-    /* In a program read by Python's rules a list is also a set: `a - b` takes out what `b`
-       has (docs/DESIGN_V33.md). */
-    if (op == '-' && ahs_py_order && a.tag == AT_LIST && b.tag == AT_LIST) return ahs_py_set_minus(a, b);
+    if (op == '-' && AHS_IS_SET(a) && AHS_IS_SET(b)) return ahs_py_set_minus(a, b);
+    if (op == '+' && a.tag == AT_LIST && b.tag == AT_LIST && a.u.l->tuple != b.u.l->tuple)
+        ahs_fail("TypeError: can only concatenate %s (not \"%s\") to %s", ahs_kind_name(a),
+                 ahs_kind_name(b), ahs_kind_name(a));
     if (op == '*' && a.tag == AT_STR && b.tag == AT_INT) return ahs_repeat_str(a.u.s, b);
     if (op == '*' && a.tag == AT_INT && b.tag == AT_STR) return ahs_repeat_str(b.u.s, a);
     if (op == '*' && a.tag == AT_LIST && b.tag == AT_INT) return ahs_repeat_list(a.u.l, b);
@@ -3370,6 +3593,7 @@ AHS_FN AV ahs_arith(char op, AV a, AV b) {
             ahs_fail("`+` would build %zu elements (limit %zu)", a.u.l->len + b.u.l->len,
                      (size_t)AHS_MAX_BUILT);
         for (k = 0; k < b.u.l->len; k++) ahs_list_push_move(out, ahs_retain(b.u.l->items[k]));
+        out.u.l->tuple = a.u.l->tuple;
         return out;
     }
     if ((op == '-' || op == '*' || op == '/' || op == '%') && a.tag == AT_LIST &&
@@ -3536,9 +3760,16 @@ AHS_FN AV ahs_f_len(AV v) {
 }
 
 AHS_FN AV ahs_f_sum(AV v) {
-    AList *l = ahs_need_list(v, "sum");
+    AList *l;
     AV total = ahs_int(0), next;
     size_t k;
+    if (ahs_py_order && v.tag == AT_MAP) {
+        AV keys = ahs_iter(v);
+        total = ahs_f_sum(keys);
+        ahs_release(keys);
+        return total;
+    }
+    l = ahs_need_list(v, "sum");
     for (k = 0; k < l->len; k++) {
         next = ahs_arith('+', total, l->items[k]);
         ahs_release(total);
@@ -3605,6 +3836,7 @@ AHS_FN AV ahs_f_reversed(AV v) {
     if (v.tag == AT_LIST) {
         out = ahs_list_new(v.u.l->len);
         for (k = v.u.l->len; k > 0; k--) ahs_list_push_move(out, ahs_retain(v.u.l->items[k - 1]));
+        out.u.l->tuple = v.u.l->tuple; /* `t[::-1]` */
         return out;
     }
     if (v.tag == AT_STR) {
@@ -4894,6 +5126,7 @@ AHS_FN AV ahs_f___pairs(AV v) {
     out = ahs_list_new(v.u.m->len);
     for (k = 0; k < v.u.m->len; k++) {
         AV pair = ahs_list_new(2);
+        pair.u.l->tuple = ahs_py_order;
         ahs_list_push_move(pair, ahs_key_value(v.u.m->keys[k]));
         ahs_list_push_move(pair, ahs_retain(v.u.m->vals[k]));
         ahs_list_push_move(out, pair);
@@ -5158,6 +5391,7 @@ AHS_FN AV ahs_f_zip(AV a, AV b) {
     out = ahs_list_new(n);
     for (k = 0; k < n; k++) {
         AV pair = ahs_list_new(2);
+        pair.u.l->tuple = ahs_py_order;
         ahs_list_push_move(pair, ahs_retain(l.u.l->items[k]));
         ahs_list_push_move(pair, ahs_retain(r.u.l->items[k]));
         ahs_list_push_move(out, pair);
@@ -5172,6 +5406,7 @@ AHS_FN AV ahs_f_enumerate(AV a) {
     size_t k;
     for (k = 0; k < items.u.l->len; k++) {
         AV pair = ahs_list_new(2);
+        pair.u.l->tuple = ahs_py_order;
         ahs_list_push_move(pair, ahs_int((int64_t)k));
         ahs_list_push_move(pair, ahs_retain(items.u.l->items[k]));
         ahs_list_push_move(out, pair);
@@ -5255,6 +5490,11 @@ AHS_FN AV ahs_f_min_max1(AV v, int is_min) {
     const char *what = is_min ? "min" : "max";
     AList *l;
     size_t k, best = 0;
+    if (ahs_py_order && v.tag == AT_MAP) {
+        AV keys = ahs_iter(v), found = ahs_f_min_max1(keys, is_min);
+        ahs_release(keys);
+        return found;
+    }
     if (v.tag != AT_LIST) ahs_fail("`%s` with one argument expects a List, found %s", what, ahs_type_name(v));
     l = v.u.l;
     ahs_check_orderable(l->items, l->len, what);
@@ -5846,6 +6086,7 @@ AHS_FN AV ahs_m_items(AV t) {
     out = ahs_list_new(t.u.m->len);
     for (k = 0; k < t.u.m->len; k++) {
         AV pair = ahs_list_new(2);
+        pair.u.l->tuple = ahs_py_order;
         ahs_list_push_move(pair, ahs_key_value(t.u.m->keys[k]));
         ahs_list_push_move(pair, ahs_retain(t.u.m->vals[k]));
         ahs_list_push_move(out, pair);
@@ -5967,6 +6208,7 @@ AHS_FN AV ahs_m_slice(AV t, AV a, AV b) {
         if (e < s) e = s;
         out = ahs_list_new(e - s);
         for (k = s; k < e; k++) ahs_list_push_move(out, ahs_retain(t.u.l->items[k]));
+        out.u.l->tuple = t.u.l->tuple;
         return out;
     }
     if (t.tag == AT_STR) {
@@ -5988,6 +6230,11 @@ AHS_FN AV ahs_m_join(AV t, AV x) {
         return ahs_render_join(t.u.l, sep->data, sep->len);
     }
     if (t.tag == AT_STR) {
+        if (ahs_py_order && x.tag == AT_MAP) {
+            AV keys = ahs_iter(x), out = ahs_render_join(keys.u.l, t.u.s->data, t.u.s->len);
+            ahs_release(keys);
+            return out;
+        }
         if (x.tag != AT_LIST) ahs_fail("`.join()` expects a List, found %s", ahs_type_name(x));
         return ahs_render_join(x.u.l, t.u.s->data, t.u.s->len);
     }
@@ -6295,6 +6542,7 @@ AHS_FN AV ahs_mm_remove(AV *slot, AV x) {
             memmove(m->keys + pos, m->keys + pos + 1, sizeof(AV) * (m->len - pos - 1));
             memmove(m->vals + pos, m->vals + pos + 1, sizeof(AV) * (m->len - pos - 1));
             m->len--;
+            m->gone++;
             /* The positions after `pos` moved: the table is built again when next needed. */
             free(m->idx);
             m->idx = NULL;

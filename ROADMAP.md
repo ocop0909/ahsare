@@ -60,4 +60,4 @@
   - EOS stopping, chat templates, RoPE scaling and `GGUF` import.
   - Already done: Llama/Mistral import and `tokenizer.json` (BPE) are verified on TinyLlama-1.1B.
 - **`0.5.0-alpha`:** machine code for text and map work (Floats, lists and records are already covered by the interpreter's own machine code). Continuous fuzz targets in CI. Grouped-query attention (GQA) is already done: the `.ahsq` runner caches only the key/value heads.
-- **`0.6.0-beta`:** network access in the library (files, paths and programs are there), tuples and sets as kinds of their own, integers beyond 64 bits and DWARF / LSP tooling.
+- **`0.6.0-beta`:** network access in the library (files, paths and programs are there), integers beyond 64 bits and DWARF / LSP tooling.
