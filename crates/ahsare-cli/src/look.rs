@@ -38,6 +38,8 @@ enum Kind {
     Number,
     IntText,
     NumberText,
+    /// `1,008` and `2'003.30`.
+    Marked,
     Text,
     Empty,
     Bool,
@@ -65,7 +67,37 @@ fn numeric(s: &str) -> Option<bool> {
 }
 
 fn value_of(s: &str) -> f64 {
-    s.parse().unwrap_or(f64::NAN)
+    s.parse().ok().or_else(|| marked(s)).unwrap_or(f64::NAN)
+}
+
+/// The value of a number with a mark between its thousands.
+fn marked(s: &str) -> Option<f64> {
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let t = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let mark = t.chars().find(|c| !c.is_ascii_digit())?;
+    if ![',', '\'', '.', '_', ' ', '\u{a0}'].contains(&mark) {
+        return None;
+    }
+    let mut groups = t.split(mark);
+    if !groups.next().is_some_and(|g| digits(g) && g.len() <= 3) {
+        return None;
+    }
+    let mut groups: Vec<&str> = groups.collect();
+    // The last group may have a fraction behind it.
+    let last = groups.pop()?;
+    let (whole, part) = match last.find([',', '.']) {
+        Some(i) => (&last[..i], &last[i + 1..]),
+        None => (last, "0"),
+    };
+    groups.push(whole);
+    if !digits(part) || !groups.iter().all(|g| digits(g) && g.len() == 3) {
+        return None;
+    }
+    let sign = if s.starts_with('-') { "-" } else { "" };
+    let first = t.split(mark).next().unwrap_or("");
+    format!("{sign}{first}{}.{part}", groups.concat())
+        .parse()
+        .ok()
 }
 
 /// A field of a table or a word of a line.
@@ -74,6 +106,7 @@ fn field(s: &str, at: usize) -> Item {
         Some(true) => Kind::Int,
         Some(false) => Kind::Number,
         None if s.trim().is_empty() => Kind::Empty,
+        None if marked(s).is_some() => Kind::Marked,
         None => Kind::Text,
     };
     Item {
@@ -192,14 +225,17 @@ fn profile(items: &[Item], place: Place) -> String {
         return if n > 1 { format!("always {v}") } else { v };
     }
     let listed = (texts && count.len() <= 8) || (n >= 10 && count.len() <= 5);
-    let plain = |s: &str| s.chars().count() <= 30 && !s.contains([',', ';', '\n']);
+    let plain = |s: &str| s.chars().count() <= 30 && !s.contains('\n');
     if listed && by.len() == 1 && counted == n && n > count.len() && count.keys().all(|k| plain(k))
     {
         let mut each: Vec<_> = count.iter().collect();
         each.sort_by(|a, b| b.1.cmp(a.1).then(natural(a.0, b.0)));
         let each: Vec<String> = each
             .iter()
-            .map(|(k, c)| format!("{} {c}", shown(k, 30)))
+            .map(|(k, c)| match k.contains([',', ';', ':']) {
+                true => format!("{} {c}", quoted(k)),
+                false => format!("{} {c}", shown(k, 30)),
+            })
             .collect();
         return format!("{} values: {}", each.len(), each.join(", "));
     }
@@ -226,6 +262,7 @@ fn profile(items: &[Item], place: Place) -> String {
             Kind::Number => "number",
             Kind::IntText => "text of an int",
             Kind::NumberText => "text of a number",
+            Kind::Marked => "number with marks between thousands",
             Kind::Empty => "empty",
             Kind::Bool => "true/false",
             Kind::Null => "null",
@@ -237,7 +274,7 @@ fn profile(items: &[Item], place: Place) -> String {
             }
         };
         let range = match kind {
-            Kind::Int | Kind::Number | Kind::IntText | Kind::NumberText => {
+            Kind::Int | Kind::Number | Kind::IntText | Kind::NumberText | Kind::Marked => {
                 let least =
                     |a: &&&Item, b: &&&Item| value_of(&a.text).total_cmp(&value_of(&b.text));
                 let (lo, hi) = (g.iter().min_by(least), g.iter().max_by(least));
@@ -697,6 +734,10 @@ impl Paths {
                     (n, false) => format!("{n} lists of {lo}..{hi}"),
                 });
             }
+            if s.objects > 0 && !(s.leaves.is_empty() && s.lengths.is_empty()) {
+                let all = s.objects + s.leaves.len() + s.lengths.len();
+                parts.push(format!("an object in {} of {all}", s.objects));
+            }
             let missing: Vec<String> = s
                 .keys
                 .iter()
@@ -770,6 +811,146 @@ fn unit(s: &str) -> Option<(&str, &str)> {
         .then_some((number, unit))
 }
 
+/// `Q352-000` and `R14-7` have one form; a word without digits is itself.
+fn code(w: &str) -> String {
+    let f = form(w);
+    if f == w && !w.contains('9') {
+        return f;
+    }
+    let mut out = String::new();
+    for c in f.chars() {
+        match c {
+            c if c.is_alphabetic() => {
+                if !out.ends_with('a') {
+                    out.push('a');
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A printed report: cells that begin and end in the same columns on every line, however many
+/// words they have. `None` when the text is no such thing.
+fn columns(all: &[&str]) -> Option<String> {
+    let full: Vec<(usize, Vec<char>)> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty() && !l.contains('\t'))
+        .map(|(i, l)| (i, l.trim_end().chars().take(400).collect()))
+        .collect();
+    let n = full.len();
+    if n < 10 {
+        return None;
+    }
+    // Lines that have the same number of words are told word by word.
+    let mut words: HashMap<usize, usize> = HashMap::new();
+    for (i, _) in &full {
+        *words.entry(all[*i].split_whitespace().count()).or_default() += 1;
+    }
+    if words.values().any(|c| c * 10 > n * 7) {
+        return None;
+    }
+    let blank = |l: &[char], c: usize| l.get(c).is_none_or(|c| *c == ' ');
+    let width = full.iter().map(|(_, l)| l.len()).max()?;
+    let mostly: Vec<usize> = (0..width)
+        .filter(|c| full.iter().filter(|(_, l)| blank(l, *c)).count() * 10 >= n * 9)
+        .collect();
+    let (rows, other): (Vec<_>, Vec<_>) = full
+        .iter()
+        .partition(|(_, l)| mostly.iter().filter(|c| !blank(l, **c)).count() <= 2);
+    if rows.len() * 10 < n * 8 {
+        return None;
+    }
+    let gap: Vec<bool> = (0..=width)
+        .map(|c| rows.iter().all(|(_, l)| blank(l, c)))
+        .collect();
+    let mut cells: Vec<(usize, usize)> = Vec::new();
+    for (c, empty) in gap.iter().enumerate().take(width) {
+        match cells.last_mut() {
+            _ if *empty => {}
+            Some(last) if last.1 == c => last.1 = c + 1,
+            _ => cells.push((c, c + 1)),
+        }
+    }
+    if cells.len() < 3 || !(1..width).any(|c| gap[c - 1] && gap[c]) {
+        return None;
+    }
+    let cut = |l: &[char], (a, b): (usize, usize)| -> String {
+        let cell: String = l.iter().skip(a).take(b - a).collect();
+        cell.trim().to_string()
+    };
+    let digits = |l: &[char]| l.iter().any(char::is_ascii_digit);
+    // The names stand over the first row, and again on every page.
+    let head = rows.first().filter(|(_, l)| !digits(l));
+    let place = |i: usize| format!("line {}", i + 1);
+    let is_head = |l: &[char]| head.is_some_and(|(_, h)| h == l);
+    let body: Vec<_> = rows.iter().filter(|(_, l)| !is_head(l)).collect();
+    let first = body.first()?;
+    let mut out = format!(
+        "  {} rows in fixed columns as line {}: {}\n",
+        body.len(),
+        first.0 + 1,
+        shown(all[first.0], 160)
+    );
+    if let Some((i, _)) = head {
+        let again: Vec<usize> = rows.iter().filter(|(_, l)| is_head(l)).map(|r| r.0).collect();
+        out.push_str(&format!(
+            "  the names of the columns stand in line {}{}\n",
+            i + 1,
+            match again.len() {
+                1 => String::new(),
+                _ => format!(
+                    " and again: {}",
+                    places(again[1..].iter().copied(), &place)
+                ),
+            }
+        ));
+    }
+    for c in &cells {
+        let items: Vec<Item> = body.iter().map(|(i, l)| field(&cut(l, *c), *i)).collect();
+        let name = match head {
+            Some((_, h)) if !cut(h, *c).is_empty() => format!("{}, ", cut(h, *c)),
+            _ => String::new(),
+        };
+        out.push_str(&format!(
+            "    {name}characters {}-{}: {}\n",
+            c.0 + 1,
+            c.1,
+            profile(&items, &place)
+        ));
+    }
+    if !other.is_empty() {
+        out.push_str(&format!("  other lines: {}\n", other.len()));
+        let rest: Vec<usize> = other.iter().map(|(i, _)| *i).collect();
+        forms_of(&rest, all, &mut out);
+    }
+    Some(out)
+}
+
+/// Lines that belong to no group, those of one form together.
+fn forms_of(rest: &[usize], all: &[&str], out: &mut String) {
+    let place = |i: usize| format!("line {}", i + 1);
+    let mut forms: HashMap<String, Vec<usize>> = HashMap::new();
+    for i in rest {
+        forms.entry(form(all[*i])).or_default().push(*i);
+    }
+    let mut forms: Vec<Vec<usize>> = forms.into_values().collect();
+    forms.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
+    for g in forms.iter().take(10) {
+        out.push_str(&format!(
+            "    x{} ({}): {}\n",
+            g.len(),
+            places(g.iter().copied(), &place),
+            shown(all[g[0]], 120)
+        ));
+    }
+    if forms.len() > 10 {
+        out.push_str(&format!("    … {} more forms\n", forms.len() - 10));
+    }
+}
+
 /// The number of a line and its words.
 type Line<'a> = (usize, Vec<&'a str>);
 
@@ -778,12 +959,23 @@ fn lines(label: &str, text: &str, out: &mut String) {
     out.push_str(&format!("{label}: {} lines of text\n", all.len()));
     let mut groups: HashMap<(usize, String), Vec<Line>> = HashMap::new();
     let mut blank = 0;
+    if let Some(told) = columns(&all) {
+        out.push_str(&told);
+        return;
+    }
+    let mut values = Vec::new();
     for (i, l) in all.iter().enumerate() {
+        if l.starts_with('{') {
+            if let Some(v) = json_of(l) {
+                values.push((i + 1, v));
+                continue;
+            }
+        }
         let words: Vec<&str> = l.split_whitespace().collect();
         match words.first() {
             None => blank += 1,
             Some(w) => groups
-                .entry((words.len(), form(w)))
+                .entry((words.len(), code(w)))
                 .or_default()
                 .push((i, words)),
         }
@@ -832,6 +1024,23 @@ fn lines(label: &str, text: &str, out: &mut String) {
             out.push_str(&format!("    word {}: {told}\n", k + 1));
         }
     }
+    if let Some((line, _)) = values.first() {
+        out.push_str(&format!(
+            "  {} lines of JSON, the first is line {line}:\n",
+            values.len()
+        ));
+        let mut paths = Paths::default();
+        for (line, v) in values {
+            paths.at.push(format!("line {line}"));
+            let here = paths.at.len() - 1;
+            paths.walk(v, "", here);
+        }
+        let mut told = String::new();
+        paths.say(&mut told);
+        for l in told.lines() {
+            out.push_str(&format!("  {l}\n"));
+        }
+    }
     if blank > 0 {
         out.push_str(&format!("  blank lines: {blank}\n"));
     }
@@ -844,25 +1053,8 @@ fn lines(label: &str, text: &str, out: &mut String) {
             out.push_str(&format!("  … {}: {}\n", i + 1, shown(all[*i], 160)));
         }
     } else if !rest.is_empty() {
-        let mut forms: HashMap<String, Vec<usize>> = HashMap::new();
-        for i in &rest {
-            forms.entry(form(all[*i])).or_default().push(*i);
-        }
-        let mut forms: Vec<Vec<usize>> = forms.into_values().collect();
-        forms.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
-        out.push_str(&format!(
-            "  other lines: {}, of {} forms\n",
-            rest.len(),
-            forms.len()
-        ));
-        for g in forms.iter().take(10) {
-            out.push_str(&format!(
-                "    x{} ({}): {}\n",
-                g.len(),
-                places(g.iter().copied(), &place),
-                shown(all[g[0]], 120)
-            ));
-        }
+        out.push_str(&format!("  other lines: {}\n", rest.len()));
+        forms_of(&rest, &all, out);
     }
 }
 
@@ -1023,6 +1215,11 @@ fn folder(dir: &Path, done: &mut Vec<PathBuf>, out: &mut String) {
                 tables.push(files);
             } else if files.len() <= 3 {
                 next.extend(files);
+            } else if let Some(p) = files.into_iter().find(|p| {
+                !ext.is_empty() && std::fs::metadata(p).is_ok_and(|m| m.len() as usize <= WHOLE)
+            }) {
+                // One of many shows what they are like.
+                next.push(p);
             }
         }
     }

@@ -158,7 +158,7 @@ fn a_log_says_its_words_and_the_lines_of_another_form() {
             "    word 2: 2 values: INFO 196, ERROR 4",
             "    word 3: text \"/a/0\" .. \"/a/39\"; 40 different",
             "    word 4: number with \"ms\" after it, 1..199 (largest: line 145)",
-            "  other lines: 2, of 2 forms",
+            "  other lines: 2",
             "    x1 (line 102): Traceback (most recent call last):",
         ],
     );
@@ -192,4 +192,65 @@ fn a_folder_says_its_names_and_what_is_in_it_once() {
     assert!(out.contains("node_modules/ (not looked into)"), "{out}");
     let (ok, out) = p.look(&["gone.csv"], "");
     assert!(!ok && out.contains("gone.csv: is not there"), "{out}");
+}
+
+#[test]
+fn a_printed_report_is_told_by_its_columns() {
+    let p = Place::new("report");
+    let names = ["Bolt M8", "Lamp", "Steel plate 2 mm", "Cable, red long"];
+    let mut t = String::new();
+    for i in 0..60 {
+        if i % 30 == 0 {
+            t.push_str(&format!("{:>40} PAGE {}\n", "STOCK REPORT", i / 30 + 1));
+            t.push_str(&format!("{:<10}{:<20}{:>9}\n{}\n", "CODE", "NAME", "QTY", "-".repeat(39)));
+        }
+        let qty = match i {
+            7 => "12-".to_string(),
+            i if i % 2 == 0 => format!("{},{:03}", i % 9 + 1, i),
+            i => (i * 3).to_string(),
+        };
+        t.push_str(&format!("P{i:03}-7    {:<20}{qty:>9}\n", names[i % 4]));
+    }
+    p.put("stock.txt", t);
+    let (ok, out) = p.look(&["stock.txt"], "");
+    assert!(ok, "{out}");
+    has(
+        &out,
+        &[
+            "  the names of the columns stand in line 2 and again: line 35",
+            "    CODE, characters 1-6: text \"P000-7\" .. \"P059-7\"; all different",
+            "    NAME, characters 11-26: 4 values: Bolt M8 15, \"Cable, red long\" 15, Lamp 15, Steel plate 2 mm 15",
+        ],
+    );
+    assert!(out.contains("text x1 \"12-\" (line 11)"), "{out}");
+    assert!(out.contains("number with marks between thousands x30 1,000..9,"), "{out}");
+}
+
+#[test]
+fn json_among_the_lines_of_a_log_and_one_of_many_small_files() {
+    let p = Place::new("mixed");
+    let mut t = String::new();
+    for i in 0..20 {
+        t.push_str(&format!("10.0.0.{i} GET /a {}\n", 200 + i));
+    }
+    for i in 0..20 {
+        let user = if i == 3 { "{\"anon\": 1}".to_string() } else { format!("\"u{i}\"") };
+        t.push_str(&format!("{{\"ip\": \"10.0.0.{i}\", \"user\": {user}}}\n"));
+    }
+    p.put("a.log", t);
+    for i in 0..5 {
+        p.put(&format!("conf/h{i}.ini"), format!("[a]\nport = 80{i}\n"));
+    }
+    let (ok, out) = p.look(&["."], "");
+    assert!(ok, "{out}");
+    has(
+        &out,
+        &[
+            "  20 lines of JSON, the first is line 21:",
+            "    ip: text \"10.0.0.0\" .. \"10.0.0.19\"; all different",
+            "    user: an object in 1 of 20; text \"u0\" .. \"u19\"; all different",
+            "port = 800",
+        ],
+    );
+    assert!(!out.contains("port = 801"), "{out}");
 }
