@@ -151,7 +151,7 @@ fn a_program_that_reaches_outside_is_not_built() {
         stderr.contains("__py_sys") || stderr.contains("interpreter"),
         "{stderr}"
     );
-    // The command line is built in (docs/DESIGN_V72.md); both engines read the same.
+    // The command line is built in (docs/DESIGN_V74.md); both engines read the same.
     std::fs::write(dir.join("q.ahs"), "import sys\nprint(len(sys.argv))\n").unwrap();
     let (status, stdout, _) = run(&dir, &["run", "--interp", "q.ahs", "a"], "");
     assert_eq!((status, stdout.as_str()), (0, "2\n"));

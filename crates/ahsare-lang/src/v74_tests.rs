@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V72.md: a built program reads its command line (`sys.argv`) and
+//! Tests for docs/DESIGN_V74.md: a built program reads its command line (`sys.argv`) and
 //! standard input (`input()`, `sys.stdin`) as the interpreter does.
 
 use crate::aot_dyn_tests::{compile_native, native_toolchain_ready};
