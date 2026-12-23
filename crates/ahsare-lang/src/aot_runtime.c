@@ -11018,6 +11018,7 @@ AHS_FN AV ahs_m_split(AV t, AV sepv) {
     if (t.tag != AT_STR) ahs_no_method(t, "split");
     s = t.u.s;
     sep = ahs_need_str(sepv, "Str.split");
+    if (sep->len == 0 && ahs_py_order) ahs_fail("ValueError: empty separator");
     if (sep->len == 0) return ahs_split_ws(s);
     out = ahs_list_new(4);
     while (1) {
@@ -11057,6 +11058,17 @@ AHS_FN AV ahs_m_replace(AV t, AV fromv, AV tov) {
     s = t.u.s;
     from = ahs_need_str(fromv, ".replace()");
     to = ahs_need_str(tov, ".replace()");
+    if (from->len == 0 && ahs_py_order) {
+        /* Python puts `to` before every character and at the end. */
+        sb_put(&b, to->data, to->len);
+        while (k < s->len) {
+            size_t step = (size_t)utf8_len((unsigned char)s->data[k]);
+            sb_put(&b, s->data + k, step);
+            sb_put(&b, to->data, to->len);
+            k += step;
+        }
+        return sb_finish(&b);
+    }
     if (from->len == 0) ahs_fail("`.replace()` needs a non-empty pattern");
     while (1) {
         const char *hit = ahs_memmem(s->data + k, s->len - k, from->data, from->len);
@@ -11079,9 +11091,19 @@ AHS_FN AV ahs_m_replace(AV t, AV fromv, AV tov) {
     return sb_finish(&b);
 }
 
+AHS_FN AV ahs_m_ends_with(AV t, AV x);
+
 AHS_FN AV ahs_m_starts_with(AV t, AV x) {
     AStr *p;
     if (t.tag != AT_STR) ahs_no_method(t, "starts_with");
+    /* `name.startswith((".", "_"))`: any of a tuple's texts, as the interpreter has it. */
+    if (x.tag == AT_LIST && x.u.l->tuple) {
+        size_t k;
+        int found = 0;
+        for (k = 0; k < x.u.l->len; k++)
+            if (ahs_m_starts_with(t, x.u.l->items[k]).u.b) found = 1;
+        return ahs_bool(found);
+    }
     p = ahs_need_str(x, ".starts_with()");
     return ahs_bool(p->len <= t.u.s->len && !memcmp(t.u.s->data, p->data, p->len));
 }
@@ -11089,6 +11111,13 @@ AHS_FN AV ahs_m_starts_with(AV t, AV x) {
 AHS_FN AV ahs_m_ends_with(AV t, AV x) {
     AStr *p;
     if (t.tag != AT_STR) ahs_no_method(t, "ends_with");
+    if (x.tag == AT_LIST && x.u.l->tuple) {
+        size_t k;
+        int found = 0;
+        for (k = 0; k < x.u.l->len; k++)
+            if (ahs_m_ends_with(t, x.u.l->items[k]).u.b) found = 1;
+        return ahs_bool(found);
+    }
     p = ahs_need_str(x, ".ends_with()");
     return ahs_bool(p->len <= t.u.s->len &&
                     !memcmp(t.u.s->data + t.u.s->len - p->len, p->data, p->len));

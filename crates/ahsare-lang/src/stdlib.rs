@@ -2529,6 +2529,17 @@ pub(crate) fn call_method(
             reject_secrets(what, all)?;
             let from = str_arg(what, &args[0])?;
             let to = str_arg(what, &args[1])?;
+            if from.is_empty() && crate::dict::python_rules_running() {
+                // Python puts `to` before every character and at the end.
+                let mut out = String::with_capacity(s.len() + to.len() * (s.char_len() + 1));
+                out.push_str(to);
+                for c in s.chars() {
+                    out.push(c);
+                    out.push_str(to);
+                }
+                check_len(out.chars().count(), what)?;
+                return Ok(Some(Value::Str(crate::Text::from(out))));
+            }
             if from.is_empty() {
                 return Err(err("`.replace()` needs a non-empty pattern"));
             }

@@ -1,10 +1,11 @@
-# Ahsare 0.4: Python's format language with Python's rules
+# Ahsare 0.4: Python's format language and text methods with Python's rules
 
 > **Türkçe özet:** `.py` dosyalarında `format(x, spec)` ve `f"{x:spec}"` artık Python'un kurallarıyla çalışıyor, yanlış biçimler de Python'un hatasını veriyor.
 > - `format(True, "5")` `'    1'`, `format(True, ".2f")` `'1.00'`, `format(-42, "<08")` `'-4200000'`, `format("ab", "08")` `'ab000000'`, `format(0.0, ".1")` `'0e+00'`, `z` bayrağı (`format(-0.0001, "z.2f")` `'0.00'`) Python'daki gibi.
 > - `{n:,x}`, `{c:+c}`, `{"a":=5}`, `{None:5}` gibi Python'un reddettiği biçimler artık aynı hata türü ve metniyle duruyor.
 > - 56.000 rastgele biçimde Python'dan farklı satır 12.136'dan 0'a indi; derlenmiş programlar da aynı (64 biti aşan sayılar hariç, bilinen sınır).
 > - Yolda: `for f in ["%g", "%.1f"]: print(f % x)` artık çalışıyor.
+> - Metin yöntemleri: 28.000 rastgele çağrıda Python'dan farklı sonuç 201'den 0'a indi (`split("")` ve `partition("")` Python'un hatasını veriyor, `replace("", "-")` `'-a-b-c-'`, `"ΣΑΣ".title()` `'Σας'`, `count(x, başlangıç, bitiş)`, `expandtabs(0)`, derlenmiş programda `startswith(("a", "b"))`).
 
 Not released yet: in `main` after 0.4.0-alpha.11.
 
@@ -24,9 +25,20 @@ A random sweep of 56,000 formats (every fill, alignment, sign, `z`, `#`, `0`, wi
 
 - A Float in a `%` format is written straight into the text being made (`number_into`), not into a string of its own first: `bench/pyspeed/percent.py` 114 → 108 ms (Python 135).
 
+## Text methods
+
+A second sweep, 28,000 random calls of text methods (`split`, `rsplit`, `partition`, `replace`, `title`, `swapcase`, `count`, `find`, `expandtabs`, `startswith` and forty more, on plain, accented, Greek and empty texts), found 201 lines unlike Python, now none:
+
+- `split("")`, `rsplit("", n)`, `partition("")` and `rpartition("")` stop with Python's `ValueError: empty separator` (Ahsare's own `split("")` still splits at white space).
+- `replace("", to[, count])` puts `to` before every character and at the end, as Python does.
+- `title` and `swapcase` write a capital sigma at the end of a word as `ς`.
+- `text.count(part, start[, end])` counts in that slice; before, the reader refused the program.
+- `expandtabs(0)` takes the tabs out instead of dividing by zero.
+- Built programs take a tuple in `startswith` and `endswith`, as the interpreter does.
+
 ## Checked
 
-- The 56,000 random formats: the interpreter prints what Python prints in every line; 4,800 of them built print it too, apart from the lines with a number past 64 bits, which built programs do not hold (`ahsare run` then reruns the interpreter).
+- The 56,000 random formats and 28,000 random text-method calls: the interpreter prints what Python prints in every line. Built, 3,200 of the calls print it too, and 4,800 of the formats, apart from the lines with a number past 64 bits, which built programs do not hold (`ahsare run` then reruns the interpreter).
 - The crate's tests, with `v95_tests.rs` (interpreter against Python, built program against the interpreter); two expectations of `v76_tests.rs` and `v82_tests.rs` now hold Python's own error texts.
 - Every bench, habit and everyday `.py` program prints what it printed before; no interpreter timing moved beyond noise.
 

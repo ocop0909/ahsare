@@ -1,5 +1,5 @@
-//! Tests for docs/DESIGN_V95.md: Python's format language with Python's rules and errors in
-//! the interpreter and in built programs.
+//! Tests for docs/DESIGN_V95.md: Python's format language and text methods with Python's
+//! rules and errors, in the interpreter and in built programs.
 
 use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};
 
@@ -44,5 +44,34 @@ fn formats_answer_and_refuse_as_python() {
 fn built_programs_format_as_the_interpreter_does() {
     if native_toolchain_ready() {
         assert_same_run(&python(SRC));
+    }
+}
+
+const TEXTS: &str = "try:\n    print(repr(\"abc\".split(\"\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"a b\".rsplit(\"\", 1)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".partition(\"\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".rpartition(\"\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".replace(\"\", \"-\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".replace(\"\", \"-\", 2)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"ΣΑΣ\".title()))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"ΣΑΣ ΣΑ\".swapcase()))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abcabc\".count(\"b\", 2)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abcabc\".count(\"\", 1, -1)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"abc\".count(\"a\", 5)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"x\\ty\".expandtabs(0)))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"name.py\".startswith((\"a\", \"n\"))))\nexcept Exception as e:\n    print(type(e).__name__, e)\ntry:\n    print(repr(\"name.py\".endswith((\".rs\", \".py\"))))\nexcept Exception as e:\n    print(type(e).__name__, e)\n";
+
+#[test]
+fn text_methods_answer_and_refuse_as_python() {
+    let out = crate::run_source(&python(TEXTS)).stdout;
+    assert_eq!(
+        out,
+        [
+            "ValueError empty separator",
+            "ValueError empty separator",
+            "ValueError empty separator",
+            "ValueError empty separator",
+            "'-a-b-c-'",
+            "'-a-bc'",
+            "'Σας'",
+            "'σας σα'",
+            "1",
+            "5",
+            "0",
+            "'xy'",
+            "True",
+            "True",
+        ]
+    );
+    if native_toolchain_ready() {
+        assert_same_run(&python(TEXTS));
     }
 }
