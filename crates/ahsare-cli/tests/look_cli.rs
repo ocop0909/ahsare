@@ -243,7 +243,11 @@ fn json_among_the_lines_of_a_log_and_one_of_many_small_files() {
         t.push_str(&format!("10.0.0.{i} GET /a {}\n", 200 + i));
     }
     for i in 0..60 {
-        let user = if i == 3 { "{\"anon\": 1}".to_string() } else { format!("\"u{i}\"") };
+        let user = if i == 3 {
+            "{\"anon\": 1}".to_string()
+        } else {
+            format!("\"u{i}\"")
+        };
         t.push_str(&format!("{{\"ip\": \"10.0.0.{i}\", \"user\": {user}}}\n"));
     }
     p.put("a.log", t);
