@@ -299,8 +299,12 @@ impl Ops<'_> {
                     matches!(e, Expr::IntLit(..) | Expr::FloatLit(..) | Expr::UnitLit(..))
                 };
                 // `x == None`, `n > 0`: a class's own method is asked about its own kind.
+                // A number is asked about when a class of the program's own has an `__eq__`.
+                let none = |e: &Expr| matches!(e, Expr::UnitLit(..));
                 let settled = matches!(op, BinOp::Eq | BinOp::Ne)
-                    && (literal(left) || literal(right))
+                    && (none(left)
+                        || none(right)
+                        || (literal(left) || literal(right)) && !self.has("own_eq"))
                     || literal(left) && literal(right)
                     || matches!(op, BinOp::Rem) && matches!(**left, Expr::StrLit(..));
                 if !settled {
@@ -596,6 +600,13 @@ pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), 
     }
     if there("__bool__") || there("__len__") {
         has.insert("truth");
+    }
+    if classes
+        .methods
+        .get("__eq__")
+        .is_some_and(|all| all.iter().any(|m| !m.class.starts_with("__pl_")))
+    {
+        has.insert("own_eq");
     }
     for (method, name) in NUMBER {
         // A function of the program's own called `round` stays its own.

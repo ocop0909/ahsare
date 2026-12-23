@@ -5,6 +5,9 @@
 > - **`decimal`:** `Decimal`, `quantize`, yuvarlama biçimleri, `getcontext().prec`, `localcontext`, `InvalidOperation`. Python'un sonuçlarıyla rastgele değerler üzerinde karşılaştırıldı. NaN ve sonsuz yok: açık hata verir.
 > - **Zincir:** `1 <= int(x) <= 12` ortadaki değeri bir kez hesaplar.
 > - **Döngü:** `for _, _, files in os.walk(d)`.
+> - Varsayılan değer artık bir ifade olabilir: `def f(x, n=LIMIT)`.
+> - `conn = None` ve ardından `if conn: conn.close()` yüzünden program baştan reddedilmiyor.
+> - **Sessiz hata:** `nesne == 1` sınıfın `__eq__` yöntemine sormadan `False` diyordu.
 > - Bir sınıfın `__int__`, `__float__`, `__abs__`, `__round__`, `__pow__` yöntemleri ve `"%s" % nesne`; tekli `+x`.
 
 First released after 0.4.0-alpha.12.
@@ -18,8 +21,11 @@ Six small jobs were given to an agent, once with Python and once with Ahsare (`b
 - **`:=` waits its turn.** A name given by `:=` was given on a line before the statement, wherever it stood in it. Where it stands in the right side of `and` / `or`, or in a value of `x if c else y`, that asked for a value that was not to be asked for: `if m and (t := m["k"])` stopped on `None`, and `f(0) and (t := f(5))` called `f(5)`. The whole is now a hidden name set by an `if` (`Given::When` in `parser.rs`). In a comprehension the name stands for its value, as before.
 - **A call in the middle of a chain.** `a < f(x) < c` reads `f(x)` once, and `c` only when the first comparison holds. A middle that costs nothing to read twice stays as it was. In `.ahs` files the message stays.
 - **One name for several skipped values** in `for` and in comprehensions: the last one is kept.
-- **`decimal`** (`pylib.py`): the number is a whole number and an exponent, so sums and products are exact and rounded once to `getcontext().prec`. A `Decimal` in a list, a set or a dict key is told apart by its value (`Decimal("1.0")` is `Decimal("1.00")`); an Int beside it there is another value, unlike in Python.
+- **`decimal`** (`pylib.py`): the number is a whole number and an exponent, so sums and products are exact and rounded once to `getcontext().prec`. A `Decimal` in a list, a set or a dict key is told apart by its value (`Decimal("1.0")` is `Decimal("1.00")`); beside an Int or a Float in a list it is compared as a number, and lists of them sort. As the key of a dict or a member of a set, `Decimal(1)` and `1` are two keys, unlike in Python. `ahsare build` refuses a program with `decimal`; it runs in the interpreter.
 - **Numbers of a class.** `int(x)`, `float(x)`, `abs(x)`, `round(x)`, `x ** y`, `map(float, xs)` and the formats of `"%s %.2f" % ..` go through the class's own method when a class of the program has one.
+- **Defaults.** `def f(x, n=LIMIT, now=time.time())`: any expression, worked out once where the function stands.
+- **A line that never runs stops nothing.** `conn = None`, then `if conn: conn.close()`: a Python file was refused before it ran, because None has no `close`. It is now an `AttributeError` of the line, when the line runs.
+- **An object beside a number.** `m == 1` asks the class's `__eq__`; before, the answer was `False` without asking.
 - The library's classes are shown by Python's names (`type(d).__name__` is `Decimal`, `timedelta`).
 
 ## Not there

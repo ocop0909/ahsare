@@ -862,6 +862,9 @@ impl<'p> Emitter<'p> {
 
     fn validate_program(&self) -> Result<(), LangError> {
         for m in &self.program.models {
+            if m.name.starts_with("__pl_decimal_") {
+                return Err(self.unsupported("`decimal`"));
+            }
             for f in &m.fields {
                 if let Some(d) = &f.default {
                     self.cur_line.set(f.line);

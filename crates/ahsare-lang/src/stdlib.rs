@@ -922,6 +922,7 @@ fn rank(v: &Value) -> Option<Rank> {
         Value::Str(_) => Some(Rank::Str),
         Value::Bool(_) => Some(Rank::Bool),
         Value::List(_) => Some(Rank::List),
+        Value::Model(_) if crate::value::is_decimal(v) => Some(Rank::Num),
         _ => None,
     }
 }
@@ -952,7 +953,9 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         (Value::Float(x), Value::Int(y)) => cmp_int_float(*y, *x).reverse(),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         (Value::Big(_), _) | (_, Value::Big(_)) => {
-            crate::value::big_order(a, b).unwrap_or_else(|| rank(a).cmp(&rank(b)))
+            crate::value::big_order(a, b)
+                .or_else(|| crate::value::decimal_order(a, b))
+                .unwrap_or_else(|| rank(a).cmp(&rank(b)))
         }
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
@@ -984,7 +987,7 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
             }
             x.len().cmp(&y.len())
         }
-        _ => rank(a).cmp(&rank(b)),
+        _ => crate::value::decimal_order(a, b).unwrap_or_else(|| rank(a).cmp(&rank(b))),
     }
 }
 

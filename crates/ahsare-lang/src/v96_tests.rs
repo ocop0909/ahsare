@@ -156,3 +156,22 @@ print(C().h(), C().h(3))
         ["12 8 6", "True", "once", "7 7 1", "8 14", "18 3"]
     );
 }
+
+#[test]
+fn a_line_that_never_runs_stops_nothing() {
+    let src = "conn = None\nif conn:\n    conn.close()\n    print(conn.name, conn[0:2])\nxs = []\nif xs:\n    print(xs.split(','))\ntry:\n    conn.close()\nexcept AttributeError:\n    print('no such method')\nprint('end')\n";
+    assert_eq!(python(src), ["no such method", "end"]);
+}
+
+#[test]
+fn an_object_is_compared_with_a_number_by_its_own_method() {
+    let src = "class M:\n    def __init__(self, n):\n        self.n = n\n    def __eq__(self, o):\n        return self.n == (o.n if isinstance(o, M) else o)\nprint(M(1) == 1, M(1) == 2, M(1) != 1, 1 == 1, M(2) == M(2))\nfrom decimal import Decimal\nd = Decimal('1.50')\nprint(d == 1.5, 1.5 == d, d != 2, 2 > d, d < 1, d in [1.5], [d] == [1.5], sorted([3, d, 1.75, Decimal(-2)]), max(d, 2), min(1, d))\nprint(sorted([(d, 'b'), (Decimal(1), 'a')])[0][1], sorted([d, Decimal(1)], reverse=True), all([d, Decimal(0)]))\n";
+    assert_eq!(
+        python(src),
+        [
+            "True False False True True",
+            "True True True True False True True [Decimal('-2'), Decimal('1.50'), 1.75, 3] 2 1",
+            "a [Decimal('1.50'), Decimal('1')] False",
+        ]
+    );
+}

@@ -489,7 +489,8 @@ impl Value {
             Value::List(items) => Ok(!items.is_empty()),
             Value::Map(map) => Ok(!map.is_empty()),
             Value::Unit => Ok(false),
-            Value::Model(_) | Value::Big(_) => Ok(true),
+            Value::Model(r) => Ok(!matches!(decimal_of(r), Some((Value::Int(0), _)))),
+            Value::Big(_) => Ok(true),
             Value::Secret(_) => Err(LangError::SecretLeak(
                 "Cannot branch on secret value".into(),
             )),
@@ -1497,6 +1498,10 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
                 op: op.to_string(),
             })
         }
+        (l, r) if decimal_order(&l, &r).is_some() => Ok(Value::Bool(cmp_ord(
+            op,
+            decimal_order(&l, &r).unwrap_or(std::cmp::Ordering::Equal),
+        ))),
         (l, r) => match op {
             "==" => Ok(Value::Bool(l == r)),
             "!=" => Ok(Value::Bool(l != r)),
@@ -1599,6 +1604,103 @@ pub(crate) fn int_float_eq(i: i64, f: f64) -> bool {
         return i as f64 == f;
     }
     !f.is_nan() && crate::stdlib::cmp_int_float(i, f) == std::cmp::Ordering::Equal
+}
+
+/// A `Decimal` of the library (`pylib.py`): its whole number without the zeros at its end,
+/// and the power of ten it stands with.
+fn decimal_of(r: &Record) -> Option<(&Value, i64)> {
+    if &*r.shape.name != "__pl_decimal_Decimal" {
+        return None;
+    }
+    let field = |name: &str| {
+        let at = r.shape.fields.iter().position(|f| **f == *name)?;
+        r.values.get(at)
+    };
+    match field("ke")? {
+        Value::Int(e) => Some((field("kn")?, *e)),
+        _ => None,
+    }
+}
+
+/// A number as a whole number and a power of ten, exactly.
+fn in_tens(v: &Value) -> Option<(crate::bigint::Big, i64)> {
+    use crate::bigint::Big;
+    match v {
+        Value::Int(n) => Some((Big::from_i64(*n), 0)),
+        Value::Bool(b) => Some((Big::from_i64(i64::from(*b)), 0)),
+        Value::Big(n) => Some(((**n).clone(), 0)),
+        Value::Float(x) if x.is_finite() => {
+            // `m * 2^-k` is `m * 5^k` at the power `-k`.
+            let (mut m, mut k) = (*x, 0u64);
+            while m.fract() != 0.0 {
+                m *= 2.0;
+                k += 1;
+            }
+            Some((
+                Big::from_f64(m)?.mul(&Big::from_i64(5).pow(k)),
+                -(k as i64),
+            ))
+        }
+        Value::Model(r) => {
+            let (n, e) = decimal_of(r)?;
+            Some((in_tens(n)?.0, e))
+        }
+        _ => None,
+    }
+}
+
+/// How a `Decimal` stands to another number; `None` when neither is one, or the other is no
+/// number.
+pub(crate) fn decimal_order(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let is = |v: &Value| matches!(v, Value::Model(r) if decimal_of(r).is_some());
+    if !is(l) && !is(r) {
+        return None;
+    }
+    // Infinity is past every Decimal.
+    match (l, r) {
+        (_, Value::Float(x)) if x.is_infinite() => {
+            return Some(if *x > 0.0 {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            })
+        }
+        (Value::Float(x), _) if x.is_infinite() => {
+            return Some(if *x > 0.0 {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            })
+        }
+        _ => {}
+    }
+    let ((a, ae), (b, be)) = (in_tens(l)?, in_tens(r)?);
+    let sign = |n: &crate::bigint::Big| i8::from(!n.is_zero()) * if n.is_negative() { -1 } else { 1 };
+    let (sa, sb) = (sign(&a), sign(&b));
+    if sa != sb || sa == 0 {
+        return Some(sa.cmp(&sb));
+    }
+    // Numbers of different length are told apart without writing out their zeros.
+    let size = |n: &crate::bigint::Big, e: i64| (n.abs().to_string().len() as i64).saturating_add(e);
+    let (la, lb) = (size(&a, ae), size(&b, be));
+    if la != lb {
+        let longer = la.cmp(&lb);
+        return Some(if sa > 0 { longer } else { longer.reverse() });
+    }
+    let ten = |n: crate::bigint::Big, by: i64| {
+        n.mul(&crate::bigint::Big::from_i64(10).pow(by.unsigned_abs()))
+    };
+    Some(if ae >= be {
+        ten(a, ae - be).cmp(&b)
+    } else {
+        a.cmp(&ten(b, be - ae))
+    })
+}
+
+/// Whether a value may be asked about as a `Decimal`.
+pub(crate) fn is_decimal(v: &Value) -> bool {
+    matches!(v, Value::Model(r) if decimal_of(r).is_some())
 }
 
 fn by_python(l: &Value, r: &Value) -> bool {
@@ -1718,7 +1820,7 @@ fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
         _ => match (number_of(l), number_of(r)) {
             (Some(a), Some(b)) => Ok(matches!(eval_cmp("==", a, b)?, Value::Bool(true))),
             (None, None) => Ok(l == r),
-            _ => Ok(false),
+            _ => Ok(decimal_order(l, r) == Some(std::cmp::Ordering::Equal)),
         },
     }
 }
@@ -1761,6 +1863,9 @@ fn python_compare(op: &str, l: &Value, r: &Value, depth: usize) -> Result<bool, 
     }
     if let (Some(a), Some(b)) = (number_of(l), number_of(r)) {
         return Ok(matches!(eval_cmp(op, a, b)?, Value::Bool(true)));
+    }
+    if let Some(way) = decimal_order(l, r) {
+        return Ok(cmp_ord(op, way));
     }
     if matches!(
         l,
