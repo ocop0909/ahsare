@@ -386,7 +386,9 @@ mod unix {
                 .success();
             assert!(ok, "{line}");
         };
-        sh("git init -q . && git add -A && git -c user.name=n -c user.email=e commit -qm one");
+        // A commit starts git's upkeep in the background, whose lock file comes and goes by itself.
+        sh("git init -q . && git config maintenance.auto false && git config gc.auto 0");
+        sh("git add -A && git -c user.name=n -c user.email=e commit -qm one");
         p.put("a.txt", "work nobody committed\n");
         p.put("new.txt", "nor this\n");
         let before = p.all();
