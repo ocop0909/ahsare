@@ -381,12 +381,12 @@ fn __py_message(err, table):
     head = t.split(": ")[0]
     if head != t and __py_known(head, table):
         if head == "KeyError":
-            return "'" + t[head.len + 2..t.len] + "'"
+            return __py_repr(t[head.len + 2..t.len])
         return t[head.len + 2..t.len]
     if __py_known(t, table):
         return ""
     if t.contains("not found in map") and t.starts_with("Key `"):
-        return "'" + t[5..t.len - 18] + "'"
+        return __py_repr(t[5..t.len - 18])
     if t.ends_with(" not found in map") and t.starts_with("Key "):
         return t[4..t.len - 17]
     if t.starts_with("List index ") and t.contains("out of bounds"):
@@ -671,6 +671,39 @@ struct Rewriter<'a> {
     /// The program has to do with bytes: what may be one is asked before a text's method is
     /// called (docs/DESIGN_V90.md).
     bytes: bool,
+}
+
+/// The function behind `f"{x:spec}"` and `format(x, spec)` where a class has `__format__`.
+const FORMATTED: &str = "__py_fmtd";
+
+fn formatted(e: &mut Expr) {
+    match e {
+        Expr::Call { name, args, .. }
+            if args.len() == 2
+                && (name == pyrt::FMT_FN || name == crate::stdlib::FMT_FN || name == "format") =>
+        {
+            *name = FORMATTED.into();
+        }
+        Expr::StrInterp(parts, line) => {
+            for p in parts {
+                let crate::ast::InterpPart::Expr(x) = p else {
+                    continue;
+                };
+                if matches!(x, Expr::StrLit(..) | Expr::IntLit(..) | Expr::FloatLit(..))
+                    || matches!(x, Expr::Call { name, .. } if name == FORMATTED)
+                {
+                    continue;
+                }
+                let inner = std::mem::replace(x, Expr::UnitLit(*line));
+                *x = call(
+                    FORMATTED,
+                    vec![inner, Expr::StrLit(String::new(), *line)],
+                    *line,
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether bytes can come up in the program: a literal, `encode`, a file opened with "rb",
@@ -1450,6 +1483,9 @@ impl Rewriter<'_> {
             ("encode" | "decode", _) => Some(target.clone()),
             ("title", []) => helper("__py_title", &[]),
             ("swapcase", []) => helper("__py_swapcase", &[]),
+            ("casefold", []) if self.python => {
+                Some(library_call("casefold", vec![target.clone()], line))
+            }
             ("casefold", []) => Some(Expr::MethodCall {
                 target: Box::new(target.clone()),
                 method: "lower".into(),
@@ -2582,6 +2618,10 @@ fn name_kinds(body: &mut [Stmt]) {
                     if field == "__name__" && of_held(target, "type"))
                 {
                     *e = kind();
+                } else if matches!(e, Expr::FieldAccess { target, field, .. }
+                    if field == "args" && matches!(&**target, Expr::Var(n, _) if *n == held))
+                {
+                    *e = library_call("args_of", vec![Expr::Var(held.clone(), line), kind()], line);
                 } else if of_held(e, "repr") {
                     *e = call(
                         "__py_error_repr",
@@ -2771,6 +2811,11 @@ pub(crate) fn finish(
             crate::habit_set::sets_as_maps(program, &own);
         }
     }
+    // A class with `__format__`: what stands in an f-string goes through it.
+    let formats = python && classes.methods.contains_key("__format__");
+    if formats {
+        crate::desugar::walk_program_exprs(program, &mut formatted);
+    }
     if python {
         crate::habit_py::python_rules(program);
         // Records are shown with their fields as their class declares them.
@@ -2826,6 +2871,13 @@ pub(crate) fn finish(
     });
     if let Some(err) = failed {
         return Err(err);
+    }
+    if formats {
+        program.functions.push(habit_lift::format_function(
+            &classes,
+            FORMATTED,
+            rewriter.shown,
+        ));
     }
     if rewriter.shown {
         rewriter.shown = false;

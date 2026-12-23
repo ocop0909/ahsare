@@ -40,3 +40,15 @@ Each beside CPython, before (0.4.0-alpha.10) and after, the whole numbers withou
 - `ahsare build` refuses a `.py` program that uses bytes in any other way than the two lines above. Before this change it built some of them, with bytes as text. `ahsare run` interprets them.
 - Not there: `f.read(n)` on a binary file, `re` on bytes, `struct`, `memoryview`, `io.BytesIO`, `sys.stdout.buffer`, other encodings. Each stops with an error.
 - `b[0] = 1` on `bytes` is not refused, as with tuples.
+
+## Afterwards: the last idioms that differed without a word
+
+- `x = ()` in a short file that uses none of the words the reading of Python looks for was `None`; it is an empty tuple.
+- `e.args` of a `KeyError` holds the key, not its text in quotes. `type(int)` is `<class 'type'>`.
+- `print(range(3))`, `str(range(3))` and `f"{range(3)}"` write `range(0, 3)`. A name that holds a `range` is still shown as a list.
+- A class's `__format__` is asked by `f"{x}"`, `f"{x:spec}"` and `format(x, spec)`.
+- `f"{x!s:8}"` formats the text of `x`: `!s` was read and left out, so a number stood on the right.
+- `casefold` is Unicode's (`"Straße"` gives `strasse`).
+- The text of a `KeyError` writes the key as Python does (`"it's"`, `'a\nb'`).
+
+Measured after these: 442 of the 487 idioms the same, 45 errors, none different.

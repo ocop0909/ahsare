@@ -2439,6 +2439,51 @@ pub(crate) fn shown_function(classes: &Classes, nested: bool) -> FnDecl {
     function(SHOWN.to_string(), vec![param(v)], body, line)
 }
 
+/// `name(v, spec)`: the `__format__` of the value's class, and Python's own format of any
+/// other value.
+pub(crate) fn format_function(classes: &Classes, name: &str, shown: bool) -> FnDecl {
+    let line = 0;
+    let (v, spec) = ("__py_v", "__py_spec");
+    let back = |value: Expr| {
+        vec![Stmt::Return {
+            value: Some(value),
+            line,
+        }]
+    };
+    let mut body = vec![Stmt::Assign {
+        name: "__py_t".to_string(),
+        value: call("type", vec![var(v, line)], line),
+        line,
+    }];
+    let whole = if shown {
+        call(SHOWN, vec![var(v, line)], line)
+    } else {
+        var(v, line)
+    };
+    for m in classes.methods.get("__format__").into_iter().flatten() {
+        if m.sig.params.len() == 1 {
+            body.push(Stmt::If {
+                cond: eq(var("__py_t", line), text(&m.class, line), line),
+                then_body: back(call(&m.function, vec![var(v, line), var(spec, line)], line)),
+                else_body: Vec::new(),
+                line,
+            });
+        }
+    }
+    body.push(Stmt::If {
+        cond: eq(var(spec, line), text("", line), line),
+        then_body: back(call(crate::pyrt::STR_FN, vec![whole], line)),
+        else_body: Vec::new(),
+        line,
+    });
+    body.extend(back(call(
+        crate::pyrt::FMT_FN,
+        vec![var(v, line), var(spec, line)],
+        line,
+    )));
+    function(name.to_string(), vec![param(v), param(spec)], body, line)
+}
+
 /// The name a place starts from (`shelf` of `shelf.boxes[i]`), when every step of it is a
 /// field or an index by a name or a literal.
 fn place_root(e: &Expr) -> Option<&str> {

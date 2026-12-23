@@ -172,10 +172,15 @@ fn __py_step(xs, a, b, s):
             end += n
         end = max(lo, min(hi, end))
     out = []
+    kind = __py_what(xs)
+    if kind == "bytes" or kind == "bytearray":
+        while (s > 0 and i < end) or (s < 0 and i > end):
+            out.push(xs.slice(i, i + 1))
+            i += s
+        return xs.slice(0, 0).join(out)
     while (s > 0 and i < end) or (s < 0 and i > end):
         out.push(xs[i])
         i += s
-    kind = __py_what(xs)
     if kind == "str":
         return "".join(out)
     if kind == "tuple":
@@ -458,3 +463,9 @@ fn __py_b_isdigit0(s):
     if type(s) == "List":
         return __py_lib("b_method", ["isdigit", s, []])
     return __py_isdigit(s)
+
+fn __py_rangeshown(a, b, s):
+    text = "range(" + __py_str(a) + ", " + __py_str(b)
+    if s == 1:
+        return text + ")"
+    return text + ", " + __py_str(s) + ")"

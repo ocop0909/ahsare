@@ -7,7 +7,8 @@
 | before this round | 308 | | |
 | 2026-12-23 (0.4.0-alpha.10) | 419 | 54 | 14 |
 | 2026-12-23, bytes and whole numbers without a top | 435 | 46 | 6 |
+| 2026-12-23, the differences without a word | 442 | 45 | 0 |
 
 A list of work, not the share of scripts that run: when one line of a piece fails, every program that holds it fails. It was written after `bench/everyday` stood at 50 of 55, to find what that collection does not show.
 
-The 6 that print something else: `print(range(3))`, `type(())` and `type(int)`, `__format__`, `"ß".casefold()`, and `e.args` of a `KeyError`.
+None prints something else any more. One known difference is not in the list: a name that holds a `range` is shown as a list.

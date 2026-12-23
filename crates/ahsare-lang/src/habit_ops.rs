@@ -649,6 +649,44 @@ fn python_kind(name: &str) -> Option<&'static str> {
 /// `type(x) == int`, `type(x).__name__`, `print(type(x))` in a program read by Python's
 /// rules: the kind of a value under Python's name for it.
 pub(crate) fn type_names(program: &mut Program, classes: &Classes) {
+    // Names the program gives values of its own: `list = [1]`, `def f(str):`.
+    let mut own: BTreeSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
+    for f in &program.functions {
+        own.extend(f.params.iter().map(|p| p.name.clone()));
+    }
+    crate::desugar::walk_program_stmts(program, &mut |s| {
+        if let Stmt::Assign { name, .. } | Stmt::For { var: name, .. } = s {
+            own.insert(name.clone());
+        }
+    });
+    // What is shown as a text: a type, and a `range`, which is no list to Python.
+    let shows = |a: &mut Expr, line: usize| match a {
+        Expr::Call { name, args, .. } if name == "type" && args.len() == 1 => {
+            if matches!(&args[0], Expr::Var(n, _) if python_kind(n).is_some() && !own.contains(n)) {
+                *a = Expr::StrLit("<class 'type'>".into(), line);
+            } else {
+                show_type(a, line);
+            }
+        }
+        Expr::Call { name, args, .. }
+            if name == "range"
+                && !own.contains("range")
+                && matches!(args.len(), 1..=3)
+                && args
+                    .iter()
+                    .all(|x| crate::habit_calls::named_parts(x).is_none()) =>
+        {
+            let mut all = std::mem::take(args);
+            if all.len() == 1 {
+                all.insert(0, Expr::IntLit(0, line));
+            }
+            if all.len() == 2 {
+                all.push(Expr::IntLit(1, line));
+            }
+            *a = call("__py_rangeshown", all, line);
+        }
+        _ => {}
+    };
     let own: BTreeSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
     if own.contains("type") {
         return;
@@ -734,23 +772,19 @@ pub(crate) fn type_names(program: &mut Program, classes: &Classes) {
             }
         }
         Expr::Print { args, line } => {
-            for a in args.iter_mut().filter(|a| is_type(a)) {
-                show_type(a, *line);
+            for a in args.iter_mut() {
+                shows(a, *line);
             }
         }
         Expr::StrInterp(parts, line) => {
             for p in parts {
                 if let crate::ast::InterpPart::Expr(a) = p {
-                    if is_type(a) {
-                        show_type(a, *line);
-                    }
+                    shows(a, *line);
                 }
             }
         }
-        Expr::Call { name, args, line }
-            if (name == "str" || name == "repr") && args.len() == 1 && is_type(&args[0]) =>
-        {
-            show_type(&mut args[0], *line);
+        Expr::Call { name, args, line } if (name == "str" || name == "repr") && args.len() == 1 => {
+            shows(&mut args[0], *line);
         }
         _ => {}
     };

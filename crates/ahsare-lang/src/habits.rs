@@ -959,7 +959,13 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
         TokenKind::Str(_) | TokenKind::StarStar | TokenKind::Colon | TokenKind::Arrow => true,
         _ => false,
     };
-    if !tokens.iter().any(trigger) && (inline || unnest_assigned(tokens).is_none()) {
+    // `x = ()` is a tuple in a program of Python's, whatever else is in it.
+    let empty_tuple = python
+        && tokens
+            .windows(2)
+            .any(|t| is(t.first(), &TokenKind::LParen) && is(t.get(1), &TokenKind::RParen));
+    if !tokens.iter().any(trigger) && !empty_tuple && (inline || unnest_assigned(tokens).is_none())
+    {
         return tokens.to_vec();
     }
     let bits;

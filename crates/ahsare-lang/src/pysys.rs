@@ -233,6 +233,7 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             bytes_or_text(bytes)
         }
         op if op.starts_with("b_") => crate::pybytes::library(op, args),
+        "casefold" => Ok(string(casefold(text(args, 0, "casefold")?))),
         "utf8len" => Ok(Value::Int(match at(args, 0) {
             Value::Str(s) => s.len() as i64,
             Value::List(xs) => xs.len() as i64,
@@ -454,7 +455,13 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
                     })
             });
             Ok(kept.unwrap_or_else(|| {
-                let all = if message.is_empty() {
+                // A `KeyError` is shown as the key is written: `'k'`, `5`.
+                let key = matches!(at(args, 1), Value::Str(k) if &**k == "KeyError")
+                    .then(|| key_written(&message))
+                    .flatten();
+                let all = if let Some(key) = key {
+                    vec![key]
+                } else if message.is_empty() {
                     Vec::new()
                 } else {
                     vec![string(&message)]
@@ -701,6 +708,55 @@ fn as_dict(v: &Value) -> Result<Value, LangError> {
         }
         other => other.clone(),
     })
+}
+
+/// The key a `KeyError` was raised with, from its text: a text in quotes or a whole number.
+fn key_written(message: &str) -> Option<Value> {
+    if let Ok(n) = message.parse::<i64>() {
+        return Some(Value::Int(n));
+    }
+    let quote = message.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let inner = message.strip_prefix(quote)?.strip_suffix(quote)?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == quote {
+            return None;
+        }
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        out.push(match chars.next()? {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'x' => {
+                let two: String = chars.by_ref().take(2).collect();
+                char::from(u8::from_str_radix(&two, 16).ok()?)
+            }
+            c => c,
+        });
+    }
+    Some(string(out))
+}
+
+/// `s.casefold()`: Unicode's full folding, which is the small form of the large form but for
+/// a few letters.
+fn casefold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'A'..='Z' => out.push(c.to_ascii_lowercase()),
+            '\0'..='\x7f' | '\u{131}' => out.push(c),
+            '\u{1e9e}' => out.push_str("ss"),
+            // Cherokee folds to its large letters.
+            '\u{13a0}'..='\u{13f5}' => out.push(c),
+            '\u{13f8}'..='\u{13fd}' | '\u{ab70}'..='\u{abbf}' => out.extend(c.to_uppercase()),
+            c => out.extend(c.to_uppercase().flat_map(char::to_lowercase)),
+        }
+    }
+    out
 }
 
 fn digest(kind: &str, b: &[u8]) -> Result<Value, LangError> {

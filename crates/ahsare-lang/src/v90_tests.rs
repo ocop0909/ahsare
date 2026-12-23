@@ -194,3 +194,57 @@ fn numbers_past_64_bits_go_to_bytes_and_back() {
         ["b'\\x10\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x05' True", "int too big to convert"]
     );
 }
+
+#[test]
+fn an_empty_tuple_in_a_file_of_nothing_else() {
+    let src = r##"x = ()
+print(type(x), len(x), [()], repr(()))
+"##;
+    let told = r##"<class 'tuple'> 0 [()] ()
+"##;
+    assert_eq!(py(src).join("\n"), told.trim_end_matches('\n'));
+}
+
+#[test]
+fn what_was_different_without_a_word() {
+    let src = r##"class Money:
+    def __init__(self, n):
+        self.n = n
+    def __str__(self):
+        return "M"
+    def __format__(self, spec):
+        return "<" + spec + ">" + str(self.n)
+m = Money(5)
+print(m, f"{m}", f"{m:>8}", format(m, "x"), str(m), f"{3:>4}|{2.5}|{'a'}|{[1]}|{m!s}|{5!s:4}|{m!s:>3}|{str(m)}")
+for key in ("k", 5, "it's", "a\nb"):
+    try:
+        {}[key]
+    except KeyError as e:
+        print(e.args, repr(e), e.args[0] == key)
+try:
+    raise ValueError("'q'")
+except ValueError as e:
+    print(e.args)
+print(range(3), range(1, 4), range(0, 9, 2), str(range(2)), f"{range(5)}", list(range(3)))
+print(type(int), type(()), type(3))
+print("Straße".casefold(), "ΟΔΟΣ".casefold(), "ıİI".casefold() == "ıi̇i", "ŉẞ".casefold(), "Abc1".casefold())
+def show(list):
+    print(type(list))
+show([1])
+b = b"abcdef"
+print(b[::2], b[::-2], b[4:0:-1], bytearray(b)[::3])
+"##;
+    let told = r##"M <>5 <>8>5 <x>5 M    3|2.5|a|[1]|M|5   |  M|M
+('k',) KeyError('k') True
+(5,) KeyError(5) True
+("it's",) KeyError("it's") True
+('a\nb',) KeyError('a\nb') True
+("'q'",)
+range(0, 3) range(1, 4) range(0, 9, 2) range(0, 2) range(0, 5) [0, 1, 2]
+<class 'type'> <class 'tuple'> <class 'int'>
+strasse οδοσ True ʼnss abc1
+<class 'list'>
+b'ace' b'fdb' b'edcb' bytearray(b'ad')
+"##;
+    assert_eq!(py(src).join("\n"), told.trim_end_matches('\n'));
+}

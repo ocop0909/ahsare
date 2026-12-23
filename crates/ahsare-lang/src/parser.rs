@@ -5701,7 +5701,7 @@ impl<'a> Parser<'a> {
                     // `{value:format}`: the format becomes the second argument of a call.
                     let (src, format) = split_format(&src);
                     // `{total=}`: the text before the value too.
-                    let mut quoted = false;
+                    let (mut quoted, mut made_text) = (false, false);
                     let src = match src.trim_end().strip_suffix('=') {
                         Some(before) if self.python && !before.ends_with(['=', '!', '<', '>']) => {
                             interp_parts.push(InterpPart::Lit(src.to_string()));
@@ -5717,7 +5717,11 @@ impl<'a> Parser<'a> {
                             before
                         }
                         _ => match src.trim_end().strip_suffix("!s") {
-                            Some(before) if self.python => before,
+                            Some(before) if self.python => {
+                                quoted = false;
+                                made_text = true;
+                                before
+                            }
                             _ => src,
                         },
                     };
@@ -5787,9 +5791,9 @@ impl<'a> Parser<'a> {
                             ),
                         });
                     }
-                    let expr = if quoted {
+                    let expr = if quoted || made_text {
                         Expr::Call {
-                            name: "repr".to_string(),
+                            name: if quoted { "repr" } else { "str" }.to_string(),
                             args: vec![expr],
                             line: expr_line,
                         }
