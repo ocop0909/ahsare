@@ -118,6 +118,13 @@ const BUILT_LIB_OPS: &[&str] = &[
     "csv_parse",
     "csv_line",
     "isabs",
+    "fmt",
+    "percent",
+    "utf8len",
+    "b64encode",
+    "b64url",
+    "quote",
+    "unquote",
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
@@ -899,6 +906,15 @@ impl<'p> Emitter<'p> {
                             _ => "?",
                         };
                         return Err(self.unsupported(&format!("Python's library call `{op}`")));
+                    }
+                    // `f"{d:%Y-%m-%d}"`: a date as a text, which built programs do not write.
+                    if name == crate::pysys::LIB_FN
+                        && matches!(args.first(), Some(Expr::StrLit(op, _)) if op == "fmt")
+                        && matches!(args.get(1), Some(Expr::ListLit(two, _))
+                            if matches!(two.get(1), Some(Expr::StrLit(spec, _))
+                                if spec.contains('%') && !spec.ends_with('%')))
+                    {
+                        return Err(self.unsupported("Python's library call `strftime`"));
                     }
                     if name == stdlib::UNPACK_FN && !matches!(args.get(1), Some(Expr::IntLit(..))) {
                         return Err(self.unsupported("`__unpack` with a computed width"));
@@ -2604,6 +2620,18 @@ impl<'p> Emitter<'p> {
             return Ok(TV::dynamic(
                 self.owned(&format!("ahs_f_unpack({v}, {width}LL)")),
             ));
+        }
+        // `format(x, spec)` and `"%.1f" % x` of Python's library: straight to the runtime,
+        // without a list of the two arguments.
+        if name == crate::pysys::LIB_FN && !is_user {
+            if let (Some(Expr::StrLit(op, _)), Some(Expr::ListLit(two, _))) = (args.first(), args.get(1)) {
+                if two.len() == 2 && (op == "fmt" || op == "percent") {
+                    let v = self.emit_expr(&two[0])?;
+                    let spec = self.emit_expr(&two[1])?;
+                    let f = if op == "fmt" { "ahs_py_fmt" } else { "ahs_py_percent" };
+                    return Ok(TV::dynamic(self.owned(&format!("{f}({v}, {spec})"))));
+                }
+            }
         }
         if is_user {
             if let Some(effects) = self.effects.get(name).filter(|e| e.lends_any()).cloned() {

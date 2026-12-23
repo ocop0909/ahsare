@@ -1932,6 +1932,698 @@ static AV ahs_csv_line(AV row, const AStr *delim, int64_t quoting) {
     return sb_finish(&out);
 }
 
+AHS_FN void ahs_two_prod(double a, double b, double *prod, double *err);
+
+/* Python's format language for `format(x, spec)` and `f"{x:spec}"` beyond the language's own
+   `{x:.2f}` (`__py_lib("fmt", ...)`, pyfmt.rs): fill and alignment, a sign, `#`, `0`, a
+   width, `,` or `_` between groups, places, and the kinds b c d e E f F g G n o s x X %.
+   Every step writes into buffers on the stack, so one formatted value costs one allocation,
+   the text it gives. */
+typedef struct {
+    const char *fill;
+    size_t fill_len;
+    char align, sign, group, kind;
+    int alternate, has_places;
+    size_t width, places;
+} PySpec;
+
+/* A text being built: on the stack while it is short, on the heap after. */
+typedef struct {
+    char *p;
+    size_t len, cap;
+    char small[1024];
+} FB;
+
+static void fb_init(FB *b) {
+    b->p = b->small;
+    b->len = 0;
+    b->cap = sizeof b->small;
+}
+
+static void fb_room(FB *b, size_t more) {
+    size_t need = b->len + more + 1;
+    if (need <= b->cap) return;
+    while (b->cap < need) b->cap *= 2;
+    if (b->p == b->small) {
+        char *heap = (char *)malloc(b->cap);
+        if (!heap) ahs_fail("out of memory");
+        memcpy(heap, b->small, b->len);
+        b->p = heap;
+    } else {
+        b->p = (char *)realloc(b->p, b->cap);
+        if (!b->p) ahs_fail("out of memory");
+    }
+}
+
+static void fb_put(FB *b, const char *s, size_t n) {
+    fb_room(b, n);
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+    b->p[b->len] = '\0';
+}
+
+static void fb_puts(FB *b, const char *s) { fb_put(b, s, strlen(s)); }
+
+static void fb_putc(FB *b, char c) { fb_put(b, &c, 1); }
+
+static void fb_free(FB *b) {
+    if (b->p != b->small) free(b->p);
+    fb_init(b);
+}
+
+static AV fb_finish(FB *b) {
+    AV v;
+    if (b->len > (size_t)AHS_MAX_BUILT * 4) {
+        size_t n = b->len;
+        fb_free(b);
+        ahs_fail_built_limit("String too long (%zu bytes)", n);
+    }
+    v = ahs_str_new(b->p, b->len);
+    fb_free(b);
+    return v;
+}
+
+static int py_fmt_is_align(char c) { return c == '<' || c == '>' || c == '^' || c == '='; }
+
+/* Digits at `*i`: -1 for none, -2 for more than `limit`. */
+static long py_fmt_digits(const char *s, size_t n, size_t *i, long limit) {
+    size_t start = *i;
+    long v = 0;
+    while (*i < n && s[*i] >= '0' && s[*i] <= '9') {
+        if (v <= limit) v = v * 10 + (s[*i] - '0');
+        (*i)++;
+    }
+    if (*i == start) return -1;
+    return v > limit ? -2 : v;
+}
+
+static int py_spec_read(const char *s, size_t n, PySpec *p) {
+    size_t i = 0, first = n ? (size_t)utf8_len((unsigned char)s[0]) : 0;
+    long w;
+    memset(p, 0, sizeof *p);
+    p->fill = " ";
+    p->fill_len = 1;
+    p->sign = '-';
+    if (first && first < n && py_fmt_is_align(s[first])) {
+        p->fill = s;
+        p->fill_len = first;
+        p->align = s[first];
+        i = first + 1;
+    } else if (n && py_fmt_is_align(s[0])) {
+        p->align = s[0];
+        i = 1;
+    }
+    if (i < n && (s[i] == '+' || s[i] == '-' || s[i] == ' ')) p->sign = s[i++];
+    if (i < n && s[i] == '#') {
+        p->alternate = 1;
+        i++;
+    }
+    if (i < n && s[i] == '0') {
+        if (!p->align) {
+            p->fill = "0";
+            p->fill_len = 1;
+            p->align = '=';
+        }
+        i++;
+    }
+    w = py_fmt_digits(s, n, &i, 10000);
+    if (w == -2) return 0;
+    p->width = w < 0 ? 0 : (size_t)w;
+    if (i < n && (s[i] == ',' || s[i] == '_')) p->group = s[i++];
+    if (i < n && s[i] == '.') {
+        i++;
+        w = py_fmt_digits(s, n, &i, 340);
+        if (w < 0) return 0;
+        p->has_places = 1;
+        p->places = (size_t)w;
+    }
+    if (i < n) {
+        if (!s[i] || !strchr("bcdeEfFgGnosxX%", s[i])) return 0;
+        p->kind = s[i++];
+    }
+    return i == n;
+}
+
+static int py_spec_fill_zero(const PySpec *p) {
+    return p->fill_len == 1 && p->fill[0] == '0' && p->align == '=';
+}
+
+/* `sign` and `body` at the width; the sign stays in front of a fill that goes between. */
+static AV py_fmt_pad(const PySpec *p, const char *sign, const char *body, size_t body_len,
+                     char deflt) {
+    FB out;
+    size_t sign_len = strlen(sign), have = sign_len + utf8_count(body, body_len), gap, k, left;
+    char align = p->align ? p->align : deflt;
+    gap = p->width > have ? p->width - have : 0;
+    if (!gap && !sign_len) return ahs_str_new(body, body_len);
+    fb_init(&out);
+    left = align == '<' ? 0 : align == '^' ? gap / 2 : align == '=' ? 0 : gap;
+    for (k = 0; k < left; k++) fb_put(&out, p->fill, p->fill_len);
+    fb_put(&out, sign, sign_len);
+    if (align == '=')
+        for (k = 0; k < gap; k++) fb_put(&out, p->fill, p->fill_len);
+    fb_put(&out, body, body_len);
+    if (align != '=')
+        for (k = left; k < gap; k++) fb_put(&out, p->fill, p->fill_len);
+    return fb_finish(&out);
+}
+
+static const char *py_fmt_sign(const PySpec *p, int negative) {
+    if (negative) return "-";
+    return p->sign == '+' ? "+" : p->sign == ' ' ? " " : "";
+}
+
+/* `digits` with the group mark every `every` digits, led by zeros up to `room` where the
+   format fills with zeros. */
+static void py_fmt_grouped(const PySpec *p, const char *digits, size_t n, size_t every,
+                           size_t room, FB *out) {
+    size_t lead = 0, total, k;
+    if (!p->group) {
+        fb_put(out, digits, n);
+        return;
+    }
+    if (py_spec_fill_zero(p)) {
+        for (;;) {
+            total = n + lead;
+            if (total + (total - 1) / every >= room) break;
+            lead++;
+        }
+    }
+    total = n + lead;
+    for (k = 0; k < total; k++) {
+        if (k > 0 && (total - k) % every == 0) fb_putc(out, p->group);
+        fb_putc(out, k < lead ? '0' : digits[k - lead]);
+    }
+}
+
+static void py_fmt_unknown(const char *spec, size_t n, const char *of) {
+    ahs_fail("ValueError: Unknown format code '%c' for object of type '%s'",
+             n ? spec[n - 1] : ' ', of);
+}
+
+static AV py_fmt_whole(const PySpec *p, long long v, const char *spec, size_t spec_len) {
+    unsigned long long a = v < 0 ? 0ULL - (unsigned long long)v : (unsigned long long)v;
+    char digits[80], rev[80], sign[8];
+    const char *prefix = "";
+    size_t every = 3, n = 0, k, sign_len;
+    FB body;
+    AV out;
+    switch (p->kind) {
+    case 'b':
+    case 'o':
+    case 'x':
+    case 'X': {
+        unsigned base = p->kind == 'b' ? 2 : p->kind == 'o' ? 8 : 16;
+        const char *set = p->kind == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+        prefix = p->kind == 'b' ? "0b" : p->kind == 'o' ? "0o" : p->kind == 'x' ? "0x" : "0X";
+        every = 4;
+        do {
+            rev[n++] = set[a % base];
+            a /= base;
+        } while (a);
+        for (k = 0; k < n; k++) digits[k] = rev[n - 1 - k];
+        break;
+    }
+    case 'c': {
+        SB one = {NULL, 0, 0};
+        if (v < 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
+            ahs_fail("OverflowError: %%c arg not in range(0x110000)");
+        sb_put_cp(&one, (uint32_t)v);
+        out = py_fmt_pad(p, "", one.p, one.len, '<');
+        free(one.p);
+        return out;
+    }
+    case 0:
+    case 'd':
+    case 'n':
+        do {
+            rev[n++] = (char)('0' + (int)(a % 10));
+            a /= 10;
+        } while (a);
+        for (k = 0; k < n; k++) digits[k] = rev[n - 1 - k];
+        break;
+    default:
+        py_fmt_unknown(spec, spec_len, "int");
+    }
+    if (p->has_places) ahs_fail("ValueError: Precision not allowed in integer format specifier");
+    sign_len = 0;
+    {
+        const char *s = py_fmt_sign(p, v < 0);
+        while (*s) sign[sign_len++] = *s++;
+        if (p->alternate)
+            for (s = prefix; *s; s++) sign[sign_len++] = *s;
+        sign[sign_len] = '\0';
+    }
+    if (!p->group) return py_fmt_pad(p, sign, digits, n, '>');
+    fb_init(&body);
+    py_fmt_grouped(p, digits, n, every, p->width > sign_len ? p->width - sign_len : 0, &body);
+    out = py_fmt_pad(p, sign, body.p, body.len, '>');
+    fb_free(&body);
+    return out;
+}
+
+/* The exact decimal of `a` (finite, not negative) with `places` digits after the point, ties
+   to even, as `%.*f` writes it. Without `printf` when the digits fit in 52 bits: `a * 10^p`
+   is worked out exactly as the sum of two Floats, and that sum's place against the halfway
+   point is the sign of one more correctly rounded addition. */
+static void py_fmt_fixed(FB *b, double a, size_t places) {
+    static const double p10[16] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                   1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    if (places <= 15 && (a == 0.0 || (a >= 1e-250 && a * p10[places] < 4503599627370496.0))) {
+        double hi, lo, f, half;
+        unsigned long long m;
+        char rev[40];
+        size_t n = 0, k;
+        ahs_two_prod(a, p10[places], &hi, &lo);
+        f = floor(hi);
+        {
+            volatile double t = (hi - f) - 0.5;
+            volatile double s = t + lo;
+            half = s;
+        }
+        m = (unsigned long long)f;
+        /* Rounding gives 0 only for an exact 0: then the product is halfway. */
+        if (half > 0.0 || (half == 0.0 && (m & 1))) m++;
+        do {
+            rev[n++] = (char)('0' + (int)(m % 10));
+            m /= 10;
+        } while (m || n <= places);
+        for (k = n; k > places; k--) fb_putc(b, rev[k - 1]);
+        if (places) {
+            fb_putc(b, '.');
+            for (k = places; k > 0; k--) fb_putc(b, rev[k - 1]);
+        }
+        return;
+    }
+    {
+        char *buf = (char *)malloc(places + 400);
+        if (!buf) ahs_fail("out of memory");
+        snprintf(buf, places + 400, "%.*f", (int)places, a);
+        fb_puts(b, buf);
+        free(buf);
+    }
+}
+
+/* `%.*e` with Python's exponent: a sign and at least two digits (as C writes it). */
+static void py_fmt_exp(FB *b, double a, size_t places) {
+    char buf[400];
+    snprintf(buf, sizeof buf, "%.*e", (int)places, a);
+    fb_puts(b, buf);
+}
+
+static size_t py_trimmed(const char *p, size_t n) {
+    if (!memchr(p, '.', n)) return n;
+    while (n && p[n - 1] == '0') n--;
+    if (n && p[n - 1] == '.') n--;
+    return n;
+}
+
+/* `places` significant digits; an exponent for the very large and the very small. */
+static void py_fmt_general(FB *b, double a, size_t places, int keep_point) {
+    FB e;
+    const char *mark;
+    int exp, limit;
+    if (a == 0.0) {
+        fb_puts(b, keep_point ? "0.0" : "0");
+        return;
+    }
+    fb_init(&e);
+    py_fmt_exp(&e, a, places - 1);
+    mark = strchr(e.p, 'e');
+    exp = atoi(mark + 1);
+    limit = (int)places - keep_point;
+    if (limit < !keep_point) limit = !keep_point;
+    if (exp < -4 || exp >= limit) {
+        fb_put(b, e.p, py_trimmed(e.p, (size_t)(mark - e.p)));
+        fb_puts(b, mark);
+    } else {
+        int after = (int)places - 1 - exp;
+        FB f;
+        size_t kept;
+        fb_init(&f);
+        py_fmt_fixed(&f, a, (size_t)(after < 0 ? 0 : after));
+        kept = py_trimmed(f.p, f.len);
+        fb_put(b, f.p, kept);
+        if (keep_point && !memchr(f.p, '.', kept)) fb_puts(b, ".0");
+        fb_free(&f);
+    }
+    fb_free(&e);
+}
+
+static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec_len) {
+    const char *sign = py_fmt_sign(p, signbit(x) && !isnan(x));
+    double a = fabs(x);
+    int upper = p->kind == 'E' || p->kind == 'F' || p->kind == 'G';
+    size_t places = p->has_places ? p->places : 6, k;
+    FB body;
+    AV out;
+    fb_init(&body);
+    if (!isfinite(a)) {
+        /* Any kind, as the interpreter has it. */
+        fb_puts(&body, isnan(a) ? "nan" : "inf");
+    } else {
+        switch (p->kind) {
+        case 'f':
+        case 'F':
+            py_fmt_fixed(&body, a, places);
+            break;
+        case '%':
+            py_fmt_fixed(&body, a * 100.0, places);
+            break;
+        case 'e':
+        case 'E':
+            py_fmt_exp(&body, a, places);
+            break;
+        case 'g':
+        case 'G':
+        case 'n':
+            py_fmt_general(&body, a, places ? places : 1, 0);
+            break;
+        case 0:
+            if (p->has_places) {
+                py_fmt_general(&body, a, places ? places : 1, 1);
+            } else {
+                SB t = {NULL, 0, 0};
+                sb_put_py_float(&t, a);
+                fb_put(&body, t.p, t.len);
+                free(t.p);
+            }
+            break;
+        default:
+            fb_free(&body);
+            py_fmt_unknown(spec, spec_len, "float");
+        }
+    }
+    if (p->group && isfinite(a)) {
+        size_t at = body.len, percent = p->kind == '%', room, used;
+        FB whole;
+        for (k = 0; k < body.len; k++) {
+            if (body.p[k] == '.' || body.p[k] == 'e') {
+                at = k;
+                break;
+            }
+        }
+        used = strlen(sign) + (body.len - at) + percent;
+        room = p->width > used ? p->width - used : 0;
+        fb_init(&whole);
+        py_fmt_grouped(p, body.p, at, 3, room, &whole);
+        fb_put(&whole, body.p + at, body.len - at);
+        fb_free(&body);
+        fb_init(&body);
+        fb_put(&body, whole.p, whole.len);
+        fb_free(&whole);
+    }
+    if (p->kind == '%') fb_putc(&body, '%');
+    if (upper)
+        for (k = 0; k < body.len; k++)
+            if (body.p[k] >= 'a' && body.p[k] <= 'z') body.p[k] = (char)(body.p[k] - 32);
+    out = py_fmt_pad(p, sign, body.p, body.len, '>');
+    fb_free(&body);
+    return out;
+}
+
+AHS_FN AV ahs_py_fmt(AV v, AV spec) {
+    PySpec p;
+    const char *s;
+    size_t n;
+    if (spec.tag != AT_STR)
+        ahs_fail("TypeError: `format` needs a text, found %s", ahs_type_name(spec));
+    s = spec.u.s->data;
+    n = spec.u.s->len;
+    if (v.tag == AT_STR && memchr(s, '%', n))
+        ahs_fail("internal: dates as texts (strftime) are not in built programs");
+    if (!py_spec_read(s, n, &p)) {
+        SB b = {NULL, 0, 0};
+        AV text;
+        sb_puts(&b, "ValueError: Invalid format specifier '");
+        sb_put(&b, s, n);
+        sb_putc(&b, '\'');
+        text = sb_finish(&b);
+        ahs_fail("%s", text.u.s->data);
+    }
+    if (v.tag == AT_BOOL && p.kind && p.kind != 's') return py_fmt_whole(&p, v.u.b, s, n);
+    if (v.tag == AT_INT && p.kind && strchr("eEfFgG%", p.kind))
+        return py_fmt_number(&p, (double)v.u.i, s, n);
+    if (v.tag == AT_INT) return py_fmt_whole(&p, v.u.i, s, n);
+    if (v.tag == AT_FLOAT) return py_fmt_number(&p, v.u.f, s, n);
+    {
+        SB shown = {NULL, 0, 0};
+        AV out;
+        size_t len;
+        if ((p.kind && p.kind != 's') || p.group) py_fmt_unknown(s, n, "str");
+        sb_put_py(&shown, v, 0);
+        len = shown.len;
+        if (p.has_places) {
+            size_t chars = 0, k = 0;
+            while (k < shown.len && chars < p.places) {
+                k += (size_t)utf8_len((unsigned char)shown.p[k]);
+                chars++;
+            }
+            len = k < shown.len ? k : shown.len;
+        }
+        out = py_fmt_pad(&p, "", shown.p ? shown.p : "", len, '<');
+        free(shown.p);
+        return out;
+    }
+}
+
+/* `"%+.1f %e" % (a, b)` (`__py_lib("percent", ...)`, pyfmt.rs `percent`): each format becomes
+   one of Python's format language. */
+AHS_FN AV ahs_py_percent(AV text, AV args) {
+    const char *s;
+    size_t n, i = 0, next = 0, count;
+    AV *items, one = args;
+    SB out = {NULL, 0, 0};
+    if (text.tag != AT_STR) ahs_fail("TypeError: `%%` needs a text, found %s", ahs_type_name(text));
+    s = text.u.s->data;
+    n = text.u.s->len;
+    if (args.tag == AT_LIST) {
+        items = args.u.l->items;
+        count = args.u.l->len;
+    } else {
+        items = &one;
+        count = 1;
+    }
+    while (i < n) {
+        size_t start, flags_at, flags_len, kind_at, kind_len;
+        char kind;
+        SB spec = {NULL, 0, 0};
+        AV v, shown, arg;
+        int left = 0;
+        if (s[i] != '%') {
+            start = i;
+            while (i < n && s[i] != '%') i++;
+            sb_put(&out, s + start, i - start);
+            continue;
+        }
+        i++;
+        if (i < n && s[i] == '%') {
+            sb_putc(&out, '%');
+            i++;
+            continue;
+        }
+        flags_at = i;
+        while (i < n && strchr("-+ #0123456789.", s[i]) && s[i]) i++;
+        flags_len = i - flags_at;
+        kind_at = i;
+        kind_len = i < n ? (size_t)utf8_len((unsigned char)s[i]) : 0;
+        if (kind_at + kind_len > n) kind_len = n - kind_at;
+        kind = kind_len == 1 ? s[i] : kind_len ? '?' : ' ';
+        i += kind_len;
+        if (next >= count) ahs_fail("TypeError: not enough arguments for format string");
+        v = items[next++];
+        {
+            size_t k;
+            for (k = 0; k < flags_len; k++)
+                if (s[flags_at + k] == '-') left = 1;
+            if (kind == 'd' || kind == 'i' || kind == 'u' || strchr("eEfFgGoxX", kind)) {
+                if (left) sb_putc(&spec, '<');
+            } else if (kind == 's' || kind == 'r') {
+                sb_putc(&spec, left ? '<' : '>');
+            } else {
+                SB b = {NULL, 0, 0};
+                AV msg;
+                sb_puts(&b, "ValueError: unsupported format character '");
+                if (kind_len)
+                    sb_put(&b, s + kind_at, kind_len);
+                else
+                    sb_putc(&b, ' ');
+                sb_putc(&b, '\'');
+                msg = sb_finish(&b);
+                ahs_fail("%s", msg.u.s->data);
+            }
+            for (k = 0; k < flags_len; k++)
+                if (s[flags_at + k] != '-') sb_putc(&spec, s[flags_at + k]);
+        }
+        if (kind == 'd' || kind == 'i' || kind == 'u') {
+            sb_putc(&spec, 'd');
+            if (v.tag == AT_FLOAT) {
+                /* As Rust's `as` turns a Float into an Int: NaN is 0, the rest saturates. */
+                double t = trunc(v.u.f);
+                arg = ahs_int(isnan(t) ? 0
+                              : t >= 9223372036854775807.0 ? INT64_MAX
+                              : t <= -9223372036854775808.0 ? INT64_MIN
+                                                             : (int64_t)t);
+            } else {
+                arg = ahs_retain(v);
+            }
+        } else if (kind == 's' || kind == 'r') {
+            SB t = {NULL, 0, 0};
+            sb_putc(&spec, 's');
+            sb_put_py(&t, v, kind == 'r');
+            if (!t.p) sb_puts(&t, "");
+            arg = sb_finish(&t);
+        } else {
+            sb_putc(&spec, kind);
+            arg = ahs_retain(v);
+        }
+        if (!spec.p) sb_puts(&spec, "");
+        {
+            AV sp = sb_finish(&spec);
+            shown = ahs_py_fmt(arg, sp);
+            sb_put(&out, shown.u.s->data, shown.u.s->len);
+            ahs_release(shown);
+            ahs_release(sp);
+            ahs_release(arg);
+        }
+    }
+    if (next < count) ahs_fail("TypeError: not all arguments converted during string formatting");
+    if (!out.p) sb_puts(&out, "");
+    return sb_finish(&out);
+}
+
+/* Bytes as text the way Rust's `String::from_utf8_lossy` reads them: each longest start of
+   a sequence that cannot become a character is one U+FFFD. */
+static void sb_put_lossy_utf8(SB *b, const char *p, size_t n) {
+    const unsigned char *d = (const unsigned char *)p;
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = d[i];
+        size_t need, k;
+        unsigned char lo = 0x80, hi = 0xBF;
+        if (c < 0x80) {
+            sb_putc(b, (char)c);
+            i++;
+            continue;
+        }
+        if (c >= 0xC2 && c <= 0xDF) need = 1;
+        else if (c >= 0xE0 && c <= 0xEF) {
+            need = 2;
+            if (c == 0xE0) lo = 0xA0;
+            if (c == 0xED) hi = 0x9F;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            need = 3;
+            if (c == 0xF0) lo = 0x90;
+            if (c == 0xF4) hi = 0x8F;
+        } else {
+            sb_puts(b, "\xEF\xBF\xBD");
+            i++;
+            continue;
+        }
+        for (k = 1; k <= need; k++) {
+            unsigned char lo_k = k == 1 ? lo : 0x80, hi_k = k == 1 ? hi : 0xBF;
+            if (i + k >= n || d[i + k] < lo_k || d[i + k] > hi_k) break;
+        }
+        if (k > need) {
+            sb_put(b, p + i, need + 1);
+            i += need + 1;
+        } else {
+            sb_puts(b, "\xEF\xBF\xBD");
+            i += k;
+        }
+    }
+}
+
+/* `base64.b64encode(...)` / `urlsafe_b64encode` of a text's UTF-8 bytes, with padding. */
+static AV ahs_py_b64(AV text, int url) {
+    static const char std_set[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    static const char url_set[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const char *set = url ? url_set : std_set;
+    const unsigned char *d;
+    size_t n, k;
+    SB out = {NULL, 0, 0};
+    if (text.tag != AT_STR) ahs_fail("TypeError: `base64` needs a text, found %s", ahs_type_name(text));
+    d = (const unsigned char *)text.u.s->data;
+    n = text.u.s->len;
+    for (k = 0; k + 2 < n; k += 3) {
+        uint32_t w = ((uint32_t)d[k] << 16) | ((uint32_t)d[k + 1] << 8) | d[k + 2];
+        sb_putc(&out, set[w >> 18]);
+        sb_putc(&out, set[(w >> 12) & 63]);
+        sb_putc(&out, set[(w >> 6) & 63]);
+        sb_putc(&out, set[w & 63]);
+    }
+    if (n - k == 1) {
+        uint32_t w = (uint32_t)d[k] << 16;
+        sb_putc(&out, set[w >> 18]);
+        sb_putc(&out, set[(w >> 12) & 63]);
+        sb_puts(&out, "==");
+    } else if (n - k == 2) {
+        uint32_t w = ((uint32_t)d[k] << 16) | ((uint32_t)d[k + 1] << 8);
+        sb_putc(&out, set[w >> 18]);
+        sb_putc(&out, set[(w >> 12) & 63]);
+        sb_putc(&out, set[(w >> 6) & 63]);
+        sb_putc(&out, '=');
+    }
+    if (!out.p) sb_puts(&out, "");
+    return sb_finish(&out);
+}
+
+/* `urllib.parse.quote(text, safe)`: letters, digits, `_.-~` and the safe ASCII marks stay,
+   every other byte is `%XX`. */
+static AV ahs_py_quote(AV text, AV safe) {
+    size_t k;
+    SB out = {NULL, 0, 0};
+    if (text.tag != AT_STR) ahs_fail("TypeError: `quote` needs a text, found %s", ahs_type_name(text));
+    if (safe.tag != AT_STR) ahs_fail("TypeError: `quote` needs a text, found %s", ahs_type_name(safe));
+    for (k = 0; k < text.u.s->len; k++) {
+        unsigned char b = (unsigned char)text.u.s->data[k];
+        if (((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+             (b && strchr("_.-~", b))) ||
+            (b < 128 && b && memchr(safe.u.s->data, b, safe.u.s->len))) {
+            sb_putc(&out, (char)b);
+        } else {
+            char hex[4];
+            snprintf(hex, sizeof hex, "%%%02X", b);
+            sb_puts(&out, hex);
+        }
+    }
+    if (!out.p) sb_puts(&out, "");
+    return sb_finish(&out);
+}
+
+static int ahs_hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* `urllib.parse.unquote`: `%XX` back to its byte; bytes that are no UTF-8 become U+FFFD. */
+static AV ahs_py_unquote(AV text) {
+    const char *s;
+    size_t n, k = 0;
+    SB bytes = {NULL, 0, 0}, out = {NULL, 0, 0};
+    if (text.tag != AT_STR) ahs_fail("TypeError: `unquote` needs a text, found %s", ahs_type_name(text));
+    s = text.u.s->data;
+    n = text.u.s->len;
+    while (k < n) {
+        if (s[k] == '%' && k + 2 < n && ahs_hex_digit(s[k + 1]) >= 0 &&
+            ahs_hex_digit(s[k + 2]) >= 0) {
+            sb_putc(&bytes, (char)(ahs_hex_digit(s[k + 1]) * 16 + ahs_hex_digit(s[k + 2])));
+            k += 3;
+        } else {
+            sb_putc(&bytes, s[k]);
+            k++;
+        }
+    }
+    sb_put_lossy_utf8(&out, bytes.p, bytes.len);
+    free(bytes.p);
+    if (!out.p) sb_puts(&out, "");
+    return sb_finish(&out);
+}
+
 static int ahs_op_is(const AStr *op, const char *name) {
     size_t n = strlen(name);
     return op->len == n && memcmp(op->data, name, n) == 0;
@@ -1942,6 +2634,35 @@ static int ahs_op_is(const AStr *op, const char *name) {
 static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
     AV a0 = args->len > 0 ? args->items[0] : ahs_unit();
     AV a1 = args->len > 1 ? args->items[1] : ahs_unit();
+    if (ahs_op_is(op, "utf8len")) {
+        if (a0.tag == AT_STR)
+            *out = ahs_int((int64_t)a0.u.s->len);
+        else if (a0.tag == AT_LIST)
+            *out = ahs_int((int64_t)a0.u.l->len);
+        else
+            ahs_fail("TypeError: `len` of bytes needs a text");
+        return 1;
+    }
+    if (ahs_op_is(op, "b64encode") || ahs_op_is(op, "b64url")) {
+        *out = ahs_py_b64(a0, ahs_op_is(op, "b64url"));
+        return 1;
+    }
+    if (ahs_op_is(op, "quote")) {
+        *out = ahs_py_quote(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "unquote")) {
+        *out = ahs_py_unquote(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "percent")) {
+        *out = ahs_py_percent(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "fmt")) {
+        *out = ahs_py_fmt(a0, a1);
+        return 1;
+    }
     if (ahs_op_is(op, "keep")) {
         int k, j;
         if (a0.tag != AT_STR) ahs_fail("TypeError: `raise` needs a text, found %s", ahs_type_name(a0));
