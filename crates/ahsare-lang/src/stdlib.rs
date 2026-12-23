@@ -1076,6 +1076,53 @@ fn round_places(x: &Value, places: &Value) -> Result<Value, LangError> {
     }
 }
 
+/// `pow(base, exponent, modulus)`: `base ** exponent % modulus` worked out without the power
+/// itself, each product in 128 bits, so it is exact for every Int; a negative exponent takes
+/// the inverse of `base` (Python 3.8). The result has the sign of `modulus`, as `%` gives it.
+fn power_mod(base: &Value, exponent: &Value, modulus: &Value) -> Result<Value, LangError> {
+    let whole = |v: &Value| match v {
+        Value::Int(n) => Some(*n),
+        Value::Bool(b) => Some(i64::from(*b)),
+        _ => None,
+    };
+    let (Some(b), Some(e), Some(m)) = (whole(base), whole(exponent), whole(modulus)) else {
+        return Err(err(
+            "TypeError: pow() 3rd argument not allowed unless all arguments are integers",
+        ));
+    };
+    if m == 0 {
+        return Err(err("ValueError: pow() 3rd argument cannot be 0"));
+    }
+    let n = i128::from(m).abs();
+    let mut x = i128::from(b).rem_euclid(n);
+    if e < 0 {
+        // The inverse of `x` modulo `n`, by Euclid's steps.
+        let (mut r0, mut r1, mut s0, mut s1) = (n, x, 0i128, 1i128);
+        while r1 != 0 {
+            let q = r0 / r1;
+            (r0, r1) = (r1, r0 - q * r1);
+            (s0, s1) = (s1, s0 - q * s1);
+        }
+        if r0 != 1 {
+            return Err(err("ValueError: base is not invertible for the given modulus"));
+        }
+        x = s0.rem_euclid(n);
+    }
+    let mut k = e.unsigned_abs();
+    let mut r: i128 = 1 % n;
+    while k > 0 {
+        if k & 1 == 1 {
+            r = r * x % n;
+        }
+        x = x * x % n;
+        k >>= 1;
+    }
+    if m < 0 && r != 0 {
+        r -= n;
+    }
+    Ok(Value::Int(r as i64))
+}
+
 /// `base ** exponent`. Two Ints give an exact Int (or an overflow error); anything with a
 /// Float gives a Float.
 fn power(base: &Value, exponent: &Value) -> Result<Value, LangError> {
@@ -1614,6 +1661,7 @@ pub(crate) fn call_function_checked(
                 crate::det_math::hypot(a, b)
             })
         }
+        "pow" if args.len() == 3 => power_mod(&args[0], &args[1], &args[2])?,
         "pow" | POW_FN => {
             expect_arity("pow", args, 2)?;
             power(&args[0], &args[1])?
