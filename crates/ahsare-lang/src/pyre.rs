@@ -39,6 +39,10 @@ enum Item {
 struct Class {
     items: Vec<Item>,
     negated: bool,
+    /// Whether each ASCII character is in the class, worked out once: plain, and with
+    /// case ignored.
+    ascii: [u64; 2],
+    ascii_ic: [u64; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,6 +108,8 @@ pub(crate) struct Regex {
     pub names: Vec<(String, usize)>,
     flags: i64,
     registers: usize,
+    /// `names` as the map a match carries, made once.
+    names_value: Value,
     /// What the first character of a match must be, when every match takes one: a search
     /// skips the places where none of these fits.
     first: Option<Vec<Inst>>,
@@ -464,18 +470,9 @@ impl Parser<'_> {
         };
         self.at += 1;
         Ok(match c {
-            'd' | 'D' => Node::Class(Class {
-                items: vec![Item::Digit(false)],
-                negated: c == 'D',
-            }),
-            'w' | 'W' => Node::Class(Class {
-                items: vec![Item::Word(false)],
-                negated: c == 'W',
-            }),
-            's' | 'S' => Node::Class(Class {
-                items: vec![Item::Space(false)],
-                negated: c == 'S',
-            }),
+            'd' | 'D' => Node::Class(Class::new(vec![Item::Digit(false)], c == 'D')),
+            'w' | 'W' => Node::Class(Class::new(vec![Item::Word(false)], c == 'W')),
+            's' | 'S' => Node::Class(Class::new(vec![Item::Space(false)], c == 'S')),
             'b' => Node::Assert(Assert::Boundary),
             'B' => Node::Assert(Assert::NotBoundary),
             'A' => Node::Assert(Assert::TextStart),
@@ -561,7 +558,7 @@ impl Parser<'_> {
                 items.push(Item::Range(low, low));
             }
         }
-        Ok(Class { items, negated })
+        Ok(Class::new(items, negated))
     }
 }
 
@@ -752,9 +749,14 @@ impl Regex {
         c.node(0, &node)?;
         c.emit(0, Inst::Match)?;
         let first = first_steps(&c.progs[0]);
+        let mut names_map = crate::Dict::new();
+        for (n, i) in &p.names {
+            names_map.insert(n.as_str(), Value::Int(*i as i64));
+        }
         Ok(Regex {
             progs: c.progs,
             groups: p.groups + 1,
+            names_value: Value::map(names_map),
             names: p.names,
             flags: p.flags,
             registers: c.registers,
@@ -772,7 +774,40 @@ fn fold(c: char) -> char {
 }
 
 impl Class {
+    fn new(items: Vec<Item>, negated: bool) -> Class {
+        let mut class = Class {
+            items,
+            negated,
+            ascii: [0; 2],
+            ascii_ic: [0; 2],
+        };
+        for b in 0u8..128 {
+            let c = char::from(b);
+            if class.holds_slow(c, false) {
+                class.ascii[usize::from(b >> 6)] |= 1 << (b & 63);
+            }
+            if class.holds_slow(c, true) {
+                class.ascii_ic[usize::from(b >> 6)] |= 1 << (b & 63);
+            }
+        }
+        class
+    }
+
+    #[inline]
     fn holds(&self, c: char, ignore_case: bool) -> bool {
+        let n = c as u32;
+        if n < 128 {
+            let bits = if ignore_case {
+                &self.ascii_ic
+            } else {
+                &self.ascii
+            };
+            return bits[(n >> 6) as usize] & (1 << (n & 63)) != 0;
+        }
+        self.holds_slow(c, ignore_case)
+    }
+
+    fn holds_slow(&self, c: char, ignore_case: bool) -> bool {
         let one = |c: char| {
             self.items.iter().any(|item| match item {
                 Item::Range(a, b) => *a <= c && c <= *b,
@@ -1032,6 +1067,37 @@ impl<'a> Run<'a> {
 
 thread_local! {
     static CACHE: RefCell<HashMap<(String, i64), Rc<Regex>>> = RefCell::new(HashMap::new());
+    /// The patterns used last, found again without building a key (a loop asks for the same
+    /// few patterns over and over).
+    static RECENT: RefCell<Vec<(crate::Text, i64, Rc<Regex>)>> = const { RefCell::new(Vec::new()) };
+    /// A buffer for the characters of the text being searched, kept between searches.
+    static CHARS: RefCell<Vec<char>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` on the characters of `s`, in a buffer kept between calls.
+fn with_chars<T>(s: &str, f: impl FnOnce(&[char]) -> T) -> T {
+    let mut buf = CHARS.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    buf.clear();
+    buf.extend(s.chars());
+    let out = f(&buf);
+    CHARS.with(|b| {
+        let mut b = b.borrow_mut();
+        if buf.capacity() >= b.capacity() && buf.capacity() <= 1 << 20 {
+            *b = buf;
+        }
+    });
+    out
+}
+
+/// The text a search runs on.
+fn text_ref<'a>(v: &'a Value, what: &str) -> Result<&'a crate::Text, LangError> {
+    match v {
+        Value::Str(s) => Ok(s),
+        other => Err(err(format!(
+            "re: {what} must be a text, found {}",
+            crate::stdlib::type_name(other)
+        ))),
+    }
 }
 
 /// The compiled pattern a value stands for: a text, or what `re.compile` gave.
@@ -1047,12 +1113,12 @@ pub(crate) fn pattern(value: &Value, flags: &Value) -> Result<Rc<Regex>, LangErr
             )))
         }
     };
-    let source = match value {
-        Value::Str(s) => s.to_string(),
+    let source: &crate::Text = match value {
+        Value::Str(s) => s,
         Value::Map(m) => match (m.get(COMPILED), m.get("flags")) {
             (Some(Value::Str(s)), Some(Value::Int(f))) => {
                 flags |= *f;
-                s.to_string()
+                s
             }
             _ => {
                 return Err(err(
@@ -1067,18 +1133,36 @@ pub(crate) fn pattern(value: &Value, flags: &Value) -> Result<Rc<Regex>, LangErr
             )))
         }
     };
-    CACHE.with(|cache| {
-        if let Some(re) = cache.borrow().get(&(source.clone(), flags)) {
+    let recent = RECENT.with(|r| {
+        r.borrow()
+            .iter()
+            .find(|(s, f, _)| *f == flags && s.as_str() == source.as_str())
+            .map(|(_, _, re)| re.clone())
+    });
+    if let Some(re) = recent {
+        return Ok(re);
+    }
+    let re = CACHE.with(|cache| {
+        let key = (source.to_string(), flags);
+        if let Some(re) = cache.borrow().get(&key) {
             return Ok(re.clone());
         }
-        let re = Rc::new(Regex::new(&source, flags)?);
+        let re = Rc::new(Regex::new(&key.0, flags)?);
         let mut cache = cache.borrow_mut();
         if cache.len() > 512 {
             cache.clear();
         }
-        cache.insert((source, flags), re.clone());
-        Ok(re)
-    })
+        cache.insert(key, re.clone());
+        Ok::<_, LangError>(re)
+    })?;
+    RECENT.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.len() >= 8 {
+            r.remove(0);
+        }
+        r.push((source.clone(), flags, re.clone()));
+    });
+    Ok(re)
 }
 
 /// The key of the map `re.compile` gives that holds the pattern.
@@ -1113,25 +1197,26 @@ fn slice(text: &[char], a: usize, b: usize) -> Value {
 }
 
 /// A match as a map: the text, the place of each group and the names of the groups.
-fn match_value(re: &Regex, text: &[char], caps: &[Option<usize>]) -> Value {
+fn match_value(re: &Regex, whole: &crate::Text, caps: &[Option<usize>]) -> Value {
     let mut d = crate::Dict::new();
     d.insert(MATCH_MARK, Value::Bool(true));
-    d.insert(
-        "string",
-        Value::Str(crate::Text::from(text.iter().collect::<String>())),
-    );
-    let spans: Vec<Value> = (0..re.groups)
-        .map(|g| match (caps[2 * g], caps[2 * g + 1]) {
-            (Some(a), Some(b)) => Value::list(vec![Value::Int(a as i64), Value::Int(b as i64)]),
-            _ => Value::list(vec![Value::Int(-1), Value::Int(-1)]),
-        })
-        .collect();
-    d.insert("spans", Value::list(spans));
-    let mut names = crate::Dict::new();
-    for (n, i) in &re.names {
-        names.insert(n.as_str(), Value::Int(*i as i64));
+    d.insert("string", Value::Str(whole.clone()));
+    // The start and end of each group, one after the other; -1 for a group that took no part.
+    let mut spans = Vec::with_capacity(2 * re.groups);
+    for g in 0..re.groups {
+        match (caps[2 * g], caps[2 * g + 1]) {
+            (Some(a), Some(b)) => {
+                spans.push(Value::Int(a as i64));
+                spans.push(Value::Int(b as i64));
+            }
+            _ => {
+                spans.push(Value::Int(-1));
+                spans.push(Value::Int(-1));
+            }
+        }
     }
-    d.insert("names", Value::map(names));
+    d.insert("spans", Value::list(spans));
+    d.insert("names", re.names_value.clone());
     Value::map(d)
 }
 
@@ -1170,40 +1255,43 @@ fn group_text(text: &[char], caps: &[Option<usize>], g: usize) -> Value {
 /// `re.search`, `re.match`, `re.fullmatch` (`mode` 0, 1, 2): the match or `None`.
 pub(crate) fn find(p: &Value, s: &Value, flags: &Value, mode: &Value) -> Result<Value, LangError> {
     let re = pattern(p, flags)?;
-    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let whole = text_ref(s, "the text")?;
     let mode = int_of(mode);
-    let mut run = Run::new(&re, &text);
-    if run.find(0, mode != 0, mode == 2, false)? {
-        let caps = run.caps.clone();
-        Ok(match_value(&re, &text, &caps))
-    } else {
-        Ok(Value::Unit)
-    }
+    with_chars(whole.as_str(), |text| {
+        let mut run = Run::new(&re, text);
+        Ok(if run.find(0, mode != 0, mode == 2, false)? {
+            match_value(&re, whole, &run.caps)
+        } else {
+            Value::Unit
+        })
+    })
 }
 
 /// `re.findall`: the whole matches, or the one group, or lists of the groups.
 pub(crate) fn findall(p: &Value, s: &Value, flags: &Value) -> Result<Value, LangError> {
     let re = pattern(p, flags)?;
-    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let whole = text_ref(s, "the text")?;
     let mut out = Vec::new();
-    each_match(&re, &text, 0, |caps| {
-        let empty = || Value::Str(crate::Text::from(""));
-        out.push(match re.groups {
-            1 => group_text(&text, caps, 0),
-            2 => match group_text(&text, caps, 1) {
-                Value::Unit => empty(),
-                v => v,
-            },
-            n => tuple(
-                (1..n)
-                    .map(|g| match group_text(&text, caps, g) {
-                        Value::Unit => empty(),
-                        v => v,
-                    })
-                    .collect(),
-            ),
-        });
-        Ok(())
+    with_chars(whole.as_str(), |text| {
+        each_match(&re, text, 0, |caps| {
+            let empty = || Value::Str(crate::Text::from(""));
+            out.push(match re.groups {
+                1 => group_text(text, caps, 0),
+                2 => match group_text(text, caps, 1) {
+                    Value::Unit => empty(),
+                    v => v,
+                },
+                n => tuple(
+                    (1..n)
+                        .map(|g| match group_text(text, caps, g) {
+                            Value::Unit => empty(),
+                            v => v,
+                        })
+                        .collect(),
+                ),
+            });
+            Ok(())
+        })
     })?;
     Ok(Value::list(out))
 }
@@ -1216,12 +1304,14 @@ pub(crate) fn finditer(
     limit: &Value,
 ) -> Result<Value, LangError> {
     let re = pattern(p, flags)?;
-    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let whole = text_ref(s, "the text")?;
     let mut out = Vec::new();
     let limit = usize::try_from(int_of(limit)).unwrap_or(0);
-    each_match(&re, &text, limit, |caps| {
-        out.push(match_value(&re, &text, caps));
-        Ok(())
+    with_chars(whole.as_str(), |text| {
+        each_match(&re, text, limit, |caps| {
+            out.push(match_value(&re, whole, caps));
+            Ok(())
+        })
     })?;
     Ok(Value::list(out))
 }
@@ -1305,53 +1395,56 @@ pub(crate) fn sub(
     with_count: bool,
 ) -> Result<Value, LangError> {
     let re = pattern(p, flags)?;
-    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let whole = text_ref(s, "the text")?;
     let limit = usize::try_from(int_of(count)).unwrap_or(0);
     let mut out = String::new();
     let mut last = 0;
     let mut n = 0;
-    match repl {
-        Value::Str(r) => {
-            let r = r.to_string();
-            each_match(&re, &text, limit, |caps| {
-                let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
-                out.extend(&text[last..a]);
-                out.push_str(&expand(&re, &r, &text, caps)?);
-                last = b;
-                n += 1;
-                Ok(())
-            })?;
-        }
-        // The texts for the matches in order, worked out by the program (a function given
-        // as `repl`).
-        Value::List(items) => {
-            let items = items.to_vec();
-            each_match(&re, &text, limit, |caps| {
-                let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
-                out.extend(&text[last..a]);
-                match items.get(n) {
-                    Some(Value::Str(t)) => out.push_str(t),
-                    Some(other) => {
-                        return Err(err(format!(
-                            "re.sub: the function must give a text, gave {}",
-                            crate::stdlib::type_name(other)
-                        )))
+    with_chars(whole.as_str(), |text| -> Result<(), LangError> {
+        match repl {
+            Value::Str(r) => {
+                let r = r.to_string();
+                each_match(&re, text, limit, |caps| {
+                    let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
+                    out.extend(&text[last..a]);
+                    out.push_str(&expand(&re, &r, text, caps)?);
+                    last = b;
+                    n += 1;
+                    Ok(())
+                })?;
+            }
+            // The texts for the matches in order, worked out by the program (a function given
+            // as `repl`).
+            Value::List(items) => {
+                let items = items.to_vec();
+                each_match(&re, text, limit, |caps| {
+                    let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
+                    out.extend(&text[last..a]);
+                    match items.get(n) {
+                        Some(Value::Str(t)) => out.push_str(t),
+                        Some(other) => {
+                            return Err(err(format!(
+                                "re.sub: the function must give a text, gave {}",
+                                crate::stdlib::type_name(other)
+                            )))
+                        }
+                        None => {}
                     }
-                    None => {}
-                }
-                last = b;
-                n += 1;
-                Ok(())
-            })?;
+                    last = b;
+                    n += 1;
+                    Ok(())
+                })?;
+            }
+            other => {
+                return Err(err(format!(
+                    "re.sub: the replacement must be a text or a function, found {}",
+                    crate::stdlib::type_name(other)
+                )))
+            }
         }
-        other => {
-            return Err(err(format!(
-                "re.sub: the replacement must be a text or a function, found {}",
-                crate::stdlib::type_name(other)
-            )))
-        }
-    }
-    out.extend(&text[last..]);
+        out.extend(&text[last..]);
+        Ok(())
+    })?;
     let out = Value::Str(crate::Text::from(out));
     Ok(if with_count {
         tuple(vec![out, Value::Int(n as i64)])
@@ -1368,21 +1461,23 @@ pub(crate) fn split(
     flags: &Value,
 ) -> Result<Value, LangError> {
     let re = pattern(p, flags)?;
-    let text: Vec<char> = text_of(s, "the text")?.chars().collect();
+    let whole = text_ref(s, "the text")?;
     let limit = usize::try_from(int_of(maxsplit)).unwrap_or(0);
     let mut out = Vec::new();
     let mut last = 0;
-    each_match(&re, &text, limit, |caps| {
-        let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
-        out.push(slice(&text, last, a));
-        for g in 1..re.groups {
-            out.push(group_text(&text, caps, g));
-        }
-        last = b;
-        Ok(())
-    })?;
-    out.push(slice(&text, last, text.len()));
-    Ok(Value::list(out))
+    with_chars(whole.as_str(), |text| {
+        each_match(&re, text, limit, |caps| {
+            let (a, b) = (caps[0].unwrap_or(0), caps[1].unwrap_or(0));
+            out.push(slice(text, last, a));
+            for g in 1..re.groups {
+                out.push(group_text(text, caps, g));
+            }
+            last = b;
+            Ok(())
+        })?;
+        out.push(slice(text, last, text.len()));
+        Ok(Value::list(out))
+    })
 }
 
 /// `re.compile`: the pattern and its flags, checked now.
@@ -1412,8 +1507,27 @@ pub(crate) fn escape(s: &Value) -> Result<Value, LangError> {
     Ok(Value::Str(crate::Text::from(out)))
 }
 
-/// A match's map and the place of each of its groups.
-type MatchParts<'a> = (&'a crate::Dict, Vec<(i64, i64)>);
+/// The places of a match's groups, read one at a time from the map.
+struct Spans<'a>(Option<&'a crate::value::List>);
+
+impl Spans<'_> {
+    fn len(&self) -> usize {
+        self.0.map_or(0, |l| l.len() / 2)
+    }
+
+    fn get(&self, g: usize) -> (i64, i64) {
+        match self.0 {
+            Some(l) => (
+                l.get(2 * g).as_ref().map_or(-1, int_of),
+                l.get(2 * g + 1).as_ref().map_or(-1, int_of),
+            ),
+            None => (-1, -1),
+        }
+    }
+}
+
+/// A match's map and the places of its groups.
+type MatchParts<'a> = (&'a crate::Dict, Spans<'a>);
 
 fn as_match(m: &Value) -> Result<MatchParts<'_>, LangError> {
     let Value::Map(d) = m else {
@@ -1425,24 +1539,14 @@ fn as_match(m: &Value) -> Result<MatchParts<'_>, LangError> {
     if d.get(MATCH_MARK).is_none() {
         return Err(err("A match was expected, found a Map".to_string()));
     }
-    let spans = match d.get("spans") {
-        Some(Value::List(l)) => l
-            .to_vec()
-            .iter()
-            .map(|p| match p {
-                Value::List(p) => {
-                    let p = p.to_vec();
-                    (int_of(&p[0]), int_of(&p[1]))
-                }
-                _ => (-1, -1),
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let spans = Spans(match d.get("spans") {
+        Some(Value::List(l)) => Some(l),
+        _ => None,
+    });
     Ok((d, spans))
 }
 
-fn group_index(d: &crate::Dict, spans: &[(i64, i64)], g: &Value) -> Result<usize, LangError> {
+fn group_index(d: &crate::Dict, spans: &Spans, g: &Value) -> Result<usize, LangError> {
     let i = match g {
         Value::Int(n) => *n,
         Value::Str(name) => match d.get("names") {
@@ -1481,20 +1585,21 @@ pub(crate) fn group_at(
 
 pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Value, LangError> {
     let (d, spans) = as_match(m)?;
-    let text: Vec<char> = match d.get("string") {
-        Some(Value::Str(s)) => s.chars().collect(),
-        _ => Vec::new(),
+    let empty = crate::Text::from("");
+    let text: &crate::Text = match d.get("string") {
+        Some(Value::Str(s)) => s,
+        _ => &empty,
     };
     let args = match args {
         Value::List(l) => l.to_vec(),
         _ => Vec::new(),
     };
     let text_at = |g: usize| -> Value {
-        let (a, b) = spans[g];
+        let (a, b) = spans.get(g);
         if a < 0 {
             Value::Unit
         } else {
-            slice(&text, a as usize, b as usize)
+            Value::Str(crate::Text::from(text.char_slice(a as usize, b as usize)))
         }
     };
     let method = text_of(method, "the method")?;
@@ -1544,10 +1649,10 @@ pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Va
             }
             Value::map(out)
         }
-        "start" => Value::Int(spans[one(0)?].0),
-        "end" => Value::Int(spans[one(0)?].1),
+        "start" => Value::Int(spans.get(one(0)?).0),
+        "end" => Value::Int(spans.get(one(0)?).1),
         "span" => {
-            let (a, b) = spans[one(0)?];
+            let (a, b) = spans.get(one(0)?);
             tuple(vec![Value::Int(a), Value::Int(b)])
         }
         other => return Err(err(format!("A match has no method `{other}`"))),
@@ -1580,5 +1685,56 @@ mod tests {
         assert_eq!(all(r"(a|b)+c", "ababc"), ["b"]);
         assert_eq!(all(r"(?:a|bc)*$", "abcbc"), ["abcbc", ""]);
         assert_eq!(all(r"(a*)*b", "aaab"), [""]);
+    }
+
+    #[test]
+    fn classes_answer_the_same_from_the_table_and_from_their_items() {
+        for (p, flags) in [
+            (r"[a-cx-z0-9_]", 0),
+            (r"[^\d\s]", 0),
+            (r"[\w-]", IGNORECASE),
+            (r"[A-F]", IGNORECASE),
+            (r"[^a-z]", IGNORECASE),
+            ("[é-ÿa]", IGNORECASE),
+        ] {
+            let re = Regex::new(p, flags).unwrap();
+            for inst in &re.progs[0] {
+                if let Inst::Class(class) = inst {
+                    for c in (0u8..128).map(char::from) {
+                        for ic in [false, true] {
+                            assert_eq!(
+                                class.holds(c, ic),
+                                class.holds_slow(c, ic),
+                                "{p} {c:?} {ic}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_match_reads_its_groups_from_the_text_it_was_found_in() {
+        let p = Value::Str("(?P<w>[a-zé]+)(\\d)?".into());
+        let m = find(
+            &p,
+            &Value::Str("--é1 x".into()),
+            &Value::Int(0),
+            &Value::Int(0),
+        )
+        .unwrap();
+        let group = |g: Value| {
+            match_method(&m, &Value::Str("group".into()), &Value::list(vec![g]))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(group(Value::Int(0)), "é1");
+        assert_eq!(group(Value::Str("w".into())), "é");
+        assert_eq!(group(Value::Int(2)), "1");
+        let span = match_method(&m, &Value::Str("span".into()), &Value::list(vec![]))
+            .unwrap()
+            .to_string();
+        assert_eq!(span, "[2, 4]");
     }
 }
