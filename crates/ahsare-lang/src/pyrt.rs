@@ -1364,7 +1364,15 @@ pub(crate) fn kind_name(v: &Value) -> &str {
             Kind::Counter => "Counter",
             Kind::Dict => "dict",
         },
-        Value::Model(r) => r.name(),
+        // A class of the library, `__pl_decimal_Decimal`: `Decimal`.
+        Value::Model(r) => match r
+            .name()
+            .strip_prefix("__pl_")
+            .and_then(|n| n.split_once('_'))
+        {
+            Some((_, class)) => class.strip_prefix("parse_").unwrap_or(class),
+            None => r.name(),
+        },
         Value::Qty { .. } | Value::Secret(_) => crate::stdlib::type_name(v),
     }
 }

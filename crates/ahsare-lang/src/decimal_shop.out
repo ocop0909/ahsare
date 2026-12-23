@@ -1,0 +1,22 @@
+tea       4.90 x 3 =    14.70
+cup      12.50 x 1 =    12.50
+jar       7.05 x 2 =    14.10
+41.30 8.26 49.56 Decimal('41.30') [Decimal('41.30'), Decimal('8.26')] {'total': Decimal('41.30')}
+24.45 41.30
+12.50 2.5 [1, Decimal('2.5'), Decimal('3')]
+tea cup cup
+0.3333333333333333333333333333 1024 1.21 3 -1 9.9
+True 0.1000000000000000055511151231257827021181583404541015625 True True
+7 7.9 2.68 2 3 -1.5 2
+3.14 and 3.1 and 3 1 1,234,567.89 25.6%
+one True 2
+12.3
+bad 'abc' [<class 'decimal.ConversionSyntax'>]
+bad '' [<class 'decimal.ConversionSyntax'>]
+zero [<class 'decimal.DivisionByZero'>]
+unsupported operand type(s) for +: 'decimal.Decimal' and 'float'
+1.4142 0.14286
+0.1428571429 True Decimal <class 'decimal.Decimal'> 41.30 TL
+False no False 1E+3 1E+3 -0.00
+[1.5, 2.0] DecimalTuple(sign=0, digits=(3, 2, 0), exponent=-2) -2 False
+2.0 True True

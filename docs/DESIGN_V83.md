@@ -48,3 +48,12 @@ A call of one of `pyrt.rs`'s helpers that needs no file access is marked when th
 
 - Median of 5, ms, before → after (Python 3.13): `logre.py` 249 → 226 (197), `format_report.py` 278 → 257 (274), `montecarlo.py` 124 → 119, `percent.py` 122 → 115; across 107 bench and habit programs 1,632 → 1,578 in all, none slower by more than run-to-run noise.
 - The crate's tests; a test of `m.group` by number, by name and out of range.
+
+## A fourth step: patterns that never go back, and matches made again in place
+
+- A pattern made only of characters, classes, greedy loops over one of them (`\d+`, `\w*`, `x{2,3}`), groups and assertions, in which every loop is followed by what its own character cannot be (`(\d+)-(\d+) (\w+) user=(\w+)`), has one way to match at a place: the first the backtracker would find. Such a pattern is kept as a list of steps (`linear`, `Step` in pyre.rs) and matched in one pass, with no stack of choices and no step count; characters one after the other are one step. Any other pattern, and any pattern with case ignored, takes the old way.
+- A match is a map. The last two made are kept, and one that no name holds any more is filled with the next match in place (`reuse_match`): a loop over lines makes no new map, list and keys for each. A match that a name still holds, or one a program changed, is never touched.
+- `m.group(k)` reads the group's places from the list where they are.
+- Median of 7, ms, before → after (Python 3.13): `logre.py` 231 → 202 (201); the other regex programs of bench/ unchanged (`13_logparse.py` 3.3, `14_edit.py` 2.7, `34_replace.py` 5.8, `re_findall.py` 2.3, `re_tokens.py` 2.3; Python 16 to 22). Instructions of the match loop alone (100,000 matches): 937 → 725 million.
+- Checked: 40,000 random patterns and texts (`match`, `search`, `fullmatch`, `findall`, `sub`, `finditer`, groups and spans, with `re.M`, `re.S` and inline `(?i)` `(?s)` `(?m)` `(?x)`) print the same before and after; the crate's tests, with a test of patterns that go back and ones that do not, and one of matches held and let go.
+

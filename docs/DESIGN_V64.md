@@ -27,6 +27,7 @@ A module is a text in the language itself (`pylib.py`, about 2,000 lines) over t
 | `argparse` | positional arguments, options, `nargs`, `choices`, `type`, `action`, `required`, `--help`, Python's messages and status 2. No subcommands |
 | `datetime`, `time` | `date`, `datetime`, `timedelta`, `timezone.utc`, `strftime`, `strptime`, `isoformat`, arithmetic and comparison; `sleep`, `strftime` |
 | `itertools`, `functools`, `operator`, `collections` | the finite ones; `reduce`, `partial`; `itemgetter`; `namedtuple` |
+| `decimal` | `Decimal`, `quantize`, the eight ways of rounding, `getcontext`, `localcontext`; no NaN and no Infinity ([V96](DESIGN_V96.md)) |
 | `random` | the Mersenne Twister of CPython: the same seed gives the same `random`, `randint`, `choice`, `choices`, `sample`, `shuffle`, `gauss` |
 | `hashlib`, `base64`, `urllib.parse`, `string`, `textwrap`, `statistics`, `math`, `copy`, `enum`, `platform` | the everyday names |
 

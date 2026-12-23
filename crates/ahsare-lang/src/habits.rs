@@ -603,6 +603,8 @@ fn is_error_type(name: &str) -> bool {
     name == "Exception"
         || name == "KeyboardInterrupt"
         || name == "StopIteration"
+        || name == "InvalidOperation"
+        || name == "DivisionByZero"
         || (name.len() > 5 && (name.ends_with("Error") || name.ends_with("Exception")))
 }
 
