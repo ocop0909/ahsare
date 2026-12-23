@@ -5,6 +5,7 @@ mod publish;
 mod repl;
 mod rule;
 mod run_auto;
+mod slim;
 mod tape;
 #[cfg(test)]
 mod text_tests;
@@ -304,6 +305,7 @@ fn cli_main() {
             }
         }
         "guard" => way_back::cmd_guard(&args[2..]),
+        "slim" => slim::cmd_slim(&args[2..]),
         "do" => way_back::cmd_do(&args[2..]),
         "undo" => way_back::cmd_undo(&args[2..], false),
         "redo" => way_back::cmd_undo(&args[2..], true),

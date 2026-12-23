@@ -303,6 +303,25 @@ fn guard_writes_its_hooks_beside_others_and_takes_them_out() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
 }
 
+#[test]
+fn slim_moves_long_notes_and_undo_puts_them_back() {
+    let p = Place::new("slim");
+    let note = format!("- A subject. {}", "All there is to say of it. ".repeat(30));
+    p.put("CLAUDE.md", &format!("# Rules\n\n- Be brief.\n{note}\n"));
+    let before = p.all();
+    let (out, _) = p.good(&["slim"]);
+    assert!(out.contains("Nothing is written yet"), "{out}");
+    assert_eq!(p.all(), before);
+    p.good(&["slim", "--write"]);
+    let read = |name: &str| std::fs::read_to_string(p.work().join(name)).unwrap();
+    assert_eq!(read("agent-notes/1.md"), format!("{note}\n"));
+    assert!(read("CLAUDE.md").contains("- Be brief.\n- [note 1] A subject. All"));
+    let (out, _) = p.good(&["slim", "--write"]);
+    assert!(out.contains("no long note"), "{out}");
+    p.good(&["undo"]);
+    assert_eq!(p.all(), before);
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
