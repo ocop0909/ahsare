@@ -303,6 +303,8 @@ fn cli_main() {
                 None => Ok(()),
             }
         }
+        "guard" => way_back::cmd_guard(&args[2..]),
+        "do" => way_back::cmd_do(&args[2..]),
         "undo" => way_back::cmd_undo(&args[2..], false),
         "redo" => way_back::cmd_undo(&args[2..], true),
         "apply" => way_back::cmd_apply(&args[2..]),

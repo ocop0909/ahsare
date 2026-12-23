@@ -1702,8 +1702,7 @@ fn endless_loop_with(tokens: &[Token], k: usize, endless: &HashSet<String>) -> b
         && starts_line(tokens, k)
         && (k + 1..line_end(tokens, k)).any(|j| {
             ident(tokens.get(j)) == Some("in")
-                && (named(j + 1)
-                    || ident(tokens.get(j + 1)) == Some("enumerate") && named(j + 3))
+                && (named(j + 1) || ident(tokens.get(j + 1)) == Some("enumerate") && named(j + 3))
         });
     let head = over
         || matches!(t.kind, TokenKind::Kw(Keyword::While))
@@ -1726,15 +1725,32 @@ fn endless_loop_with(tokens: &[Token], k: usize, endless: &HashSet<String>) -> b
 /// `global`, `nonlocal` or `self`, opens nothing, and changes in place only what it made.
 fn replayable(body: &[Token]) -> bool {
     const CHANGES: &[&str] = &[
-        "append", "extend", "insert", "pop", "remove", "clear", "update", "add", "discard",
-        "setdefault", "sort", "reverse", "popitem", "appendleft", "popleft", "write",
+        "append",
+        "extend",
+        "insert",
+        "pop",
+        "remove",
+        "clear",
+        "update",
+        "add",
+        "discard",
+        "setdefault",
+        "sort",
+        "reverse",
+        "popitem",
+        "appendleft",
+        "popleft",
+        "write",
     ];
     let mut made: HashSet<&str> = HashSet::new();
     for (k, t) in body.iter().enumerate() {
         let Some(w) = ident(Some(t)) else {
             continue;
         };
-        if matches!(w, "global" | "nonlocal" | "self" | "open" | "input" | "exec" | "eval") {
+        if matches!(
+            w,
+            "global" | "nonlocal" | "self" | "open" | "input" | "exec" | "eval"
+        ) {
             return false;
         }
         // `name = ...` at the start of a line: a value of its own.
@@ -1769,11 +1785,19 @@ const GEN_NEXT: &str = "__pl_gen_next";
 
 /// `__pl_gen_next(name, default, has_default)`.
 fn gen_next(held: Token, default: Option<Vec<Token>>, line: usize) -> Vec<Token> {
-    let mut v = vec![name(GEN_NEXT, line), tok(TokenKind::LParen, line), held, tok(TokenKind::Comma, line)];
+    let mut v = vec![
+        name(GEN_NEXT, line),
+        tok(TokenKind::LParen, line),
+        held,
+        tok(TokenKind::Comma, line),
+    ];
     match default {
         Some(d) => {
             v.extend(d);
-            v.extend([tok(TokenKind::Comma, line), tok(TokenKind::Kw(Keyword::True), line)]);
+            v.extend([
+                tok(TokenKind::Comma, line),
+                tok(TokenKind::Kw(Keyword::True), line),
+            ]);
         }
         None => v.extend([
             tok(TokenKind::LParen, line),
@@ -1834,8 +1858,7 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
                 && ident(tokens.get(k)).is_some()
                 && is(tokens.get(k + 1), &TokenKind::Eq)
                 && is_endless(tokens.get(k + 2))
-                && call_end(&tokens, k + 2)
-                    .is_some_and(|e| is(tokens.get(e), &TokenKind::Newline))
+                && call_end(&tokens, k + 2).is_some_and(|e| is(tokens.get(e), &TokenKind::Newline))
         })
         .filter_map(|k| ident(tokens.get(k)).map(str::to_string))
         .collect();
@@ -1854,8 +1877,14 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
             && is(tokens.get(i + 1), &TokenKind::Eq)
             && is_endless(tokens.get(i + 2))
         {
-            if let Some(e) = call_end(&tokens, i + 2).filter(|&e| is(tokens.get(e), &TokenKind::Newline)) {
-                out.extend([t.clone(), tok(TokenKind::Eq, line), tok(TokenKind::LBrace, line)]);
+            if let Some(e) =
+                call_end(&tokens, i + 2).filter(|&e| is(tokens.get(e), &TokenKind::Newline))
+            {
+                out.extend([
+                    t.clone(),
+                    tok(TokenKind::Eq, line),
+                    tok(TokenKind::LBrace, line),
+                ]);
                 let fields: [(&str, Vec<Token>); 6] = [
                     ("__py_gen", vec![tok(TokenKind::Kw(Keyword::True), line)]),
                     ("make", {
@@ -1863,7 +1892,13 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
                         v.extend(tokens[i + 2..e].iter().cloned());
                         v
                     }),
-                    ("items", vec![tok(TokenKind::LBracket, line), tok(TokenKind::RBracket, line)]),
+                    (
+                        "items",
+                        vec![
+                            tok(TokenKind::LBracket, line),
+                            tok(TokenKind::RBracket, line),
+                        ],
+                    ),
                     ("at", vec![tok(TokenKind::Int(0), line)]),
                     ("budget", vec![tok(TokenKind::Int(0), line)]),
                     ("done", vec![tok(TokenKind::Kw(Keyword::False), line)]),
@@ -2006,7 +2041,9 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
                     2 | 3 => Some(args[1].clone()),
                     _ => None,
                 };
-                if let Some(stop) = stop.filter(|s| !s.is_empty() && ident(s.first()) != Some("None")) {
+                if let Some(stop) =
+                    stop.filter(|s| !s.is_empty() && ident(s.first()) != Some("None"))
+                {
                     out.extend(tokens[i..i + 2].iter().cloned());
                     let mut budget = vec![tok(TokenKind::LParen, line)];
                     budget.extend(stop);
@@ -2056,7 +2093,8 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
                     })
                 };
                 let gens = args.iter().filter(|a| endless_arg(a)).count();
-                let others: Vec<&(usize, usize)> = args.iter().filter(|a| !endless_arg(a)).collect();
+                let others: Vec<&(usize, usize)> =
+                    args.iter().filter(|a| !endless_arg(a)).collect();
                 if gens >= 1 && !others.is_empty() && others.iter().all(|a| plain(a)) {
                     // `len(a)`, or `min(len(a), len(b))` of the others.
                     let mut budget = Vec::new();
@@ -2098,7 +2136,11 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
         {
             if let Some(gend) = call_end(&tokens, i + 2) {
                 if is(tokens.get(gend), &TokenKind::RParen) {
-                    out.extend(asked(vec![tok(TokenKind::Int(1), line)], &tokens[i + 2..gend], line));
+                    out.extend(asked(
+                        vec![tok(TokenKind::Int(1), line)],
+                        &tokens[i + 2..gend],
+                        line,
+                    ));
                     out.extend([
                         tok(TokenKind::LBracket, line),
                         tok(TokenKind::Int(0), line),
@@ -2111,8 +2153,7 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
         }
         // `for target in g(..):` and its block.
         if matches!(t.kind, TokenKind::Kw(Keyword::For)) && starts_line(&tokens, i) {
-            let in_at = (i + 1..line_end(&tokens, i))
-                .find(|&k| ident(tokens.get(k)) == Some("in"));
+            let in_at = (i + 1..line_end(&tokens, i)).find(|&k| ident(tokens.get(k)) == Some("in"));
             // `g(..)`, or `enumerate(g(..))` and `enumerate(g(..), start)`: where the call
             // starts and ends, the `:` of the line, and the start of the count.
             let walked = in_at.and_then(|k| {
@@ -2176,7 +2217,11 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
                     ));
                     out.extend(set(
                         &budget,
-                        vec![name(&budget, line), tok(TokenKind::Star, line), tok(TokenKind::Int(2), line)],
+                        vec![
+                            name(&budget, line),
+                            tok(TokenKind::Star, line),
+                            tok(TokenKind::Int(2), line),
+                        ],
                     ));
                     // `for target in part[at:]:`, or `in enumerate(part[at:], first):` with
                     // the count of the first value worked out before the loop.
@@ -2184,7 +2229,8 @@ fn endless_callers(tokens: Vec<Token>, endless: &HashSet<String>) -> Vec<Token> 
                     if let Some(from) = &counted {
                         let mut start = vec![name(&at, line)];
                         if !from.is_empty() {
-                            start.extend([tok(TokenKind::Plus, line), tok(TokenKind::LParen, line)]);
+                            start
+                                .extend([tok(TokenKind::Plus, line), tok(TokenKind::LParen, line)]);
                             start.extend(from.iter().cloned());
                             start.push(tok(TokenKind::RParen, line));
                         }
