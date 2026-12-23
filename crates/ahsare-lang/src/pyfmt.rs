@@ -26,9 +26,11 @@ struct Spec {
 }
 
 impl Spec {
+    /// Reads the spec byte by byte, allocating nothing: only the fill may be outside ASCII,
+    /// and any other byte outside it makes the spec unknown.
     fn read(spec: &str) -> Option<Spec> {
-        let c: Vec<char> = spec.chars().collect();
-        let is_align = |c: Option<&char>| c.is_some_and(|c| "<>^=".contains(*c));
+        let b = spec.as_bytes();
+        let is_align = |c: Option<&u8>| matches!(c, Some(b'<' | b'>' | b'^' | b'='));
         let mut s = Spec {
             fill: ' ',
             align: None,
@@ -39,72 +41,108 @@ impl Spec {
             places: None,
             kind: None,
         };
+        let first = spec.chars().next();
+        let second_at = first.map_or(0, char::len_utf8);
         let mut i = 0;
-        if is_align(c.get(1)) {
-            s.fill = c[0];
-            s.align = Some(c[1]);
-            i = 2;
-        } else if is_align(c.first()) {
-            s.align = Some(c[0]);
+        if is_align(b.get(second_at)) && first.is_some() {
+            s.fill = first.unwrap_or(' ');
+            s.align = Some(char::from(b[second_at]));
+            i = second_at + 1;
+        } else if is_align(b.first()) {
+            s.align = Some(char::from(b[0]));
             i = 1;
         }
-        if let Some(sign @ ('+' | '-' | ' ')) = c.get(i) {
-            s.sign = *sign;
+        if let Some(sign @ (b'+' | b'-' | b' ')) = b.get(i) {
+            s.sign = char::from(*sign);
             i += 1;
         }
-        if c.get(i) == Some(&'#') {
+        if b.get(i) == Some(&b'#') {
             s.alternate = true;
             i += 1;
         }
-        if c.get(i) == Some(&'0') {
+        if b.get(i) == Some(&b'0') {
             if s.align.is_none() {
                 s.fill = '0';
                 s.align = Some('=');
             }
             i += 1;
         }
+        // Digits as a number; `None` when there are none or too many.
         let number = |i: &mut usize| {
             let start = *i;
-            while c.get(*i).is_some_and(char::is_ascii_digit) {
+            let mut n: Option<usize> = Some(0);
+            while let Some(d @ b'0'..=b'9') = b.get(*i) {
+                n = n
+                    .and_then(|n| n.checked_mul(10))
+                    .and_then(|n| n.checked_add(usize::from(d - b'0')));
                 *i += 1;
             }
-            c[start..*i]
-                .iter()
-                .collect::<String>()
-                .parse::<usize>()
-                .ok()
+            if *i == start {
+                None
+            } else {
+                n
+            }
         };
         s.width = number(&mut i).unwrap_or(0);
-        if let Some(g @ (',' | '_')) = c.get(i) {
-            s.group = Some(*g);
+        if let Some(g @ (b',' | b'_')) = b.get(i) {
+            s.group = Some(char::from(*g));
             i += 1;
         }
-        if c.get(i) == Some(&'.') {
+        if b.get(i) == Some(&b'.') {
             i += 1;
             s.places = Some(number(&mut i)?);
         }
-        if let Some(k) = c.get(i) {
-            if !"bcdeEfFgGnosxX%".contains(*k) {
+        if let Some(k) = b.get(i) {
+            if !b"bcdeEfFgGnosxX%".contains(k) {
                 return None;
             }
-            s.kind = Some(*k);
+            s.kind = Some(char::from(*k));
             i += 1;
         }
         let small = s.width <= crate::stdlib::MAX_FORMAT_WIDTH && s.places.unwrap_or(0) <= 340;
-        (i == c.len() && small).then_some(s)
+        (i == b.len() && small).then_some(s)
     }
 
     /// The text at its width: `sign` stays in front of zeros.
     fn pad(&self, sign: &str, body: &str, default: char) -> String {
-        let have = sign.chars().count() + body.chars().count();
-        let gap = self.width.saturating_sub(have);
-        let fill = |n: usize| self.fill.to_string().repeat(n);
+        let count = |t: &str| {
+            if t.is_ascii() {
+                t.len()
+            } else {
+                t.chars().count()
+            }
+        };
+        let gap = self.width.saturating_sub(count(sign) + count(body));
+        let mut out = String::with_capacity(sign.len() + body.len() + gap * self.fill.len_utf8());
+        let fill = |out: &mut String, n: usize| {
+            for _ in 0..n {
+                out.push(self.fill);
+            }
+        };
         match self.align.unwrap_or(default) {
-            '<' => format!("{sign}{body}{}", fill(gap)),
-            '^' => format!("{}{sign}{body}{}", fill(gap / 2), fill(gap - gap / 2)),
-            '=' => format!("{sign}{}{body}", fill(gap)),
-            _ => format!("{}{sign}{body}", fill(gap)),
+            '<' => {
+                out.push_str(sign);
+                out.push_str(body);
+                fill(&mut out, gap);
+            }
+            '^' => {
+                fill(&mut out, gap / 2);
+                out.push_str(sign);
+                out.push_str(body);
+                fill(&mut out, gap - gap / 2);
+            }
+            '=' => {
+                out.push_str(sign);
+                fill(&mut out, gap);
+                out.push_str(body);
+            }
+            _ => {
+                fill(&mut out, gap);
+                out.push_str(sign);
+                out.push_str(body);
+            }
         }
+        out
     }
 
     fn sign_of(&self, negative: bool) -> &'static str {
@@ -121,23 +159,28 @@ impl Spec {
         let Some(g) = self.group else {
             return digits.to_string();
         };
-        let group = |digits: &str| {
-            let n = digits.len();
+        // `zeros` zeros, then the digits, a separator before every group of `every`.
+        let group = |zeros: usize| {
+            let n = digits.len() + zeros;
             let mut out = String::with_capacity(n + n / every);
-            for (i, c) in digits.chars().enumerate() {
+            for i in 0..n {
                 if i > 0 && (n - i).is_multiple_of(every) {
                     out.push(g);
                 }
-                out.push(c);
+                out.push(if i < zeros {
+                    '0'
+                } else {
+                    char::from(digits.as_bytes()[i - zeros])
+                });
             }
             out
         };
-        let mut digits = digits.to_string();
-        let mut out = group(&digits);
+        let mut zeros = 0;
+        let mut out = group(0);
         if self.fill == '0' && self.align == Some('=') {
             while out.len() < room {
-                digits.insert(0, '0');
-                out = group(&digits);
+                zeros += 1;
+                out = group(zeros);
             }
         }
         out

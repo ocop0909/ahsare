@@ -1084,27 +1084,27 @@ def __pl_random_seed(a=None):
     __py_lib("rnd_seed", [a])
 
 def __pl_random_random():
-    return __py_lib("rnd_random", [])
+    return __py_random()
 
 def __pl_random_getrandbits(k):
     return __py_lib("rnd_bits", [k])
 
 def __pl_random_randrange(start, stop=None, step=1):
     if stop is None:
-        return __py_lib("rnd_below", [start])
+        return __py_below(start)
     if step == 1:
-        return start + __py_lib("rnd_below", [stop - start])
+        return start + __py_below(stop - start)
     if step > 0:
         n = (stop - start + step - 1) // step
     else:
         n = (start - stop - step - 1) // (-step)
-    return start + step * __py_lib("rnd_below", [n])
+    return start + step * __py_below(n)
 
 def __pl_random_randint(a, b):
-    return a + __py_lib("rnd_below", [b - a + 1])
+    return a + __py_below(b - a + 1)
 
 def __pl_random_uniform(a, b):
-    return a + (b - a) * __py_lib("rnd_random", [])
+    return a + (b - a) * __py_random()
 
 def __pl_random_gauss(mu=0.0, sigma=1.0):
     return __py_lib("rnd_gauss", [mu, sigma])
@@ -1112,14 +1112,14 @@ def __pl_random_gauss(mu=0.0, sigma=1.0):
 def __pl_random_choice(seq):
     if len(seq) == 0:
         raise IndexError("Cannot choose from an empty sequence")
-    return seq[__py_lib("rnd_below", [len(seq)])]
+    return seq[__py_below(len(seq))]
 
 def __pl_random_choices(population, weights=None, k=1):
     out = []
     n = len(population)
     if weights is None:
         for _ in range(k):
-            out.append(population[int(__py_lib("rnd_random", []) * n)])
+            out.append(population[int(__py_random() * n)])
         return out
     sums = []
     total = 0
@@ -1127,7 +1127,7 @@ def __pl_random_choices(population, weights=None, k=1):
         total = total + w
         sums.append(total)
     for _ in range(k):
-        x = __py_lib("rnd_random", []) * (total + 0.0)
+        x = __py_random() * (total + 0.0)
         i = 0
         while i < n - 1 and sums[i] <= x:
             i += 1

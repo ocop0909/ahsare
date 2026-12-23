@@ -615,7 +615,7 @@ pub(crate) fn as_assignment(stmt: &Expr) -> Option<(Expr, Expr)> {
     ))
 }
 
-fn call(name: &str, args: Vec<Expr>, line: usize) -> Expr {
+pub(crate) fn call(name: &str, args: Vec<Expr>, line: usize) -> Expr {
     Expr::Call {
         name: name.to_string(),
         args,
@@ -1665,7 +1665,7 @@ impl Rewriter<'_> {
                     }
                     // `format(x, ",.2f")`.
                     ("format", [v, spec]) if named.is_empty() => {
-                        Some(library_call("fmt", vec![v.clone(), spec.clone()], line))
+                        Some(call(pyrt::FMT_FN, vec![v.clone(), spec.clone()], line))
                     }
                     ("iter", [v]) if named.is_empty() => Some(call(LIST_FN, vec![v.clone()], line)),
                     ("next", [v]) if named.is_empty() => {
@@ -1674,18 +1674,18 @@ impl Rewriter<'_> {
                     ("next", [v, d]) if named.is_empty() => {
                         Some(call("__py_next_or", vec![v.clone(), d.clone()], line))
                     }
-                    ("hex", [v]) if named.is_empty() => Some(library_call(
-                        "fmt",
+                    ("hex", [v]) if named.is_empty() => Some(call(
+                        pyrt::FMT_FN,
                         vec![v.clone(), Expr::StrLit("#x".into(), line)],
                         line,
                     )),
-                    ("oct", [v]) if named.is_empty() => Some(library_call(
-                        "fmt",
+                    ("oct", [v]) if named.is_empty() => Some(call(
+                        pyrt::FMT_FN,
                         vec![v.clone(), Expr::StrLit("#o".into(), line)],
                         line,
                     )),
-                    ("bin", [v]) if named.is_empty() => Some(library_call(
-                        "fmt",
+                    ("bin", [v]) if named.is_empty() => Some(call(
+                        pyrt::FMT_FN,
                         vec![v.clone(), Expr::StrLit("#b".into(), line)],
                         line,
                     )),

@@ -79,12 +79,15 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (stdlib::FLAT_FN, &[1]),
     (crate::pyrt::ORDER_FN, &[0]),
     (crate::pyrt::STR_FN, &[1]),
+    (crate::pyrt::FMT_FN, &[2]),
     (crate::pyrt::REPR_FN, &[1]),
     (crate::pyrt::OUT_FN, &[1]),
     (crate::pyrt::ERR_FN, &[1]),
     (crate::pyrt::ORD_FN, &[1]),
     (crate::pyrt::CHR_FN, &[1]),
     (crate::pysys::LIB_FN, &[2]),
+    (crate::pyrt::RANDOM_FN, &[0]),
+    (crate::pyrt::BELOW_FN, &[1]),
     (crate::pyrt::APPEND_FN, &[2]),
     (crate::pyrt::EXIT_FN, &[1]),
     (crate::pyrt::NOW_FN, &[0]),
@@ -2840,6 +2843,19 @@ impl<'p> Emitter<'p> {
                 self.owned(&format!("ahs_f_unpack({v}, {width}LL)")),
             ));
         }
+        // `random.random()` and a draw below a bound: plain C numbers.
+        if name == crate::pyrt::RANDOM_FN && !is_user && args.is_empty() {
+            return Ok(TV::new("ahs_py_rnd_random()", Rep::Float));
+        }
+        if name == crate::pyrt::BELOW_FN && !is_user && args.len() == 1 {
+            let n = self.emit_tv(&args[0])?;
+            let c = if n.rep == Rep::Int {
+                format!("ahs_py_rnd_below_i({})", n.c)
+            } else {
+                format!("ahs_py_rnd_below({})", n.av())
+            };
+            return Ok(TV::new(c, Rep::Int));
+        }
         // `format(x, spec)` and `"%.1f" % x` of Python's library: straight to the runtime,
         // without a list of the two arguments.
         if name == crate::pysys::LIB_FN && !is_user {
@@ -2900,6 +2916,7 @@ impl<'p> Emitter<'p> {
             ("log", 2) => format!("ahs_f_log_base({joined})"),
             ("pow" | stdlib::POW_FN, 2) => format!("ahs_f_pow({joined})"),
             ("fmt" | stdlib::FMT_FN, 2) => format!("ahs_f_fmt({joined})"),
+            (crate::pyrt::FMT_FN, 2) => format!("ahs_py_fmt({joined})"),
             (stdlib::BY_FN, 1) => format!("ahs_f_by({joined})"),
             (stdlib::CONTRACT_FN, 4) => format!("ahs_f_contract({joined})"),
             // Only `ahsare test` weaves it, and that command runs on the interpreter.

@@ -2369,7 +2369,7 @@ impl<'a> Parser<'a> {
                         value
                     } else if wide {
                         let spec = self.format_expr(format, line)?;
-                        crate::habit_calls::library_call("fmt", vec![value, spec], line)
+                        crate::habit_calls::call(crate::pyrt::FMT_FN, vec![value, spec], line)
                     } else {
                         Expr::Call {
                             name: crate::stdlib::FMT_FN.to_string(),
@@ -4879,7 +4879,7 @@ impl<'a> Parser<'a> {
                     let expr = match format {
                         Some(format) if self.wider_format(format) => {
                             let spec = self.format_expr(format, expr_line)?;
-                            crate::habit_calls::library_call("fmt", vec![expr, spec], expr_line)
+                            crate::habit_calls::call(crate::pyrt::FMT_FN, vec![expr, spec], expr_line)
                         }
                         Some(format) => Expr::Call {
                             name: crate::stdlib::FMT_FN.to_string(),
