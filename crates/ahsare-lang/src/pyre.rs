@@ -1581,13 +1581,11 @@ fn reuse_match(
 
 /// The start and end of each group, one after the other; -1 for a group that took no part.
 fn fill_spans(spans: &mut Vec<i64>, re: &Regex, caps: &[Option<usize>]) {
-    let caps = &caps[..2 * re.groups];
     spans.extend(
-        caps.chunks_exact(2)
-            .flat_map(|pair| match (pair[0], pair[1]) {
-                (Some(a), Some(b)) => [a as i64, b as i64],
-                _ => [-1, -1],
-            }),
+        (0..re.groups).flat_map(|g| match (caps[2 * g], caps[2 * g + 1]) {
+            (Some(a), Some(b)) => [a as i64, b as i64],
+            _ => [-1, -1],
+        }),
     );
 }
 
