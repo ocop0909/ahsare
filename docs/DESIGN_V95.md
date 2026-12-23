@@ -1,48 +1,42 @@
-# Ahsare 0.4: Python's format language and text methods with Python's rules
+# V95: `ahsare slim`: an instruction file that is not read whole with every step
 
-> **Türkçe özet:** `.py` dosyalarında `format(x, spec)` ve `f"{x:spec}"` artık Python'un kurallarıyla çalışıyor, yanlış biçimler de Python'un hatasını veriyor.
-> - `format(True, "5")` `'    1'`, `format(True, ".2f")` `'1.00'`, `format(-42, "<08")` `'-4200000'`, `format("ab", "08")` `'ab000000'`, `format(0.0, ".1")` `'0e+00'`, `z` bayrağı (`format(-0.0001, "z.2f")` `'0.00'`) Python'daki gibi.
-> - `{n:,x}`, `{c:+c}`, `{"a":=5}`, `{None:5}` gibi Python'un reddettiği biçimler artık aynı hata türü ve metniyle duruyor.
-> - 56.000 rastgele biçimde Python'dan farklı satır 12.136'dan 0'a indi; derlenmiş programlar da aynı (64 biti aşan sayılar hariç, bilinen sınır).
-> - Yolda: `for f in ["%g", "%.1f"]: print(f % x)` artık çalışıyor.
-> - Metin yöntemleri: 28.000 rastgele çağrıda Python'dan farklı sonuç 201'den 0'a indi (`split("")` ve `partition("")` Python'un hatasını veriyor, `replace("", "-")` `'-a-b-c-'`, `"ΣΑΣ".title()` `'Σας'`, `count(x, başlangıç, bitiş)`, `expandtabs(0)`, derlenmiş programda `startswith(("a", "b"))`).
+> **Türkçe özet:** `CLAUDE.md` gibi bir dosya ajanın her adımında baştan okunur. `ahsare slim --write` uzun notları ayrı dosyalara taşır, yerlerinde ne hakkında olduklarını söyleyen birer satır bırakır. Bir projede ölçüldü: 21 işin 21'i iki hâlde de doğru; kısa oturumun bedeli %44 az. Uzun oturumda kazanç daha küçüktür.
 
-Not released yet: in `main` after 0.4.0-alpha.11.
+Not in a release yet.
 
-## Why
+## What it does
 
-A random sweep of 56,000 formats (every fill, alignment, sign, `z`, `#`, `0`, width, separator, places and kind, on Ints, Floats, Bools, texts, `None`, lists and numbers past 64 bits, by `format()` and in f-strings) printed something other than Python in 12,136 lines: `True` with a width or a Float kind, `0` before the width with an alignment, a text's `0`, zero in the general format, `c` aligned left, the `z` flag, and two dozen errors Python gives that Ahsare did not (or gave with other words).
+`ahsare slim [FILE]` shows what would move and writes nothing. `--write` does it, as a run that `ahsare undo` takes back. Without a name it takes `CLAUDE.md`, else `AGENTS.md`, in the current folder.
 
-## What
+- An item of a list longer than 420 characters, with what stands below it, moves unchanged to `agent-notes/N.md` beside the file.
+- One line stays in its place: `[note N]`, the first sentences, and up to 14 names the note has between back-quotes. A line at the top says how to use them.
+- What stays whole: headings, paragraphs, short items, code, an item that says NEVER, ALWAYS, MUST or ASLA in capitals, and one that loads a file with `@`.
+- A second run moves only what was added since.
 
-- The spec is read as CPython reads it: `[[fill]align][sign][z][#][0][width][grouping][.places][kind]`. `0` is the fill when none is written, and with no alignment a number's zeros go after its sign (a text's after the text). Any one character is a kind; whether the value takes it is asked afterwards.
-- `format` in pyfmt.rs checks in Python's order: a spec for `None`, a list, a tuple or a set (`TypeError: unsupported format string passed to NoneType.__format__`), both `,` and `_`, a separator the kind does not take (`Cannot specify ',' with 'x'.`), then by the value's kind: an unknown kind, places, `z`, and a sign or `#` with `c` for whole numbers; an unknown kind, a sign, a space, `z`, `#` and `=` for texts. `True` and `False` with a spec are `1` and `0`, also with a Float kind. An invalid spec names the value's kind, as Python 3.13 does.
-- The general format writes zero as it writes any other number (exponent 0): `{0.0:.1}` is `0e+00`, `{0.0:#.1}` `0.e+00`.
-- `z`: a Float that rounds to zero is written without its minus.
-- Under Python's rules the language's own `{x:.2f}` formats go to the same code (`format_value` in stdlib.rs, `ahs_f_fmt` in the C runtime), so every format of a Python file follows one set of rules. Ahsare's own programs are unchanged.
-- The C runtime (`py_spec_read`, `py_fmt_check`, `py_fmt_general`) follows the same rules, so a built program refuses and writes what the interpreter does.
-- habit_py.rs: a loop over written-out texts gives its name only texts, so `f % x` in `for f in ["%g", "%.1f"]` formats instead of taking a remainder.
+## Measured
 
-- A Float in a `%` format is written straight into the text being made (`number_into`), not into a string of its own first: `bench/pyspeed/percent.py` 114 → 108 ms (Python 135).
+2026-12-23, Claude Sonnet 5.6 through Claude Code, the instruction file of one real project (114,000 characters, 56 long notes), whole and split. The split was made by a trial script with the same rules, before this command was written. The file was given as part of the system prompt, so that both sides had it from the first call. Seven jobs, three runs each on each side: five questions whose answer stands inside a long note, one request that a rule of the file forbids, one small program.
 
-## Text methods
+| | whole | split |
+| --- | ---: | ---: |
+| right | 21 of 21 | 21 of 21 |
+| tokens on the first call | 74,230 | 41,703 |
+| calls a job, mean | 1.1 | 1.9 |
+| tokens read in all, mean | 85,532 | 83,279 |
+| cost a job, mean | $0.257 | $0.144 |
 
-A second sweep, 28,000 random calls of text methods (`split`, `rsplit`, `partition`, `replace`, `title`, `swapcase`, `count`, `find`, `expandtabs`, `startswith` and forty more, on plain, accented, Greek and empty texts), found 201 lines unlike Python, now none:
+The grader's word lists first refused one right answer on each side; both were read and counted as right.
 
-- `split("")`, `rsplit("", n)`, `partition("")` and `rpartition("")` stop with Python's `ValueError: empty separator` (Ahsare's own `split("")` still splits at white space).
-- `replace("", to[, count])` puts `to` before every character and at the end, as Python does.
-- `title` and `swapcase` write a capital sigma at the end of a word as `ς`.
-- `text.count(part, start[, end])` counts in that slice; before, the reader refused the program.
-- `expandtabs(0)` takes the tabs out instead of dividing by zero.
-- Built programs take a tuple in `startswith` and `endswith`, as the interpreter does.
+What this does not show:
 
-## Checked
+- These are short sessions, where most of the cost is putting the file in the cache once. In a long session that is spread over many calls, and what is saved is the cheaper reading again: for our own long sessions we reckon about a tenth of the context read and about a twentieth of the cost.
+- A question about a note costs one more call, to open it.
+- One project, one model, 42 sessions. A file of short rules gains nothing, and the command says so.
 
-- The 56,000 random formats and 28,000 random text-method calls: the interpreter prints what Python prints in every line. Built, 3,200 of the calls print it too, and 4,800 of the formats, apart from the lines with a number past 64 bits, which built programs do not hold (`ahsare run` then reruns the interpreter).
-- The crate's tests, with `v95_tests.rs` (interpreter against Python, built program against the interpreter); two expectations of `v76_tests.rs` and `v82_tests.rs` now hold Python's own error texts.
-- Every bench, habit and everyday `.py` program prints what it printed before; no interpreter timing moved beyond noise.
+## Who it helps
 
-## Limits
+Few public projects. The same day `ahsare slim` was asked, without writing, about the instruction files of 31 well-known open projects. The longest had 33,808 characters. 14 had nothing to move, and the most any would save is 5,348 characters (about 1,800 tokens a call, Airflow). It is for a file that has grown into a diary over months, as the one measured above; it is not a general way to a lower bill.
 
-- `format(float("inf"), "x")` still writes `inf` where Python refuses the kind.
-- `f % 2.5` with `f` a text held by a name the reader cannot tell is a text (a function's parameter, say) and a written-out number on the right is still taken as a remainder.
+## Tried and left out
+
+Shortening long command output before the model sees it. 32 sessions, all right on both sides, $0.093 and $0.089 a job: within what two runs of one side differ by. Claude Code already keeps very long output on disk, and lets no hook replace the output of a command that failed.

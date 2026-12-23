@@ -727,7 +727,7 @@ pub(crate) fn stat(p: &Path) -> io::Result<(u64, f64, u32)> {
     )
 }
 
-pub(crate) fn write(p: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write(p: &Path, bytes: &[u8]) -> io::Result<()> {
     change(
         |s| s.put(&target(p), Node::File(bytes.to_vec())),
         |s| {
@@ -841,7 +841,7 @@ pub(crate) fn mkdir(p: &Path) -> io::Result<()> {
     )
 }
 
-pub(crate) fn mkdir_all(p: &Path) -> io::Result<()> {
+pub fn mkdir_all(p: &Path) -> io::Result<()> {
     match is_dir(p) {
         Some(true) => return Ok(()),
         Some(false) => return Err(ErrorKind::AlreadyExists.into()),
