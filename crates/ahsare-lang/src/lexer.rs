@@ -758,6 +758,11 @@ fn lex_with_base_line(
                         };
                         let (parts, next_pos) =
                             lex_string(&chars, pos + 1, line_no, chars[pos], style)?;
+                        if prefix.contains('b') {
+                            bytes_literal(&mut tokens, parts, line_no);
+                            pos = next_pos;
+                            continue;
+                        }
                         tokens.push(Token {
                             kind: TokenKind::Str(parts),
                             line: line_no,
@@ -856,6 +861,31 @@ fn lex_with_base_line(
 
 /// The text of a Python escape after its backslash, and how many characters it takes. An
 /// escape Python does not know keeps its backslash, as Python does.
+/// `b"ab"`: the call that makes the bytes (`pybytes.rs`), each character of the text one
+/// byte. A literal right behind another one goes on with it.
+#[inline(never)]
+fn bytes_literal(tokens: &mut Vec<Token>, parts: Vec<StrPart>, line: usize) {
+    let name = |t: &Token| matches!(&t.kind, TokenKind::Str(p) if matches!(p.as_slice(), [StrPart::Lit(s)] if s == "b_lit"));
+    let n = tokens.len();
+    if n >= 8 && tokens.get(n - 6).is_some_and(name) {
+        if let TokenKind::Str(before) = &mut tokens[n - 3].kind {
+            before.extend(parts);
+            return;
+        }
+    }
+    let kinds = [
+        TokenKind::Ident(crate::pysys::LIB_FN.into()),
+        TokenKind::LParen,
+        TokenKind::Str(vec![StrPart::Lit("b_lit".into())]),
+        TokenKind::Comma,
+        TokenKind::LBracket,
+        TokenKind::Str(parts),
+        TokenKind::RBracket,
+        TokenKind::RParen,
+    ];
+    tokens.extend(kinds.into_iter().map(|kind| Token { kind, line }));
+}
+
 fn python_escape(rest: &[char]) -> (String, usize) {
     let Some(&c) = rest.first() else {
         return ("\\".to_string(), 0);
@@ -982,7 +1012,10 @@ fn big_literal(chars: &[char], start: usize) -> Option<(String, usize)> {
     }
     let next = chars.get(pos).copied();
     if digits.len() < 19
-        || matches!(next, Some('.' | 'e' | 'E' | 'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'j' | 'J'))
+        || matches!(
+            next,
+            Some('.' | 'e' | 'E' | 'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'j' | 'J')
+        )
         || digits.parse::<i64>().is_ok()
     {
         return None;

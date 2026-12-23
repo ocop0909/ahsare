@@ -356,3 +356,105 @@ fn __py_find_from(s, part, start, end):
     if i < 0:
         return -1
     return i + a
+
+fn __py_b_open(path, mode) uses FS:
+    if not ("b" in mode):
+        return __py_open(path, mode)
+    if mode == "rb" or mode == "br":
+        return __py_lib("b_lines", [__py_sys("read_b", [path])])
+    f = __py_open(path, mode)
+    f["bin"] = "b"
+    return f
+
+fn __py_b_fwrite(f, data) uses FS:
+    if type(f) == "Map" and "bin" in f:
+        if type(data) != "List":
+            raise "TypeError: a bytes-like object is required, not '" + __py_what(data) + "'"
+        __py_append(f["__file"], data)
+        return len(data)
+    if type(data) == "List":
+        raise "TypeError: write() argument must be str, not " + __py_what(data)
+    return __py_fwrite(f, data)
+
+fn __py_b_fread(f):
+    if __py_lib("b_file", [f]):
+        data = __py_lib("b_cat", [f])
+        while len(f) > 0:
+            f.pop()
+        return data
+    return __py_fread(f)
+
+fn __py_b_freadline(f):
+    if __py_lib("b_file", [f]) and len(f) == 0:
+        return __py_lib("b_cat", [f])
+    return __py_freadline(f)
+
+fn __py_b_split2(s, a, n):
+    if type(s) == "List":
+        return __py_lib("b_method", ["split", s, [a, n]])
+    return __py_split(s, a, n)
+
+fn __py_b_rsplit2(s, a, n):
+    if type(s) == "List":
+        return __py_lib("b_method", ["rsplit", s, [a, n]])
+    return __py_rsplit(s, a, n)
+
+fn __py_b_strip1(s, a):
+    if type(s) == "List":
+        return __py_lib("b_method", ["strip", s, [a]])
+    return __py_strip(s, a)
+
+fn __py_b_lstrip1(s, a):
+    if type(s) == "List":
+        return __py_lib("b_method", ["lstrip", s, [a]])
+    return __py_lstrip(s, a)
+
+fn __py_b_rstrip1(s, a):
+    if type(s) == "List":
+        return __py_lib("b_method", ["rstrip", s, [a]])
+    return __py_rstrip(s, a)
+
+fn __py_b_partition1(s, a):
+    if type(s) == "List":
+        return __py_lib("b_method", ["partition", s, [a]])
+    return __py_partition(s, a)
+
+fn __py_b_rpartition1(s, a):
+    if type(s) == "List":
+        return __py_lib("b_method", ["rpartition", s, [a]])
+    return __py_rpartition(s, a)
+
+fn __py_b_removeprefix1(s, a):
+    if type(s) == "List":
+        return __py_lib("b_method", ["removeprefix", s, [a]])
+    return __py_removeprefix(s, a)
+
+fn __py_b_removesuffix1(s, a):
+    if type(s) == "List":
+        return __py_lib("b_method", ["removesuffix", s, [a]])
+    return __py_removesuffix(s, a)
+
+fn __py_b_replace3(s, a, b, n):
+    if type(s) == "List":
+        return __py_lib("b_method", ["replace", s, [a, b, n]])
+    return __py_replace_n(s, a, b, n)
+
+fn __py_b_lstrip0(s):
+    if type(s) == "List":
+        return __py_lib("b_method", ["lstrip", s, []])
+    return __py_lstrip(s, ())
+
+fn __py_b_rstrip0(s):
+    if type(s) == "List":
+        return __py_lib("b_method", ["rstrip", s, []])
+    return __py_rstrip(s, ())
+
+fn __py_b_splitlines0(s):
+    if type(s) == "List":
+        return __py_lib("b_method", ["splitlines", s, []])
+    return __py_splitlines(s)
+
+fn __py_b_isdigit0(s):
+    if type(s) == "List":
+        return __py_lib("b_method", ["isdigit", s, []])
+    return __py_isdigit(s)

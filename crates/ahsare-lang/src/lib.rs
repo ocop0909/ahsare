@@ -49,6 +49,7 @@ mod prove;
 mod prove_faults;
 mod prove_report;
 mod prove_solver;
+mod pybytes;
 mod pyfmt;
 mod pylib;
 mod pyre;
@@ -271,5 +272,7 @@ mod v86_tests;
 mod v87_tests;
 #[cfg(test)]
 mod v89_tests;
+#[cfg(test)]
+mod v90_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_tests;

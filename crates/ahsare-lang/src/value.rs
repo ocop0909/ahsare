@@ -645,7 +645,9 @@ fn int_overflow(op: &str, l: i64, r: i64) -> Result<Value, LangError> {
 pub(crate) fn as_big(v: &Value) -> Option<std::borrow::Cow<'_, crate::bigint::Big>> {
     match v {
         Value::Int(n) => Some(std::borrow::Cow::Owned(crate::bigint::Big::from_i64(*n))),
-        Value::Bool(b) => Some(std::borrow::Cow::Owned(crate::bigint::Big::from_i64(i64::from(*b)))),
+        Value::Bool(b) => Some(std::borrow::Cow::Owned(crate::bigint::Big::from_i64(
+            i64::from(*b),
+        ))),
         Value::Big(b) => Some(std::borrow::Cow::Borrowed(b)),
         _ => None,
     }
@@ -702,7 +704,9 @@ fn big_arith(op: &str, l: &Value, r: &Value) -> Result<Value, LangError> {
         }
     }
     let (Some(a), Some(b)) = (as_big(l), as_big(r)) else {
-        return Err(LangError::RuntimeError(format!("Cannot apply `{op}` to these values")));
+        return Err(LangError::RuntimeError(format!(
+            "Cannot apply `{op}` to these values"
+        )));
     };
     Ok(match op {
         "+" => a.add(&b),
@@ -860,7 +864,11 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             }
         }
         // A whole number past 64 bits (docs/DESIGN_V89.md).
-        ("+" | "-" | "*" | "/" | "%", l @ Value::Big(_), r @ (Value::Int(_) | Value::Big(_) | Value::Float(_)))
+        (
+            "+" | "-" | "*" | "/" | "%",
+            l @ Value::Big(_),
+            r @ (Value::Int(_) | Value::Big(_) | Value::Float(_)),
+        )
         | ("+" | "-" | "*" | "/" | "%", l @ (Value::Int(_) | Value::Float(_)), r @ Value::Big(_)) => {
             big_arith(op, &l, &r)
         }
@@ -1392,7 +1400,10 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
     match (left, right) {
         (Value::Int(l), Value::Int(r)) => Ok(Value::Bool(cmp_ord(op, l.cmp(&r)))),
         (l @ Value::Big(_), r) | (l, r @ Value::Big(_)) if big_order(&l, &r).is_some() => {
-            Ok(Value::Bool(cmp_ord(op, big_order(&l, &r).unwrap_or(std::cmp::Ordering::Equal))))
+            Ok(Value::Bool(cmp_ord(
+                op,
+                big_order(&l, &r).unwrap_or(std::cmp::Ordering::Equal),
+            )))
         }
         (l, r) if by_python(&l, &r) => python_compare(op, &l, &r, 0).map(Value::Bool),
         (Value::Float(l), Value::Float(r)) => cmp_f64(op, l, r),
@@ -1475,7 +1486,11 @@ pub(crate) fn big_order(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
             return None;
         }
         if x.is_infinite() {
-            return Some(if x > 0.0 { Ordering::Less } else { Ordering::Greater });
+            return Some(if x > 0.0 {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            });
         }
         let whole = crate::bigint::Big::from_f64(x)?;
         Some(b.cmp(&whole).then(if x.fract() > 0.0 {
@@ -1538,7 +1553,7 @@ fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
             if a.block() == b.block() {
                 return Ok(true);
             }
-            if a.len() != b.len() || a.is_tuple() != b.is_tuple() {
+            if a.len() != b.len() || !a.alike(b) {
                 return Ok(false);
             }
             match (a.view(), b.view()) {
@@ -1637,7 +1652,7 @@ fn python_compare(op: &str, l: &Value, r: &Value, depth: usize) -> Result<bool, 
         }
     }
     if let (Value::List(a), Value::List(b)) = (l, r) {
-        if a.is_tuple() != b.is_tuple() {
+        if !a.alike(b) {
             return Err(LangError::RuntimeError(format!(
                 "Cannot compare a {} and a {} with `{op}`",
                 crate::pyrt::kind_name(l),

@@ -668,9 +668,46 @@ struct Rewriter<'a> {
     /// The program uses `re`: `.search(..)`, `.group(..)` and the like are a pattern's and a
     /// match's (docs/DESIGN_V34.md).
     re: bool,
+    /// The program has to do with bytes: what may be one is asked before a text's method is
+    /// called (docs/DESIGN_V90.md).
+    bytes: bool,
+}
+
+/// Whether bytes can come up in the program: a literal, `encode`, a file opened with "rb",
+/// or a part of the library that gives them.
+fn uses_bytes(program: &mut Program) -> bool {
+    let mut found = false;
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        found |= match e {
+            Expr::StrLit(s, _) => {
+                s.starts_with("b_") || s.starts_with("b64") || s == "run" || s == "read_b"
+            }
+            Expr::MethodCall { method, .. } => method == "encode" || method == "to_bytes",
+            Expr::Var(n, _) => n == "bytes" || n == "bytearray",
+            Expr::Call { name, args, .. } => {
+                name == "bytes"
+                    || name == "bytearray"
+                    || name == "open"
+                        && args.iter().any(|a| {
+                            let mode = as_named(a).map_or(a, |(_, v)| v);
+                            matches!(mode, Expr::StrLit(m, _) if m.len() <= 3 && m.contains('b'))
+                        })
+            }
+            _ => false,
+        };
+    });
+    found
 }
 
 impl Rewriter<'_> {
+    fn open_fn(&self) -> &'static str {
+        if self.bytes {
+            "__py_b_open"
+        } else {
+            OPEN_FN
+        }
+    }
+
     fn fresh(&mut self) -> String {
         self.fresh += 1;
         format!("__h{}", self.fresh)
@@ -1285,6 +1322,81 @@ impl Rewriter<'_> {
         })
     }
 
+    /// What `hashlib` and `base64` are asked in a program with bytes. The digest and the
+    /// base64 of a text's own bytes, wanted as a text, need no bytes in between: such lines
+    /// are built into native programs too.
+    fn bytes_call(&self, e: &mut Expr) -> bool {
+        // The text behind `s.encode()` or `b"abc"`.
+        fn encoded(e: &Expr) -> Option<&Expr> {
+            let Expr::Call { name, args, .. } = e else {
+                return None;
+            };
+            match args.as_slice() {
+                [Expr::StrLit(op, _), Expr::ListLit(given, _)] if name == crate::pysys::LIB_FN => {
+                    match (op.as_str(), given.as_slice()) {
+                        ("b_encode", [text]) => Some(text),
+                        ("b_lit", [text @ Expr::StrLit(s, _)]) if s.is_ascii() => Some(text),
+                        ("b_data", [data]) => encoded(data),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        const KINDS: [&str; 6] = ["md5", "sha1", "sha224", "sha256", "sha384", "sha512"];
+        let kind_of = |name: &str| {
+            name.strip_prefix("__pl_hashlib_")
+                .filter(|k| KINDS.contains(k))
+                .map(str::to_string)
+        };
+        let new = match e {
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+                line,
+            } if args.is_empty() => match (&**target, method.as_str()) {
+                (Expr::Call { name, args, .. }, "hexdigest") => {
+                    let (Some(kind), Some(text)) = (kind_of(name), args.first().and_then(encoded))
+                    else {
+                        return false;
+                    };
+                    let kind = Expr::StrLit(kind, *line);
+                    library_call("digest_text", vec![kind, text.clone()], *line)
+                }
+                (Expr::Call { name, args, .. }, "decode") => {
+                    let op = match name.as_str() {
+                        "__pl_base64_b64encode" => "b64text",
+                        "__pl_base64_urlsafe_b64encode" => "b64urltext",
+                        _ => return false,
+                    };
+                    let Some(text) = args.first().and_then(encoded) else {
+                        return false;
+                    };
+                    library_call(op, vec![text.clone()], *line)
+                }
+                (target, "digest")
+                    if self.user.contains_key("__pl_hashlib_digest")
+                        && !matches!(target, Expr::Var(n, _) if n == "self") =>
+                {
+                    call("__pl_hashlib_digest", vec![target.clone()], *line)
+                }
+                _ => return false,
+            },
+            Expr::Call { name, args, line } if kind_of(name).is_some() => {
+                if let Some(data) = args.first_mut().filter(|a| as_named(a).is_none()) {
+                    let given = std::mem::replace(data, Expr::UnitLit(*line));
+                    *data = library_call("b_data", vec![given], *line);
+                }
+                // The defaults are still to be filled in.
+                return false;
+            }
+            _ => return false,
+        };
+        *e = new;
+        true
+    }
+
     /// A method Ahsare has no method for, as a call of the helper that does it: files,
     /// sets, maps and texts (docs/DESIGN_V22.md). Every one of them was an error.
     fn method(&self, target: &Expr, method: &str, args: &[Expr], line: usize) -> Option<Expr> {
@@ -1296,12 +1408,45 @@ impl Rewriter<'_> {
         let unit = Expr::UnitLit(line);
         let space = Expr::StrLit(" ".into(), line);
         match (method, args) {
+            ("read", []) if self.bytes => helper("__py_b_fread", &[]),
+            ("readline", []) if self.bytes => helper("__py_b_freadline", &[]),
+            ("write", [data]) if self.bytes => helper("__py_b_fwrite", &[data]),
             ("read", []) => helper("__py_fread", &[]),
             ("readline", []) => helper("__py_freadline", &[]),
             ("readlines", []) => helper("__py_flines", &[]),
             ("write", [text]) => helper(FWRITE_FN, &[text]),
             ("close" | "flush", []) => helper("__py_fclose", &[]),
-            // Bytes are kept as the text they hold (docs/DESIGN_V64.md).
+            // Python's bytes are a kind of their own (docs/DESIGN_V90.md); a program of
+            // Ahsare's keeps them as the text they hold (docs/DESIGN_V64.md).
+            ("encode" | "decode", _) if self.python => {
+                let mut all = vec![target.clone()];
+                all.extend(args.iter().cloned());
+                Some(library_call(&format!("b_{method}"), all, line))
+            }
+            ("hex", []) if self.bytes => Some(library_call("b_hex", vec![target.clone()], line)),
+            ("to_bytes", _) if self.python => {
+                let mut all = vec![target.clone()];
+                all.extend(args.iter().cloned());
+                Some(library_call("b_of_int", all, line))
+            }
+            ("from_bytes", _) if self.python && matches!(target, Expr::Var(n, _) if n == "int") => {
+                Some(library_call("b_to_int", args.to_vec(), line))
+            }
+            ("fromhex", [text])
+                if self.python && matches!(target, Expr::Var(n, _) if n == "bytes") =>
+            {
+                Some(library_call("b_fromhex", vec![text.clone()], line))
+            }
+            ("split" | "rsplit", [_, _])
+            | ("strip" | "lstrip" | "rstrip" | "partition" | "rpartition", [_])
+            | ("removeprefix" | "removesuffix", [_])
+            | ("replace", [_, _, _])
+            | ("lstrip" | "rstrip" | "splitlines" | "isdigit", [])
+                if self.bytes && !matches!(target, Expr::StrLit(..)) =>
+            {
+                let name = format!("__py_b_{method}{}", args.len());
+                helper(&name, &args.iter().collect::<Vec<_>>())
+            }
             ("encode" | "decode", _) => Some(target.clone()),
             ("title", []) => helper("__py_title", &[]),
             ("swapcase", []) => helper("__py_swapcase", &[]),
@@ -1425,6 +1570,9 @@ impl Rewriter<'_> {
     }
 
     fn rewrite(&mut self, e: &mut Expr) -> Result<(), LangError> {
+        if self.bytes && self.bytes_call(e) {
+            return Ok(());
+        }
         // A class with `__str__`: what is printed or made a text goes through it.
         if self.shown {
             let wrap = |x: &mut Expr, line: usize| {
@@ -1733,6 +1881,19 @@ impl Rewriter<'_> {
                     ("list" | "tuple" | "set", []) if named.is_empty() => {
                         Some(Expr::ListLit(Vec::new(), line))
                     }
+                    ("bytes" | "bytearray", _)
+                        if self.python && args.len() <= 2 && named.is_empty() =>
+                    {
+                        let op = if name == "bytes" {
+                            "b_bytes"
+                        } else {
+                            "b_array"
+                        };
+                        Some(library_call(op, args.to_vec(), line))
+                    }
+                    ("str", [v, encoding]) if self.python && named.is_empty() => Some(
+                        library_call("b_decode", vec![v.clone(), encoding.clone()], line),
+                    ),
                     // `bytearray(n)`, `bytes(xs)`: lists of small numbers.
                     ("bytearray" | "bytes", [value]) if named.is_empty() => {
                         Some(call("__py_bytes", vec![value.clone()], line))
@@ -1793,10 +1954,10 @@ impl Rewriter<'_> {
                         let mode = get("mode")
                             .cloned()
                             .unwrap_or(Expr::StrLit("r".into(), line));
-                        Some(call(OPEN_FN, vec![path.clone(), mode], line))
+                        Some(call(self.open_fn(), vec![path.clone(), mode], line))
                     }
                     ("open", [path, mode]) if only(&["encoding", "newline", "errors"]) => {
-                        Some(call(OPEN_FN, vec![path.clone(), mode.clone()], line))
+                        Some(call(self.open_fn(), vec![path.clone(), mode.clone()], line))
                     }
                     ("ord", [x]) if named.is_empty() => {
                         Some(call(pyrt::ORD_FN, vec![x.clone()], line))
@@ -2046,6 +2207,8 @@ fn named_method(target: &Expr, method: &str, args: &mut Vec<Expr>, line: usize) 
         "split" | "rsplit" => &["sep", "maxsplit"],
         "splitlines" => &["keepends"],
         "encode" | "decode" => &["encoding", "errors"],
+        "to_bytes" => &["length", "byteorder", "signed"],
+        "from_bytes" => &["bytes", "byteorder", "signed"],
         "expandtabs" => &["tabsize"],
         "update" => {
             // The named ones are the entries of a map.
@@ -2200,9 +2363,8 @@ fn is_instance(
                         line,
                     })
                 }
-                "list" | "tuple" | "set" | "frozenset" | "dict" | "NoneType" => {
-                    return Ok(asked(k))
-                }
+                "list" | "tuple" | "set" | "frozenset" | "dict" | "NoneType" | "bytes"
+                | "bytearray" => return Ok(asked(k)),
                 "Counter" => return Ok(asked(k)),
                 "object" => return Ok(Expr::BoolLit(true, line)),
                 _ => {}
@@ -2652,6 +2814,7 @@ pub(crate) fn finish(
         shown: habit_lift::has_shown(&classes),
         python,
         re: uses_re(program),
+        bytes: python && uses_bytes(program),
     };
     let mut failed: Option<LangError> = None;
     crate::desugar::walk_program_exprs(program, &mut |e| {

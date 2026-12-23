@@ -454,6 +454,7 @@ fn is_foreign_type(name: &str) -> bool {
             | "set"
             | "object"
             | "bytes"
+            | "bytearray"
             | "None"
             | "Any"
             | "Optional"

@@ -5,8 +5,9 @@
 | | the same | an error | something else |
 | --- | ---: | ---: | ---: |
 | before this round | 308 | | |
-| 2026-12-23 | 419 | 54 | 14 |
+| 2026-12-23 (0.4.0-alpha.10) | 419 | 54 | 14 |
+| 2026-12-23, bytes and whole numbers without a top | 435 | 46 | 6 |
 
 A list of work, not the share of scripts that run: when one line of a piece fails, every program that holds it fails. It was written after `bench/everyday` stood at 50 of 55, to find what that collection does not show.
 
-The 14 that print something else: bytes are text here (9), `print(range(3))`, `type(())` and `type(int)`, `__format__`, `"ß".casefold()`, and `e.args` of a `KeyError`.
+The 6 that print something else: `print(range(3))`, `type(())` and `type(int)`, `__format__`, `"ß".casefold()`, and `e.args` of a `KeyError`.

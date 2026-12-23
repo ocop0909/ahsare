@@ -679,7 +679,10 @@ fn big_gcd_lcm(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
     };
     let (mut p, mut q) = (x.abs(), y.abs());
     while !q.is_zero() {
-        let r = p.div_mod_floor(&q).map(|(_, r)| r).unwrap_or_else(|| q.clone());
+        let r = p
+            .div_mod_floor(&q)
+            .map(|(_, r)| r)
+            .unwrap_or_else(|| q.clone());
         p = q;
         q = r;
     }
@@ -1176,7 +1179,9 @@ fn python_round(args: &[Value]) -> Result<Value, LangError> {
                 return Ok(Value::Int(0));
             };
             let twice = r.add(&r);
-            let odd = q.div_mod_floor(&Big::from_i64(2)).is_some_and(|(_, m)| !m.is_zero());
+            let odd = q
+                .div_mod_floor(&Big::from_i64(2))
+                .is_some_and(|(_, m)| !m.is_zero());
             let up = match twice.cmp(&unit) {
                 std::cmp::Ordering::Greater => true,
                 std::cmp::Ordering::Equal => odd,
@@ -1779,7 +1784,7 @@ pub(crate) fn call_function_checked(
                     let mut out = items.items().clone();
                     out.reverse();
                     // `t[::-1]` of a tuple is one.
-                    Value::List(List::from_items(out).into_tuple(items.is_tuple()))
+                    Value::List(List::from_items(out).shaped(items.shape()))
                 }
                 Value::Str(s) => Value::Str(s.chars().rev().collect()),
                 other => {
@@ -2441,6 +2446,12 @@ pub(crate) fn call_method(
         many = std::iter::once(target).chain(args).collect();
         &many
     };
+    if let Value::List(items) = target {
+        if let Some(done) = crate::pybytes::method(items, method, args) {
+            reject_secrets(what, all)?;
+            return done.map(Some);
+        }
+    }
     let value = match (target, method) {
         (Value::List(items), "join") => {
             arity(1)?;
@@ -2473,7 +2484,7 @@ pub(crate) fn call_method(
             let bounds: Vec<&Value> = args.iter().collect();
             reject_secrets(what, &bounds)?;
             let (s, e) = slice_bounds(&args[0], &args[1], items.len())?;
-            Value::List(List::from_items(items.items().slice(s, e)).into_tuple(items.is_tuple()))
+            Value::List(List::from_items(items.items().slice(s, e)).shaped(items.shape()))
         }
         (Value::List(items), "binary_search") => {
             arity(1)?;
@@ -2646,12 +2657,12 @@ pub(crate) fn sequence_arith(
             let count = repeat_count(n, "*")?;
             check_len(items.len().saturating_mul(count), "*")?;
             Ok(Value::List(
-                List::from_items(items.items().times(count)).into_tuple(items.is_tuple()),
+                List::from_items(items.items().times(count)).shaped(items.shape()),
             ))
         })()),
         ("+", Value::List(l), Value::List(r)) => Some((|| {
             check_len(l.len().saturating_add(r.len()), "+")?;
-            if l.is_tuple() != r.is_tuple() {
+            if !l.alike(r) {
                 return Err(err(format!(
                     "TypeError: can only concatenate {} (not \"{}\") to {}",
                     crate::pyrt::kind_name(left),
@@ -2661,7 +2672,7 @@ pub(crate) fn sequence_arith(
             }
             let mut out = l.items().clone();
             out.extend_from(r.items());
-            Ok(Value::List(List::from_items(out).into_tuple(l.is_tuple())))
+            Ok(Value::List(List::from_items(out).shaped(l.shape())))
         })()),
         ("-", Value::Map(l), Value::Map(r)) if l.is_set() && r.is_set() => {
             Some(Ok(crate::pyrt::set_difference(l, r)))

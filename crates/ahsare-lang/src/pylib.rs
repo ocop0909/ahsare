@@ -764,6 +764,9 @@ fn splice_read(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
                 needed.insert("__pl_dt_set".into());
             }
         }
+        if words.contains("digest") && words.iter().any(|w| w.starts_with("__pl_hashlib")) {
+            needed.insert("__pl_hashlib_digest".into());
+        }
         if words.contains("read_bytes") && words.iter().any(|w| w.starts_with("__pl_hashlib")) {
             needed.insert("__pl_hashlib_filehash".into());
         }

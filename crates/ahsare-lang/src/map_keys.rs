@@ -59,7 +59,9 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e18 => int(*f as i64, out),
         // A whole number past 64 bits, and a Float equal to one: its digits.
         Value::Big(b) => big(b, out),
-        Value::Float(f) if f.is_finite() && f.fract() == 0.0 && crate::dict::python_rules_running() => {
+        Value::Float(f)
+            if f.is_finite() && f.fract() == 0.0 && crate::dict::python_rules_running() =>
+        {
             match crate::bigint::Big::from_f64(*f) {
                 Some(b) if b.to_i64().is_none() => big(&b, out),
                 _ => int(*f as i64, out),
@@ -81,6 +83,19 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
         Value::Unit => {
             out.push(MARK);
             out.push('n');
+        }
+        Value::List(items) if items.shape().is_bytes() => {
+            out.push(MARK);
+            out.push('y');
+            for v in items.iter() {
+                if let Value::Int(n) = v {
+                    let c = char::from(n as u8);
+                    if c == MARK || c == END || c == ESC {
+                        out.push(ESC);
+                    }
+                    out.push(c);
+                }
+            }
         }
         Value::List(items) => {
             out.reserve(2 + 19 * items.len());
@@ -227,6 +242,15 @@ fn decode(k: &str) -> Option<Value> {
         }
         'n' => Value::Unit,
         'b' => crate::bigint::Big::parse(body)?.into_value(),
+        'y' => {
+            let mut data = Vec::new();
+            let mut chars = body.chars();
+            while let Some(c) = chars.next() {
+                let c = if c == ESC { chars.next()? } else { c };
+                data.push(u8::try_from(u32::from(c)).ok()?);
+            }
+            crate::pybytes::value(&data)
+        }
         'l' => {
             let mut items = Vec::new();
             let mut one = String::new();

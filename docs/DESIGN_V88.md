@@ -21,7 +21,7 @@ In the agent experiment (`bench/agent`) every extra turn of the Ahsare side bega
 
 ## Checked
 
-- Each idiom alone against CPython: 419 of 487 the same (308 before, two of them by the `round` of #140). 14 print something else; `bench/idioms/README.md` names them.
+- Each idiom alone against CPython: 419 of 487 the same (308 before, three of them by the `round` of #140). 14 print something else; `bench/idioms/README.md` names them.
 - `bench/everyday`: 51 of 55 the same, 4 errors, none different. `bench/habits`: 192 of 192.
 
 ## Left

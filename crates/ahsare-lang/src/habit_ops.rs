@@ -640,6 +640,8 @@ fn python_kind(name: &str) -> Option<&'static str> {
         "tuple" => "tuple",
         "set" => "set",
         "dict" => "dict",
+        "bytes" => "bytes",
+        "bytearray" => "bytearray",
         _ => return None,
     })
 }
@@ -698,7 +700,7 @@ pub(crate) fn type_names(program: &mut Program, classes: &Classes) {
         } if is_type(left) || is_type(right) => {
             // `type(x) is tuple`: kinds Ahsare's own `type` does not tell apart.
             let told = [&*left, &*right].iter().any(|side| {
-                matches!(&***side, Expr::Var(n, _) if matches!(n.as_str(), "list" | "tuple" | "set" | "dict"))
+                matches!(&***side, Expr::Var(n, _) if matches!(n.as_str(), "list" | "tuple" | "set" | "dict" | "bytes" | "bytearray"))
             });
             if told {
                 for side in [&mut *left, &mut *right] {

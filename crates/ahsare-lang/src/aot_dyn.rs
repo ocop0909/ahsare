@@ -138,6 +138,8 @@ const BUILT_LIB_OPS: &[&str] = &[
     "utf8len",
     "b64encode",
     "b64url",
+    "b64text",
+    "b64urltext",
     "quote",
     "unquote",
     "strftime",
@@ -155,6 +157,7 @@ const BUILT_LIB_OPS: &[&str] = &[
     "rnd_shuffle",
     "rnd_sample",
     "digest",
+    "digest_text",
     "copy",
     "deepcopy",
 ];
