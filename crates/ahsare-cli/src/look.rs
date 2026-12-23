@@ -749,10 +749,13 @@ fn unit(s: &str) -> Option<(&str, &str)> {
         .then_some((number, unit))
 }
 
+/// The number of a line and its words.
+type Line<'a> = (usize, Vec<&'a str>);
+
 fn lines(label: &str, text: &str, out: &mut String) {
     let all: Vec<&str> = text.lines().collect();
     out.push_str(&format!("{label}: {} lines of text\n", all.len()));
-    let mut groups: HashMap<(usize, String), Vec<(usize, Vec<&str>)>> = HashMap::new();
+    let mut groups: HashMap<(usize, String), Vec<Line>> = HashMap::new();
     let mut blank = 0;
     for (i, l) in all.iter().enumerate() {
         let words: Vec<&str> = l.split_whitespace().collect();
