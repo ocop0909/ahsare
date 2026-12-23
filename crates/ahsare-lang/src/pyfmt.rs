@@ -228,8 +228,8 @@ impl Spec {
                 Some('f' | 'F') => fixed(a, places),
                 Some('%') => fixed(a * 100.0, places),
                 Some('e' | 'E') => exponent(a, places),
-                Some('g' | 'G' | 'n') => general(a, places.max(1), false),
-                None if self.places.is_some() => general(a, places.max(1), true),
+                Some('g' | 'G' | 'n') => general(a, places.max(1), false, self.alternate),
+                None if self.places.is_some() => general(a, places.max(1), true, self.alternate),
                 None => {
                     let mut s = String::new();
                     crate::pyrt::python_text(&Value::Float(a), false, &mut s);
@@ -238,6 +238,11 @@ impl Spec {
                 _ => return Err(unknown(spec, "float")),
             }
         };
+        // `#`: the point stays, also with no digits after it.
+        if self.alternate && a.is_finite() && !body.contains('.') {
+            let at = body.find('e').unwrap_or(body.len());
+            body.insert(at, '.');
+        }
         if self.group.is_some() && a.is_finite() {
             let at = body.find(['.', 'e']).unwrap_or(body.len());
             let tail = body.split_off(at);
@@ -315,7 +320,11 @@ fn exponent(a: f64, places: usize) -> String {
 }
 
 /// `places` significant digits, with an exponent for the very large and the very small.
-fn general(a: f64, places: usize, keep_point: bool) -> String {
+fn general(a: f64, places: usize, keep_point: bool, alternate: bool) -> String {
+    if a == 0.0 && alternate {
+        // `#`: every one of the digits asked for, zeros too.
+        return format!("0.{}", "0".repeat(places - 1));
+    }
     if a == 0.0 {
         return if keep_point { "0.0" } else { "0" }.to_string();
     }
@@ -323,7 +332,9 @@ fn general(a: f64, places: usize, keep_point: bool) -> String {
     let (_, exp) = e.split_once('e').unwrap_or(("", "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     let trim = |s: String| {
-        if s.contains('.') {
+        if alternate {
+            s
+        } else if s.contains('.') {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         } else {
             s
@@ -372,91 +383,400 @@ pub(crate) fn format(v: &Value, spec: &str) -> Result<String, LangError> {
     }
 }
 
-/// Whether a `%` format asks for more than the helpers of the language write: a sign, `e`,
-/// `g`, `o`, `#x`.
-pub(crate) fn wide_percent(format: &str) -> bool {
-    pieces(format).iter().any(|(_, spec)| {
-        spec.as_ref()
-            .is_some_and(|(flags, kind)| flags.contains(['+', ' ', '#']) || "eEgGo".contains(*kind))
-    })
-}
-
-/// A `%` format as its texts, each with the format that follows it.
-#[allow(clippy::type_complexity)]
-fn pieces(format: &str) -> Vec<(String, Option<(String, char)>)> {
-    let mut out = Vec::new();
-    let mut text = String::new();
-    let mut c = format.chars().peekable();
-    while let Some(ch) = c.next() {
-        if ch != '%' {
-            text.push(ch);
-            continue;
-        }
-        if c.peek() == Some(&'%') {
-            c.next();
-            text.push('%');
-            continue;
-        }
-        let mut flags = String::new();
-        while let Some(f) = c.next_if(|c| "-+ #0123456789.".contains(*c)) {
-            flags.push(f);
-        }
-        let kind = c.next().unwrap_or(' ');
-        out.push((std::mem::take(&mut text), Some((flags, kind))));
-    }
-    out.push((text, None));
-    out
-}
-
-/// `"%+.1f %e" % (a, b)`.
+/// `"%s has %.2f" % (name, x)`: Python's `%` formatting, every flag (`-0+ #`), widths and
+/// places (also `*`), `%(name)s` of a dict, and the kinds `d i u o x X e E f F g G c s r a`,
+/// with Python's errors.
 pub(crate) fn percent(text: &str, args: &Value) -> Result<String, LangError> {
-    let args: Vec<Value> = match args {
-        Value::List(xs) => xs.to_vec(),
-        one => vec![one.clone()],
+    // A tuple gives one value to each format; a dict or a list is one value, read by key
+    // with `%(name)s`, and then values that no format takes are no fault (Python's rules).
+    let owned: Vec<Value>;
+    let (items, mapping): (&[Value], bool) = match args {
+        Value::List(xs) if xs.is_tuple() || !crate::dict::python_rules_running() => {
+            match xs.items() {
+                crate::list::Items::Any(values) => (&values[..], false),
+                _ => {
+                    owned = xs.to_vec();
+                    (&owned, false)
+                }
+            }
+        }
+        Value::List(_) | Value::Map(_) => (std::slice::from_ref(args), true),
+        one => (std::slice::from_ref(one), false),
     };
-    let mut next = args.iter();
-    let mut out = String::new();
-    for (lit, spec) in pieces(text) {
-        out.push_str(&lit);
-        let Some((flags, kind)) = spec else {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 16 * items.len());
+    let mut next = 0usize;
+    let mut used_key = false;
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        while i < b.len() && b[i] != b'%' {
+            i += 1;
+        }
+        out.push_str(&text[start..i]);
+        if i >= b.len() {
             break;
+        }
+        i += 1;
+        if i < b.len() && b[i] == b'%' {
+            out.push('%');
+            i += 1;
+            continue;
+        }
+        // `%(name)s`: the value at `name` of the dict.
+        let mut keyed: Option<Value> = None;
+        if i < b.len() && b[i] == b'(' {
+            if !mapping {
+                return Err(err("TypeError: format requires a mapping"));
+            }
+            let mut depth = 1;
+            let k0 = i + 1;
+            i += 1;
+            while i < b.len() && depth > 0 {
+                match b[i] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            if depth > 0 {
+                return Err(err("ValueError: incomplete format key"));
+            }
+            let key = &text[k0..i - 1];
+            used_key = true;
+            keyed = Some(match args {
+                Value::Map(m) => m
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| err(format!("KeyError: {key}")))?,
+                _ => {
+                    return Err(err(
+                        "TypeError: list indices must be integers or slices, not str",
+                    ))
+                }
+            });
+        }
+        let (mut left, mut zero, mut plus, mut space, mut alt) =
+            (false, false, false, false, false);
+        while i < b.len() {
+            match b[i] {
+                b'-' => left = true,
+                b'0' => zero = true,
+                b'+' => plus = true,
+                b' ' => space = true,
+                b'#' => alt = true,
+                _ => break,
+            }
+            i += 1;
+        }
+        let take = |next: &mut usize| -> Result<&Value, LangError> {
+            let v = items
+                .get(*next)
+                .ok_or_else(|| err("TypeError: not enough arguments for format string"))?;
+            *next += 1;
+            Ok(v)
         };
-        let v = next
-            .next()
-            .ok_or_else(|| err("TypeError: not enough arguments for format string"))?;
-        let left = flags.contains('-');
-        let rest: String = flags.chars().filter(|c| *c != '-').collect();
-        let shown = match kind {
+        let mut width: usize = 0;
+        if i < b.len() && b[i] == b'*' {
+            i += 1;
+            match take(&mut next)? {
+                Value::Int(w) => {
+                    if *w < 0 {
+                        left = true;
+                    }
+                    width = w.unsigned_abs() as usize;
+                }
+                Value::Bool(w) => width = usize::from(*w),
+                _ => return Err(err("TypeError: * wants int")),
+            }
+        } else {
+            while i < b.len() && b[i].is_ascii_digit() {
+                width = width
+                    .saturating_mul(10)
+                    .saturating_add(usize::from(b[i] - b'0'));
+                i += 1;
+            }
+        }
+        let mut prec: Option<usize> = None;
+        if i < b.len() && b[i] == b'.' {
+            i += 1;
+            let mut p = 0usize;
+            if i < b.len() && b[i] == b'*' {
+                i += 1;
+                match take(&mut next)? {
+                    Value::Int(w) => p = (*w).max(0) as usize,
+                    Value::Bool(w) => p = usize::from(*w),
+                    _ => return Err(err("TypeError: * wants int")),
+                }
+            } else {
+                while i < b.len() && b[i].is_ascii_digit() {
+                    p = p
+                        .saturating_mul(10)
+                        .saturating_add(usize::from(b[i] - b'0'));
+                    i += 1;
+                }
+            }
+            prec = Some(p);
+        }
+        // One length mark of C's (`%ld`), which says nothing here.
+        if i < b.len() && matches!(b[i], b'h' | b'l' | b'L') {
+            i += 1;
+        }
+        if i >= b.len() {
+            return Err(err("ValueError: incomplete format"));
+        }
+        let kind_at = i;
+        let kind = text[i..].chars().next().unwrap_or(' ');
+        i += kind.len_utf8();
+        let v = match &keyed {
+            Some(v) => v,
+            None => take(&mut next)?,
+        };
+        let flags = Flags {
+            left,
+            zero,
+            plus,
+            space,
+            width,
+            prec,
+        };
+        match kind {
             'd' | 'i' | 'u' => {
-                let whole = match v {
-                    Value::Float(x) => Value::Int(x.trunc() as i64),
-                    other => other.clone(),
+                if let Value::Int(n) = v {
+                    // The digits on the stack: no text made for them.
+                    let mut buf = [0u8; 20];
+                    let mut m = n.unsigned_abs();
+                    let mut at = buf.len();
+                    loop {
+                        at -= 1;
+                        buf[at] = b'0' + (m % 10) as u8;
+                        m /= 10;
+                        if m == 0 {
+                            break;
+                        }
+                    }
+                    let digits = std::str::from_utf8(&buf[at..]).unwrap_or("0");
+                    put_number(&mut out, &flags, *n < 0, "", digits);
+                } else {
+                    let (neg, digits) = whole_digits(v, kind)?;
+                    put_number(&mut out, &flags, neg, "", &digits);
+                }
+            }
+            'x' | 'X' | 'o' => {
+                let n = match v {
+                    Value::Int(n) => *n,
+                    Value::Bool(t) => i64::from(*t),
+                    other => {
+                        return Err(err(format!(
+                            "TypeError: %{kind} format: an integer is required, not {}",
+                            crate::pyrt::kind_name(other)
+                        )))
+                    }
                 };
-                format(&whole, &format!("{}{rest}d", if left { "<" } else { "" }))?
+                let m = n.unsigned_abs();
+                let (digits, prefix) = match kind {
+                    'x' => (format!("{m:x}"), "0x"),
+                    'X' => (format!("{m:X}"), "0X"),
+                    _ => (format!("{m:o}"), "0o"),
+                };
+                put_number(
+                    &mut out,
+                    &flags,
+                    n < 0,
+                    if alt { prefix } else { "" },
+                    &digits,
+                );
             }
-            'e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'o' | 'x' | 'X' => {
-                format(v, &format!("{}{rest}{kind}", if left { "<" } else { "" }))?
+            'e' | 'E' | 'f' | 'F' | 'g' | 'G' => {
+                let x = match v {
+                    Value::Float(x) => *x,
+                    Value::Int(n) => *n as f64,
+                    Value::Bool(t) => f64::from(u8::from(*t)),
+                    other => {
+                        return Err(err(format!(
+                            "TypeError: must be real number, not {}",
+                            crate::pyrt::kind_name(other)
+                        )))
+                    }
+                };
+                // The spec of Python's format language this format stands for, made in place.
+                let spec = Spec {
+                    fill: if zero && !left { '0' } else { ' ' },
+                    align: if left {
+                        Some('<')
+                    } else if zero {
+                        Some('=')
+                    } else {
+                        None
+                    },
+                    sign: if plus {
+                        '+'
+                    } else if space {
+                        ' '
+                    } else {
+                        '-'
+                    },
+                    alternate: alt,
+                    width,
+                    group: None,
+                    places: prec,
+                    kind: Some(kind),
+                };
+                out.push_str(&spec.number(x, "")?);
             }
-            's' | 'r' => {
-                let mut s = String::new();
-                crate::pyrt::python_text(v, kind == 'r', &mut s);
-                let side = if left { '<' } else { '>' };
-                format(&Value::Str(s.into()), &format!("{side}{rest}s"))?
+            // A text as it is, in no width: straight into the result.
+            's' if prec.is_none() && width == 0 && matches!(v, Value::Str(_)) => {
+                if let Value::Str(t) = v {
+                    out.push_str(t.as_str());
+                }
+            }
+            's' | 'r' | 'a' => {
+                let mut shown = String::new();
+                crate::pyrt::python_text(v, kind != 's', &mut shown);
+                if kind == 'a' {
+                    shown = ascii_only(&shown);
+                }
+                let shown = match prec {
+                    Some(p) => match shown.char_indices().nth(p) {
+                        Some((cut, _)) => &shown[..cut],
+                        None => &shown[..],
+                    },
+                    None => &shown[..],
+                };
+                pad(&mut out, shown, width, left);
+            }
+            'c' => {
+                let ch = match v {
+                    Value::Int(n) => {
+                        if !(0..0x110000).contains(n) {
+                            return Err(err("OverflowError: %c arg not in range(0x110000)"));
+                        }
+                        char::from_u32(*n as u32)
+                            .ok_or_else(|| err("ValueError: %c arg is a surrogate"))?
+                    }
+                    Value::Bool(t) => char::from(u8::from(*t)),
+                    Value::Str(t) if t.as_str().chars().count() == 1 => {
+                        t.as_str().chars().next().unwrap_or(' ')
+                    }
+                    _ => return Err(err("TypeError: %c requires int or char")),
+                };
+                let mut tmp = [0u8; 4];
+                pad(&mut out, ch.encode_utf8(&mut tmp), width, left);
             }
             other => {
                 return Err(err(format!(
-                    "ValueError: unsupported format character '{other}'"
+                    "ValueError: unsupported format character '{other}' ({:#x}) at index {}",
+                    u32::from(other),
+                    text[..kind_at].chars().count()
                 )))
             }
-        };
-        out.push_str(&shown);
+        }
     }
-    if next.next().is_some() {
+    if !mapping && !used_key && next < items.len() {
         return Err(err(
             "TypeError: not all arguments converted during string formatting",
         ));
     }
     Ok(out)
+}
+
+/// The flags, width and places of one `%` format.
+struct Flags {
+    left: bool,
+    zero: bool,
+    plus: bool,
+    space: bool,
+    width: usize,
+    prec: Option<usize>,
+}
+
+/// The digits of a whole number for `%d`, and whether it is below zero; a Float is cut toward
+/// zero, as Python's `int` cuts it.
+fn whole_digits(v: &Value, kind: char) -> Result<(bool, String), LangError> {
+    Ok(match v {
+        Value::Int(n) => (*n < 0, n.unsigned_abs().to_string()),
+        Value::Bool(t) => (false, u8::from(*t).to_string()),
+        Value::Float(x) if x.is_nan() => {
+            return Err(err("ValueError: cannot convert float NaN to integer"))
+        }
+        Value::Float(x) if x.is_infinite() => {
+            return Err(err(
+                "OverflowError: cannot convert float infinity to integer",
+            ))
+        }
+        Value::Float(x) => {
+            let t = x.trunc();
+            (t < 0.0, format!("{:.0}", t.abs()))
+        }
+        other => {
+            return Err(err(format!(
+                "TypeError: %{kind} format: a real number is required, not {}",
+                crate::pyrt::kind_name(other)
+            )))
+        }
+    })
+}
+
+/// A whole number of a `%` format: its places as least digits, the sign, the prefix of `#`,
+/// then the width with spaces, or with zeros after the sign under `0`.
+fn put_number(out: &mut String, f: &Flags, neg: bool, prefix: &str, digits: &str) {
+    let sign = if neg {
+        "-"
+    } else if f.plus {
+        "+"
+    } else if f.space {
+        " "
+    } else {
+        ""
+    };
+    let zeros = f.prec.map_or(0, |p| p.saturating_sub(digits.len()));
+    let len = sign.len() + prefix.len() + zeros + digits.len();
+    let room = f.width.saturating_sub(len);
+    if room > 0 && !f.left && !f.zero {
+        out.extend(std::iter::repeat_n(' ', room));
+    }
+    out.push_str(sign);
+    out.push_str(prefix);
+    if room > 0 && !f.left && f.zero {
+        out.extend(std::iter::repeat_n('0', room));
+    }
+    out.extend(std::iter::repeat_n('0', zeros));
+    out.push_str(digits);
+    if room > 0 && f.left {
+        out.extend(std::iter::repeat_n(' ', room));
+    }
+}
+
+/// `text` in `width` characters, with spaces before it, or after it under `-`.
+fn pad(out: &mut String, text: &str, width: usize, left: bool) {
+    let room = width.saturating_sub(text.chars().count());
+    if !left {
+        out.extend(std::iter::repeat_n(' ', room));
+    }
+    out.push_str(text);
+    if left {
+        out.extend(std::iter::repeat_n(' ', room));
+    }
+}
+
+/// Python's `ascii`: every character past ASCII as `\xhh`, `\uhhhh` or `\Uhhhhhhhh`.
+fn ascii_only(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let n = u32::from(c);
+        let _ = match n {
+            0..=0x7f => {
+                out.push(c);
+                Ok(())
+            }
+            0x80..=0xff => write!(out, "\\x{n:02x}"),
+            0x100..=0xffff => write!(out, "\\u{n:04x}"),
+            _ => write!(out, "\\U{n:08x}"),
+        };
+    }
+    out
 }
 
 const MONTHS: [&str; 12] = [

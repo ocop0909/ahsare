@@ -75,6 +75,8 @@ pub(crate) const FMT_FN: &str = "__py_fmt";
 /// `random.random()` and a draw from 0 to n - 1, the steps of every function of `random`,
 /// called without a list of arguments (pysys.rs keeps the generator).
 pub(crate) const RANDOM_FN: &str = "__py_random";
+/// `"%s has %d" % (name, n)` (pyfmt.rs `percent`), called without a list of its two arguments.
+pub(crate) const PCT_FN: &str = "__py_pct";
 pub(crate) const BELOW_FN: &str = "__py_below";
 pub(crate) const RX_METHOD: &str = "__py_rx_m";
 /// `m.group(g)` with one group: no list of its argument, no method name.
@@ -160,7 +162,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         SET_FN | TUPLE_FN | WHAT_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
-        FMT_FN => 2,
+        FMT_FN | PCT_FN => 2,
         RANDOM_FN => 0,
         BELOW_FN => 1,
         RX_COMPILE => 2,
@@ -482,6 +484,21 @@ pub(crate) fn call_with_arity(
             }
             other => Err(err(format!(
                 "TypeError: `format` needs a text, found {}",
+                crate::stdlib::type_name(other)
+            ))),
+        },
+        PCT_FN => match &args[0] {
+            Value::Str(text) => {
+                if args[1].contains_secret() {
+                    return Err(LangError::SecretLeak(
+                        "Cannot pass a secret value to a library function".into(),
+                    ));
+                }
+                crate::pyfmt::percent(text.as_str(), &args[1])
+                    .map(|s| Value::Str(crate::Text::from(s)))
+            }
+            other => Err(err(format!(
+                "TypeError: `%` needs a text, found {}",
                 crate::stdlib::type_name(other)
             ))),
         },

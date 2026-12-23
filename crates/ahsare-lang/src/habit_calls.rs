@@ -1907,12 +1907,8 @@ impl Rewriter<'_> {
                 right,
                 line,
             } if matches!(**left, Expr::StrLit(..)) => {
-                if matches!(&**left, Expr::StrLit(f, _) if crate::pyfmt::wide_percent(f)) {
-                    *e = library_call("percent", vec![(**left).clone(), (**right).clone()], *line);
-                    return Ok(());
-                }
                 *e = call(
-                    "__py_percent",
+                    pyrt::PCT_FN,
                     vec![(**left).clone(), (**right).clone()],
                     *line,
                 );
