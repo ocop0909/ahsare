@@ -113,6 +113,11 @@ const QUICK_TYPE: u8 = 8;
 /// `str(x)` of a program read by Python's rules (`pyrt.rs`): the same as `str` for a whole
 /// number or a text, `True` / `False` for a Bool.
 const QUICK_PYSTR: u8 = 9;
+/// `m.group(k)` of a Python match (`pyre::match_group`).
+const QUICK_RXGROUP: u8 = 10;
+/// Any other helper of a program read by Python's rules (`pyrt.rs`) that needs no file
+/// access: called by its name at once, past the tables of named built-ins.
+const QUICK_PY: u8 = 11;
 
 fn quick_of(name: &str, argc: usize) -> u8 {
     match (name, argc) {
@@ -125,6 +130,15 @@ fn quick_of(name: &str, argc: usize) -> u8 {
         ("max", 2) => QUICK_MAX,
         ("type", 1) => QUICK_TYPE,
         (crate::pyrt::STR_FN, 1) => QUICK_PYSTR,
+        (crate::pyrt::RX_GROUP, 2) => QUICK_RXGROUP,
+        (n, argc)
+            if n.starts_with("__py_")
+                && n != stdlib::FMT_FN
+                && crate::pyrt::arity(n) == Some(argc)
+                && !crate::pyrt::needs_files(n) =>
+        {
+            QUICK_PY
+        }
         _ => QUICK_NONE,
     }
 }
@@ -136,7 +150,7 @@ fn quick_of(name: &str, argc: usize) -> u8 {
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
-    if quick == QUICK_NONE {
+    if quick == QUICK_NONE || quick == QUICK_PY {
         return None;
     }
     let val = match (quick, slots.get(base)?) {
@@ -163,6 +177,7 @@ fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
         (QUICK_PYSTR, Value::Bool(b)) => {
             Value::Str(crate::Text::from(if *b { "True" } else { "False" }))
         }
+        (QUICK_RXGROUP, m) => crate::pyre::match_group(m, slots.get(base + 1)?).ok()?,
         (QUICK_TYPE, Value::Model(record)) => Value::Str(crate::Text::from(record.name())),
         (QUICK_TYPE, val) if !matches!(val, Value::Secret(_)) => {
             Value::Str(crate::Text::from(stdlib::type_name(val)))
@@ -183,7 +198,7 @@ fn quick_call(quick: u8, slots: &mut [Value], base: usize) -> Option<Value> {
         },
         _ => return None,
     };
-    let argc = if matches!(quick, QUICK_MIN | QUICK_MAX) {
+    let argc = if matches!(quick, QUICK_MIN | QUICK_MAX | QUICK_RXGROUP) {
         2
     } else {
         1
@@ -4835,6 +4850,17 @@ impl AhsareInterpreter {
                         let (name, argc, quick) = &vc.bcalls[x as usize];
                         let val = match quick_call(*quick, slots, base as usize) {
                             Some(val) => val,
+                            None if *quick == QUICK_PY => {
+                                let (b, n) = (base as usize, *argc as usize);
+                                let res = crate::pyrt::call_with_arity(
+                                    name,
+                                    n,
+                                    &slots[b..b + n],
+                                    &mut self.logs,
+                                );
+                                clear(slots, base, (b + n) as Slot);
+                                tri!(res)
+                            }
                             None => tri!(self.vm_builtin(
                                 name,
                                 base as usize,
