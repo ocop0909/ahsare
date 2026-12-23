@@ -1078,6 +1078,132 @@ fn round_places(x: &Value, places: &Value) -> Result<Value, LangError> {
     }
 }
 
+/// Python's `round(x)` and `round(x, n)`: a half goes to the even neighbour, and a Float is
+/// rounded by its exact value, so `round(2.5)` is 2 and `round(2.675, 2)` is 2.67
+/// (2.67499999...). `n` may be below 0 (`round(1250, -2)` is 1200).
+fn python_round(args: &[Value]) -> Result<Value, LangError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(err(format!(
+            "TypeError: round() takes 1 or 2 arguments, {} given",
+            args.len()
+        )));
+    }
+    let places = match args.get(1) {
+        None | Some(Value::Unit) => None,
+        Some(Value::Int(n)) => Some(*n),
+        Some(Value::Bool(b)) => Some(i64::from(*b)),
+        Some(other) => {
+            return Err(err(format!(
+                "TypeError: '{}' object cannot be interpreted as an integer",
+                crate::pyrt::kind_name(other)
+            )))
+        }
+    };
+    match (&args[0], places) {
+        (Value::Int(n), None) => Ok(Value::Int(*n)),
+        (Value::Bool(b), None) => Ok(Value::Int(i64::from(*b))),
+        (Value::Float(x), None) => {
+            if x.is_nan() {
+                return Err(err("ValueError: cannot convert float NaN to integer"));
+            }
+            if x.is_infinite() {
+                return Err(err("OverflowError: cannot convert float infinity to integer"));
+            }
+            let r = x.round_ties_even();
+            if r < i64::MIN as f64 || r >= i64::MAX as f64 {
+                return Err(err("`round` result does not fit in Int"));
+            }
+            Ok(Value::Int(r as i64))
+        }
+        (Value::Int(_) | Value::Bool(_), Some(p)) => {
+            let n = match &args[0] {
+                Value::Int(n) => *n,
+                Value::Bool(b) => i64::from(*b),
+                _ => 0,
+            };
+            if p >= 0 {
+                return Ok(Value::Int(n));
+            }
+            // A multiple of 10^-p, a half to the even one.
+            if p < -19 {
+                return Ok(Value::Int(0));
+            }
+            let unit = 10i128.pow(p.unsigned_abs() as u32);
+            let (q, r) = (i128::from(n).div_euclid(unit), i128::from(n).rem_euclid(unit));
+            let up = 2 * r > unit || (2 * r == unit && q % 2 != 0);
+            let whole = (q + i128::from(up)) * unit;
+            i64::try_from(whole)
+                .map(Value::Int)
+                .map_err(|_| err("Integer overflow"))
+        }
+        (Value::Float(x), Some(p)) => Ok(Value::Float(round_float_places(*x, p))),
+        (other, _) => Err(err(format!(
+            "TypeError: type {} doesn't define __round__ method",
+            crate::pyrt::kind_name(other)
+        ))),
+    }
+}
+
+/// `x` rounded at the `p`-th decimal place (before the point when `p` is below 0), by its
+/// exact value, a half to even: the steps of Python's `float.__round__`.
+fn round_float_places(x: f64, p: i64) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    if p >= 0 {
+        // Past the last digit a Float can have, nothing changes.
+        if p > 1100 {
+            return x;
+        }
+        let places = p as usize;
+        return format!("{:.places$}", x.abs()).parse::<f64>().map_or(x, |v| v.copysign(x));
+    }
+    let m = p.unsigned_abs() as usize;
+    if m > 400 {
+        return 0.0f64.copysign(x);
+    }
+    let a = x.abs();
+    let whole = format!("{:.0}", a.trunc());
+    let more = a.fract() != 0.0;
+    let digits: Vec<u8> = whole.bytes().collect();
+    let k = digits.len();
+    let (head, tail): (Vec<u8>, Vec<u8>) = if k > m {
+        (digits[..k - m].to_vec(), digits[k - m..].to_vec())
+    } else {
+        let mut t = vec![b'0'; m - k];
+        t.extend_from_slice(&digits);
+        (vec![b'0'], t)
+    };
+    // The part cut off against one half of the place kept.
+    let mut half = vec![b'0'; m];
+    half[0] = b'5';
+    let up = match tail.cmp(&half) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => more || head.last().is_some_and(|d| (d - b'0') % 2 == 1),
+    };
+    let mut head = head;
+    if up {
+        let mut i = head.len();
+        loop {
+            if i == 0 {
+                head.insert(0, b'1');
+                break;
+            }
+            i -= 1;
+            if head[i] == b'9' {
+                head[i] = b'0';
+            } else {
+                head[i] += 1;
+                break;
+            }
+        }
+    }
+    let mut text = String::from_utf8(head).unwrap_or_default();
+    text.extend(std::iter::repeat_n('0', m));
+    text.parse::<f64>().map_or(x, |v| v.copysign(x))
+}
+
 /// `pow(base, exponent, modulus)`: `base ** exponent % modulus` worked out without the power
 /// itself, each product in 128 bits, so it is exact for every Int; a negative exponent takes
 /// the inverse of `base` (Python 3.8). The result has the sign of `modulus`, as `%` gives it.
@@ -1583,6 +1709,7 @@ pub(crate) fn call_function_checked(
             expect_arity(name, args, 1)?;
             Value::Str(crate::Text::from(args[0].to_string()))
         }
+        "round" if crate::dict::python_rules_running() => python_round(args)?,
         "round" if args.len() == 2 => round_places(&args[0], &args[1])?,
         "round" | "floor" | "ceil" => {
             expect_arity(name, args, 1)?;
