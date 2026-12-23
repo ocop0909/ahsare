@@ -101,6 +101,15 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::MARK_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
     (crate::pyrt::JSON_FN, &[1]),
+    (crate::pyrt::RX_FIND, &[4]),
+    (crate::pyrt::RX_FINDALL, &[3]),
+    (crate::pyrt::RX_FINDITER, &[4]),
+    (crate::pyrt::RX_SUB, &[5]),
+    (crate::pyrt::RX_SUBN, &[5]),
+    (crate::pyrt::RX_SPLIT, &[4]),
+    (crate::pyrt::RX_COMPILE, &[2]),
+    (crate::pyrt::RX_ESCAPE, &[1]),
+    (crate::pyrt::RX_METHOD, &[3]),
 ];
 
 /// The operations of Python's library (`__py_lib`, pysys.rs) that built programs have.

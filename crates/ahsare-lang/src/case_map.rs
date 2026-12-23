@@ -95,6 +95,25 @@ fn escaped_ranges() -> &'static [(u32, u32)] {
     })
 }
 
+/// The characters `char::is_alphanumeric` takes beyond ASCII, as ranges: what `\w` and `\b`
+/// of Python's `re` call a word character in the native runtime.
+fn alnum_ranges() -> &'static [(u32, u32)] {
+    static RANGES: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    RANGES.get_or_init(|| {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for c in (0x80u32..=0x10FFFF).filter_map(char::from_u32) {
+            if c.is_alphanumeric() {
+                let cp = c as u32;
+                match out.last_mut() {
+                    Some((_, hi)) if *hi + 1 == cp => *hi = cp,
+                    _ => out.push((cp, cp)),
+                }
+            }
+        }
+        out
+    })
+}
+
 /// The same tables as C arrays, for the native runtime.
 pub(crate) fn c_tables() -> String {
     let mut out = String::new();
@@ -115,6 +134,7 @@ pub(crate) fn c_tables() -> String {
         ("ahs_cased_tab", CASED),
         ("ahs_ignorable_tab", CASE_IGNORABLE),
         ("ahs_escaped_tab", escaped_ranges()),
+        ("ahs_alnum_tab", alnum_ranges()),
     ] {
         let _ = writeln!(out, "static const uint32_t {name}[][2] = {{");
         for (lo, hi) in ranges {
