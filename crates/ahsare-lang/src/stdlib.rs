@@ -1200,6 +1200,8 @@ fn round_float_places(x: f64, p: i64) -> f64 {
     let mut text = String::from_utf8(head).unwrap_or_default();
     text.extend(std::iter::repeat_n('0', m));
     text.parse::<f64>().map_or(x, |v| v.copysign(x))
+}
+
 /// `pow(base, exponent, modulus)`: `base ** exponent % modulus` worked out without the power
 /// itself, each product in 128 bits, so it is exact for every Int; a negative exponent takes
 /// the inverse of `base` (Python 3.8). The result has the sign of `modulus`, as `%` gives it.
