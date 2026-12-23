@@ -257,6 +257,11 @@ fn fixed_places(x: f64, places: usize) -> String {
     if !x.is_finite() {
         return Value::Float(x).to_string();
     }
+    if crate::dict::python_rules_running() {
+        // Python's `f"{x:.2f}"`: the exact value of the Float, rounded half to even, so
+        // 2.675 (2.67499999...) gives 2.67.
+        return format!("{x:.places$}");
+    }
     let scale = POWERS_OF_TEN[places];
     let scaled = x * scale;
     let rounded = if scaled.is_finite() {

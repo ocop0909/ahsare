@@ -20,6 +20,8 @@ const BUILT: &[&str] = &[
     // `%` formats with a sign, `e`, `o`, `#x`, `r`, and the errors Python's rules give.
     "print(\"%05d %-5s| %+.1f %x %e %o %#X %r\" % (42, \"ab\", 2.25, 255, 1234.5, 8, 255, \"q\"))\ntry:\n    print(\"%+d %d\" % (1,))\nexcept Exception as e:\n    print(\"E\", e)\ntry:\n    print(format(3, '.2d'))\nexcept Exception as e:\n    print(\"E\", e)\ntry:\n    print(format(\"t\", ',s'))\nexcept Exception as e:\n    print(\"E\", e)\n",
     // base64, URL quoting and bytes of a text.
+    // A plain `f"{x:.2f}"` (no group, no sign): the exact value, ties to the even neighbour.
+    "for x in [2.55, 2.675, 1.005, 0.125, -2.5, -0.001, 1e300, 123456789.125]:\n    print(f\"{x:.1f} {x:.2f} {x:.0f} {x:10.3f}|{x:<9.2f}|{x:08.1f}\", \"%.1f\" % x, \"{:.2f}\".format(x))\n",
     "import base64, urllib.parse\nfor w in [\"\", \"a\", \"ab\", \"abc\", \"çğ ü/?&=\", \"~._-\"]:\n    print(base64.b64encode(w.encode()).decode(), base64.urlsafe_b64encode(w.encode()).decode(), urllib.parse.quote(w), urllib.parse.quote(w, safe=\"\"), len(w.encode()))\nprint(urllib.parse.unquote(\"%41%zz%4\"), urllib.parse.unquote(\"%c3%28x\"), urllib.parse.unquote(\"%E2%82\"))\n",
 ];
 
@@ -52,4 +54,23 @@ fn the_interpreter_prints_what_python_prints() {
             "E Unknown format code 's' for object of type 'str'",
         ]
     );
+}
+
+#[test]
+fn f_strings_round_the_exact_value_as_python_does() {
+    let lines = out(&python(BUILT[3]));
+    assert_eq!(
+        lines[0],
+        "2.5 2.55 3      2.550|2.55     |000002.5 2.5 2.55"
+    );
+    assert_eq!(
+        lines[1],
+        "2.7 2.67 3      2.675|2.67     |000002.7 2.7 2.67"
+    );
+    assert_eq!(
+        lines[2],
+        "1.0 1.00 1      1.005|1.00     |000001.0 1.0 1.00"
+    );
+    // An Ahsare program keeps its own rule: places as `round` gives them.
+    assert_eq!(out("x = 2.675\nprint(\"{x:.2f}\")\n"), ["2.68"]);
 }

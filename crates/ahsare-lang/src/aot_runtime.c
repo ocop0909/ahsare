@@ -5587,6 +5587,17 @@ AHS_FN AV ahs_f_fmt(AV v, AV spec) {
         /* Rounded as `round(x, places)` rounds, printed as every Float prints, then filled
          * up with zeros. */
         double x = v.u.f;
+        if (ahs_py_order && isfinite(x)) {
+            /* Python's `f"{x:.2f}"`: the exact value rounded half to even (stdlib.rs
+             * `fixed_places`), so 2.675 (2.67499999...) gives 2.67 */
+            FB fixed;
+            fb_init(&fixed);
+            if (signbit(x)) fb_putc(&fixed, '-');
+            py_fmt_fixed(&fixed, fabs(x), (size_t)p);
+            sb_put(&body, fixed.p, fixed.len);
+            fb_free(&fixed);
+            goto filled;
+        }
         if (isfinite(x)) {
             volatile double scaled = x * pow10[p];
             if (isfinite(scaled)) x = round(scaled) / pow10[p];
@@ -5608,6 +5619,7 @@ AHS_FN AV ahs_f_fmt(AV v, AV spec) {
     } else {
         sb_put_value(&body, v, 0);
     }
+filled:
     len = body.p ? utf8_count(body.p, body.len) : 0;
     if (len >= (size_t)width) return sb_finish(&body);
     pad = (size_t)width - len;
