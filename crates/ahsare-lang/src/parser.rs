@@ -3142,10 +3142,11 @@ impl<'a> Parser<'a> {
                 return self.habit_assignment(&lhs, line);
             }
             _ => {
-                // A line that is a value shows it; a call runs for its effect.
+                // A line that is a value shows it; a call runs for its effect. By Python's
+                // rules a line that is only a value shows nothing.
                 // Whether a call line is shown is decided once the whole program is known
                 // (`resolve_shows`): the marker records that this line may show its value.
-                let expr = if self.no_show > 0 || matches!(lhs, Expr::Print { .. }) {
+                let expr = if self.no_show > 0 || self.python || matches!(lhs, Expr::Print { .. }) {
                     lhs
                 } else {
                     Expr::Call {
