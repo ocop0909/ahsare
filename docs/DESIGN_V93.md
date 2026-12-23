@@ -6,7 +6,7 @@
 > - Bir şey silindiyse ajana tek satırlık not gider.
 > - **Sınır:** yalnız proje klasörü; arka planda süren komutların sonradan yaptığı kaydedilmez.
 
-First released in 0.4.0-alpha.12.
+First released in 0.4.0-alpha.11.
 
 ## Why
 

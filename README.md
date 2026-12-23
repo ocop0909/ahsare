@@ -11,7 +11,16 @@
 
 <h3 align="center">The language that takes back what the AI did</h3>
 
-<p align="center">Your agent's script deleted the wrong folder? <code>ahsare undo</code>. It runs the Python agents already write, from one binary with nothing else to install.</p>
+<p align="center">Claude Code deleted a file git never saw? <code>ahsare undo</code>. One binary with nothing else to install, which also runs the Python agents already write.</p>
+
+```text
+$ ahsare guard claude                     once, in your project: from now on every command and edit
+$ ahsare history                          of Claude Code is a run you can see ...
+   1    3s ago  Bash: rm src/notes.txt  (1 change)
+$ ahsare undo                             ... and take back, to the byte
+```
+
+Without an agent, or with another one:
 
 ```text
 $ ahsare plan cleanup.py                  see it first: nothing on the disk is touched
@@ -26,12 +35,13 @@ $ ahsare undo
 $ ahsare why report.py                    which lines and values made this result?
 ```
 
-A script's own changes are taken back wherever they were made. What other programs do (`rm`, `git`, `npm`) is taken back when they run through `ahsare do`, inside the project's folder. Nothing brings back what went over a network or changed in a database elsewhere ([docs/DESIGN_V68.md](docs/DESIGN_V68.md), [docs/DESIGN_V92.md](docs/DESIGN_V92.md)).
+A script's own changes are taken back wherever they were made. What other programs do (`rm`, `git`, `npm`) is taken back when they run through `ahsare do` or under `ahsare guard`, inside the project's folder. Nothing brings back what went over a network or changed in a database elsewhere ([docs/DESIGN_V68.md](docs/DESIGN_V68.md), [docs/DESIGN_V92.md](docs/DESIGN_V92.md), [docs/DESIGN_V93.md](docs/DESIGN_V93.md)).
 
 Ahsare is also a language of its own, with static checks Python does not have, proofs of a function's contract, and one program that runs on an interpreter, a JIT and as a native binary with the same output. Its syntax is measured against the real tokenizers (`o200k_base`, `cl100k_base`): 28 programs take 31% fewer tokens than in Python. That is the size of the program text, not of an agent's whole bill: in our one experiment with six jobs the agent spent more with Ahsare than with Python ([bench/agent](bench/agent/README.md)).
 
 **New in `0.4.0-alpha.11`**, listed in the [release notes](docs/releases/0.4.0-alpha.11.md):
 
+- **A guard for Claude Code.** `ahsare guard claude`, and what the agent does to the project's files can be taken back call by call, files only a shell command touched included ([docs/DESIGN_V93.md](docs/DESIGN_V93.md)).
 - **Any command can be taken back.** `ahsare do rm -rf src`, `ahsare do git clean -fdx`, and `ahsare undo` puts the project's folder back to the byte, `.git` and work nobody committed included ([docs/DESIGN_V92.md](docs/DESIGN_V92.md)).
 - **Whole numbers without a top and real `bytes`, in `.py` files.** `2**64`, `math.factorial(30)` and hashes modulo `2**61 - 1` give Python's digits; `b"..."`, `bytearray`, `encode`, files opened with `"rb"` and `hashlib` work on bytes, not on text ([docs/DESIGN_V89.md](docs/DESIGN_V89.md), [docs/DESIGN_V90.md](docs/DESIGN_V90.md)).
 
