@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V99.md: Python's format language and text methods with Python's
+//! Tests for docs/DESIGN_V105.md: Python's format language and text methods with Python's
 //! rules and errors, in the interpreter and in built programs.
 
 use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};
