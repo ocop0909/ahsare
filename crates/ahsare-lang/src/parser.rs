@@ -11,6 +11,66 @@ use crate::value::resolve_unit_name;
 use crate::LangError;
 use ahsare_ast::{CapabilityMask, DimVec};
 
+/// What a line or a loop gives several parts of a value to.
+enum Pattern {
+    Place(Expr),
+    /// `*rest`.
+    Rest(Expr),
+    Many(Vec<Pattern>),
+}
+
+/// The names of a pattern in a comprehension, each with the expression that reads its part.
+fn named_parts(p: &Pattern, value: Expr, line: usize, out: &mut Vec<(String, Expr)>) {
+    match p {
+        Pattern::Place(Expr::Var(name, _)) => out.push((name.clone(), value)),
+        Pattern::Place(_) | Pattern::Rest(_) => {}
+        Pattern::Many(all) => {
+            let rest = all.iter().position(|p| matches!(p, Pattern::Rest(_)));
+            let n = all.len() as i64;
+            for (at, p) in all.iter().enumerate() {
+                let at = at as i64;
+                if let Pattern::Rest(Expr::Var(name, _)) = p {
+                    let end = match n - 1 - at {
+                        0 => Expr::UnitLit(line),
+                        after => Expr::IntLit(-after, line),
+                    };
+                    out.push((
+                        name.clone(),
+                        Expr::MethodCall {
+                            target: Box::new(value.clone()),
+                            method: "slice".into(),
+                            args: vec![Expr::IntLit(at, line), end],
+                            line,
+                        },
+                    ));
+                    continue;
+                }
+                let at = if rest.is_some_and(|r| at > r as i64) {
+                    at - n
+                } else {
+                    at
+                };
+                let part = Expr::Index {
+                    target: Box::new(value.clone()),
+                    index: Box::new(Expr::IntLit(at, line)),
+                    line,
+                };
+                named_parts(p, part, line, out);
+            }
+        }
+    }
+}
+
+fn put_parts(e: &mut Expr, parts: &[(String, Expr)]) {
+    crate::desugar::walk_expr(e, &mut |x| {
+        if let Expr::Var(name, _) = x {
+            if let Some((_, part)) = parts.iter().rev().find(|(n, _)| n == name) {
+                *x = part.clone();
+            }
+        }
+    });
+}
+
 /// Parses a slice of lexed [`Token`]s into a [`Program`].
 pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     // A program read by Python's rules ends with the lexer's mark after `Eof`
@@ -51,6 +111,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         classes: Vec::new(),
         python,
         kinds: false,
+        walrus: Vec::new(),
         handlers: Vec::new(),
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
@@ -83,6 +144,7 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         classes: Vec::new(),
         python: false,
         kinds: false,
+        walrus: Vec::new(),
         handlers: Vec::new(),
         plain_words: Vec::new(),
         examples: Vec::new(),
@@ -136,6 +198,8 @@ struct Parser<'a> {
     python: bool,
     /// A handler names kinds of error (docs/DESIGN_V26.md).
     kinds: bool,
+    /// `(name := value)` read since the last statement: given before what they stand in.
+    walrus: Vec<(String, Expr)>,
     /// The handlers being read that name kinds: the name each binds and the hidden name that
     /// holds the whole error, so that `raise` and `raise e` raise it again.
     handlers: Vec<(Option<String>, String)>,
@@ -540,6 +604,7 @@ impl<'a> Parser<'a> {
                 )
                 | TokenKind::Ident(_)
                 | TokenKind::Str(_)
+                | TokenKind::Star
                 | TokenKind::Int(_)
                 | TokenKind::Float(_)
                 | TokenKind::LBracket
@@ -974,9 +1039,10 @@ impl<'a> Parser<'a> {
             params: params.iter().map(|p| p.name.clone()).collect(),
             defaults,
             python: self.def_lines.contains(&line),
-            rest,
+            rest: rest.clone(),
             kw,
         });
+        let rest_name = rest;
 
         let return_type = if matches!(self.peek_kind(), TokenKind::Arrow) {
             self.advance();
@@ -1019,6 +1085,23 @@ impl<'a> Parser<'a> {
             let body = body?;
             self.check_contract_lines(&name, &params, &body)?;
             body
+        };
+        // Python's `*rest` is a tuple.
+        let body = match rest_name.filter(|_| self.python) {
+            Some(rest) => {
+                let mut all = vec![Stmt::Assign {
+                    name: rest.clone(),
+                    value: Expr::Call {
+                        name: crate::pyrt::TUPLE_FN.to_string(),
+                        args: vec![Expr::Var(rest, line)],
+                        line,
+                    },
+                    line,
+                }];
+                all.extend(body);
+                all
+            }
+            None => body,
         };
 
         Ok(FnDecl {
@@ -1521,7 +1604,10 @@ impl<'a> Parser<'a> {
         }
         let mut stmts = Vec::new();
         loop {
-            stmts.extend(self.parse_single_stmt()?);
+            let read = self.parse_single_stmt()?;
+            let first = self.line();
+            stmts.extend(self.walrus_stmts(first));
+            stmts.extend(read);
             if matches!(self.peek_kind(), TokenKind::Semicolon) {
                 self.advance();
                 if matches!(
@@ -1544,13 +1630,56 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Keyword::If) => self.parse_if_stmt(),
             TokenKind::Kw(Keyword::While) => {
                 self.advance();
-                let cond = self.parse_expr()?;
+                let cond = if self.at_walrus() {
+                    self.parse_walrus()?
+                } else {
+                    self.parse_expr()?
+                };
+                let given = self.walrus_stmts(line);
                 self.expect_kind(&TokenKind::Colon, ":")?;
-                let body = self.parse_loop_body()?;
-                Ok(Stmt::While { cond, body, line })
+                let mut body = self.parse_loop_body()?;
+                if given.is_empty() {
+                    return Ok(Stmt::While { cond, body, line });
+                }
+                // `while chunk := read():` gives the name anew before every pass.
+                let mut all = given;
+                all.push(Stmt::If {
+                    cond: Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(cond),
+                        line,
+                    },
+                    then_body: vec![Stmt::Break { line }],
+                    else_body: Vec::new(),
+                    line,
+                });
+                all.append(&mut body);
+                Ok(Stmt::While {
+                    cond: Expr::BoolLit(true, line),
+                    body: all,
+                    line,
+                })
             }
             TokenKind::Kw(Keyword::For) => {
                 self.advance();
+                // `for i, (a, b) in ..`, `for first, *rest in ..`.
+                if self.python && self.at_loop_pattern() {
+                    let target = self.parse_pattern()?;
+                    self.advance(); // in
+                    let iter = self.parse_expr()?;
+                    self.expect_kind(&TokenKind::Colon, ":")?;
+                    let body = self.parse_loop_body()?;
+                    let item = self.fresh_hidden("for_item");
+                    let mut all = Vec::new();
+                    self.bind_pattern(target, Expr::Var(item.clone(), line), line, &mut all)?;
+                    all.extend(body);
+                    return Ok(Stmt::For {
+                        var: item,
+                        iter,
+                        body: all,
+                        line,
+                    });
+                }
                 // `for xs:` without `name in` binds each element to `it`.
                 let names = if self.at_loop_names() {
                     self.parse_loop_names()?
@@ -2179,6 +2308,12 @@ impl<'a> Parser<'a> {
                             class.methods.push((decl, sig));
                         }
                         "abstractmethod" => class.methods.push((decl, sig)),
+                        // `@x.setter`: what `b.x = v` calls.
+                        "setter" => {
+                            let mut decl = decl;
+                            decl.name = format!("__set_{}", decl.name);
+                            class.methods.push((decl, sig));
+                        }
                         "staticmethod" => class.statics.push((decl, sig, false)),
                         "classmethod" => class.statics.push((decl, sig, true)),
                         _ => {
@@ -2608,10 +2743,37 @@ impl<'a> Parser<'a> {
                 ..
             } = target
             {
+                if self.python && method == "slice" && args.len() == 2 {
+                    let (from, to) = (args[0].clone(), args[1].clone());
+                    let Expr::MethodCall { target, .. } = target else {
+                        return Ok(None);
+                    };
+                    return Ok(Some(vec![Stmt::Expr {
+                        expr: Expr::Call {
+                            name: "__py_del_step".into(),
+                            args: vec![*target, from, to, Expr::IntLit(1, line)],
+                            line,
+                        },
+                        line,
+                    }]));
+                }
                 if method == "slice" && args.len() == 2 {
                     let cut =
                         Self::make_assign(target, None, Expr::ListLit(Vec::new(), line), line)?;
                     return Ok(Some(vec![cut]));
+                }
+            }
+            // `del xs[::3]`.
+            if let Expr::Call { name, args, .. } = &target {
+                if name == crate::habit_calls::STEP_FN {
+                    return Ok(Some(vec![Stmt::Expr {
+                        expr: Expr::Call {
+                            name: "__py_del_step".into(),
+                            args: args.clone(),
+                            line,
+                        },
+                        line,
+                    }]));
                 }
             }
             return Err(LangError::ParseError {
@@ -2685,6 +2847,36 @@ impl<'a> Parser<'a> {
             let mut cond: Option<Expr> = None;
             let mut binds: Vec<Stmt> = Vec::new();
             let mut catch_all = false;
+            if self.python {
+                let (tests, names) = self.parse_case(value(), case_line)?;
+                let guard = if self.match_kw(Keyword::If) {
+                    let mut g = self.parse_expr()?;
+                    put_parts(&mut g, &names);
+                    Some(g)
+                } else {
+                    None
+                };
+                self.expect_kind(&TokenKind::Colon, ":")?;
+                let mut body: Vec<Stmt> = names
+                    .into_iter()
+                    .map(|(name, value)| Stmt::Assign {
+                        name,
+                        value,
+                        line: case_line,
+                    })
+                    .collect();
+                body.extend(self.parse_stmt_block()?);
+                self.skip_newlines();
+                let cond = tests.into_iter().chain(guard).reduce(|a, b| Expr::Binary {
+                    op: BinOp::And,
+                    left: Box::new(a),
+                    right: Box::new(b),
+                    line: case_line,
+                });
+                complete |= cond.is_none();
+                cases.push((cond, body));
+                continue;
+            }
             loop {
                 let alt = match self.peek_kind().clone() {
                     TokenKind::Ident(name)
@@ -2780,7 +2972,8 @@ impl<'a> Parser<'a> {
             self.advance();
         }
         // The last `else`: no case took the value.
-        let mut chain: Vec<Stmt> = if complete {
+        // Python goes on when no case takes the value.
+        let mut chain: Vec<Stmt> = if complete || self.python {
             Vec::new()
         } else {
             vec![Stmt::Raise {
@@ -2823,6 +3016,495 @@ impl<'a> Parser<'a> {
     }
 
     /// `true` when the tokens ahead are `name [, name]* in` (a named loop).
+    /// A pattern of Python's `case`, asked of `value`: what must hold, and the names it gives.
+    #[allow(clippy::type_complexity)]
+    fn parse_case(
+        &mut self,
+        value: Expr,
+        line: usize,
+    ) -> Result<(Vec<Expr>, Vec<(String, Expr)>), LangError> {
+        let first = self.parse_case_or(value.clone(), line)?;
+        if !matches!(self.peek_kind(), TokenKind::Comma) {
+            return Ok(first);
+        }
+        // `case a, b:` without brackets: read again as a row of patterns.
+        let mut tests = vec![self.case_row(&value, line)];
+        let mut names = Vec::new();
+        let mut n = 0i64;
+        let mut part = Some(first);
+        loop {
+            let at = Expr::Index {
+                target: Box::new(value.clone()),
+                index: Box::new(Expr::IntLit(n, line)),
+                line,
+            };
+            let (t, b) = match part.take() {
+                // The first was asked of the whole value: ask it of the first part.
+                Some((t, b)) => {
+                    let swap = |mut e: Expr| {
+                        crate::desugar::walk_expr(&mut e, &mut |x| {
+                            if *x == value {
+                                *x = at.clone();
+                            }
+                        });
+                        e
+                    };
+                    (
+                        t.into_iter().map(swap).collect(),
+                        b.into_iter().map(|(k, e)| (k, swap(e))).collect(),
+                    )
+                }
+                None => self.parse_case_or(at, line)?,
+            };
+            tests.extend(t);
+            names.extend(b);
+            n += 1;
+            if !matches!(self.peek_kind(), TokenKind::Comma) {
+                break;
+            }
+            self.advance();
+            if matches!(self.peek_kind(), TokenKind::Colon) {
+                break;
+            }
+        }
+        tests.insert(1, self.case_length(&value, BinOp::Eq, n, line));
+        Ok((tests, names))
+    }
+
+    fn case_row(&self, value: &Expr, line: usize) -> Expr {
+        Expr::Binary {
+            op: BinOp::Eq,
+            left: Box::new(Expr::Call {
+                name: "type".into(),
+                args: vec![value.clone()],
+                line,
+            }),
+            right: Box::new(Expr::StrLit("List".into(), line)),
+            line,
+        }
+    }
+
+    fn case_length(&self, value: &Expr, op: BinOp, n: i64, line: usize) -> Expr {
+        Expr::Binary {
+            op,
+            left: Box::new(Expr::Call {
+                name: "len".into(),
+                args: vec![value.clone()],
+                line,
+            }),
+            right: Box::new(Expr::IntLit(n, line)),
+            line,
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn parse_case_or(
+        &mut self,
+        value: Expr,
+        line: usize,
+    ) -> Result<(Vec<Expr>, Vec<(String, Expr)>), LangError> {
+        let base_depth = self.depth;
+        self.bump_depth()?;
+        let mut found = self.parse_case_one(value.clone(), line)?;
+        while matches!(self.peek_kind(), TokenKind::Ident(w) if w == crate::habits::CASE_OR) {
+            self.advance();
+            let next = self.parse_case_one(value.clone(), line)?;
+            let all = |tests: Vec<Expr>| {
+                tests
+                    .into_iter()
+                    .reduce(|a, b| Expr::Binary {
+                        op: BinOp::And,
+                        left: Box::new(a),
+                        right: Box::new(b),
+                        line,
+                    })
+                    .unwrap_or(Expr::BoolLit(true, line))
+            };
+            if !next.1.is_empty() || !found.1.is_empty() {
+                return Err(LangError::ParseError {
+                    line,
+                    msg: "The patterns on the two sides of `|` give no names here: write two `case` blocks".into(),
+                });
+            }
+            found = (
+                vec![Expr::Binary {
+                    op: BinOp::Or,
+                    left: Box::new(all(found.0)),
+                    right: Box::new(all(next.0)),
+                    line,
+                }],
+                Vec::new(),
+            );
+        }
+        // `case [x, y] as point`.
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "as") {
+            self.advance();
+            let name = self.expect_ident("the name after `as`")?;
+            found.1.push((name, value));
+        }
+        self.depth = base_depth;
+        Ok(found)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn parse_case_one(
+        &mut self,
+        value: Expr,
+        line: usize,
+    ) -> Result<(Vec<Expr>, Vec<(String, Expr)>), LangError> {
+        let mut tests = Vec::new();
+        let mut names = Vec::new();
+        match self.peek_kind().clone() {
+            TokenKind::Ident(name)
+                if !matches!(self.peek_n(1), TokenKind::LParen | TokenKind::Dot)
+                    && name != crate::habits::EMPTY_TUPLE =>
+            {
+                self.advance();
+                if name != "_" {
+                    names.push((name, value));
+                }
+            }
+            TokenKind::LBracket | TokenKind::LParen
+                if !matches!(self.peek_n(1), TokenKind::RParen) =>
+            {
+                let round = matches!(self.peek_kind(), TokenKind::LParen);
+                self.advance();
+                let shut = |k: &TokenKind| matches!(k, TokenKind::RBracket | TokenKind::RParen);
+                // Each part, and whether it is a `*rest`; the places are known at the end.
+                let mut parts: Vec<(bool, usize)> = Vec::new();
+                let start = self.pos;
+                let mut comma = false;
+                while !shut(self.peek_kind()) {
+                    let star = matches!(self.peek_kind(), TokenKind::Star);
+                    parts.push((star, self.pos));
+                    let mut depth = 0usize;
+                    loop {
+                        match self.peek_kind() {
+                            TokenKind::LBracket | TokenKind::LParen | TokenKind::LBrace => {
+                                depth += 1
+                            }
+                            k if shut(k) && depth == 0 => break,
+                            TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace => {
+                                depth -= 1
+                            }
+                            TokenKind::Comma if depth == 0 => break,
+                            TokenKind::Eof => break,
+                            _ => {}
+                        }
+                        self.advance();
+                    }
+                    if !matches!(self.peek_kind(), TokenKind::Comma) {
+                        break;
+                    }
+                    comma = true;
+                    self.advance();
+                }
+                let end = self.pos;
+                self.pos = start;
+                if round && parts.len() == 1 && !comma && !parts[0].0 {
+                    // `(pattern)`.
+                    let inner = self.parse_case_or(value, line)?;
+                    self.expect_kind(&TokenKind::RParen, ")")?;
+                    return Ok(inner);
+                }
+                let n = parts.len() as i64;
+                let rest = parts.iter().position(|(star, _)| *star).map(|r| r as i64);
+                tests.push(self.case_row(&value, line));
+                tests.push(match rest {
+                    Some(_) => self.case_length(&value, BinOp::Ge, n - 1, line),
+                    None => self.case_length(&value, BinOp::Eq, n, line),
+                });
+                for (k, (star, pos)) in parts.into_iter().enumerate() {
+                    self.pos = pos;
+                    let k = k as i64;
+                    if star {
+                        self.advance();
+                        let name = self.expect_ident("the name after `*`")?;
+                        if name != "_" {
+                            let to = match n - 1 - k {
+                                0 => Expr::UnitLit(line),
+                                after => Expr::IntLit(-after, line),
+                            };
+                            names.push((
+                                name,
+                                Expr::MethodCall {
+                                    target: Box::new(value.clone()),
+                                    method: "slice".into(),
+                                    args: vec![Expr::IntLit(k, line), to],
+                                    line,
+                                },
+                            ));
+                        }
+                        continue;
+                    }
+                    let at = if rest.is_some_and(|r| k > r) {
+                        k - n
+                    } else {
+                        k
+                    };
+                    let part = Expr::Index {
+                        target: Box::new(value.clone()),
+                        index: Box::new(Expr::IntLit(at, line)),
+                        line,
+                    };
+                    let (t, b) = self.parse_case_or(part, line)?;
+                    tests.extend(t);
+                    names.extend(b);
+                }
+                self.pos = end;
+                self.advance();
+            }
+            TokenKind::LBrace => {
+                self.advance();
+                tests.push(Expr::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr::Call {
+                        name: "type".into(),
+                        args: vec![value.clone()],
+                        line,
+                    }),
+                    right: Box::new(Expr::StrLit("Map".into(), line)),
+                    line,
+                });
+                while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                    let key = self.parse_unary()?;
+                    self.expect_kind(&TokenKind::Colon, ":")?;
+                    tests.push(Expr::MethodCall {
+                        target: Box::new(value.clone()),
+                        method: "contains".into(),
+                        args: vec![key.clone()],
+                        line,
+                    });
+                    let part = Expr::Index {
+                        target: Box::new(value.clone()),
+                        index: Box::new(key),
+                        line,
+                    };
+                    let (t, b) = self.parse_case_or(part, line)?;
+                    tests.extend(t);
+                    names.extend(b);
+                    if !matches!(self.peek_kind(), TokenKind::Comma) {
+                        break;
+                    }
+                    self.advance();
+                }
+                self.expect_kind(&TokenKind::RBrace, "}")?;
+            }
+            // `int(n)`, `Point(x=0, y=y)`, `Point(0, y)`.
+            TokenKind::Ident(name) if matches!(self.peek_n(1), TokenKind::LParen) => {
+                self.advance();
+                self.advance();
+                tests.push(Expr::Call {
+                    name: "isinstance".into(),
+                    args: vec![value.clone(), Expr::Var(name.clone(), line)],
+                    line,
+                });
+                let fields: Vec<String> = self
+                    .classes
+                    .iter()
+                    .find(|c| c.name == name)
+                    .map(|c| c.fields.iter().map(|(f, _, _)| f.clone()).collect())
+                    .unwrap_or_default();
+                let mut k = 0;
+                while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                    let field = if matches!(self.peek_kind(), TokenKind::Ident(_))
+                        && matches!(self.peek_n(1), TokenKind::Eq)
+                    {
+                        let f = self.expect_ident("the field")?;
+                        self.advance();
+                        Some(f)
+                    } else {
+                        k += 1;
+                        fields.get(k - 1).cloned()
+                    };
+                    let part = match field {
+                        Some(field) => Expr::FieldAccess {
+                            target: Box::new(value.clone()),
+                            field,
+                            line,
+                        },
+                        // `str(name)`: the value itself.
+                        None => value.clone(),
+                    };
+                    let (t, b) = self.parse_case_or(part, line)?;
+                    tests.extend(t);
+                    names.extend(b);
+                    if !matches!(self.peek_kind(), TokenKind::Comma) {
+                        break;
+                    }
+                    self.advance();
+                }
+                self.expect_kind(&TokenKind::RParen, ")")?;
+            }
+            _ => {
+                let same = self.parse_unary()?;
+                tests.push(Expr::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(value),
+                    right: Box::new(same),
+                    line,
+                });
+            }
+        }
+        Ok((tests, names))
+    }
+
+    /// Whether a loop's names have brackets or a `*` among them.
+    fn at_loop_pattern(&self) -> bool {
+        let mut nested = false;
+        for i in 0..64 {
+            match self.peek_n(i) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::Star => nested = true,
+                TokenKind::Ident(s) if s == "in" => return nested,
+                TokenKind::Ident(_)
+                | TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::RBracket => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether the line gives several names at once with brackets or a `*` among them:
+    /// `a, *b = xs`, `(a, b), c = pair`.
+    fn at_pattern_assign(&self) -> bool {
+        let (mut nested, mut comma, mut depth) = (false, false, 0usize);
+        for i in 0..200 {
+            match self.peek_n(i) {
+                TokenKind::LParen if i == 0 || matches!(self.peek_n(i - 1), TokenKind::Comma) => {
+                    nested = true;
+                    depth += 1;
+                }
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth = depth.saturating_sub(1),
+                TokenKind::Star if i == 0 || matches!(self.peek_n(i - 1), TokenKind::Comma) => {
+                    nested = true
+                }
+                TokenKind::Comma => comma = true,
+                TokenKind::Eq if depth == 0 => return nested && comma,
+                TokenKind::Ident(_) | TokenKind::Dot | TokenKind::Int(_) | TokenKind::Str(_) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The names of a pattern: a place, `*place`, or several of them.
+    fn parse_pattern(&mut self) -> Result<Pattern, LangError> {
+        let mut all = Vec::new();
+        let mut several = false;
+        loop {
+            match self.peek_kind() {
+                TokenKind::Star => {
+                    self.advance();
+                    all.push(Pattern::Rest(self.parse_postfix()?));
+                }
+                open @ (TokenKind::LParen | TokenKind::LBracket) => {
+                    let close = if matches!(open, TokenKind::LParen) {
+                        TokenKind::RParen
+                    } else {
+                        TokenKind::RBracket
+                    };
+                    self.advance();
+                    let inner = self.parse_pattern()?;
+                    self.expect_kind(&close, "the closing bracket")?;
+                    all.push(match inner {
+                        Pattern::Place(p) => Pattern::Place(p),
+                        other => other,
+                    });
+                }
+                _ => all.push(Pattern::Place(self.parse_postfix()?)),
+            }
+            if !matches!(self.peek_kind(), TokenKind::Comma) {
+                break;
+            }
+            several = true;
+            self.advance();
+            if matches!(
+                self.peek_kind(),
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::Eq
+            ) {
+                break;
+            }
+        }
+        if !several && !matches!(all.first(), Some(Pattern::Rest(_))) {
+            return Ok(all.remove(0));
+        }
+        Ok(Pattern::Many(all))
+    }
+
+    /// The lines that give the names of `target` the parts of `value`.
+    fn bind_pattern(
+        &mut self,
+        target: Pattern,
+        value: Expr,
+        line: usize,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), LangError> {
+        let all = match target {
+            Pattern::Place(place) => {
+                out.push(Self::make_assign(place, None, value, line)?);
+                return Ok(());
+            }
+            Pattern::Rest(place) => vec![Pattern::Rest(place)],
+            Pattern::Many(all) => all,
+        };
+        let held = self.fresh_hidden("parts");
+        let rest = all.iter().position(|p| matches!(p, Pattern::Rest(_)));
+        let n = all.len() as i64;
+        out.push(Stmt::Let {
+            name: held.clone(),
+            ty: None,
+            value: Expr::Call {
+                name: "__py_parts".into(),
+                args: vec![
+                    value,
+                    Expr::IntLit(n - i64::from(rest.is_some()), line),
+                    Expr::BoolLit(rest.is_some(), line),
+                ],
+                line,
+            },
+            line,
+        });
+        for (at, p) in all.into_iter().enumerate() {
+            let at = at as i64;
+            let held = Expr::Var(held.clone(), line);
+            let part = match (&p, rest) {
+                (Pattern::Rest(_), _) => Expr::MethodCall {
+                    target: Box::new(held),
+                    method: "slice".into(),
+                    args: vec![
+                        Expr::IntLit(at, line),
+                        match n - 1 - at {
+                            0 => Expr::UnitLit(line),
+                            after => Expr::IntLit(-after, line),
+                        },
+                    ],
+                    line,
+                },
+                (_, rest) => Expr::Index {
+                    target: Box::new(held),
+                    index: Box::new(Expr::IntLit(
+                        if rest.is_some_and(|r| at > r as i64) {
+                            at - n
+                        } else {
+                            at
+                        },
+                        line,
+                    )),
+                    line,
+                },
+            };
+            let p = match p {
+                Pattern::Rest(place) => Pattern::Place(place),
+                other => other,
+            };
+            self.bind_pattern(p, part, line, out)?;
+        }
+        Ok(())
+    }
+
     fn at_loop_names(&self) -> bool {
         let mut i = 0;
         loop {
@@ -2889,7 +3571,11 @@ impl<'a> Parser<'a> {
             && matches!(self.peek_n(1), TokenKind::Ident(_))
             && matches!(
                 self.peek_n(2),
-                TokenKind::Newline | TokenKind::Comma | TokenKind::Dedent | TokenKind::Eof
+                TokenKind::Newline
+                    | TokenKind::Comma
+                    | TokenKind::Semicolon
+                    | TokenKind::Dedent
+                    | TokenKind::Eof
             )
         {
             // A mark the lifting of inner functions reads (docs/DESIGN_V33.md): the outer
@@ -2985,6 +3671,11 @@ impl<'a> Parser<'a> {
         {
             self.advance();
             let mut value = self.parse_expr()?;
+            // `raise Refused(..) from e`: where it came from is not kept.
+            if self.python && matches!(self.peek_kind(), TokenKind::Ident(s) if s == "from") {
+                self.advance();
+                self.parse_expr()?;
+            }
             // `raise e` in `except ValueError as e:` raises the error with its kind.
             if let Expr::Var(name, _) = &value {
                 let held = self
@@ -3084,6 +3775,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_assign_or_expr_stmt(&mut self, line: usize) -> Result<Vec<Stmt>, LangError> {
+        if self.python && self.at_pattern_assign() {
+            let target = self.parse_pattern()?;
+            self.expect_kind(&TokenKind::Eq, "=")?;
+            let first = self.parse_expr()?;
+            let value = if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.parse_return_list(first, line)?
+            } else {
+                first
+            };
+            let mut out = Vec::new();
+            self.bind_pattern(target, value, line, &mut out)?;
+            return Ok(out);
+        }
         let lhs = self.parse_expr()?;
         if matches!(self.peek_kind(), TokenKind::Comma) {
             // `a, b = b, a + b` / `xs[0], xs[1] = xs[1], xs[0]`
@@ -3460,7 +4164,12 @@ impl<'a> Parser<'a> {
     fn parse_if_stmt(&mut self) -> Result<Stmt, LangError> {
         let line = self.line();
         self.advance(); // if / eğer / elif
-        let cond = self.parse_expr()?;
+        let cond = if self.at_walrus() {
+            self.parse_walrus()?
+        } else {
+            self.parse_expr()?
+        };
+        let mut given = self.walrus_stmts(line);
         self.expect_kind(&TokenKind::Colon, ":")?;
         let then_body = self.parse_stmt_block()?;
         self.skip_newlines();
@@ -3478,12 +4187,49 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
 
-        Ok(Stmt::If {
+        let asked = Stmt::If {
             cond,
             then_body,
             else_body,
             line,
+        };
+        if given.is_empty() {
+            return Ok(asked);
+        }
+        given.push(asked);
+        Ok(Stmt::If {
+            cond: Expr::BoolLit(true, line),
+            then_body: given,
+            else_body: Vec::new(),
+            line,
         })
+    }
+
+    /// Whether `name := value` stands here.
+    fn at_walrus(&self) -> bool {
+        self.python
+            && matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_n(1), TokenKind::Colon)
+            && matches!(self.peek_n(2), TokenKind::Eq)
+    }
+
+    /// `name := value`: the name; the value waits for the statement around it.
+    fn parse_walrus(&mut self) -> Result<Expr, LangError> {
+        let line = self.line();
+        let name = self.expect_ident("the name")?;
+        self.advance(); // :
+        self.advance(); // =
+        let value = self.parse_expr()?;
+        self.walrus.push((name.clone(), value));
+        Ok(Expr::Var(name, line))
+    }
+
+    /// The names given inside the expression just read, as lines before it.
+    fn walrus_stmts(&mut self, line: usize) -> Vec<Stmt> {
+        std::mem::take(&mut self.walrus)
+            .into_iter()
+            .map(|(name, value)| Stmt::Assign { name, value, line })
+            .collect()
     }
 
     fn parse_ui_block(&mut self) -> Result<Vec<UiStmt>, LangError> {
@@ -3827,9 +4573,21 @@ impl<'a> Parser<'a> {
     /// one list, read as `__flat([[x * y for y in ys if y > x] for x in xs])`.
     fn parse_comp_tail(&mut self, item: Expr, line: usize) -> Result<Expr, LangError> {
         let mut clauses: Vec<(Vec<String>, Expr, Option<Box<Expr>>)> = Vec::new();
+        // `[a + b for i, (a, b) in ..]`: each name read as its part of the element.
+        let mut parts: Vec<(String, Expr)> = Vec::new();
         loop {
             self.advance();
-            let vars = self.parse_loop_names()?;
+            let pattern = if self.python && self.at_loop_pattern() {
+                let p = self.parse_pattern()?;
+                self.advance(); // in
+                Some((p, self.fresh_hidden("comp_item")))
+            } else {
+                None
+            };
+            let vars = match &pattern {
+                Some((_, held)) => vec![held.clone()],
+                None => self.parse_loop_names()?,
+            };
             let mut iter = self.parse_expr_no_cond()?;
             if vars.len() > 1 {
                 // As in a `for` statement, two names over a map are its keys and values.
@@ -3853,6 +4611,19 @@ impl<'a> Parser<'a> {
                     },
                 }));
             }
+            // `if (y := f(x)) > 4`: the name stands for its value in the element.
+            parts.append(&mut self.walrus);
+            if let Some((p, held)) = pattern {
+                named_parts(&p, Expr::Var(held, line), line, &mut parts);
+                if let Some(c) = cond.as_deref_mut() {
+                    put_parts(c, &parts);
+                }
+            } else if let (Some(c), false) = (cond.as_deref_mut(), parts.is_empty()) {
+                put_parts(c, &parts);
+            }
+            if !parts.is_empty() {
+                put_parts(&mut iter, &parts);
+            }
             clauses.push((vars, iter, cond));
             if !matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
                 break;
@@ -3860,6 +4631,9 @@ impl<'a> Parser<'a> {
             self.bump_depth()?;
         }
         let mut expr = item;
+        if !parts.is_empty() {
+            put_parts(&mut expr, &parts);
+        }
         let last = clauses.len() - 1;
         for (k, (vars, iter, cond)) in clauses.into_iter().enumerate().rev() {
             let comp = Expr::ListComp {
@@ -4108,7 +4882,9 @@ impl<'a> Parser<'a> {
             self.bump_depth()?;
             self.advance();
             let right = self.parse_bitor()?;
-            let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+            // In Python `a == b != c` is a chain as well.
+            let ordering =
+                self.python || matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
             if let (Some(middle), true) = (chain.take(), ordering) {
                 // `a < b < c` is `a < b and b < c`. The middle value is written once but
                 // read twice, so it must be a value that costs nothing to read again.
@@ -4279,6 +5055,24 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Unary {
                     op: UnaryOp::Neg,
                     expr: Box::new(expr),
+                    line,
+                })
+            }
+            // `~x` is `-x - 1`.
+            TokenKind::Ident(w) if w == crate::lexer::TILDE_MARK => {
+                self.advance();
+                let base_depth = self.depth;
+                self.bump_depth()?;
+                let expr = self.parse_unary()?;
+                self.depth = base_depth;
+                Ok(Expr::Binary {
+                    op: BinOp::Sub,
+                    left: Box::new(Expr::Unary {
+                        op: UnaryOp::Neg,
+                        expr: Box::new(expr),
+                        line,
+                    }),
+                    right: Box::new(Expr::IntLit(1, line)),
                     line,
                 })
             }
@@ -4530,7 +5324,21 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Kw(Keyword::True) => Ok(Expr::BoolLit(true, line)),
             TokenKind::Kw(Keyword::False) => Ok(Expr::BoolLit(false, line)),
-            TokenKind::Str(parts) => {
+            TokenKind::Str(mut parts) => {
+                // `"a" "b"`: one text.
+                while self.python {
+                    let TokenKind::Str(more) = self.peek_kind() else {
+                        break;
+                    };
+                    let more = more.clone();
+                    self.advance();
+                    for part in more {
+                        match (parts.last_mut(), part) {
+                            (Some(StrPart::Lit(a)), StrPart::Lit(b)) => a.push_str(&b),
+                            (_, part) => parts.push(part),
+                        }
+                    }
+                }
                 if matches!(self.peek_kind(), TokenKind::Dot)
                     && matches!(self.peek_n(1), TokenKind::Ident(m) if m == "format")
                     && matches!(self.peek_n(2), TokenKind::LParen)
@@ -4618,6 +5426,38 @@ impl<'a> Parser<'a> {
                 if matches!(self.peek_kind(), TokenKind::RParen) {
                     self.advance();
                     return Ok(Expr::UnitLit(line));
+                }
+                // `(n := len(xs))`.
+                if self.at_walrus() {
+                    let name = self.parse_walrus()?;
+                    self.expect_kind(&TokenKind::RParen, ")")?;
+                    return Ok(name);
+                }
+                // `(*xs, 1)`.
+                if self.python && matches!(self.peek_kind(), TokenKind::Star) {
+                    let mut items = Vec::new();
+                    while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                        let star = matches!(self.peek_kind(), TokenKind::Star);
+                        if star {
+                            self.advance();
+                        }
+                        let one = self.parse_expr()?;
+                        items.push(if star {
+                            crate::habit_calls::spread(one, false, line)
+                        } else {
+                            one
+                        });
+                        if !matches!(self.peek_kind(), TokenKind::Comma) {
+                            break;
+                        }
+                        self.advance();
+                    }
+                    self.expect_kind(&TokenKind::RParen, ")")?;
+                    return Ok(Expr::Call {
+                        name: crate::pyrt::TUPLE_FN.to_string(),
+                        args: vec![crate::habit_calls::gather(items, line).0],
+                        line,
+                    });
                 }
                 let expr = self.parse_expr()?;
                 if matches!(self.peek_kind(), TokenKind::Comma) {
@@ -4825,7 +5665,11 @@ impl<'a> Parser<'a> {
                             })?;
                         }
                     }
-                    let inner = crate::pylib::resolve_inline(lex_inline_expr(src, expr_line)?)?;
+                    let inner = crate::pylib::resolve_inline(lex_inline_expr(
+                        src,
+                        expr_line,
+                        self.python,
+                    )?)?;
                     let toks = crate::habits::normalize(&inner, true);
                     let mut sub_parser = Parser {
                         tokens: &toks,
@@ -4847,6 +5691,7 @@ impl<'a> Parser<'a> {
                         classes: Vec::new(),
                         python: false,
                         kinds: false,
+                        walrus: Vec::new(),
                         handlers: Vec::new(),
                         plain_words: Vec::new(),
                         examples: Vec::new(),
@@ -4880,7 +5725,11 @@ impl<'a> Parser<'a> {
                     let expr = match format {
                         Some(format) if self.wider_format(format) => {
                             let spec = self.format_expr(format, expr_line)?;
-                            crate::habit_calls::call(crate::pyrt::FMT_FN, vec![expr, spec], expr_line)
+                            crate::habit_calls::call(
+                                crate::pyrt::FMT_FN,
+                                vec![expr, spec],
+                                expr_line,
+                            )
                         }
                         Some(format) => Expr::Call {
                             name: crate::stdlib::FMT_FN.to_string(),
@@ -4920,7 +5769,7 @@ impl<'a> Parser<'a> {
                 msg: crate::stdlib::unknown_format(format),
             });
         }
-        let toks = lex_inline_expr(&format!("\"{format}\""), line)?;
+        let toks = lex_inline_expr(&format!("\"{format}\""), line, self.python)?;
         let mut sub_parser = Parser {
             tokens: &toks,
             pos: 0,
@@ -4941,6 +5790,7 @@ impl<'a> Parser<'a> {
             classes: Vec::new(),
             python: false,
             kinds: false,
+            walrus: Vec::new(),
             handlers: Vec::new(),
             plain_words: Vec::new(),
             examples: Vec::new(),

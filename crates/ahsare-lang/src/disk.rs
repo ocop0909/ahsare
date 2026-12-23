@@ -1085,7 +1085,12 @@ pub fn keep_answers() {
 /// failed how many commands need not run again and how many seconds they took.
 pub fn answers(failed: bool) -> (Option<String>, Option<(usize, f64)>) {
     let note = crate::tape::settled(failed);
-    let kept = if failed { crate::tape::failed() } else { None };
+    let kept = if failed {
+        crate::tape::failed()
+    } else {
+        crate::tape::ended_well();
+        None
+    };
     crate::tape::end();
     (note, kept)
 }
@@ -1110,18 +1115,13 @@ pub fn resume(home: PathBuf, id: Option<u64>, about: Json) -> Result<u64, String
     let Some((n, folder, of)) = found else {
         return Err(match id {
             Some(id) => format!("no run {id} is kept (`ahsare history`)"),
-            None => "no run in this folder stopped after it had started another program: there is nothing to go on from, run it again".into(),
+            None => "no run in this folder started another program: there is nothing to go on from, run it again".into(),
         });
     };
-    if of["ended"] == "ok" {
-        return Err(format!(
-            "run {n} came to its end: there is nothing to go on from"
-        ));
-    }
     if of["undone"] == json!(true) {
         return Err(format!("run {n} was undone: run the program again"));
     }
-    crate::tape::resume(&folder).map_err(|e| format!("run {n}: {e}"))?;
+    crate::tape::resume(&folder, of["ended"] == "ok").map_err(|e| format!("run {n}: {e}"))?;
     let steps = steps_of(&folder);
     let commands = of["commands"]
         .as_array()
@@ -1335,11 +1335,8 @@ pub fn finish(failed: bool, atomic: bool) -> Report {
         };
         // An open file keeps its folder on Windows.
         s.log = None;
-        // A failed run that can be resumed is kept whatever it changed.
+        // A run that can be gone on with is kept whatever it changed.
         let tape = folder.join("tape.jsonl");
-        if !failed {
-            let _ = std::fs::remove_file(&tape);
-        }
         if s.steps.is_empty() && !tape.is_file() {
             let _ = std::fs::remove_dir_all(&folder);
             return report;

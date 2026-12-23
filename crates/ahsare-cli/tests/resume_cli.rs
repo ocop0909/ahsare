@@ -95,10 +95,26 @@ fn what_was_done_is_not_done_again() {
         (String::new(), String::new())
     );
     // Nothing is left to go on from.
-    assert!(p
-        .ahsare(&["resume", "job.py"])
-        .2
-        .contains("nothing to go on from"));
+    assert!(p.ahsare(&["resume", "job.py"]).2.contains("was undone"));
+}
+
+#[test]
+fn a_run_that_ended_well_is_gone_on_with_by_a_longer_program() {
+    // An agent looks at what a command says first, and writes the rest of the script then.
+    let p = Place::new("longer");
+    let look = "import subprocess\none = subprocess.run('echo a >> ran.txt; echo 5', shell=True, capture_output=True, text=True).stdout\nopen('n.txt', 'a').write('x')\n";
+    p.put("job.py", &format!("{look}print(one)\n"));
+    assert!(p.ahsare(&["job.py"]).0);
+    p.put(
+        "job.py",
+        &format!("{look}open('m.txt', 'w').write(str(int(one) + 1))\n"),
+    );
+    let (ok, _, err) = p.ahsare(&["resume", "job.py"]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        (p.get("ran.txt"), p.get("n.txt"), p.get("m.txt")),
+        ("a\n".into(), "x".into(), "6".into())
+    );
 }
 
 #[test]

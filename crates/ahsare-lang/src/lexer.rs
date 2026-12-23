@@ -117,7 +117,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LangError> {
         let keep = CONTRACT_WORDS.iter().any(|w| src.contains(w));
         *last.borrow_mut() = std::rc::Rc::from(if keep { src } else { "" });
     });
-    lex_with_base_line(src, 1, true)
+    lex_with_base_line(src, 1, true, false)
 }
 
 /// The words that start a contract line (`requires x > 0`) or an example line, English then
@@ -162,11 +162,11 @@ pub(crate) fn last_source() -> std::rc::Rc<str> {
 /// Tokenizes source that is not the program being run (the helper functions of
 /// `habit_calls.rs`): the program's own text stays the one contract lines are read from.
 pub(crate) fn lex_plain(src: &str) -> Result<Vec<Token>, LangError> {
-    lex_with_base_line(src, 1, true)
+    lex_with_base_line(src, 1, true, false)
 }
 
-pub fn lex_inline_expr(src: &str, base_line: usize) -> Result<Vec<Token>, LangError> {
-    lex_with_base_line(src, base_line, false)
+pub fn lex_inline_expr(src: &str, base_line: usize, python: bool) -> Result<Vec<Token>, LangError> {
+    lex_with_base_line(src, base_line, false, python)
 }
 
 /// The line that makes a program read by Python's rules where Python and Ahsare differ in
@@ -180,6 +180,8 @@ pub(crate) const PYTHON_RULES_MARK: &str = "__python_rules";
 pub(crate) const BAR_MARK: &str = "__bar";
 pub(crate) const AMP_MARK: &str = "__amp";
 pub(crate) const CARET_MARK: &str = "__caret";
+/// `~x`, every bit turned over.
+pub(crate) const TILDE_MARK: &str = "__tilde";
 
 /// Whether `src` holds the line [`PYTHON_RULES_LINE`].
 pub fn has_python_rules(src: &str) -> bool {
@@ -230,6 +232,8 @@ fn lex_with_base_line(
     src: &str,
     base_line: usize,
     track_indentation: bool,
+    // The braces of a text in a Python file: its names are Python's.
+    in_python: bool,
 ) -> Result<Vec<Token>, LangError> {
     // A UTF-8 byte-order mark (written by some Windows editors) is not part of the program.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
@@ -624,6 +628,13 @@ fn lex_with_base_line(
                         pos += 1;
                     }
                 }
+                '~' if python => {
+                    tokens.push(Token {
+                        kind: TokenKind::Ident(TILDE_MARK.to_string()),
+                        line: line_no,
+                    });
+                    pos += 1;
+                }
                 '^' => {
                     tokens.push(Token {
                         kind: TokenKind::Ident(CARET_MARK.to_string()),
@@ -738,6 +749,20 @@ fn lex_with_base_line(
                         continue;
                     }
                     let kind = match keyword_from_str(&word) {
+                        // Python's own words are fewer: `fn`, `var`, `secret` and the Turkish
+                        // ones are names there, but where only Ahsare's form can stand.
+                        Some(kw)
+                            if (python || in_python)
+                                && !python_word(
+                                    kw,
+                                    &word,
+                                    tokens.len() == line_start_tok_count
+                                        && declaration_follows(&chars, pos, false),
+                                    chars[pos..].iter().find(|c| **c != ' ') == Some(&'('),
+                                ) =>
+                        {
+                            TokenKind::Ident(word)
+                        }
                         // `model`, `view` and `route` open a declaration only as the first
                         // word of a line with a name (or a view's title) after them. Anywhere
                         // else they are ordinary names: `model = load()`, `route["id"]`.
@@ -889,6 +914,18 @@ fn declaration_follows(chars: &[char], mut pos: usize, colon_too: bool) -> bool 
     }
 }
 
+/// Whether an Ahsare keyword is one in a Python file too. `opens`: it is the first word of a
+/// line with a name after it. `called`: a `(` follows.
+fn python_word(kw: Keyword, word: &str, opens: bool, called: bool) -> bool {
+    match kw {
+        Keyword::Fn => opens,
+        Keyword::Secret => called,
+        Keyword::Uses => true,
+        Keyword::Print => word == "print" || called,
+        _ => word.is_ascii() && word != "ve" && word != "veya",
+    }
+}
+
 fn keyword_from_str(word: &str) -> Option<Keyword> {
     match word {
         "fn" | "işlev" => Some(Keyword::Fn),
@@ -919,6 +956,34 @@ fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, us
     let mut pos = start;
     let mut raw = String::new();
     let mut is_float = false;
+
+    // `0xff`, `0b101`, `0o17`.
+    let base = match (chars[pos], chars.get(pos + 1)) {
+        ('0', Some('x' | 'X')) => 16,
+        ('0', Some('b' | 'B')) => 2,
+        ('0', Some('o' | 'O')) => 8,
+        _ => 10,
+    };
+    if base != 10 && chars.get(pos + 2).is_some_and(|c| c.is_digit(base)) {
+        pos += 2;
+        while pos < chars.len() && (chars[pos].is_digit(base) || chars[pos] == '_') {
+            if chars[pos] != '_' {
+                raw.push(chars[pos]);
+            }
+            pos += 1;
+        }
+        let val = i64::from_str_radix(&raw, base).map_err(|e| LangError::LexError {
+            line: line_no,
+            msg: format!("Invalid integer literal `{raw}`: {e}"),
+        })?;
+        return Ok((
+            Token {
+                kind: TokenKind::Int(val),
+                line: line_no,
+            },
+            pos,
+        ));
+    }
 
     while pos < chars.len() {
         let c = chars[pos];

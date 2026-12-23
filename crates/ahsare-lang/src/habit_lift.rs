@@ -20,7 +20,9 @@
 //!
 //! As everywhere in the habit passes, only a program that was an error reads differently.
 
-use crate::ast::{BinOp, Expr, FnDecl, ModelDecl, ModelFieldDecl, ParamDecl, Program, Stmt};
+use crate::ast::{
+    BinOp, Expr, FnDecl, GlobalVarDecl, ModelDecl, ModelFieldDecl, ParamDecl, Program, Stmt,
+};
 use crate::habit_calls::{is_plain_default, Signature};
 use crate::LangError;
 use ahsare_ast::CapabilityMask;
@@ -417,13 +419,158 @@ fn function_value(name: &str, captures: &[String], line: usize) -> Expr {
     Expr::ListLit(items, line)
 }
 
+fn each_block(body: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
+    for s in body {
+        f(s);
+        match s {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                each_block(then_body, f);
+                each_block(else_body, f);
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } => each_block(body, f),
+            Stmt::Try { body, handler, .. } => {
+                each_block(body, f);
+                each_block(handler, f);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every body of the program: its functions, its script, and the methods of its classes.
+fn each_body(program: &mut Program, classes: &mut [ClassDecl], f: &mut dyn FnMut(&mut [Stmt])) {
+    for decl in &mut program.functions {
+        f(&mut decl.body);
+    }
+    f(&mut program.top_stmts);
+    for c in classes {
+        for (decl, _) in &mut c.methods {
+            f(&mut decl.body);
+        }
+        for (decl, _, _) in &mut c.statics {
+            f(&mut decl.body);
+        }
+    }
+}
+
+/// `class Job: made = 0` .. `Job.made += 1`: one value for the whole class, kept as a name of
+/// the program. So is a list or a map at the head of a class, which its objects share. An
+/// attribute that objects are also given a value of their own for (`self.made = ..`) stays a
+/// field with a first value.
+fn shared_attributes(program: &mut Program, classes: &mut [ClassDecl]) {
+    let kinds: HashSet<String> = classes.iter().map(|c| c.name.clone()).collect();
+    // Names given a value through a class, and through anything else.
+    let (mut of_class, mut of_object) = (HashSet::new(), HashSet::new());
+    each_body(program, classes, &mut |body| {
+        each_block(body, &mut |s| {
+            if let Stmt::FieldAssign { target, field, .. } = s {
+                let class = matches!(target, Expr::Var(n, _) if kinds.contains(n) || n == "cls");
+                if class {
+                    of_class.insert(field.clone());
+                } else {
+                    of_object.insert(field.clone());
+                }
+            }
+        });
+    });
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for c in classes.iter() {
+        for (name, _, _) in &c.fields {
+            *count.entry(name.clone()).or_default() += 1;
+        }
+    }
+    let mut shared: HashMap<String, String> = HashMap::new();
+    for c in classes.iter_mut() {
+        if c.dataclass
+            || c.bases
+                .iter()
+                .any(|b| b.contains("Enum") || is_error_name(b))
+        {
+            continue;
+        }
+        let class = c.name.clone();
+        c.fields.retain(|(name, value, line)| {
+            let one = count.get(name) == Some(&1) && !of_object.contains(name);
+            let made = match value {
+                Some(Expr::ListLit(items, _)) => items.iter().all(is_plain_default),
+                Some(Expr::MapLit(items, _)) => items
+                    .iter()
+                    .all(|(k, v)| is_plain_default(k) && is_plain_default(v)),
+                Some(Expr::Call { name, args, .. }) => {
+                    matches!(name.as_str(), "set" | "dict" | "list") && args.is_empty()
+                }
+                _ => false,
+            };
+            let plain = of_class.contains(name) && value.as_ref().is_some_and(is_plain_default);
+            if !one || !(made || plain) {
+                return true;
+            }
+            let global = format!("__py_k_{class}_{name}");
+            program.globals.push(GlobalVarDecl {
+                name: global.clone(),
+                is_sync: false,
+                ty: None,
+                init: value.clone().unwrap_or(Expr::UnitLit(*line)),
+                line: *line,
+            });
+            shared.insert(name.clone(), global);
+            false
+        });
+    }
+    if shared.is_empty() {
+        return;
+    }
+    each_body(program, classes, &mut |body| {
+        crate::desugar::walk_stmts(body, &mut |e| {
+            if let Expr::FieldAccess { field, line, .. } = e {
+                if let Some(global) = shared.get(field.as_str()) {
+                    *e = var(global, *line);
+                }
+            }
+        });
+        each_block(body, &mut |s| {
+            if let Stmt::FieldAssign {
+                field,
+                op,
+                value,
+                line,
+                ..
+            } = s
+            {
+                if let Some(global) = shared.get(field.as_str()) {
+                    let (name, line) = (global.clone(), *line);
+                    let value = std::mem::replace(value, Expr::UnitLit(line));
+                    *s = match op {
+                        Some(op) => Stmt::CompoundAssign {
+                            name,
+                            op: *op,
+                            value,
+                            line,
+                        },
+                        None => Stmt::Assign { name, value, line },
+                    };
+                }
+            }
+        });
+    });
+}
+
 /// Turns the classes into models and functions. Runs before the calls of the program are
 /// read, so that `Name(..)` and `value.method(..)` find their parameters.
 pub(crate) fn declare_classes(
     program: &mut Program,
     classes: Vec<ClassDecl>,
     sigs: &mut Vec<Signature>,
+    python: bool,
 ) -> Result<Classes, LangError> {
+    let mut classes = classes;
+    if python {
+        shared_attributes(program, &mut classes);
+    }
     let mut out = Classes::default();
     let mut fields_of: HashMap<String, Vec<(String, Option<Expr>)>> = HashMap::new();
     let mut table_of: HashMap<String, BTreeMap<String, Method>> = HashMap::new();
@@ -477,7 +624,10 @@ pub(crate) fn declare_classes(
                     fields.push((name.to_string(), default));
                 }
             };
-        for base in class.bases.iter().filter(|b| *b != "object") {
+        for base in class.bases.iter().filter(|b| {
+            *b != "object"
+                && (fields_of.contains_key(*b) || !matches!(b.as_str(), "ABC" | "Protocol"))
+        }) {
             let (Some(base_fields), Some(base_table)) = (fields_of.get(base), table_of.get(base))
             else {
                 return parse_error(
@@ -708,6 +858,46 @@ pub(crate) fn declare_classes(
             }
             // Without `__init__` the model's own `Name(a, b)` makes the record; the
             // fields can be given by name as well.
+            // `__post_init__` of a dataclass: called on the record its fields made.
+            None if class.dataclass && table.contains_key("__post_init__") => {
+                let after = table["__post_init__"].function.clone();
+                let this = "__py_self";
+                let names: Vec<String> = fields.iter().map(|(name, _)| name.clone()).collect();
+                let body = vec![
+                    Stmt::Assign {
+                        name: this.to_string(),
+                        value: Expr::ModelInit {
+                            name: class.name.clone(),
+                            fields: names.iter().map(|n| (n.clone(), var(n, line))).collect(),
+                            line,
+                        },
+                        line,
+                    },
+                    Stmt::Expr {
+                        expr: call(&after, vec![var(this, line)], line),
+                        line,
+                    },
+                    Stmt::Return {
+                        value: Some(var(this, line)),
+                        line,
+                    },
+                ];
+                program.functions.push(function(
+                    format!("__py_new_{}", class.name),
+                    names.iter().map(|p| param(p)).collect(),
+                    body,
+                    line,
+                ));
+                sigs.push(Signature {
+                    name: class.name.clone(),
+                    defaults: fields.iter().map(|(_, default)| default.clone()).collect(),
+                    params: names,
+                    python: true,
+                    rest: None,
+                    kw: None,
+                });
+                out.constructed.insert(class.name.clone());
+            }
             None => sigs.push(Signature {
                 name: class.name.clone(),
                 params: fields.iter().map(|(name, _)| name.clone()).collect(),

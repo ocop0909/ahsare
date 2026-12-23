@@ -18,7 +18,8 @@ use std::sync::OnceLock;
 const SOURCE: &str = include_str!("pylib.py");
 
 /// The modules that are this file's alone: a name one of them lacks is an error here.
-const MODULES: [&str; 25] = [
+const MODULES: [&str; 26] = [
+    "logging",
     "ahsare",
     "operator",
     "copy",
@@ -514,9 +515,108 @@ pub(crate) fn resolve_inline(tokens: Vec<Token>) -> Result<Vec<Token>, LangError
     })
 }
 
+/// `import collections` .. `collections.Counter(xs)`: its kinds are read by their names
+/// alone, as after `from collections import Counter`.
+fn without_collections(tokens: &[Token]) -> Option<Vec<Token>> {
+    const KINDS: [&str; 6] = [
+        "Counter",
+        "defaultdict",
+        "deque",
+        "OrderedDict",
+        "namedtuple",
+        "ChainMap",
+    ];
+    let mut names: Vec<&str> = Vec::new();
+    for i in 0..tokens.len() {
+        if ident(tokens.get(i)) == Some("collections")
+            && i > 0
+            && matches!(ident(tokens.get(i - 1)), Some("import"))
+                | is(tokens.get(i - 1), &TokenKind::Comma)
+        {
+            names.push(match ident(tokens.get(i + 1)) {
+                Some("as") => ident(tokens.get(i + 2))?,
+                _ => "collections",
+            });
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let named = ident(tokens.get(i)).is_some_and(|w| names.contains(&w))
+            && !(i > 0 && is(tokens.get(i - 1), &TokenKind::Dot))
+            && is(tokens.get(i + 1), &TokenKind::Dot)
+            && ident(tokens.get(i + 2)).is_some_and(|k| KINDS.contains(&k));
+        if named {
+            i += 2;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    Some(out)
+}
+
 /// Reads the imports, `yield` and `with` of a program and adds what it uses of the library.
 /// `None` when it has none of them.
 pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
+    let plain = plain_words(tokens);
+    let tokens = plain.as_deref().unwrap_or(tokens);
+    let dressed = dress_classes(tokens)?.or_else(|| plain.clone());
+    let read = splice_read(dressed.as_deref().unwrap_or(tokens))?;
+    Ok(read.or(dressed))
+}
+
+/// `...` as the body of a block is `pass`; `raise SystemExit(n)` where nothing takes it is
+/// `sys.exit(n)`.
+fn plain_words(tokens: &[Token]) -> Option<Vec<Token>> {
+    let dots = |i: usize| {
+        is(tokens.get(i), &TokenKind::DotDot)
+            && is(tokens.get(i + 1), &TokenKind::Dot)
+            && matches!(
+                tokens.get(i + 2).map(|t| &t.kind),
+                Some(TokenKind::Newline | TokenKind::Eof | TokenKind::Dedent) | None
+            )
+            && (starts_line(tokens, i) || is(tokens.get(i - 1), &TokenKind::Colon))
+    };
+    let leaves = |i: usize| {
+        ident(tokens.get(i)) == Some("raise") && ident(tokens.get(i + 1)) == Some("SystemExit")
+    };
+    let kept = (0..tokens.len())
+        .any(|i| ident(tokens.get(i)) == Some("SystemExit") && (i == 0 || !leaves(i - 1)));
+    if !(0..tokens.len()).any(|i| dots(i) || !kept && leaves(i)) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let line = tokens[i].line;
+        if dots(i) {
+            out.push(name("pass", line));
+            i += 2;
+            continue;
+        }
+        if !kept && leaves(i) {
+            out.extend([
+                name("sys", line),
+                tok(TokenKind::Dot, line),
+                name("exit", line),
+            ]);
+            i += 2;
+            if !is(tokens.get(i), &TokenKind::LParen) {
+                out.push(tok(TokenKind::LParen, line));
+                out.push(tok(TokenKind::RParen, line));
+            }
+            continue;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    Some(out)
+}
+
+fn splice_read(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
     let word = |t: &Token, w: &str| matches!(&t.kind, TokenKind::Ident(s) if s == w);
     let any = |w: &str| tokens.iter().any(|t| word(t, w));
     let imports_any = any("import");
@@ -529,7 +629,9 @@ pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> 
     if !(imports_any || yields || enters || streams || loop_ends) {
         return Ok(None);
     }
-    let mut changed = false;
+    let short = without_collections(tokens);
+    let tokens = short.as_deref().unwrap_or(tokens);
+    let mut changed = short.is_some();
     let mut imports = Imports::default();
     let mut work: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -578,7 +680,9 @@ pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> 
             let open = matches!(
                 i.checked_sub(1).map(|k| &tokens[k].kind),
                 Some(TokenKind::LParen | TokenKind::Comma)
-            );
+            ) || i >= 2
+                && is(tokens.get(i - 1), &TokenKind::Eq)
+                && ident(tokens.get(i - 2)) == Some("stream");
             let shut = matches!(
                 tokens.get(i + 3).map(|t| &t.kind),
                 Some(TokenKind::RParen | TokenKind::Comma)
@@ -628,7 +732,7 @@ pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> 
                 let StrPart::Expr { src, line } = p else {
                     continue;
                 };
-                if let Ok(inner) = crate::lexer::lex_inline_expr(src, *line) {
+                if let Ok(inner) = crate::lexer::lex_inline_expr(src, *line, false) {
                     collect(&imports.resolve(&inner, &HashSet::new())?);
                 }
             }
@@ -699,6 +803,247 @@ pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> 
         }
     }
     Ok(changed.then_some(work))
+}
+
+/// The names of the fields a class body gives with their types, and where the body ends.
+/// `compared`: without those a dataclass leaves out of its comparisons.
+fn class_fields(tokens: &[Token], indent: usize, compared: bool) -> (Vec<String>, usize) {
+    let mut fields = Vec::new();
+    let mut depth = 0usize;
+    let mut i = indent;
+    while i < tokens.len() {
+        match tokens[i].kind {
+            TokenKind::Indent => depth += 1,
+            TokenKind::Dedent => {
+                depth -= 1;
+                if depth == 0 {
+                    return (fields, i);
+                }
+            }
+            _ if depth == 1
+                && starts_line(tokens, i)
+                && is(tokens.get(i + 1), &TokenKind::Colon) =>
+            {
+                let end = line_end(tokens, i);
+                let left_out = ident(tokens.get(i + 2)) == Some("ClassVar")
+                    || compared
+                        && (i..end).any(|k| {
+                            ident(tokens.get(k)) == Some("compare")
+                                && matches!(
+                                    tokens.get(k + 2).map(|t| &t.kind),
+                                    Some(TokenKind::Kw(Keyword::False))
+                                )
+                                || ident(tokens.get(k)) == Some("compare")
+                                    && ident(tokens.get(k + 2)) == Some("False")
+                        });
+                if let (Some(f), false) = (ident(tokens.get(i)), left_out) {
+                    fields.push(f.to_string());
+                }
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (fields, i)
+}
+
+/// The tokens of methods written as text, for the body of the class at `line`.
+fn methods_of(text: &str, line: usize) -> Result<Vec<Token>, LangError> {
+    let mut all = crate::lexer::lex_plain(&format!("class X:\n{text}"))?;
+    let first = all
+        .iter()
+        .position(|t| matches!(t.kind, TokenKind::Indent))
+        .map_or(0, |k| k + 1);
+    let last = all
+        .iter()
+        .rposition(|t| matches!(t.kind, TokenKind::Dedent))
+        .unwrap_or(all.len());
+    all.truncate(last);
+    let mut body = all.split_off(first);
+    for t in &mut body {
+        t.line = line;
+    }
+    Ok(body)
+}
+
+/// What Python writes into a class by itself: the order of a `@dataclass(order=True)`, the
+/// tuple a named tuple is (`p[0]`, `x, y = p`, `p._replace(x=1)`, `p._asdict()`,
+/// `Point._fields`), and `replace(p, x=1)` of `dataclasses`. `None` when there is none.
+fn dress_classes(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
+    let any = |w: &str| tokens.iter().any(|t| ident(Some(t)) == Some(w));
+    let named = any("namedtuple") || any("NamedTuple");
+    let data = any("dataclass");
+    let renews = data && any("replace");
+    if !named && !(data && any("order")) && !renews {
+        return Ok(None);
+    }
+    // `p[0]`: every reading by place then asks what it reads from.
+    let places = tokens.windows(4).any(|w| {
+        is(w.get(1), &TokenKind::LBracket)
+            && (matches!(w[2].kind, TokenKind::Int(_)) && is(w.get(3), &TokenKind::RBracket)
+                || is(w.get(2), &TokenKind::Minus) && matches!(w[3].kind, TokenKind::Int(_)))
+            && (ident(w.first()).is_some() || is(w.first(), &TokenKind::RParen))
+    });
+    let row = |of: &str, fields: &[String]| {
+        let all: Vec<String> = fields.iter().map(|f| format!("{of}.{f}, ")).collect();
+        format!("({})", all.concat().trim_end())
+    };
+    let renew = |class: &str, fields: &[String]| {
+        let all: Vec<String> = fields
+            .iter()
+            .map(|f| format!("{f}=k.get(\"{f}\", self.{f})"))
+            .collect();
+        format!(
+            "    def _replace(self, **k):\n        return {class}({})\n",
+            all.join(", ")
+        )
+    };
+    let of_tuple = |class: &str, fields: &[String]| {
+        let row = row("self", fields);
+        let mut text = renew(class, fields);
+        let pairs: Vec<String> = fields
+            .iter()
+            .map(|f| format!("\"{f}\": self.{f}"))
+            .collect();
+        text.push_str(&format!(
+            "    def _asdict(self):\n        return {{{}}}\n    def __iter__(self):\n        return {row}\n    def __len__(self):\n        return {}\n",
+            pairs.join(", "),
+            fields.len()
+        ));
+        if places {
+            text.push_str(&format!(
+                "    def __getitem__(self, i):\n        return {row}[i]\n"
+            ));
+        }
+        text
+    };
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len() + 64);
+    let mut tuples: HashMap<String, Vec<String>> = HashMap::new();
+    // Methods to write at the end of a class body, by the token that ends it.
+    let mut waiting: HashMap<usize, Vec<Token>> = HashMap::new();
+    let mut ordered = false;
+    let mut record = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some(methods) = waiting.remove(&i) {
+            out.extend(methods);
+        }
+        let t = &tokens[i];
+        if is(Some(t), &TokenKind::At) && starts_line(tokens, i) {
+            let end = line_end(tokens, i);
+            if (i..end).any(|k| ident(tokens.get(k)) == Some("dataclass")) {
+                record = true;
+                ordered = (i..end).any(|k| {
+                    ident(tokens.get(k)) == Some("order")
+                        && !matches!(
+                            tokens.get(k + 2).map(|t| &t.kind),
+                            Some(TokenKind::Kw(Keyword::False))
+                        )
+                });
+            }
+        }
+        if ident(Some(t)) == Some("class") && starts_line(tokens, i) {
+            let is_tuple = ident(tokens.get(i + 3)) == Some("NamedTuple")
+                && is(tokens.get(i + 4), &TokenKind::RParen);
+            let end = line_end(tokens, i);
+            if let (Some(class), true) = (
+                ident(tokens.get(i + 1)),
+                is(tokens.get(end + 1), &TokenKind::Indent),
+            ) {
+                let (fields, close) = class_fields(tokens, end + 1, false);
+                let mut text = String::new();
+                if is_tuple {
+                    text = of_tuple(class, &fields);
+                    tuples.insert(class.to_string(), fields);
+                } else if record && !fields.is_empty() {
+                    if renews {
+                        text = renew(class, &fields);
+                    }
+                    if ordered {
+                        let (compared, _) = class_fields(tokens, end + 1, true);
+                        let (a, b) = (row("self", &compared), row("o", &compared));
+                        for (method, sign) in [("lt", "<"), ("le", "<="), ("gt", ">"), ("ge", ">=")]
+                        {
+                            text.push_str(&format!(
+                                "    def __{method}__(self, o):\n        return {a} {sign} {b}\n"
+                            ));
+                        }
+                    }
+                }
+                if !text.is_empty() {
+                    waiting.insert(close, methods_of(&text, t.line)?);
+                }
+            }
+            (ordered, record) = (false, false);
+        }
+        // `Point = namedtuple("Point", "x y")`.
+        if ident(Some(t)) != Some("class") {
+            if let (Some((mut made, next)), Some(class)) = (named_tuple(tokens, i), ident(Some(t)))
+            {
+                if let Some(open) = made
+                    .iter()
+                    .position(|t| matches!(t.kind, TokenKind::Indent))
+                {
+                    let (fields, close) = class_fields(&made, open, false);
+                    let methods = methods_of(&of_tuple(class, &fields), t.line)?;
+                    made.splice(close..close, methods);
+                    tuples.insert(class.to_string(), fields);
+                }
+                out.extend(made);
+                i = next;
+                continue;
+            }
+            // `Point._fields`.
+            if let (Some(fields), true, Some("_fields")) = (
+                tuples.get(class_word(t)),
+                is(tokens.get(i + 1), &TokenKind::Dot),
+                ident(tokens.get(i + 2)),
+            ) {
+                out.push(tok(TokenKind::LParen, t.line));
+                for f in fields {
+                    out.push(tok(TokenKind::Str(vec![StrPart::Lit(f.clone())]), t.line));
+                    out.push(tok(TokenKind::Comma, t.line));
+                }
+                out.push(tok(TokenKind::RParen, t.line));
+                i += 3;
+                continue;
+            }
+        }
+        // `replace(p, x=1)`, `dataclasses.replace(p, x=1)`.
+        if renews
+            && ident(Some(t)) == Some("replace")
+            && is(tokens.get(i + 1), &TokenKind::LParen)
+            && ident(tokens.get(i + 2)).is_some()
+            && is(tokens.get(i + 3), &TokenKind::Comma)
+            && ident(tokens.get(i + 4)).is_some()
+            && is(tokens.get(i + 5), &TokenKind::Eq)
+        {
+            let after = i
+                .checked_sub(1)
+                .is_some_and(|k| is(tokens.get(k), &TokenKind::Dot));
+            let of_module = after && i >= 2 && ident(tokens.get(i - 2)) == Some("dataclasses");
+            if !after || of_module {
+                if of_module {
+                    out.truncate(out.len() - 2);
+                }
+                out.push(tokens[i + 2].clone());
+                out.push(tok(TokenKind::Dot, t.line));
+                out.push(name("_replace", t.line));
+                out.push(tokens[i + 1].clone());
+                i += 4;
+                continue;
+            }
+        }
+        out.push(t.clone());
+        i += 1;
+    }
+    Ok(Some(out))
+}
+
+fn class_word(t: &Token) -> &str {
+    ident(Some(t)).unwrap_or_default()
 }
 
 /// A named tuple at the start of the line at `at`, as a `@dataclass` with its fields, and
@@ -1206,7 +1551,8 @@ fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
                 }
             }
             if first && word == Some("yield") {
-                let end = line_end(&out, k);
+                // `yield x; i += 1`: the line goes on after the `;`.
+                let end = import_end(&out, k);
                 if ident(out.get(k + 1)) == Some("from") {
                     // `yield from xs`: `held += list(xs)`.
                     body.extend([

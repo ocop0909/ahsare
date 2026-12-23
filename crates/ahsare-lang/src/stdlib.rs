@@ -308,7 +308,9 @@ pub(crate) fn whole_in_width(n: i64, spec: &str) -> Option<crate::Text> {
     if !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let width = digits.iter().fold(0usize, |w, d| w * 10 + usize::from(d - b'0'));
+    let width = digits
+        .iter()
+        .fold(0usize, |w, d| w * 10 + usize::from(d - b'0'));
     let mut buf = [0u8; 20];
     let mut m = n.unsigned_abs();
     let mut at = buf.len();
@@ -1042,7 +1044,7 @@ pub(crate) fn parse_int(s: &str) -> Result<Value, LangError> {
 pub(crate) fn parse_float(s: &str) -> Result<Value, LangError> {
     let t = s.trim();
     match t.parse::<f64>() {
-        Ok(f) if f.is_finite() => Ok(Value::Float(f)),
+        Ok(f) if f.is_finite() || crate::dict::python_rules_running() => Ok(Value::Float(f)),
         _ => Err(err(format!("Cannot convert {s:?} to Float"))),
     }
 }
@@ -1104,7 +1106,9 @@ fn power_mod(base: &Value, exponent: &Value, modulus: &Value) -> Result<Value, L
             (s0, s1) = (s1, s0 - q * s1);
         }
         if r0 != 1 {
-            return Err(err("ValueError: base is not invertible for the given modulus"));
+            return Err(err(
+                "ValueError: base is not invertible for the given modulus",
+            ));
         }
         x = s0.rem_euclid(n);
     }
@@ -1520,6 +1524,10 @@ pub(crate) fn call_function_checked(
         "reversed" => {
             expect_arity(name, args, 1)?;
             match &args[0] {
+                Value::Map(_) if keys_as_list(&args[0]).is_some() => {
+                    let keys = keys_as_list(&args[0]).unwrap_or(Value::Unit);
+                    return call_function(name, &[keys]);
+                }
                 Value::List(items) => {
                     let mut out = items.items().clone();
                     out.reverse();
@@ -2249,6 +2257,22 @@ pub(crate) fn call_method(
             check_len(out.chars().count(), what)?;
             Value::Str(crate::Text::from(out))
         }
+        // `name.startswith((".", "_"))`: any of them.
+        (Value::Str(s), "starts_with" | "startswith" | "ends_with" | "endswith") if matches!(args.first(), Some(Value::List(l)) if l.is_tuple()) =>
+        {
+            arity(1)?;
+            let start = method.starts_with('s');
+            let mut found = false;
+            for part in iteration_items(args[0].clone())? {
+                let part = str_arg(what, &part)?;
+                found |= if start {
+                    s.starts_with(part)
+                } else {
+                    s.ends_with(part)
+                };
+            }
+            Value::Bool(found)
+        }
         (Value::Str(s), "starts_with" | "startswith") => {
             arity(1)?;
             reject_secrets(what, all)?;
@@ -2276,9 +2300,11 @@ pub(crate) fn call_method(
                 Value::List(items) => {
                     Value::Str(crate::Text::from(render_join(&items.values(), sep)?))
                 }
-                other if keys_as_list(other).is_some() => {
-                    let list = keys_as_list(other).unwrap_or(Value::Unit);
-                    let items = iteration_items(list)?;
+                other
+                    if crate::dict::python_rules_running()
+                        && matches!(other, Value::Str(_) | Value::Map(_)) =>
+                {
+                    let items = iteration_items(other.clone())?;
                     Value::Str(crate::Text::from(render_join(&items, sep)?))
                 }
                 other => {

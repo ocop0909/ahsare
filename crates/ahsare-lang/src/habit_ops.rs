@@ -115,8 +115,62 @@ impl Ops<'_> {
         }
     }
 
+    /// What is asked for true or false: an object by its `__bool__`, or its `__len__`.
+    fn truth(&self, e: &mut Expr) {
+        if !self.has("truth") {
+            return;
+        }
+        match e {
+            Expr::Binary {
+                op: BinOp::And | BinOp::Or,
+                left,
+                right,
+                ..
+            } => {
+                self.truth(left);
+                self.truth(right);
+            }
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr,
+                ..
+            } => self.truth(expr),
+            Expr::Var(..)
+            | Expr::FieldAccess { .. }
+            | Expr::Index { .. }
+            | Expr::MethodCall { .. } => {
+                let line = 0;
+                let inner = take(e, line);
+                *e = call("__py_o_truth", vec![inner], line);
+            }
+            Expr::Call { name, .. } if !name.starts_with("__") => {
+                let line = 0;
+                let inner = take(e, line);
+                *e = call("__py_o_truth", vec![inner], line);
+            }
+            _ => {}
+        }
+    }
+
     fn expr(&self, e: &mut Expr) {
         match e {
+            Expr::MethodCall {
+                target,
+                method,
+                args,
+                line,
+            } if self.has("contains") && method == "contains" && args.len() == 1 => {
+                let line = *line;
+                let mut all = vec![take(target, line)];
+                all.append(args);
+                *e = call("__py_o_contains", all, line);
+            }
+            Expr::Cond { cond, .. } => self.truth(cond),
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr,
+                ..
+            } => self.truth(expr),
             Expr::Binary {
                 op,
                 left,
@@ -155,7 +209,12 @@ impl Ops<'_> {
                 let (t, i) = (take(target, line), take(index, line));
                 *e = call("__py_o_getitem", vec![t, i], line);
             }
-            Expr::ListComp { iter, .. } => self.iterated(iter),
+            Expr::ListComp { iter, cond, .. } => {
+                self.iterated(iter);
+                if let Some(cond) = cond {
+                    self.truth(cond);
+                }
+            }
             Expr::Call { name, args, line } => {
                 let line = *line;
                 match (name.as_str(), args.as_mut_slice()) {
@@ -165,6 +224,8 @@ impl Ops<'_> {
                         *name = "__py_o_floordiv".into()
                     }
                     ("len", [_]) if self.has("len") => *name = "__py_o_len".into(),
+                    ("bool", [_]) if self.has("truth") => *name = "__py_o_truth".into(),
+                    (crate::stdlib::UNPACK_FN, [first, ..]) => self.iterated(first),
                     (
                         "list" | "tuple" | "set" | "sum" | "enumerate" | "any" | "all" | "sorted"
                         | "min" | "max" | "zip" | "reversed" | "iter" | "__py_list" | "__py_unique",
@@ -209,12 +270,17 @@ impl Ops<'_> {
                     self.iterated(iter);
                     self.stmts(body);
                 }
-                Stmt::While { body, .. } => self.stmts(body),
+                Stmt::While { cond, body, .. } => {
+                    self.truth(cond);
+                    self.stmts(body);
+                }
                 Stmt::If {
+                    cond,
                     then_body,
                     else_body,
                     ..
                 } => {
+                    self.truth(cond);
                     self.stmts(then_body);
                     self.stmts(else_body);
                 }
@@ -364,6 +430,8 @@ fn place(e: &Expr) -> bool {
 
 /// The pass. Runs after the classes became models, before Python's rules are applied.
 pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), LangError> {
+    attributes(program, classes);
+    setters(program, classes)?;
     members(program, classes);
     let uses = crate::pylib::uses();
     let there = |m: &str| classes.methods.contains_key(m);
@@ -390,6 +458,13 @@ pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), 
         if there(method) {
             has.insert(name);
         }
+    }
+    if there("__bool__") || there("__len__") {
+        has.insert("truth");
+    }
+    // A method of the program's own called `contains` is no question of `in`.
+    if there("__contains__") && !there("contains") {
+        has.insert("contains");
     }
     if active.is_empty() && has.is_empty() {
         return Ok(());
@@ -450,6 +525,24 @@ pub(crate) fn operators(program: &mut Program, classes: &Classes) -> Result<(), 
             text,
             "fn __py_o_len(a):\n{}    return len(a)\n",
             cases(classes, "__len__", "a", "a", 0)
+        );
+    }
+    if ops.has("truth") {
+        let mut asked = cases(classes, "__bool__", "a", "a", 0);
+        for m in classes.methods.get("__len__").into_iter().flatten() {
+            let _ = writeln!(
+                asked,
+                "    if type(a) == \"{}\":\n        return {}(a) != 0",
+                m.class, m.function
+            );
+        }
+        let _ = write!(text, "fn __py_o_truth(a):\n{asked}    return bool(a)\n");
+    }
+    if ops.has("contains") {
+        let _ = write!(
+            text,
+            "fn __py_o_contains(a, b):\n{}    return a.contains(b)\n",
+            cases(classes, "__contains__", "a", "a, b", 1)
         );
     }
     if ops.has("getitem") {
@@ -561,6 +654,16 @@ pub(crate) fn type_names(program: &mut Program, classes: &Classes) {
     let is_type =
         |e: &Expr| matches!(e, Expr::Call { name, args, .. } if name == "type" && args.len() == 1);
     let change = |e: &mut Expr| match e {
+        // `x.__class__` is `type(x)`.
+        Expr::FieldAccess {
+            target,
+            field,
+            line,
+        } if field == "__class__" => {
+            let line = *line;
+            let x = take(target, line);
+            *e = call("type", vec![x], line);
+        }
         Expr::FieldAccess {
             target,
             field,
@@ -714,6 +817,196 @@ fn gives_paths(e: &Expr) -> bool {
     }
 }
 
+/// `hasattr(x, "name")`, `getattr(x, "name", other)`: the fields of an object, the names of
+/// what `parse_args` gives, and the methods the classes declare.
+fn attributes(program: &mut Program, classes: &Classes) {
+    if program
+        .functions
+        .iter()
+        .any(|f| f.name == "getattr" || f.name == "hasattr")
+    {
+        return;
+    }
+    let methods = |line: usize| {
+        let all = classes.methods.keys().chain(&classes.properties);
+        Expr::ListLit(all.map(|m| Expr::StrLit(m.clone(), line)).collect(), line)
+    };
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        let Expr::Call { name, args, line } = e else {
+            return;
+        };
+        let line = *line;
+        let has = name == "hasattr" && args.len() == 2;
+        if !has && !(name == "getattr" && matches!(args.len(), 2 | 3)) {
+            return;
+        }
+        let word = match &args[1] {
+            Expr::StrLit(s, _) => Some(s.clone()),
+            _ => None,
+        };
+        if let (Some(field), 2, false) = (&word, args.len(), has) {
+            *e = Expr::FieldAccess {
+                target: Box::new(take(&mut args[0], line)),
+                field: field.clone(),
+                line,
+            };
+            return;
+        }
+        let mut given = std::mem::take(args);
+        let owners = word
+            .as_ref()
+            .filter(|_| has)
+            .and_then(|w| classes.methods.get(w));
+        // A method is an attribute of every class that has it.
+        let of_class: Vec<Expr> = owners
+            .into_iter()
+            .flatten()
+            .map(|m| Expr::Binary {
+                op: BinOp::Eq,
+                left: Box::new(call("type", vec![given[0].clone()], line)),
+                right: Box::new(Expr::StrLit(m.class.clone(), line)),
+                line,
+            })
+            .collect();
+        given.push(if of_class.is_empty() {
+            methods(line)
+        } else {
+            Expr::ListLit(Vec::new(), line)
+        });
+        let asked = crate::habit_calls::library_call(name, given, line);
+        *e = of_class
+            .into_iter()
+            .rev()
+            .fold(asked, |rest, one| Expr::Binary {
+                op: BinOp::Or,
+                left: Box::new(one),
+                right: Box::new(rest),
+                line,
+            });
+    });
+}
+
+/// `f(x)` where the value `f` is an object with a `__call__`.
+pub(crate) fn value_calls(program: &mut Program, classes: &Classes) {
+    let Some(all) = classes.methods.get("__call__") else {
+        return;
+    };
+    for f in &mut program.functions {
+        let Some(n) = f
+            .name
+            .strip_prefix("__py_call")
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if f.params.len() != n + 1 {
+            continue;
+        }
+        let args: Vec<Expr> = f
+            .params
+            .iter()
+            .map(|p| Expr::Var(p.name.clone(), 0))
+            .collect();
+        for m in all.iter().filter(|m| m.sig.params.len() >= n) {
+            // The defaults of what the call leaves out.
+            let rest: Option<Vec<Expr>> = (n..m.sig.params.len())
+                .map(|k| m.sig.defaults.get(k).cloned().flatten())
+                .collect();
+            let Some(rest) = rest else {
+                continue;
+            };
+            let mut given = args.clone();
+            given.extend(rest);
+            // In front of the error the function ends with.
+            let end = f.body.len().saturating_sub(1);
+            f.body.insert(
+                end,
+                Stmt::If {
+                    cond: Expr::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(call("type", vec![args[0].clone()], 0)),
+                        right: Box::new(Expr::StrLit(m.class.clone(), 0)),
+                        line: 0,
+                    },
+                    then_body: vec![Stmt::Return {
+                        value: Some(call(&m.function, given, 0)),
+                        line: 0,
+                    }],
+                    else_body: Vec::new(),
+                    line: 0,
+                },
+            );
+        }
+    }
+}
+
+/// `b.x = v` where a class has an `@x.setter`.
+fn setters(program: &mut Program, classes: &Classes) -> Result<(), LangError> {
+    let named: Vec<&String> = classes
+        .methods
+        .keys()
+        .filter(|m| m.starts_with("__set_"))
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    // The store goes through a function: there a value may be of any class, while where it is
+    // written the checker knows the class and would refuse the plain store it never reaches.
+    let mut text = String::new();
+    for setter in &named {
+        let field = setter.trim_start_matches("__set_");
+        let _ = writeln!(text, "fn __py_store_{field}(o, v):");
+        for (k, m) in classes.methods[*setter].iter().enumerate() {
+            let _ = writeln!(
+                text,
+                "    {} type(o) == \"{}\":\n        {}(o, v)",
+                if k == 0 { "if" } else { "elif" },
+                m.class,
+                m.function
+            );
+        }
+        let _ = writeln!(text, "    else:\n        o.{field} = v");
+    }
+    crate::desugar::walk_program_stmts(program, &mut |s| {
+        let Stmt::FieldAssign {
+            target,
+            field,
+            op,
+            value,
+            line,
+        } = s
+        else {
+            return;
+        };
+        if !classes.methods.contains_key(&format!("__set_{field}")) {
+            return;
+        }
+        let line = *line;
+        let given = match op {
+            None => value.clone(),
+            Some(o) => Expr::Binary {
+                op: o.bin_op(),
+                left: Box::new(Expr::FieldAccess {
+                    target: Box::new(target.clone()),
+                    field: field.clone(),
+                    line,
+                }),
+                right: Box::new(value.clone()),
+                line,
+            },
+        };
+        *s = Stmt::Expr {
+            expr: call(
+                &format!("__py_store_{field}"),
+                vec![target.clone(), given],
+                line,
+            ),
+            line,
+        };
+    });
+    add(program, &text)
+}
+
 /// `@property`, `Name.make(..)` of a `@staticmethod` or `@classmethod`, `Name.LIMIT`; the
 /// methods and the fields of paths and dates.
 fn members(program: &mut Program, classes: &Classes) {
@@ -723,6 +1016,7 @@ fn members(program: &mut Program, classes: &Classes) {
         && classes.statics.is_empty()
         && classes.constants.is_empty()
         && classes.enums.is_empty()
+        && classes.parents.is_empty()
         && !library
     {
         return;
@@ -859,6 +1153,12 @@ fn members(program: &mut Program, classes: &Classes) {
                 });
                 if let Some(member) = named {
                     *e = member.clone();
+                    return;
+                }
+            }
+            if let (Expr::Var(n, _), "__name__") = (&**target, field.as_str()) {
+                if classes.parents.contains_key(n.as_str()) {
+                    *e = Expr::StrLit(n.clone(), line);
                     return;
                 }
             }

@@ -1,0 +1,98 @@
+name: Dev
+
+# Work in progress on a `lang/` branch: what a developer would run before asking for a
+# merge. The log holds the compiler's messages, the failing tests and what differs from
+# CPython; the built command line and the formatter's changes are kept for a day.
+on:
+  push:
+    branches: [ 'lang/**' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The compiler's first word, in a minute or two.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Browser build
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build -p ahsare-web --release --target wasm32-unknown-unknown
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ '-p ahsare-lang', '-p ahsare-cli', '--workspace --exclude ahsare-lang --exclude ahsare-cli' ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --release ${{ matrix.part }} --all-targets
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p ahsare-cli
+      - name: Formatter's changes
+        if: always()
+        run: |
+          mkdir -p out
+          cargo fmt --all || true
+          git diff > out/fmt.patch
+          git checkout -q .
+          cp target/release/ahsare out/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dev
+          path: out/
+          retention-days: 1
+      - name: Against CPython
+        run: |
+          A=target/release/ahsare
+          python3 --version
+          (python3 bench/idioms/run.py $A > idioms.txt) &
+          (python3 bench/everyday/run.py $A > everyday.txt) &
+          (python3 bench/habits/run.py $A > habits.txt) &
+          wait
+          (python3 bench/everyday/kinds_fuzz.py $A 200 > kinds.txt) &
+          (python3 bench/everyday/alias_fuzz.py $A 300 > alias.txt) &
+          (python3 bench/everyday/resume_fuzz.py $A 200 > resume.txt) &
+          wait
+          cat idioms.txt; tail -8 everyday.txt; tail -4 habits.txt; tail -n 4 kinds.txt; tail -n 4 alias.txt; tail -n 4 resume.txt

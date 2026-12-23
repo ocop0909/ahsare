@@ -23,7 +23,7 @@ def __pl_os_path_split(p):
     tail = p[i:]
     if head != "" and head != "/" * len(head):
         head = head.rstrip("/")
-    return [head, tail]
+    return tuple([head, tail])
 
 def __pl_os_path_basename(p):
     return p[p.rfind("/") + 1:]
@@ -35,13 +35,13 @@ def __pl_os_path_splitext(p):
     base = p.rfind("/") + 1
     dot = p.rfind(".")
     if dot <= base:
-        return [p, ""]
+        return tuple([p, ""])
     i = base
     while i < dot:
         if p[i] != ".":
-            return [p[:dot], p[dot:]]
+            return tuple([p[:dot], p[dot:]])
         i += 1
-    return [p, ""]
+    return tuple([p, ""])
 
 def __pl_os_path_exists(p):
     return __py_sys("exists", [p])
@@ -125,7 +125,7 @@ def __pl_os_walk(top, topdown=True):
             continue
         two = __py_sys("split_dir", [here])
         dirs = sorted(two[0])
-        out.append([here, dirs, sorted(two[1])])
+        out.append(tuple([here, dirs, sorted(two[1])]))
         i = len(dirs) - 1
         while i >= 0:
             next_one = __pl_os_path_join(here, dirs[i])
@@ -809,7 +809,7 @@ def __pl_itertools_combinations(iterable, r):
         return out
     at = [i for i in range(r)]
     while True:
-        out.append([pool[i] for i in at])
+        out.append(tuple([pool[i] for i in at]))
         i = r - 1
         while i >= 0 and at[i] == i + n - r:
             i -= 1
@@ -829,7 +829,7 @@ def __pl_itertools_combinations_with_replacement(iterable, r):
         return out
     at = [0 for i in range(r)]
     while True:
-        out.append([pool[i] for i in at])
+        out.append(tuple([pool[i] for i in at]))
         i = r - 1
         while i >= 0 and at[i] == n - 1:
             i -= 1
@@ -854,7 +854,7 @@ def __pl_itertools_permutations(iterable, r=None):
 
 def __pl_itertools_permute(pool, k, taken, used, out):
     if len(taken) == k:
-        out.append([x for x in taken])
+        out.append(tuple([x for x in taken]))
         return None
     i = 0
     while i < len(pool):
@@ -879,7 +879,7 @@ def __pl_itertools_product(*parts, repeat=1):
             for x in pool:
                 longer.append(have + [x])
         out = longer
-    return out
+    return [tuple(have) for have in out]
 
 def __pl_itertools_accumulate(iterable, func=None, initial=None):
     out = []
@@ -912,12 +912,12 @@ def __pl_itertools_groupby(iterable, key=None):
         if first:
             first = False
         elif k != last:
-            out.append([last, group])
+            out.append(tuple([last, group]))
             group = []
         last = k
         group.append(x)
     if not first:
-        out.append([last, group])
+        out.append(tuple([last, group]))
     return out
 
 def __pl_itertools_islice(iterable, start, stop=(), step=1):
@@ -943,7 +943,7 @@ def __pl_itertools_zip_longest(*parts, fillvalue=None):
             n = len(l)
     i = 0
     while i < n:
-        out.append([l[i] if i < len(l) else fillvalue for l in lists])
+        out.append(tuple([l[i] if i < len(l) else fillvalue for l in lists]))
         i += 1
     return out
 
@@ -973,11 +973,11 @@ def __pl_itertools_repeat(object, times):
 
 def __pl_itertools_pairwise(iterable):
     items = list(iterable)
-    return [[items[i], items[i + 1]] for i in range(len(items) - 1)]
+    return [tuple([items[i], items[i + 1]]) for i in range(len(items) - 1)]
 
 def __pl_itertools_batched(iterable, n):
     items = list(iterable)
-    return [items[i:i + n] for i in range(0, len(items), n)]
+    return [tuple(items[i:i + n]) for i in range(0, len(items), n)]
 
 def __pl_functools_reduce(function, iterable, initial=()):
     started = initial != ()
@@ -2165,6 +2165,150 @@ def __pl_operator_neg(a):
 
 def __pl_functools_partial(func, *args):
     return lambda *more: func(*args, *more)
+
+#: logging
+def __plc_logging_DEBUG():
+    return 10
+
+def __plc_logging_INFO():
+    return 20
+
+def __plc_logging_WARNING():
+    return 30
+
+def __plc_logging_ERROR():
+    return 40
+
+def __plc_logging_CRITICAL():
+    return 50
+
+def __pl_logging_number(level):
+    names = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "WARN": 30, "ERROR": 40, "CRITICAL": 50, "FATAL": 50}
+    if level in names:
+        return names[level]
+    return level
+
+def __pl_logging_set(field, value):
+    __py_lib("keep", ["#logging." + field, {"value": value}])
+
+def __pl_logging_get(field, default):
+    key = "#logging." + field
+    v = __py_lib("kept_or", [key, "value"])
+    if v == key:
+        return default
+    return v
+
+def __pl_logging_basicConfig(level=None, format=None, datefmt=None, stream=None, filename=None, filemode="a", handlers=None, force=False, style="%", encoding=None):
+    if level is not None:
+        __pl_logging_set("level", __pl_logging_number(level))
+    if format is not None:
+        __pl_logging_set("format", format)
+    if datefmt is not None:
+        __pl_logging_set("datefmt", datefmt)
+    if stream is not None:
+        __pl_logging_set("stream", stream)
+    if filename is not None:
+        if filemode == "w":
+            __py_sys("write", [str(filename), ""])
+        __pl_logging_set("file", str(filename))
+
+def __pl_logging_line(name, word, message):
+    form = __pl_logging_get("format", "%(levelname)s:%(name)s:%(message)s")
+    out = ""
+    i = 0
+    while i < len(form):
+        if form[i:i + 2] != "%(":
+            out = out + form[i]
+            i += 1
+            continue
+        end = form.find(")", i)
+        field = form[i + 2:end]
+        j = end + 1
+        while j < len(form) and not form[j].isalpha():
+            j += 1
+        spec = form[end + 1:j + 1]
+        value = ""
+        if field == "message":
+            value = message
+        elif field == "levelname":
+            value = word
+        elif field == "name":
+            value = name
+        elif field == "asctime":
+            shape = __pl_logging_get("datefmt", "")
+            now = __pl_datetime_datetime_now()
+            if shape == "":
+                value = __pl_dt_strftime(now, "%Y-%m-%d %H:%M:%S") + ",000"
+            else:
+                value = __pl_dt_strftime(now, shape)
+        else:
+            raise ValueError("logging: the field %(" + field + ")s of a format is not known here: asctime, levelname, name and message are")
+        out = out + __py_lib("percent", ["%" + spec, tuple([value])])
+        i = j + 1
+    return out
+
+def __pl_logging_write(name, own, level, word, msg, args):
+    least = own
+    if least == 0:
+        least = __pl_logging_get("level", 30)
+    if level < least:
+        return
+    message = str(msg)
+    if len(args) > 0:
+        message = __py_lib("percent", [message, tuple(args)])
+    line = __pl_logging_line(name, word, message)
+    path = __pl_logging_get("file", "")
+    if path != "":
+        with open(path, "a") as f:
+            f.write(line + "\n")
+    elif __pl_logging_get("stream", 2) == 1:
+        print(line)
+    else:
+        __py_err(line + "\n")
+
+def __pl_logging_debug(msg, *args, exc_info=None, extra=None):
+    __pl_logging_write("root", 0, 10, "DEBUG", msg, args)
+
+def __pl_logging_info(msg, *args, exc_info=None, extra=None):
+    __pl_logging_write("root", 0, 20, "INFO", msg, args)
+
+def __pl_logging_warning(msg, *args, exc_info=None, extra=None):
+    __pl_logging_write("root", 0, 30, "WARNING", msg, args)
+
+def __pl_logging_error(msg, *args, exc_info=None, extra=None):
+    __pl_logging_write("root", 0, 40, "ERROR", msg, args)
+
+def __pl_logging_exception(msg, *args):
+    __pl_logging_write("root", 0, 40, "ERROR", msg, args)
+
+def __pl_logging_critical(msg, *args, exc_info=None, extra=None):
+    __pl_logging_write("root", 0, 50, "CRITICAL", msg, args)
+
+def __pl_logging_getLogger(name=None):
+    if name is None:
+        return __pl_logging_Logger("root")
+    return __pl_logging_Logger(name)
+
+class __pl_logging_Logger:
+    def __init__(self, name):
+        self.name = name
+        self.level = 0
+    def setLevel(self, level):
+        self.level = __pl_logging_number(level)
+        if self.name == "root":
+            __pl_logging_set("level", self.level)
+    def debug(self, msg, *args, exc_info=None, extra=None):
+        __pl_logging_write(self.name, self.level, 10, "DEBUG", msg, args)
+    def info(self, msg, *args, exc_info=None, extra=None):
+        __pl_logging_write(self.name, self.level, 20, "INFO", msg, args)
+    def warning(self, msg, *args, exc_info=None, extra=None):
+        __pl_logging_write(self.name, self.level, 30, "WARNING", msg, args)
+    def error(self, msg, *args, exc_info=None, extra=None):
+        __pl_logging_write(self.name, self.level, 40, "ERROR", msg, args)
+    def exception(self, msg, *args):
+        __pl_logging_write(self.name, self.level, 40, "ERROR", msg, args)
+    def critical(self, msg, *args, exc_info=None, extra=None):
+        __pl_logging_write(self.name, self.level, 50, "CRITICAL", msg, args)
 
 #: collections
 def __pl_collections_OrderedDict(pairs=None):

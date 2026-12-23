@@ -95,3 +95,84 @@ fn a_tuple_key_needs_no_brackets() {
         ["x! {(1, 2): 'x!', (3, 'a'): 'y'} True", "{(3, 'a'): 'y'}"]
     );
 }
+
+#[test]
+fn a_class_attribute_is_one_for_the_class() {
+    assert_eq!(
+        py("class Job:\n    made = 0\n    log = []\n    limit = 3\n    def __init__(self, n):\n        self.n = n\n        Job.made += 1\n        self.log.append(n)\na = Job(5)\nb = Job(6)\nprint(Job.made, a.made, Job.log, b.log is a.log, Job.limit, Job.__name__, issubclass(Job, Job))\n"),
+        ["2 2 [5, 6] True 3 Job True"]
+    );
+    assert_eq!(
+        py("class Box:\n    @property\n    def x(self):\n        return self._x\n    @x.setter\n    def x(self, v):\n        self._x = v * 2\nb = Box()\nb.x = 4\nb.x += 1\nprint(b.x, b._x)\n"),
+        ["18 18"]
+    );
+}
+
+#[test]
+fn parts_of_a_value_get_their_names() {
+    assert_eq!(
+        py("a, *b = [1, 2, 3]\n*c, d = 'xyz'\n(e, f), g = (1, 2), 3\nprint(a, b, c, d, e, f, g)\nfor i, (x, y) in enumerate([(1, 2), (3, 4)]):\n    print(i, x + y)\nprint([k + v for i, (k, v) in enumerate([(1, 2), (3, 4)]) if v > 2])\ntry:\n    p, q = 1, 2\n    r, *s = []\nexcept ValueError as err:\n    print(err)\n"),
+        [
+            "1 [2, 3] ['x', 'y'] z 1 2 3",
+            "0 3",
+            "1 7",
+            "[7]",
+            "not enough values to unpack (expected at least 1, got 0)"
+        ]
+    );
+    assert_eq!(
+        py("if (n := len('abc')) > 2:\n    print(n)\nrows = [3, 0, 4]\nwhile (r := rows.pop()):\n    print(r)\nif m := 'text':\n    print(m)\nprint([y for v in range(5) if (y := v * 2) > 4])\n"),
+        ["3", "4", "text", "[6, 8]"]
+    );
+}
+
+#[test]
+fn a_match_takes_values_apart() {
+    assert_eq!(
+        py("from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\n    y: int\ndef say(v):\n    match v:\n        case 0 | 1:\n            return 'low'\n        case int(n) if n > 5:\n            return f'big {n}'\n        case ['go', where]:\n            return where\n        case [first, *rest]:\n            return (first, rest)\n        case {'type': 'a', 'v': w}:\n            return w\n        case P(x=0, y=y):\n            return y\n        case P(a, b):\n            return a + b\n        case None:\n            return 'none'\n        case str():\n            return 'text'\n    return 'other'\nfor v in [1, 9, ['go', 'up'], [1, 2, 3], {'type': 'a', 'v': 7}, P(0, 4), P(2, 3), None, 'z', 3, []]:\n    print(say(v), end=' ')\nprint()\n"),
+        ["low big 9 up (1, [2, 3]) 7 4 5 none text other other "]
+    );
+}
+
+#[test]
+fn a_class_answers_python_s_questions() {
+    assert_eq!(
+        py("class Bag:\n    def __init__(self, *xs):\n        self.xs = list(xs)\n    def __len__(self):\n        return len(self.xs)\n    def __contains__(self, x):\n        return x in self.xs\n    def __call__(self, k):\n        return k * 2\nclass Ok:\n    def __init__(self, v):\n        self.v = v\n    def __bool__(self):\n        return self.v > 0\na, b = Bag(1, 2), Bag()\nprint(2 in a, 3 in a, 3 not in a, 'x' in 'xy', a(4))\nif b:\n    print('wrong')\nif not b and a:\n    print('empty')\nprint(bool(Ok(0)), bool(Ok(1)), 'y' if Ok(0) else 'n', [o.v for o in [Ok(0), Ok(5)] if o], bool([]), bool('a'))\n"),
+        ["True False True True 8", "empty", "False True n [5] False True"]
+    );
+}
+
+#[test]
+fn records_have_an_order_and_named_tuples_are_tuples() {
+    assert_eq!(
+        py("from dataclasses import dataclass, field, replace\n@dataclass(order=True)\nclass P:\n    x: int\n    y: int = 0\n    t: list = field(default_factory=list, compare=False)\np = P(1)\nprint(P(1) < P(2), P(1, 5) >= P(1, 6), replace(p, x=5), p, sorted([P(2), P(1)])[0].x, 'aXa'.replace('X', 'b'))\n"),
+        ["True False P(x=5, y=0, t=[]) P(x=1, y=0, t=[]) 1 aba"]
+    );
+    assert_eq!(
+        py("from collections import namedtuple\nfrom typing import NamedTuple\nPt = namedtuple('Pt', 'x y')\nclass T(NamedTuple):\n    a: int\n    b: str = 'z'\np = Pt(1, y=2)\nt = T(1)\nx, y = p\nprint(p, p[0], p[-1], x + y, Pt._fields, p._replace(x=7), p._asdict(), list(t), tuple(t), len(t), t[1], T._fields)\nfor a, b in [Pt(1, 2), Pt(3, 4)]:\n    print(a * b)\n"),
+        [
+            "Pt(x=1, y=2) 1 2 3 ('x', 'y') Pt(x=7, y=2) {'x': 1, 'y': 2} [1, 'z'] (1, 'z') 2 z ('a', 'b')",
+            "2",
+            "12"
+        ]
+    );
+}
+
+#[test]
+fn ahsare_s_words_are_names_in_python() {
+    assert_eq!(
+        py("def deco(fn):\n    def w(*a, **k):\n        return '<' + fn(*a, **k) + '>'\n    return w\n@deco\ndef hi(n='q'):\n    return n\nvar = 1\nlet = [2]\nsecret = 'k'\nsync = var + let[0]\nve = {'yaz': 3}\nyaz = ve['yaz']\nclass A:\n    def f(self): ...\nprint(hi(), hi('z'), hi(n='k'), var, let, secret, sync, yaz, f'{var}{secret}', A().f(), 'a.b.c'.find('.', 2), 'abc'.find('a', 1), 'abcabc'.find('c', -4, -1))\n"),
+        ["<q> <z> <k> 1 [2] k 3 3 1k None 3 -1 2"]
+    );
+}
+
+#[test]
+fn attributes_are_asked_by_name() {
+    assert_eq!(
+        py("from abc import ABC, abstractmethod\nclass Sh(ABC):\n    @abstractmethod\n    def area(self): ...\nclass Sq(Sh):\n    def __init__(self):\n        self.n = 3\n    def area(self):\n        return self.n * self.n\ns = Sq()\nkey = 'n'\nprint(s.area(), hasattr(s, 'n'), hasattr(s, 'zz'), hasattr(s, 'area'), getattr(s, 'zz', 5), getattr(s, 'n'), getattr(s, key), s.__class__.__name__, 'abcabc'.find('b', 2))\ntry:\n    getattr(s, 'q' + key)\nexcept AttributeError as e:\n    print(e)\n"),
+        [
+            "9 True False True 5 3 3 Sq 4",
+            "'Sq' object has no attribute 'qn'"
+        ]
+    );
+}

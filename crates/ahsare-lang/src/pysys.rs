@@ -311,8 +311,11 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             KEPT.with(|k| {
                 let mut k = k.borrow_mut();
                 k.retain(|(m, _)| *m != message);
+                // The settings of `logging` stay for the whole run.
                 if k.len() >= 64 {
-                    k.remove(0);
+                    if let Some(at) = k.iter().position(|(m, _)| !m.starts_with("#logging.")) {
+                        k.remove(at);
+                    }
                 }
                 k.push((message, at(args, 1).clone()));
             });
@@ -338,6 +341,40 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
                 ))),
             }
         }
+        // `hasattr(x, name)`, `getattr(x, name)`, `getattr(x, name, other)`; the last argument
+        // holds the names of methods, which are no values here.
+        "hasattr" | "getattr" => {
+            let name = text(args, 1, op)?.to_string();
+            let found = match at(args, 0) {
+                Value::Model(r) => r.get(&name).cloned(),
+                Value::Map(m) => m.get(name.as_str()).cloned(),
+                other => {
+                    return Err(err(format!(
+                        "`{op}` reads the objects of the program's own classes, found {}",
+                        crate::stdlib::type_name(other)
+                    )))
+                }
+            };
+            let method = items(at(args, args.len() - 1))
+                .iter()
+                .any(|m| matches!(m, Value::Str(s) if s.as_str() == name.as_str()));
+            match found {
+                Some(_) if op == "hasattr" => Ok(Value::Bool(true)),
+                Some(v) => Ok(v),
+                None if method => Err(err(format!(
+                    "`{op}` with the name of a method, `{name}`, is not there: call the method by its name"
+                ))),
+                None if op == "hasattr" => Ok(Value::Bool(false)),
+                None if args.len() == 4 => Ok(args[2].clone()),
+                None => Err(err(format!(
+                    "AttributeError: '{}' object has no attribute '{name}'",
+                    match at(args, 0) {
+                        Value::Model(r) => r.name(),
+                        _ => "Namespace",
+                    }
+                ))),
+            }
+        }
         // `order("Item", ["name", "price"])`: the fields of a class as it declares them.
         "order" => {
             let names = items(at(args, 1))
@@ -351,6 +388,28 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             crate::value::tell_apart(&class, at(args, 2));
             ORDERS.with(|o| o.borrow_mut().insert(class, names));
             Ok(Value::Unit)
+        }
+        // `e.args`: what the error was raised with.
+        "args_of" => {
+            let message = text(args, 0, "args")?.to_string();
+            let kept = KEPT.with(|k| {
+                k.borrow()
+                    .iter()
+                    .rev()
+                    .find(|(m, _)| m.ends_with(&format!(": {message}")) || *m == message)
+                    .and_then(|(_, v)| match v {
+                        Value::Map(m) => m.get("args").cloned(),
+                        _ => None,
+                    })
+            });
+            Ok(kept.unwrap_or_else(|| {
+                let all = if message.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![string(&message)]
+                };
+                Value::List(crate::value::List::new(all).into_tuple(true))
+            }))
         }
         // A whole number that is the same for equal values; a number is its own.
         "hash" => Ok(Value::Int(match at(args, 0) {

@@ -181,3 +181,178 @@ fn __py_step(xs, a, b, s):
     if kind == "tuple":
         return __py_tuple(out)
     return out
+
+fn __py_spaced(xs):
+    return " ".join([__py_str(x) for x in xs])
+
+fn __py_raised_many(kind, all):
+    text = kind + ": " + __py_str(all)
+    __py_lib("keep", [text, {"args": all}])
+    return text
+
+fn __py_split(s, sep, n):
+    if n < 0:
+        if sep == ():
+            return s.split()
+        return s.split(sep)
+    out = []
+    rest = s
+    if sep == ():
+        rest = __py_lstrip(rest, ())
+        while len(out) < n and rest != "":
+            i = 0
+            while i < len(rest) and not " \t\n\r".contains(rest[i]):
+                i += 1
+            if i == len(rest):
+                break
+            out.push(rest.slice(0, i))
+            rest = __py_lstrip(rest.slice(i, len(rest)), ())
+        if rest != "":
+            out.push(__py_rstrip(rest, ()) if len(out) < n else rest)
+        return out
+    while len(out) < n:
+        i = rest.find(sep)
+        if i < 0:
+            break
+        out.push(rest.slice(0, i))
+        rest = rest.slice(i + len(sep), len(rest))
+    out.push(rest)
+    return out
+
+fn __py_splitlines_kept(s):
+    out = []
+    line = ""
+    for c in s.chars:
+        line += c
+        if c == "\n":
+            out.push(line)
+            line = ""
+    if line != "":
+        out.push(line)
+    return out
+
+fn __py_index(xs, v):
+    i = xs.index(v) if type(xs) != "String" else xs.find(v)
+    if i < 0:
+        if type(xs) == "String":
+            raise "ValueError: substring not found"
+        raise "ValueError: " + __py_repr(v) + " is not in " + __py_what(xs)
+    return i
+
+fn __py_rindex(s, v):
+    i = __py_rfind(s, v)
+    if i < 0:
+        raise "ValueError: substring not found"
+    return i
+
+fn __py_isidentifier(s):
+    if s == "" or "0123456789".contains(s[0]):
+        return false
+    for c in s.chars:
+        if c != "_" and c.lower() == c.upper() and not "0123456789".contains(c):
+            return false
+    return true
+
+fn __py_istitle(s):
+    return s == __py_title(s) and s.lower() != s.upper()
+
+fn __py_sum_from(xs, start):
+    t = start
+    for x in xs:
+        t = t + x
+    return t
+
+fn __py_parts(v, n, more):
+    xs = v if type(v) == "List" else __py_list(v)
+    if len(xs) < n:
+        raise "ValueError: not enough values to unpack (expected " + ("at least " if more else "") + str(n) + ", got " + str(len(xs)) + ")"
+    if len(xs) > n and not more:
+        raise "ValueError: too many values to unpack (expected " + str(n) + ")"
+    if __py_what(xs) == "tuple":
+        return [x for x in xs]
+    return xs
+
+fn __py_del_step(xs, a, b, s):
+    n = len(xs)
+    gone = {}
+    for i in __py_step([i for i in 0..n], a, b, s):
+        gone[i] = true
+    __py_fill(xs, [xs[i] for i in 0..n if not (i in gone)])
+
+fn __py_replace_n(s, a, b, n):
+    if n < 0:
+        return s.replace(a, b)
+    return b.join(__py_split(s, a, n))
+
+fn __py_maketrans(a, b):
+    m = {}
+    i = 0
+    for c in a.chars:
+        m[__py_ord(c)] = b[i]
+        i += 1
+    return m
+
+fn __py_translate(s, table):
+    out = []
+    for c in s.chars:
+        k = __py_ord(c)
+        if k in table:
+            v = table[k]
+            if v != ():
+                out.push(__py_chr(v) if type(v) == "Int" else v)
+        else:
+            out.push(c)
+    return "".join(out)
+
+fn __py_popitem(m):
+    keys = m.keys
+    if len(keys) == 0:
+        raise "KeyError: 'popitem(): dictionary is empty'"
+    k = keys[len(keys) - 1]
+    v = m[k]
+    m.remove(k)
+    return __py_tuple([k, v])
+
+fn __py_fromkeys(keys, v):
+    m = {}
+    for k in keys:
+        m[k] = v
+    return m
+
+fn __py_bit_length(n):
+    v = n if n >= 0 else -n
+    k = 0
+    while v > 0:
+        v = v / 2
+        k += 1
+    return k
+
+fn __py_writelines(f, lines) uses FS:
+    for l in lines:
+        __py_fwrite(f, l)
+
+fn __py_raised(kind, message):
+    if __py_what(message) == "tuple":
+        return __py_raised_many(kind, message)
+    return kind + ": " + __py_str(message)
+
+fn __py_find_from(s, part, start, end):
+    n = len(s)
+    a = start
+    if a < 0:
+        a = a + n
+        if a < 0:
+            a = 0
+    b = n
+    if type(end) != "Unit":
+        b = end
+        if b < 0:
+            b = b + n
+        if b > n:
+            b = n
+    if a > b:
+        return -1
+    i = s.slice(a, b).find(part)
+    if i < 0:
+        return -1
+    return i + a

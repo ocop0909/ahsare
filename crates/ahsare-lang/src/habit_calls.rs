@@ -48,6 +48,8 @@ pub(crate) const UNIQUE_FN: &str = "__py_unique";
 const RANGE_FN: &str = "__py_range";
 const ENUMERATE_FN: &str = "__py_enumerate";
 const LIST_FN: &str = "__py_list";
+/// `__py_spaced([a, b])`: the values as `print` shows them, once all of them are there.
+pub(crate) const SPACED: &str = "__py_spaced";
 const COPY_FN: &str = "__py_copy";
 const UPDATE_FN: &str = "__py_update";
 const RFIND_FN: &str = "__py_rfind";
@@ -273,6 +275,16 @@ fn __py_counter_elements(c):
             i += 1
     return out
 
+fn __py_op_error(t):
+    names = {"Int": "int", "Float": "float", "String": "str", "Bool": "bool", "List": "list", "Map": "dict", "Unit": "NoneType"}
+    parts = t.split("`")
+    two = parts[2].slice(4, len(parts[2])).split(" and ")
+    a = names[two[0]] if two[0] in names else two[0]
+    b = names[two[1]] if two[1] in names else two[1]
+    if parts[1] == "+" and a == "str":
+        return "can only concatenate str (not \"" + b + "\") to str"
+    return "unsupported operand type(s) for " + parts[1] + ": '" + a + "' and '" + b + "'"
+
 fn __py_raised(kind, message):
     return kind + ": " + str(message)
 
@@ -385,6 +397,10 @@ fn __py_message(err, table):
         return "could not convert string to float: '" + t[16..t.len - 10] + "'"
     if t == "Division by zero":
         return "division by zero"
+    if t.starts_with("Cannot access field `") and t.contains("` on "):
+        return "'" + ("NoneType" if t.ends_with("on Unit") else t.split("` on ")[1]) + "' object has no attribute '" + t.split("`")[1] + "'"
+    if t.starts_with("Cannot apply `") and t.contains("` to ") and t.contains(" and "):
+        return __py_op_error(t)
     if t == "Modulo by zero":
         return "integer modulo by zero"
     if t.contains("from an empty list"):
@@ -1297,6 +1313,38 @@ impl Rewriter<'_> {
             }),
             ("partition", [sep]) => helper("__py_partition", &[sep]),
             ("rpartition", [sep]) => helper("__py_rpartition", &[sep]),
+            ("split", [Expr::UnitLit(_)]) => Some(Expr::MethodCall {
+                target: Box::new(target.clone()),
+                method: "split".into(),
+                args: Vec::new(),
+                line,
+            }),
+            ("split", [sep, n]) => helper("__py_split", &[sep, n]),
+            ("replace", [a, b, n]) => helper("__py_replace_n", &[a, b, n]),
+            ("translate", [table]) => helper("__py_translate", &[table]),
+            ("popitem", []) => helper("__py_popitem", &[]),
+            ("bit_length", []) => helper("__py_bit_length", &[]),
+            ("writelines", [lines]) => helper("__py_writelines", &[lines]),
+            ("maketrans", [a, b]) if matches!(target, Expr::Var(n, _) if n == "str") => {
+                Some(call("__py_maketrans", vec![a.clone(), b.clone()], line))
+            }
+            ("fromkeys", [keys]) if matches!(target, Expr::Var(n, _) if n == "dict") => {
+                Some(call("__py_fromkeys", vec![keys.clone(), unit], line))
+            }
+            ("fromkeys", [keys, v]) if matches!(target, Expr::Var(n, _) if n == "dict") => {
+                Some(call("__py_fromkeys", vec![keys.clone(), v.clone()], line))
+            }
+            ("splitlines", [_]) => helper("__py_splitlines_kept", &[]),
+            ("index", [part]) if self.python => helper("__py_index", &[part]),
+            ("find", [part, from]) if self.python => {
+                helper("__py_find_from", &[part, from, &Expr::UnitLit(line)])
+            }
+            ("find", [part, from, to]) if self.python => {
+                helper("__py_find_from", &[part, from, to])
+            }
+            ("rindex", [part]) => helper("__py_rindex", &[part]),
+            ("isidentifier", []) => helper("__py_isidentifier", &[]),
+            ("istitle", []) => helper("__py_istitle", &[]),
             ("rsplit", [sep, n]) => helper("__py_rsplit", &[sep, n]),
             ("rsplit", [sep]) => Some(Expr::MethodCall {
                 target: Box::new(target.clone()),
@@ -1425,6 +1473,11 @@ impl Rewriter<'_> {
                         }
                     }
                 }
+                Expr::Call { name, args, line } if name == SPACED => {
+                    if let Some(Expr::ListLit(all, _)) = args.first_mut() {
+                        all.iter_mut().for_each(|x| wrap(x, *line));
+                    }
+                }
                 Expr::Print { args, line } => {
                     args.iter_mut().for_each(|x| wrap(x, *line));
                 }
@@ -1540,6 +1593,42 @@ impl Rewriter<'_> {
                             line,
                         })
                     }
+                    ("sum", [list, start]) if self.python && named.is_empty() => Some(call(
+                        "__py_sum_from",
+                        vec![list.clone(), start.clone()],
+                        line,
+                    )),
+                    // `map(f, xs, ys)`: a call for each group.
+                    ("map", [f, lists @ ..]) if named.is_empty() && lists.len() > 1 => {
+                        let (vars, item) = match lambda_parts(f) {
+                            Some((vars, body)) if vars.len() == lists.len() => (vars, body),
+                            _ => {
+                                let vars: Vec<String> =
+                                    lists.iter().map(|_| self.fresh()).collect();
+                                let given: Vec<Expr> = vars.iter().map(|v| var(v, line)).collect();
+                                let item = match f {
+                                    Expr::Var(name, _) => call(name, given, line),
+                                    other => {
+                                        let mut all = vec![other.clone()];
+                                        all.extend(given);
+                                        call(habit_lift::APPLY, all, line)
+                                    }
+                                };
+                                (vars, item)
+                            }
+                        };
+                        Some(Expr::ListComp {
+                            item: Box::new(item),
+                            vars,
+                            iter: Box::new(call(
+                                "__py_zip_all",
+                                vec![Expr::ListLit(lists.to_vec(), line)],
+                                line,
+                            )),
+                            cond: None,
+                            line,
+                        })
+                    }
                     ("filter", [f, list]) if named.is_empty() => {
                         // `filter(None, xs)`: what is not empty.
                         let (applied, x) = if matches!(f, Expr::UnitLit(_)) {
@@ -1611,6 +1700,12 @@ impl Rewriter<'_> {
                         if self.python && named.is_empty() && !self.user.contains_key("hash") =>
                     {
                         Some(library_call("hash", vec![value.clone()], line))
+                    }
+                    ("issubclass", [Expr::Var(a, _), Expr::Var(b, _)])
+                        if self.python && self.classes.parents.contains_key(a.as_str()) =>
+                    {
+                        let below = self.classes.family(b).contains(&a.as_str());
+                        Some(Expr::BoolLit(below, line))
                     }
                     ("isinstance", [value, kinds]) if named.is_empty() => {
                         Some(is_instance(value, kinds, self.classes, self.python, line)?)
@@ -1827,13 +1922,32 @@ impl Rewriter<'_> {
                         let settled = !habit_lift::is_plain_method(method) || named;
                         if let ([only], true) = (all.as_slice(), settled) {
                             Self::bind(&only.sig, args, line)?;
-                        } else if let Some((key, _)) = args.iter().find_map(as_named) {
-                            return parse_error(
+                        } else if let Some(key) = args
+                            .iter()
+                            .find_map(as_named)
+                            .map(|(key, _)| key.to_string())
+                        {
+                            // Classes whose heads read the names alike: whichever it is.
+                            let mut read = Vec::new();
+                            for m in all {
+                                let mut mine = args.clone();
+                                if Self::bind(&m.sig, &mut mine, line).is_ok() {
+                                    read.push(mine);
+                                }
+                            }
+                            let alike = read.len() == all.len()
+                                && read.windows(2).all(|two| two[0] == two[1]);
+                            if alike {
+                                *args = read.swap_remove(0);
+                            }
+                            if !alike {
+                                return parse_error(
                                 line,
                                 format!(
                                     "`.{method}()` is a method of more than one class: give `{key}` by its place"
                                 ),
                             );
+                            }
                         }
                         if let Some(function) = habit_lift::method_function(
                             self.classes,
@@ -1862,6 +1976,9 @@ impl Rewriter<'_> {
                         }
                         _ => {}
                     }
+                }
+                if self.python && !own {
+                    named_method(target, method, args, line);
                 }
                 if let Some((key, _)) = args.iter().find_map(as_named) {
                     return parse_error(
@@ -1917,6 +2034,66 @@ impl Rewriter<'_> {
             _ => Ok(()),
         }
     }
+}
+
+/// Methods whose arguments Python names: `s.split(",", maxsplit=1)`, `d.update(b=2)`.
+fn named_method(target: &Expr, method: &str, args: &mut Vec<Expr>, line: usize) {
+    if !args.iter().any(|a| as_named(a).is_some()) {
+        return;
+    }
+    let _ = target;
+    let order: &[&str] = match method {
+        "split" | "rsplit" => &["sep", "maxsplit"],
+        "splitlines" => &["keepends"],
+        "encode" | "decode" => &["encoding", "errors"],
+        "expandtabs" => &["tabsize"],
+        "update" => {
+            // The named ones are the entries of a map.
+            let (named, mut rest): (Vec<Expr>, Vec<Expr>) = std::mem::take(args)
+                .into_iter()
+                .partition(|a| as_named(a).is_some());
+            let map = Expr::MapLit(
+                named
+                    .iter()
+                    .filter_map(as_named)
+                    .map(|(k, v)| (Expr::StrLit(k.to_string(), line), v.clone()))
+                    .collect(),
+                line,
+            );
+            let map = match rest.pop() {
+                Some(first) => call(
+                    pyrt::BOR_FN,
+                    vec![call(DICT_FN, vec![first], line), map],
+                    line,
+                ),
+                None => map,
+            };
+            *args = vec![map];
+            return;
+        }
+        _ => return,
+    };
+    let mut slots: Vec<Option<Expr>> = vec![None; order.len()];
+    for (at, a) in args.iter().enumerate() {
+        let (at, value) = match as_named(a) {
+            Some((key, v)) => match order.iter().position(|k| *k == key) {
+                Some(at) => (at, v.clone()),
+                None => return,
+            },
+            None => (at, a.clone()),
+        };
+        match slots.get_mut(at) {
+            Some(slot) => *slot = Some(value),
+            None => return,
+        }
+    }
+    while matches!(slots.last(), Some(None)) {
+        slots.pop();
+    }
+    *args = slots
+        .into_iter()
+        .map(|s| s.unwrap_or(Expr::UnitLit(line)))
+        .collect();
 }
 
 /// The named arguments of `json.dumps` that are read; `default=str` is what the library's
@@ -2085,7 +2262,7 @@ fn is_instance(
 
 /// A program whose handlers name kinds of error (docs/DESIGN_V26.md): `raise Missing("x")`
 /// raises `Missing: x`, and the handlers learn which kind the program's own come from.
-fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
+fn error_kinds(program: &mut Program, classes: &habit_lift::Classes, python: bool) {
     let table = classes
         .error_bases
         .iter()
@@ -2105,6 +2282,12 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
                     return;
                 }
                 *value = match args.first() {
+                    // `raise RuntimeError("bad", 3)`: its text is that of the tuple.
+                    Some(_) if args.len() > 1 && python => {
+                        let all =
+                            Expr::ListLit(std::mem::take(args), crate::ast::tuple_line(*line));
+                        call("__py_raised_many", vec![kind, all], *line)
+                    }
                     Some(message) => Expr::Call {
                         name: "__py_raised".into(),
                         args: vec![kind, message.clone()],
@@ -2151,7 +2334,7 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes) {
             }
             let held = Expr::Var(name.clone(), *line);
             match field.as_str() {
-                "args" => *e = Expr::ListLit(vec![held], *line),
+                "args" => *e = library_call("args_of", vec![held], *line),
                 "msg" | "message" | "reason" | "detail" | "text" | "error" => {
                     *e = library_call(
                         "kept_or",
@@ -2404,11 +2587,11 @@ pub(crate) fn finish(
     if python {
         kept_defaults(program, sigs);
     }
-    let classes = habit_lift::declare_classes(program, classes, sigs)?;
+    let classes = habit_lift::declare_classes(program, classes, sigs, python)?;
     let mut candidates = std::collections::BTreeMap::new();
     habit_lift::lift_nested(program, nested, sigs, &mut candidates)?;
     if kinds {
-        error_kinds(program, &classes);
+        error_kinds(program, &classes, python);
     }
     if python {
         crate::habit_ops::type_names(program, &classes);
@@ -2518,6 +2701,7 @@ pub(crate) fn finish(
         program.functions.push(f);
     }
     habit_lift::lift_values(program, sigs, &classes, candidates, lifts)?;
+    crate::habit_ops::value_calls(program, &classes);
     // A named or spread argument nothing took.
     let mut left: Option<LangError> = None;
     crate::desugar::walk_program_exprs(program, &mut |e| {

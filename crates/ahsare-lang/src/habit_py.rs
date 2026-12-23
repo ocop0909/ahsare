@@ -217,12 +217,48 @@ fn cond(e: &mut Expr) {
     }
 }
 
+/// Whether the expression changes a collection on the way to its value.
+fn takes_out(e: &Expr) -> bool {
+    let mut found = false;
+    crate::desugar::walk_expr(&mut e.clone(), &mut |x| {
+        if let Expr::MethodCall { method, .. } = x {
+            found |= matches!(
+                method.as_str(),
+                "pop"
+                    | "popleft"
+                    | "popitem"
+                    | "append"
+                    | "remove"
+                    | "sort"
+                    | "clear"
+                    | "extend"
+                    | "insert"
+                    | "reverse"
+                    | "update"
+                    | "add"
+                    | "setdefault"
+            );
+        }
+    });
+    found
+}
+
 /// An expression whose value is used.
 fn value(e: &mut Expr) {
     crate::desugar::walk_expr(e, &mut |x| {
         let replaced = match x {
             Expr::Print { args, line } => {
                 let line = *line;
+                // `print(xs, xs.pop())`: Python makes the texts when every value is there.
+                if args.len() > 1 && args[1..].iter().any(takes_out) {
+                    let all = Expr::ListLit(std::mem::take(args), line);
+                    *args = vec![Expr::Call {
+                        name: crate::habit_calls::SPACED.to_string(),
+                        args: vec![all],
+                        line,
+                    }];
+                    return;
+                }
                 args.iter_mut().for_each(|a| shown(a, line));
                 None
             }

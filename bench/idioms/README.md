@@ -1,7 +1,12 @@
 # Everyday idioms
 
-128 short pieces of Python, most of them several idioms in one line, run by CPython 3.12 and by Ahsare: `python3 bench/idioms/run.py <ahsare>`.
+113 short pieces of Python, most of them several idioms in one line. `python3 bench/idioms/run.py <ahsare>` takes them apart into 487 programs, one for each `print` argument with the lines before it, and runs each by CPython and by Ahsare.
 
-2026-12-23: 15 are not whole by themselves and are left out. Of the other 113, 43 print the same, 62 stop with an error and 8 print something else.
+| | the same | an error | something else |
+| --- | ---: | ---: | ---: |
+| before this round | 308 | | |
+| 2026-12-23 | 416 | 55 | 16 |
 
-A piece counts as failed when any of its idioms fails, so this is a list of work and not the share of scripts that run. It was written after `bench/everyday` stood at 50 of 55, to find what that collection does not show.
+A list of work, not the share of scripts that run: when one line of a piece fails, every program that holds it fails. It was written after `bench/everyday` stood at 50 of 55, to find what that collection does not show.
+
+The 16 that print something else: bytes are text here (9), `round` of a half and of a binary fraction, `print(range(3))`, `type(())` and `type(int)`, `__format__`, `"ß".casefold()`, and `e.args` of a `KeyError`.

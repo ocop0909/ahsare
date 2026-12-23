@@ -1760,11 +1760,7 @@ fn loop_fit(
         }) if v == var => Some(name.clone()),
         _ => None,
     };
-    let rest = if alias.is_some() {
-        &inner[1..]
-    } else {
-        inner
-    };
+    let rest = if alias.is_some() { &inner[1..] } else { inner };
     let mut changes = HashSet::new();
     touched(rest, effects, &mut changes);
     let elem = match &alias {

@@ -604,6 +604,18 @@ pub(crate) fn failed() -> Option<(usize, f64)> {
     })
 }
 
+/// A run that ended well can be gone on with too, by a longer program: it is written down
+/// whole when it started another program.
+pub(crate) fn ended_well() {
+    with(|slot| {
+        if let Some(t) = slot.as_mut() {
+            if t.entries.iter().any(|e| e.ask == Ask::Command) {
+                write(t);
+            }
+        }
+    });
+}
+
 /// Where the run that is resumed goes on: before its last command when that one failed, and
 /// before an error that ended it.
 fn end_of(entries: &[Entry]) -> usize {
@@ -620,7 +632,8 @@ fn end_of(entries: &[Entry]) -> usize {
 }
 
 /// Reads the tape of the run kept in `folder` and starts to give it back.
-pub(crate) fn resume(folder: &Path) -> Result<(), String> {
+/// `well`: that run came to its end, and all it did is given back.
+pub(crate) fn resume(folder: &Path, well: bool) -> Result<(), String> {
     let text = std::fs::read_to_string(folder.join("tape.jsonl"))
         .map_err(|_| "it kept nothing to go on from (it started no other program)".to_string())?;
     let mut entries: Vec<Entry> = text
@@ -636,8 +649,10 @@ pub(crate) fn resume(folder: &Path) -> Result<(), String> {
             m.modified().ok().map(seconds)
         })
         .fold(0.0, f64::max);
-    let end = end_of(&entries);
-    entries.truncate(end);
+    if !well {
+        let end = end_of(&entries);
+        entries.truncate(end);
+    }
     with(|slot| {
         *slot = Some(Tape {
             entries,
