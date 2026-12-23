@@ -41,3 +41,10 @@ After DESIGN_V82 one program of the habit, everyday, pyspeed and loop sets was s
 - 200,000 lines of `f"{i:02d}{i:02d}"`, median of 5, ms: Python 55; interpreter 71 before, 50 after.
 - The log lines of `bench/pyspeed/logre.py` with their `{i % 28 + 1:02d}`: building 200,000 of them 94 ms → 81 (Python 71); the whole program 258 ms → 249 (Python 198).
 - 3,000 random `fmt(n, spec)` calls of Ahsare (widths 0 to 130, with and without `0` and `d`) the same as before, 3,000 random Python `f"{n:Wd}"` the same as Python; `v83_tests.rs` compares the new step with `format_value` for every width and number it tries.
+
+## A third step: Python's helpers called without the search by name
+
+A call of one of `pyrt.rs`'s helpers that needs no file access is marked when the instruction list is made (`QUICK_PY` in vm.rs): it calls the helper at once, past `vm_builtin`'s checks, `try_eval_builtin`'s long list of names and the look-up of its arity. `m.group(k)` goes straight to `pyre::match_group` (`QUICK_RXGROUP`), and anything it cannot answer takes the old way, which gives the old error. A search keeps its group places and registers for the next one, as it kept its stack.
+
+- Median of 5, ms, before → after (Python 3.13): `logre.py` 249 → 226 (197), `format_report.py` 278 → 257 (274), `montecarlo.py` 124 → 119, `percent.py` 122 → 115; across 107 bench and habit programs 1,632 → 1,578 in all, none slower by more than run-to-run noise.
+- The crate's tests; a test of `m.group` by number, by name and out of range.

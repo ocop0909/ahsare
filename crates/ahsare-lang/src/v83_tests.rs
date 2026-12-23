@@ -54,3 +54,13 @@ fn a_whole_number_in_a_width_reads_as_the_format_does() {
         assert!(crate::stdlib::whole_in_width(3, spec).is_none(), "{spec}");
     }
 }
+
+#[test]
+fn groups_and_helpers_called_without_the_search_by_name_answer_as_before() {
+    let src = format!(
+        "import re\nm = re.match(r\"(?P<y>\\d+)-(\\d+)\", \"12-34\")\nprint(m.group(1), m.group(\"y\"), m.group(0), m.group(2), str(True), 5 | 2)\ntry:\n    print(m.group(9))\nexcept Exception as e:\n    print(type(e).__name__, e)\n{}\n",
+        crate::lexer::PYTHON_RULES_LINE
+    );
+    let out = crate::run_source(&src).stdout;
+    assert_eq!(out, ["12 12 12-34 34 True 7", "IndexError no such group"]);
+}

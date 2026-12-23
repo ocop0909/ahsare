@@ -858,6 +858,9 @@ thread_local! {
     /// The backtracking stack of the last search that ended, kept for the next one, so a
     /// search does not grow a stack of its own from nothing.
     static SPARE: std::cell::Cell<Vec<Frame>> = const { std::cell::Cell::new(Vec::new()) };
+    /// The group places and registers of the last search, kept the same way.
+    static SPARE_CAPS: std::cell::Cell<(Vec<Option<usize>>, Vec<usize>)> =
+        const { std::cell::Cell::new((Vec::new(), Vec::new())) };
 }
 
 impl Drop for Run<'_> {
@@ -867,16 +870,26 @@ impl Drop for Run<'_> {
             spare.clear();
             SPARE.with(|s| s.set(spare));
         }
+        let caps = std::mem::take(&mut self.caps);
+        let registers = std::mem::take(&mut self.registers);
+        if caps.capacity() <= 1 << 12 && registers.capacity() <= 1 << 12 {
+            SPARE_CAPS.with(|s| s.set((caps, registers)));
+        }
     }
 }
 
 impl<'a> Run<'a> {
     pub(crate) fn new(re: &'a Regex, text: &'a [char]) -> Run<'a> {
+        let (mut caps, mut registers) = SPARE_CAPS.with(|s| s.take());
+        caps.clear();
+        caps.resize(2 * re.groups, None);
+        registers.clear();
+        registers.resize(re.registers, usize::MAX);
         Run {
             re,
             text,
-            caps: vec![None; 2 * re.groups],
-            registers: vec![usize::MAX; re.registers],
+            caps,
+            registers,
             steps: 0,
             spare: SPARE.with(|s| s.take()),
         }
