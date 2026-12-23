@@ -1012,6 +1012,10 @@ fn round_places(x: &Value, places: &Value) -> Result<Value, LangError> {
 /// Float gives a Float.
 fn power(base: &Value, exponent: &Value) -> Result<Value, LangError> {
     let (b, e) = match (base, exponent) {
+        // Python's `2 ** -1` is 0.5.
+        (Value::Int(b), Value::Int(e)) if *e < 0 && crate::dict::python_rules_running() => {
+            (*b as f64, *e as f64)
+        }
         (Value::Int(b), Value::Int(e)) => {
             if *e < 0 {
                 return Err(err(
@@ -1032,7 +1036,11 @@ fn power(base: &Value, exponent: &Value) -> Result<Value, LangError> {
         }
     };
     if b == 0.0 && e < 0.0 {
-        return Err(err("Division by zero"));
+        return Err(err(if crate::dict::python_rules_running() {
+            "ZeroDivisionError: 0.0 cannot be raised to a negative power"
+        } else {
+            "Division by zero"
+        }));
     }
     let result = float_power(b, e);
     if result.is_nan() {

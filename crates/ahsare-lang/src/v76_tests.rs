@@ -22,6 +22,8 @@ const BUILT: &[&str] = &[
     // base64, URL quoting and bytes of a text.
     // A plain `f"{x:.2f}"` (no group, no sign): the exact value, ties to the even neighbour.
     "for x in [2.55, 2.675, 1.005, 0.125, -2.5, -0.001, 1e300, 123456789.125]:\n    print(f\"{x:.1f} {x:.2f} {x:.0f} {x:10.3f}|{x:<9.2f}|{x:08.1f}\", \"%.1f\" % x, \"{:.2f}\".format(x))\n",
+    // Python's power of two Ints with a negative exponent is a Float.
+    "for i in range(-3, 4):\n    for j in range(-3, 4):\n        try:\n            print(i, j, i ** j)\n        except Exception as e:\n            print(i, j, type(e).__name__, e)\n",
     "import base64, urllib.parse\nfor w in [\"\", \"a\", \"ab\", \"abc\", \"çğ ü/?&=\", \"~._-\"]:\n    print(base64.b64encode(w.encode()).decode(), base64.urlsafe_b64encode(w.encode()).decode(), urllib.parse.quote(w), urllib.parse.quote(w, safe=\"\"), len(w.encode()))\nprint(urllib.parse.unquote(\"%41%zz%4\"), urllib.parse.unquote(\"%c3%28x\"), urllib.parse.unquote(\"%E2%82\"))\n",
 ];
 
@@ -73,4 +75,18 @@ fn f_strings_round_the_exact_value_as_python_does() {
     );
     // An Ahsare program keeps its own rule: places as `round` gives them.
     assert_eq!(out("x = 2.675\nprint(\"{x:.2f}\")\n"), ["2.68"]);
+}
+
+#[test]
+fn a_negative_power_of_an_int_is_a_float_as_in_python() {
+    let lines = out(&python(BUILT[4]));
+    assert_eq!(lines[0], "-3 -3 -0.037037037037037035");
+    assert_eq!(
+        lines[21],
+        "0 -3 ZeroDivisionError 0.0 cannot be raised to a negative power"
+    );
+    assert_eq!(lines[26], "0 2 0");
+    assert_eq!(lines[44], "3 -1 0.3333333333333333");
+    // An Ahsare program keeps its own rule.
+    assert!(crate::run_source("print(2 ** -1)\n").stdout.is_empty());
 }

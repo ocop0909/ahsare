@@ -6592,7 +6592,8 @@ AHS_FN double ahs_float_power(double b, double e) {
  * otherwise. */
 AHS_FN AV ahs_f_pow(AV base, AV exponent) {
     double b, e, result;
-    if (base.tag == AT_INT && exponent.tag == AT_INT) {
+    /* Python's `2 ** -1` is 0.5 (stdlib.rs `power`) */
+    if (base.tag == AT_INT && exponent.tag == AT_INT && !(ahs_py_order && exponent.u.i < 0)) {
         int64_t acc = 1, sq = base.u.i, n = exponent.u.i;
         if (n < 0)
             ahs_fail("`**` with two Ints needs an exponent of 0 or more; use a Float base for a "
@@ -6609,7 +6610,9 @@ AHS_FN AV ahs_f_pow(AV base, AV exponent) {
         ahs_fail("Cannot apply `**` to %s and %s", ahs_type_name(base), ahs_type_name(exponent));
     b = base.tag == AT_INT ? (double)base.u.i : base.u.f;
     e = exponent.tag == AT_INT ? (double)exponent.u.i : exponent.u.f;
-    if (b == 0.0 && e < 0.0) ahs_fail("Division by zero");
+    if (b == 0.0 && e < 0.0)
+        ahs_fail(ahs_py_order ? "ZeroDivisionError: 0.0 cannot be raised to a negative power"
+                              : "Division by zero");
     result = ahs_float_power(b, e);
     if (isnan(result))
         ahs_fail("`**` has no real result for a negative base with a fractional exponent");
