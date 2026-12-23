@@ -44,14 +44,11 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 - **`ahsare check` runs nothing.** In every version before it ran the program it was asked to look at. Update if you or an agent use it.
 - **A long `CLAUDE.md` read only where it matters.** `ahsare slim` moves the long notes of an agent's instruction file to files the agent opens when it needs them. It helps files that have grown for months, not short ones ([docs/DESIGN_V95.md](docs/DESIGN_V95.md)).
 
-New in `0.4.0-alpha.11`:
+From the releases before:
 
 - **A guard for Claude Code.** `ahsare guard claude`, and what the agent does to the project's files can be taken back call by call, files only a shell command touched included ([docs/DESIGN_V93.md](docs/DESIGN_V93.md)).
 - **Any command can be taken back.** `ahsare do rm -rf src`, `ahsare do git clean -fdx`, and `ahsare undo` puts the project's folder back to the byte, `.git` and work nobody committed included ([docs/DESIGN_V92.md](docs/DESIGN_V92.md)).
 - **Whole numbers without a top and real `bytes`, in `.py` files.** `2**64`, `math.factorial(30)` and hashes modulo `2**61 - 1` give Python's digits; `b"..."`, `bytearray`, `encode`, files opened with `"rb"` and `hashlib` work on bytes, not on text ([docs/DESIGN_V89.md](docs/DESIGN_V89.md), [docs/DESIGN_V90.md](docs/DESIGN_V90.md)).
-
-From the releases before:
-
 - **A program that can be taken back.** `ahsare plan script.py` runs a script to its end without touching a file and shows what it would create, change and remove; `ahsare apply` does exactly that. `ahsare undo` takes back what a run did to your files, a deleted folder included. `with transaction():` makes a block happen whole or not at all ([docs/DESIGN_V68.md](docs/DESIGN_V68.md)).
 - **A failed script goes on from where it stopped.** Mend the line and call `ahsare resume script.py`: the clone, the build and the three-minute test run it had finished are not done again, and no line is appended twice ([docs/DESIGN_V72.md](docs/DESIGN_V72.md)).
 - **A wrong result explains itself.** `ahsare why script.py` shows which lines, values and conditions made the last line of output, back to the file the data came from, with no `print` added and no file touched ([docs/DESIGN_V73.md](docs/DESIGN_V73.md)).
