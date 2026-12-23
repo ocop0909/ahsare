@@ -3350,11 +3350,611 @@ static int ahs_op_is(const AStr *op, const char *name) {
     return op->len == n && memcmp(op->data, name, n) == 0;
 }
 
+static AV ahs_list_copy(AList *src);
+static AV ahs_py_copy(AV v);
+static AV ahs_py_deepcopy(AV v);
+
+/* ---------------------------------------------------------------- hashes and random */
+
+/* `hashlib`'s six digests (pysys.rs `digest`), written out so built programs need no library. */
+typedef struct {
+    uint64_t len;
+    uint32_t h[8];
+    uint64_t h64[8];
+    unsigned char buf[128];
+    size_t fill;
+    int kind; /* 0 md5, 1 sha1, 2 sha224, 3 sha256, 4 sha384, 5 sha512 */
+} AhsHash;
+
+#define AHS_ROL32(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
+#define AHS_ROR32(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+#define AHS_ROR64(x, n) (((x) >> (n)) | ((x) << (64 - (n))))
+
+static void ahs_md5_block(uint32_t *h, const unsigned char *p) {
+    static const uint32_t K[64] = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+        0xeb86d391};
+    static const unsigned char R[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+                                        5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20,
+                                        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+                                        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21};
+    uint32_t w[16], a = h[0], b = h[1], c = h[2], d = h[3];
+    int i;
+    for (i = 0; i < 16; i++)
+        w[i] = (uint32_t)p[4 * i] | ((uint32_t)p[4 * i + 1] << 8) | ((uint32_t)p[4 * i + 2] << 16) |
+               ((uint32_t)p[4 * i + 3] << 24);
+    for (i = 0; i < 64; i++) {
+        uint32_t f, t;
+        int g;
+        if (i < 16) {
+            f = (b & c) | (~b & d);
+            g = i;
+        } else if (i < 32) {
+            f = (d & b) | (~d & c);
+            g = (5 * i + 1) % 16;
+        } else if (i < 48) {
+            f = b ^ c ^ d;
+            g = (3 * i + 5) % 16;
+        } else {
+            f = c ^ (b | ~d);
+            g = (7 * i) % 16;
+        }
+        t = d;
+        d = c;
+        c = b;
+        b = b + AHS_ROL32(a + f + K[i] + w[g], R[i]);
+        a = t;
+    }
+    h[0] += a;
+    h[1] += b;
+    h[2] += c;
+    h[3] += d;
+}
+
+static void ahs_sha1_block(uint32_t *h, const unsigned char *p) {
+    uint32_t w[80], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    int i;
+    for (i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[4 * i] << 24) | ((uint32_t)p[4 * i + 1] << 16) |
+               ((uint32_t)p[4 * i + 2] << 8) | (uint32_t)p[4 * i + 3];
+    for (i = 16; i < 80; i++) w[i] = AHS_ROL32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    for (i = 0; i < 80; i++) {
+        uint32_t f, k, t;
+        if (i < 20) {
+            f = (b & c) | (~b & d);
+            k = 0x5a827999;
+        } else if (i < 40) {
+            f = b ^ c ^ d;
+            k = 0x6ed9eba1;
+        } else if (i < 60) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 0x8f1bbcdc;
+        } else {
+            f = b ^ c ^ d;
+            k = 0xca62c1d6;
+        }
+        t = AHS_ROL32(a, 5) + f + e + k + w[i];
+        e = d;
+        d = c;
+        c = AHS_ROL32(b, 30);
+        b = a;
+        a = t;
+    }
+    h[0] += a;
+    h[1] += b;
+    h[2] += c;
+    h[3] += d;
+    h[4] += e;
+}
+
+static void ahs_sha256_block(uint32_t *h, const unsigned char *p) {
+    static const uint32_t K[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2};
+    uint32_t w[64], v[8];
+    int i;
+    for (i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[4 * i] << 24) | ((uint32_t)p[4 * i + 1] << 16) |
+               ((uint32_t)p[4 * i + 2] << 8) | (uint32_t)p[4 * i + 3];
+    for (i = 16; i < 64; i++) {
+        uint32_t s0 = AHS_ROR32(w[i - 15], 7) ^ AHS_ROR32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = AHS_ROR32(w[i - 2], 17) ^ AHS_ROR32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    memcpy(v, h, sizeof v);
+    for (i = 0; i < 64; i++) {
+        uint32_t S1 = AHS_ROR32(v[4], 6) ^ AHS_ROR32(v[4], 11) ^ AHS_ROR32(v[4], 25);
+        uint32_t ch = (v[4] & v[5]) ^ (~v[4] & v[6]);
+        uint32_t t1 = v[7] + S1 + ch + K[i] + w[i];
+        uint32_t S0 = AHS_ROR32(v[0], 2) ^ AHS_ROR32(v[0], 13) ^ AHS_ROR32(v[0], 22);
+        uint32_t mj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+        uint32_t t2 = S0 + mj;
+        v[7] = v[6];
+        v[6] = v[5];
+        v[5] = v[4];
+        v[4] = v[3] + t1;
+        v[3] = v[2];
+        v[2] = v[1];
+        v[1] = v[0];
+        v[0] = t1 + t2;
+    }
+    for (i = 0; i < 8; i++) h[i] += v[i];
+}
+
+static void ahs_sha512_block(uint64_t *h, const unsigned char *p) {
+    static const uint64_t K[80] = {
+        0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
+        0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
+        0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
+        0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
+        0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
+        0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+        0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
+        0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
+        0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
+        0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
+        0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
+        0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+        0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
+        0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
+        0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
+        0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
+        0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
+        0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+        0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
+        0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL};
+    uint64_t w[80], v[8];
+    int i, j;
+    for (i = 0; i < 16; i++) {
+        w[i] = 0;
+        for (j = 0; j < 8; j++) w[i] = (w[i] << 8) | p[8 * i + j];
+    }
+    for (i = 16; i < 80; i++) {
+        uint64_t s0 = AHS_ROR64(w[i - 15], 1) ^ AHS_ROR64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+        uint64_t s1 = AHS_ROR64(w[i - 2], 19) ^ AHS_ROR64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    memcpy(v, h, sizeof v);
+    for (i = 0; i < 80; i++) {
+        uint64_t S1 = AHS_ROR64(v[4], 14) ^ AHS_ROR64(v[4], 18) ^ AHS_ROR64(v[4], 41);
+        uint64_t ch = (v[4] & v[5]) ^ (~v[4] & v[6]);
+        uint64_t t1 = v[7] + S1 + ch + K[i] + w[i];
+        uint64_t S0 = AHS_ROR64(v[0], 28) ^ AHS_ROR64(v[0], 34) ^ AHS_ROR64(v[0], 39);
+        uint64_t mj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+        uint64_t t2 = S0 + mj;
+        v[7] = v[6];
+        v[6] = v[5];
+        v[5] = v[4];
+        v[4] = v[3] + t1;
+        v[3] = v[2];
+        v[2] = v[1];
+        v[1] = v[0];
+        v[0] = t1 + t2;
+    }
+    for (i = 0; i < 8; i++) h[i] += v[i];
+}
+
+static void ahs_hash_start(AhsHash *x, int kind) {
+    static const uint32_t s224[8] = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939,
+                                     0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4};
+    static const uint32_t s256[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    static const uint64_t s384[8] = {0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL,
+                                     0x9159015a3070dd17ULL, 0x152fecd8f70e5939ULL,
+                                     0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL,
+                                     0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL};
+    static const uint64_t s512[8] = {0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL,
+                                     0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+                                     0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
+                                     0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL};
+    memset(x, 0, sizeof *x);
+    x->kind = kind;
+    if (kind == 0 || kind == 1) {
+        x->h[0] = 0x67452301;
+        x->h[1] = 0xefcdab89;
+        x->h[2] = 0x98badcfe;
+        x->h[3] = 0x10325476;
+        x->h[4] = 0xc3d2e1f0;
+    } else if (kind == 2) {
+        memcpy(x->h, s224, sizeof s224);
+    } else if (kind == 3) {
+        memcpy(x->h, s256, sizeof s256);
+    } else if (kind == 4) {
+        memcpy(x->h64, s384, sizeof s384);
+    } else {
+        memcpy(x->h64, s512, sizeof s512);
+    }
+}
+
+static size_t ahs_hash_block_len(const AhsHash *x) { return x->kind >= 4 ? 128 : 64; }
+
+static void ahs_hash_block(AhsHash *x, const unsigned char *p) {
+    if (x->kind == 0) ahs_md5_block(x->h, p);
+    else if (x->kind == 1) ahs_sha1_block(x->h, p);
+    else if (x->kind <= 3) ahs_sha256_block(x->h, p);
+    else ahs_sha512_block(x->h64, p);
+}
+
+static void ahs_hash_add(AhsHash *x, const unsigned char *p, size_t n) {
+    size_t bl = ahs_hash_block_len(x);
+    x->len += n;
+    while (n > 0) {
+        size_t take = bl - x->fill;
+        if (take > n) take = n;
+        memcpy(x->buf + x->fill, p, take);
+        x->fill += take;
+        p += take;
+        n -= take;
+        if (x->fill == bl) {
+            ahs_hash_block(x, x->buf);
+            x->fill = 0;
+        }
+    }
+}
+
+/* The digest's bytes into `out` (up to 64); its length. */
+static size_t ahs_hash_end(AhsHash *x, unsigned char *out) {
+    size_t bl = ahs_hash_block_len(x), lenbytes = x->kind >= 4 ? 16 : 8, k, n;
+    uint64_t bits = x->len * 8;
+    unsigned char pad[144];
+    size_t padn = bl - ((x->fill + 1 + lenbytes) % bl);
+    if (padn == bl) padn = 0;
+    memset(pad, 0, sizeof pad);
+    pad[0] = 0x80;
+    n = 1 + padn;
+    for (k = 0; k < 8; k++) {
+        if (x->kind == 0) pad[n + k] = (unsigned char)(bits >> (8 * k));
+        else pad[n + lenbytes - 1 - k] = (unsigned char)(bits >> (8 * k));
+    }
+    ahs_hash_add(x, pad, n + lenbytes);
+    if (x->kind == 0) {
+        for (k = 0; k < 16; k++) out[k] = (unsigned char)(x->h[k / 4] >> (8 * (k % 4)));
+        return 16;
+    }
+    if (x->kind <= 3) {
+        size_t words = x->kind == 1 ? 5 : x->kind == 2 ? 7 : 8;
+        for (k = 0; k < 4 * words; k++) out[k] = (unsigned char)(x->h[k / 4] >> (24 - 8 * (k % 4)));
+        return 4 * words;
+    } else {
+        size_t words = x->kind == 4 ? 6 : 8;
+        for (k = 0; k < 8 * words; k++)
+            out[k] = (unsigned char)(x->h64[k / 8] >> (56 - 8 * (k % 8)));
+        return 8 * words;
+    }
+}
+
+static AV ahs_py_digest(AV kind, AV data) {
+    static const char *const names[6] = {"md5", "sha1", "sha224", "sha256", "sha384", "sha512"};
+    const AStr *k = ahs_lib_text(kind, "hashlib");
+    const AStr *d = ahs_lib_text(data, "hashlib");
+    int which = -1, i;
+    AhsHash x;
+    unsigned char out[64];
+    char hex[129];
+    size_t n, j;
+    for (i = 0; i < 6; i++)
+        if (ahs_op_is(k, names[i])) which = i;
+    if (which < 0)
+        ahs_fail("ValueError: unsupported hash type %.*s: md5, sha1, sha224, sha256, sha384 and "
+                 "sha512 are there",
+                 (int)k->len, k->data);
+    ahs_hash_start(&x, which);
+    ahs_hash_add(&x, (const unsigned char *)d->data, d->len);
+    n = ahs_hash_end(&x, out);
+    for (j = 0; j < n; j++) {
+        hex[2 * j] = "0123456789abcdef"[out[j] >> 4];
+        hex[2 * j + 1] = "0123456789abcdef"[out[j] & 15];
+    }
+    return ahs_str_new(hex, 2 * n);
+}
+
+/* `random`: CPython's Mersenne Twister, seeded as CPython seeds it (pysys.rs `Twister`), so a
+   seeded program draws the numbers Python and the interpreter draw. */
+typedef struct {
+    uint32_t s[624];
+    int at;
+    int ready;
+    int has_spare;
+    double spare;
+} AhsTwister;
+
+static AhsTwister ahs_tw;
+
+static void ahs_tw_plain(uint32_t seed) {
+    int i;
+    ahs_tw.s[0] = seed;
+    for (i = 1; i < 624; i++)
+        ahs_tw.s[i] = 1812433253u * (ahs_tw.s[i - 1] ^ (ahs_tw.s[i - 1] >> 30)) + (uint32_t)i;
+    ahs_tw.at = 624;
+    ahs_tw.ready = 1;
+    ahs_tw.has_spare = 0;
+}
+
+static void ahs_tw_keyed(const uint32_t *key, size_t n) {
+    uint32_t *s = ahs_tw.s;
+    size_t i = 1, j = 0, k, rounds = n > 624 ? n : 624;
+    ahs_tw_plain(19650218u);
+    for (k = 0; k < rounds; k++) {
+        s[i] = (s[i] ^ ((s[i - 1] ^ (s[i - 1] >> 30)) * 1664525u)) + key[j] + (uint32_t)j;
+        i++;
+        j++;
+        if (i >= 624) {
+            s[0] = s[623];
+            i = 1;
+        }
+        if (j >= n) j = 0;
+    }
+    for (k = 0; k < 623; k++) {
+        s[i] = (s[i] ^ ((s[i - 1] ^ (s[i - 1] >> 30)) * 1566083941u)) - (uint32_t)i;
+        i++;
+        if (i >= 624) {
+            s[0] = s[623];
+            i = 1;
+        }
+    }
+    s[0] = 0x80000000u;
+}
+
+static void ahs_tw_from_int(uint64_t n) {
+    uint32_t key[2];
+    key[0] = (uint32_t)n;
+    key[1] = (uint32_t)(n >> 32);
+    ahs_tw_keyed(key, key[1] ? 2 : 1);
+}
+
+/* `random.seed("text")`: the text and its SHA-512, read as one large number. */
+static void ahs_tw_from_text(const AStr *t) {
+    AhsHash x;
+    unsigned char dig[64];
+    size_t n = t->len + 64, words, k;
+    unsigned char *bytes = (unsigned char *)ahs_alloc(n);
+    uint32_t *key;
+    ahs_hash_start(&x, 5);
+    ahs_hash_add(&x, (const unsigned char *)t->data, t->len);
+    ahs_hash_end(&x, dig);
+    memcpy(bytes, t->data, t->len);
+    memcpy(bytes + t->len, dig, 64);
+    /* reversed, then read four bytes at a time, each group's first byte highest */
+    words = (n + 3) / 4;
+    key = (uint32_t *)ahs_alloc(sizeof(uint32_t) * words);
+    for (k = 0; k < words; k++) {
+        uint32_t w = 0;
+        size_t b, end = 4 * k + 4 < n ? 4 * k + 4 : n;
+        for (b = end; b > 4 * k; b--) w = (w << 8) | bytes[n - b];
+        key[k] = w;
+    }
+    while (words > 1 && key[words - 1] == 0) words--;
+    ahs_tw_keyed(key, words);
+    free(key);
+    free(bytes);
+}
+
+static uint32_t ahs_tw_next(void) {
+    uint32_t y;
+    if (ahs_tw.at >= 624) {
+        int k;
+        for (k = 0; k < 624; k++) {
+            uint32_t v;
+            y = (ahs_tw.s[k] & 0x80000000u) | (ahs_tw.s[(k + 1) % 624] & 0x7fffffffu);
+            v = ahs_tw.s[(k + 397) % 624] ^ (y >> 1);
+            if (y & 1) v ^= 0x9908b0dfu;
+            ahs_tw.s[k] = v;
+        }
+        ahs_tw.at = 0;
+    }
+    y = ahs_tw.s[ahs_tw.at++];
+    y ^= y >> 11;
+    y ^= (y << 7) & 0x9d2c5680u;
+    y ^= (y << 15) & 0xefc60000u;
+    return y ^ (y >> 18);
+}
+
+/* A run that never set a seed takes one from the clock, as the interpreter does. */
+static void ahs_tw_ready(void) {
+    if (!ahs_tw.ready) {
+        static int count = 0;
+        uint64_t seed = (uint64_t)time(NULL) * 1000003u ^ (uint64_t)clock() * 0x9e3779b97f4a7c15ULL ^
+                        (uint64_t)(uintptr_t)&count ^ (uint64_t)(++count);
+        ahs_tw_from_int(seed);
+    }
+}
+
+static double ahs_tw_unit(void) {
+    double a = (double)(ahs_tw_next() >> 5);
+    double b = (double)(ahs_tw_next() >> 6);
+    return (a * 67108864.0 + b) / 9007199254740992.0;
+}
+
+static uint64_t ahs_tw_bits(unsigned k) {
+    if (k == 0) return 0;
+    if (k <= 32) return (uint64_t)(ahs_tw_next() >> (32 - k));
+    {
+        uint64_t low = ahs_tw_next();
+        return low | ((uint64_t)(ahs_tw_next() >> (64 - k)) << 32);
+    }
+}
+
+static uint64_t ahs_tw_below(uint64_t n) {
+    unsigned k = 0;
+    uint64_t m = n;
+    while (m) {
+        k++;
+        m >>= 1;
+    }
+    for (;;) {
+        uint64_t r = ahs_tw_bits(k);
+        if (r < n) return r;
+    }
+}
+
+static int64_t ahs_rnd_int(AV v, const char *what) {
+    if (v.tag == AT_INT) return v.u.i;
+    if (v.tag == AT_BOOL) return v.u.b;
+    ahs_fail("TypeError: `%s` needs a whole number, found %s", what, ahs_type_name(v));
+}
+
+static double ahs_rnd_float(AV v, const char *what) {
+    if (v.tag == AT_INT) return (double)v.u.i;
+    if (v.tag == AT_FLOAT) return v.u.f;
+    ahs_fail("TypeError: `%s` needs a number, found %s", what, ahs_type_name(v));
+}
+
+/* `random.random()`. */
+AHS_FN double ahs_py_rnd_random(void) {
+    ahs_tw_ready();
+    return ahs_tw_unit();
+}
+
+/* `random.randrange` and the others below one bound: 0 to n - 1. */
+AHS_FN int64_t ahs_py_rnd_below(AV bound) {
+    int64_t n = ahs_rnd_int(bound, "random");
+    if (n <= 0) ahs_fail("ValueError: empty range for `random`");
+    ahs_tw_ready();
+    return (int64_t)ahs_tw_below((uint64_t)n);
+}
+
+AHS_FN int64_t ahs_py_rnd_below_i(int64_t n) {
+    if (n <= 0) ahs_fail("ValueError: empty range for `random`");
+    ahs_tw_ready();
+    return (int64_t)ahs_tw_below((uint64_t)n);
+}
+
+static AV ahs_py_rnd_seed(AV a) {
+    if (a.tag == AT_INT) {
+        uint64_t n = a.u.i < 0 ? (uint64_t)0 - (uint64_t)a.u.i : (uint64_t)a.u.i;
+        ahs_tw_from_int(n);
+    } else if (a.tag == AT_BOOL) {
+        ahs_tw_from_int(a.u.b ? 1 : 0);
+    } else if (a.tag == AT_STR) {
+        ahs_tw_from_text(a.u.s);
+    } else if (a.tag == AT_UNIT) {
+        ahs_tw.ready = 0;
+        ahs_tw.has_spare = 0;
+    } else {
+        ahs_fail("TypeError: `random.seed` takes a whole number or a text, found %s",
+                 ahs_type_name(a));
+    }
+    return ahs_unit();
+}
+
+static AV ahs_py_rnd_gauss(AV mu_v, AV sigma_v) {
+    double mu = ahs_rnd_float(mu_v, "random.gauss"), sigma = ahs_rnd_float(sigma_v, "random.gauss");
+    double z;
+    ahs_tw_ready();
+    if (ahs_tw.has_spare) {
+        z = ahs_tw.spare;
+        ahs_tw.has_spare = 0;
+    } else {
+        double turn = ahs_tw_unit() * 6.283185307179586;
+        double far = sqrt(-2.0 * log(1.0 - ahs_tw_unit()));
+        ahs_tw.spare = sin(turn) * far;
+        ahs_tw.has_spare = 1;
+        z = cos(turn) * far;
+    }
+    return ahs_float(mu + z * sigma);
+}
+
+/* `random.shuffle`'s new order of a list's items (the library writes them back). */
+static AV ahs_py_rnd_shuffle(AV xs) {
+    AV out;
+    size_t i;
+    if (xs.tag != AT_LIST) return ahs_list_new(0);
+    out = ahs_list_copy(xs.u.l);
+    ahs_tw_ready();
+    for (i = out.u.l->len; i > 1; i--) {
+        size_t j = (size_t)ahs_tw_below((uint64_t)i);
+        AV t = out.u.l->items[i - 1];
+        out.u.l->items[i - 1] = out.u.l->items[j];
+        out.u.l->items[j] = t;
+    }
+    return out;
+}
+
+static AV ahs_py_rnd_sample(AV xs, AV kv) {
+    size_t n = xs.tag == AT_LIST ? xs.u.l->len : 0, set_size = 21, i;
+    int64_t k = ahs_rnd_int(kv, "random.sample");
+    AV out;
+    if (k < 0 || (uint64_t)k > (uint64_t)n)
+        ahs_fail("ValueError: Sample larger than population or is negative");
+    if (k > 5) {
+        size_t p = 1;
+        while (p < (size_t)k * 3) p *= 4;
+        set_size += p;
+    }
+    ahs_tw_ready();
+    out = ahs_list_new((size_t)k);
+    if (n <= set_size) {
+        AV *pool = (AV *)ahs_alloc(sizeof(AV) * (n ? n : 1));
+        if (n) memcpy(pool, xs.u.l->items, sizeof(AV) * n);
+        for (i = 0; i < (size_t)k; i++) {
+            size_t j = (size_t)ahs_tw_below((uint64_t)(n - i));
+            out.u.l->items[i] = ahs_retain(pool[j]);
+            pool[j] = pool[n - i - 1];
+        }
+        free(pool);
+    } else {
+        unsigned char *taken = (unsigned char *)calloc(n, 1);
+        if (!taken) ahs_fatal("out of memory");
+        for (i = 0; i < (size_t)k; i++) {
+            size_t j = (size_t)ahs_tw_below((uint64_t)n);
+            while (taken[j]) j = (size_t)ahs_tw_below((uint64_t)n);
+            taken[j] = 1;
+            out.u.l->items[i] = ahs_retain(xs.u.l->items[j]);
+        }
+        free(taken);
+    }
+    out.u.l->len = (size_t)k;
+    return out;
+}
+
 /* The operations of Python's library that work on values alone (`LIB_FN` in pysys.rs) and
    are built in; 1 with the answer in `*out`. */
 static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
     AV a0 = args->len > 0 ? args->items[0] : ahs_unit();
     AV a1 = args->len > 1 ? args->items[1] : ahs_unit();
+    if (op->len > 4 && memcmp(op->data, "rnd_", 4) == 0) {
+        if (ahs_op_is(op, "rnd_random")) *out = ahs_float(ahs_py_rnd_random());
+        else if (ahs_op_is(op, "rnd_below")) *out = ahs_int(ahs_py_rnd_below(a0));
+        else if (ahs_op_is(op, "rnd_seed")) *out = ahs_py_rnd_seed(a0);
+        else if (ahs_op_is(op, "rnd_bits")) {
+            int64_t k = ahs_rnd_int(a0, "random.getrandbits");
+            if (k < 0 || k > 63) ahs_fail("ValueError: `random.getrandbits` gives 0 to 63 bits");
+            ahs_tw_ready();
+            *out = ahs_int((int64_t)ahs_tw_bits((unsigned)k));
+        } else if (ahs_op_is(op, "rnd_gauss")) *out = ahs_py_rnd_gauss(a0, a1);
+        else if (ahs_op_is(op, "rnd_shuffle")) *out = ahs_py_rnd_shuffle(a0);
+        else if (ahs_op_is(op, "rnd_sample")) *out = ahs_py_rnd_sample(a0, a1);
+        else return 0;
+        return 1;
+    }
+    if (ahs_op_is(op, "copy")) {
+        *out = ahs_py_copy(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "deepcopy")) {
+        *out = ahs_py_deepcopy(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "digest")) {
+        *out = ahs_py_digest(a0, a1);
+        return 1;
+    }
     if (ahs_op_is(op, "strftime")) {
         *out = ahs_py_strftime(a0, a1);
         return 1;
@@ -4078,6 +4678,145 @@ static AV ahs_model_copy(AModel *src) {
     out.u.d = d;
     return out;
 }
+/* ---------------------------------------------------------------- copy and deepcopy */
+
+/* `copy.copy`: a new list (a tuple stays one), map or record holding the same items. */
+static AV ahs_py_copy(AV v) {
+    AV out;
+    switch (v.tag) {
+    case AT_LIST:
+        /* a tuple never changes: Python's copy is the same object */
+        if (v.u.l->tuple) return ahs_retain(v);
+        out = ahs_list_copy(v.u.l);
+        return out;
+    case AT_MAP:
+        if (v.u.m->kind == AK_FROZEN) return ahs_retain(v);
+        return ahs_map_copy(v.u.m);
+    case AT_MODEL:
+        return ahs_model_copy(v.u.d);
+    default:
+        return ahs_retain(v);
+    }
+}
+
+/* What `copy.deepcopy` has already copied: the original's address and its copy (borrowed). */
+typedef struct {
+    const void **from;
+    AV *to;
+    size_t cap, len;
+} AhsMemo;
+
+static size_t ahs_memo_slot(const AhsMemo *m, const void *p) {
+    size_t h = ((size_t)(uintptr_t)p >> 4) * (size_t)0x9e3779b97f4a7c15ULL, mask = m->cap - 1;
+    size_t k = h & mask;
+    while (m->from[k] && m->from[k] != p) k = (k + 1) & mask;
+    return k;
+}
+
+static void ahs_memo_put(AhsMemo *m, const void *p, AV to) {
+    size_t k;
+    if (2 * (m->len + 1) > m->cap) {
+        AhsMemo bigger;
+        size_t j;
+        bigger.cap = m->cap ? m->cap * 2 : 16;
+        bigger.len = 0;
+        bigger.from = (const void **)calloc(bigger.cap, sizeof(void *));
+        bigger.to = (AV *)ahs_alloc(sizeof(AV) * bigger.cap);
+        if (!bigger.from) ahs_fatal("out of memory");
+        for (j = 0; j < m->cap; j++)
+            if (m->from[j]) {
+                k = ahs_memo_slot(&bigger, m->from[j]);
+                bigger.from[k] = m->from[j];
+                bigger.to[k] = m->to[j];
+                bigger.len++;
+            }
+        free(m->from);
+        free(m->to);
+        *m = bigger;
+    }
+    k = ahs_memo_slot(m, p);
+    if (!m->from[k]) m->len++;
+    m->from[k] = p;
+    m->to[k] = to;
+}
+
+static AV ahs_deep(AV v, AhsMemo *memo) {
+    const void *at;
+    AV own;
+    size_t k;
+    if (v.tag == AT_LIST) at = v.u.l;
+    else if (v.tag == AT_MAP) at = v.u.m;
+    else if (v.tag == AT_MODEL) at = v.u.d;
+    else return ahs_retain(v);
+    if (memo->cap) {
+        size_t slot = ahs_memo_slot(memo, at);
+        if (memo->from[slot]) return ahs_retain(memo->to[slot]);
+    }
+    if (v.tag == AT_LIST && v.u.l->tuple) {
+        /* Python's rule: the same tuple when every item's copy is that item */
+        AList *l = v.u.l;
+        AV fresh = ahs_list_new(l->len);
+        int kept = 1;
+        for (k = 0; k < l->len; k++) {
+            AV x = l->items[k];
+            fresh.u.l->items[k] = ahs_deep(x, memo);
+            fresh.u.l->len = k + 1;
+            if (ahs_is_heap(x) && (x.tag == AT_LIST || x.tag == AT_MAP || x.tag == AT_MODEL) &&
+                fresh.u.l->items[k].u.rc != x.u.rc)
+                kept = 0;
+        }
+        if (kept) {
+            ahs_release(fresh);
+            own = ahs_retain(v);
+        } else {
+            fresh.u.l->tuple = 1;
+            own = fresh;
+        }
+        ahs_memo_put(memo, at, own);
+        return own;
+    }
+    own = v.tag == AT_MAP ? ahs_map_copy(v.u.m) : ahs_py_copy(v);
+    ahs_memo_put(memo, at, own);
+    if (own.tag == AT_LIST) {
+        AList *l = own.u.l;
+        for (k = 0; k < l->len; k++) {
+            AV x = l->items[k];
+            if (x.tag == AT_LIST || x.tag == AT_MAP || x.tag == AT_MODEL) {
+                l->items[k] = ahs_deep(x, memo);
+                ahs_release(x);
+            }
+        }
+    } else if (own.tag == AT_MAP) {
+        AMap *m = own.u.m;
+        for (k = 0; k < m->len; k++) {
+            AV x = m->vals[k];
+            if (x.tag == AT_LIST || x.tag == AT_MAP || x.tag == AT_MODEL) {
+                m->vals[k] = ahs_deep(x, memo);
+                ahs_release(x);
+            }
+        }
+    } else {
+        AModel *d = own.u.d;
+        for (k = 0; k < d->n; k++) {
+            AV x = d->vals[k];
+            if (x.tag == AT_LIST || x.tag == AT_MAP || x.tag == AT_MODEL) {
+                d->vals[k] = ahs_deep(x, memo);
+                ahs_release(x);
+            }
+        }
+    }
+    return own;
+}
+
+/* `copy.deepcopy`: every collection inside copied once, however many names it has. */
+static AV ahs_py_deepcopy(AV v) {
+    AhsMemo memo = {NULL, NULL, 0, 0};
+    AV out = ahs_deep(v, &memo);
+    free(memo.from);
+    free(memo.to);
+    return out;
+}
+
 
 /* Makes `*slot` the only reference to its collection, copying it if it is shared. */
 AHS_FN void ahs_own_copy(AV *slot) {
