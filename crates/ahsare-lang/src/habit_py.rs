@@ -128,11 +128,19 @@ fn stmt(s: &mut Stmt) {
             value(v);
             match op {
                 CompoundOp::DivAssign => to_float(v),
-                CompoundOp::RemAssign if is_pure(v) => {
+                CompoundOp::RemAssign => {
                     let line = *line;
                     let left = Expr::Var(name.clone(), line);
                     let right = std::mem::replace(v, Expr::UnitLit(line));
-                    let new = floored_rem(left, right, line);
+                    let new = if is_pure(&right) {
+                        floored_rem(left, right, line)
+                    } else {
+                        Expr::Call {
+                            name: crate::pyrt::MOD_FN.to_string(),
+                            args: vec![left, right],
+                            line,
+                        }
+                    };
                     *s = Stmt::Assign {
                         name: std::mem::take(name),
                         value: new,
@@ -329,12 +337,19 @@ fn value(e: &mut Expr) {
                         args: vec![l, r],
                         line,
                     })
-                } else if is_pure(right) {
+                } else {
                     let l = std::mem::replace(&mut **left, Expr::UnitLit(line));
                     let r = std::mem::replace(&mut **right, Expr::UnitLit(line));
-                    Some(floored_rem(l, r, line))
-                } else {
-                    None
+                    Some(if is_pure(&r) {
+                        floored_rem(l, r, line)
+                    } else {
+                        // A divisor worked out once: Python's sign in one call.
+                        Expr::Call {
+                            name: crate::pyrt::MOD_FN.to_string(),
+                            args: vec![l, r],
+                            line,
+                        }
+                    })
                 }
             }
             Expr::Binary {

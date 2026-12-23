@@ -311,6 +311,12 @@ impl Parser<'_> {
                     "JSON integer out of Int range at byte {s}"
                 )));
             }
+            // Python reads every whole number exactly (docs/DESIGN_V89.md).
+            if crate::dict::python_rules_running() {
+                if let Some(b) = crate::bigint::Big::parse(text) {
+                    return Ok(b.into_value());
+                }
+            }
         }
         let f = text.parse::<f64>().unwrap_or(f64::INFINITY);
         if !f.is_finite() {

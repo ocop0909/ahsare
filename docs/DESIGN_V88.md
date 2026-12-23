@@ -1,6 +1,6 @@
 # Ahsare 0.4: the Python an agent writes without a second thought
 
-> **Türkçe özet:** Sık yazılan Python kalıplarından 487 küçük program denendi; aynı sonucu verenler 308'den 416'ya çıktı.
+> **Türkçe özet:** Sık yazılan Python kalıplarından 487 küçük program denendi; aynı sonucu verenler 308'den 419'a çıktı.
 > - `:=`, desenli `match`, `a, *b = xs`, sınıfın ortak değişkenleri, `@x.setter`, `__bool__`, `__contains__`, `__call__`, `@dataclass(order=True)`, tuple gibi davranan `namedtuple`, `getattr`, `logging` ve başkaları geldi.
 > - `.py` dosyalarında `fn`, `secret`, `ve`, `yaz` gibi kelimeler artık sıradan ad.
 > - Kalanlar: bytes, 64 bitten büyük tam sayılar, `decimal`, `asyncio`, sonsuz üreteçler, `setattr`.
@@ -21,8 +21,8 @@ In the agent experiment (`bench/agent`) every extra turn of the Ahsare side bega
 
 ## Checked
 
-- Each idiom alone against CPython: 416 of 487 the same (308 before). 16 print something else; `bench/idioms/README.md` names them.
-- `bench/everyday`: 50 of 55 the same, 4 errors, 1 different (`round(2.5)`). `bench/habits`: 192 of 192.
+- Each idiom alone against CPython: 419 of 487 the same (308 before, two of them by the `round` of #140). 14 print something else; `bench/idioms/README.md` names them.
+- `bench/everyday`: 51 of 55 the same, 4 errors, none different. `bench/habits`: 192 of 192.
 
 ## Left
 

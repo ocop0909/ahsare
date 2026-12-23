@@ -2062,6 +2062,13 @@ def __pl_math_trunc(x):
 def __pl_math_isqrt(n):
     if n < 0:
         raise ValueError("isqrt() argument must be nonnegative")
+    if n >= 4503599627370496:
+        x = 2 * int(sqrt(n)) + 1
+        while True:
+            y = (x + n // x) // 2
+            if y >= x:
+                return x
+            x = y
     r = int(sqrt(n))
     while r * r > n:
         r -= 1

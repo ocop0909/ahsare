@@ -5,6 +5,7 @@
 mod aot;
 mod aot_dyn;
 mod ast;
+mod bigint;
 mod case_map;
 mod check_report;
 mod checker;
@@ -268,5 +269,7 @@ mod v85_tests;
 mod v86_tests;
 #[cfg(test)]
 mod v87_tests;
+#[cfg(test)]
+mod v89_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_tests;

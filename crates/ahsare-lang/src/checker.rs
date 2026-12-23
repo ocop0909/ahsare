@@ -167,6 +167,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::WHAT_FN,
         crate::pyrt::MARK_FN,
         crate::pyrt::SHL_FN,
+        crate::pyrt::MOD_FN,
         crate::pyrt::SHR_FN,
         crate::pyrt::SETSLICE_FN,
         crate::pyrt::SETSTEP_FN,

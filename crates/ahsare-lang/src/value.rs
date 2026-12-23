@@ -51,6 +51,9 @@ pub enum Value {
     Model(Record) = 8,
     /// Secret-tainted value that cannot be logged, interpolated, or exposed externally.
     Secret(Box<Value>) = 9,
+    /// A whole number past 64 bits, in a program read by Python's rules
+    /// (docs/DESIGN_V89.md): only ever a number no `Int` can hold.
+    Big(Arc<crate::bigint::Big>) = 10,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -481,7 +484,7 @@ impl Value {
             Value::List(items) => Ok(!items.is_empty()),
             Value::Map(map) => Ok(!map.is_empty()),
             Value::Unit => Ok(false),
-            Value::Model(_) => Ok(true),
+            Value::Model(_) | Value::Big(_) => Ok(true),
             Value::Secret(_) => Err(LangError::SecretLeak(
                 "Cannot branch on secret value".into(),
             )),
@@ -512,6 +515,7 @@ impl Value {
     fn write_whole(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Int(n) => write!(f, "{n}"),
+            Value::Big(b) => write!(f, "{b}"),
             Value::Float(x) => write!(f, "{x}"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Str(s) => write!(f, "{s}"),
@@ -626,10 +630,141 @@ pub fn resolve_unit_name(name: &str) -> Option<(DimVec, &'static str)> {
     }
 }
 
+/// `l op r` of two Ints that does not fit in one: a whole number past 64 bits under
+/// Python's rules, an error under Ahsare's.
+#[cold]
+#[inline(never)]
+fn int_overflow(op: &str, l: i64, r: i64) -> Result<Value, LangError> {
+    if !crate::dict::python_rules_running() {
+        return Err(LangError::RuntimeError("Integer overflow".into()));
+    }
+    big_arith(op, &Value::Int(l), &Value::Int(r))
+}
+
+/// A whole number of any size as a [`crate::bigint::Big`], when `v` is one.
+pub(crate) fn as_big(v: &Value) -> Option<std::borrow::Cow<'_, crate::bigint::Big>> {
+    match v {
+        Value::Int(n) => Some(std::borrow::Cow::Owned(crate::bigint::Big::from_i64(*n))),
+        Value::Bool(b) => Some(std::borrow::Cow::Owned(crate::bigint::Big::from_i64(i64::from(*b)))),
+        Value::Big(b) => Some(std::borrow::Cow::Borrowed(b)),
+        _ => None,
+    }
+}
+
+/// A whole number past 64 bits as a Float: Python's `OverflowError` past the largest.
+pub(crate) fn big_to_float(b: &crate::bigint::Big) -> Result<f64, LangError> {
+    b.to_f64().ok_or_else(|| {
+        LangError::RuntimeError("OverflowError: int too large to convert to float".into())
+    })
+}
+
+/// `+ - * / %` with a whole number past 64 bits, `/` and `%` cutting toward zero as they do
+/// on Ints; with a Float, a Float.
+#[cold]
+#[inline(never)]
+fn big_arith(op: &str, l: &Value, r: &Value) -> Result<Value, LangError> {
+    // `big / n`: Python divides whole numbers exactly and rounds once. A `.py` program's `/`
+    // makes its right side a Float, so a whole Float a Float holds exactly is read as the
+    // whole number it came from.
+    if let ("/", Value::Big(a), Value::Float(x)) = (op, l, r) {
+        if x.fract() == 0.0 && x.abs() <= MAX_EXACT && *x != 0.0 {
+            return big_true_div(a, &crate::bigint::Big::from_i64(*x as i64));
+        }
+    }
+    if let (Value::Float(_), _) | (_, Value::Float(_)) = (l, r) {
+        let f = |v: &Value| match v {
+            Value::Float(x) => Ok(*x),
+            other => big_to_float(&as_big(other).expect("a whole number")),
+        };
+        return eval_float_arith(op, f(l)?, f(r)?);
+    }
+    // Up to 127 bits the machine's own 128-bit steps do it: no digits are kept apart.
+    let small = |v: &Value| match v {
+        Value::Int(n) => Some(i128::from(*n)),
+        Value::Bool(b) => Some(i128::from(*b)),
+        Value::Big(b) => b.to_i128(),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (small(l), small(r)) {
+        let done = match op {
+            "+" => x.checked_add(y),
+            "-" => x.checked_sub(y),
+            "*" => x.checked_mul(y),
+            "/" if y != 0 => x.checked_div(y),
+            "%" if y != 0 => x.checked_rem(y),
+            _ => None,
+        };
+        if let Some(n) = done {
+            return Ok(match i64::try_from(n) {
+                Ok(n) => Value::Int(n),
+                Err(_) => Value::Big(std::sync::Arc::new(crate::bigint::Big::from_i128(n))),
+            });
+        }
+    }
+    let (Some(a), Some(b)) = (as_big(l), as_big(r)) else {
+        return Err(LangError::RuntimeError(format!("Cannot apply `{op}` to these values")));
+    };
+    Ok(match op {
+        "+" => a.add(&b),
+        "-" => a.sub(&b),
+        "*" => a.mul(&b),
+        "/" => {
+            a.div_mod_trunc(&b)
+                .ok_or_else(|| LangError::RuntimeError("Division by zero".into()))?
+                .0
+        }
+        _ => {
+            a.div_mod_trunc(&b)
+                .ok_or_else(|| LangError::RuntimeError("Modulo by zero".into()))?
+                .1
+        }
+    }
+    .into_value())
+}
+
+/// 2^53: every whole number up to it is a Float exactly.
+const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
+
+/// `a / b` of whole numbers, rounded once to the nearest Float, as Python's `int / int`.
+fn big_true_div(a: &crate::bigint::Big, b: &crate::bigint::Big) -> Result<Value, LangError> {
+    let negative = a.is_negative() != b.is_negative();
+    let (a, b) = (a.abs(), b.abs());
+    // Enough bits in the quotient for one rounding: 55 and a last bit for what is left.
+    let shift = (55 + b.bit_length()).saturating_sub(a.bit_length());
+    let (q, r) = a
+        .shl(shift)
+        .div_mod_floor(&b)
+        .ok_or_else(|| LangError::RuntimeError("ZeroDivisionError: division by zero".into()))?;
+    let q = q
+        .shl(1)
+        .add(&crate::bigint::Big::from_i64(i64::from(!r.is_zero())));
+    let too_large = || {
+        LangError::RuntimeError(
+            "OverflowError: integer division result too large for a float".into(),
+        )
+    };
+    let mut x = q.to_f64().ok_or_else(too_large)?;
+    // Back by the shift, in steps a Float takes exactly.
+    let mut left = shift + 1;
+    while left > 0 {
+        let step = left.min(1000);
+        x /= 2f64.powi(step as i32);
+        left -= step;
+    }
+    if x.is_infinite() {
+        return Err(too_large());
+    }
+    Ok(Value::Float(if negative { -x } else { x }))
+}
+
 /// Evaluates unary negation `-val`.
 pub fn eval_neg(val: Value) -> Result<Value, LangError> {
     match val {
         Value::Secret(inner) => Ok(Value::Secret(Box::new(eval_neg(*inner)?))),
+        Value::Int(n) if n == i64::MIN && crate::dict::python_rules_running() => {
+            Ok(crate::bigint::Big::from_i64(n).neg().into_value())
+        }
+        Value::Big(b) => Ok(b.neg().into_value()),
         Value::Int(n) => n
             .checked_neg()
             .map(Value::Int)
@@ -701,23 +836,19 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
         // Int x Int
         ("+", Value::Int(l), Value::Int(r)) => l
             .checked_add(r)
-            .map(Value::Int)
-            .ok_or_else(|| LangError::RuntimeError("Integer overflow".into())),
+            .map_or_else(|| int_overflow(op, l, r), |v| Ok(Value::Int(v))),
         ("-", Value::Int(l), Value::Int(r)) => l
             .checked_sub(r)
-            .map(Value::Int)
-            .ok_or_else(|| LangError::RuntimeError("Integer overflow".into())),
+            .map_or_else(|| int_overflow(op, l, r), |v| Ok(Value::Int(v))),
         ("*", Value::Int(l), Value::Int(r)) => l
             .checked_mul(r)
-            .map(Value::Int)
-            .ok_or_else(|| LangError::RuntimeError("Integer overflow".into())),
+            .map_or_else(|| int_overflow(op, l, r), |v| Ok(Value::Int(v))),
         ("/", Value::Int(l), Value::Int(r)) => {
             if r == 0 {
                 Err(LangError::RuntimeError("Division by zero".into()))
             } else {
                 l.checked_div(r)
-                    .map(Value::Int)
-                    .ok_or_else(|| LangError::RuntimeError("Integer overflow".into()))
+                    .map_or_else(|| int_overflow(op, l, r), |v| Ok(Value::Int(v)))
             }
         }
         ("%", Value::Int(l), Value::Int(r)) => {
@@ -725,9 +856,13 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
                 Err(LangError::RuntimeError("Modulo by zero".into()))
             } else {
                 l.checked_rem(r)
-                    .map(Value::Int)
-                    .ok_or_else(|| LangError::RuntimeError("Integer overflow".into()))
+                    .map_or_else(|| int_overflow(op, l, r), |v| Ok(Value::Int(v)))
             }
+        }
+        // A whole number past 64 bits (docs/DESIGN_V89.md).
+        ("+" | "-" | "*" | "/" | "%", l @ Value::Big(_), r @ (Value::Int(_) | Value::Big(_) | Value::Float(_)))
+        | ("+" | "-" | "*" | "/" | "%", l @ (Value::Int(_) | Value::Float(_)), r @ Value::Big(_)) => {
+            big_arith(op, &l, &r)
         }
 
         // Float / mixed Int-Float scalars
@@ -1256,6 +1391,9 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
 
     match (left, right) {
         (Value::Int(l), Value::Int(r)) => Ok(Value::Bool(cmp_ord(op, l.cmp(&r)))),
+        (l @ Value::Big(_), r) | (l, r @ Value::Big(_)) if big_order(&l, &r).is_some() => {
+            Ok(Value::Bool(cmp_ord(op, big_order(&l, &r).unwrap_or(std::cmp::Ordering::Equal))))
+        }
         (l, r) if by_python(&l, &r) => python_compare(op, &l, &r, 0).map(Value::Bool),
         (Value::Float(l), Value::Float(r)) => cmp_f64(op, l, r),
         (Value::Int(l), Value::Float(r)) => cmp_f64(op, l as f64, r),
@@ -1328,6 +1466,33 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
 
 /// Whether two values are compared as Python compares them: collections and Bools of a
 /// program that runs by its rules.
+/// How a whole number past 64 bits stands against another number, exactly; `None` for a
+/// value that is no number, or a NaN.
+pub(crate) fn big_order(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let against_float = |b: &crate::bigint::Big, x: f64| -> Option<Ordering> {
+        if x.is_nan() {
+            return None;
+        }
+        if x.is_infinite() {
+            return Some(if x > 0.0 { Ordering::Less } else { Ordering::Greater });
+        }
+        let whole = crate::bigint::Big::from_f64(x)?;
+        Some(b.cmp(&whole).then(if x.fract() > 0.0 {
+            Ordering::Less
+        } else if x.fract() < 0.0 {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }))
+    };
+    match (l, r) {
+        (Value::Float(x), other) => against_float(&*as_big(other)?, *x).map(Ordering::reverse),
+        (other, Value::Float(x)) => against_float(&*as_big(other)?, *x),
+        _ => Some(as_big(l)?.cmp(&*as_big(r)?)),
+    }
+}
+
 fn by_python(l: &Value, r: &Value) -> bool {
     let kind = |v: &Value| {
         matches!(
