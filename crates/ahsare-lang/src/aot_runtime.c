@@ -4175,6 +4175,8 @@ static size_t ahs_resolve_index(AV i, size_t len, const char *what) {
     return (size_t)real;
 }
 
+static int rx_group_at(AV map, AV index, AV *out);
+
 AHS_FN AV ahs_index(AV t, AV i) {
     size_t pos;
     switch (t.tag) {
@@ -4189,7 +4191,15 @@ AHS_FN AV ahs_index(AV t, AV i) {
     case AT_MAP: {
         AKeyRoom room;
         AV key = ahs_key_borrow(i, &room);
-        if (!ahs_map_find(t.u.m, key.u.s, &pos)) ahs_key_missing(key);
+        if (!ahs_map_find(t.u.m, key.u.s, &pos)) {
+            /* `m[1]`, `m["name"]` of a match of `re` is its group. */
+            AV group;
+            if (rx_group_at(t, i, &group)) {
+                ahs_release(key);
+                return group;
+            }
+            ahs_key_missing(key);
+        }
         ahs_release(key);
         return ahs_retain(t.u.m->vals[pos]);
     }
@@ -6850,6 +6860,1965 @@ static AV ahs_case_map(AStr *s, int upper) {
         k += (size_t)cl;
     }
     return sb_finish(&b);
+}
+
+/* ---------------------------------------------------------------- Python's re (pyre.rs) */
+/* Python's pattern syntax matched by backtracking over the characters of a text, as the
+   interpreter does it (pyre.rs, docs/DESIGN_V34.md), with the same errors and the same match
+   maps: `__re_match__`, `string`, `spans` (start and end of each group, one after the other)
+   and `names`. */
+#define RX_IGNORECASE 2
+#define RX_MULTILINE 8
+#define RX_DOTALL 16
+#define RX_VERBOSE 64
+#define RX_STEP_LIMIT 200000000ULL
+#define RX_SIZE_LIMIT 200000
+
+enum { RXI_RANGE, RXI_DIGIT, RXI_WORD, RXI_SPACE };
+typedef struct {
+    uint8_t kind, neg;
+    uint32_t lo, hi;
+} RxItem;
+typedef struct {
+    RxItem *items;
+    size_t n;
+    int negated;
+    uint64_t ascii[2], ascii_ic[2];
+} RxClass;
+
+enum { RXA_LINE_START, RXA_LINE_END, RXA_TEXT_START, RXA_TEXT_END, RXA_BOUNDARY, RXA_NOT_BOUNDARY };
+enum { RN_CHAR, RN_ANY, RN_CLASS, RN_ASSERT, RN_GROUP, RN_CONCAT, RN_ALT, RN_REPEAT, RN_BACKREF, RN_LOOK };
+typedef struct RxNode {
+    int kind;
+    uint32_t ch;
+    RxClass *cls;
+    int which;            /* assert kind; group index (-1 none); back reference */
+    struct RxNode **kids; /* group/repeat/look: kids[0]; concat/alt: all */
+    size_t nkids;
+    uint32_t min;
+    long max; /* -1: no limit */
+    int greedy, ahead, negated;
+} RxNode;
+
+enum { RI_CHAR, RI_ANY, RI_CLASS, RI_ASSERT, RI_SPLIT, RI_JMP, RI_SAVE, RI_BACKREF, RI_MARK, RI_CHECK, RI_LOOK, RI_MATCH };
+typedef struct {
+    uint8_t op, ahead, negated;
+    uint32_t ch;
+    size_t a, b;
+    RxClass *cls;
+} RxInst;
+typedef struct {
+    RxInst *code;
+    size_t len, cap;
+} RxProg;
+
+typedef struct {
+    char *name;
+    size_t len, index;
+} RxName;
+
+typedef struct Rx {
+    RxProg *progs;
+    size_t nprogs, cap_progs;
+    size_t groups; /* counting the whole match as group 0 */
+    RxName *names;
+    size_t nnames;
+    int64_t flags;
+    size_t registers;
+    RxInst *first; /* what a match's first character must fit, or NULL */
+    size_t nfirst;
+    int has_first;
+    AV names_value;
+    void **allocs; /* everything this pattern holds, freed together */
+    size_t nallocs, cap_allocs;
+    AV source;     /* the pattern's text */
+    int64_t key_flags;
+} Rx;
+
+static void *rx_alloc(Rx *re, size_t size) {
+    void *p = calloc(1, size ? size : 1);
+    if (!p) ahs_fatal("out of memory");
+    if (re->nallocs == re->cap_allocs) {
+        re->cap_allocs = re->cap_allocs ? re->cap_allocs * 2 : 16;
+        re->allocs = (void **)realloc(re->allocs, sizeof(void *) * re->cap_allocs);
+        if (!re->allocs) ahs_fatal("out of memory");
+    }
+    re->allocs[re->nallocs++] = p;
+    return p;
+}
+
+static void rx_free(Rx *re) {
+    size_t k;
+    if (!re) return;
+    for (k = 0; k < re->nallocs; k++) free(re->allocs[k]);
+    free(re->allocs);
+    for (k = 0; k < re->nprogs; k++) free(re->progs[k].code);
+    free(re->progs);
+    free(re->first);
+    if (re->names_value.tag == AT_MAP) ahs_release(re->names_value);
+    if (re->source.tag == AT_STR) ahs_release(re->source);
+    free(re);
+}
+
+/* ---- characters */
+
+static uint32_t rx_fold(uint32_t c) {
+    const uint32_t *m;
+    if (c < 128) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+    m = ahs_case_lookup(ahs_lower_tab, ahs_lower_tab_n, c);
+    return m ? m[0] : c;
+}
+
+static uint32_t rx_upper(uint32_t c) {
+    const uint32_t *m;
+    if (c < 128) return (c >= 'a' && c <= 'z') ? c - 32 : c;
+    m = ahs_case_lookup(ahs_upper_tab, ahs_upper_tab_n, c);
+    return m ? m[0] : c;
+}
+
+static int rx_is_word(uint32_t c) {
+    if (c < 128)
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    return ahs_in_ranges(ahs_alnum_tab, ahs_alnum_tab_n, c);
+}
+
+static int rx_is_space(uint32_t c) {
+    return c == ' ' || (c >= 9 && c <= 13) || c == 0x85 || c == 0xA0 || c == 0x1680 ||
+           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
+           c == 0x205F || c == 0x3000;
+}
+
+static int rx_class_one(const RxClass *cl, uint32_t c) {
+    size_t k;
+    for (k = 0; k < cl->n; k++) {
+        const RxItem *it = &cl->items[k];
+        switch (it->kind) {
+        case RXI_RANGE:
+            if (it->lo <= c && c <= it->hi) return 1;
+            break;
+        case RXI_DIGIT:
+            if ((c >= '0' && c <= '9') != it->neg) return 1;
+            break;
+        case RXI_WORD:
+            if (rx_is_word(c) != it->neg) return 1;
+            break;
+        default:
+            if (rx_is_space(c) != it->neg) return 1;
+            break;
+        }
+    }
+    return 0;
+}
+
+static int rx_class_slow(const RxClass *cl, uint32_t c, int ic) {
+    int found = rx_class_one(cl, c);
+    if (!found && ic) {
+        uint32_t u = rx_upper(c);
+        found = rx_class_one(cl, rx_fold(c)) || (u != c && rx_class_one(cl, u));
+    }
+    return found != cl->negated;
+}
+
+static int rx_class_holds(const RxClass *cl, uint32_t c, int ic) {
+    if (c < 128) {
+        const uint64_t *bits = ic ? cl->ascii_ic : cl->ascii;
+        return (bits[c >> 6] >> (c & 63)) & 1;
+    }
+    return rx_class_slow(cl, c, ic);
+}
+
+static RxClass *rx_class_new(Rx *re, RxItem *items, size_t n, int negated) {
+    RxClass *cl = (RxClass *)rx_alloc(re, sizeof(RxClass));
+    uint32_t c;
+    cl->items = (RxItem *)rx_alloc(re, sizeof(RxItem) * (n ? n : 1));
+    if (n) memcpy(cl->items, items, sizeof(RxItem) * n);
+    cl->n = n;
+    cl->negated = negated;
+    for (c = 0; c < 128; c++) {
+        if (rx_class_slow(cl, c, 0)) cl->ascii[c >> 6] |= 1ULL << (c & 63);
+        if (rx_class_slow(cl, c, 1)) cl->ascii_ic[c >> 6] |= 1ULL << (c & 63);
+    }
+    return cl;
+}
+
+/* ---- the text of a pattern, as Rust's `{:?}` writes it, for its errors */
+
+static void rx_debug_quote(SB *b, const AStr *s) {
+    size_t k = 0;
+    char esc[24];
+    sb_putc(b, '"');
+    while (k < s->len) {
+        int cl;
+        uint32_t c = utf8_decode(s->data + k, &cl);
+        switch (c) {
+        case '"': sb_puts(b, "\\\""); break;
+        case '\\': sb_puts(b, "\\\\"); break;
+        case '\n': sb_puts(b, "\\n"); break;
+        case '\r': sb_puts(b, "\\r"); break;
+        case '\t': sb_puts(b, "\\t"); break;
+        case 0: sb_puts(b, "\\0"); break;
+        default:
+            if (c < 0x20 || (c >= 0x7f && c < 0xA0) ||
+                (c >= 0xA0 && ahs_in_ranges(ahs_escaped_tab, ahs_escaped_tab_n, c))) {
+                snprintf(esc, sizeof esc, "\\u{%x}", (unsigned)c);
+                sb_puts(b, esc);
+            } else {
+                sb_put(b, s->data + k, (size_t)cl);
+            }
+        }
+        k += (size_t)(cl > 0 ? cl : 1);
+    }
+    sb_putc(b, '"');
+}
+
+/* ---- parsing */
+
+typedef struct {
+    uint32_t *cp;
+    size_t n, at, groups;
+    int64_t flags;
+    Rx *re;
+    const AStr *source;
+} RxParser;
+
+static AHS_NORETURN void rx_fail(RxParser *p, const char *what) {
+    SB b = {NULL, 0, 0};
+    char small[1024];
+    sb_puts(&b, "re.error: ");
+    sb_puts(&b, what);
+    {
+        char at[48];
+        snprintf(at, sizeof at, " at position %zu in the pattern ", p->at);
+        sb_puts(&b, at);
+    }
+    rx_debug_quote(&b, p->source);
+    free(p->cp);
+    rx_free(p->re);
+    if (b.len < sizeof small) {
+        memcpy(small, b.p, b.len);
+        small[b.len] = '\0';
+        free(b.p);
+        ahs_fail("%s", small);
+    }
+    ahs_fail("%s", b.p); /* rare: a very long pattern; the text is left to the process */
+}
+
+static int rx_peek(RxParser *p, uint32_t *c) {
+    if (p->at >= p->n) return 0;
+    *c = p->cp[p->at];
+    return 1;
+}
+
+static int rx_eat(RxParser *p, uint32_t c) {
+    if (p->at < p->n && p->cp[p->at] == c) {
+        p->at++;
+        return 1;
+    }
+    return 0;
+}
+
+static RxNode *rx_node(RxParser *p, int kind) {
+    RxNode *n = (RxNode *)rx_alloc(p->re, sizeof(RxNode));
+    n->kind = kind;
+    n->which = -1;
+    n->max = -1;
+    return n;
+}
+
+static RxNode *rx_wrap(RxParser *p, int kind, RxNode *inner) {
+    RxNode *n = rx_node(p, kind);
+    n->kids = (RxNode **)rx_alloc(p->re, sizeof(RxNode *));
+    n->kids[0] = inner;
+    n->nkids = 1;
+    return n;
+}
+
+static RxNode *rx_list_node(RxParser *p, int kind, RxNode **items, size_t count) {
+    RxNode *n = rx_node(p, kind);
+    n->kids = (RxNode **)rx_alloc(p->re, sizeof(RxNode *) * (count ? count : 1));
+    if (count) memcpy(n->kids, items, sizeof(RxNode *) * count);
+    n->nkids = count;
+    return n;
+}
+
+static void rx_skip_verbose(RxParser *p) {
+    uint32_t c;
+    if (!(p->flags & RX_VERBOSE)) return;
+    while (rx_peek(p, &c)) {
+        if (rx_is_space(c)) {
+            p->at++;
+        } else if (c == '#') {
+            while (rx_peek(p, &c)) {
+                p->at++;
+                if (c == '\n') break;
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+static RxNode *rx_alternation(RxParser *p);
+
+static int rx_number(RxParser *p, uint32_t *out) {
+    size_t start = p->at;
+    uint64_t v = 0;
+    while (p->at < p->n && p->cp[p->at] >= '0' && p->cp[p->at] <= '9') {
+        if (v <= 0xFFFFFFFFULL) v = v * 10 + (p->cp[p->at] - '0');
+        p->at++;
+    }
+    if (p->at == start || v > 0xFFFFFFFFULL) return 0; /* Rust's parse::<u32> fails too */
+    *out = (uint32_t)v;
+    return 1;
+}
+
+/* The character an escape stands for: 1 with it in `*out`, 0 when it stands for none. */
+static int rx_plain_escape(RxParser *p, uint32_t c, uint32_t *out) {
+    switch (c) {
+    case 'n': *out = '\n'; return 1;
+    case 't': *out = '\t'; return 1;
+    case 'r': *out = '\r'; return 1;
+    case 'f': *out = 0x0c; return 1;
+    case 'v': *out = 0x0b; return 1;
+    case 'a': *out = 0x07; return 1;
+    case '0': *out = 0; return 1;
+    case 'x':
+    case 'u':
+    case 'U': {
+        /* As the interpreter reads it: up to `len` characters, which must make `len` bytes,
+           then a number of base 16 (a `+` may lead) that is a character. */
+        size_t len = c == 'x' ? 2 : c == 'u' ? 4 : 8, k, taken = 0, bytes = 0, from;
+        uint64_t v = 0;
+        int ok = 1;
+        char what[32];
+        while (taken < len && p->at + taken < p->n) {
+            uint32_t d = p->cp[p->at + taken];
+            bytes += d < 0x80 ? 1 : d < 0x800 ? 2 : d < 0x10000 ? 3 : 4;
+            taken++;
+        }
+        if (bytes != len) {
+            snprintf(what, sizeof what, "incomplete escape \\%c", (char)c);
+            rx_fail(p, what);
+        }
+        from = taken > 1 && p->cp[p->at] == '+' ? 1 : 0;
+        if (taken == from) ok = 0;
+        for (k = from; k < taken && ok; k++) {
+            uint32_t d = p->cp[p->at + k];
+            int h = d < 128 ? ahs_hex_digit((char)d) : -1;
+            if (h < 0)
+                ok = 0;
+            else
+                v = v * 16 + (uint64_t)h;
+        }
+        p->at += len;
+        if (!ok || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) rx_fail(p, "bad escape");
+        *out = v;
+        return 1;
+    }
+    default:
+        if (c < 128 && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+            return 0;
+        *out = c;
+        return 1;
+    }
+}
+
+static void rx_bad_escape(RxParser *p, uint32_t c) {
+    SB b = {NULL, 0, 0};
+    char small[64];
+    sb_puts(&b, "bad escape \\");
+    sb_put_cp(&b, c);
+    memcpy(small, b.p, b.len < sizeof small - 1 ? b.len : sizeof small - 1);
+    small[b.len < sizeof small - 1 ? b.len : sizeof small - 1] = '\0';
+    free(b.p);
+    rx_fail(p, small);
+}
+
+static RxNode *rx_class_node(RxParser *p, int kind, int negated) {
+    RxItem it;
+    RxNode *n = rx_node(p, RN_CLASS);
+    memset(&it, 0, sizeof it);
+    it.kind = (uint8_t)kind;
+    n->cls = rx_class_new(p->re, &it, 1, negated);
+    return n;
+}
+
+static RxNode *rx_escape(RxParser *p) {
+    uint32_t c, plain;
+    RxNode *n;
+    if (!rx_peek(p, &c)) rx_fail(p, "bad escape (end of pattern)");
+    p->at++;
+    switch (c) {
+    case 'd': case 'D': return rx_class_node(p, RXI_DIGIT, c == 'D');
+    case 'w': case 'W': return rx_class_node(p, RXI_WORD, c == 'W');
+    case 's': case 'S': return rx_class_node(p, RXI_SPACE, c == 'S');
+    case 'b': n = rx_node(p, RN_ASSERT); n->which = RXA_BOUNDARY; return n;
+    case 'B': n = rx_node(p, RN_ASSERT); n->which = RXA_NOT_BOUNDARY; return n;
+    case 'A': n = rx_node(p, RN_ASSERT); n->which = RXA_TEXT_START; return n;
+    case 'Z': n = rx_node(p, RN_ASSERT); n->which = RXA_TEXT_END; return n;
+    default: break;
+    }
+    if (c >= '1' && c <= '9') {
+        size_t g = c - '0';
+        uint32_t d;
+        if (rx_peek(p, &d) && d >= '0' && d <= '9' && g * 10 + (d - '0') <= p->groups) {
+            g = g * 10 + (d - '0');
+            p->at++;
+        }
+        if (g > p->groups) {
+            char what[64];
+            snprintf(what, sizeof what, "invalid group reference %zu", g);
+            rx_fail(p, what);
+        }
+        n = rx_node(p, RN_BACKREF);
+        n->which = (int)g;
+        return n;
+    }
+    if (!rx_plain_escape(p, c, &plain)) rx_bad_escape(p, c);
+    n = rx_node(p, RN_CHAR);
+    n->ch = plain;
+    return n;
+}
+
+static RxClass *rx_class(RxParser *p) {
+    int negated = rx_eat(p, '^'), first = 1;
+    RxItem *items = NULL;
+    size_t n = 0, cap = 0;
+    RxClass *out;
+    for (;;) {
+        uint32_t c, low, high, e;
+        RxItem it;
+        if (!rx_peek(p, &c)) {
+            rx_fail(p, "unterminated character set");
+        }
+        p->at++;
+        if (c == ']' && !first) break;
+        first = 0;
+        memset(&it, 0, sizeof it);
+        if (c == '\\') {
+            if (!rx_peek(p, &e)) {
+                rx_fail(p, "bad escape (end of pattern)");
+            }
+            p->at++;
+            if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
+                it.kind = e == 'd' || e == 'D' ? RXI_DIGIT : e == 'w' || e == 'W' ? RXI_WORD : RXI_SPACE;
+                it.neg = e == 'D' || e == 'W' || e == 'S';
+                goto push;
+            }
+            if (e == 'b') {
+                low = 0x08;
+            } else if (!rx_plain_escape(p, e, &low)) {
+                rx_bad_escape(p, e);
+            }
+        } else {
+            low = c;
+        }
+        if (p->at < p->n && p->cp[p->at] == '-' && p->at + 1 < p->n && p->cp[p->at + 1] != ']') {
+            p->at++;
+            high = p->cp[p->at];
+            p->at++;
+            if (high == '\\') {
+                uint32_t h = p->at < p->n ? p->cp[p->at] : '\\';
+                p->at++;
+                if (!rx_plain_escape(p, h, &high)) {
+                    rx_fail(p, "bad character range");
+                }
+            }
+            if (high < low) {
+                SB b = {NULL, 0, 0};
+                char small[64];
+                size_t k;
+                sb_puts(&b, "bad character range ");
+                sb_put_cp(&b, low);
+                sb_putc(&b, '-');
+                sb_put_cp(&b, high);
+                k = b.len < sizeof small - 1 ? b.len : sizeof small - 1;
+                memcpy(small, b.p, k);
+                small[k] = '\0';
+                free(b.p);
+                rx_fail(p, small);
+            }
+            it.kind = RXI_RANGE;
+            it.lo = low;
+            it.hi = high;
+        } else {
+            it.kind = RXI_RANGE;
+            it.lo = it.hi = low;
+        }
+    push:
+        if (n == cap) {
+            /* kept by the pattern, so an error frees it with the rest */
+            RxItem *more;
+            cap = cap ? cap * 2 : 8;
+            more = (RxItem *)rx_alloc(p->re, sizeof(RxItem) * cap);
+            if (n) memcpy(more, items, sizeof(RxItem) * n);
+            items = more;
+        }
+        items[n++] = it;
+    }
+    out = rx_class_new(p->re, items, n, negated);
+    return out;
+}
+
+static void rx_close(RxParser *p) {
+    if (!rx_eat(p, ')')) rx_fail(p, "missing ), unterminated subpattern");
+}
+
+/* A group name up to `end`, as UTF-8 kept by the pattern. */
+static char *rx_name(RxParser *p, uint32_t end, size_t *len) {
+    SB b = {NULL, 0, 0};
+    uint32_t c;
+    while (rx_peek(p, &c)) {
+        p->at++;
+        if (c == end) {
+            char *kept;
+            if (!b.len) {
+                free(b.p);
+                rx_fail(p, "missing group name");
+            }
+            kept = (char *)rx_alloc(p->re, b.len + 1);
+            memcpy(kept, b.p, b.len);
+            *len = b.len;
+            free(b.p);
+            return kept;
+        }
+        sb_put_cp(&b, c);
+    }
+    free(b.p);
+    rx_fail(p, "missing group name end");
+}
+
+static RxNode *rx_group(RxParser *p) {
+    uint32_t c;
+    RxNode *inner, *n;
+    if (rx_eat(p, '?')) {
+        if (!rx_peek(p, &c)) rx_fail(p, "unknown extension");
+        if (c == ':') {
+            p->at++;
+            inner = rx_alternation(p);
+            rx_close(p);
+            return rx_wrap(p, RN_GROUP, inner);
+        }
+        if (c == '=' || c == '!') {
+            p->at++;
+            inner = rx_alternation(p);
+            rx_close(p);
+            n = rx_wrap(p, RN_LOOK, inner);
+            n->ahead = 1;
+            n->negated = c == '!';
+            return n;
+        }
+        if (c == '<' && p->at + 1 < p->n && (p->cp[p->at + 1] == '=' || p->cp[p->at + 1] == '!')) {
+            int negated = p->cp[p->at + 1] == '!';
+            p->at += 2;
+            inner = rx_alternation(p);
+            rx_close(p);
+            n = rx_wrap(p, RN_LOOK, inner);
+            n->ahead = 0;
+            n->negated = negated;
+            return n;
+        }
+        if (c == 'P') {
+            p->at++;
+            if (rx_eat(p, '<')) {
+                size_t len, index;
+                char *name = rx_name(p, '>', &len);
+                Rx *re = p->re;
+                p->groups++;
+                index = p->groups;
+                if (re->nnames % 8 == 0) {
+                    RxName *more = (RxName *)rx_alloc(re, sizeof(RxName) * (re->nnames + 8));
+                    if (re->nnames) memcpy(more, re->names, sizeof(RxName) * re->nnames);
+                    re->names = more;
+                }
+                re->names[re->nnames].name = name;
+                re->names[re->nnames].len = len;
+                re->names[re->nnames].index = index;
+                re->nnames++;
+                inner = rx_alternation(p);
+                rx_close(p);
+                n = rx_wrap(p, RN_GROUP, inner);
+                n->which = (int)index;
+                return n;
+            }
+            if (rx_eat(p, '=')) {
+                size_t len, k;
+                char *name = rx_name(p, ')', &len);
+                for (k = 0; k < p->re->nnames; k++) {
+                    if (p->re->names[k].len == len && memcmp(p->re->names[k].name, name, len) == 0) {
+                        n = rx_node(p, RN_BACKREF);
+                        n->which = (int)p->re->names[k].index;
+                        return n;
+                    }
+                }
+                {
+                    char what[300];
+                    snprintf(what, sizeof what, "unknown group name '%.*s'", (int)(len < 256 ? len : 256), name);
+                    rx_fail(p, what);
+                }
+            }
+            rx_fail(p, "unknown extension ?P");
+        }
+        if (c == '#') {
+            while (rx_peek(p, &c)) {
+                p->at++;
+                if (c == ')') return rx_list_node(p, RN_CONCAT, NULL, 0);
+            }
+            rx_fail(p, "missing ), unterminated comment");
+        }
+        if (c < 128 && strchr("aiLmsux", (int)c) && c) {
+            while (rx_peek(p, &c)) {
+                p->at++;
+                switch (c) {
+                case 'i': p->flags |= RX_IGNORECASE; break;
+                case 'm': p->flags |= RX_MULTILINE; break;
+                case 's': p->flags |= RX_DOTALL; break;
+                case 'x': p->flags |= RX_VERBOSE; break;
+                case 'a': case 'L': case 'u': break;
+                case ')': return rx_list_node(p, RN_CONCAT, NULL, 0);
+                case ':':
+                    inner = rx_alternation(p);
+                    rx_close(p);
+                    return rx_wrap(p, RN_GROUP, inner);
+                default: rx_fail(p, "unknown flag");
+                }
+            }
+            rx_fail(p, "missing ), unterminated subpattern");
+        }
+        rx_fail(p, "unknown extension");
+    }
+    p->groups++;
+    {
+        size_t index = p->groups;
+        inner = rx_alternation(p);
+        rx_close(p);
+        n = rx_wrap(p, RN_GROUP, inner);
+        n->which = (int)index;
+        return n;
+    }
+}
+
+static RxNode *rx_atom(RxParser *p) {
+    uint32_t c;
+    RxNode *n;
+    if (!rx_peek(p, &c)) rx_fail(p, "unexpected end of pattern");
+    p->at++;
+    switch (c) {
+    case '.': return rx_node(p, RN_ANY);
+    case '^': n = rx_node(p, RN_ASSERT); n->which = RXA_LINE_START; return n;
+    case '$': n = rx_node(p, RN_ASSERT); n->which = RXA_LINE_END; return n;
+    case '[': n = rx_node(p, RN_CLASS); n->cls = rx_class(p); return n;
+    case '(': return rx_group(p);
+    case '\\': return rx_escape(p);
+    case '*': case '+': case '?': rx_fail(p, "nothing to repeat");
+    default: n = rx_node(p, RN_CHAR); n->ch = c; return n;
+    }
+}
+
+static RxNode *rx_quantified(RxParser *p, RxNode *node) {
+    for (;;) {
+        uint32_t c, min, max_v;
+        long max;
+        RxNode *r;
+        if (!rx_peek(p, &c)) return node;
+        if (c == '*') {
+            p->at++;
+            min = 0;
+            max = -1;
+        } else if (c == '+') {
+            p->at++;
+            min = 1;
+            max = -1;
+        } else if (c == '?') {
+            p->at++;
+            min = 0;
+            max = 1;
+        } else if (c == '{') {
+            size_t back = p->at;
+            uint32_t low;
+            int has_low;
+            p->at++;
+            has_low = rx_number(p, &low);
+            if (rx_eat(p, ',')) {
+                min = has_low ? low : 0;
+                max = rx_number(p, &max_v) ? (long)max_v : -1;
+            } else if (has_low) {
+                min = low;
+                max = (long)low;
+            } else {
+                p->at = back;
+                return node;
+            }
+            if (!rx_eat(p, '}')) {
+                p->at = back;
+                return node;
+            }
+            if (max >= 0 && (uint32_t)max < min) rx_fail(p, "min repeat greater than max repeat");
+        } else {
+            return node;
+        }
+        if (node->kind == RN_ASSERT || node->kind == RN_REPEAT) {
+            if (node->kind == RN_REPEAT) rx_fail(p, "multiple repeat");
+            rx_fail(p, "nothing to repeat");
+        }
+        r = rx_wrap(p, RN_REPEAT, node);
+        r->min = min;
+        r->max = max;
+        r->greedy = !rx_eat(p, '?');
+        node = r;
+        if (rx_peek(p, &c) && (c == '*' || c == '+' || c == '?')) rx_fail(p, "multiple repeat");
+    }
+}
+
+static RxNode *rx_sequence(RxParser *p) {
+    RxNode **items = NULL, *out;
+    size_t n = 0, cap = 0;
+    for (;;) {
+        uint32_t c;
+        RxNode *atom;
+        rx_skip_verbose(p);
+        if (!rx_peek(p, &c) || c == '|' || c == ')') break;
+        atom = rx_atom(p);
+        rx_skip_verbose(p);
+        atom = rx_quantified(p, atom);
+        if (n == cap) {
+            /* kept by the pattern: an error frees it with the rest */
+            RxNode **more;
+            cap = cap ? cap * 2 : 8;
+            more = (RxNode **)rx_alloc(p->re, sizeof(RxNode *) * cap);
+            if (n) memcpy(more, items, sizeof(RxNode *) * n);
+            items = more;
+        }
+        items[n++] = atom;
+    }
+    if (n == 1) return items[0];
+    out = rx_node(p, RN_CONCAT);
+    out->kids = items;
+    out->nkids = n;
+    return out;
+}
+
+static RxNode *rx_alternation(RxParser *p) {
+    RxNode **opts, *first = rx_sequence(p), *out;
+    size_t n = 1, cap = 4;
+    if (!(p->at < p->n && p->cp[p->at] == '|')) return first;
+    opts = (RxNode **)rx_alloc(p->re, sizeof(RxNode *) * cap);
+    opts[0] = first;
+    while (rx_eat(p, '|')) {
+        if (n == cap) {
+            RxNode **more = (RxNode **)rx_alloc(p->re, sizeof(RxNode *) * cap * 2);
+            memcpy(more, opts, sizeof(RxNode *) * n);
+            opts = more;
+            cap *= 2;
+        }
+        opts[n++] = rx_sequence(p);
+    }
+    out = rx_node(p, RN_ALT);
+    out->kids = opts;
+    out->nkids = n;
+    return out;
+}
+
+/* ---- compiling */
+
+static int rx_can_be_empty(const RxNode *n) {
+    size_t k;
+    switch (n->kind) {
+    case RN_CHAR: case RN_ANY: case RN_CLASS: return 0;
+    case RN_ASSERT: case RN_LOOK: case RN_BACKREF: return 1;
+    case RN_GROUP: return rx_can_be_empty(n->kids[0]);
+    case RN_CONCAT:
+        for (k = 0; k < n->nkids; k++)
+            if (!rx_can_be_empty(n->kids[k])) return 0;
+        return 1;
+    case RN_ALT:
+        for (k = 0; k < n->nkids; k++)
+            if (rx_can_be_empty(n->kids[k])) return 1;
+        return 0;
+    default: return n->min == 0 || rx_can_be_empty(n->kids[0]);
+    }
+}
+
+typedef struct {
+    Rx *re;
+    RxParser *p; /* for freeing the pattern's characters on an error */
+} RxCompiler;
+
+static size_t rx_emit(RxCompiler *c, size_t prog, RxInst inst) {
+    RxProg *pr = &c->re->progs[prog];
+    if (pr->len >= RX_SIZE_LIMIT) {
+        free(c->p->cp);
+        rx_free(c->re);
+        ahs_fail("re.error: the pattern is too large");
+    }
+    if (pr->len == pr->cap) {
+        pr->cap = pr->cap ? pr->cap * 2 : 16;
+        pr->code = (RxInst *)realloc(pr->code, sizeof(RxInst) * pr->cap);
+        if (!pr->code) ahs_fatal("out of memory");
+    }
+    pr->code[pr->len] = inst;
+    return pr->len++;
+}
+
+static RxInst rx_inst(int op) {
+    RxInst i;
+    memset(&i, 0, sizeof i);
+    i.op = (uint8_t)op;
+    return i;
+}
+
+static size_t rx_new_prog(Rx *re) {
+    if (re->nprogs == re->cap_progs) {
+        re->cap_progs = re->cap_progs ? re->cap_progs * 2 : 4;
+        re->progs = (RxProg *)realloc(re->progs, sizeof(RxProg) * re->cap_progs);
+        if (!re->progs) ahs_fatal("out of memory");
+    }
+    memset(&re->progs[re->nprogs], 0, sizeof(RxProg));
+    return re->nprogs++;
+}
+
+static void rx_compile_node(RxCompiler *c, size_t prog, const RxNode *n) {
+    RxInst i;
+    size_t k;
+    switch (n->kind) {
+    case RN_CHAR: i = rx_inst(RI_CHAR); i.ch = n->ch; rx_emit(c, prog, i); break;
+    case RN_ANY: rx_emit(c, prog, rx_inst(RI_ANY)); break;
+    case RN_CLASS: i = rx_inst(RI_CLASS); i.cls = n->cls; rx_emit(c, prog, i); break;
+    case RN_ASSERT: i = rx_inst(RI_ASSERT); i.a = (size_t)n->which; rx_emit(c, prog, i); break;
+    case RN_BACKREF: i = rx_inst(RI_BACKREF); i.a = (size_t)n->which; rx_emit(c, prog, i); break;
+    case RN_GROUP:
+        if (n->which >= 0) {
+            i = rx_inst(RI_SAVE);
+            i.a = 2 * (size_t)n->which;
+            rx_emit(c, prog, i);
+        }
+        rx_compile_node(c, prog, n->kids[0]);
+        if (n->which >= 0) {
+            i = rx_inst(RI_SAVE);
+            i.a = 2 * (size_t)n->which + 1;
+            rx_emit(c, prog, i);
+        }
+        break;
+    case RN_CONCAT:
+        for (k = 0; k < n->nkids; k++) rx_compile_node(c, prog, n->kids[k]);
+        break;
+    case RN_ALT: {
+        size_t *ends = (size_t *)rx_alloc(c->re, sizeof(size_t) * n->nkids), nends = 0, end;
+        for (k = 0; k < n->nkids; k++) {
+            if (k + 1 < n->nkids) {
+                size_t split = rx_emit(c, prog, rx_inst(RI_SPLIT)), next;
+                rx_compile_node(c, prog, n->kids[k]);
+                ends[nends++] = rx_emit(c, prog, rx_inst(RI_JMP));
+                next = c->re->progs[prog].len;
+                c->re->progs[prog].code[split].a = split + 1;
+                c->re->progs[prog].code[split].b = next;
+            } else {
+                rx_compile_node(c, prog, n->kids[k]);
+            }
+        }
+        end = c->re->progs[prog].len;
+        for (k = 0; k < nends; k++) c->re->progs[prog].code[ends[k]].a = end;
+        break;
+    }
+    case RN_REPEAT: {
+        const RxNode *body = n->kids[0];
+        int empty = rx_can_be_empty(body);
+        uint32_t m;
+        for (m = 0; m < n->min; m++) rx_compile_node(c, prog, body);
+        if (n->max < 0) {
+            size_t top = rx_emit(c, prog, rx_inst(RI_SPLIT)), reg = c->re->registers, check = 0, out;
+            if (empty) {
+                c->re->registers++;
+                i = rx_inst(RI_MARK);
+                i.a = reg;
+                rx_emit(c, prog, i);
+            }
+            rx_compile_node(c, prog, body);
+            if (empty) {
+                i = rx_inst(RI_CHECK);
+                i.a = reg;
+                check = rx_emit(c, prog, i);
+            }
+            i = rx_inst(RI_JMP);
+            i.a = top;
+            rx_emit(c, prog, i);
+            out = c->re->progs[prog].len;
+            if (empty) c->re->progs[prog].code[check].b = out;
+            c->re->progs[prog].code[top].a = n->greedy ? top + 1 : out;
+            c->re->progs[prog].code[top].b = n->greedy ? out : top + 1;
+        } else {
+            size_t count = (size_t)n->max - n->min, *skips, out;
+            /* more than the size limit fails at the limit, as the interpreter does */
+            skips = (size_t *)rx_alloc(c->re, sizeof(size_t) * (count < RX_SIZE_LIMIT + 1 ? (count ? count : 1) : RX_SIZE_LIMIT + 1));
+            for (k = 0; k < count; k++) {
+                skips[k] = rx_emit(c, prog, rx_inst(RI_SPLIT));
+                rx_compile_node(c, prog, body);
+            }
+            out = c->re->progs[prog].len;
+            for (k = 0; k < count; k++) {
+                c->re->progs[prog].code[skips[k]].a = n->greedy ? skips[k] + 1 : out;
+                c->re->progs[prog].code[skips[k]].b = n->greedy ? out : skips[k] + 1;
+            }
+        }
+        break;
+    }
+    default: { /* RN_LOOK */
+        size_t sub = rx_new_prog(c->re);
+        rx_compile_node(c, sub, n->kids[0]);
+        rx_emit(c, sub, rx_inst(RI_MATCH));
+        i = rx_inst(RI_LOOK);
+        i.ahead = (uint8_t)n->ahead;
+        i.negated = (uint8_t)n->negated;
+        i.a = sub;
+        rx_emit(c, prog, i);
+        break;
+    }
+    }
+}
+
+/* What every match's first character must fit, or none when a match can start without
+   taking one. */
+static void rx_first_steps(Rx *re) {
+    RxProg *pr = &re->progs[0];
+    char *seen = (char *)calloc(pr->len ? pr->len : 1, 1);
+    size_t *todo = (size_t *)malloc(sizeof(size_t) * (2 * pr->len + 2)), ntodo = 0;
+    if (!seen || !todo) ahs_fatal("out of memory");
+    re->first = (RxInst *)malloc(sizeof(RxInst) * (pr->len ? pr->len : 1));
+    re->nfirst = 0;
+    re->has_first = 1;
+    todo[ntodo++] = 0;
+    while (ntodo) {
+        size_t pc = todo[--ntodo];
+        RxInst *in;
+        if (pc >= pr->len || seen[pc]) continue;
+        seen[pc] = 1;
+        in = &pr->code[pc];
+        switch (in->op) {
+        case RI_CHAR: case RI_ANY: case RI_CLASS: re->first[re->nfirst++] = *in; break;
+        case RI_SPLIT: todo[ntodo++] = in->a; todo[ntodo++] = in->b; break;
+        case RI_JMP: todo[ntodo++] = in->a; break;
+        case RI_SAVE: case RI_MARK: todo[ntodo++] = pc + 1; break;
+        default: re->has_first = 0; ntodo = 0; break;
+        }
+    }
+    free(seen);
+    free(todo);
+}
+
+static Rx *rx_compile(const AStr *source, int64_t flags) {
+    RxParser p;
+    RxCompiler c;
+    RxNode *node;
+    Rx *re = (Rx *)calloc(1, sizeof(Rx));
+    size_t k = 0, n = 0;
+    if (!re) ahs_fatal("out of memory");
+    memset(&p, 0, sizeof p);
+    p.cp = (uint32_t *)malloc(sizeof(uint32_t) * (source->len + 1));
+    if (!p.cp) ahs_fatal("out of memory");
+    while (k < source->len) {
+        int cl;
+        p.cp[n++] = utf8_decode(source->data + k, &cl);
+        k += (size_t)(cl > 0 ? cl : 1);
+    }
+    p.n = n;
+    p.flags = flags;
+    p.re = re;
+    p.source = source;
+    node = rx_alternation(&p);
+    if (p.at < p.n) rx_fail(&p, "unbalanced parenthesis");
+    c.re = re;
+    c.p = &p;
+    rx_new_prog(re);
+    rx_compile_node(&c, 0, node);
+    rx_emit(&c, 0, rx_inst(RI_MATCH));
+    free(p.cp);
+    re->groups = p.groups + 1;
+    re->flags = p.flags;
+    rx_first_steps(re);
+    re->names_value = ahs_map_new();
+    for (k = 0; k < re->nnames; k++) {
+        AV key = ahs_str_new(re->names[k].name, re->names[k].len), val = ahs_int((int64_t)re->names[k].index);
+        ahs_map_set(re->names_value, key, val);
+        ahs_release(key);
+    }
+    return re;
+}
+
+/* ---- matching */
+
+enum { RF_BRANCH, RF_SAVE, RF_REGISTER };
+typedef struct {
+    uint8_t kind;
+    size_t a;
+    long b;
+} RxFrame;
+typedef struct {
+    RxFrame *f;
+    size_t len, cap;
+    int heap; /* `f` was allocated (else it is the run's own first buffer) */
+} RxStack;
+
+/* One search's state. Short patterns keep their groups, registers and first backtracking
+   stack inside the run itself, so a search allocates nothing. */
+typedef struct {
+    const Rx *re;
+    const uint32_t *text;
+    size_t len;
+    long *caps;
+    size_t *registers;
+    uint64_t steps;
+    RxStack *stacks; /* one for each depth of look-arounds */
+    size_t nstacks;
+    RxStack stack0;
+    long small_caps[32];
+    size_t small_registers[8];
+    RxFrame small_frames[64];
+} RxRun;
+
+static void rx_run_init(RxRun *r, const Rx *re, const uint32_t *text, size_t len) {
+    size_t k;
+    r->re = re;
+    r->text = text;
+    r->len = len;
+    r->steps = 0;
+    r->caps = 2 * re->groups <= 32 ? r->small_caps : (long *)malloc(sizeof(long) * 2 * re->groups);
+    r->registers = re->registers <= 8 ? r->small_registers
+                                      : (size_t *)malloc(sizeof(size_t) * re->registers);
+    if (!r->caps || !r->registers) ahs_fatal("out of memory");
+    for (k = 0; k < 2 * re->groups; k++) r->caps[k] = -1;
+    for (k = 0; k < re->registers; k++) r->registers[k] = (size_t)-1;
+    r->stack0.f = r->small_frames;
+    r->stack0.len = 0;
+    r->stack0.cap = 64;
+    r->stack0.heap = 0;
+    r->stacks = &r->stack0;
+    r->nstacks = 1;
+}
+
+static void rx_run_free(RxRun *r) {
+    size_t k;
+    for (k = 0; k < r->nstacks; k++)
+        if (r->stacks[k].heap) free(r->stacks[k].f);
+    if (r->stacks != &r->stack0) free(r->stacks);
+    if (r->caps != r->small_caps) free(r->caps);
+    if (r->registers != r->small_registers) free(r->registers);
+    r->stacks = NULL;
+    r->nstacks = 0;
+    r->caps = NULL;
+    r->registers = NULL;
+}
+
+static void rx_push(RxStack *s, uint8_t kind, size_t a, long b) {
+    if (s->len == s->cap) {
+        size_t cap = s->cap ? s->cap * 2 : 64;
+        RxFrame *more;
+        if (s->heap) {
+            more = (RxFrame *)realloc(s->f, sizeof(RxFrame) * cap);
+        } else {
+            more = (RxFrame *)malloc(sizeof(RxFrame) * cap);
+            if (more && s->len) memcpy(more, s->f, sizeof(RxFrame) * s->len);
+        }
+        if (!more) ahs_fatal("out of memory");
+        s->f = more;
+        s->cap = cap;
+        s->heap = 1;
+    }
+    s->f[s->len].kind = kind;
+    s->f[s->len].a = a;
+    s->f[s->len].b = b;
+    s->len++;
+}
+
+static int rx_assert(const RxRun *r, size_t which, size_t sp) {
+    const uint32_t *t = r->text;
+    size_t n = r->len;
+    int multi = (r->re->flags & RX_MULTILINE) != 0;
+    switch (which) {
+    case RXA_LINE_START: return sp == 0 || (multi && t[sp - 1] == '\n');
+    case RXA_LINE_END: return sp == n || (sp + 1 == n && t[sp] == '\n') || (multi && t[sp] == '\n');
+    case RXA_TEXT_START: return sp == 0;
+    case RXA_TEXT_END: return sp == n;
+    default: {
+        int before = sp > 0 && rx_is_word(t[sp - 1]), after = sp < n && rx_is_word(t[sp]);
+        return (before != after) == (which == RXA_BOUNDARY);
+    }
+    }
+}
+
+/* Runs program `prog` from `start`: the end of the match, or -1. `end` (or -1) asks for a
+   match that ends there; `nonempty` for one that is not empty. */
+static long rx_exec(RxRun *r, size_t prog, size_t start, long end, int nonempty, size_t depth) {
+    const Rx *re = r->re;
+    const RxInst *code = re->progs[prog].code;
+    const uint32_t *text = r->text;
+    size_t len = r->len, pc = 0, sp = start;
+    int ic = (re->flags & RX_IGNORECASE) != 0, dotall = (re->flags & RX_DOTALL) != 0;
+    RxStack *stack;
+    if (depth >= r->nstacks) {
+        size_t old = r->nstacks;
+        RxStack *more = (RxStack *)malloc(sizeof(RxStack) * (depth + 1));
+        if (!more) ahs_fatal("out of memory");
+        memcpy(more, r->stacks, sizeof(RxStack) * old);
+        memset(more + old, 0, sizeof(RxStack) * (depth + 1 - old));
+        if (r->stacks != &r->stack0) free(r->stacks);
+        r->stacks = more;
+        r->nstacks = depth + 1;
+    }
+    r->stacks[depth].len = 0;
+    for (;;) {
+        const RxInst *in;
+        int ok;
+        if (++r->steps > RX_STEP_LIMIT) {
+            rx_run_free(r);
+            ahs_fail("re: the pattern backtracks too long on this text");
+        }
+        in = &code[pc];
+        switch (in->op) {
+        case RI_CHAR:
+            ok = sp < len && (text[sp] == in->ch || (ic && rx_fold(text[sp]) == rx_fold(in->ch)));
+            if (ok) {
+                sp++;
+                pc++;
+            }
+            break;
+        case RI_ANY:
+            ok = sp < len && (dotall || text[sp] != '\n');
+            if (ok) {
+                sp++;
+                pc++;
+            }
+            break;
+        case RI_CLASS:
+            ok = sp < len && rx_class_holds(in->cls, text[sp], ic);
+            if (ok) {
+                sp++;
+                pc++;
+            }
+            break;
+        case RI_ASSERT:
+            ok = rx_assert(r, in->a, sp);
+            pc++;
+            break;
+        case RI_SPLIT:
+            stack = &r->stacks[depth];
+            rx_push(stack, RF_BRANCH, in->b, (long)sp);
+            pc = in->a;
+            ok = 1;
+            break;
+        case RI_JMP:
+            pc = in->a;
+            ok = 1;
+            break;
+        case RI_SAVE:
+            rx_push(&r->stacks[depth], RF_SAVE, in->a, r->caps[in->a]);
+            r->caps[in->a] = (long)sp;
+            pc++;
+            ok = 1;
+            break;
+        case RI_MARK:
+            rx_push(&r->stacks[depth], RF_REGISTER, in->a, (long)r->registers[in->a]);
+            r->registers[in->a] = sp;
+            pc++;
+            ok = 1;
+            break;
+        case RI_CHECK:
+            pc = r->registers[in->a] == sp ? in->b : pc + 1;
+            ok = 1;
+            break;
+        case RI_BACKREF: {
+            long a = r->caps[2 * in->a], b = r->caps[2 * in->a + 1];
+            ok = 0;
+            if (a >= 0 && b >= 0 && b >= a) {
+                size_t n = (size_t)(b - a), k;
+                ok = sp + n <= len;
+                for (k = 0; ok && k < n; k++) {
+                    uint32_t x = text[(size_t)a + k], y = text[sp + k];
+                    ok = x == y || (ic && rx_fold(x) == rx_fold(y));
+                }
+                if (ok) {
+                    sp += n;
+                    pc++;
+                }
+            }
+            break;
+        }
+        case RI_LOOK: {
+            size_t ncaps = 2 * re->groups;
+            long *saved = (long *)malloc(sizeof(long) * (ncaps ? ncaps : 1));
+            int found = 0;
+            if (!saved) ahs_fatal("out of memory");
+            memcpy(saved, r->caps, sizeof(long) * ncaps);
+            if (in->ahead) {
+                found = rx_exec(r, in->a, sp, -1, 0, depth + 1) >= 0;
+            } else {
+                size_t from = sp + 1;
+                while (from-- > 0) {
+                    if (rx_exec(r, in->a, from, (long)sp, 0, depth + 1) >= 0) {
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+            if (in->negated || !found) memcpy(r->caps, saved, sizeof(long) * ncaps);
+            free(saved);
+            pc++;
+            ok = found != in->negated;
+            break;
+        }
+        default: /* RI_MATCH */
+            ok = (end < 0 || (size_t)end == sp) && !(nonempty && sp == start);
+            if (ok) {
+                r->stacks[depth].len = 0;
+                return (long)sp;
+            }
+            break;
+        }
+        if (ok) continue;
+        stack = &r->stacks[depth];
+        for (;;) {
+            RxFrame f;
+            if (!stack->len) return -1;
+            f = stack->f[--stack->len];
+            if (f.kind == RF_BRANCH) {
+                pc = f.a;
+                sp = (size_t)f.b;
+                break;
+            }
+            if (f.kind == RF_SAVE)
+                r->caps[f.a] = f.b;
+            else
+                r->registers[f.a] = (size_t)f.b;
+        }
+    }
+}
+
+/* The first match at `from` or after (`anchored`: only at `from`). */
+static int rx_find(RxRun *r, size_t from, int anchored, int whole, int nonempty) {
+    const Rx *re = r->re;
+    size_t last = anchored ? from : r->len, start, k;
+    int ic = (re->flags & RX_IGNORECASE) != 0, dotall = (re->flags & RX_DOTALL) != 0;
+    for (start = from; start <= last; start++) {
+        long stop;
+        if (re->has_first) {
+            int fits = 0;
+            if (start < r->len) {
+                uint32_t c = r->text[start];
+                for (k = 0; k < re->nfirst && !fits; k++) {
+                    const RxInst *s = &re->first[k];
+                    if (s->op == RI_CHAR)
+                        fits = c == s->ch || (ic && rx_fold(c) == rx_fold(s->ch));
+                    else if (s->op == RI_ANY)
+                        fits = dotall || c != '\n';
+                    else
+                        fits = rx_class_holds(s->cls, c, ic);
+                }
+            }
+            if (!fits) continue;
+        }
+        for (k = 0; k < 2 * re->groups; k++) r->caps[k] = -1;
+        stop = rx_exec(r, 0, start, whole ? (long)r->len : -1, nonempty && start == from, 0);
+        if (stop >= 0) {
+            r->caps[0] = (long)start;
+            r->caps[1] = stop;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ---- the patterns of a run, kept */
+
+#define RX_CACHE 64
+static Rx *rx_cache[RX_CACHE];
+static size_t rx_cache_n = 0;
+
+static Rx *rx_pattern(AV value, AV flags_v) {
+    int64_t flags;
+    AV source;
+    size_t k;
+    Rx *re;
+    switch (flags_v.tag) {
+    case AT_INT: flags = flags_v.u.i; break;
+    case AT_UNIT: flags = 0; break;
+    case AT_BOOL: flags = flags_v.u.b; break;
+    default: ahs_fail("re: flags must be an Int, found %s", ahs_type_name(flags_v));
+    }
+    if (value.tag == AT_STR) {
+        source = value;
+    } else if (value.tag == AT_MAP) {
+        static AV k_pattern = {0}, k_flags = {0};
+        size_t pp, pf;
+        if (k_pattern.tag != AT_STR) {
+            k_pattern = ahs_str_new("pattern", 7);
+            k_flags = ahs_str_new("flags", 5);
+        }
+        if (ahs_map_find(value.u.m, k_pattern.u.s, &pp) && ahs_map_find(value.u.m, k_flags.u.s, &pf) &&
+            value.u.m->vals[pp].tag == AT_STR && value.u.m->vals[pf].tag == AT_INT) {
+            flags |= value.u.m->vals[pf].u.i;
+            source = value.u.m->vals[pp];
+        } else {
+            ahs_fail("re: a pattern is a text or what re.compile gives");
+        }
+    } else {
+        ahs_fail("re: a pattern is a text, found %s", ahs_type_name(value));
+    }
+    for (k = 0; k < rx_cache_n; k++) {
+        re = rx_cache[k];
+        if (re->key_flags == flags &&
+            (re->source.u.s == source.u.s || ahs_key_eq(re->source.u.s, source.u.s))) {
+            if (k > 0) { /* the newest first */
+                memmove(rx_cache + 1, rx_cache, sizeof(Rx *) * k);
+                rx_cache[0] = re;
+            }
+            return re;
+        }
+    }
+    re = rx_compile(source.u.s, flags);
+    re->source = ahs_retain(source);
+    re->key_flags = flags;
+    if (rx_cache_n == RX_CACHE) rx_free(rx_cache[--rx_cache_n]);
+    memmove(rx_cache + 1, rx_cache, sizeof(Rx *) * rx_cache_n);
+    rx_cache[0] = re;
+    rx_cache_n++;
+    return re;
+}
+
+/* The characters of a text, and where each starts in its bytes (with one more for the end). */
+typedef struct {
+    uint32_t *cp;
+    size_t *at;
+    size_t n;
+    uint32_t small_cp[256];
+    size_t small_at[257];
+} RxText;
+
+/* Fills `t` in place (it points into itself while the text is short). */
+static void rx_text_init(RxText *t, AV s, const char *what) {
+    size_t k = 0, len;
+    if (s.tag != AT_STR) ahs_fail("re: %s must be a text, found %s", what, ahs_type_name(s));
+    len = s.u.s->len;
+    if (len <= 256) {
+        t->cp = t->small_cp;
+        t->at = t->small_at;
+    } else {
+        t->cp = (uint32_t *)malloc(sizeof(uint32_t) * (len + 1));
+        t->at = (size_t *)malloc(sizeof(size_t) * (len + 2));
+        if (!t->cp || !t->at) ahs_fatal("out of memory");
+    }
+    t->n = 0;
+    while (k < len) {
+        unsigned char b = (unsigned char)s.u.s->data[k];
+        t->at[t->n] = k;
+        if (b < 0x80) {
+            t->cp[t->n++] = b;
+            k++;
+        } else {
+            int cl;
+            t->cp[t->n++] = utf8_decode(s.u.s->data + k, &cl);
+            k += (size_t)(cl > 0 ? cl : 1);
+        }
+    }
+    t->at[t->n] = len;
+}
+
+static void rx_text_free(RxText *t) {
+    if (t->cp != t->small_cp) free(t->cp);
+    if (t->at != t->small_at) free(t->at);
+}
+
+static AV rx_slice(AV s, const RxText *t, size_t a, size_t b) {
+    return ahs_str_new(s.u.s->data + t->at[a], t->at[b] - t->at[a]);
+}
+
+static AV rx_group_text(AV s, const RxText *t, const long *caps, size_t g) {
+    if (caps[2 * g] < 0 || caps[2 * g + 1] < 0) return ahs_unit();
+    return rx_slice(s, t, (size_t)caps[2 * g], (size_t)caps[2 * g + 1]);
+}
+
+static AV rx_tuple(AV list) {
+    list.u.l->tuple = ahs_py_order;
+    return list;
+}
+
+static AV rx_k_mark = {0}, rx_k_string = {0}, rx_k_spans = {0}, rx_k_names = {0};
+
+static AV rx_match_value(const Rx *re, AV s, const long *caps) {
+#define k_mark rx_k_mark
+#define k_string rx_k_string
+#define k_spans rx_k_spans
+#define k_names rx_k_names
+    AV d = ahs_map_new(), spans = ahs_list_new(2 * re->groups), t = ahs_bool(1);
+    size_t g;
+    if (k_mark.tag != AT_STR) {
+        k_mark = ahs_str_new("__re_match__", 12);
+        k_string = ahs_str_new("string", 6);
+        k_spans = ahs_str_new("spans", 5);
+        k_names = ahs_str_new("names", 5);
+    }
+    for (g = 0; g < 2 * re->groups; g += 2) {
+        int none = caps[g] < 0 || caps[g + 1] < 0;
+        ahs_list_push_move(spans, ahs_int(none ? -1 : caps[g]));
+        ahs_list_push_move(spans, ahs_int(none ? -1 : caps[g + 1]));
+    }
+    /* a fresh map: the four keys are added without a search */
+    ahs_map_add_new(d.u.m, k_mark, t);
+    ahs_map_add_new(d.u.m, k_string, s);
+    ahs_map_add_new(d.u.m, k_spans, spans);
+    ahs_map_add_new(d.u.m, k_names, re->names_value);
+    ahs_release(spans);
+    return d;
+#undef k_mark
+#undef k_string
+#undef k_spans
+#undef k_names
+}
+
+/* `re.search`, `re.match`, `re.fullmatch` (`mode` 0, 1, 2): the match or `None`. */
+AHS_FN AV ahs_f___py_rx_find(AV p, AV s, AV flags, AV mode) {
+    Rx *re = rx_pattern(p, flags);
+    RxText t;
+    rx_text_init(&t, s, "the text");
+    RxRun r;
+    int64_t m = mode.tag == AT_INT ? mode.u.i : 0;
+    AV out = ahs_unit();
+    rx_run_init(&r, re, t.cp, t.n);
+    if (rx_find(&r, 0, m != 0, m == 2, 0)) out = rx_match_value(re, s, r.caps);
+    rx_run_free(&r);
+    rx_text_free(&t);
+    return out;
+}
+
+/* Every match in order, as Python's `finditer` finds them: after an empty match the next
+   must not be empty at the same place. `each` is called with the run's groups. */
+typedef void (*RxEach)(void *ctx, const long *caps);
+
+static void rx_each_match(const Rx *re, const RxText *t, size_t limit, RxEach each, void *ctx) {
+    RxRun r;
+    size_t pos = 0, count = 0;
+    int nonempty = 0;
+    rx_run_init(&r, re, t->cp, t->n);
+    while (pos <= t->n && (limit == 0 || count < limit)) {
+        long a, b;
+        if (!rx_find(&r, pos, 0, 0, nonempty)) break;
+        a = r.caps[0];
+        b = r.caps[1];
+        each(ctx, r.caps);
+        count++;
+        nonempty = a == b;
+        pos = (size_t)b;
+    }
+    rx_run_free(&r);
+}
+
+typedef struct {
+    const Rx *re;
+    AV s, out;
+    const RxText *t;
+} RxAllCtx;
+
+static void rx_findall_one(void *ctx, const long *caps) {
+    RxAllCtx *c = (RxAllCtx *)ctx;
+    AV v;
+    if (c->re->groups == 1) {
+        v = rx_group_text(c->s, c->t, caps, 0);
+    } else if (c->re->groups == 2) {
+        v = rx_group_text(c->s, c->t, caps, 1);
+        if (v.tag == AT_UNIT) v = ahs_str_new("", 0);
+    } else {
+        size_t g;
+        v = ahs_list_new(c->re->groups - 1);
+        for (g = 1; g < c->re->groups; g++) {
+            AV x = rx_group_text(c->s, c->t, caps, g);
+            ahs_list_push_move(v, x.tag == AT_UNIT ? ahs_str_new("", 0) : x);
+        }
+        v = rx_tuple(v);
+    }
+    ahs_list_push_move(c->out, v);
+}
+
+/* `re.findall`: the whole matches, or the one group, or lists of the groups. */
+AHS_FN AV ahs_f___py_rx_findall(AV p, AV s, AV flags) {
+    Rx *re = rx_pattern(p, flags);
+    RxText t;
+    rx_text_init(&t, s, "the text");
+    RxAllCtx c;
+    c.re = re;
+    c.s = s;
+    c.t = &t;
+    c.out = ahs_list_new(4);
+    rx_each_match(re, &t, 0, rx_findall_one, &c);
+    rx_text_free(&t);
+    return c.out;
+}
+
+static void rx_finditer_one(void *ctx, const long *caps) {
+    RxAllCtx *c = (RxAllCtx *)ctx;
+    ahs_list_push_move(c->out, rx_match_value(c->re, c->s, caps));
+}
+
+/* `re.finditer`: the matches, at most `limit` (0: all). */
+AHS_FN AV ahs_f___py_rx_finditer(AV p, AV s, AV flags, AV limit) {
+    Rx *re = rx_pattern(p, flags);
+    RxText t;
+    rx_text_init(&t, s, "the text");
+    RxAllCtx c;
+    int64_t lim = limit.tag == AT_INT ? limit.u.i : 0;
+    c.re = re;
+    c.s = s;
+    c.t = &t;
+    c.out = ahs_list_new(4);
+    rx_each_match(re, &t, lim > 0 ? (size_t)lim : 0, rx_finditer_one, &c);
+    rx_text_free(&t);
+    return c.out;
+}
+
+/* Checks a replacement text before anything is built: the group references and the escapes
+   it may hold. */
+static void rx_check_repl(const Rx *re, const AStr *r) {
+    size_t i = 0, n = r->len;
+    const char *s = r->data;
+    while (i < n) {
+        char e;
+        if (s[i] != '\\' || i + 1 == n) {
+            i++;
+            continue;
+        }
+        e = s[i + 1];
+        i += 2;
+        if (e >= '0' && e <= '9') {
+            size_t g = (size_t)(e - '0');
+            if (i < n && s[i] >= '0' && s[i] <= '9') g = g * 10 + (size_t)(s[i++] - '0');
+            if (g >= re->groups) ahs_fail("re.error: invalid group reference %zu", g);
+        } else if (e == 'g' && i < n && s[i] == '<') {
+            const char *close = (const char *)memchr(s + i, '>', n - i);
+            size_t g = 0, len, k;
+            int digits = 1;
+            if (!close) ahs_fail("re.error: missing >, unterminated name");
+            len = (size_t)(close - (s + i + 1));
+            {
+                /* a number as Rust reads one: a `+` may lead */
+                size_t from = len > 1 && s[i + 1] == '+' ? 1 : 0;
+                for (k = from; k < len; k++) {
+                    char d = s[i + 1 + k];
+                    if (d < '0' || d > '9') digits = 0;
+                }
+                if (!(digits && len > from && len - from < 19)) digits = 0;
+                if (digits)
+                    for (k = from; k < len; k++) g = g * 10 + (size_t)(s[i + 1 + k] - '0');
+            }
+            if (!digits) {
+                int found = 0;
+                for (k = 0; k < re->nnames; k++) {
+                    if (re->names[k].len == len && memcmp(re->names[k].name, s + i + 1, len) == 0) {
+                        g = re->names[k].index;
+                        found = 1;
+                        break;
+                    }
+                }
+                if (!found) ahs_fail("re: unknown group name '%.*s'", (int)len, s + i + 1);
+            }
+            if (g >= re->groups) ahs_fail("re.error: invalid group reference %zu", g);
+            i = (size_t)(close - s) + 1;
+        } else if ((e >= 'a' && e <= 'z') || (e >= 'A' && e <= 'Z')) {
+            if (e != 'n' && e != 't' && e != 'r' && e != 'g') ahs_fail("re.error: bad escape \\%c", e);
+            if (e == 'g') ahs_fail("re.error: bad escape \\g");
+        }
+    }
+}
+
+/* What `repl` gives for one match, `rx_check_repl` having passed it. */
+static void rx_expand(const Rx *re, const AStr *r, AV s, const RxText *t, const long *caps, SB *out) {
+    size_t i = 0, n = r->len;
+    const char *p = r->data;
+    while (i < n) {
+        char e;
+        size_t g = 0;
+        if (p[i] != '\\' || i + 1 == n) {
+            sb_putc(out, p[i]);
+            i++;
+            continue;
+        }
+        e = p[i + 1];
+        i += 2;
+        if (e >= '0' && e <= '9') {
+            g = (size_t)(e - '0');
+            if (i < n && p[i] >= '0' && p[i] <= '9') g = g * 10 + (size_t)(p[i++] - '0');
+        } else if (e == 'g' && i < n && p[i] == '<') {
+            const char *close = (const char *)memchr(p + i, '>', n - i);
+            size_t len = (size_t)(close - (p + i + 1)), k, from = len > 1 && p[i + 1] == '+' ? 1 : 0;
+            int digits = len > from && len - from < 19;
+            for (k = from; k < len; k++)
+                if (p[i + 1 + k] < '0' || p[i + 1 + k] > '9') digits = 0;
+            if (digits) {
+                for (k = from; k < len; k++) g = g * 10 + (size_t)(p[i + 1 + k] - '0');
+            } else {
+                for (k = 0; k < re->nnames; k++)
+                    if (re->names[k].len == len && memcmp(re->names[k].name, p + i + 1, len) == 0) g = re->names[k].index;
+            }
+            i = (size_t)(close - p) + 1;
+        } else {
+            switch (e) {
+            case 'n': sb_putc(out, '\n'); break;
+            case 't': sb_putc(out, '\t'); break;
+            case 'r': sb_putc(out, '\r'); break;
+            case '\\': sb_putc(out, '\\'); break;
+            default:
+                sb_putc(out, '\\');
+                /* the whole character after the backslash */
+                {
+                    size_t start = i - 1, len = (size_t)utf8_len((unsigned char)p[start]);
+                    if (start + len > n) len = n - start;
+                    sb_put(out, p + start, len);
+                    i = start + len;
+                }
+            }
+            continue;
+        }
+        if (caps[2 * g] >= 0 && caps[2 * g + 1] >= 0) {
+            size_t a = t->at[caps[2 * g]], b = t->at[caps[2 * g + 1]];
+            sb_put(out, s.u.s->data + a, b - a);
+        }
+    }
+}
+
+typedef struct {
+    const Rx *re;
+    AV s, repl;
+    const RxText *t;
+    SB out;
+    size_t last, n;
+} RxSubCtx;
+
+static void rx_sub_one(void *ctx, const long *caps) {
+    RxSubCtx *c = (RxSubCtx *)ctx;
+    size_t a = (size_t)caps[0], b = (size_t)caps[1];
+    sb_put(&c->out, c->s.u.s->data + c->t->at[c->last], c->t->at[a] - c->t->at[c->last]);
+    if (c->repl.tag == AT_STR) {
+        rx_expand(c->re, c->repl.u.s, c->s, c->t, caps, &c->out);
+    } else if (c->n < c->repl.u.l->len) {
+        AV v = c->repl.u.l->items[c->n];
+        if (v.tag == AT_STR) sb_put(&c->out, v.u.s->data, v.u.s->len);
+    }
+    c->last = b;
+    c->n++;
+}
+
+/* `re.sub` with a text, or with the texts a function gave for the matches in order;
+   `with_count`: `subn`. */
+static AV rx_sub(AV p, AV repl, AV s, AV count, AV flags, int with_count) {
+    Rx *re = rx_pattern(p, flags);
+    RxText t;
+    RxSubCtx c;
+    int64_t lim = count.tag == AT_INT ? count.u.i : 0;
+    AV text;
+    if (repl.tag != AT_STR && repl.tag != AT_LIST)
+        ahs_fail("re.sub: the replacement must be a text or a function, found %s", ahs_type_name(repl));
+    rx_text_init(&t, s, "the text");
+    if (repl.tag == AT_STR) {
+        /* The interpreter reads the replacement at the first match: with none, none of its
+           errors shows. */
+        RxRun r;
+        int any;
+        rx_run_init(&r, re, t.cp, t.n);
+        any = rx_find(&r, 0, 0, 0, 0);
+        rx_run_free(&r);
+        if (any) {
+            rx_text_free(&t);
+            rx_check_repl(re, repl.u.s);
+            rx_text_init(&t, s, "the text");
+        }
+    }
+    if (repl.tag == AT_LIST) {
+        /* A replacement that is no text fails when its match is reached. */
+        RxRun r;
+        size_t pos = 0, n = 0;
+        int nonempty = 0;
+        rx_run_init(&r, re, t.cp, t.n);
+        while (pos <= t.n && (lim <= 0 || n < (size_t)lim)) {
+            long a, b;
+            if (!rx_find(&r, pos, 0, 0, nonempty)) break;
+            a = r.caps[0];
+            b = r.caps[1];
+            if (n < repl.u.l->len && repl.u.l->items[n].tag != AT_STR) {
+                AV bad = repl.u.l->items[n];
+                rx_run_free(&r);
+                rx_text_free(&t);
+                ahs_fail("re.sub: the function must give a text, gave %s", ahs_type_name(bad));
+            }
+            n++;
+            nonempty = a == b;
+            pos = (size_t)b;
+        }
+        rx_run_free(&r);
+    }
+    c.re = re;
+    c.s = s;
+    c.repl = repl;
+    c.t = &t;
+    c.out.p = NULL;
+    c.out.len = c.out.cap = 0;
+    c.last = 0;
+    c.n = 0;
+    rx_each_match(re, &t, lim > 0 ? (size_t)lim : 0, rx_sub_one, &c);
+    sb_put(&c.out, s.u.s->data + t.at[c.last], t.at[t.n] - t.at[c.last]);
+    rx_text_free(&t);
+    if (!c.out.p) sb_puts(&c.out, "");
+    text = sb_finish(&c.out);
+    if (with_count) {
+        AV pair = ahs_list_new(2);
+        ahs_list_push_move(pair, text);
+        ahs_list_push_move(pair, ahs_int((int64_t)c.n));
+        return rx_tuple(pair);
+    }
+    return text;
+}
+
+AHS_FN AV ahs_f___py_rx_sub(AV p, AV repl, AV s, AV count, AV flags) {
+    return rx_sub(p, repl, s, count, flags, 0);
+}
+
+AHS_FN AV ahs_f___py_rx_subn(AV p, AV repl, AV s, AV count, AV flags) {
+    return rx_sub(p, repl, s, count, flags, 1);
+}
+
+typedef struct {
+    const Rx *re;
+    AV s, out;
+    const RxText *t;
+    size_t last;
+} RxSplitCtx;
+
+static void rx_split_one(void *ctx, const long *caps) {
+    RxSplitCtx *c = (RxSplitCtx *)ctx;
+    size_t g;
+    ahs_list_push_move(c->out, rx_slice(c->s, c->t, c->last, (size_t)caps[0]));
+    for (g = 1; g < c->re->groups; g++) ahs_list_push_move(c->out, rx_group_text(c->s, c->t, caps, g));
+    c->last = (size_t)caps[1];
+}
+
+/* `re.split`: the pieces between the matches, with the groups between them. */
+AHS_FN AV ahs_f___py_rx_split(AV p, AV s, AV maxsplit, AV flags) {
+    Rx *re = rx_pattern(p, flags);
+    RxText t;
+    rx_text_init(&t, s, "the text");
+    RxSplitCtx c;
+    int64_t lim = maxsplit.tag == AT_INT ? maxsplit.u.i : 0;
+    c.re = re;
+    c.s = s;
+    c.t = &t;
+    c.out = ahs_list_new(4);
+    c.last = 0;
+    rx_each_match(re, &t, lim > 0 ? (size_t)lim : 0, rx_split_one, &c);
+    ahs_list_push_move(c.out, rx_slice(s, &t, c.last, t.n));
+    rx_text_free(&t);
+    return c.out;
+}
+
+/* `re.compile`: the pattern and its flags, checked now. */
+AHS_FN AV ahs_f___py_rx_compile(AV p, AV flags) {
+    Rx *re = rx_pattern(p, flags);
+    AV d = ahs_map_new(), k, v;
+    AV source = p;
+    if (p.tag == AT_MAP) {
+        size_t pos;
+        AV kp = ahs_str_new("pattern", 7);
+        source = ahs_map_find(p.u.m, kp.u.s, &pos) ? p.u.m->vals[pos] : ahs_unit();
+        ahs_release(kp);
+    }
+    k = ahs_str_new("pattern", 7);
+    ahs_map_set(d, k, source);
+    ahs_release(k);
+    k = ahs_str_new("flags", 5);
+    v = ahs_int(re->flags);
+    ahs_map_set(d, k, v);
+    ahs_release(k);
+    k = ahs_str_new("groups", 6);
+    v = ahs_int((int64_t)re->groups - 1);
+    ahs_map_set(d, k, v);
+    ahs_release(k);
+    return d;
+}
+
+/* `re.escape`. */
+AHS_FN AV ahs_f___py_rx_escape(AV s) {
+    SB b = {NULL, 0, 0};
+    size_t k;
+    if (s.tag != AT_STR) ahs_fail("re: the text must be a text, found %s", ahs_type_name(s));
+    for (k = 0; k < s.u.s->len; k++) {
+        char c = s.u.s->data[k];
+        if (c && strchr("()[]{}?*+-|^$\\.&~# \t\n\r\x0b\x0c", c)) sb_putc(&b, '\\');
+        sb_putc(&b, c);
+    }
+    if (!b.p) sb_puts(&b, "");
+    return sb_finish(&b);
+}
+
+/* ---- a match's methods */
+
+typedef struct {
+    AMap *d;
+    AList *spans;
+    AV string;
+} RxMatch;
+
+static int rx_as_match(AV m, RxMatch *out) {
+    static AV k_mark = {0}, k_spans = {0}, k_string = {0};
+    size_t pos;
+    if (k_mark.tag != AT_STR) {
+        k_mark = ahs_str_new("__re_match__", 12);
+        k_spans = ahs_str_new("spans", 5);
+        k_string = ahs_str_new("string", 6);
+    }
+    if (m.tag == AT_MAP && m.u.m->len == 4 && rx_k_mark.tag == AT_STR &&
+        m.u.m->keys[0].u.s == rx_k_mark.u.s && m.u.m->keys[1].u.s == rx_k_string.u.s &&
+        m.u.m->keys[2].u.s == rx_k_spans.u.s && m.u.m->keys[3].u.s == rx_k_names.u.s) {
+        /* a match as `rx_match_value` made it */
+        out->d = m.u.m;
+        out->spans = m.u.m->vals[2].tag == AT_LIST ? m.u.m->vals[2].u.l : NULL;
+        out->string = m.u.m->vals[1].tag == AT_STR ? m.u.m->vals[1] : ahs_unit();
+        return 1;
+    }
+    if (m.tag != AT_MAP || !ahs_map_find(m.u.m, k_mark.u.s, &pos)) return 0;
+    out->d = m.u.m;
+    out->spans = ahs_map_find(m.u.m, k_spans.u.s, &pos) && m.u.m->vals[pos].tag == AT_LIST ? m.u.m->vals[pos].u.l : NULL;
+    out->string = ahs_map_find(m.u.m, k_string.u.s, &pos) && m.u.m->vals[pos].tag == AT_STR ? m.u.m->vals[pos] : ahs_unit();
+    return 1;
+}
+
+static size_t rx_spans_len(const RxMatch *m) { return m->spans ? m->spans->len / 2 : 0; }
+
+static void rx_span(const RxMatch *m, size_t g, int64_t *a, int64_t *b) {
+    *a = *b = -1;
+    if (m->spans && 2 * g + 1 < m->spans->len) {
+        if (m->spans->items[2 * g].tag == AT_INT) *a = m->spans->items[2 * g].u.i;
+        if (m->spans->items[2 * g + 1].tag == AT_INT) *b = m->spans->items[2 * g + 1].u.i;
+    }
+}
+
+static size_t rx_group_index(const RxMatch *m, AV g) {
+    int64_t i;
+    if (g.tag == AT_INT) {
+        i = g.u.i;
+    } else if (g.tag == AT_STR) {
+        static AV k_names = {0};
+        size_t pos, np;
+        if (k_names.tag != AT_STR) k_names = ahs_str_new("names", 5);
+        if (ahs_map_find(m->d, k_names.u.s, &pos) && m->d->vals[pos].tag == AT_MAP &&
+            ahs_map_find(m->d->vals[pos].u.m, g.u.s, &np) && m->d->vals[pos].u.m->vals[np].tag == AT_INT) {
+            i = m->d->vals[pos].u.m->vals[np].u.i;
+        } else {
+            ahs_fail("IndexError: no such group '%s'", g.u.s->data);
+        }
+    } else {
+        ahs_fail("IndexError: a group is an Int or a name, found %s", ahs_type_name(g));
+    }
+    if (i < 0 || (size_t)i >= rx_spans_len(m)) ahs_fail("IndexError: no such group");
+    return (size_t)i;
+}
+
+/* Characters `a..b` of the match's text (positions counted in characters). */
+static AV rx_match_text(const RxMatch *m, size_t g) {
+    int64_t a, b;
+    rx_span(m, g, &a, &b);
+    if (a < 0) return ahs_unit();
+    if (m->string.tag != AT_STR) return ahs_str_new("", 0);
+    {
+        AStr *s = m->string.u.s;
+        size_t from = ahs_str_offset(s, (size_t)a), to = ahs_str_offset(s, (size_t)b);
+        if (to < from) to = from;
+        return ahs_str_new(s->data + from, to - from);
+    }
+}
+
+AHS_FN AV ahs_f___py_rx_m(AV mv, AV method, AV args) {
+    RxMatch m;
+    size_t nargs = args.tag == AT_LIST ? args.u.l->len : 0, k;
+    AV *a = args.tag == AT_LIST ? args.u.l->items : NULL;
+    const char *name;
+    if (!rx_as_match(mv, &m)) {
+        if (mv.tag == AT_MAP) ahs_fail("A match was expected, found a Map");
+        ahs_fail("A match was expected, found %s (did the search find nothing?)", ahs_type_name(mv));
+    }
+    if (method.tag != AT_STR) ahs_fail("re: the method must be a text, found %s", ahs_type_name(method));
+    name = method.u.s->data;
+    if (strcmp(name, "group") == 0) {
+        if (nargs <= 1) return rx_match_text(&m, nargs ? rx_group_index(&m, a[0]) : 0);
+        {
+            size_t *gs = (size_t *)malloc(sizeof(size_t) * nargs);
+            AV all;
+            if (!gs) ahs_fatal("out of memory");
+            for (k = 0; k < nargs; k++) {
+                /* an error here leaves `gs` to the process; it is small */
+                gs[k] = rx_group_index(&m, a[k]);
+            }
+            all = ahs_list_new(nargs);
+            for (k = 0; k < nargs; k++) ahs_list_push_move(all, rx_match_text(&m, gs[k]));
+            free(gs);
+            return rx_tuple(all);
+        }
+    }
+    if (strcmp(name, "groups") == 0) {
+        AV dflt = nargs ? a[0] : ahs_unit(), all = ahs_list_new(rx_spans_len(&m));
+        for (k = 1; k < rx_spans_len(&m); k++) {
+            AV v = rx_match_text(&m, k);
+            ahs_list_push_move(all, v.tag == AT_UNIT ? ahs_retain(dflt) : v);
+        }
+        return rx_tuple(all);
+    }
+    if (strcmp(name, "groupdict") == 0) {
+        static AV k_names = {0};
+        size_t pos;
+        AV out = ahs_map_new();
+        if (k_names.tag != AT_STR) k_names = ahs_str_new("names", 5);
+        if (ahs_map_find(m.d, k_names.u.s, &pos) && m.d->vals[pos].tag == AT_MAP) {
+            AMap *names = m.d->vals[pos].u.m;
+            size_t count = names->len, j, best;
+            char *done = (char *)calloc(count ? count : 1, 1);
+            if (!done) ahs_fatal("out of memory");
+            /* by group number, as the interpreter sorts them */
+            for (j = 0; j < count; j++) {
+                int64_t low = INT64_MAX;
+                best = count;
+                for (k = 0; k < count; k++) {
+                    if (!done[k] && names->vals[k].tag == AT_INT && names->vals[k].u.i < low) {
+                        low = names->vals[k].u.i;
+                        best = k;
+                    }
+                }
+                if (best == count) break;
+                done[best] = 1;
+                {
+                    AV v = rx_match_text(&m, (size_t)low);
+                    ahs_map_set(out, names->keys[best], v);
+                    ahs_release(v);
+                }
+            }
+            free(done);
+        }
+        return out;
+    }
+    if (strcmp(name, "start") == 0 || strcmp(name, "end") == 0 || strcmp(name, "span") == 0) {
+        int64_t s0, e0;
+        size_t g = nargs ? rx_group_index(&m, a[0]) : 0;
+        rx_span(&m, g, &s0, &e0);
+        if (name[0] == 's' && name[1] == 't') return ahs_int(s0);
+        if (name[0] == 'e') return ahs_int(e0);
+        {
+            AV pair = ahs_list_new(2);
+            ahs_list_push_move(pair, ahs_int(s0));
+            ahs_list_push_move(pair, ahs_int(e0));
+            return rx_tuple(pair);
+        }
+    }
+    ahs_fail("A match has no method `%s`", name);
+}
+
+/* `m[1]`, `m["name"]` of a match: its group; 0 when the map is no match. */
+static int rx_group_at(AV map, AV index, AV *out) {
+    RxMatch m;
+    if (!rx_as_match(map, &m)) return 0;
+    *out = rx_match_text(&m, rx_group_index(&m, index));
+    return 1;
 }
 
 /* ---------------------------------------------------------------- methods */
