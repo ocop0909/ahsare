@@ -36,6 +36,6 @@ fn pairs_whose_first_numbers_tie_are_ordered_by_the_second() {
     let src = "import heapq\nh = []\nfor p in [(2, 9), (2, 1), (1.5, 7), (1.5, 2), (-0.0, 3), (0.0, 1), (2, 1, 'b'), (2, 1, 'a'), (3,), (2, 0.5)]:\n    heapq.heappush(h, p)\nout = []\nwhile h:\n    out.append(heapq.heappop(h))\nprint(out)\n";
     assert_eq!(
         out(&python(src)),
-        ["[[0.0, 1], [-0.0, 3], [1.5, 2], [1.5, 7], [2, 0.5], [2, 1], [2, 1, 'a'], [2, 1, 'b'], [2, 9], [3]]"]
+        ["[(0.0, 1), (-0.0, 3), (1.5, 2), (1.5, 7), (2, 0.5), (2, 1), (2, 1, 'a'), (2, 1, 'b'), (2, 9), (3,)]"]
     );
 }

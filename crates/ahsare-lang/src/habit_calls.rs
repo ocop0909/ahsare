@@ -69,6 +69,12 @@ pub(crate) const JSON_DUMP: &str = "__py_json_dump";
 /// text checks and `%` formats.
 const PRELUDE_FILES: &str = include_str!("habit_prelude.txt");
 
+/// The helpers that are others in a program read by Python's rules, where tuples and sets
+/// are kinds of their own (docs/DESIGN_V71.md).
+const PRELUDE_PYTHON: &str = include_str!("habit_prelude_py.txt");
+/// Before the name of such a helper in [`prelude_chunks`].
+const OF_PYTHON: &str = "py:";
+
 /// The helper functions, in Ahsare. Each is added to a program that calls it; none calls
 /// another. They are written with what every engine runs.
 const PRELUDE: &str = r#"
@@ -1575,14 +1581,30 @@ impl Rewriter<'_> {
                         let start = get("start").cloned().unwrap_or(Expr::IntLit(0, line));
                         Some(call(ENUMERATE_FN, vec![list.clone(), start], line))
                     }
-                    // Its items in order, so that two equal ones are one key.
+                    ("frozenset", [])
+                        if self.python
+                            && named.is_empty()
+                            && !self.user.contains_key("frozenset") =>
+                    {
+                        let none = Expr::ListLit(Vec::new(), line);
+                        let set = call(pyrt::SET_FN, vec![none], line);
+                        Some(call(
+                            pyrt::MARK_FN,
+                            vec![set, Expr::StrLit("frozenset".into(), line)],
+                            line,
+                        ))
+                    }
                     ("frozenset", [value])
                         if self.python
                             && named.is_empty()
                             && !self.user.contains_key("frozenset") =>
                     {
-                        let distinct = call(UNIQUE_FN, vec![value.clone()], line);
-                        Some(library_call("by_key", vec![distinct], line))
+                        let set = call(pyrt::SET_FN, vec![value.clone()], line);
+                        Some(call(
+                            pyrt::MARK_FN,
+                            vec![set, Expr::StrLit("frozenset".into(), line)],
+                            line,
+                        ))
                     }
                     ("hash", [value])
                         if self.python && named.is_empty() && !self.user.contains_key("hash") =>
@@ -1590,7 +1612,24 @@ impl Rewriter<'_> {
                         Some(library_call("hash", vec![value.clone()], line))
                     }
                     ("isinstance", [value, kinds]) if named.is_empty() => {
-                        Some(is_instance(value, kinds, self.classes, line)?)
+                        Some(is_instance(value, kinds, self.classes, self.python, line)?)
+                    }
+                    ("tuple", [value]) if self.python && named.is_empty() => {
+                        Some(call(pyrt::TUPLE_FN, vec![value.clone()], line))
+                    }
+                    ("tuple", []) if self.python && named.is_empty() => {
+                        Some(Expr::ListLit(Vec::new(), crate::ast::tuple_line(line)))
+                    }
+                    (UNIQUE_FN, [Expr::ListLit(items, _)]) if self.python => {
+                        let members = crate::habit_set::written_out(items.clone(), line);
+                        Some(call(pyrt::SET_FN, vec![members], line))
+                    }
+                    ("set", []) if self.python && named.is_empty() => {
+                        let none = Expr::ListLit(Vec::new(), line);
+                        Some(call(pyrt::SET_FN, vec![none], line))
+                    }
+                    ("set", [value]) if self.python && named.is_empty() => {
+                        Some(call(pyrt::SET_FN, vec![value.clone()], line))
                     }
                     ("list" | "tuple", [value]) if named.is_empty() => {
                         Some(list_of(value.clone(), line))
@@ -1947,6 +1986,7 @@ fn is_instance(
     value: &Expr,
     kinds: &Expr,
     classes: &Classes,
+    python: bool,
     line: usize,
 ) -> Result<Expr, LangError> {
     let is_type = |name: &str| Expr::Binary {
@@ -1966,6 +2006,42 @@ fn is_instance(
                     right: Box::new(is_type(name)),
                     line,
                 }));
+            }
+        }
+        if let (true, Expr::Var(k, _)) = (python, kind) {
+            let asked = |kind: &str| {
+                call(
+                    "__py_isa",
+                    vec![value.clone(), Expr::StrLit(kind.to_string(), line)],
+                    line,
+                )
+            };
+            match k.as_str() {
+                // A Bool is a whole number to Python.
+                "int" => {
+                    return Ok(Expr::Binary {
+                        op: BinOp::Or,
+                        left: Box::new(is_type("Int")),
+                        right: Box::new(is_type("Bool")),
+                        line,
+                    })
+                }
+                "list" | "tuple" | "set" | "frozenset" | "dict" | "NoneType" => {
+                    return Ok(asked(k))
+                }
+                "Counter" => return Ok(asked(k)),
+                "object" => return Ok(Expr::BoolLit(true, line)),
+                _ => {}
+            }
+        }
+        // `type(None)` among the kinds.
+        if let (true, Expr::Call { name, args, .. }) = (python, kind) {
+            if name == "type" && matches!(args.as_slice(), [Expr::UnitLit(_)]) {
+                return Ok(call(
+                    "__py_isa",
+                    vec![value.clone(), Expr::StrLit("NoneType".into(), line)],
+                    line,
+                ));
             }
         }
         let name = match kind {
@@ -2194,7 +2270,7 @@ fn name_kinds(body: &mut [Stmt]) {
 }
 
 /// The helper functions of [`PRELUDE`] named in `wanted`.
-fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
+fn prelude(wanted: &BTreeSet<String>, python: bool) -> Result<Vec<FnDecl>, LangError> {
     // The second text is read only by a program that asks for one of its helpers.
     let first = |name: &String| PRELUDE.contains(&format!("fn {name}("));
     let texts = if wanted.iter().all(first) { 1 } else { 2 };
@@ -2215,10 +2291,13 @@ fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
         }
         for name in todo {
             seen.insert(name.clone());
-            let Some(&(at, text)) = chunks.get(name.as_str()) else {
+            let of_python = python
+                .then(|| format!("{OF_PYTHON}{name}"))
+                .filter(|n| chunks.contains_key(n.as_str()));
+            let Some(&(at, text)) = chunks.get(of_python.as_deref().unwrap_or(&name)) else {
                 continue;
             };
-            if at.0 >= texts {
+            if at.0 == 1 && texts == 1 && !python {
                 continue;
             }
             let (decl, calls) = prelude_fn(&name, text)?;
@@ -2237,12 +2316,15 @@ fn prelude(wanted: &BTreeSet<String>) -> Result<Vec<FnDecl>, LangError> {
 
 /// Each helper of the two prelude texts: which text (0 or 1), where in it, and its text.
 #[allow(clippy::type_complexity)]
-fn prelude_chunks() -> &'static HashMap<&'static str, ((usize, usize), &'static str)> {
-    static CHUNKS: std::sync::OnceLock<HashMap<&'static str, ((usize, usize), &'static str)>> =
+fn prelude_chunks() -> &'static HashMap<String, ((usize, usize), &'static str)> {
+    static CHUNKS: std::sync::OnceLock<HashMap<String, ((usize, usize), &'static str)>> =
         std::sync::OnceLock::new();
     CHUNKS.get_or_init(|| {
         let mut out = HashMap::new();
-        for (which, text) in [PRELUDE, PRELUDE_FILES].into_iter().enumerate() {
+        for (which, text) in [PRELUDE, PRELUDE_FILES, PRELUDE_PYTHON]
+            .into_iter()
+            .enumerate()
+        {
             // A helper starts at a line `fn name(` and runs to the next one.
             let mut starts: Vec<usize> = Vec::new();
             if text.starts_with("fn ") {
@@ -2256,6 +2338,11 @@ fn prelude_chunks() -> &'static HashMap<&'static str, ((usize, usize), &'static 
                     .split(|c: char| c == '(' || c.is_whitespace())
                     .next()
                     .unwrap_or("");
+                let name = if which == 2 {
+                    format!("{OF_PYTHON}{name}")
+                } else {
+                    name.to_string()
+                };
                 out.insert(name, ((which, at), chunk));
             }
         }
@@ -2268,7 +2355,9 @@ fn prelude_fn(name: &str, text: &str) -> Result<(FnDecl, HashSet<String>), LangE
     type Read = HashMap<String, (FnDecl, HashSet<String>)>;
     static READ: std::sync::OnceLock<std::sync::Mutex<Read>> = std::sync::OnceLock::new();
     let read = READ.get_or_init(Default::default);
-    if let Some(hit) = read.lock().ok().and_then(|m| m.get(name).cloned()) {
+    // One name may have two texts: the text says which was read.
+    let key = text;
+    if let Some(hit) = read.lock().ok().and_then(|m| m.get(key).cloned()) {
         return Ok(hit);
     }
     let mut tokens = crate::lexer::lex_plain(text)?;
@@ -2286,7 +2375,7 @@ fn prelude_fn(name: &str, text: &str) -> Result<(FnDecl, HashSet<String>), LangE
     let mut decl = fns.swap_remove(pos);
     let calls = calls_of(&mut decl.body);
     if let Ok(mut m) = read.lock() {
-        m.insert(name.to_string(), (decl.clone(), calls.clone()));
+        m.insert(key.to_string(), (decl.clone(), calls.clone()));
     }
     Ok((decl, calls))
 }
@@ -2535,7 +2624,7 @@ pub(crate) fn finish(
         }
         return Ok(());
     }
-    let mut helpers = prelude(&wanted)?;
+    let mut helpers = prelude(&wanted, python)?;
     // A helper calls built-ins (`fmt`, `len`); a function of the program with such a name
     // would be called in its place, so the program's own goes by another name.
     if program.contracts.is_empty() && program.examples.is_empty() {
@@ -2760,11 +2849,15 @@ mod prelude_tests {
 
     #[test]
     fn each_helper_read_alone_is_the_helper_read_with_the_whole_text() {
-        let names: Vec<String> = prelude_chunks().keys().map(|n| n.to_string()).collect();
+        let names: Vec<String> = prelude_chunks()
+            .keys()
+            .filter(|n| !n.starts_with(OF_PYTHON))
+            .map(|n| n.to_string())
+            .collect();
         assert!(names.len() > 60, "{}", names.len());
         for name in &names {
             let wanted: BTreeSet<String> = [name.clone()].into_iter().collect();
-            let (alone, read) = (prelude(&wanted).unwrap(), whole(&wanted));
+            let (alone, read) = (prelude(&wanted, false).unwrap(), whole(&wanted));
             assert_eq!(alone.len(), read.len(), "{name}");
             for (a, b) in alone.iter().zip(&read) {
                 assert_eq!(
@@ -2779,9 +2872,9 @@ mod prelude_tests {
         all.insert("__py_no_such_helper".into());
         let names_of = |fns: &[FnDecl]| fns.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         let read = whole(&all);
-        assert_eq!(names_of(&prelude(&all).unwrap()), names_of(&read));
+        assert_eq!(names_of(&prelude(&all, false).unwrap()), names_of(&read));
         // Read twice: the second time from what the process kept.
-        let again = prelude(&all).unwrap();
+        let again = prelude(&all, false).unwrap();
         for (a, b) in again.iter().zip(&read) {
             assert_eq!(
                 shown(std::slice::from_ref(a)),

@@ -301,15 +301,6 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             ORDERS.with(|o| o.borrow_mut().insert(class, names));
             Ok(Value::Unit)
         }
-        // Distinct values in one order of their own, whatever they are.
-        "by_key" => {
-            let mut keyed = Vec::new();
-            for v in items(at(args, 0)) {
-                keyed.push((crate::map_keys::key_of(&v)?.into_owned(), v));
-            }
-            keyed.sort_by(|a, b| a.0.cmp(&b.0));
-            Ok(Value::list(keyed.into_iter().map(|(_, v)| v).collect()))
-        }
         // A whole number that is the same for equal values; a number is its own.
         "hash" => Ok(Value::Int(match at(args, 0) {
             Value::Int(n) => *n,

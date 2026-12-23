@@ -855,6 +855,8 @@ pub(crate) fn append_in_place(left: &mut Value, right: &Value) -> bool {
             l.push_str(r);
             true
         }
+        // Python's `t += (3,)` makes a new tuple: another name of `t` keeps the old one.
+        (Value::List(l), Value::List(r)) if l.is_tuple() || r.is_tuple() => false,
         (Value::List(l), Value::List(r))
             if l.len().saturating_add(r.len()) <= stdlib::MAX_BUILT_LEN =>
         {

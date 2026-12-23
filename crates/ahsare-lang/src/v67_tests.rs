@@ -64,7 +64,7 @@ fn a_mark_byte_key_set_in_a_hot_loop_is_kept() {
     let src = "freq = {}\nfor ch in \"ab\" * 5000:\n    freq[ch] = freq.get(ch, 0) + 1\nfor c in \"a\\u0000b\":\n    freq[c] = freq.get(c, 0) + 1\nprint(len(freq), sorted(freq.items()))\n";
     assert_eq!(
         out(&python(src)),
-        ["3 [['\\x00', 1], ['a', 5001], ['b', 5001]]"]
+        ["3 [('\\x00', 1), ('a', 5001), ('b', 5001)]"]
     );
 }
 

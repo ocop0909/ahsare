@@ -66,6 +66,30 @@ fn constructor(e: &Expr) -> Option<Made<'_>> {
     }
 }
 
+/// The members of `{1, 2, 3}`. CPython keeps three constants or more as a frozenset and
+/// makes the set from that one, which shows in the order it walks the numbers.
+pub(crate) fn written_out(items: Vec<Expr>, line: usize) -> Expr {
+    let constant = |e: &Expr| match e {
+        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::BoolLit(..) | Expr::StrLit(..) => true,
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+            ..
+        } => matches!(**expr, Expr::IntLit(..) | Expr::FloatLit(..)),
+        _ => false,
+    };
+    let kept = items.len() > 2 && items.iter().all(constant);
+    let list = Expr::ListLit(items, line);
+    if !kept {
+        return list;
+    }
+    Expr::Call {
+        name: crate::pyrt::SET_FN.to_string(),
+        args: vec![list],
+        line,
+    }
+}
+
 fn is_named(e: &Expr) -> bool {
     matches!(e, Expr::Call { name, .. } if name == crate::habit_calls::NAMED)
 }
@@ -140,7 +164,9 @@ fn qualifies(program: &mut Program, name: &str) -> bool {
         Stmt::Expr { expr, .. } if added(expr, name).is_some() => allowed += 1,
         _ => {}
     });
-    ok && seen == allowed
+    // Whatever else is done with the name, what it holds is a set.
+    let _ = (seen, allowed);
+    ok
 }
 
 /// The value of a line that is only `s.add(v)` (a line's value is shown: `__show(..)`).
@@ -168,33 +194,16 @@ fn rewrite(program: &mut Program, name: &str) {
         let line = s.line();
         match s {
             Stmt::Let { name: n, value, .. } | Stmt::Assign { name: n, value, .. } if n == name => {
-                let new = match constructor(value) {
-                    Some(Made::Empty) => Expr::MapLit(Vec::new(), line),
-                    Some(Made::Values(items)) => Expr::MapLit(
-                        items
-                            .iter()
-                            .map(|v| (v.clone(), Expr::BoolLit(true, line)))
-                            .collect(),
-                        line,
-                    ),
-                    Some(Made::From(x)) => {
-                        let v = "__set_value".to_string();
-                        Expr::Call {
-                            name: crate::habit_calls::DICT_FN.to_string(),
-                            args: vec![Expr::ListComp {
-                                item: Box::new(Expr::ListLit(
-                                    vec![Expr::Var(v.clone(), line), Expr::BoolLit(true, line)],
-                                    line,
-                                )),
-                                vars: vec![v],
-                                iter: Box::new(x.clone()),
-                                cond: None,
-                                line,
-                            }],
-                            line,
-                        }
-                    }
+                let made = match constructor(value) {
+                    Some(Made::Empty) => Expr::ListLit(Vec::new(), line),
+                    Some(Made::Values(items)) => written_out(items.to_vec(), line),
+                    Some(Made::From(x)) => x.clone(),
                     None => return,
+                };
+                let new = Expr::Call {
+                    name: crate::pyrt::SET_FN.to_string(),
+                    args: vec![made],
+                    line,
                 };
                 *value = new;
             }

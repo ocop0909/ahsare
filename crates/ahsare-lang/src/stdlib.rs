@@ -671,6 +671,21 @@ pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
     }
 }
 
+/// Two values that belong together: a list, or by Python's rules a tuple.
+fn pair(a: Value, b: Value) -> Value {
+    Value::List(List::new(vec![a, b]).into_tuple(crate::dict::python_rules_running()))
+}
+
+/// The keys of a map as a list, where Python takes a dict or a set for a list.
+fn keys_as_list(v: &Value) -> Option<Value> {
+    match v {
+        Value::Map(m) if crate::dict::python_rules_running() => Some(Value::list(
+            m.keys().map(|k| crate::map_keys::value_of(k)).collect(),
+        )),
+        _ => None,
+    }
+}
+
 /// Equality used by `in` / `.contains()`: numbers compare by value across Int and Float.
 fn loosely_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
@@ -890,6 +905,9 @@ fn render_join(items: &[Value], sep: &str) -> Result<String, LangError> {
 pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangError> {
     let what = if want_min { "min" } else { "max" };
     reject_secrets(what, &[list])?;
+    if let Some(keys) = keys_as_list(list) {
+        return extreme_of(&keys, want_min);
+    }
     let items = match list {
         Value::List(items) => items,
         other => {
@@ -1357,10 +1375,13 @@ pub(crate) fn call_function_checked(
                     total
                 }
                 other => {
+                    if let Some(list) = keys_as_list(other) {
+                        return call_function(name, &[list]);
+                    }
                     return Err(err(format!(
                         "`sum` expects a List, found {}",
                         type_name(other)
-                    )))
+                    )));
                 }
             }
         }
@@ -1374,7 +1395,8 @@ pub(crate) fn call_function_checked(
                 Value::List(items) => {
                     let mut out = items.items().clone();
                     out.reverse();
-                    Value::List(List::from_items(out))
+                    // `t[::-1]` of a tuple is one.
+                    Value::List(List::from_items(out).into_tuple(items.is_tuple()))
                 }
                 Value::Str(s) => Value::Str(s.chars().rev().collect()),
                 other => {
@@ -1720,7 +1742,7 @@ pub(crate) fn call_function_checked(
             match &args[0] {
                 Value::Map(map) => Value::list(
                     map.iter()
-                        .map(|(k, v)| Value::list(vec![crate::map_keys::value_of(k), v.clone()]))
+                        .map(|(k, v)| pair(crate::map_keys::value_of(k), v.clone()))
                         .collect(),
                 ),
                 other => other.clone(),
@@ -1751,7 +1773,7 @@ pub(crate) fn call_function_checked(
             Value::list(
                 left.into_iter()
                     .zip(right)
-                    .map(|(l, r)| Value::list(vec![l, r]))
+                    .map(|(l, r)| pair(l, r))
                     .collect(),
             )
         }
@@ -1761,7 +1783,7 @@ pub(crate) fn call_function_checked(
                 iteration_items(args[0].clone())?
                     .into_iter()
                     .enumerate()
-                    .map(|(i, v)| Value::list(vec![Value::Int(i as i64), v]))
+                    .map(|(i, v)| pair(Value::Int(i as i64), v))
                     .collect(),
             )
         }
@@ -2046,7 +2068,7 @@ pub(crate) fn call_method(
             let bounds: Vec<&Value> = args.iter().collect();
             reject_secrets(what, &bounds)?;
             let (s, e) = slice_bounds(&args[0], &args[1], items.len())?;
-            Value::List(List::from_items(items.items().slice(s, e)))
+            Value::List(List::from_items(items.items().slice(s, e)).into_tuple(items.is_tuple()))
         }
         (Value::List(items), "binary_search") => {
             arity(1)?;
@@ -2124,6 +2146,11 @@ pub(crate) fn call_method(
                 Value::List(items) => {
                     Value::Str(crate::Text::from(render_join(&items.values(), sep)?))
                 }
+                other if keys_as_list(other).is_some() => {
+                    let list = keys_as_list(other).unwrap_or(Value::Unit);
+                    let items = iteration_items(list)?;
+                    Value::Str(crate::Text::from(render_join(&items, sep)?))
+                }
                 other => {
                     return Err(err(format!(
                         "`.join()` expects a List, found {}",
@@ -2151,7 +2178,7 @@ pub(crate) fn call_method(
             arity(0)?;
             Value::list(
                 map.iter()
-                    .map(|(k, v)| Value::list(vec![crate::map_keys::value_of(k), v.clone()]))
+                    .map(|(k, v)| pair(crate::map_keys::value_of(k), v.clone()))
                     .collect(),
             )
         }
@@ -2195,17 +2222,25 @@ pub(crate) fn sequence_arith(
         | ("*", n @ Value::Int(_), Value::List(items)) => Some((|| {
             let count = repeat_count(n, "*")?;
             check_len(items.len().saturating_mul(count), "*")?;
-            Ok(Value::List(List::from_items(items.items().times(count))))
+            Ok(Value::List(
+                List::from_items(items.items().times(count)).into_tuple(items.is_tuple()),
+            ))
         })()),
         ("+", Value::List(l), Value::List(r)) => Some((|| {
             check_len(l.len().saturating_add(r.len()), "+")?;
+            if l.is_tuple() != r.is_tuple() {
+                return Err(err(format!(
+                    "TypeError: can only concatenate {} (not \"{}\") to {}",
+                    crate::pyrt::kind_name(left),
+                    crate::pyrt::kind_name(right),
+                    crate::pyrt::kind_name(left)
+                )));
+            }
             let mut out = l.items().clone();
             out.extend_from(r.items());
-            Ok(Value::List(List::from_items(out)))
+            Ok(Value::List(List::from_items(out).into_tuple(l.is_tuple())))
         })()),
-        // In a program read by Python's rules a list is also a set: `a - b` takes out what
-        // `b` has (docs/DESIGN_V33.md).
-        ("-", Value::List(l), Value::List(r)) if crate::dict::python_rules_running() => {
+        ("-", Value::Map(l), Value::Map(r)) if l.is_set() && r.is_set() => {
             Some(Ok(crate::pyrt::set_difference(l, r)))
         }
         // Elementwise: `[1, 2] * [3, 4]` is `[3, 8]` (`+` on lists stays concatenation).

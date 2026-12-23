@@ -291,7 +291,7 @@ fn texts_and_maps_in_machine_code_loops() {
     );
     prints(
         &py("def f(n):\n    d = {}\n    for i in range(n):\n        k = str(i % 100)\n        d[k] = d.get(k, 0) + 1\n    return len(d), d['7']\nprint(f(3000))\n"),
-        &["[100, 30]"],
+        &["(100, 30)"],
     );
     prints(
         "fn run(words, lens, t, out):\n    n = 0\n    for i in 0..2000:\n        w = words[i % 3]\n        n += lens[w] + len(w) + t.len\n        c = t[i % 11]\n        if c == \"o\":\n            out.push(w)\n    return n\nout = [\"s\"]\nn = run([\"a\", \"bb\", \"ccc\"], {\"a\": 1, \"bb\": 2, \"ccc\": 3}, \"hello world\", out)\nprint(n, out.len, out[1])\n",
@@ -312,7 +312,7 @@ fn function_values_and_methods_in_machine_code_loops() {
     );
     prints(
         &py("class Acc:\n    def __init__(self):\n        self.n = 0\n        self.log = []\n    def add(self, k):\n        self.n += k\n        if k == 6:\n            self.log.append(self.n)\n        return self.n\ndef run(n):\n    a = Acc()\n    for i in range(n):\n        a.add(i % 7)\n    return a.n, len(a.log)\nb = Acc()\nfor i in range(3000):\n    b.add(i % 7)\nprint(run(3000), b.n, len(b.log))\n"),
-        &["[8994, 428] 8994 428"],
+        &["(8994, 428) 8994 428"],
     );
 }
 
