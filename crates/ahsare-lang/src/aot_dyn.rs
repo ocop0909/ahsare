@@ -2600,10 +2600,14 @@ impl<'p> Emitter<'p> {
                 (Rep::Int, Rep::Int) | (Rep::Float, Rep::Float) => {
                     self.scalar(Rep::Bool, &format!("{} {sym} {}", l.c, r.c))
                 }
-                // Numbers compare across Int and Float as Floats, as in the runtime.
-                (Rep::Int | Rep::Float, Rep::Int | Rep::Float) => self.scalar(
+                // An Int and a Float compare exactly, as in the runtime (`ahs_cmp_if`).
+                (Rep::Int, Rep::Float) => self.scalar(
                     Rep::Bool,
-                    &format!("(double)({}) {sym} (double)({})", l.c, r.c),
+                    &format!("ahs_cmp_if(AHS_{code}, {}, {})", l.c, r.c),
+                ),
+                (Rep::Float, Rep::Int) => self.scalar(
+                    Rep::Bool,
+                    &format!("ahs_cmp_fi(AHS_{code}, {}, {})", l.c, r.c),
                 ),
                 // `ahs_cmp` answers a Bool or stops the program.
                 _ => self.scalar(

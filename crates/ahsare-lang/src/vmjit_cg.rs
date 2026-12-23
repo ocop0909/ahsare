@@ -2078,6 +2078,14 @@ impl<'a> Cg<'a> {
             BinOp::Ge => FloatCC::GreaterThanOrEqual,
             _ => return None,
         };
+        // An Int past 2^53 is compared exactly by the instruction list, not as a Float.
+        for (t, v) in [(ta, a), (tb, b)] {
+            if t == Ty::I {
+                let shifted = self.b.ins().iadd_imm(v, 1 << 53);
+                let far = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, shifted, 1 << 54);
+                self.guard(far);
+            }
+        }
         let (a, b) = (self.as_float(ta, a), self.as_float(tb, b));
         Some(self.b.ins().fcmp(cc, a, b))
     }
