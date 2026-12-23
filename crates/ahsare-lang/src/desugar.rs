@@ -29,6 +29,17 @@ pub(crate) struct MethodDecl {
     pub is_value: bool,
 }
 
+/// The switches the reading of a text without contract or loop lines depends on, as bits:
+/// two readings of one such text with the same bits give the same program
+/// (`parser::keep_read`). Whether contracts are checked and what was proved change only how
+/// those lines are woven in.
+pub(crate) fn reading_switches() -> u8 {
+    u8::from(MARKS_KEPT.with(std::cell::Cell::get))
+        | u8::from(STEPS_COUNTED.with(std::cell::Cell::get)) << 3
+        | u8::from(crate::lookahead::wanted()) << 4
+        | u8::from(crate::why::on()) << 5
+}
+
 /// Runs every pass, in order.
 pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(), LangError> {
     let value_dispatchers = resolve_methods(program, methods)?;

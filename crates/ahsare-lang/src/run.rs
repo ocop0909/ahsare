@@ -61,14 +61,15 @@ pub fn run_source(source: &str) -> ProgramRun {
         Ok(interp) => interp,
         Err((e, printed)) => return ProgramRun::stopped(printed, Value::Unit, Some(e)),
     };
-    let module = interp.lower_to_binary_ast("run_mod");
-    let entry = if module.functions.iter().any(|f| f.name == "ana") {
+    // The functions as written (not lowered and hashed: only their names and parameters
+    // say which one starts the run).
+    let functions = interp.functions();
+    let entry = if functions.iter().any(|f| f.name == "ana") {
         Some("ana".to_string())
-    } else if module.functions.iter().any(|f| f.name == "main") {
+    } else if functions.iter().any(|f| f.name == "main") {
         Some("main".to_string())
     } else if interp.logs().is_empty() {
-        module
-            .functions
+        functions
             .first()
             .filter(|f| f.params.is_empty() && !crate::desugar::generated_fn(&f.name))
             .map(|f| f.name.clone())
