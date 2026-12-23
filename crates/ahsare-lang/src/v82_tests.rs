@@ -57,3 +57,35 @@ fn draws_keep_their_order_on_every_engine() {
         assert_same_run(&python(RANDOM));
     }
 }
+
+#[test]
+fn formats_written_in_one_string_read_as_python_writes_them() {
+    let src = format!(
+        "vals = [(1234567, \">12,\"), (-1234567, \"+_\"), (255, \"#x\"), (255, \"#X\"), (-255, \"#o\"), (5, \"#b\"), (-42, \"é^10,\"), (9223372036854775807, \",\"), (0, \"08,\"), (-123456, \"012,\"), (1234567.891, \">16,.2f\"), (0.4567, \"6.1%\"), (-0.5, \"+.0%\"), (12345.678, \"_.1f\"), (1e20, \",.0f\"), (0.125, \"=+10.2%\"), (True, \"d\"), (7, \"x<6\"), (-7, \"*=8\")]\nfor v, s in vals:\n    print(format(v, s) + \"|\" + f\"{{v:{{s}}}}\")\n{}\n",
+        crate::lexer::PYTHON_RULES_LINE
+    );
+    let out = crate::run_source(&src).stdout;
+    let want = [
+        "   1,234,567",
+        "-1_234_567",
+        "0xff",
+        "0XFF",
+        "-0o377",
+        "0b101",
+        "ééé-42éééé",
+        "9,223,372,036,854,775,807",
+        "0,000,000",
+        "-000,123,456",
+        "    1,234,567.89",
+        " 45.7%",
+        "-50%",
+        "12_345.7",
+        "100,000,000,000,000,000,000",
+        "+   12.50%",
+        "1",
+        "7xxxxx",
+        "-******7",
+    ];
+    let want: Vec<String> = want.iter().map(|w| format!("{w}|{w}")).collect();
+    assert_eq!(out, want);
+}

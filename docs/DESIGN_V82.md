@@ -35,3 +35,13 @@ Of the habit, everyday, pyspeed and loop programs, one is still slower on the in
 - The 140 random programs of seeded draws of DESIGN_V81: 25,000 lines, the new interpreter the same as the old one (one line differs: a program's first draws before it sets a seed).
 - Comprehensions and loops that call a function that draws, with work spread forced on (`AHSARE_PAR_EAGER=1`): the draws in the program's order, as Python makes them.
 - `v82_tests.rs`; the crate's tests, clippy, `scripts/native_equivalence.py`, the browser build.
+
+## A later step: the text of a format made in one string
+
+Not released yet: in `main` after 0.4.0-alpha.11.
+
+- A whole number's digits (decimal, `x`, `X`, `o`, `b`) are worked out in a buffer of their own, and its sign, its `#` prefix, its digits with their separators and the fill are written into one string made at its final size. A Float's grouped digits, its point, its places and `%` are written the same way. Before, the digits, the sign, the grouped digits and the padded text were each a string of their own.
+- The last eight format specs are kept with what they read as, so a loop does not read the same spec again.
+- `bench/pyspeed/format_report.py`, 300,000 lines of four formats: 262 → 209 ms (Python 273); instructions 355 → 281 million on a tenth of it.
+- Checked: 56,000 random formats (every fill, alignment, sign, `#`, `0`, width, separator, places and kind, on Ints, Floats, Bools and numbers past 64 bits, by `format()` and in f-strings) print what they printed before; the crate's tests, with one more of grouped, prefixed and padded formats.
+

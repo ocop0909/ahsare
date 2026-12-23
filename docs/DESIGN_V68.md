@@ -6,7 +6,7 @@
 > - `ahsare atomic betik.py`: program hata verirse dosyalarda iz bırakmaz.
 > - `with transaction():` aynı sözü dilin içinde verir: blok ya bütünüyle olur ya hiç olmaz.
 > - **Sınanması:** rastgele üretilmiş 3.000 dosya programının her birinde geri alma klasörü bayt bayt eski haline getirdi, planın uygulanması da programın kendisiyle aynı sonucu verdi.
-> - **Sınır:** programın başlattığı başka programların (`git`, `rm`) yaptıkları geri alınmaz; plan onları hiç başlatmaz ve bunu yazar.
+> - **Sınır:** programın başlattığı başka programların (`git`, `rm`) yaptıkları geri alınmaz; plan onları hiç başlatmaz ve bunu yazar. Onlar için `ahsare do` var ([DESIGN_V92](DESIGN_V92.md)).
 
 First released in 0.4.0-alpha.10.
 
@@ -66,9 +66,9 @@ A folder `tempfile` makes is the run's own, and what happens there is not logged
 
 ## Limits
 
-- **Other programs.** What `subprocess.run(["git", ..])` does to files is beyond the journal. `undo` lists the programs that ran. A plan does not start them: the call is an error the program can catch, the plan says so, and `apply` refuses such a plan because it is not the whole program. `ahsare plan --commands` starts them, on the real disk.
+- **Other programs** (for these there is `ahsare do`, [DESIGN_V92](DESIGN_V92.md)). What `subprocess.run(["git", ..])` does to files is beyond the journal. `undo` lists the programs that ran. A plan does not start them: the call is an error the program can catch, the plan says so, and `apply` refuses such a plan because it is not the whole program. `ahsare plan --commands` starts them, on the real disk.
 - **Network, time, other processes** are not taken back, and a plan is no security boundary: it holds back the program's own file operations, not a hostile program. For that there is `--sandbox`.
-- **Space.** The last 30 runs are kept, and one run copies at most 1 GiB. A file past that is changed all the same, and `history` marks it as lost. The copies are of your files: `ahsare history clear` removes them.
+- **Space.** The last 100 runs are kept, up to 4 GiB of copies, and one run copies at most 1 GiB. A file past that is changed all the same, and `history` marks it as lost. The copies are of your files: `ahsare history clear` removes them.
 - Permissions are restored; the time a file was last changed is restored for moved and removed files only. Hard links and special files are treated as plain ones.
 - A built program (`ahsare build`, `run --native`) writes to files directly and keeps no journal. `ahsare run` never hands a program that writes files to its built form.
 

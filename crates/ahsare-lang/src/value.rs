@@ -1101,6 +1101,27 @@ fn eval_float_arith(op: &str, l: f64, r: f64) -> Result<Value, LangError> {
     }
 }
 
+/// `f(op, l, r)` for an Int and a Float (`int_left` says which is `l`): arithmetic always, a
+/// comparison while the Int is a Float exactly; past that [`eval_cmp`] compares exactly.
+#[inline(always)]
+fn int_float<T>(
+    op: BinOp,
+    i: i64,
+    x: f64,
+    int_left: bool,
+    f: fn(BinOp, f64, f64) -> Option<T>,
+) -> Option<T> {
+    match op {
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            if i.unsigned_abs() > EXACT_INT =>
+        {
+            None
+        }
+        _ if int_left => f(op, i as f64, x),
+        _ => f(op, x, i as f64),
+    }
+}
+
 /// `l op r` for two plain numbers when the operation succeeds. `None` leaves every other
 /// pair of values, `and` / `or`, and every failing operation (overflow, division by zero) to
 /// [`eval_arith`] and [`eval_cmp`]; for the pairs it does answer, the answer is theirs.
@@ -1111,12 +1132,12 @@ pub(crate) fn number_op(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
     match l {
         Value::Int(a) => match r {
             Value::Int(b) => int_op(op, *a, *b),
-            Value::Float(b) => float_op(op, *a as f64, *b),
+            Value::Float(b) => int_float(op, *a, *b, true, float_op),
             _ => None,
         },
         Value::Float(a) => match r {
             Value::Float(b) => float_op(op, *a, *b),
-            Value::Int(b) => float_op(op, *a, *b as f64),
+            Value::Int(b) => int_float(op, *b, *a, false, float_op),
             _ => None,
         },
         _ => None,
@@ -1183,12 +1204,28 @@ pub(crate) fn number_cmp(op: BinOp, l: &Value, r: &Value) -> Option<bool> {
     match l {
         Value::Int(a) => match r {
             Value::Int(b) => int_cmp(op, *a, *b),
-            Value::Float(b) => float_cmp(op, *a as f64, *b),
+            // Past 2^53 the exact comparison of `eval_cmp` (a test on the Float: one
+            // instruction less than on the Int).
+            Value::Float(b) => {
+                let x = *a as f64;
+                if x.abs() < EXACT_FLOAT {
+                    float_cmp(op, x, *b)
+                } else {
+                    far_int_cmp(op, *a, *b, false)
+                }
+            }
             _ => None,
         },
         Value::Float(a) => match r {
             Value::Float(b) => float_cmp(op, *a, *b),
-            Value::Int(b) => float_cmp(op, *a, *b as f64),
+            Value::Int(b) => {
+                let x = *b as f64;
+                if x.abs() < EXACT_FLOAT {
+                    float_cmp(op, *a, x)
+                } else {
+                    far_int_cmp(op, *b, *a, true)
+                }
+            }
             _ => None,
         },
         _ => None,
@@ -1258,12 +1295,12 @@ pub(crate) fn number_plain(op: BinOp, l: &Value, r: &Value) -> Option<Plain> {
     match l {
         Value::Int(a) => match r {
             Value::Int(b) => int_plain(op, *a, *b),
-            Value::Float(b) => float_plain(op, *a as f64, *b),
+            Value::Float(b) => int_float(op, *a, *b, true, float_plain),
             _ => None,
         },
         Value::Float(a) => match r {
             Value::Float(b) => float_plain(op, *a, *b),
-            Value::Int(b) => float_plain(op, *a, *b as f64),
+            Value::Int(b) => int_float(op, *b, *a, false, float_plain),
             _ => None,
         },
         _ => None,
@@ -1407,8 +1444,8 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
         }
         (l, r) if by_python(&l, &r) => python_compare(op, &l, &r, 0).map(Value::Bool),
         (Value::Float(l), Value::Float(r)) => cmp_f64(op, l, r),
-        (Value::Int(l), Value::Float(r)) => cmp_f64(op, l as f64, r),
-        (Value::Float(l), Value::Int(r)) => cmp_f64(op, l, r as f64),
+        (Value::Int(l), Value::Float(r)) => int_float_cmp(op, l, r, false),
+        (Value::Float(l), Value::Int(r)) => int_float_cmp(op, r, l, true),
         (Value::Bool(l), Value::Bool(r)) => match op {
             "==" => Ok(Value::Bool(l == r)),
             "!=" => Ok(Value::Bool(l != r)),
@@ -1506,6 +1543,57 @@ pub(crate) fn big_order(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
         (other, Value::Float(x)) => against_float(&*as_big(other)?, *x),
         _ => Some(as_big(l)?.cmp(&*as_big(r)?)),
     }
+}
+
+/// 2^53: every whole number up to it in size is a Float exactly.
+const EXACT_INT: u64 = 1 << 53;
+/// 2^53 as a Float: an Int whose Float is smaller in size is below 2^53 too.
+const EXACT_FLOAT: f64 = EXACT_INT as f64;
+
+/// `i op f` (`f op i` when `flipped`), exactly: an Int past 2^53 is not made a Float first,
+/// so `2**53 + 1 == 2.0**53` is false, as in Python (docs/DESIGN_V94.md).
+fn int_float_cmp(op: &str, i: i64, f: f64, flipped: bool) -> Result<Value, LangError> {
+    if i.unsigned_abs() <= EXACT_INT || f.is_nan() {
+        return if flipped {
+            cmp_f64(op, f, i as f64)
+        } else {
+            cmp_f64(op, i as f64, f)
+        };
+    }
+    let order = crate::stdlib::cmp_int_float(i, f);
+    Ok(Value::Bool(cmp_ord(
+        op,
+        if flipped { order.reverse() } else { order },
+    )))
+}
+
+/// `i op f` (`f op i` when `flipped`) for an Int at least 2^53 in size, exactly; out of line,
+/// as such Ints are rare beside a Float.
+#[inline(never)]
+#[cold]
+fn far_int_cmp(op: BinOp, i: i64, f: f64, flipped: bool) -> Option<bool> {
+    if f.is_nan() {
+        return Some(op == BinOp::Ne);
+    }
+    let order = crate::stdlib::cmp_int_float(i, f);
+    let order = if flipped { order.reverse() } else { order };
+    Some(match op {
+        BinOp::Eq => order.is_eq(),
+        BinOp::Ne => order.is_ne(),
+        BinOp::Lt => order.is_lt(),
+        BinOp::Le => order.is_le(),
+        BinOp::Gt => order.is_gt(),
+        BinOp::Ge => order.is_ge(),
+        _ => return None,
+    })
+}
+
+/// `i == f`, exactly.
+pub(crate) fn int_float_eq(i: i64, f: f64) -> bool {
+    if i.unsigned_abs() <= EXACT_INT {
+        return i as f64 == f;
+    }
+    !f.is_nan() && crate::stdlib::cmp_int_float(i, f) == std::cmp::Ordering::Equal
 }
 
 fn by_python(l: &Value, r: &Value) -> bool {

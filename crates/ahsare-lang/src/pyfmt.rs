@@ -14,6 +14,7 @@ pub(crate) fn known(spec: &str) -> bool {
     spec.contains('%') && !spec.ends_with('%') || Spec::read(spec).is_some()
 }
 
+#[derive(Clone, Copy)]
 struct Spec {
     fill: char,
     align: Option<char>,
@@ -105,44 +106,103 @@ impl Spec {
 
     /// The text at its width: `sign` stays in front of zeros.
     fn pad(&self, sign: &str, body: &str, default: char) -> String {
-        let count = |t: &str| {
-            if t.is_ascii() {
-                t.len()
-            } else {
-                t.chars().count()
-            }
-        };
-        let gap = self.width.saturating_sub(count(sign) + count(body));
-        let mut out = String::with_capacity(sign.len() + body.len() + gap * self.fill.len_utf8());
+        self.emit(&[sign], count(body), body.len(), default, |out| {
+            out.push_str(body)
+        })
+    }
+
+    /// The text at its width, made in one string: the parts of `sign`, then the body that
+    /// `body` writes, `chars` characters and `bytes` bytes long.
+    fn emit(
+        &self,
+        sign: &[&str],
+        chars: usize,
+        bytes: usize,
+        default: char,
+        body: impl FnOnce(&mut String),
+    ) -> String {
+        let sign_chars: usize = sign.iter().map(|t| count(t)).sum();
+        let sign_bytes: usize = sign.iter().map(|t| t.len()).sum();
+        let gap = self.width.saturating_sub(sign_chars + chars);
+        let mut out = String::with_capacity(sign_bytes + bytes + gap * self.fill.len_utf8());
         let fill = |out: &mut String, n: usize| {
-            for _ in 0..n {
-                out.push(self.fill);
+            if self.fill.is_ascii() {
+                out.extend(std::iter::repeat_n(self.fill, n));
+            } else {
+                for _ in 0..n {
+                    out.push(self.fill);
+                }
             }
         };
+        let signs = |out: &mut String| sign.iter().for_each(|t| out.push_str(t));
         match self.align.unwrap_or(default) {
             '<' => {
-                out.push_str(sign);
-                out.push_str(body);
+                signs(&mut out);
+                body(&mut out);
                 fill(&mut out, gap);
             }
             '^' => {
                 fill(&mut out, gap / 2);
-                out.push_str(sign);
-                out.push_str(body);
+                signs(&mut out);
+                body(&mut out);
                 fill(&mut out, gap - gap / 2);
             }
             '=' => {
-                out.push_str(sign);
+                signs(&mut out);
                 fill(&mut out, gap);
-                out.push_str(body);
+                body(&mut out);
             }
             _ => {
                 fill(&mut out, gap);
-                out.push_str(sign);
-                out.push_str(body);
+                signs(&mut out);
+                body(&mut out);
             }
         }
         out
+    }
+
+    /// Whether the digits are filled with zeros up to the width (`{n:0=8,}`, `{n:08,}`):
+    /// then the separators go between those zeros too, the slow way.
+    fn zero_filled(&self) -> bool {
+        self.fill == '0' && self.align == Some('=')
+    }
+
+    /// The characters `digits` takes with its separators, one before every group of `every`.
+    fn grouped_len(&self, digits: usize, every: usize) -> usize {
+        match self.group {
+            Some(_) if digits > 0 => digits + (digits - 1) / every,
+            _ => digits,
+        }
+    }
+
+    /// Appends `digits` with its separators (no zeros added).
+    fn push_grouped(&self, out: &mut String, digits: &[u8], every: usize) {
+        let Some(g) = self.group else {
+            out.extend(digits.iter().map(|&d| char::from(d)));
+            return;
+        };
+        let n = digits.len();
+        if g.is_ascii() && n <= 64 {
+            // Laid out as bytes, then added in one step.
+            let mut buf = [0u8; 96];
+            let mut k = 0;
+            for (i, &d) in digits.iter().enumerate() {
+                if i > 0 && (n - i).is_multiple_of(every) {
+                    buf[k] = g as u8;
+                    k += 1;
+                }
+                buf[k] = d;
+                k += 1;
+            }
+            out.push_str(std::str::from_utf8(&buf[..k]).unwrap_or(""));
+            return;
+        }
+        for (i, &d) in digits.iter().enumerate() {
+            if i > 0 && (n - i).is_multiple_of(every) {
+                out.push(g);
+            }
+            out.push(char::from(d));
+        }
     }
 
     fn sign_of(&self, negative: bool) -> &'static str {
@@ -203,6 +263,46 @@ impl Spec {
 
     fn whole(&self, n: i64, spec: &str) -> Result<String, LangError> {
         let abs = n.unsigned_abs();
+        // The digits worked out in place and the text made in one string, unless zeros
+        // fill the width between separators.
+        if self.places.is_none() && !(self.group.is_some() && self.zero_filled()) {
+            let (prefix, base, every, upper): (&str, u64, usize, bool) = match self.kind {
+                Some('b') => ("0b", 2, 4, false),
+                Some('o') => ("0o", 8, 4, false),
+                Some('x') => ("0x", 16, 4, false),
+                Some('X') => ("0X", 16, 4, true),
+                None | Some('d' | 'n') => ("", 10, 3, false),
+                _ => ("", 0, 0, false),
+            };
+            if base != 0 {
+                let mut buf = [0u8; 64];
+                let mut at = buf.len();
+                let mut m = abs;
+                let table: &[u8; 16] = if upper {
+                    b"0123456789ABCDEF"
+                } else {
+                    b"0123456789abcdef"
+                };
+                loop {
+                    at -= 1;
+                    buf[at] = table[(m % base) as usize];
+                    m /= base;
+                    if m == 0 {
+                        break;
+                    }
+                }
+                let digits = &buf[at..];
+                let shown = self.grouped_len(digits.len(), every);
+                let seps = shown - digits.len();
+                let bytes = shown + seps * self.group.map_or(1, char::len_utf8) - seps;
+                let prefix = if self.alternate { prefix } else { "" };
+                return Ok(
+                    self.emit(&[self.sign_of(n < 0), prefix], shown, bytes, '>', |out| {
+                        self.push_grouped(out, digits, every)
+                    }),
+                );
+            }
+        }
         let (prefix, digits, every) = match self.kind {
             Some('b') => ("0b", format!("{abs:b}"), 4),
             Some('o') => ("0o", format!("{abs:o}"), 4),
@@ -268,6 +368,31 @@ impl Spec {
             let at = body.find('e').unwrap_or(body.len());
             body.insert(at, '.');
         }
+        if self.group.is_some() && a.is_finite() && !upper && !self.zero_filled() {
+            // The head's digits grouped as they are written into the one string.
+            let at = body.find(['.', 'e']).unwrap_or(body.len());
+            let (head, tail) = body.split_at(at);
+            let percent = self.kind == Some('%');
+            let shown = self.grouped_len(head.len(), 3);
+            let g = self.group.map_or(0, char::len_utf8);
+            let chars = shown + tail.len() + usize::from(percent);
+            let bytes = chars + (shown - head.len()) * (g - 1);
+            return Ok(self.emit(&[sign], chars, bytes, '>', |out| {
+                self.push_grouped(out, head.as_bytes(), 3);
+                out.push_str(tail);
+                if percent {
+                    out.push('%');
+                }
+            }));
+        }
+        if self.kind == Some('%') && !upper && (self.group.is_none() || !a.is_finite()) {
+            return Ok(
+                self.emit(&[sign], count(&body) + 1, body.len() + 1, '>', |out| {
+                    out.push_str(&body);
+                    out.push('%');
+                }),
+            );
+        }
         if self.group.is_some() && a.is_finite() {
             let at = body.find(['.', 'e']).unwrap_or(body.len());
             let tail = body.split_off(at);
@@ -282,6 +407,15 @@ impl Spec {
             body = body.to_uppercase();
         }
         Ok(self.pad(sign, &body, '>'))
+    }
+}
+
+/// The characters of `t`.
+fn count(t: &str) -> usize {
+    if t.is_ascii() {
+        t.len()
+    } else {
+        t.chars().count()
     }
 }
 
@@ -379,12 +513,34 @@ fn general(a: f64, places: usize, keep_point: bool, alternate: bool) -> String {
     }
 }
 
+thread_local! {
+    /// The specs read last, each with what it reads as: a loop formats with the same few.
+    static KEPT: std::cell::RefCell<Vec<(Box<str>, Spec)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`Spec::read`], found again among the last few specs when it is one of them.
+fn read_kept(spec: &str) -> Option<Spec> {
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((_, s)) = kept.iter().find(|(k, _)| &**k == spec) {
+            return Some(*s);
+        }
+        let s = Spec::read(spec)?;
+        if kept.len() == 8 {
+            kept.remove(0);
+        }
+        kept.push((spec.into(), s));
+        Some(s)
+    })
+}
+
 /// `format(value, spec)`, `f"{value:spec}"`.
 pub(crate) fn format(v: &Value, spec: &str) -> Result<String, LangError> {
     if let (Value::Str(s), true) = (v, spec.contains('%')) {
         return strftime(s, spec);
     }
-    let Some(s) = Spec::read(spec) else {
+    let Some(s) = read_kept(spec) else {
         return Err(err(format!(
             "ValueError: Invalid format specifier '{spec}'"
         )));

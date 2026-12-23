@@ -136,10 +136,10 @@ fn generators_give_what_they_yield() {
         py("def parts(xs, n):\n    for i in range(0, len(xs), n):\n        yield xs[i:i + n]\nprint(list(parts([1, 2, 3], 2)), next(parts([1], 1)))\nfor p in parts([1, 2, 3], 2):\n    print(p)\n"),
         ["[[1, 2], [3]] [1]", "[1, 2]", "[3]"]
     );
-    assert!(
-        py_err("def n():\n    i = 0\n    while True:\n        yield i\n        i += 1\nprint(list(n()))\n")
-            .contains("never ends")
-    );
+    assert!(py_err(
+        "def n():\n    i = 0\n    while True:\n        yield i\n        i += 1\nprint(list(n()))\n"
+    )
+    .contains("never ends"));
     // One that never ends and changes what it is given cannot be run again (DESIGN_V91).
     assert!(
         py_err("def n(xs):\n    while True:\n        xs.append(1)\n        yield 1\n")

@@ -7,7 +7,7 @@
 > - Yol: üreteç, çağıranın istediği kadar değer verip duruyor; daha fazlası gerekince ikiye katlanan sayıyla yeniden çalışıyor. Bu yüzden yalnız dışarıda bir şey değiştirmeyen üreteçler böyle çalışıyor; değiştirene açık bir hata veriliyor.
 > - 200 rastgele programda Python'la aynı; makine koduna derlenen programlar da aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.11.
 
 ## Why
 
