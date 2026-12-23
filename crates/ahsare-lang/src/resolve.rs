@@ -94,6 +94,8 @@ pub(crate) enum Ex {
     Secret(Box<Ex>),
     Print(Box<[Ex]>),
     List(Box<[Ex]>),
+    /// A list that is one of Python's tuples.
+    Tuple(Box<[Ex]>),
     /// `[cond, then, else]`.
     Cond(Box<[Ex; 3]>),
     Comp(Box<CompEx>),
@@ -1283,6 +1285,9 @@ impl<'p> Resolver<'p, '_> {
             }
             Expr::Secret { expr, .. } => Ex::Secret(Box::new(self.expr(expr))),
             Expr::Print { args, .. } => Ex::Print(self.exprs(args)),
+            Expr::ListLit(items, line) if crate::ast::is_tuple_line(*line) => {
+                Ex::Tuple(self.exprs(items))
+            }
             Expr::ListLit(items, _) => Ex::List(self.exprs(items)),
             Expr::Cond {
                 cond,

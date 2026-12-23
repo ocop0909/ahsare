@@ -1071,7 +1071,8 @@ impl AhsareInterpreter {
             Ex::Interp(parts) => self.eval_interp(parts, act, n1),
             Ex::Secret(inner) => self.eval_secret(inner, act, n1),
             Ex::Print(args) => self.eval_print(args, act, n1),
-            Ex::List(items) => self.eval_list(items, act, n1),
+            Ex::List(items) => self.eval_list(items, act, n1, false),
+            Ex::Tuple(items) => self.eval_list(items, act, n1, true),
             Ex::Comp(c) => self.eval_comp(c, act, n1),
             Ex::Map(entries) => self.eval_map(entries, act, n1),
             Ex::Range(pair) => self.eval_range(pair, act, n1),
@@ -1188,12 +1189,13 @@ impl AhsareInterpreter {
         items: &[Ex],
         act: &mut Act<'_>,
         n1: usize,
+        tuple: bool,
     ) -> Result<Value, LangError> {
         let mut out = crate::list::Builder::new(items.len());
         for item in items {
             out.push(self.eval(item, act, n1)?);
         }
-        Ok(Value::List(out.finish()))
+        Ok(Value::List(out.finish().into_tuple(tuple)))
     }
 
     #[inline(never)]

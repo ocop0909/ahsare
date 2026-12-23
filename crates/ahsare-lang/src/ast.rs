@@ -505,3 +505,17 @@ pub enum Expr {
         line: usize,
     },
 }
+
+/// Set in the line of a [`Expr::ListLit`] that Python writes as a tuple: `(a, b)`, `return a, b`.
+/// Such a literal is a list to every pass, and makes a tuple when it runs.
+const TUPLE_LINE: usize = 1 << (usize::BITS - 2);
+
+/// The line of a tuple's literal.
+pub(crate) fn tuple_line(line: usize) -> usize {
+    line | TUPLE_LINE
+}
+
+/// Whether a list literal with this line is a tuple.
+pub(crate) fn is_tuple_line(line: usize) -> bool {
+    line & TUPLE_LINE != 0
+}

@@ -759,6 +759,9 @@ pub(crate) fn normalize(tokens: &[Token], inline: bool) -> Vec<Token> {
     normalize_with(tokens, inline, false)
 }
 
+/// `()` as Python means it: a tuple with nothing in it.
+pub(crate) const EMPTY_TUPLE: &str = "__py_empty_tuple";
+
 /// Whether the handlers of the program tell kinds of error apart (docs/DESIGN_V26.md): a
 /// file read by Python's rules, or one with a `try` that has two `except` lines (which was an
 /// error before).
@@ -1071,6 +1074,37 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
             TokenKind::Ident(w) if w == "False" && free("False") => {
                 out.push(tok(TokenKind::Kw(Keyword::False), line));
             }
+            // `()` where a value stands is Python's empty tuple; `None` below is not.
+            TokenKind::LParen
+                if python
+                    && is(tokens.get(i + 1), &TokenKind::RParen)
+                    && !(i > 0
+                        && matches!(
+                            tokens[i - 1].kind,
+                            TokenKind::Ident(_)
+                                | TokenKind::RParen
+                                | TokenKind::RBracket
+                                | TokenKind::Str(_)
+                                | TokenKind::Kw(Keyword::Print | Keyword::Secret | Keyword::Fn)
+                        )
+                        && !matches!(
+                            ident(tokens.get(i - 1)),
+                            Some(
+                                "in" | "is"
+                                    | "and"
+                                    | "or"
+                                    | "not"
+                                    | "return"
+                                    | "yield"
+                                    | "else"
+                                    | "if"
+                            )
+                        )) =>
+            {
+                out.push(tok(TokenKind::Ident(EMPTY_TUPLE.into()), line));
+                i += 2;
+                continue;
+            }
             // `None` is the empty value `()`.
             TokenKind::Ident(w) if w == "None" && free("None") => {
                 out.push(tok(TokenKind::LParen, line));
@@ -1192,12 +1226,17 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
                     && ident(tokens.get(i + 1)).is_some_and(is_known_module)
                     && free(w) =>
             {
+                // `import math; x = 1`: the line goes on after the `;`.
+                let end = line_end(tokens, i);
+                let end = (i..end)
+                    .find(|k| matches!(tokens[*k].kind, TokenKind::Semicolon))
+                    .unwrap_or(end);
                 if depth_indent == 0 {
-                    i = line_end(tokens, i) + 1;
+                    i = end + 1;
                 } else {
                     // Inside a block the line stays, as one that does nothing.
                     out.push(tok(TokenKind::Ident("pass".into()), line));
-                    i = line_end(tokens, i);
+                    i = end;
                 }
                 continue;
             }

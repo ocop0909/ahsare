@@ -111,7 +111,7 @@ AHS_FN void ahs_append_place(AV *slot, AV v) {
         s->marks = NULL;
         return;
     }
-    if (ahs_py_order && slot->tag == AT_LIST && v.tag == AT_LIST) {
+    if (ahs_py_order && slot->tag == AT_LIST && v.tag == AT_LIST && !slot->u.l->tuple && !v.u.l->tuple) {
         /* The list itself grows, under every name it has. `v` may be the same list. */
         AV into = ahs_retain(*slot);
         size_t k, n = v.u.l->len;
@@ -675,7 +675,51 @@ static AV ahs_py_bits(char sign, AV a, AV b) {
         ahs_release(in_b);
         return out;
     }
-    if (a.tag == AT_MAP && b.tag == AT_MAP && sign == '|') {
+    if (AHS_IS_SET(a) && AHS_IS_SET(b)) {
+        AV out = ahs_map_new();
+        size_t k, pos;
+        out.u.m->kind = a.u.m->kind;
+        ahs_map_sort(a.u.m);
+        ahs_map_sort(b.u.m);
+        if (a.u.m == b.u.m && sign != '^') { /* a copy */
+            ahs_set_room_for(out.u.m, a.u.m);
+            for (k = 0; k < a.u.m->len; k++) ahs_map_set(out, a.u.m->keys[k], ahs_bool(true));
+            return out;
+        }
+        if (sign == '&') {
+            /* The smaller one is walked, and asked of the other. */
+            AMap *few = a.u.m->len < b.u.m->len ? a.u.m : b.u.m;
+            AMap *many = few == a.u.m ? b.u.m : a.u.m;
+            for (k = 0; k < few->len; k++)
+                if (ahs_map_find(many, few->keys[k].u.s, &pos))
+                    ahs_map_set(out, few->keys[k], ahs_bool(true));
+            return out;
+        }
+        if (sign == '^') {
+            /* A copy of `b`, from which each member of `a` is taken, or to which it is added. */
+            ahs_set_room_for(out.u.m, b.u.m);
+            for (k = 0; k < b.u.m->len; k++) ahs_map_set(out, b.u.m->keys[k], ahs_bool(true));
+            for (k = 0; k < a.u.m->len; k++) {
+                AV key = a.u.m->keys[k];
+                if (ahs_map_find(b.u.m, key.u.s, &pos)) {
+                    AV member = ahs_key_value(key);
+                    ahs_mm_remove(&out, member);
+                    ahs_release(member);
+                } else {
+                    ahs_map_set(out, key, ahs_bool(true));
+                }
+            }
+            return out;
+        }
+        ahs_set_room_for(out.u.m, a.u.m);
+        for (k = 0; k < a.u.m->len; k++) ahs_map_set(out, a.u.m->keys[k], ahs_bool(true));
+        ahs_set_room_for(out.u.m, b.u.m);
+        for (k = 0; k < b.u.m->len; k++)
+            if (!ahs_map_find(a.u.m, b.u.m->keys[k].u.s, &pos))
+                ahs_map_set(out, b.u.m->keys[k], ahs_bool(true));
+        return out;
+    }
+    if (a.tag == AT_MAP && b.tag == AT_MAP && !AHS_IS_SET(a) && !AHS_IS_SET(b) && sign == '|') {
         AV out = ahs_retain(a);
         size_t k;
         ahs_own_copy(&out);
@@ -718,18 +762,54 @@ AHS_FN AV ahs_f___py_band(AV a, AV b) { return ahs_py_bits('&', a, b); }
 AHS_FN AV ahs_f___py_bxor(AV a, AV b) { return ahs_py_bits('^', a, b); }
 
 static AV ahs_py_set_minus(AV a, AV b) {
-    AV in_b = ahs_map_new(), out = ahs_list_new(0);
+    AV out = ahs_map_new();
     size_t k, pos;
-    for (k = 0; k < b.u.l->len; k++) {
-        AV key = ahs_key_owned(b.u.l->items[k]);
-        ahs_map_set(in_b, key, ahs_unit());
-        ahs_release(key);
+    out.u.m->kind = a.u.m->kind;
+    ahs_map_sort(a.u.m);
+    if (a.u.m->len / 4 > b.u.m->len) ahs_set_room_for(out.u.m, a.u.m);
+    for (k = 0; k < a.u.m->len; k++)
+        if (!ahs_map_find(b.u.m, a.u.m->keys[k].u.s, &pos))
+            ahs_map_set(out, a.u.m->keys[k], ahs_bool(true));
+    return out;
+}
+
+/* `__py_set(xs)`, `__py_tuple(xs)`, `__py_what(x)`, `__py_mark(m, kind)` (pyrt.rs). */
+AHS_FN AV ahs_f___py_set(AV v) {
+    AV out = ahs_map_new();
+    size_t k;
+    out.u.m->kind = AK_SET;
+    if (v.tag == AT_MAP) {
+        ahs_map_sort(v.u.m);
+        ahs_set_room_for(out.u.m, v.u.m);
+        for (k = 0; k < v.u.m->len; k++) ahs_map_set(out, v.u.m->keys[k], ahs_bool(true));
+        return out;
     }
-    for (k = 0; k < a.u.l->len; k++) {
-        AV key = ahs_key_owned(a.u.l->items[k]);
-        if (!ahs_map_find(in_b.u.m, key.u.s, &pos)) ahs_list_push_move(out, ahs_retain(a.u.l->items[k]));
-        ahs_release(key);
+    {
+        AV items = ahs_iter(v);
+        for (k = 0; k < items.u.l->len; k++) ahs_map_insert(out, items.u.l->items[k], ahs_bool(true));
+        ahs_release(items);
     }
-    ahs_release(in_b);
+    return out;
+}
+AHS_FN AV ahs_f___py_tuple(AV v) {
+    AV items, out;
+    size_t k;
+    if (v.tag == AT_LIST && v.u.l->tuple) return ahs_retain(v);
+    items = ahs_iter(v);
+    out = ahs_list_new(items.u.l->len);
+    for (k = 0; k < items.u.l->len; k++) ahs_list_push_move(out, ahs_retain(items.u.l->items[k]));
+    out.u.l->tuple = 1;
+    ahs_release(items);
+    return out;
+}
+AHS_FN AV ahs_f___py_what(AV v) {
+    const char *name = ahs_kind_name(v);
+    return ahs_str_new(name, strlen(name));
+}
+AHS_FN AV ahs_f___py_mark(AV m, AV kind) {
+    AV out;
+    if (m.tag != AT_MAP || kind.tag != AT_STR) ahs_fail("internal: %s is no map", ahs_type_name(m));
+    out = ahs_map_copy(m.u.m);
+    out.u.m->kind = !strcmp(kind.u.s->data, "Counter") ? AK_COUNTER : AK_FROZEN;
     return out;
 }
