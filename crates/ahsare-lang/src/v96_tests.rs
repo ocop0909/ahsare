@@ -159,8 +159,22 @@ print(C().h(), C().h(3))
 
 #[test]
 fn a_line_that_never_runs_stops_nothing() {
-    let src = "conn = None\nif conn:\n    conn.close()\n    print(conn.name, conn[0:2])\nxs = []\nif xs:\n    print(xs.split(','))\ntry:\n    conn.close()\nexcept AttributeError:\n    print('no such method')\nprint('end')\n";
-    assert_eq!(python(src), ["no such method", "end"]);
+    let src = "conn = None\nif conn:\n    conn.close()\n    print(conn.name, conn[0:2])\nxs = []\nif xs:\n    print(xs.split(','))\ntry:\n    conn.close()\nexcept AttributeError as e:\n    print(e)\nfor x in [None, 5]:\n    for f in [lambda v: v.group(1), lambda v: v.name, lambda v: v.append(1), lambda v: v.strip()]:\n        try:\n            f(x)\n        except AttributeError as e:\n            print(e)\nprint('end')\n";
+    assert_eq!(
+        python(src),
+        [
+            "'NoneType' object has no attribute 'close'",
+            "'NoneType' object has no attribute 'group'",
+            "'NoneType' object has no attribute 'name'",
+            "'NoneType' object has no attribute 'append'",
+            "'NoneType' object has no attribute 'strip'",
+            "'int' object has no attribute 'group'",
+            "'int' object has no attribute 'name'",
+            "'int' object has no attribute 'append'",
+            "'int' object has no attribute 'strip'",
+            "end",
+        ]
+    );
 }
 
 #[test]

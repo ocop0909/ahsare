@@ -66,6 +66,11 @@ fn __py_flines(f):
     return out
 
 fn __py_fclose(f):
+    if f == ():
+        raise "Type Unit has no method `.close()`"
+    return ()
+
+fn __py_fflush(f):
     return ()
 
 fn __py_input(prompt):
