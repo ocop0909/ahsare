@@ -431,9 +431,12 @@ fn name_of(p: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
+/// `./x` reads `x`, on Windows too, where the path shows as `.\x`.
 fn label_of(p: &Path) -> String {
-    let label = p.display().to_string();
-    label.strip_prefix("./").unwrap_or(&label).to_string()
+    match p.strip_prefix(".") {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
+        _ => p.display().to_string(),
+    }
 }
 
 /// Files with one header are one table.
