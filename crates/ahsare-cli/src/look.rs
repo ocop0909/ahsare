@@ -884,6 +884,17 @@ fn columns(all: &[&str]) -> Option<String> {
     let digits = |l: &[char]| l.iter().any(char::is_ascii_digit);
     // The names stand over the first row, and again on every page.
     let head = rows.first().filter(|(_, l)| !digits(l));
+    // One empty column between two words is a gap only where a name begins behind it: the
+    // cell `Steel plate 2 mm` is one.
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for c in cells {
+        let named = head.is_some_and(|(_, h)| !cut(h, c).is_empty());
+        match joined.last_mut() {
+            Some(last) if c.0 == last.1 + 1 && !named => last.1 = c.1,
+            _ => joined.push(c),
+        }
+    }
+    let cells = joined;
     let place = |i: usize| format!("line {}", i + 1);
     let is_head = |l: &[char]| head.is_some_and(|(_, h)| h == l);
     let body: Vec<_> = rows.iter().filter(|(_, l)| !is_head(l)).collect();
@@ -895,16 +906,17 @@ fn columns(all: &[&str]) -> Option<String> {
         shown(all[first.0], 160)
     );
     if let Some((i, _)) = head {
-        let again: Vec<usize> = rows.iter().filter(|(_, l)| is_head(l)).map(|r| r.0).collect();
+        let again: Vec<usize> = rows
+            .iter()
+            .filter(|(_, l)| is_head(l))
+            .map(|r| r.0)
+            .collect();
         out.push_str(&format!(
             "  the names of the columns stand in line {}{}\n",
             i + 1,
             match again.len() {
                 1 => String::new(),
-                _ => format!(
-                    " and again: {}",
-                    places(again[1..].iter().copied(), &place)
-                ),
+                _ => format!(" and again: {}", places(again[1..].iter().copied(), &place)),
             }
         ));
     }

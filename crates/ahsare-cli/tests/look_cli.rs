@@ -202,7 +202,13 @@ fn a_printed_report_is_told_by_its_columns() {
     for i in 0..60 {
         if i % 30 == 0 {
             t.push_str(&format!("{:>40} PAGE {}\n", "STOCK REPORT", i / 30 + 1));
-            t.push_str(&format!("{:<10}{:<20}{:>9}\n{}\n", "CODE", "NAME", "QTY", "-".repeat(39)));
+            t.push_str(&format!(
+                "{:<10}{:<20}{:>9}\n{}\n",
+                "CODE",
+                "NAME",
+                "QTY",
+                "-".repeat(39)
+            ));
         }
         let qty = match i {
             7 => "12-".to_string(),
@@ -223,7 +229,10 @@ fn a_printed_report_is_told_by_its_columns() {
         ],
     );
     assert!(out.contains("text x1 \"12-\" (line 11)"), "{out}");
-    assert!(out.contains("number with marks between thousands x30 1,000..9,"), "{out}");
+    assert!(
+        out.contains("number with marks between thousands x30 1,000..9,"),
+        "{out}"
+    );
 }
 
 #[test]
