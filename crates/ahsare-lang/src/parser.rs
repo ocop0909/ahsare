@@ -159,6 +159,44 @@ impl Given {
     }
 }
 
+thread_local! {
+    /// The lowest stack address the reading of a program may reach on this thread (0: no
+    /// reading under way).
+    static PARSE_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The stack a reading may use, as the interpreter watches its own (`stack.rs`): an
+/// expression nested as deep as [`MAX_NESTING_DEPTH`] allows takes more stack than a thread a
+/// host did not size has in a debug build on some systems, and that thread is not to
+/// overflow.
+struct StackFloor(usize);
+
+impl StackFloor {
+    fn set() -> Self {
+        let outer = PARSE_FLOOR.with(std::cell::Cell::get);
+        if outer == 0 {
+            PARSE_FLOOR.with(|f| f.set(crate::stack::floor()));
+        }
+        StackFloor(outer)
+    }
+
+    /// Whether the reading has come down to its floor.
+    fn reached() -> bool {
+        // WebAssembly code cannot see its call stack (`stack.rs`).
+        if cfg!(target_arch = "wasm32") {
+            return false;
+        }
+        let floor = PARSE_FLOOR.with(std::cell::Cell::get);
+        floor != 0 && crate::stack::here() < floor
+    }
+}
+
+impl Drop for StackFloor {
+    fn drop(&mut self) {
+        PARSE_FLOOR.with(|f| f.set(self.0));
+    }
+}
+
 /// Parses a slice of lexed [`Token`]s into a [`Program`].
 pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     // A program read by Python's rules ends with the lexer's mark after `Eof`
@@ -175,6 +213,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     // Spellings of other languages are read as Ahsare first (docs/DESIGN_V21.md).
     // Python's modules, `yield` and `with` over a class (docs/DESIGN_V64.md).
     let _reading = crate::pylib::begin();
+    let _floor = StackFloor::set();
     let spliced = crate::pylib::splice(tokens)?;
     let tokens = spliced.as_deref().unwrap_or(tokens);
     let written = tokens;
@@ -213,6 +252,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
 
 /// The declarations of `tokens` as written, with no pass run over them.
 pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
+    let _floor = StackFloor::set();
     let mut parser = Parser {
         tokens,
         pos: 0,
@@ -515,6 +555,12 @@ impl<'a> Parser<'a> {
             return Err(LangError::ParseError {
                 line: self.line(),
                 msg: format!("Nesting too deep (limit is {MAX_NESTING_DEPTH} levels)"),
+            });
+        }
+        if StackFloor::reached() {
+            return Err(LangError::ParseError {
+                line: self.line(),
+                msg: "Nesting too deep for this thread's stack".into(),
             });
         }
         self.depth += cost;
@@ -6251,5 +6297,29 @@ fn kinds_handler(body: Vec<Stmt>, clauses: Vec<Clause>, line: usize) -> Stmt {
         handler: chain,
         recover_only: false,
         line,
+    }
+}
+
+#[cfg(test)]
+mod stack_floor_tests {
+    #[test]
+    fn a_reading_on_a_thread_nobody_sized_stops_before_its_stack_ends() {
+        // 49 brackets keep inside the nesting limit and, in a debug build, need more stack
+        // than the 2 MiB thread a host gets without asking.
+        let src = format!("x = {}1{}\nprint(x)\n", "(".repeat(49), ")".repeat(49));
+        let read = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                crate::lexer::lex(&src)
+                    .and_then(|t| super::parse(&t))
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .expect("thread")
+            .join()
+            .expect("no overflow");
+        if let Err(e) = read {
+            assert!(e.contains("Nesting too deep"), "{e}");
+        }
     }
 }
