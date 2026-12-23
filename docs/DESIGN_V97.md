@@ -36,6 +36,9 @@ So the price is in what is read after an error, not in the error.
   `filecmp.cmp`, `stat.S_ISREG` and its kin, `html.escape`, `__file__`,
   `contextlib.suppress`, `concurrent.futures.ThreadPoolExecutor` (its jobs run one after
   another, so the answers are the same and the time is not shorter).
+- **Two faults the test programs met**, both older: `s.add(1, 2)` called the program's own
+  function `add` instead of the method when both exist, and `e.name` was read as a part of an
+  error in the whole program once one handler said `except .. as e`.
 - **Errors.** A name `os` has in Python and not here is named with what is there. An error in
   a Python program no longer teaches the spelling of Ahsare's own language.
 - **`ahsare --help`** is about 1 KB, and says that a Python program needs no guide. The whole

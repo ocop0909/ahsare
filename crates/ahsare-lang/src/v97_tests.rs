@@ -40,3 +40,23 @@ fn an_error_in_a_python_program_speaks_of_python() {
         "{missing}"
     );
 }
+
+#[test]
+fn a_method_is_never_the_function_of_its_name() {
+    let src = "def add(m, k):\n    m.append(k)\nclass S:\n    def __init__(self):\n        self.n = []\n    def add(self, k, v):\n        self.n.append((k, v))\nmany = {'a': S()}\nmany['a'].add('k', 1)\ns = S()\ns.add(1, 2)\nadd(s.n, 3)\nprint(many['a'].n, s.n)\n";
+    assert_eq!(python(src), ["[('k', 1)] [(1, 2), 3]"]);
+}
+
+#[test]
+fn the_name_of_an_error_is_its_own_only_in_its_handler() {
+    let src = "class P:\n    def __init__(self, name):\n        self.name = name\ndef f():\n    try:\n        int('x')\n    except Exception as e:\n        return [type(e).__name__, e.args, [e.name for e in [P('q')]]]\nprint(f())\nfor e in [P('a')]:\n    print(e.name)\nprint([e.name for e in [P('b')]])\ntry:\n    raise ValueError('one', 2)\nexcept ValueError as e:\n    print(e.args, [str(e) for _ in range(1)])\n";
+    assert_eq!(
+        python(src),
+        [
+            "['ValueError', (\"invalid literal for int() with base 10: 'x'\",), ['q']]",
+            "a",
+            "['b']",
+            "('one', 2) [\"('one', 2)\"]",
+        ]
+    );
+}
