@@ -21,5 +21,5 @@ A program that counts the words of 60,000 lines on standard input, median of 7, 
 
 ## Checked
 
-- The built program and the interpreter read the same lines, the same rest and the same end of input (`v72_tests.rs`), and give the same answer through `ahsare run`, `--interp`, eager and `--native` with arguments and piped input (`run_native_cli.rs`).
+- The built program and the interpreter read the same lines, the same rest and the same end of input (`v74_tests.rs`), and give the same answer through `ahsare run`, `--interp`, eager and `--native` with arguments and piped input (`run_native_cli.rs`).
 - The CLI tests that read input or run programs (`run_native_cli`, `py_outside_cli`, `read_ahead_cli`, `prove_cli`, `showcase_cli`, `tape_cli`) pass; `py_outside_cli` now shows `sys.argv` built and `os.listdir` still refused. Library tests pass.
