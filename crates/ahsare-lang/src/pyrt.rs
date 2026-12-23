@@ -84,6 +84,8 @@ pub(crate) const RX_GROUP: &str = "__py_rx_g";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a << n`, `a >> n` on whole numbers.
 pub(crate) const SHL_FN: &str = "__py_shl";
+/// `a % b` with Python's sign (that of `b`) when `b` cannot be read twice.
+pub(crate) const MOD_FN: &str = "__py_mod";
 pub(crate) const SHR_FN: &str = "__py_shr";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
@@ -158,7 +160,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN => 0,
         APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN
-        | WHY_FN => 2,
+        | WHY_FN | MOD_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -507,19 +509,22 @@ pub(crate) fn call_with_arity(
         RX_METHOD => crate::pyre::match_method(&args[0], &args[1], &args[2]),
         RX_GROUP => crate::pyre::match_group(&args[0], &args[1]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
+        MOD_FN => python_mod(&args[0], &args[1]),
         SHL_FN | SHR_FN => match (&args[0], &args[1]) {
             (Value::Int(a), Value::Int(n)) if (0..64).contains(n) => {
                 Ok(Value::Int(if name == SHL_FN {
-                    a.checked_shl(*n as u32)
-                        .filter(|r| r >> *n == *a)
-                        .ok_or_else(|| LangError::RuntimeError("Integer overflow".into()))?
+                    match a.checked_shl(*n as u32).filter(|r| r >> *n == *a) {
+                        Some(r) => r,
+                        None => return big_shift(name, &args[0], *n),
+                    }
                 } else {
                     a >> n
                 }))
             }
+            (Value::Big(_), Value::Int(n)) if *n >= 0 => big_shift(name, &args[0], *n),
             (Value::Int(_), Value::Int(n)) if *n >= 64 => {
                 if name == SHL_FN {
-                    Err(LangError::RuntimeError("Integer overflow".into()))
+                    big_shift(name, &args[0], *n)
                 } else {
                     Ok(Value::Int(if let Value::Int(a) = &args[0] {
                         if *a < 0 {
@@ -820,6 +825,9 @@ pub(crate) fn python_json_value(v: &Value, out: &mut String) -> Result<(), LangE
         Value::Unit => out.push_str("null"),
         Value::Int(n) => {
             let _ = write!(out, "{n}");
+        }
+        Value::Big(b) => {
+            let _ = write!(out, "{b}");
         }
         Value::Float(x) if x.is_nan() => out.push_str("NaN"),
         Value::Float(x) if x.is_infinite() => {
@@ -1146,6 +1154,52 @@ fn set_step(
     Ok(Value::list(items))
 }
 
+/// `a % b` by Python's rules: the remainder takes the sign of `b`; a text on the left is a
+/// format.
+fn python_mod(a: &Value, b: &Value) -> Result<Value, LangError> {
+    if let Value::Str(t) = a {
+        return crate::pyfmt::percent(t, b).map(|s| Value::Str(crate::Text::from(s)));
+    }
+    let r = crate::value::eval_arith("%", a.clone(), b.clone())?;
+    let below = |v: &Value| match v {
+        Value::Int(n) => Some(*n < 0),
+        Value::Float(x) => Some(*x < 0.0),
+        Value::Big(n) => Some(n.is_negative()),
+        Value::Bool(_) => Some(false),
+        _ => None,
+    };
+    let zero = matches!(r, Value::Int(0)) || matches!(r, Value::Float(x) if x == 0.0);
+    match (below(&r), below(b)) {
+        (Some(rn), Some(bn)) if !zero && rn != bn => crate::value::eval_arith("+", r, b.clone()),
+        _ => Ok(match (r, b) {
+            (Value::Float(_), Value::Float(y)) if zero => Value::Float(0f64.copysign(*y)),
+            (r, _) => r,
+        }),
+    }
+}
+
+/// `a << n` or `a >> n` past 64 bits: a whole number of any size (DESIGN_V89).
+#[cold]
+fn big_shift(name: &str, a: &Value, n: i64) -> Result<Value, LangError> {
+    if !crate::dict::python_rules_running() {
+        return Err(LangError::RuntimeError("Integer overflow".into()));
+    }
+    let a = crate::value::as_big(a).expect("a whole number");
+    let n = n as u64;
+    Ok(if name == SHL_FN {
+        if a.is_zero() {
+            crate::bigint::Big::from_i64(0)
+        } else if n > 1 << 26 {
+            return Err(LangError::RuntimeError("MemoryError".into()));
+        } else {
+            a.shl(n)
+        }
+    } else {
+        a.shr(n)
+    }
+    .into_value())
+}
+
 fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
     let sign = match name {
         BOR_FN => "|",
@@ -1153,6 +1207,14 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
         _ => "^",
     };
     match (a, b) {
+        (Value::Big(_), Value::Int(_) | Value::Big(_) | Value::Bool(_))
+        | (Value::Int(_) | Value::Bool(_), Value::Big(_)) => {
+            let (x, y) = (
+                crate::value::as_big(a).expect("a whole number"),
+                crate::value::as_big(b).expect("a whole number"),
+            );
+            Ok(x.bit_op(&y, sign.chars().next().unwrap_or('^')).into_value())
+        }
         (Value::Int(x), Value::Int(y)) => Ok(Value::Int(match sign {
             "|" => x | y,
             "&" => x & y,
@@ -1251,7 +1313,7 @@ pub(crate) fn set_difference(a: &crate::Dict, b: &crate::Dict) -> Value {
 /// The kind of a value by Python's name for it; an object by its class.
 pub(crate) fn kind_name(v: &Value) -> &str {
     match v {
-        Value::Int(_) => "int",
+        Value::Int(_) | Value::Big(_) => "int",
         Value::Float(_) => "float",
         Value::Str(_) => "str",
         Value::Bool(_) => "bool",

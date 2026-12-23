@@ -237,7 +237,7 @@ fn lex_with_base_line(
 ) -> Result<Vec<Token>, LangError> {
     // A UTF-8 byte-order mark (written by some Windows editors) is not part of the program.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let python = has_python_rules(src);
+    let python = in_python || has_python_rules(src);
     // `"""text"""` over one or several lines becomes an ordinary one-line string.
     let joined = crate::habits::join_triple_quotes(src);
     let src = joined.as_deref().unwrap_or(src);
@@ -706,6 +706,23 @@ fn lex_with_base_line(
                     });
                     pos = next_pos;
                 }
+                c if c.is_ascii_digit() && python && big_literal(&chars, pos).is_some() => {
+                    // A whole number past 64 bits in a Python file: `int("digits")`, a whole
+                    // number of any size (docs/DESIGN_V89.md).
+                    let (digits, next_pos) = big_literal(&chars, pos).unwrap_or_default();
+                    for kind in [
+                        TokenKind::Ident("int".to_string()),
+                        TokenKind::LParen,
+                        TokenKind::Str(vec![StrPart::Lit(digits)]),
+                        TokenKind::RParen,
+                    ] {
+                        tokens.push(Token {
+                            kind,
+                            line: line_no,
+                        });
+                    }
+                    pos = next_pos;
+                }
                 c if c.is_ascii_digit() => {
                     let (tok, next_pos) = lex_number(&chars, pos, line_no)?;
                     tokens.push(tok);
@@ -950,6 +967,27 @@ fn keyword_from_str(word: &str) -> Option<Keyword> {
         "print" | "println" | "yaz" => Some(Keyword::Print),
         _ => None,
     }
+}
+
+/// The digits of a decimal whole-number literal at `start` that does not fit in 64 bits, and
+/// where it ends; `None` for any other number.
+fn big_literal(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut pos = start;
+    let mut digits = String::new();
+    while pos < chars.len() && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
+        if chars[pos] != '_' {
+            digits.push(chars[pos]);
+        }
+        pos += 1;
+    }
+    let next = chars.get(pos).copied();
+    if digits.len() < 19
+        || matches!(next, Some('.' | 'e' | 'E' | 'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'j' | 'J'))
+        || digits.parse::<i64>().is_ok()
+    {
+        return None;
+    }
+    Some((digits, pos))
 }
 
 fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, usize), LangError> {

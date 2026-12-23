@@ -463,7 +463,17 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             }
             i64::from_str_radix(&format!("{sign}{digits}"), base)
                 .map(Value::Int)
-                .map_err(|_| err("OverflowError: Integer overflow: whole numbers have 64 bits"))
+                .or_else(|_| {
+                    // Past 64 bits: a whole number of any size (docs/DESIGN_V89.md).
+                    use crate::bigint::Big;
+                    let b = Big::from_i64(i64::from(base));
+                    let mut n = Big::from_i64(0);
+                    for c in digits.chars() {
+                        let d = c.to_digit(base).unwrap_or(0);
+                        n = n.mul(&b).add(&Big::from_i64(i64::from(d)));
+                    }
+                    Ok(if sign == "-" { n.neg() } else { n }.into_value())
+                })
         }
         "inf" => Ok(Value::Float(f64::INFINITY)),
         "nan" => Ok(Value::Float(f64::NAN)),

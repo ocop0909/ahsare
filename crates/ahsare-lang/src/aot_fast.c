@@ -66,11 +66,12 @@ AHS_INLINE int64_t ahs_i_rem(int64_t a, int64_t b) {
     return a % b;
 }
 /* `((a % b) + b) % b` (Python's `a % b`) with one division: `a % b` lies strictly between
-   `-|b|` and `|b|`, so the last step only adds `b` back where the signs differ. */
+   `-|b|` and `|b|`, so the last step only adds `b` back where the signs differ, and there
+   the sum cannot overflow. Python's numbers have no top, so `INT64_MIN % -1` is 0. */
 AHS_INLINE int64_t ahs_i_floormod(int64_t a, int64_t b) {
-    int64_t r = ahs_i_rem(a, b), s;
-    if (AHS_RARE(__builtin_add_overflow(r, b, &s))) ahs_fail("Integer overflow");
-    return r != 0 && (r ^ b) < 0 ? s : r;
+    if (AHS_RARE(b == -1)) return 0;
+    int64_t r = ahs_i_rem(a, b);
+    return r != 0 && (r ^ b) < 0 ? r + b : r;
 }
 /* `ahs_neg` and `ahs_f_abs` on an Int. */
 AHS_INLINE int64_t ahs_i_neg(int64_t a) {
@@ -787,6 +788,19 @@ AHS_FN AV ahs_f___py_fill(AV xs, AV ys) {
     return ahs_unit();
 }
 AHS_FN AV ahs_f___py_band(AV a, AV b) { return ahs_py_bits('&', a, b); }
+/* `a % b` with the sign of `b` (`python_mod` in pyrt.rs): for a divisor that cannot be read
+   twice. */
+AHS_FN AV ahs_f___py_mod(AV a, AV b) {
+    AV r = ahs_arith('%', a, b);
+    if (r.tag == AT_INT && b.tag == AT_INT) {
+        if (r.u.i != 0 && ((r.u.i < 0) != (b.u.i < 0))) r.u.i += b.u.i;
+    } else if (r.tag == AT_FLOAT && (b.tag == AT_FLOAT || b.tag == AT_INT)) {
+        double y = b.tag == AT_FLOAT ? b.u.f : (double)b.u.i;
+        if (r.u.f != 0.0 && ((r.u.f < 0.0) != (y < 0.0))) r.u.f += y;
+        else if (r.u.f == 0.0) r.u.f = copysign(0.0, y);
+    }
+    return r;
+}
 AHS_FN AV ahs_f___py_bxor(AV a, AV b) { return ahs_py_bits('^', a, b); }
 
 static AV ahs_py_set_minus(AV a, AV b) {

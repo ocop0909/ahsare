@@ -57,6 +57,14 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
         Value::Int(n) => int(*n, out),
         Value::Bool(b) => int(i64::from(*b), out),
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e18 => int(*f as i64, out),
+        // A whole number past 64 bits, and a Float equal to one: its digits.
+        Value::Big(b) => big(b, out),
+        Value::Float(f) if f.is_finite() && f.fract() == 0.0 && crate::dict::python_rules_running() => {
+            match crate::bigint::Big::from_f64(*f) {
+                Some(b) if b.to_i64().is_none() => big(&b, out),
+                _ => int(*f as i64, out),
+            }
+        }
         Value::Float(f) => {
             let bits = f.to_bits();
             // Negative numbers flip every bit, positive ones the sign: the texts sort as the
@@ -151,7 +159,7 @@ fn part(item: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
     }
     match item {
         // These keys hold neither END nor ESC: written in place, nothing to escape.
-        Value::Int(_) | Value::Bool(_) | Value::Float(_) | Value::Unit => {
+        Value::Int(_) | Value::Bool(_) | Value::Float(_) | Value::Unit | Value::Big(_) => {
             encode(item, out, depth + 1)?
         }
         Value::Str(t) if !t.as_str().bytes().any(|b| b <= 2) => encode(item, out, depth + 1)?,
@@ -168,6 +176,13 @@ fn part(item: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
     }
     out.push(END);
     Ok(())
+}
+
+fn big(b: &crate::bigint::Big, out: &mut String) {
+    use std::fmt::Write;
+    out.push(MARK);
+    out.push('b');
+    let _ = write!(out, "{b}");
 }
 
 fn int(n: i64, out: &mut String) {
@@ -211,6 +226,7 @@ fn decode(k: &str) -> Option<Value> {
             Value::Float(f64::from_bits(bits))
         }
         'n' => Value::Unit,
+        'b' => crate::bigint::Big::parse(body)?.into_value(),
         'l' => {
             let mut items = Vec::new();
             let mut one = String::new();

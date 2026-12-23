@@ -353,6 +353,10 @@ pub(crate) fn whole_in_width(n: i64, spec: &str) -> Option<crate::Text> {
 }
 
 pub(crate) fn format_value(value: &Value, spec: &str) -> Result<String, LangError> {
+    // A whole number past 64 bits is only made under Python's rules: its formats.
+    if let Value::Big(_) = value {
+        return crate::pyfmt::format(value, spec);
+    }
     let parsed = parse_format(spec).map_err(err)?;
     let numeric = matches!(value, Value::Int(_) | Value::Float(_));
     let needs_number = parsed.zero || matches!(parsed.kind, Some('f' | 'd'));
@@ -631,11 +635,62 @@ fn number_arg(name: &str, v: &Value) -> Result<f64, LangError> {
     match v {
         Value::Int(n) => Ok(*n as f64),
         Value::Float(f) => Ok(*f),
+        Value::Big(b) => crate::value::big_to_float(b),
         other => Err(err(format!(
             "`{name}` expects a number, found {}",
             type_name(other)
         ))),
     }
+}
+
+/// Whether `v` is a whole number too large for a Float.
+fn big_past_float(v: &Value) -> bool {
+    matches!(v, Value::Big(b) if b.to_f64().is_none())
+}
+
+/// `log`, `log2` or `log10` of a whole number too large for a Float, as Python works it out:
+/// `x * 2^e` with `x` in [0.5, 1), then `f(x) + f(2) * e`.
+fn big_log(name: &str, v: &Value) -> Result<Value, LangError> {
+    let Value::Big(b) = v else {
+        return Err(err(format!("`{name}` expects a number")));
+    };
+    if b.is_negative() {
+        return Err(err("ValueError: math domain error"));
+    }
+    let e = b.bit_length();
+    let top = e.saturating_sub(60);
+    let m = b.shr(top).to_f64().unwrap_or(1.0);
+    // `m * 2^top` is `b`; `x = m / 2^(e - top)` lies in [0.5, 1).
+    let x = m / 2f64.powi((e - top) as i32);
+    let f = |y: f64| match name {
+        "log2" => crate::det_math::log2(y),
+        "log10" => crate::det_math::log10(y),
+        _ => crate::det_math::log(y),
+    };
+    let fx = f(x).unwrap_or(0.0);
+    let f2 = f(2.0).unwrap_or(0.0);
+    Ok(Value::Float(fx + f2 * e as f64))
+}
+
+/// `math.gcd` and `math.lcm` of whole numbers past 64 bits.
+fn big_gcd_lcm(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
+    let (Some(x), Some(y)) = (crate::value::as_big(a), crate::value::as_big(b)) else {
+        return Err(err(format!("`{name}` expects two Int arguments")));
+    };
+    let (mut p, mut q) = (x.abs(), y.abs());
+    while !q.is_zero() {
+        let r = p.div_mod_floor(&q).map(|(_, r)| r).unwrap_or_else(|| q.clone());
+        p = q;
+        q = r;
+    }
+    if name == "gcd" {
+        return Ok(p.into_value());
+    }
+    if p.is_zero() {
+        return Ok(Value::Int(0));
+    }
+    let reduced = x.abs().div_mod_floor(&p).map(|(d, _)| d).unwrap_or(p);
+    Ok(reduced.mul(&y.abs()).into_value())
 }
 
 /// The error of a math function given a number outside what it takes.
@@ -672,7 +727,7 @@ fn check_len(len: usize, what: &str) -> Result<(), LangError> {
 
 pub(crate) fn type_name(v: &Value) -> &'static str {
     match v {
-        Value::Int(_) => "Int",
+        Value::Int(_) | Value::Big(_) => "Int",
         Value::Float(_) => "Float",
         Value::Bool(_) => "Bool",
         Value::Str(_) => "String",
@@ -859,7 +914,7 @@ enum Rank {
 
 fn rank(v: &Value) -> Option<Rank> {
     match v {
-        Value::Int(_) | Value::Float(_) => Some(Rank::Num),
+        Value::Int(_) | Value::Float(_) | Value::Big(_) => Some(Rank::Num),
         Value::Qty { dim, .. } => Some(Rank::Qty(format!("{dim:?}"))),
         Value::Str(_) => Some(Rank::Str),
         Value::Bool(_) => Some(Rank::Bool),
@@ -893,6 +948,9 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         (Value::Int(x), Value::Float(y)) => cmp_int_float(*x, *y),
         (Value::Float(x), Value::Int(y)) => cmp_int_float(*y, *x).reverse(),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Value::Big(_), _) | (_, Value::Big(_)) => {
+            crate::value::big_order(a, b).unwrap_or_else(|| rank(a).cmp(&rank(b)))
+        }
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         (
@@ -1036,9 +1094,16 @@ pub(crate) fn parse_int(s: &str) -> Result<Value, LangError> {
         return Ok(Value::Int(if neg { -n } else { n }));
     }
     let t = s.trim();
-    t.parse::<i64>()
-        .map(Value::Int)
-        .map_err(|_| err(format!("Cannot convert {s:?} to Int")))
+    t.parse::<i64>().map(Value::Int).or_else(|_| {
+        // Digits past 64 bits: a whole number of any size under Python's rules.
+        let digits: String = t.chars().filter(|c| *c != '_').collect();
+        match crate::bigint::Big::parse(&digits) {
+            Some(b) if crate::dict::python_rules_running() && !t.contains("__") => {
+                Ok(b.into_value())
+            }
+            _ => Err(err(format!("Cannot convert {s:?} to Int"))),
+        }
+    })
 }
 
 pub(crate) fn parse_float(s: &str) -> Result<Value, LangError> {
@@ -1101,6 +1166,25 @@ fn python_round(args: &[Value]) -> Result<Value, LangError> {
     };
     match (&args[0], places) {
         (Value::Int(n), None) => Ok(Value::Int(*n)),
+        (Value::Big(b), None) => Ok(Value::Big(b.clone())),
+        (Value::Big(b), Some(p)) if p >= 0 => Ok(Value::Big(b.clone())),
+        (Value::Big(b), Some(p)) => {
+            // A multiple of 10^-p, a half to the even one.
+            use crate::bigint::Big;
+            let unit = Big::from_i64(10).pow(p.unsigned_abs());
+            let Some((q, r)) = b.div_mod_floor(&unit) else {
+                return Ok(Value::Int(0));
+            };
+            let twice = r.add(&r);
+            let odd = q.div_mod_floor(&Big::from_i64(2)).is_some_and(|(_, m)| !m.is_zero());
+            let up = match twice.cmp(&unit) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Equal => odd,
+                std::cmp::Ordering::Less => false,
+            };
+            let q = if up { q.add(&Big::from_i64(1)) } else { q };
+            Ok(q.mul(&unit).into_value())
+        }
         (Value::Bool(b), None) => Ok(Value::Int(i64::from(*b))),
         (Value::Float(x), None) => {
             if x.is_nan() {
@@ -1113,6 +1197,9 @@ fn python_round(args: &[Value]) -> Result<Value, LangError> {
             }
             let r = x.round_ties_even();
             if r < i64::MIN as f64 || r >= i64::MAX as f64 {
+                if let Some(b) = crate::bigint::Big::from_f64(r) {
+                    return Ok(b.into_value());
+                }
                 return Err(err("`round` result does not fit in Int"));
             }
             Ok(Value::Int(r as i64))
@@ -1137,9 +1224,13 @@ fn python_round(args: &[Value]) -> Result<Value, LangError> {
             );
             let up = 2 * r > unit || (2 * r == unit && q % 2 != 0);
             let whole = (q + i128::from(up)) * unit;
-            i64::try_from(whole)
-                .map(Value::Int)
-                .map_err(|_| err("Integer overflow"))
+            match i64::try_from(whole) {
+                Ok(w) => Ok(Value::Int(w)),
+                Err(_) => python_round(&[
+                    Value::Big(std::sync::Arc::new(crate::bigint::Big::from_i64(n))),
+                    Value::Int(p),
+                ]),
+            }
         }
         (Value::Float(x), Some(p)) => Ok(Value::Float(round_float_places(*x, p))),
         (other, _) => Err(err(format!(
@@ -1263,6 +1354,29 @@ fn power_mod(base: &Value, exponent: &Value, modulus: &Value) -> Result<Value, L
 /// `base ** exponent`. Two Ints give an exact Int (or an overflow error); anything with a
 /// Float gives a Float.
 fn power(base: &Value, exponent: &Value) -> Result<Value, LangError> {
+    // Python's whole numbers have no top: a power past 64 bits is a `Big` (DESIGN_V89).
+    if crate::dict::python_rules_running() {
+        match (base, exponent) {
+            (Value::Int(b), Value::Int(e)) if *e >= 0 => {
+                if let Ok(n) = int_power(*b, *e) {
+                    return Ok(Value::Int(n));
+                }
+                return Ok(crate::bigint::Big::from_i64(*b).pow(*e as u64).into_value());
+            }
+            (Value::Big(b), Value::Int(e)) if *e >= 0 => return Ok(b.pow(*e as u64).into_value()),
+            (Value::Big(_), Value::Int(_) | Value::Float(_) | Value::Big(_))
+            | (Value::Int(_) | Value::Float(_), Value::Big(_)) => {
+                let f = |v: &Value| match v {
+                    Value::Big(b) => crate::value::big_to_float(b),
+                    Value::Int(n) => Ok(*n as f64),
+                    Value::Float(x) => Ok(*x),
+                    _ => Ok(0.0),
+                };
+                return power(&Value::Float(f(base)?), &Value::Float(f(exponent)?));
+            }
+            _ => {}
+        }
+    }
     let (b, e) = match (base, exponent) {
         // Python's `2 ** -1` is 0.5.
         (Value::Int(b), Value::Int(e)) if *e < 0 && crate::dict::python_rules_running() => {
@@ -1680,9 +1794,20 @@ pub(crate) fn call_function_checked(
             expect_arity(name, args, 1)?;
             match &args[0] {
                 Value::Int(n) => Value::Int(*n),
+                Value::Big(b) => Value::Big(b.clone()),
                 Value::Bool(b) => Value::Int(i64::from(*b)),
                 Value::Float(f) => {
                     let t = f.trunc();
+                    if t.is_finite()
+                        && !(t >= i64::MIN as f64 && t < i64::MAX as f64)
+                        && crate::dict::python_rules_running()
+                    {
+                        return Ok(Some(
+                            crate::bigint::Big::from_f64(t)
+                                .map(crate::bigint::Big::into_value)
+                                .ok_or_else(|| err(format!("Cannot convert {f} to Int")))?,
+                        ));
+                    }
                     if !t.is_finite() || t < i64::MIN as f64 || t >= i64::MAX as f64 {
                         return Err(err(format!("Cannot convert {f} to Int")));
                     }
@@ -1701,6 +1826,7 @@ pub(crate) fn call_function_checked(
             expect_arity(name, args, 1)?;
             match &args[0] {
                 Value::Int(n) => Value::Float(*n as f64),
+                Value::Big(b) => Value::Float(crate::value::big_to_float(b)?),
                 Value::Bool(b) => Value::Float(f64::from(u8::from(*b))),
                 Value::Float(f) => Value::Float(*f),
                 Value::Str(s) => parse_float(s)?,
@@ -1746,6 +1872,7 @@ pub(crate) fn call_function_checked(
             let x = match &args[0] {
                 Value::Int(n) => *n as f64,
                 Value::Float(f) => *f,
+                Value::Big(b) => crate::value::big_to_float(b)?,
                 other => {
                     return Err(err(format!(
                         "`sqrt` expects a number, found {}",
@@ -1757,6 +1884,9 @@ pub(crate) fn call_function_checked(
                 return Err(err("`sqrt` of a negative number"));
             }
             Value::Float(x.sqrt())
+        }
+        "log" | "log2" | "log10" if args.len() == 1 && big_past_float(&args[0]) => {
+            big_log(name, &args[0])?
         }
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log2" | "log10" => {
             expect_arity(name, args, 1)?;
@@ -1877,6 +2007,9 @@ pub(crate) fn call_function_checked(
                     )))
                 }
             }
+        }
+        "gcd" | "lcm" if args.len() == 2 && args.iter().any(|a| matches!(a, Value::Big(_))) => {
+            big_gcd_lcm(name, &args[0], &args[1])?
         }
         "gcd" | "lcm" => {
             expect_arity(name, args, 2)?;

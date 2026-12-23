@@ -1135,6 +1135,10 @@ pub(crate) fn eval_method_call(
 fn eval_abs(val: Value) -> Result<Value, LangError> {
     match val {
         Value::Secret(inner) => Ok(Value::Secret(Box::new(eval_abs(*inner)?))),
+        Value::Int(n) if n == i64::MIN && crate::dict::python_rules_running() => {
+            Ok(crate::bigint::Big::from_i64(n).abs().into_value())
+        }
+        Value::Big(b) => Ok(b.abs().into_value()),
         Value::Int(n) => n
             .checked_abs()
             .map(Value::Int)
@@ -1176,6 +1180,9 @@ pub(crate) fn json_encode_value(val: &Value) -> Result<String, LangError> {
 fn value_to_json(val: &Value) -> Result<serde_json::Value, LangError> {
     match val {
         Value::Int(n) => Ok(serde_json::Value::Number(serde_json::Number::from(*n))),
+        // Its exact digits, as Python's `json.dumps` writes them.
+        Value::Big(b) => serde_json::from_str(&b.to_string())
+            .map_err(|e| LangError::RuntimeError(format!("JSON encoding failed: {e}"))),
         Value::Float(f) => {
             let num = serde_json::Number::from_f64(*f).ok_or_else(|| {
                 LangError::RuntimeError("Cannot encode non-finite float to JSON".into())
