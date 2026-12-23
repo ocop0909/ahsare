@@ -751,7 +751,7 @@ fn field_default(e: &Expr) -> Expr {
                 }
                 return match v {
                     Expr::Var(n, _) => match n.as_str() {
-                        "list" | "set" | "tuple" => Expr::ListLit(Vec::new(), *line),
+                        "list" => Expr::ListLit(Vec::new(), *line),
                         "dict" => Expr::MapLit(Vec::new(), *line),
                         made => call(made, Vec::new(), *line),
                     },

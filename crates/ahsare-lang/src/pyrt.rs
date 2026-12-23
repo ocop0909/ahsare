@@ -13,6 +13,7 @@
 //! a program for someone else (a tool run, the gateway, the browser) never calls
 //! [`set_program_args`], and such a program finds no arguments and no input.
 
+use crate::dict::Kind;
 use crate::{LangError, Value};
 use std::cell::Cell;
 
@@ -49,6 +50,14 @@ pub(crate) const FILL_FN: &str = "__py_fill";
 /// `a is b`: one object, or one value where values have no identity to speak of.
 pub(crate) const IS_FN: &str = "__py_is";
 pub(crate) const BAND_FN: &str = "__py_band";
+/// `__py_set(xs)`: a set of the values of `xs` (docs/DESIGN_V71.md).
+pub(crate) const SET_FN: &str = "__py_set";
+/// `__py_tuple(xs)`: a tuple of the values of `xs`.
+pub(crate) const TUPLE_FN: &str = "__py_tuple";
+/// `__py_what(x)`: the kind of a value by Python's name for it.
+pub(crate) const WHAT_FN: &str = "__py_what";
+/// `__py_mark(m, kind)`: the map `m` as a `frozenset` or a `Counter`.
+pub(crate) const MARK_FN: &str = "__py_mark";
 /// Python's `re` (docs/DESIGN_V34.md), in `pyre.rs`.
 pub(crate) const RX_FIND: &str = "__py_rx_find";
 pub(crate) const RX_FINDALL: &str = "__py_rx_findall";
@@ -99,7 +108,8 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN => 0,
-        APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN => 2,
+        APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN => 2,
+        SET_FN | TUPLE_FN | WHAT_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
         RX_COMPILE => 2,
@@ -320,6 +330,47 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             ))),
         },
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
+        WHAT_FN => Ok(Value::Str(crate::Text::from(kind_name(&args[0])))),
+        TUPLE_FN => Ok(match &args[0] {
+            Value::List(l) => Value::List(l.clone().into_tuple(true)),
+            other => Value::List(
+                crate::value::List::new(crate::stdlib::iteration_items(other.clone())?)
+                    .into_tuple(true),
+            ),
+        }),
+        SET_FN => {
+            let mut set = crate::Dict::of_kind(Kind::Set);
+            match &args[0] {
+                Value::Map(m) => {
+                    set.room_for(m);
+                    m.keys().for_each(|k| set.put(k, Value::Bool(true)));
+                }
+                other => {
+                    for v in crate::stdlib::iteration_items(other.clone())? {
+                        let key = crate::map_keys::key_of(&v)?;
+                        if !set.contains_key(&key) {
+                            set.insert(key.as_ref(), Value::Bool(true));
+                        }
+                    }
+                }
+            }
+            Ok(Value::Map(std::sync::Arc::new(set)))
+        }
+        MARK_FN => match (&args[0], &args[1]) {
+            (Value::Map(m), Value::Str(kind)) => {
+                let mut out = (**m).clone();
+                out.set_kind(if kind.as_str() == "Counter" {
+                    Kind::Counter
+                } else {
+                    Kind::Frozen
+                });
+                Ok(Value::Map(std::sync::Arc::new(out)))
+            }
+            (other, _) => Err(err(format!(
+                "internal: {} is no map",
+                crate::stdlib::type_name(other)
+            ))),
+        },
         IS_FN => Ok(Value::Bool(match (&args[0], &args[1]) {
             // A member of an Enum is made where it is named: each name of it is the one.
             (Value::Model(a), Value::Model(b)) => {
@@ -483,6 +534,7 @@ pub(crate) fn python_text(v: &Value, repr: bool, out: &mut String) {
         });
         if inside {
             match v {
+                Value::List(l) if l.is_tuple() => out.push_str("(...)"),
                 Value::List(_) => out.push_str("[...]"),
                 Value::Map(_) => out.push_str("{...}"),
                 Value::Model(r) => {
@@ -536,14 +588,60 @@ fn python_shown(v: &Value, repr: bool, out: &mut String) {
         Value::Str(s) if repr => python_quote(s, out),
         Value::Str(s) => out.push_str(s),
         Value::List(items) => {
-            out.push('[');
+            out.push(if items.is_tuple() { '(' } else { '[' });
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");
                 }
                 python_text(&item, true, out);
             }
-            out.push(']');
+            if items.is_tuple() && items.len() == 1 {
+                out.push(',');
+            }
+            out.push(if items.is_tuple() { ')' } else { ']' });
+        }
+        Value::Map(map) if map.is_set() => {
+            let frozen = map.kind() == Kind::Frozen;
+            if frozen {
+                out.push_str("frozenset(");
+            }
+            if !map.is_empty() {
+                out.push('{');
+                for (i, k) in map.keys().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    python_text(&crate::map_keys::value_of(k), true, out);
+                }
+                out.push('}');
+            } else if !frozen {
+                out.push_str("set()");
+            }
+            if frozen {
+                out.push(')');
+            }
+        }
+        Value::Map(map) if map.kind() == Kind::Counter => {
+            // The most common first, as `Counter` shows itself.
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|a, b| match (b.1, a.1) {
+                (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                _ => std::cmp::Ordering::Equal,
+            });
+            out.push_str("Counter(");
+            if !entries.is_empty() {
+                out.push('{');
+                for (i, (k, item)) in entries.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    python_text(&crate::map_keys::value_of(k), true, out);
+                    out.push_str(": ");
+                    python_text(item, true, out);
+                }
+                out.push('}');
+            }
+            out.push(')');
         }
         Value::Map(map) => {
             out.push('{');
@@ -623,6 +721,12 @@ pub(crate) fn python_json_value(v: &Value, out: &mut String) -> Result<(), LangE
         }
         Value::Float(x) => out.push_str(&python_float(*x)),
         Value::Str(s) => json_quote(s, out),
+        Value::Map(m) if m.is_set() => {
+            return Err(err(format!(
+                "TypeError: Object of type {} is not JSON serializable",
+                kind_name(v)
+            )))
+        }
         Value::List(items) => {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
@@ -972,7 +1076,44 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
             }
             Ok(Value::list(out))
         }
-        (Value::Map(x), Value::Map(y)) if sign == "|" => {
+        (Value::Map(x), Value::Map(y)) if x.is_set() && y.is_set() => {
+            let mut out = crate::Dict::of_kind(x.kind());
+            let on = || Value::Bool(true);
+            // `s | s` and `s & s` are a copy.
+            if std::sync::Arc::ptr_eq(x, y) && sign != "^" {
+                out.room_for(x);
+                x.keys().for_each(|k| out.put(k, on()));
+                return Ok(Value::Map(std::sync::Arc::new(out)));
+            }
+            if sign == "&" {
+                // The smaller one is walked, and asked of the other.
+                let (few, many) = if x.len() < y.len() { (x, y) } else { (y, x) };
+                for k in few.keys().filter(|k| many.contains_key(k)) {
+                    out.put(k, on());
+                }
+                return Ok(Value::Map(std::sync::Arc::new(out)));
+            }
+            if sign == "^" {
+                // A copy of `y`, from which each member of `x` is taken, or to which it is
+                // added.
+                out.room_for(y);
+                y.keys().for_each(|k| out.put(k, on()));
+                for k in x.keys() {
+                    if out.remove(k).is_none() {
+                        out.put(k, on());
+                    }
+                }
+                return Ok(Value::Map(std::sync::Arc::new(out)));
+            }
+            out.room_for(x);
+            x.keys().for_each(|k| out.put(k, on()));
+            out.room_for(y);
+            for k in y.keys().filter(|k| !x.contains_key(k)) {
+                out.put(k, on());
+            }
+            Ok(Value::Map(std::sync::Arc::new(out)))
+        }
+        (Value::Map(x), Value::Map(y)) if sign == "|" && !x.is_set() && !y.is_set() => {
             let mut out = (**x).clone();
             for (k, v) in y.iter() {
                 out.insert(k.clone(), v.clone());
@@ -988,10 +1129,36 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
     }
 }
 
-/// `a - b` on two sets in a program read by Python's rules: the values of `a` not in `b`.
-pub(crate) fn set_difference(a: &crate::value::List, b: &crate::value::List) -> Value {
-    let xs = a.to_vec();
-    let ys = b.to_vec();
-    let in_y = keys_of(&ys);
-    Value::list(xs.into_iter().filter(|v| !member(v, &ys, &in_y)).collect())
+/// `a - b` on two sets: the members of `a` that are not in `b`.
+pub(crate) fn set_difference(a: &crate::Dict, b: &crate::Dict) -> Value {
+    let mut out = crate::Dict::of_kind(a.kind());
+    // Few to take out: CPython copies the set and removes them.
+    if a.len() / 4 > b.len() {
+        out.room_for(a);
+    }
+    for k in a.keys().filter(|k| !b.contains_key(k)) {
+        out.put(k, Value::Bool(true));
+    }
+    Value::Map(std::sync::Arc::new(out))
+}
+
+/// The kind of a value by Python's name for it; an object by its class.
+pub(crate) fn kind_name(v: &Value) -> &str {
+    match v {
+        Value::Int(_) => "int",
+        Value::Float(_) => "float",
+        Value::Str(_) => "str",
+        Value::Bool(_) => "bool",
+        Value::Unit => "NoneType",
+        Value::List(l) if l.is_tuple() => "tuple",
+        Value::List(_) => "list",
+        Value::Map(m) => match m.kind() {
+            Kind::Set => "set",
+            Kind::Frozen => "frozenset",
+            Kind::Counter => "Counter",
+            Kind::Dict => "dict",
+        },
+        Value::Model(r) => r.name(),
+        Value::Qty { .. } | Value::Secret(_) => crate::stdlib::type_name(v),
+    }
 }

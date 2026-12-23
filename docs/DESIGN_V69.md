@@ -53,7 +53,7 @@ Speed, median of 7, ms, before / now / CPython 3.12: a method called a million t
 
 ## Left
 
-- Tuples are lists: they print as lists, and one that is changed in place is no error.
+- Tuples were lists until docs/DESIGN_V71.md; one that is changed in place is still no error.
 - A `set` whose name is only filled and asked is a map inside (docs/DESIGN_V59.md); `s &= t` and `s -= t` make a new set.
 - An object is freed when its last holder goes; a ring of objects that point to each other stays until the program ends.
 - Class attributes that hold a list (`class A: items = []`) start new for each object, where Python shares them.

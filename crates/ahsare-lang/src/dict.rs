@@ -50,6 +50,19 @@ pub(crate) fn python_rules_ever() -> bool {
 /// Maps of at most this many entries keep no index: a scan is faster.
 const SCAN: usize = 8;
 
+/// What a map is to a program read by Python's rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Kind {
+    #[default]
+    Dict,
+    /// Its members are the keys.
+    Set,
+    /// A `frozenset`.
+    Frozen,
+    /// A `collections.Counter`, shown with its name.
+    Counter,
+}
+
 /// A map from texts to values, walked in key order (see the module comment).
 #[derive(Clone, Default)]
 pub struct Dict {
@@ -71,6 +84,15 @@ pub struct Dict {
     out_of_seq: bool,
     /// The entry numbers in the order the keys came in, made on the first walk after a change.
     seq_order: OnceLock<Box<[u32]>>,
+    /// What Python has this for (docs/DESIGN_V71.md).
+    kind: Kind,
+    /// The least size of the hash table CPython would have for this set: one made from
+    /// other sets starts with room for all of them (0: the usual 8).
+    room: usize,
+    /// How many members were taken out: their places in CPython's table stay taken.
+    gone: usize,
+    /// The members of a set of whole numbers in the order CPython walks them.
+    walk: OnceLock<Option<Box<[u32]>>>,
 }
 
 /// The hash of a key: 8 bytes at a time, folded multiplications.
@@ -108,6 +130,66 @@ impl Dict {
             sorted: true,
             ..Dict::default()
         }
+    }
+
+    /// An empty one of Python's collections kept as a map.
+    pub(crate) fn of_kind(kind: Kind) -> Dict {
+        Dict {
+            kind,
+            ..Dict::new()
+        }
+    }
+
+    /// The size of the hash table CPython would have for this set.
+    fn table_size(&self) -> usize {
+        let mut size = self.room.max(8);
+        loop {
+            // The member with which the table is three fifths full.
+            let used = ((size - 1) * 3).div_ceil(5);
+            if used > self.len() + self.gone {
+                return size;
+            }
+            size = Dict::table_for(if used > 50_000 { used * 2 } else { used * 4 });
+        }
+    }
+
+    fn table_for(want: usize) -> usize {
+        let mut size = 8;
+        while size <= want {
+            size *= 2;
+        }
+        size
+    }
+
+    /// Before the members of the set `other` are added to this one: CPython makes room for
+    /// all of them at once.
+    pub(crate) fn room_for(&mut self, other: &Dict) {
+        let size = if self.is_empty() {
+            8
+        } else {
+            self.table_size()
+        };
+        self.room = if (self.len() + other.len()) * 5 >= (size - 1) * 3 {
+            Dict::table_for((self.len() + other.len()) * 2)
+        } else {
+            size
+        };
+        self.walk.take();
+    }
+
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    pub(crate) fn set_kind(&mut self, kind: Kind) {
+        self.kind = kind;
+        self.walk.take();
+    }
+
+    /// Whether this is one of Python's sets.
+    #[inline]
+    pub(crate) fn is_set(&self) -> bool {
+        matches!(self.kind, Kind::Set | Kind::Frozen)
     }
 
     /// The map of `entries`, whose keys are all different; `sorted` when they are in
@@ -283,6 +365,7 @@ impl Dict {
         }
         self.next_seq += 1;
         self.seq_order.take();
+        self.walk.take();
         match h {
             None => {}
             Some(_) if self.index.is_empty() || (at + 1) * 2 > self.index.len() => {
@@ -300,7 +383,9 @@ impl Dict {
         let at = self.find(key)?;
         self.order.take();
         let last = self.entries.len() - 1;
+        self.gone += usize::from(self.is_set());
         self.seq_order.take();
+        self.walk.take();
         if at != last {
             self.track();
             self.sorted = false;
@@ -371,6 +456,11 @@ impl Dict {
     /// The entries in key order.
     pub fn iter(&self) -> Iter<'_> {
         if insertion_order() {
+            if self.is_set() {
+                if let Some(order) = self.walk.get_or_init(|| self.set_walk()) {
+                    return Iter::Ordered(&self.entries, order.iter());
+                }
+            }
             return if self.out_of_seq {
                 Iter::Ordered(&self.entries, self.seq_order().iter())
             } else {
@@ -409,6 +499,73 @@ impl Dict {
             self.sort_entries();
         }
         self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+
+    /// The order CPython walks a set whose members are all whole numbers: that of its hash
+    /// table, filled one by one. `None` when the members came in that order, or are of
+    /// another kind (the order of texts differs from run to run there).
+    fn set_walk(&self) -> Option<Box<[u32]>> {
+        let mut came: Vec<u32> = if self.out_of_seq {
+            self.seq_order().to_vec()
+        } else {
+            (0..self.entries.len() as u32).collect()
+        };
+        let mut hashes: Vec<i64> = Vec::with_capacity(came.len());
+        for (k, _) in &self.entries {
+            match crate::map_keys::value_of(k) {
+                // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
+                Value::Int(n) => {
+                    let h = (n.unsigned_abs() % ((1u64 << 61) - 1)) as i64;
+                    let h = if n < 0 { -h } else { h };
+                    hashes.push(if h == -1 { -2 } else { h });
+                }
+                _ => return None,
+            }
+        }
+        // After a removal the table is the size it had grown to.
+        let start = if self.gone > 0 {
+            self.table_size()
+        } else {
+            self.room.max(8)
+        };
+        let mut table: Vec<u32> = vec![u32::MAX; start];
+        let place = |table: &mut Vec<u32>, e: u32| {
+            let mask = table.len() - 1;
+            let h = hashes[e as usize] as u64;
+            let (mut perturb, mut i) = (h, h as usize & mask);
+            loop {
+                // Nine places in a row, when they fit, before a jump.
+                let row = if i + 9 <= mask { 9 } else { 0 };
+                if let Some(free) = table[i..=i + row].iter_mut().find(|t| **t == u32::MAX) {
+                    *free = e;
+                    return;
+                }
+                perturb >>= 5;
+                i = (i
+                    .wrapping_mul(5)
+                    .wrapping_add(1)
+                    .wrapping_add(perturb as usize))
+                    & mask;
+            }
+        };
+        for (used, &e) in came.iter().enumerate() {
+            place(&mut table, e);
+            let used = used + 1;
+            if used * 5 >= (table.len() - 1) * 3 {
+                let want = if used > 50_000 { used * 2 } else { used * 4 };
+                let mut size = 8;
+                while size <= want {
+                    size *= 2;
+                }
+                let old = std::mem::replace(&mut table, vec![u32::MAX; size]);
+                for e in old.into_iter().filter(|e| *e != u32::MAX) {
+                    place(&mut table, e);
+                }
+            }
+        }
+        came = table.into_iter().filter(|e| *e != u32::MAX).collect();
+        let same = !self.out_of_seq && came.iter().enumerate().all(|(at, e)| at as u32 == *e);
+        (!same).then(|| came.into_boxed_slice())
     }
 
     /// Starts keeping `seqs`: until now the entries were in the order their keys came in.
@@ -569,6 +726,7 @@ impl From<std::collections::BTreeMap<String, Value>> for Dict {
 impl PartialEq for Dict {
     fn eq(&self, other: &Dict) -> bool {
         self.len() == other.len()
+            && self.is_set() == other.is_set()
             && self
                 .entries
                 .iter()
