@@ -2342,6 +2342,74 @@ static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec
     return out;
 }
 
+/* Every error `format` can give for `v` and the spec, before anything is built (a `try`
+   takes the error, so nothing may be held then). `owned` is freed first. */
+static void py_fmt_check(AV v, const PySpec *p, const char *s, size_t n, FB *owned) {
+    const char *of = NULL;
+    char kind = p->kind;
+    if ((v.tag == AT_BOOL && kind && kind != 's') ||
+        (v.tag == AT_INT && !(kind && strchr("eEfFgG%", kind)))) {
+        long long w = v.tag == AT_BOOL ? v.u.b : v.u.i;
+        if (kind && !strchr("boxXcdn", kind)) {
+            of = "int";
+        } else if (kind == 'c') {
+            if (w < 0 || w > 0x10FFFF || (w >= 0xD800 && w <= 0xDFFF)) {
+                if (owned) fb_free(owned);
+                ahs_fail("OverflowError: %%c arg not in range(0x110000)");
+            }
+        } else if (p->has_places) {
+            if (owned) fb_free(owned);
+            ahs_fail("ValueError: Precision not allowed in integer format specifier");
+        }
+    } else if (v.tag == AT_INT || v.tag == AT_FLOAT) {
+        double x = v.tag == AT_INT ? (double)v.u.i : v.u.f;
+        if (isfinite(x) && kind && !strchr("fF%eEgGn", kind)) of = "float";
+    } else if (v.tag != AT_BOOL || !kind || kind == 's') {
+        if ((kind && kind != 's') || p->group) of = "str";
+    }
+    if (of) {
+        char last = n ? s[n - 1] : ' ';
+        if (owned) fb_free(owned);
+        ahs_fail("ValueError: Unknown format code '%c' for object of type '%s'", last, of);
+    }
+}
+
+static void py_fmt_invalid(const char *s, size_t n, FB *owned) {
+    char shown[128];
+    size_t k = n < sizeof shown - 1 ? n : sizeof shown - 1;
+    memcpy(shown, s, k);
+    shown[k] = '\0';
+    if (owned) fb_free(owned);
+    ahs_fail("ValueError: Invalid format specifier '%s%s'", shown, k < n ? "..." : "");
+}
+
+/* `v` in the spec, once `py_fmt_check` has found nothing wrong. */
+static AV py_fmt_build(AV v, const PySpec *p, const char *s, size_t n) {
+    if (v.tag == AT_BOOL && p->kind && p->kind != 's') return py_fmt_whole(p, v.u.b, s, n);
+    if (v.tag == AT_INT && p->kind && strchr("eEfFgG%", p->kind))
+        return py_fmt_number(p, (double)v.u.i, s, n);
+    if (v.tag == AT_INT) return py_fmt_whole(p, v.u.i, s, n);
+    if (v.tag == AT_FLOAT) return py_fmt_number(p, v.u.f, s, n);
+    {
+        SB shown = {NULL, 0, 0};
+        AV out;
+        size_t len;
+        sb_put_py(&shown, v, 0);
+        len = shown.len;
+        if (p->has_places) {
+            size_t chars = 0, k = 0;
+            while (k < shown.len && chars < p->places) {
+                k += (size_t)utf8_len((unsigned char)shown.p[k]);
+                chars++;
+            }
+            len = k < shown.len ? k : shown.len;
+        }
+        out = py_fmt_pad(p, "", shown.p ? shown.p : "", len, '<');
+        free(shown.p);
+        return out;
+    }
+}
+
 AHS_FN AV ahs_py_fmt(AV v, AV spec) {
     PySpec p;
     const char *s;
@@ -2352,48 +2420,68 @@ AHS_FN AV ahs_py_fmt(AV v, AV spec) {
     n = spec.u.s->len;
     if (v.tag == AT_STR && memchr(s, '%', n))
         ahs_fail("internal: dates as texts (strftime) are not in built programs");
-    if (!py_spec_read(s, n, &p)) {
-        SB b = {NULL, 0, 0};
-        AV text;
-        sb_puts(&b, "ValueError: Invalid format specifier '");
-        sb_put(&b, s, n);
-        sb_putc(&b, '\'');
-        text = sb_finish(&b);
-        ahs_fail("%s", text.u.s->data);
-    }
-    if (v.tag == AT_BOOL && p.kind && p.kind != 's') return py_fmt_whole(&p, v.u.b, s, n);
-    if (v.tag == AT_INT && p.kind && strchr("eEfFgG%", p.kind))
-        return py_fmt_number(&p, (double)v.u.i, s, n);
-    if (v.tag == AT_INT) return py_fmt_whole(&p, v.u.i, s, n);
-    if (v.tag == AT_FLOAT) return py_fmt_number(&p, v.u.f, s, n);
-    {
-        SB shown = {NULL, 0, 0};
-        AV out;
-        size_t len;
-        if ((p.kind && p.kind != 's') || p.group) py_fmt_unknown(s, n, "str");
-        sb_put_py(&shown, v, 0);
-        len = shown.len;
-        if (p.has_places) {
-            size_t chars = 0, k = 0;
-            while (k < shown.len && chars < p.places) {
-                k += (size_t)utf8_len((unsigned char)shown.p[k]);
-                chars++;
-            }
-            len = k < shown.len ? k : shown.len;
-        }
-        out = py_fmt_pad(&p, "", shown.p ? shown.p : "", len, '<');
-        free(shown.p);
-        return out;
-    }
+    if (!py_spec_read(s, n, &p)) py_fmt_invalid(s, n, NULL);
+    py_fmt_check(v, &p, s, n, NULL);
+    return py_fmt_build(v, &p, s, n);
 }
 
 /* `"%+.1f %e" % (a, b)` (`__py_lib("percent", ...)`, pyfmt.rs `percent`): each format becomes
    one of Python's format language. */
+/* One `%` format of the text at `*i` (just past the `%`): its flags, kind and where the kind
+   is. */
+typedef struct {
+    size_t flags_at, flags_len, kind_at, kind_len;
+    char kind;
+    int left;
+} PyPiece;
+
+static void py_percent_piece(const char *s, size_t n, size_t *i, PyPiece *x) {
+    size_t k;
+    x->flags_at = *i;
+    while (*i < n && s[*i] && strchr("-+ #0123456789.", s[*i])) (*i)++;
+    x->flags_len = *i - x->flags_at;
+    x->kind_at = *i;
+    x->kind_len = *i < n ? (size_t)utf8_len((unsigned char)s[*i]) : 0;
+    if (x->kind_at + x->kind_len > n) x->kind_len = n - x->kind_at;
+    x->kind = x->kind_len == 1 ? s[*i] : x->kind_len ? '?' : ' ';
+    *i += x->kind_len;
+    x->left = 0;
+    for (k = 0; k < x->flags_len; k++)
+        if (s[x->flags_at + k] == '-') x->left = 1;
+}
+
+/* The format of Python's format language that a `%` format stands for. */
+static void py_percent_spec(const char *s, const PyPiece *x, FB *spec) {
+    size_t k;
+    char kind = x->kind;
+    if (kind == 's' || kind == 'r')
+        fb_putc(spec, x->left ? '<' : '>');
+    else if (x->left)
+        fb_putc(spec, '<');
+    for (k = 0; k < x->flags_len; k++)
+        if (s[x->flags_at + k] != '-') fb_putc(spec, s[x->flags_at + k]);
+    fb_putc(spec, kind == 'i' || kind == 'u' ? 'd' : kind == 'r' ? 's' : kind);
+}
+
+/* A `%d` of a Float: as Rust's `as` turns it into an Int (NaN is 0, the rest saturates). */
+static AV py_percent_whole(AV v) {
+    double t;
+    if (v.tag != AT_FLOAT) return v;
+    t = trunc(v.u.f);
+    return ahs_int(isnan(t) ? 0
+                   : t >= 9223372036854775807.0 ? INT64_MAX
+                   : t <= -9223372036854775808.0 ? INT64_MIN
+                                                  : (int64_t)t);
+}
+
+/* `"%+.1f %e" % (a, b)` (`__py_lib("percent", ...)`, pyfmt.rs `percent`): each format becomes
+   one of Python's format language. Every error is found in a first pass, so the second,
+   which builds the text, holds nothing a `try` would lose. */
 AHS_FN AV ahs_py_percent(AV text, AV args) {
     const char *s;
-    size_t n, i = 0, next = 0, count;
+    size_t n, i, next = 0, count;
     AV *items, one = args;
-    SB out = {NULL, 0, 0};
+    FB out;
     if (text.tag != AT_STR) ahs_fail("TypeError: `%%` needs a text, found %s", ahs_type_name(text));
     s = text.u.s->data;
     n = text.u.s->len;
@@ -2404,92 +2492,89 @@ AHS_FN AV ahs_py_percent(AV text, AV args) {
         items = &one;
         count = 1;
     }
-    while (i < n) {
-        size_t start, flags_at, flags_len, kind_at, kind_len;
-        char kind;
-        SB spec = {NULL, 0, 0};
-        AV v, shown, arg;
-        int left = 0;
+    for (i = 0; i < n;) {
+        PyPiece x;
+        FB spec;
+        PySpec p;
+        AV v;
         if (s[i] != '%') {
-            start = i;
-            while (i < n && s[i] != '%') i++;
-            sb_put(&out, s + start, i - start);
+            i++;
             continue;
         }
         i++;
         if (i < n && s[i] == '%') {
-            sb_putc(&out, '%');
             i++;
             continue;
         }
-        flags_at = i;
-        while (i < n && strchr("-+ #0123456789.", s[i]) && s[i]) i++;
-        flags_len = i - flags_at;
-        kind_at = i;
-        kind_len = i < n ? (size_t)utf8_len((unsigned char)s[i]) : 0;
-        if (kind_at + kind_len > n) kind_len = n - kind_at;
-        kind = kind_len == 1 ? s[i] : kind_len ? '?' : ' ';
-        i += kind_len;
+        py_percent_piece(s, n, &i, &x);
         if (next >= count) ahs_fail("TypeError: not enough arguments for format string");
         v = items[next++];
-        {
-            size_t k;
-            for (k = 0; k < flags_len; k++)
-                if (s[flags_at + k] == '-') left = 1;
-            if (kind == 'd' || kind == 'i' || kind == 'u' || strchr("eEfFgGoxX", kind)) {
-                if (left) sb_putc(&spec, '<');
-            } else if (kind == 's' || kind == 'r') {
-                sb_putc(&spec, left ? '<' : '>');
-            } else {
-                SB b = {NULL, 0, 0};
-                AV msg;
-                sb_puts(&b, "ValueError: unsupported format character '");
-                if (kind_len)
-                    sb_put(&b, s + kind_at, kind_len);
-                else
-                    sb_putc(&b, ' ');
-                sb_putc(&b, '\'');
-                msg = sb_finish(&b);
-                ahs_fail("%s", msg.u.s->data);
-            }
-            for (k = 0; k < flags_len; k++)
-                if (s[flags_at + k] != '-') sb_putc(&spec, s[flags_at + k]);
+        if (!strchr("diuseEfFgGoxXr", x.kind) || x.kind == '\0' || x.kind == '?' || x.kind == ' ') {
+            char shown[8];
+            size_t k = x.kind_len ? x.kind_len : 1;
+            if (x.kind_len)
+                memcpy(shown, s + x.kind_at, x.kind_len);
+            else
+                shown[0] = ' ';
+            shown[k] = '\0';
+            ahs_fail("ValueError: unsupported format character '%s'", shown);
         }
-        if (kind == 'd' || kind == 'i' || kind == 'u') {
-            sb_putc(&spec, 'd');
-            if (v.tag == AT_FLOAT) {
-                /* As Rust's `as` turns a Float into an Int: NaN is 0, the rest saturates. */
-                double t = trunc(v.u.f);
-                arg = ahs_int(isnan(t) ? 0
-                              : t >= 9223372036854775807.0 ? INT64_MAX
-                              : t <= -9223372036854775808.0 ? INT64_MIN
-                                                             : (int64_t)t);
-            } else {
-                arg = ahs_retain(v);
-            }
-        } else if (kind == 's' || kind == 'r') {
-            SB t = {NULL, 0, 0};
-            sb_putc(&spec, 's');
-            sb_put_py(&t, v, kind == 'r');
-            if (!t.p) sb_puts(&t, "");
-            arg = sb_finish(&t);
+        fb_init(&spec);
+        py_percent_spec(s, &x, &spec);
+        if (!py_spec_read(spec.p, spec.len, &p)) py_fmt_invalid(spec.p, spec.len, &spec);
+        if (x.kind == 's' || x.kind == 'r') {
+            AV str; /* only its kind is looked at */
+            str.tag = AT_STR;
+            str.u.s = NULL;
+            py_fmt_check(str, &p, spec.p, spec.len, &spec);
         } else {
-            sb_putc(&spec, kind);
-            arg = ahs_retain(v);
+            py_fmt_check(x.kind == 'd' || x.kind == 'i' || x.kind == 'u' ? py_percent_whole(v) : v,
+                         &p, spec.p, spec.len, &spec);
         }
-        if (!spec.p) sb_puts(&spec, "");
-        {
-            AV sp = sb_finish(&spec);
-            shown = ahs_py_fmt(arg, sp);
-            sb_put(&out, shown.u.s->data, shown.u.s->len);
-            ahs_release(shown);
-            ahs_release(sp);
-            ahs_release(arg);
-        }
+        fb_free(&spec);
     }
     if (next < count) ahs_fail("TypeError: not all arguments converted during string formatting");
-    if (!out.p) sb_puts(&out, "");
-    return sb_finish(&out);
+    fb_init(&out);
+    for (i = 0, next = 0; i < n;) {
+        PyPiece x;
+        FB spec;
+        PySpec p;
+        AV v, arg, shown;
+        size_t start;
+        if (s[i] != '%') {
+            start = i;
+            while (i < n && s[i] != '%') i++;
+            fb_put(&out, s + start, i - start);
+            continue;
+        }
+        i++;
+        if (i < n && s[i] == '%') {
+            fb_putc(&out, '%');
+            i++;
+            continue;
+        }
+        py_percent_piece(s, n, &i, &x);
+        v = items[next++];
+        fb_init(&spec);
+        py_percent_spec(s, &x, &spec);
+        py_spec_read(spec.p, spec.len, &p);
+        if (x.kind == 's' || x.kind == 'r') {
+            SB t = {NULL, 0, 0};
+            sb_put_py(&t, v, x.kind == 'r');
+            arg = ahs_str_new(t.p ? t.p : "", t.len);
+            free(t.p);
+        } else if (x.kind == 'd' || x.kind == 'i' || x.kind == 'u') {
+            arg = ahs_retain(py_percent_whole(v));
+        } else {
+            arg = ahs_retain(v);
+        }
+        shown = py_fmt_build(arg, &p, spec.p, spec.len);
+        fb_put(&out, shown.u.s->data, shown.u.s->len);
+        ahs_release(shown);
+        ahs_release(arg);
+        fb_free(&spec);
+    }
+    return fb_finish(&out);
 }
 
 /* Bytes as text the way Rust's `String::from_utf8_lossy` reads them: each longest start of

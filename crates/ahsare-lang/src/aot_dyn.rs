@@ -2624,11 +2624,17 @@ impl<'p> Emitter<'p> {
         // `format(x, spec)` and `"%.1f" % x` of Python's library: straight to the runtime,
         // without a list of the two arguments.
         if name == crate::pysys::LIB_FN && !is_user {
-            if let (Some(Expr::StrLit(op, _)), Some(Expr::ListLit(two, _))) = (args.first(), args.get(1)) {
+            if let (Some(Expr::StrLit(op, _)), Some(Expr::ListLit(two, _))) =
+                (args.first(), args.get(1))
+            {
                 if two.len() == 2 && (op == "fmt" || op == "percent") {
                     let v = self.emit_expr(&two[0])?;
                     let spec = self.emit_expr(&two[1])?;
-                    let f = if op == "fmt" { "ahs_py_fmt" } else { "ahs_py_percent" };
+                    let f = if op == "fmt" {
+                        "ahs_py_fmt"
+                    } else {
+                        "ahs_py_percent"
+                    };
                     return Ok(TV::dynamic(self.owned(&format!("{f}({v}, {spec})"))));
                 }
             }
