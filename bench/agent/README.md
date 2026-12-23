@@ -27,4 +27,20 @@ What cost the turns, all of it Python the model wrote without a second thought:
 - `ahsare resume` refused a run that had ended well. The model looked at the data first and then wanted to go on with a longer script, which is what `resume` should be for.
 - `import collections` with `collections.Counter(..)`, `from decimal import Decimal`, `line.split(":", 1)` and `returns[a, b]` were errors. The last is mended.
 
+## The second time: three runs of each job
+
+The same day with the released 0.4.0-alpha.11, Claude Sonnet 5.6, 36 sessions:
+
+| | Python | Ahsare |
+| --- | ---: | ---: |
+| jobs done right | 18 of 18 | 15 of 18 |
+| turns of the model, mean | 4.6 | 6.9 |
+| tokens written, mean | 2,124 | 3,531 |
+| tokens read, mean | 113,081 | 227,542 |
+| cost a job, mean | $0.102 | $0.182 |
+
+All three wrong ones are t2, for one reason: the model wrote `ahsare check job.py && ahsare job.py`, and `check` ran the program, so the calls that cost money were made twice. `check` runs nothing since 0.4.0-alpha.12. Reading the skill page and the guide is part of what Ahsare costs here; the rest is turns spent on Python that is still an error (`decimal`, a call in the middle of `a <= f(x) <= b`, `for _, _, files in os.walk(..)`).
+
+## From the first time
+
 The model did not call `ahsare why` in t3: it found the fault by reading. In t4 it used `plan` and `apply` as the page advises, at no extra cost.

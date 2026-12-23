@@ -2,7 +2,7 @@
 
 > **Türkçe özet:** `CLAUDE.md` gibi bir dosya ajanın her adımında baştan okunur. `ahsare slim --write` uzun notları ayrı dosyalara taşır, yerlerinde ne hakkında olduklarını söyleyen birer satır bırakır. Bir projede ölçüldü: 21 işin 21'i iki hâlde de doğru; kısa oturumun bedeli %44 az. Uzun oturumda kazanç daha küçüktür.
 
-Not in a release yet.
+First released in 0.4.0-alpha.12.
 
 ## What it does
 

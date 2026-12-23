@@ -177,38 +177,52 @@ impl AhsareInterpreter {
         Self::from_source_internal(src, true).map_err(|(e, _)| e)
     }
 
+    /// The program read, checked and made ready, with none of its statements run: what
+    /// `ahsare check` looks at. It touches nothing outside the process.
+    pub fn check_only(src: &str) -> Result<Self, LangError> {
+        let program = Self::read(src)?;
+        let mut interp = Self::empty(false);
+        interp.install_program(program);
+        Ok(interp)
+    }
+
     fn from_source_internal(
         src: &str,
         enable_trace: bool,
     ) -> Result<Self, (LangError, Vec<String>)> {
-        crate::error::clear_fault();
-        crate::pyrt::reset();
-        let tokens = lex(src).map_err(|e| (e, Vec::new()))?;
-        let mut program = if crate::why::on() {
-            crate::lookahead::without(|| parse(&tokens))
-        } else {
-            parse(&tokens)
-        }
-        .map_err(|e| (e, Vec::new()))?;
-        let mut checked = check_program(&program);
-        if checked.is_err() && crate::lookahead::planned() {
-            // The hidden calls of the read-ahead pass must never be why a program is
-            // refused: it is taken again as it was written.
-            program = crate::lookahead::without(|| parse(&tokens)).map_err(|e| (e, Vec::new()))?;
-            checked = check_program(&program);
-        }
-        if let Err(e) = checked {
-            crate::error::note_fault(crate::checker::last_checked_line());
-            return Err((e, Vec::new()));
-        }
-        if crate::why::on() {
-            crate::why::mark(&mut program);
-        }
+        let program = Self::read(src).map_err(|e| (e, Vec::new()))?;
         let mut interp = Self::empty(enable_trace);
         match interp.start(program) {
             Ok(()) => Ok(interp),
             Err(e) => Err((e, std::mem::take(&mut interp.logs))),
         }
+    }
+
+    /// Parses and checks a program.
+    fn read(src: &str) -> Result<Program, LangError> {
+        crate::error::clear_fault();
+        crate::pyrt::reset();
+        let tokens = lex(src)?;
+        let mut program = if crate::why::on() {
+            crate::lookahead::without(|| parse(&tokens))
+        } else {
+            parse(&tokens)
+        }?;
+        let mut checked = check_program(&program);
+        if checked.is_err() && crate::lookahead::planned() {
+            // The hidden calls of the read-ahead pass must never be why a program is
+            // refused: it is taken again as it was written.
+            program = crate::lookahead::without(|| parse(&tokens))?;
+            checked = check_program(&program);
+        }
+        if let Err(e) = checked {
+            crate::error::note_fault(crate::checker::last_checked_line());
+            return Err(e);
+        }
+        if crate::why::on() {
+            crate::why::mark(&mut program);
+        }
+        Ok(program)
     }
 
     fn empty(enable_trace: bool) -> Self {

@@ -214,7 +214,7 @@ fn format_opt_metric(val: Option<f64>) -> String {
 pub fn cmd_check(file_path: &str) -> Result<()> {
     let bundle = load_program(file_path)?;
     let source = bundle.source.as_str();
-    let interp = AhsareInterpreter::from_source(source).map_err(|e| {
+    let interp = AhsareInterpreter::check_only(source).map_err(|e| {
         // A broken contract line is the one checker error whose message does not carry its
         // line; every other diagnostic of this command stays as it was.
         let line = match &e {
@@ -226,7 +226,6 @@ pub fn cmd_check(file_path: &str) -> Result<()> {
         if plain_errors() {
             return CliError::Diagnostic(bundle.format_diagnostic_at(&e, line));
         }
-        // The script's own statements have run: an error of theirs knows its line and values.
         let line = line.or_else(ahsare_lang::last_error_line);
         let mut text = bundle.format_repair(&e, line, ahsare_lang::last_fault().as_ref());
         for (line, message, help) in ahsare_lang::warnings(source) {
