@@ -449,6 +449,11 @@ impl List {
         List(block(Items::of(values)))
     }
 
+    /// A list of whole numbers, kept as plain numbers.
+    pub(crate) fn of_ints(values: Vec<i64>) -> List {
+        List(block(Items::Int(values)))
+    }
+
     /// Whether the list is one of Python's tuples.
     #[inline]
     pub(crate) fn is_tuple(&self) -> bool {

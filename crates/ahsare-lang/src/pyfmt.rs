@@ -225,8 +225,8 @@ impl Spec {
             if a.is_nan() { "nan" } else { "inf" }.to_string()
         } else {
             match self.kind {
-                Some('f' | 'F') => format!("{a:.places$}"),
-                Some('%') => format!("{:.places$}", a * 100.0),
+                Some('f' | 'F') => fixed(a, places),
+                Some('%') => fixed(a * 100.0, places),
                 Some('e' | 'E') => exponent(a, places),
                 Some('g' | 'G' | 'n') => general(a, places.max(1), false),
                 None if self.places.is_some() => general(a, places.max(1), true),
@@ -253,6 +253,49 @@ impl Spec {
         }
         Ok(self.pad(sign, &body, '>'))
     }
+}
+
+/// The exact decimal of `a` (finite, not negative) with `places` digits after the point,
+/// ties to even, as `{a:.places$}` writes it. Without the formatting machinery when the digits
+/// fit in 52 bits: `a * 10^p` is worked out exactly as the sum of two Floats, and that sum's
+/// place against the halfway point is the sign of one more correctly rounded addition (the
+/// runtime's `py_fmt_fixed` runs the same steps).
+fn fixed(a: f64, places: usize) -> String {
+    const P10: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    if places > 15 || !(a == 0.0 || (a >= 1e-250 && a * P10[places] < 4_503_599_627_370_496.0)) {
+        return format!("{a:.places$}");
+    }
+    let (hi, lo) = crate::stdlib::two_prod(a, P10[places]);
+    let whole = hi.floor();
+    let half = ((hi - whole) - 0.5) + lo;
+    let mut m = whole as u64;
+    // Rounding gives 0 only for an exact 0: then the product is halfway.
+    if half > 0.0 || (half == 0.0 && m & 1 == 1) {
+        m += 1;
+    }
+    let mut rev = [0u8; 40];
+    let mut n = 0;
+    loop {
+        rev[n] = b'0' + (m % 10) as u8;
+        n += 1;
+        m /= 10;
+        if m == 0 && n > places {
+            break;
+        }
+    }
+    let mut out = String::with_capacity(n + 1);
+    for k in (places..n).rev() {
+        out.push(char::from(rev[k]));
+    }
+    if places > 0 {
+        out.push('.');
+        for k in (0..places).rev() {
+            out.push(char::from(rev[k]));
+        }
+    }
+    out
 }
 
 fn unknown(spec: &str, of: &str) -> LangError {

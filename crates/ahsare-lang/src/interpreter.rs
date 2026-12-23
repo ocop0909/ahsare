@@ -722,12 +722,16 @@ impl AhsareInterpreter {
                 Ok(Some(Value::Bool(true)))
             }
             // What a program written as Python reaches outside itself with (`pyrt.rs`).
-            n if crate::pyrt::is_builtin(n) => {
-                if crate::pyrt::needs_files(n) {
-                    enforce_fs_cap(info)?;
+            // The name is looked up once: its arity says whether it is one of them.
+            n if n.starts_with("__py_") => match crate::pyrt::arity(n) {
+                Some(want) => {
+                    if crate::pyrt::needs_files(n) {
+                        enforce_fs_cap(info)?;
+                    }
+                    crate::pyrt::call_with_arity(n, want, args, &mut self.logs).map(Some)
                 }
-                crate::pyrt::call(n, args, &mut self.logs).map(Some)
-            }
+                None => stdlib::call_function_checked(name, args, self.secrets_seen),
+            },
             _ => stdlib::call_function_checked(name, args, self.secrets_seen),
         }
     }

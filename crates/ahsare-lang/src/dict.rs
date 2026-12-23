@@ -208,6 +208,13 @@ impl Dict {
         map
     }
 
+    /// The `i`-th entry as it is kept (not in key order): for a map whose layout its maker
+    /// knows, read without a search.
+    #[inline]
+    pub(crate) fn kept_entry(&self, i: usize) -> Option<(&Text, &Value)> {
+        self.entries.get(i).map(|(k, v)| (k, v))
+    }
+
     /// The number of entries.
     #[inline]
     pub fn len(&self) -> usize {

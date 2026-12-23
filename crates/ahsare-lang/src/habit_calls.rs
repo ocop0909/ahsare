@@ -1255,6 +1255,7 @@ impl Rewriter<'_> {
             ("split", [s]) if !matches!(s, Expr::StrLit(..)) => {
                 call("__py_rx_split_or", vec![t, s.clone()], line)
             }
+            ("group", [g]) => call(pyrt::RX_GROUP, vec![t, g.clone()], line),
             ("group" | "groups" | "groupdict" | "start" | "end" | "span", _) => call(
                 pyrt::RX_METHOD,
                 vec![
