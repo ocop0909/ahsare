@@ -827,6 +827,20 @@ enum Frame {
     Branch(usize, usize),
     Save(usize, Option<usize>),
     Register(usize, usize),
+    /// The branches a greedy loop over one character left, `Branch(pc, s)` for every `s`
+    /// from the first to the second place, the last one on top.
+    Run(usize, usize, usize),
+}
+
+/// Whether one-character instruction `inst` takes `c`.
+#[inline(always)]
+fn single(inst: &Inst, c: char, ignore_case: bool, dotall: bool) -> bool {
+    match inst {
+        Inst::Char(x) => c == *x || (ignore_case && fold(c) == fold(*x)),
+        Inst::Any => dotall || c != '\n',
+        Inst::Class(class) => class.holds(c, ignore_case),
+        _ => false,
+    }
 }
 
 /// One search's state: the text and the places of the groups.
@@ -840,6 +854,22 @@ pub(crate) struct Run<'a> {
     spare: Vec<Frame>,
 }
 
+thread_local! {
+    /// The backtracking stack of the last search that ended, kept for the next one, so a
+    /// search does not grow a stack of its own from nothing.
+    static SPARE: std::cell::Cell<Vec<Frame>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+impl Drop for Run<'_> {
+    fn drop(&mut self) {
+        let mut spare = std::mem::take(&mut self.spare);
+        if spare.capacity() <= 1 << 16 {
+            spare.clear();
+            SPARE.with(|s| s.set(spare));
+        }
+    }
+}
+
 impl<'a> Run<'a> {
     pub(crate) fn new(re: &'a Regex, text: &'a [char]) -> Run<'a> {
         Run {
@@ -848,7 +878,7 @@ impl<'a> Run<'a> {
             caps: vec![None; 2 * re.groups],
             registers: vec![usize::MAX; re.registers],
             steps: 0,
-            spare: Vec::new(),
+            spare: SPARE.with(|s| s.take()),
         }
     }
 
@@ -924,6 +954,33 @@ impl<'a> Run<'a> {
                     let hit = self.assert(*a, sp);
                     pc += 1;
                     hit
+                }
+                // A greedy loop over one character, `x*`: the characters it takes are read in one
+                // go, with the steps the loop would count and one frame for every branch it
+                // would leave.
+                Inst::Split(a, b)
+                    if *a == pc + 1
+                        && *b == pc + 3
+                        && matches!(insts.get(pc + 2), Some(Inst::Jmp(t)) if *t == pc)
+                        && matches!(insts[pc + 1], Inst::Char(_) | Inst::Any | Inst::Class(_)) =>
+                {
+                    let one = &insts[pc + 1];
+                    let mut k = 0;
+                    while sp + k < text.len() && single(one, text[sp + k], ignore_case, dotall) {
+                        k += 1;
+                    }
+                    self.steps += 3 * k as u64 + 1;
+                    if self.steps > STEP_LIMIT {
+                        return Err(err(
+                            "re: the pattern backtracks too long on this text".to_string()
+                        ));
+                    }
+                    if k > 0 {
+                        stack.push(Frame::Run(*b, sp, sp + k - 1));
+                    }
+                    pc = *b;
+                    sp += k;
+                    true
                 }
                 Inst::Split(a, b) => {
                     stack.push(Frame::Branch(*b, sp));
@@ -1019,6 +1076,14 @@ impl<'a> Run<'a> {
                         sp = s;
                         break;
                     }
+                    Some(Frame::Run(p, lo, hi)) => {
+                        if hi > lo {
+                            stack.push(Frame::Run(p, lo, hi - 1));
+                        }
+                        pc = p;
+                        sp = hi;
+                        break;
+                    }
                     Some(Frame::Save(slot, old)) => self.caps[slot] = old,
                     Some(Frame::Register(r, old)) => self.registers[r] = old,
                 }
@@ -1078,7 +1143,11 @@ thread_local! {
 fn with_chars<T>(s: &str, f: impl FnOnce(&[char]) -> T) -> T {
     let mut buf = CHARS.with(|b| std::mem::take(&mut *b.borrow_mut()));
     buf.clear();
-    buf.extend(s.chars());
+    if s.is_ascii() {
+        buf.extend(s.bytes().map(char::from));
+    } else {
+        buf.extend(s.chars());
+    }
     let out = f(&buf);
     CHARS.with(|b| {
         let mut b = b.borrow_mut();
@@ -1198,26 +1267,33 @@ fn slice(text: &[char], a: usize, b: usize) -> Value {
 
 /// A match as a map: the text, the place of each group and the names of the groups.
 fn match_value(re: &Regex, whole: &crate::Text, caps: &[Option<usize>]) -> Value {
-    let mut d = crate::Dict::new();
-    d.insert(MATCH_MARK, Value::Bool(true));
-    d.insert("string", Value::Str(whole.clone()));
     // The start and end of each group, one after the other; -1 for a group that took no part.
     let mut spans = Vec::with_capacity(2 * re.groups);
     for g in 0..re.groups {
         match (caps[2 * g], caps[2 * g + 1]) {
             (Some(a), Some(b)) => {
-                spans.push(Value::Int(a as i64));
-                spans.push(Value::Int(b as i64));
+                spans.push(a as i64);
+                spans.push(b as i64);
             }
             _ => {
-                spans.push(Value::Int(-1));
-                spans.push(Value::Int(-1));
+                spans.push(-1);
+                spans.push(-1);
             }
         }
     }
-    d.insert("spans", Value::list(spans));
-    d.insert("names", re.names_value.clone());
-    Value::map(d)
+    // Four different keys, in the order a program that shows the map sees them.
+    Value::map(crate::Dict::from_unique(
+        vec![
+            (crate::Text::from(MATCH_MARK), Value::Bool(true)),
+            (crate::Text::from("string"), Value::Str(whole.clone())),
+            (
+                crate::Text::from("spans"),
+                Value::List(crate::value::List::of_ints(spans)),
+            ),
+            (crate::Text::from("names"), re.names_value.clone()),
+        ],
+        false,
+    ))
 }
 
 /// Every match in order, as Python's `finditer` finds them: after an empty match the next
@@ -1530,6 +1606,15 @@ impl Spans<'_> {
 type MatchParts<'a> = (&'a crate::Dict, Spans<'a>);
 
 fn as_match(m: &Value) -> Result<MatchParts<'_>, LangError> {
+    // A match as `match_value` made it: its keys in their places.
+    if let Value::Map(d) = m {
+        if let (Some((k0, _)), Some((k2, Value::List(spans)))) = (d.kept_entry(0), d.kept_entry(2))
+        {
+            if d.len() == 4 && k0.as_str() == MATCH_MARK && k2.as_str() == "spans" {
+                return Ok((d, Spans(Some(spans))));
+            }
+        }
+    }
     let Value::Map(d) = m else {
         return Err(err(format!(
             "A match was expected, found {} (did the search find nothing?)",
@@ -1579,8 +1664,24 @@ pub(crate) fn group_at(
 ) -> Option<Result<Value, LangError>> {
     let m = Value::Map(map.clone());
     as_match(&m).ok()?;
-    let group = Value::Str("group".into());
-    Some(match_method(&m, &group, &Value::list(vec![index.clone()])))
+    Some(match_group(&m, index))
+}
+
+/// `m.group(g)`: the text of one group, or `None` when it took no part.
+pub(crate) fn match_group(m: &Value, g: &Value) -> Result<Value, LangError> {
+    let (d, spans) = as_match(m)?;
+    let (a, b) = spans.get(group_index(d, &spans, g)?);
+    if a < 0 {
+        return Ok(Value::Unit);
+    }
+    let text = match d.kept_entry(1) {
+        Some((k, v)) if k.as_str() == "string" => Some(v),
+        _ => d.get("string"),
+    };
+    Ok(Value::Str(match text {
+        Some(Value::Str(text)) => crate::Text::from(text.char_slice(a as usize, b as usize)),
+        _ => crate::Text::from(""),
+    }))
 }
 
 pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Value, LangError> {
@@ -1590,9 +1691,13 @@ pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Va
         Some(Value::Str(s)) => s,
         _ => &empty,
     };
-    let args = match args {
-        Value::List(l) => l.to_vec(),
-        _ => Vec::new(),
+    let held;
+    let args: &[Value] = match args {
+        Value::List(l) => {
+            held = l.to_vec();
+            &held
+        }
+        _ => &[],
     };
     let text_at = |g: usize| -> Value {
         let (a, b) = spans.get(g);
@@ -1602,20 +1707,28 @@ pub(crate) fn match_method(m: &Value, method: &Value, args: &Value) -> Result<Va
             Value::Str(crate::Text::from(text.char_slice(a as usize, b as usize)))
         }
     };
-    let method = text_of(method, "the method")?;
+    let method: &str = match method {
+        Value::Str(s) => s,
+        other => {
+            return Err(err(format!(
+                "re: the method must be a text, found {}",
+                crate::stdlib::type_name(other)
+            )))
+        }
+    };
     let one = |k: usize| -> Result<usize, LangError> {
         match args.get(k) {
             None => Ok(0),
             Some(g) => group_index(d, &spans, g),
         }
     };
-    Ok(match method.as_str() {
+    Ok(match method {
         "group" => {
             if args.len() <= 1 {
                 text_at(one(0)?)
             } else {
                 let mut all = Vec::new();
-                for g in &args {
+                for g in args {
                     all.push(text_at(group_index(d, &spans, g)?));
                 }
                 tuple(all)

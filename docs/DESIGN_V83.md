@@ -1,0 +1,35 @@
+# Ahsare 0.4: the interpreter's regular expressions with fewer steps of their own
+
+> **Türkçe özet:** Yorumlayıcıda Python'dan yavaş kalan son programın farkı büyük ölçüde kapandı.
+> - 200.000 satırlık kayıt ayıklama (`bench/pyspeed/logre.py`): yorumlayıcı 411 ms → 258 ms; Python 194 ms.
+> - `\d+`, `\w*`, `.*` gibi tek karakterlik açgözlü döngüler tek adımda okunuyor; adım sayısı ve geri dönüş noktaları eskisiyle birebir aynı kalıyor, bu yüzden "çok uzun geri dönüyor" sınırı da aynı yerde.
+> - `m.group(2)` liste kurmadan, eşleşme haritasında arama yapmadan okunuyor; eşleşme haritası tek seferde kuruluyor; geri dönüş yığını her aramada sıfırdan büyümüyor; `{x:02d}` biçimi bellek ayırmadan okunuyor.
+> - Python'un `{x:,.2f}` biçimi de ondalığı biçim makinesine uğramadan yazıyor: biçimli rapor 297 ms → 278 ms (Python 274).
+> - 23.000 rastgele desen satırı, hata yolları, 9.000 Ahsare biçim satırı ve 22.000 Python biçim satırı eskisiyle aynı.
+
+Not released yet: in `main` after 0.4.0-alpha.10.
+
+## Why
+
+After DESIGN_V82 one program of the habit, everyday, pyspeed and loop sets was still slower on the interpreter than on Python: the log parser of DESIGN_V78, 411 ms against 194. A first run is the interpreter's, and parsing logs is a first-run job.
+
+## What
+
+- pyre.rs: a greedy loop over one character (`x*`, `\d+`, `[a-z]+`, `.*`, compiled as `Split(body, out); body; Jmp(split)`) reads every character it takes in one go and leaves one frame for all the branches it would have left. It adds the steps the loop would have counted (three for each character and one for the character that stops it), so the step limit stops the same patterns at the same texts as before, and the branches come back in the same order: the longest first.
+- `m.group(g)` with one argument calls `__py_rx_g(m, g)` in place of `__py_rx_m(m, "group", [g])`: no list, no method name; built programs call the runtime's `ahs_f___py_rx_g`. `group` with no or several arguments and the other methods keep `__py_rx_m`, which now reads the method's name in place.
+- A match's map is made in one step (`Dict::from_unique`, its four keys in the order they always had), its spans as a list of plain numbers; reading it checks the keys in their places before it searches.
+- The backtracking stack of the last search is kept for the next one; texts of ASCII become characters without decoding.
+- Ahsare's own format (`{x:02d}`, `stdlib::parse_format`) reads a spec of ASCII in place.
+- The interpreter looks up a library built-in's arity once per call, not three times.
+- Python's `{x:,.2f}` and `{x:.1%}` (pyfmt.rs `fixed`) write the exact decimal without the formatting machinery when the digits fit in 52 bits: `x * 10^p` as the exact sum of two Floats, rounded to even by the sign of one more addition, the steps the runtime's `py_fmt_fixed` runs (DESIGN_V76). The format report of DESIGN_V82 goes from 297 ms to 278 (Python 274).
+
+## Measured
+
+`bench/pyspeed/logre.py`, median of 5, ms: Python 3.13 194; interpreter 411 before, 258 after. Of that, building the 200,000 lines takes 90 ms against Python's 67, and the matching 158 against 114.
+
+## Checked
+
+- The 21 random pattern files of DESIGN_V78 (23,000 lines), the named-group program and every error case: the new interpreter the same as the old one, the built program the same as the interpreter.
+- 9,000 lines of Ahsare formats with random fills, aligns, zeros, widths, places and kinds, written and refused: the same as the old interpreter.
+- The 18,000 random Python format specs of DESIGN_V76 and 4,000 Floats near decimal halfway points with 0 to 17 places: the same as the old interpreter and as Python.
+- `v83_tests.rs`; the crate's tests, clippy, `scripts/native_equivalence.py`.

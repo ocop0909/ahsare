@@ -182,6 +182,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::RANDOM_FN,
         crate::pyrt::BELOW_FN,
         crate::pyrt::RX_METHOD,
+        crate::pyrt::RX_GROUP,
         crate::pysys::LIB_FN,
     ] {
         let arity = crate::pyrt::arity(name).unwrap_or(0);

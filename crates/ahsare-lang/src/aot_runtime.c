@@ -10170,6 +10170,16 @@ static AV rx_match_text(const RxMatch *m, size_t g) {
     }
 }
 
+/* `m.group(g)` with one group (pyre.rs `match_group`). */
+AHS_FN AV ahs_f___py_rx_g(AV mv, AV g) {
+    RxMatch m;
+    if (!rx_as_match(mv, &m)) {
+        if (mv.tag == AT_MAP) ahs_fail("A match was expected, found a Map");
+        ahs_fail("A match was expected, found %s (did the search find nothing?)", ahs_type_name(mv));
+    }
+    return rx_match_text(&m, rx_group_index(&m, g));
+}
+
 AHS_FN AV ahs_f___py_rx_m(AV mv, AV method, AV args) {
     RxMatch m;
     size_t nargs = args.tag == AT_LIST ? args.u.l->len : 0, k;
