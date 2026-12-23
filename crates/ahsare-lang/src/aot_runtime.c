@@ -35,6 +35,22 @@
 #define AHS_NORETURN
 #endif
 
+/* Every core (docs/DESIGN_V79.md): what the code of a program changes while it runs (the call
+   depth, the `try` handlers, scratch room) is kept per thread, so the functions of a
+   comprehension can run on several threads at once. macOS reaches such values through a
+   call, which would slow every program: there the program keeps one thread. */
+#if defined(__APPLE__)
+#define AHS_TLS
+#define AHS_PAR_OK 0
+#else
+#define AHS_TLS _Thread_local
+#define AHS_PAR_OK 1
+#endif
+/* Set while worker threads run: reference counts then change atomically. */
+static int ahs_par_on = 0;
+/* Set on a worker thread: an error goes to the worker's own handler. */
+static AHS_TLS int ahs_in_worker = 0;
+
 typedef enum { AT_UNIT, AT_INT, AT_FLOAT, AT_BOOL, AT_STR, AT_LIST, AT_MAP, AT_MODEL, AT_QTY } AhsTag;
 
 struct AStr;
@@ -128,7 +144,7 @@ static void ahs_map_sort(AMap *m);
 
 /* The shared execution profile (limits.rs). The emitter defines both limits before this file;
  * the fallbacks keep the runtime compilable on its own. */
-static int ahs_call_depth = 0;
+static AHS_TLS int ahs_call_depth = 0;
 #ifndef AHS_MAX_CALL_DEPTH
 #define AHS_MAX_CALL_DEPTH 1000
 #endif
@@ -149,9 +165,9 @@ typedef struct AhsTry {
     int recover_only; /* set by `a else b`: unrecoverable errors pass this handler by */
     AV err;
 } AhsTry;
-static AhsTry *ahs_try_top = NULL;
-static AV **ahs_roots = NULL;
-static size_t ahs_roots_len = 0, ahs_roots_cap = 0;
+static AHS_TLS AhsTry *ahs_try_top = NULL;
+static AHS_TLS AV **ahs_roots = NULL;
+static AHS_TLS size_t ahs_roots_len = 0, ahs_roots_cap = 0;
 static AHS_NORETURN void ahs_unwind(AhsTry *h, char *msg, size_t n, int heap);
 
 /* Which errors `a else b` recovers from: the same lists as `error.rs`
@@ -181,7 +197,7 @@ static const char *const ahs_unrecoverable_after_name[] = {
     " result too long",
     NULL,
 };
-static int ahs_raising_user = 0;
+static AHS_TLS int ahs_raising_user = 0;
 
 static int ahs_starts_with(const char *m, size_t n, const char *p) {
     size_t k = strlen(p);
@@ -291,6 +307,8 @@ AHS_FN AHS_NORETURN void ahs_fail(const char *fmt, ...) {
    and `ahsare run` then gives the program to the interpreter (docs/DESIGN_V14.md). */
 AHS_FN AHS_NORETURN void ahs_fail_built_limit(const char *fmt, ...) {
     va_list ap;
+    /* On a worker the calling thread works the element out again and stops here itself. */
+    if (ahs_in_worker) ahs_fail("built limit");
     fflush(stdout);
     fputs("error: ", stderr);
     va_start(ap, fmt);
@@ -358,16 +376,33 @@ AHS_FN AV ahs_bool(bool b) {
 
 static int ahs_is_heap(AV v) { return v.tag >= AT_STR; }
 
+static void ahs_free_obj(AV v);
+
+/* While threads work (docs/DESIGN_V79.md) counts change one at a time on every core: out of
+ * line, so the usual counting stays as short as before. */
+static __attribute__((noinline, cold)) void ahs_retain_shared(size_t *rc) {
+    __atomic_fetch_add(rc, 1, __ATOMIC_RELAXED);
+}
+static __attribute__((noinline, cold)) void ahs_release_shared(AV v) {
+    if (__atomic_sub_fetch(v.u.rc, 1, __ATOMIC_ACQ_REL) == 0) ahs_free_obj(v);
+}
+
 AHS_FN AV ahs_retain(AV v) {
-    if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) (*v.u.rc)++;
+    if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) {
+        if (__builtin_expect(ahs_par_on, 0))
+            ahs_retain_shared(v.u.rc);
+        else
+            (*v.u.rc)++;
+    }
     return v;
 }
 
-static void ahs_free_obj(AV v);
-
 AHS_FN void ahs_release(AV v) {
     if (ahs_is_heap(v) && *v.u.rc < AHS_IMMORTAL) {
-        if (--(*v.u.rc) == 0) ahs_free_obj(v);
+        if (__builtin_expect(ahs_par_on, 0))
+            ahs_release_shared(v);
+        else if (--(*v.u.rc) == 0)
+            ahs_free_obj(v);
     }
 }
 
@@ -451,9 +486,12 @@ static AV ahs_str_char(const char *p, size_t n) {
 static AStr **ahs_lit_pool = NULL;
 static size_t ahs_lit_len = 0, ahs_lit_cap = 0;
 
+static size_t ahs_str_offset(AStr *s, size_t ci);
 AHS_FN AV ahs_str_lit(const char *p, size_t n) {
     AV v = ahs_str_new(p, n);
     v.u.s->rc = AHS_IMMORTAL;
+    /* What a text counts once is counted now: threads may read a literal at once. */
+    (void)ahs_str_offset(v.u.s, 1);
     if (ahs_lit_len == ahs_lit_cap) {
         size_t cap = ahs_lit_cap ? ahs_lit_cap * 2 : 16;
         AStr **pool = (AStr **)realloc(ahs_lit_pool, cap * sizeof(AStr *));
@@ -2342,6 +2380,604 @@ static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec
     return out;
 }
 
+/* Dates of Python's library, kept as texts (`2026-03-01`, `2026-03-01 10:30:00`), as
+   pyfmt.rs and pysys.rs have them: reading one, writing one, `strftime`, `strptime`, the ISO
+   week, and the clock. Every error is found before anything is built. */
+typedef struct {
+    int64_t year, month, day;
+    int has_time, has_offset;
+    int64_t time;   /* microseconds since midnight */
+    int64_t offset; /* seconds ahead of UTC */
+} PyMoment;
+
+static const char *const py_months[12] = {"January", "February", "March",     "April",
+                                          "May",     "June",     "July",      "August",
+                                          "September", "October", "November", "December"};
+static const char *const py_days[7] = {"Monday", "Tuesday",  "Wednesday", "Thursday",
+                                       "Friday", "Saturday", "Sunday"};
+
+static int64_t py_div_floor(int64_t a, int64_t b) {
+    int64_t q = a / b;
+    return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;
+}
+
+static int64_t py_mod_floor(int64_t a, int64_t b) { return a - py_div_floor(a, b) * b; }
+
+static int64_t py_days_from_civil(int64_t y, int64_t m, int64_t d) {
+    int64_t era, yoe, doy;
+    if (m <= 2) y -= 1;
+    era = py_div_floor(y, 400);
+    yoe = py_mod_floor(y, 400);
+    doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+static void py_civil_from_days(int64_t z, int64_t *y, int64_t *m, int64_t *d) {
+    int64_t era, doe, yoe, doy, mp;
+    z = z > INT64_MAX - 719468 ? INT64_MAX : z + 719468;
+    era = py_div_floor(z, 146097);
+    doe = py_mod_floor(z, 146097);
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153;
+    *m = mp < 10 ? mp + 3 : mp - 9;
+    *y = yoe + era * 400 + (*m <= 2);
+    *d = doy - (153 * mp + 2) / 5 + 1;
+}
+
+static int64_t py_month_days(int64_t y, int64_t m) {
+    if (m == 2) return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28;
+    if (m == 4 || m == 6 || m == 9 || m == 11) return 30;
+    return 31;
+}
+
+static void py_check_date(int64_t y, int64_t m, int64_t d) {
+    if (y < 1 || y > 9999) ahs_fail("ValueError: year %lld is out of range", (long long)y);
+    if (m < 1 || m > 12) ahs_fail("ValueError: month must be in 1..12");
+    if (d < 1 || d > py_month_days(y, m)) ahs_fail("ValueError: day is out of range for month");
+}
+
+static AHS_NORETURN void py_bad_iso(const AStr *s) {
+    ahs_fail("ValueError: Invalid isoformat string: '%.*s'", (int)s->len, s->data);
+}
+
+static int py_two(const char *b, size_t n, size_t at, int64_t *out) {
+    if (at + 2 > n || b[at] < '0' || b[at] > '9' || b[at + 1] < '0' || b[at + 1] > '9')
+        return 0;
+    *out = (b[at] - '0') * 10 + (b[at + 1] - '0');
+    return 1;
+}
+
+/* `Moment::read`: `2026-03-01`, `2026-03-01 10:30`, `..T10:30:00.123456+03:00`, `..Z`. */
+static PyMoment py_moment_read(AV v) {
+    PyMoment m;
+    const char *b;
+    size_t n, at;
+    int64_t y1 = 0, y2 = 0, h = 0, min = 0, sec = 0, us = 0;
+    memset(&m, 0, sizeof m);
+    if (v.tag != AT_STR) ahs_fail("TypeError: `datetime` needs a text, found %s", ahs_type_name(v));
+    b = v.u.s->data;
+    n = v.u.s->len;
+    if (n < 10) py_bad_iso(v.u.s);
+    if (!py_two(b, n, 0, &y1) || !py_two(b, n, 2, &y2) || !py_two(b, n, 5, &m.month) ||
+        !py_two(b, n, 8, &m.day) || b[4] != '-' || b[7] != '-')
+        py_bad_iso(v.u.s);
+    m.year = y1 * 100 + y2;
+    if (n > 10) {
+        if (b[10] != ' ' && b[10] != 'T') py_bad_iso(v.u.s);
+        if (!py_two(b, n, 11, &h)) py_bad_iso(v.u.s);
+        if (n > 13 && !py_two(b, n, 14, &min)) py_bad_iso(v.u.s);
+        at = n > 13 ? 16 : 13;
+        if (at < n && b[at] == ':') {
+            if (!py_two(b, n, at + 1, &sec)) py_bad_iso(v.u.s);
+            at += 3;
+        }
+        if (at < n && b[at] == '.') {
+            int64_t unit = 100000;
+            at++;
+            while (at < n && (b[at] >= '0' && b[at] <= '9')) {
+                us += (b[at] - '0') * unit;
+                unit /= 10;
+                at++;
+            }
+        }
+        if (h > 23 || min > 59 || sec > 59) py_bad_iso(v.u.s);
+        m.has_time = 1;
+        m.time = ((h * 60 + min) * 60 + sec) * 1000000 + us;
+        if (at < n) {
+            if (b[at] == 'Z' && at + 1 == n) {
+                m.has_offset = 1;
+                m.offset = 0;
+            } else if (b[at] == '+' || b[at] == '-') {
+                int64_t fh, fm = 0;
+                if (!py_two(b, n, at + 1, &fh)) py_bad_iso(v.u.s);
+                if (at + 3 < n && b[at + 3] == ':') {
+                    if (!py_two(b, n, at + 4, &fm)) py_bad_iso(v.u.s);
+                } else if (!py_two(b, n, at + 3, &fm)) {
+                    fm = 0;
+                }
+                m.has_offset = 1;
+                m.offset = (b[at] == '-' ? -1 : 1) * (fh * 3600 + fm * 60);
+            } else {
+                py_bad_iso(v.u.s);
+            }
+        }
+    }
+    py_check_date(m.year, m.month, m.day);
+    return m;
+}
+
+static int64_t py_moment_days(const PyMoment *m) { return py_days_from_civil(m->year, m->month, m->day); }
+
+static void py_moment_clock(const PyMoment *m, int64_t *h, int64_t *mi, int64_t *s, int64_t *us) {
+    int64_t t = m->has_time ? m->time : 0, secs = t / 1000000;
+    *h = secs / 3600;
+    *mi = secs / 60 % 60;
+    *s = secs % 60;
+    *us = t % 1000000;
+}
+
+static void fb_printf(FB *b, const char *fmt, ...) {
+    char buf[96];
+    int k;
+    va_list ap;
+    va_start(ap, fmt);
+    k = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (k > 0) fb_put(b, buf, (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1);
+}
+
+static void py_offset_text(FB *b, int64_t far, const char *between) {
+    char sign = far < 0 ? '-' : '+';
+    if (far < 0) far = -far;
+    fb_printf(b, "%c%02lld%s%02lld", sign, (long long)(far / 3600), between,
+              (long long)(far / 60 % 60));
+}
+
+static void py_moment_text(FB *b, const PyMoment *m) {
+    fb_printf(b, "%04lld-%02lld-%02lld", (long long)m->year, (long long)m->month, (long long)m->day);
+    if (m->has_time) {
+        int64_t h, mi, s, us;
+        py_moment_clock(m, &h, &mi, &s, &us);
+        fb_printf(b, " %02lld:%02lld:%02lld", (long long)h, (long long)mi, (long long)s);
+        if (us > 0) fb_printf(b, ".%06lld", (long long)us);
+        if (m->has_offset) py_offset_text(b, m->offset, ":");
+    }
+}
+
+static void py_iso_week(const PyMoment *m, int64_t *year, int64_t *week, int64_t *weekday) {
+    int64_t days = py_moment_days(m), wd = py_mod_floor(days + 3, 7), thursday = days - wd + 3;
+    int64_t y, mo, d;
+    py_civil_from_days(thursday, &y, &mo, &d);
+    *year = y;
+    *week = (thursday - py_days_from_civil(y, 1, 1)) / 7 + 1;
+    *weekday = wd + 1;
+}
+
+static int64_t py_local_offset(int64_t seconds) {
+    time_t t = (time_t)seconds;
+    struct tm local, utc;
+    {
+        /* C99 has no localtime_r: each answer is copied out at once. */
+        struct tm *p = localtime(&t);
+        if (!p) return 0;
+        local = *p;
+        p = gmtime(&t);
+        if (!p) return 0;
+        utc = *p;
+    }
+    {
+        int64_t l = py_days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday) * 86400 +
+                    local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec;
+        int64_t u = py_days_from_civil(utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday) * 86400 +
+                    utc.tm_hour * 3600 + utc.tm_min * 60 + utc.tm_sec;
+        return l - u;
+    }
+}
+
+/* A `%` code `strftime` does not know; the whole format is looked at before anything is
+   written, so the error leaves nothing behind. */
+static void py_strftime_check(const char *f, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        size_t len;
+        if (f[i] != '%') {
+            i++;
+            continue;
+        }
+        i++;
+        if (i >= n) return;
+        if (f[i] == '-') {
+            i++;
+            if (i >= n) {
+                ahs_fail("ValueError: the date format `%%-` is not there");
+            }
+        }
+        len = (size_t)utf8_len((unsigned char)f[i]);
+        if (len == 1 && f[i] && strchr("dmyHIMSYGVUWjfpBbhAawuzZFTXDxRcsnt%", f[i])) {
+            i++;
+            continue;
+        }
+        {
+            char shown[8];
+            if (i + len > n) len = n - i;
+            memcpy(shown, f + i, len);
+            shown[len] = '\0';
+            ahs_fail("ValueError: the date format `%%%s` is not there", shown);
+        }
+    }
+}
+
+static void py_strftime_into(FB *out, const PyMoment *m, const char *f, size_t n) {
+    int64_t hour, minute, second, us, days = py_moment_days(m), weekday, of_year, twelve;
+    size_t i = 0;
+    py_moment_clock(m, &hour, &minute, &second, &us);
+    weekday = py_mod_floor(days + 3, 7);
+    of_year = days - py_days_from_civil(m->year, 1, 1) + 1;
+    twelve = hour % 12 == 0 ? 12 : hour % 12;
+    while (i < n) {
+        char code;
+        int bare = 0;
+        if (f[i] != '%') {
+            size_t start = i;
+            while (i < n && f[i] != '%') i++;
+            fb_put(out, f + start, i - start);
+            continue;
+        }
+        i++;
+        if (i >= n) {
+            fb_putc(out, '%');
+            break;
+        }
+        if (f[i] == '-') {
+            bare = 1;
+            i++;
+        }
+        code = f[i++];
+#define PY_TWO(x) fb_printf(out, bare ? "%lld" : "%02lld", (long long)(x))
+        switch (code) {
+        case 'd': PY_TWO(m->day); break;
+        case 'm': PY_TWO(m->month); break;
+        case 'y': PY_TWO(m->year % 100); break;
+        case 'H': PY_TWO(hour); break;
+        case 'I': PY_TWO(twelve); break;
+        case 'M': PY_TWO(minute); break;
+        case 'S': PY_TWO(second); break;
+        case 'Y': fb_printf(out, "%lld", (long long)m->year); break;
+        case 'G':
+        case 'V': {
+            int64_t y, w, d;
+            py_iso_week(m, &y, &w, &d);
+            if (code == 'G')
+                fb_printf(out, "%lld", (long long)y);
+            else
+                PY_TWO(w);
+            break;
+        }
+        case 'U': PY_TWO((of_year + 6 - (weekday + 1) % 7) / 7); break;
+        case 'W': PY_TWO((of_year + 6 - weekday) / 7); break;
+        case 'j': fb_printf(out, bare ? "%lld" : "%03lld", (long long)of_year); break;
+        case 'f': fb_printf(out, "%06lld", (long long)us); break;
+        case 'p': fb_puts(out, hour < 12 ? "AM" : "PM"); break;
+        case 'B': fb_puts(out, py_months[m->month - 1]); break;
+        case 'b':
+        case 'h': fb_put(out, py_months[m->month - 1], 3); break;
+        case 'A': fb_puts(out, py_days[weekday]); break;
+        case 'a': fb_put(out, py_days[weekday], 3); break;
+        case 'w': fb_printf(out, "%lld", (long long)((weekday + 1) % 7)); break;
+        case 'u': fb_printf(out, "%lld", (long long)(weekday + 1)); break;
+        case 'z':
+            if (m->has_offset) py_offset_text(out, m->offset, "");
+            break;
+        case 'Z':
+            if (m->has_offset) {
+                fb_puts(out, "UTC");
+                if (m->offset != 0) py_offset_text(out, m->offset, ":");
+            }
+            break;
+        case 'F': py_strftime_into(out, m, "%Y-%m-%d", 8); break;
+        case 'T':
+        case 'X': py_strftime_into(out, m, "%H:%M:%S", 8); break;
+        case 'D':
+        case 'x': py_strftime_into(out, m, "%m/%d/%y", 8); break;
+        case 'R': py_strftime_into(out, m, "%H:%M", 5); break;
+        case 'c':
+            py_strftime_into(out, m, "%a %b ", 6);
+            fb_printf(out, "%2lld ", (long long)m->day);
+            py_strftime_into(out, m, "%H:%M:%S %Y", 11);
+            break;
+        case 's': {
+            int64_t seconds = days * 86400 + (m->has_time ? m->time : 0) / 1000000;
+            int64_t far = m->has_offset ? m->offset : py_local_offset(seconds);
+            fb_printf(out, "%lld", (long long)(seconds - far));
+            break;
+        }
+        case 'n': fb_putc(out, '\n'); break;
+        case 't': fb_putc(out, '\t'); break;
+        default: fb_putc(out, '%'); break;
+        }
+#undef PY_TWO
+    }
+}
+
+AHS_FN AV ahs_py_strftime(AV when, AV format) {
+    PyMoment m;
+    FB out;
+    if (format.tag != AT_STR)
+        ahs_fail("TypeError: `strftime` needs a text, found %s", ahs_type_name(format));
+    m = py_moment_read(when);
+    py_strftime_check(format.u.s->data, format.u.s->len);
+    fb_init(&out);
+    py_strftime_into(&out, &m, format.u.s->data, format.u.s->len);
+    return fb_finish(&out);
+}
+
+/* The length of the character Rust's `char::is_whitespace` calls white at `p`, else 0. */
+static size_t py_white(const char *p, size_t left) {
+    const unsigned char *u = (const unsigned char *)p;
+    uint32_t cp;
+    size_t len;
+    if (!left) return 0;
+    if (u[0] < 0x80) return (u[0] == ' ' || (u[0] >= 9 && u[0] <= 13)) ? 1 : 0;
+    len = (size_t)utf8_len(u[0]);
+    if (len > left || len < 2) return 0;
+    cp = len == 2 ? ((uint32_t)(u[0] & 0x1F) << 6) | (u[1] & 0x3F)
+       : len == 3 ? ((uint32_t)(u[0] & 0x0F) << 12) | ((uint32_t)(u[1] & 0x3F) << 6) | (u[2] & 0x3F)
+                  : 0;
+    if (cp == 0x85 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
+        cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000)
+        return len;
+    return 0;
+}
+
+static int py_word(const char *s, size_t n, size_t *i, const char *const *words, size_t count,
+                   int short_form, int64_t *out) {
+    size_t k;
+    for (k = 0; k < count; k++) {
+        size_t len = short_form ? 3 : strlen(words[k]), j;
+        if (*i + len > n) continue;
+        for (j = 0; j < len; j++) {
+            char a = s[*i + j], w = words[k][j];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (w >= 'A' && w <= 'Z') w = (char)(w + 32);
+            if (a != w) break;
+        }
+        if (j == len) {
+            *i += len;
+            *out = (int64_t)k + 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int py_digits(const char *s, size_t n, size_t *i, size_t most, int64_t *out) {
+    size_t start = *i;
+    int64_t v = 0;
+    while (*i < n && *i - start < most && s[*i] >= '0' && s[*i] <= '9') {
+        v = v * 10 + (s[*i] - '0');
+        (*i)++;
+    }
+    *out = v;
+    return *i > start;
+}
+
+/* `datetime.strptime(text, format)` as the text the library keeps. */
+AHS_FN AV ahs_py_strptime(AV text, AV format) {
+    const char *s, *f;
+    size_t n, fn, i = 0, k = 0;
+    PyMoment m;
+    int64_t hour = 0, minute = 0, second = 0, us = 0, of_year = -1, v;
+    int twelve = -1;
+    char whole[512];
+    size_t wn = 0;
+    FB out;
+    if (text.tag != AT_STR) ahs_fail("TypeError: `strptime` needs a text, found %s", ahs_type_name(text));
+    if (format.tag != AT_STR) ahs_fail("TypeError: `strptime` needs a text, found %s", ahs_type_name(format));
+    s = text.u.s->data;
+    n = text.u.s->len;
+    /* The formats that stand for several. */
+    for (k = 0; k < format.u.s->len && wn + 12 < sizeof whole; k++) {
+        const char *src = format.u.s->data;
+        if (src[k] == '%' && k + 1 < format.u.s->len) {
+            const char *rep = src[k + 1] == 'T' ? "%H:%M:%S" : src[k + 1] == 'F' ? "%Y-%m-%d"
+                            : src[k + 1] == 'R' ? "%H:%M" : src[k + 1] == 'D' ? "%m/%d/%y" : NULL;
+            if (rep) {
+                size_t r = strlen(rep);
+                memcpy(whole + wn, rep, r);
+                wn += r;
+                k++;
+                continue;
+            }
+            whole[wn++] = src[k++];
+        }
+        whole[wn++] = src[k];
+    }
+    if (k < format.u.s->len) ahs_fail("ValueError: the date format is too long");
+    f = whole;
+    fn = wn;
+    memset(&m, 0, sizeof m);
+    m.year = 1900;
+    m.month = 1;
+    m.day = 1;
+#define PY_BAD() goto bad
+    for (k = 0; k < fn;) {
+        size_t wl = py_white(f + k, fn - k);
+        char code;
+        if (wl) {
+            size_t sl;
+            k += wl;
+            while ((sl = py_white(s + i, n - i)) != 0) i += sl;
+            continue;
+        }
+        if (f[k] != '%') {
+            size_t len = (size_t)utf8_len((unsigned char)f[k]);
+            if (k + len > fn) len = fn - k;
+            if (i + len > n || memcmp(s + i, f + k, len) != 0) PY_BAD();
+            i += len;
+            k += len;
+            continue;
+        }
+        k++;
+        if (k >= fn) PY_BAD();
+        code = f[k++];
+        switch (code) {
+        case 'Y': {
+            size_t start = i;
+            if (!py_digits(s, n, &i, 4, &m.year) || i - start != 4) PY_BAD();
+            break;
+        }
+        case 'y':
+            if (!py_digits(s, n, &i, 2, &v)) PY_BAD();
+            m.year = v < 69 ? 2000 + v : 1900 + v;
+            break;
+        case 'm':
+            if (!py_digits(s, n, &i, 2, &v) || v < 1 || v > 12) PY_BAD();
+            m.month = v;
+            break;
+        case 'd':
+            if (!py_digits(s, n, &i, 2, &v) || v < 1 || v > 31) PY_BAD();
+            m.day = v;
+            break;
+        case 'H':
+            if (!py_digits(s, n, &i, 2, &v) || v > 23) PY_BAD();
+            hour = v;
+            break;
+        case 'I':
+            if (!py_digits(s, n, &i, 2, &v) || v < 1 || v > 12) PY_BAD();
+            hour = v;
+            if (twelve < 0) twelve = 0;
+            break;
+        case 'M':
+            if (!py_digits(s, n, &i, 2, &v) || v > 59) PY_BAD();
+            minute = v;
+            break;
+        case 'S':
+            if (!py_digits(s, n, &i, 2, &v) || v > 59) PY_BAD();
+            second = v;
+            break;
+        case 'j':
+            if (!py_digits(s, n, &i, 3, &v) || v < 1 || v > 366) PY_BAD();
+            of_year = v;
+            break;
+        case 'f': {
+            size_t start = i, d;
+            if (!py_digits(s, n, &i, 6, &v)) PY_BAD();
+            for (d = i - start; d < 6; d++) v *= 10;
+            us = v;
+            break;
+        }
+        case 'p': {
+            static const char *const ampm[2] = {"am", "pm"};
+            if (!py_word(s, n, &i, ampm, 2, 0, &v)) PY_BAD();
+            twelve = v == 2;
+            break;
+        }
+        case 'B':
+            if (!py_word(s, n, &i, py_months, 12, 0, &m.month)) PY_BAD();
+            break;
+        case 'b':
+        case 'h':
+            if (!py_word(s, n, &i, py_months, 12, 1, &m.month)) PY_BAD();
+            break;
+        case 'A':
+            if (!py_word(s, n, &i, py_days, 7, 0, &v)) PY_BAD();
+            break;
+        case 'a':
+            if (!py_word(s, n, &i, py_days, 7, 1, &v)) PY_BAD();
+            break;
+        case 'z':
+            if (i < n && s[i] == 'Z') {
+                i++;
+                m.has_offset = 1;
+                m.offset = 0;
+            } else {
+                int64_t sign, h, mi;
+                if (i >= n || (s[i] != '+' && s[i] != '-')) PY_BAD();
+                sign = s[i] == '-' ? -1 : 1;
+                i++;
+                if (!py_digits(s, n, &i, 2, &h)) PY_BAD();
+                if (i < n && s[i] == ':') i++;
+                if (!py_digits(s, n, &i, 2, &mi)) PY_BAD();
+                m.has_offset = 1;
+                m.offset = sign * (h * 3600 + mi * 60);
+            }
+            break;
+        case '%':
+            if (i >= n || s[i] != '%') PY_BAD();
+            i++;
+            break;
+        default: {
+            char shown[8];
+            size_t len = (size_t)utf8_len((unsigned char)code);
+            if (k - 1 + len > fn) len = fn - (k - 1);
+            memcpy(shown, f + k - 1, len);
+            shown[len] = '\0';
+            ahs_fail("ValueError: the date format `%%%s` is not there", shown);
+        }
+        }
+    }
+#undef PY_BAD
+    if (i != n) ahs_fail("ValueError: unconverted data remains: %.*s", (int)(n - i), s + i);
+    if (twelve >= 0) hour = hour % 12 + (twelve ? 12 : 0);
+    m.has_time = 1;
+    m.time = ((hour * 60 + minute) * 60 + second) * 1000000 + us;
+    if (of_year >= 0) {
+        int64_t days = py_days_from_civil(m.year, 1, 1) + of_year - 1;
+        py_civil_from_days(days, &m.year, &m.month, &m.day);
+        if (m.year < 1 || m.year > 9999) ahs_fail("OverflowError: date value out of range");
+    }
+    py_check_date(m.year, m.month, m.day);
+    fb_init(&out);
+    py_moment_text(&out, &m);
+    return fb_finish(&out);
+bad:
+    ahs_fail("ValueError: time data '%.*s' does not match format '%.*s'", (int)n, s,
+             (int)format.u.s->len, format.u.s->data);
+    return ahs_unit();
+}
+
+/* `[days since 1970, microseconds of the day, seconds ahead of UTC, year, month, day]`. */
+static AV ahs_py_moment(AV when) {
+    PyMoment m = py_moment_read(when);
+    AV out = ahs_list_new(6);
+    ahs_list_push_move(out, ahs_int(py_moment_days(&m)));
+    ahs_list_push_move(out, m.has_time ? ahs_int(m.time) : ahs_unit());
+    ahs_list_push_move(out, m.has_offset ? ahs_int(m.offset) : ahs_unit());
+    ahs_list_push_move(out, ahs_int(m.year));
+    ahs_list_push_move(out, ahs_int(m.month));
+    ahs_list_push_move(out, ahs_int(m.day));
+    return out;
+}
+
+static AV ahs_py_moment_text(AV days, AV time, AV offset) {
+    PyMoment m;
+    FB out;
+    if (days.tag != AT_INT && days.tag != AT_BOOL)
+        ahs_fail("TypeError: `date` needs a whole number, found %s", ahs_type_name(days));
+    memset(&m, 0, sizeof m);
+    py_civil_from_days(days.tag == AT_INT ? days.u.i : days.u.b, &m.year, &m.month, &m.day);
+    if (m.year < 1 || m.year > 9999) ahs_fail("OverflowError: date value out of range");
+    if (time.tag == AT_INT) {
+        m.has_time = 1;
+        m.time = time.u.i;
+    }
+    if (offset.tag == AT_INT) {
+        m.has_offset = 1;
+        m.offset = offset.u.i;
+    }
+    fb_init(&out);
+    py_moment_text(&out, &m);
+    return fb_finish(&out);
+}
+
+static int64_t py_date_int(AV v) {
+    if (v.tag == AT_INT) return v.u.i;
+    if (v.tag == AT_BOOL) return v.u.b;
+    ahs_fail("TypeError: `date` needs a whole number, found %s", ahs_type_name(v));
+    return 0;
+}
+
 /* Every error `format` can give for `v` and the spec, before anything is built (a `try`
    takes the error, so nothing may be held then). `owned` is freed first. */
 static void py_fmt_check(AV v, const PySpec *p, const char *s, size_t n, FB *owned) {
@@ -2418,8 +3054,8 @@ AHS_FN AV ahs_py_fmt(AV v, AV spec) {
         ahs_fail("TypeError: `format` needs a text, found %s", ahs_type_name(spec));
     s = spec.u.s->data;
     n = spec.u.s->len;
-    if (v.tag == AT_STR && memchr(s, '%', n))
-        ahs_fail("internal: dates as texts (strftime) are not in built programs");
+    /* A date kept as a text, in a date format. */
+    if (v.tag == AT_STR && memchr(s, '%', n)) return ahs_py_strftime(v, spec);
     if (!py_spec_read(s, n, &p)) py_fmt_invalid(s, n, NULL);
     py_fmt_check(v, &p, s, n, NULL);
     return py_fmt_build(v, &p, s, n);
@@ -2719,6 +3355,45 @@ static int ahs_op_is(const AStr *op, const char *name) {
 static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
     AV a0 = args->len > 0 ? args->items[0] : ahs_unit();
     AV a1 = args->len > 1 ? args->items[1] : ahs_unit();
+    if (ahs_op_is(op, "strftime")) {
+        *out = ahs_py_strftime(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "strptime")) {
+        *out = ahs_py_strptime(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "moment")) {
+        *out = ahs_py_moment(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "moment_text")) {
+        *out = ahs_py_moment_text(a0, a1, args->len > 2 ? args->items[2] : ahs_unit());
+        return 1;
+    }
+    if (ahs_op_is(op, "days")) {
+        int64_t y = py_date_int(a0), m = py_date_int(a1),
+                d = py_date_int(args->len > 2 ? args->items[2] : ahs_unit());
+        py_check_date(y, m, d);
+        *out = ahs_int(py_days_from_civil(y, m, d));
+        return 1;
+    }
+    if (ahs_op_is(op, "isocalendar")) {
+        PyMoment m = py_moment_read(a0);
+        int64_t y, w, d;
+        py_iso_week(&m, &y, &w, &d);
+        *out = ahs_list_new(3);
+        ahs_list_push_move(*out, ahs_int(y));
+        ahs_list_push_move(*out, ahs_int(w));
+        ahs_list_push_move(*out, ahs_int(d));
+        return 1;
+    }
+    if (ahs_op_is(op, "local_offset")) {
+        if (a0.tag != AT_INT && a0.tag != AT_BOOL)
+            ahs_fail("TypeError: `datetime` needs a whole number, found %s", ahs_type_name(a0));
+        *out = ahs_int(py_local_offset(a0.tag == AT_INT ? a0.u.i : a0.u.b));
+        return 1;
+    }
     if (ahs_op_is(op, "utf8len")) {
         if (a0.tag == AT_STR)
             *out = ahs_int((int64_t)a0.u.s->len);
@@ -2934,7 +3609,7 @@ static void ahs_unwind(AhsTry *h, char *msg, size_t n, int heap) {
         *slot = ahs_unit();
     }
     ahs_call_depth = h->depth;
-    ahs_line.len = 0;
+    if (!ahs_in_worker) ahs_line.len = 0;
     longjmp(h->jb, 1);
 }
 
@@ -3965,6 +4640,11 @@ typedef struct {
    Int, a Bool or a whole Float, as `ahs_key_enc` writes them) is written into `room` and
    immortal, so releasing it does nothing and nothing is allocated; any other key is
    `ahs_key_owned`. Never stored in a map: a key that goes in is `ahs_key_owned`. */
+/* The room a list key is written into for one lookup (one per thread, see ahs_par_list). */
+static AHS_TLS SB ahs_key_enc_room = {NULL, 0, 0};
+static AHS_TLS AStr *ahs_key_scratch = NULL;
+static AHS_TLS size_t ahs_key_scratch_cap = 0;
+
 static AV ahs_key_borrow(AV k, AKeyRoom *room) {
     int64_t n;
     AStr *s;
@@ -3978,9 +4658,9 @@ static AV ahs_key_borrow(AV k, AKeyRoom *room) {
     else if (k.tag == AT_LIST) {
         /* A list key (Python's tuple) is written into one text kept for these lookups: a
            lookup holds its key only until it has searched. */
-        static SB enc = {NULL, 0, 0};
-        static AStr *scratch = NULL;
-        static size_t scratch_cap = 0;
+        SB enc = ahs_key_enc_room;
+        AStr *scratch = ahs_key_scratch;
+        size_t scratch_cap = ahs_key_scratch_cap;
         AV bad;
         if (!ahs_keyable(k, &bad)) return ahs_key_owned(k);
         enc.len = 0;
@@ -3996,6 +4676,9 @@ static AV ahs_key_borrow(AV k, AKeyRoom *room) {
         scratch->cap = scratch_cap;
         memcpy(scratch->data, enc.p, enc.len);
         scratch->data[enc.len] = 0;
+        ahs_key_enc_room = enc;
+        ahs_key_scratch = scratch;
+        ahs_key_scratch_cap = scratch_cap;
         v.tag = AT_STR;
         v.u.s = scratch;
         return v;
@@ -5013,8 +5696,11 @@ AHS_FN void ahs_dd_mul(double xh, double xl, double yh, double yl, double *hi, d
 }
 
 AHS_FN double ahs_whole_power(double b, uint64_t n, int negative) {
-    double plain = ahs_plain_power(b, n), ah = 1.0, al = 0.0, sh = b, sl = 0.0, p, e;
+    double plain, ah = 1.0, al = 0.0, sh = b, sl = 0.0, p, e;
     volatile double q, r, t;
+    /* One multiplication is already correctly rounded: `x ** 2` needs no wider arithmetic. */
+    if (!negative && (n == 1 || n == 2)) return n == 2 ? b * b : b;
+    plain = ahs_plain_power(b, n);
     if (!(fabs(plain) >= 1e-280 && fabs(plain) <= 1e280))
         return negative ? ahs_plain_power(1.0 / b, n) : plain;
     while (n > 0) {
@@ -7413,6 +8099,7 @@ AHS_FN AV ahs_mm_reverse(AV *slot) {
  * program runs on the main thread. */
 #define AHS_STACK_BYTES ((size_t)256 << 20)
 static int (*ahs_entry)(void);
+static void ahs_par_thread_done(void);
 #ifdef _WIN32
 __declspec(dllimport) void *__stdcall CreateThread(void *, size_t,
                                                    unsigned long(__stdcall *)(void *), void *,
@@ -7420,8 +8107,11 @@ __declspec(dllimport) void *__stdcall CreateThread(void *, size_t,
 __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *, unsigned long);
 __declspec(dllimport) int __stdcall GetExitCodeThread(void *, unsigned long *);
 static unsigned long __stdcall ahs_thread(void *arg) {
+    unsigned long code;
     (void)arg;
-    return (unsigned long)ahs_entry();
+    code = (unsigned long)ahs_entry();
+    ahs_par_thread_done();
+    return code;
 }
 AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
     void *thread;
@@ -7437,8 +8127,11 @@ AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
 #else
 #include <pthread.h>
 static void *ahs_thread(void *arg) {
+    int code;
     (void)arg;
-    return (void *)(intptr_t)ahs_entry();
+    code = ahs_entry();
+    ahs_par_thread_done();
+    return (void *)(intptr_t)code;
 }
 AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
     pthread_attr_t attr;
@@ -7456,3 +8149,393 @@ AHS_FN int ahs_run_on_big_stack(int (*entry)(void)) {
     return (int)(intptr_t)code;
 }
 #endif
+
+/* ---------------------------------------------------------------- every core */
+
+/* A comprehension whose elements are worked out by a function of the program that changes
+ * nothing (docs/DESIGN_V79.md). `fn(ctx, i, &out)` works out element `i`: it returns 1 and
+ * an owned value when the element is kept, 0 when its condition leaves it out. The first
+ * elements run here while the clock is read; when what is left would take a few
+ * milliseconds, threads take the rest in blocks. Results come back in element order. When an
+ * element fails on a thread, the elements before it are kept and the rest is worked out
+ * here, one by one, so the error is the one a single thread meets, where it meets it. */
+typedef int (*AhsParFn)(void *ctx, size_t i, AV *out);
+
+#if AHS_PAR_OK
+#ifdef _WIN32
+__declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount(unsigned short);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+#else
+#include <unistd.h>
+#endif
+#endif
+
+typedef struct {
+    AhsParFn fn;
+    void *ctx;
+    size_t n, from, block;
+    /* `out` and `keep` hold element `i` at `i - off`. */
+    size_t off;
+    AV *out;
+    unsigned char *keep;
+    size_t next; /* blocks taken (atomic) */
+    size_t fail; /* the first element that failed, `n` when none (atomic) */
+    int depth;
+} AhsParJob;
+
+static int ahs_par_threads(void) {
+#if AHS_PAR_OK
+    static int threads = 0;
+    if (!threads) {
+        const char *t = getenv("AHSARE_THREADS");
+        long n = t && t[0] ? strtol(t, NULL, 10) : 0;
+        if (n <= 0) {
+#ifdef _WIN32
+            n = (long)GetActiveProcessorCount(0xFFFF);
+#else
+            n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+        }
+        if (n < 1) n = 1;
+        if (n > 64) n = 64;
+        threads = (int)n;
+    }
+    return threads;
+#else
+    return 1;
+#endif
+}
+
+/* `AHSARE_PAR_EAGER=1`: threads take every comprehension at once (for tests). */
+static int ahs_par_eager(void) {
+    static int eager = -1;
+    if (eager < 0) {
+        const char *e = getenv("AHSARE_PAR_EAGER");
+        eager = e && e[0] == '1';
+    }
+    return eager;
+}
+
+static void ahs_par_note_fail(AhsParJob *j, size_t i) {
+    size_t seen = __atomic_load_n(&j->fail, __ATOMIC_ACQUIRE);
+    while (i < seen &&
+           !__atomic_compare_exchange_n(&j->fail, &seen, i, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    }
+}
+
+static void ahs_par_block(AhsParJob *j, size_t lo, size_t hi) {
+    AhsTry h;
+    volatile size_t i = lo;
+    ahs_try_enter(&h, 0);
+    if (setjmp(h.jb)) {
+        ahs_release(h.err);
+        ahs_par_note_fail(j, i);
+        return;
+    }
+    for (; i < hi; i++) j->keep[i - j->off] = (unsigned char)j->fn(j->ctx, i, &j->out[i - j->off]);
+    ahs_try_top = h.prev;
+}
+
+static void ahs_par_work(AhsParJob *j) {
+    ahs_in_worker = 1;
+    ahs_call_depth = j->depth;
+    for (;;) {
+        size_t b = __atomic_fetch_add(&j->next, 1, __ATOMIC_RELAXED);
+        size_t lo = j->from + b * j->block, hi;
+        if (lo >= j->n || lo > __atomic_load_n(&j->fail, __ATOMIC_ACQUIRE)) break;
+        hi = lo + j->block < j->n ? lo + j->block : j->n;
+        ahs_par_block(j, lo, hi);
+    }
+}
+
+/* What a worker thread made for itself, given back when it ends. */
+static void ahs_par_thread_done(void) {
+    free(ahs_roots);
+    ahs_roots = NULL;
+    ahs_roots_len = ahs_roots_cap = 0;
+    free(ahs_key_enc_room.p);
+    ahs_key_enc_room.p = NULL;
+    free(ahs_key_scratch);
+    ahs_key_scratch = NULL;
+}
+
+#if AHS_PAR_OK
+#ifdef _WIN32
+static unsigned long __stdcall ahs_par_thread(void *arg) {
+    ahs_par_work((AhsParJob *)arg);
+    ahs_par_thread_done();
+    return 0;
+}
+#else
+static void *ahs_par_thread(void *arg) {
+    ahs_par_work((AhsParJob *)arg);
+    ahs_par_thread_done();
+    return NULL;
+}
+#endif
+#endif
+
+/* Runs the job on `threads` threads (this one among them); 0 when no thread could start. */
+static int ahs_par_spread(AhsParJob *j, int threads) {
+#if AHS_PAR_OK
+    int k, made = 0;
+    int saved_depth = ahs_call_depth;
+    AhsTry *saved_try = ahs_try_top;
+    size_t saved_roots = ahs_roots_len;
+#ifdef _WIN32
+    void *th[64];
+#else
+    pthread_t th[64];
+#endif
+    /* The one-character texts are made on first use: all of them now, before threads read. */
+    for (k = 0; k < 128; k++) {
+        char c = (char)k;
+        (void)ahs_str_char(&c, 1);
+    }
+    ahs_par_on = 1;
+    for (k = 0; k < threads - 1; k++) {
+#ifdef _WIN32
+        th[made] = CreateThread(NULL, AHS_STACK_BYTES, ahs_par_thread, j, 0x00010000UL, NULL);
+        if (!th[made]) break;
+#else
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) break;
+        if (pthread_attr_setstacksize(&attr, AHS_STACK_BYTES) != 0 ||
+            pthread_create(&th[made], &attr, ahs_par_thread, j) != 0) {
+            pthread_attr_destroy(&attr);
+            break;
+        }
+        pthread_attr_destroy(&attr);
+#endif
+        made++;
+    }
+    if (!made) {
+        ahs_par_on = 0;
+        return 0;
+    }
+    /* This thread works too, as a worker, and is itself again afterwards. */
+    ahs_try_top = NULL;
+    ahs_par_work(j);
+    ahs_in_worker = 0;
+    for (k = 0; k < made; k++) {
+#ifdef _WIN32
+        WaitForSingleObject(th[k], 0xFFFFFFFFUL);
+        CloseHandle(th[k]);
+#else
+        pthread_join(th[k], NULL);
+#endif
+    }
+    ahs_par_on = 0;
+    ahs_call_depth = saved_depth;
+    ahs_try_top = saved_try;
+    ahs_roots_len = saved_roots;
+    return 1;
+#else
+    (void)j;
+    (void)threads;
+    (void)ahs_par_work;
+    return 0;
+#endif
+}
+
+static AHS_TLS int ahs_par_inside = 0;
+
+/* Whether threads may read `v`: a number, a boolean, or a text, whose counts are taken now. */
+AHS_FN int ahs_par_ready(AV v) {
+    if (v.tag < AT_STR) return 1;
+    if (v.tag != AT_STR) return 0;
+    (void)ahs_str_offset(v.u.s, 1);
+    return 1;
+}
+
+/* Whether threads may read every element of the list `l`. */
+AHS_FN int ahs_par_ready_items(AV l) {
+    size_t k;
+    if (ahs_par_threads() < 2) return 0;
+    for (k = 0; k < l.u.l->len; k++)
+        if (!ahs_par_ready(l.u.l->items[k])) return 0;
+    return 1;
+}
+
+AHS_FN AV ahs_par_list(size_t n, AhsParFn fn, void *ctx) {
+    /* The results and which elements are kept live in values registered on the root stack,
+       so an error a `try` takes releases them with everything else. */
+    AV store, keepv, res;
+    AV *out;
+    unsigned char *keep;
+    size_t i = 0, k;
+    int threads = ahs_par_inside || ahs_in_worker ? 1 : ahs_par_threads();
+    clock_t t0 = clock();
+    if (n > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();
+    store = ahs_list_new(n);
+    for (k = 0; k < n; k++) store.u.l->items[k] = ahs_unit();
+    store.u.l->len = n;
+    ahs_root(&store);
+    keepv = ahs_str_new(NULL, 0);
+    ahs_root(&keepv);
+    keepv.u.s->len = 0;
+    if (n) {
+        AStr *ks = (AStr *)ahs_alloc(sizeof(AStr) + n + 1);
+        memset(ks, 0, sizeof(AStr) + n + 1);
+        ks->rc = 1;
+        ks->len = n;
+        ks->cap = n;
+        ahs_release(keepv);
+        keepv.tag = AT_STR;
+        keepv.u.s = ks;
+    }
+    out = store.u.l->items;
+    keep = (unsigned char *)keepv.u.s->data;
+    /* The first elements here, until the clock says whether threads would pay. The clock is
+       read at the 1st, 2nd, 4th, 8th.. element: rarely, as reading it costs. */
+    while (i < n) {
+        if (threads > 1 && (ahs_par_eager() || (i >= 1 && (i & (i - 1)) == 0))) {
+            clock_t spent = clock() - t0;
+            int go = ahs_par_eager();
+            if (!go && t0 != (clock_t)-1 && spent > 0 &&
+                (double)spent * 1e6 / CLOCKS_PER_SEC >= 200.0) {
+                double rest = (double)spent / (double)i * (double)(n - i) / CLOCKS_PER_SEC;
+                if (rest >= 0.002)
+                    go = 1;
+                else if (rest < 0.0005)
+                    threads = 1;
+            }
+            if (go) {
+                AhsParJob j;
+                j.fn = fn;
+                j.ctx = ctx;
+                j.n = n;
+                j.from = i;
+                j.block = (n - i) / ((size_t)threads * 16);
+                if (j.block < 1) j.block = 1;
+                j.off = 0;
+                j.out = out;
+                j.keep = keep;
+                j.next = 0;
+                j.fail = n;
+                j.depth = ahs_call_depth;
+                ahs_par_inside = 1;
+                if (ahs_par_spread(&j, threads)) {
+                    ahs_par_inside = 0;
+                    if (j.fail < n) {
+                        /* Kept up to the element that failed; the rest goes on here. */
+                        for (k = j.fail; k < n; k++) {
+                            if (keep[k]) ahs_release(out[k]);
+                            out[k] = ahs_unit();
+                            keep[k] = 0;
+                        }
+                        i = j.fail;
+                        threads = 1;
+                        continue;
+                    }
+                    i = n;
+                    break;
+                }
+                ahs_par_inside = 0;
+                threads = 1;
+            }
+        }
+        keep[i] = (unsigned char)fn(ctx, i, &out[i]);
+        i++;
+    }
+    res = ahs_list_new(n);
+    for (k = 0; k < n; k++) {
+        if (keep[k])
+            ahs_list_push_move(res, out[k]);
+        out[k] = ahs_unit();
+    }
+    ahs_unroot(&keepv);
+    ahs_unroot(&store);
+    return res;
+}
+
+/* The calls a loop makes for its passes `from` .. on (docs/DESIGN_V79.md): worked out on every
+ * core, up to the first that fails, as a list. The part grows with `from`, from 32 passes a
+ * thread to 32,768, so a loop that ends early has made at most about twice the calls it
+ * needed. `*use` becomes 0 when threads cannot pay or are not to be had, and the loop then
+ * makes its calls itself. Nothing an element does here is reported: a pass whose call
+ * failed makes the call again in the loop's body, where the error is the program's. */
+AHS_FN AV ahs_par_window(size_t n, size_t from, AhsParFn fn, void *ctx, int *use) {
+    AV res = ahs_list_new(0);
+    AV store, keepv;
+    AhsParJob j;
+    size_t w, i, k, got;
+    int threads, go, was_worker;
+    clock_t t0;
+    if (!*use || from >= n) return res;
+    threads = ahs_par_inside || ahs_in_worker ? 1 : ahs_par_threads();
+    if (threads < 2) {
+        *use = 0;
+        return res;
+    }
+    w = from > (size_t)threads * 32 ? from : (size_t)threads * 32;
+    if (w > ((size_t)1 << 15)) w = (size_t)1 << 15;
+    if (w > n - from) w = n - from;
+    store = ahs_list_new(w);
+    for (k = 0; k < w; k++) store.u.l->items[k] = ahs_unit();
+    store.u.l->len = w;
+    ahs_root(&store);
+    keepv = ahs_str_new(NULL, 0);
+    ahs_root(&keepv);
+    {
+        AStr *ks = (AStr *)ahs_alloc(sizeof(AStr) + w + 1);
+        memset(ks, 0, sizeof(AStr) + w + 1);
+        ks->rc = 1;
+        ks->len = w;
+        ks->cap = w;
+        ahs_release(keepv);
+        keepv.tag = AT_STR;
+        keepv.u.s = ks;
+    }
+    j.fn = fn;
+    j.ctx = ctx;
+    j.n = from + w;
+    j.from = from;
+    j.off = from;
+    j.out = store.u.l->items;
+    j.keep = (unsigned char *)keepv.u.s->data;
+    j.next = 0;
+    j.fail = from + w;
+    j.depth = ahs_call_depth;
+    j.block = 1;
+    ahs_par_inside = 1;
+    was_worker = ahs_in_worker;
+    ahs_in_worker = 1;
+    go = ahs_par_eager();
+    t0 = clock();
+    /* The first passes here, one at a time, until the clock says whether threads would pay. */
+    for (i = 0; i < w; i++) {
+        if (!go && i >= 1 && (i & (i - 1)) == 0 && t0 != (clock_t)-1) {
+            clock_t spent = clock() - t0;
+            if (spent > 0 && (double)spent * 1e6 / CLOCKS_PER_SEC >= 200.0) {
+                double rest = (double)spent / (double)i * (double)(w - i) / CLOCKS_PER_SEC;
+                if (rest >= 0.002) go = 1;
+            }
+        }
+        if (go) {
+            j.from = from + i;
+            j.block = (w - i) / ((size_t)threads * 16);
+            if (j.block < 1) j.block = 1;
+            if (!ahs_par_spread(&j, threads)) {
+                ahs_in_worker = 1;
+                ahs_par_block(&j, from + i, from + w);
+            }
+            break;
+        }
+        ahs_par_block(&j, from + i, from + i + 1);
+        if (j.fail < from + w) break;
+    }
+    ahs_in_worker = was_worker;
+    ahs_par_inside = 0;
+    got = j.fail - from;
+    for (k = 0; k < w; k++) {
+        if (k < got)
+            ahs_list_push_move(res, store.u.l->items[k]);
+        else if (j.keep[k])
+            ahs_release(store.u.l->items[k]);
+        store.u.l->items[k] = ahs_unit();
+    }
+    ahs_unroot(&keepv);
+    ahs_unroot(&store);
+    return res;
+}

@@ -53,13 +53,3 @@ fn the_interpreter_prints_what_python_prints() {
         ]
     );
 }
-
-#[test]
-fn a_date_format_on_a_text_is_left_to_the_interpreter() {
-    let src = python("d = \"2026-03-01\"\nprint(f\"{d:%d.%m.%Y}\")\n");
-    let err = crate::aot::emit_general_c99(&src, "t.ahs")
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-    assert!(err.contains("strftime"), "{err}");
-}
