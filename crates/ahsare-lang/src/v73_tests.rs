@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V71.md: `x ** 2` and `x ** 1` of a Float take one multiplication (or
+//! Tests for docs/DESIGN_V73.md: `x ** 2` and `x ** 1` of a Float take one multiplication (or
 //! none), which is already correctly rounded, on both engines.
 
 use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};
