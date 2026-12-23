@@ -5,7 +5,7 @@
 > - Her Int için tam: ara çarpımlar 128 bitte, sonuç modülün işaretini taşıyor; eksi üs tersini alıyor (`pow(2, -1, 7)` 4).
 > - 3.000 rastgele çağrıda (en büyük ve en küçük Int'ler, eksi modüller, hatalar) yorumlayıcı ve derlenmiş program Python'la aynı. Ahsare programlarında da var.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

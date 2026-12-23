@@ -7,7 +7,7 @@
 > - **Yolda düzeltilen:** yorumlayıcıda `copy.deepcopy([a, a])` düz sayı listesi `a`'yı iki ayrı kopyaya bölüyordu, demetin kopyası liste oluyordu. Artık iki motor da Python'un verdiğini veriyor.
 > - 247 alışkanlık ve günlük programdan 3'ü daha derleniyor.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

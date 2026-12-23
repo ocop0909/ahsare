@@ -6,7 +6,7 @@
 > - 247 alışkanlık ve günlük programdan 223'ü derleniyor (219'du).
 > - **Sınır:** dosya sistemi (`os`, `pathlib`) kullanan programlar hâlâ yorumlayıcıda.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

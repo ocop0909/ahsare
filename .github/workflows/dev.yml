@@ -106,7 +106,7 @@ jobs:
           (python3 bench/everyday/run.py $A > everyday.txt) &
           (python3 bench/habits/run.py $A > habits.txt) &
           wait
-          (python3 bench/everyday/kinds_fuzz.py $A 200 > kinds.txt) &
+          (python3 bench/everyday/kinds_fuzz.py $A 200 -v > kinds.txt) &
           (python3 bench/everyday/alias_fuzz.py $A 300 > alias.txt) &
           (python3 bench/everyday/resume_fuzz.py $A 200 > resume.txt) &
           wait

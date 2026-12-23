@@ -5,7 +5,7 @@
 > - 4.400 rastgele tarih, biçim ve okuma işleminde (hatalar dahil) derlenmiş program yorumlayıcıyla aynı.
 > - **Sınır:** `datetime.now()` ve `time.time()` gibi saati soran çağrılar yine yorumlayıcıda.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

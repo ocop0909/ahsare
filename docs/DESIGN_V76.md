@@ -5,7 +5,7 @@
 > - Ondalık yuvarlama tam değere göre yapılıyor (yarıda kalanlar çift komşuya): 60.000 rastgele sayıda yorumlayıcı ve Python'la aynı.
 > - **Sınır:** metin olarak tutulan tarihlerin biçimi (`f"{d:%d.%m.%Y}"`) yine yorumlayıcıda.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.10.
 
 ## Why
 

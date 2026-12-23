@@ -6,7 +6,7 @@
 > - 4.000 rastgele ifadede Python'la aynı. 127 bite kadar ara sonuçlar makinenin kendi 128 bitlik adımlarıyla: karma döngüsü Python'un hızına yakın.
 > - Yolda iki eski hata düzeldi: `-7 % f()` Python'daki gibi 1 (önceden -7), `f"{a // b}"` içindeki `//` artık yorum sanılmıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.10.
+First released in 0.4.0-alpha.11.
 
 ## Why
 
