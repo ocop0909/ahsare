@@ -33,6 +33,10 @@ What this does not show:
 - A question about a note costs one more call, to open it.
 - One project, one model, 42 sessions. A file of short rules gains nothing, and the command says so.
 
+## Who it helps
+
+Few public projects. The same day `ahsare slim` was asked, without writing, about the instruction files of 31 well-known open projects. The longest had 33,808 characters. 14 had nothing to move, and the most any would save is 5,348 characters (about 1,800 tokens a call, Airflow). It is for a file that has grown into a diary over months, as the one measured above; it is not a general way to a lower bill.
+
 ## Tried and left out
 
 Shortening long command output before the model sees it. 32 sessions, all right on both sides, $0.093 and $0.089 a job: within what two runs of one side differ by. Claude Code already keeps very long output on disk, and lets no hook replace the output of a command that failed.
