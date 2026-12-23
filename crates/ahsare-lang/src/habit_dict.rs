@@ -263,11 +263,28 @@ fn makers(program: &mut Program, names: &Names) -> (usize, usize) {
 /// no method, no loop over it and no built-in function that only reads it.
 fn leaves(stmts: &[Stmt], kinds: &Kinds, takes: &dyn Fn(&str, usize) -> bool) -> bool {
     const READS: [&str; 14] = [
-        "len", "sorted", "list", "dict", "sum", "max", "min", "any", "all", "str", "set",
-        "tuple", "bool", "enumerate",
+        "len",
+        "sorted",
+        "list",
+        "dict",
+        "sum",
+        "max",
+        "min",
+        "any",
+        "all",
+        "str",
+        "set",
+        "tuple",
+        "bool",
+        "enumerate",
     ];
     let mut stmts = stmts.to_vec();
-    let known = |e: &Expr| matches!(e, Expr::Var(..) | Expr::FieldAccess { .. } | Expr::Index { .. }) && kinds.made(e).is_some();
+    let known = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Var(..) | Expr::FieldAccess { .. } | Expr::Index { .. }
+        ) && kinds.made(e).is_some()
+    };
     let (mut uses, mut fine) = (0usize, 0usize);
     crate::desugar::walk_stmts(&mut stmts, &mut |e| {
         uses += usize::from(known(e));
@@ -406,9 +423,9 @@ fn known_makers(program: &Program, names: &Names, top: &Kinds, kinds: &[Kinds]) 
         stmts
             .iter()
             .map(|s| match s {
-                Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => usize::from(
-                    names.made(value).is_some() && kinds.of.contains_key(name),
-                ),
+                Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                    usize::from(names.made(value).is_some() && kinds.of.contains_key(name))
+                }
                 Stmt::FieldAssign {
                     field,
                     value,
@@ -609,6 +626,16 @@ fn unsure_reads(e: &mut Expr, kinds: &Kinds) {
     });
 }
 
+/// `s["l"][0]` once `s["l"]` is read by `__py_dget`.
+fn asked(e: &Expr) -> bool {
+    match e {
+        Expr::Call { name, .. } => name == "__py_dget",
+        Expr::Index { target, index, .. } => asked(target) && steady(index),
+        Expr::FieldAccess { target, .. } => asked(target),
+        _ => false,
+    }
+}
+
 /// In a program whose maps carry their defaults, a read of a key by a name nothing is known
 /// about asks for it.
 fn carried_reads(e: &mut Expr, kinds: &Kinds) {
@@ -621,10 +648,10 @@ fn carried_reads(e: &mut Expr, kinds: &Kinds) {
         else {
             return;
         };
-        let asked = |t: &Expr| matches!(t, Expr::Call { name, .. } if name == "__py_dget");
         if kinds.made(target).is_none()
             && (steady(target) || asked(target))
-            && !matches!(**index, Expr::IntLit(..)) {
+            && !matches!(**index, Expr::IntLit(..))
+        {
             *x = call(
                 "__py_dget",
                 vec![(**target).clone(), (**index).clone()],

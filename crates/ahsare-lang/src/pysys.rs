@@ -140,8 +140,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, LangError> {
         use crate::tape::Ask;
         let kind = match op {
             "listdir" | "split_dir" | "exists" | "isfile" | "isdir" | "islink" | "stat"
-            | "lstat" | "readlink"
-            | "read" | "read_b" | "digest" => Ask::Look,
+            | "lstat" | "readlink" | "read" | "read_b" | "digest" => Ask::Look,
             "run" => Ask::Command,
             "chdir" => Ask::Stand,
             "mark" | "release" | "rollback" | "mkdtemp" | "mkstemp" => {

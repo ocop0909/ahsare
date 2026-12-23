@@ -603,14 +603,17 @@ pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> 
 
 /// `with suppress(KeyError):` is a `try` whose handler does nothing.
 fn suppressed(tokens: &[Token]) -> Option<Vec<Token>> {
-    if !tokens.iter().any(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "contextlib")) {
+    if !tokens
+        .iter()
+        .any(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "contextlib"))
+    {
         return None;
     }
     let mut out = tokens.to_vec();
     let mut any = false;
     let mut from = 0;
-    while let Some(at) = (from..out.len())
-        .find(|&i| ident(out.get(i)) == Some("with") && starts_line(&out, i))
+    while let Some(at) =
+        (from..out.len()).find(|&i| ident(out.get(i)) == Some("with") && starts_line(&out, i))
     {
         from = at + 1;
         let head = match (ident(out.get(at + 1)), ident(out.get(at + 3))) {

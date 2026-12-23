@@ -33,7 +33,10 @@ fn an_error_in_a_python_program_speaks_of_python() {
         run.error.expect("an error")
     };
     let import = format!("{:?}", shown("import nowhere\nprint(1)\n"));
-    assert!(import.contains("Ahsare has no module `nowhere`"), "{import}");
+    assert!(
+        import.contains("Ahsare has no module `nowhere`"),
+        "{import}"
+    );
     let missing = format!("{:?}", shown("import os\nprint(os.setxattr('a'))\n"));
     assert!(
         missing.contains("`os.setxattr` is not in Ahsare's library; `os` has: "),
@@ -57,6 +60,20 @@ fn the_name_of_an_error_is_its_own_only_in_its_handler() {
             "a",
             "['b']",
             "('one', 2) [\"('one', 2)\"]",
+        ]
+    );
+}
+
+#[test]
+fn counters_are_added_and_compared_by_their_counts() {
+    let src = "from collections import Counter\na = Counter(\"aab\")\nb = Counter(\"bcc\")\nprint(a + b, a - b, b - a)\nprint(sorted((a | b).items()), sorted((a & b).items()))\na += b\na -= Counter(\"a\")\nprint(a, a[\"none\"])\ndef total(xs):\n    t = Counter()\n    for x in xs:\n        t += Counter(x)\n    return t\nprint(total([\"ab\", \"bc\", \"bb\"]).most_common())\n";
+    assert_eq!(
+        python(src),
+        [
+            "Counter({'a': 2, 'b': 2, 'c': 2}) Counter({'a': 2}) Counter({'c': 2})",
+            "[('a', 2), ('b', 1), ('c', 2)] [('b', 1)]",
+            "Counter({'b': 2, 'c': 2, 'a': 1}) 0",
+            "[('b', 4), ('a', 1), ('c', 1)]",
         ]
     );
 }

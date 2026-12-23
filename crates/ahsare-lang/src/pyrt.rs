@@ -191,8 +191,8 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN | GENB_FN => 0,
-        DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN
-        | WHY_FN | MOD_FN => 2,
+        DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN
+        | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -1276,6 +1276,47 @@ fn big_shift(name: &str, a: &Value, n: i64) -> Result<Value, LangError> {
     .into_value())
 }
 
+pub(crate) fn both_counters(x: &crate::Dict, y: &crate::Dict) -> bool {
+    x.kind() == Kind::Counter && y.kind() == Kind::Counter
+}
+
+/// `a + b`, `a - b`, `a | b`, `a & b` of two `Counter`s: what is counted more than zero times.
+pub(crate) fn counters(sign: &str, x: &crate::Dict, y: &crate::Dict) -> Result<Value, LangError> {
+    use crate::value::{eval_arith, eval_cmp};
+    let more = |a: &Value, b: &Value| -> Result<bool, LangError> {
+        Ok(matches!(
+            eval_cmp(">", a.clone(), b.clone())?,
+            Value::Bool(true)
+        ))
+    };
+    let zero = Value::Int(0);
+    let mut out = crate::Dict::of_kind(Kind::Counter);
+    for (k, a) in x.iter() {
+        let b = y.get(k).unwrap_or(&zero);
+        let n = match sign {
+            "+" | "-" => eval_arith(sign, a.clone(), b.clone())?,
+            _ if more(a, b)? == (sign == "|") => a.clone(),
+            _ => b.clone(),
+        };
+        if more(&n, &zero)? {
+            out.put(k, n);
+        }
+    }
+    if sign == "&" {
+        return Ok(Value::Map(std::sync::Arc::new(out)));
+    }
+    for (k, b) in y.iter().filter(|(k, _)| !x.contains_key(k)) {
+        let n = match sign {
+            "-" => eval_arith("-", zero.clone(), b.clone())?,
+            _ => b.clone(),
+        };
+        if more(&n, &zero)? {
+            out.put(k, n);
+        }
+    }
+    Ok(Value::Map(std::sync::Arc::new(out)))
+}
+
 fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
     let sign = match name {
         BOR_FN => "|",
@@ -1358,6 +1399,7 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
             }
             Ok(Value::Map(std::sync::Arc::new(out)))
         }
+        (Value::Map(x), Value::Map(y)) if both_counters(x, y) => counters(sign, x, y),
         (Value::Map(x), Value::Map(y)) if sign == "|" && !x.is_set() && !y.is_set() => {
             let mut out = (**x).clone();
             for (k, v) in y.iter() {

@@ -39,6 +39,9 @@ So the price is in what is read after an error, not in the error.
 - **Two faults the test programs met**, both older: `s.add(1, 2)` called the program's own
   function `add` instead of the method when both exist, and `e.name` was read as a part of an
   error in the whole program once one handler said `except .. as e`.
+- **`Counter`s are added, taken from each other, and joined by their counts.** `a + b` and
+  `a & b` stopped with an error, and `a | b` was a silent fault: it took the counts of `b`
+  instead of the larger ones.
 - **Errors.** A name `os` has in Python and not here is named with what is there. An error in
   a Python program no longer teaches the spelling of Ahsare's own language.
 - **`ahsare --help`** is about 1 KB, and says that a Python program needs no guide. The whole

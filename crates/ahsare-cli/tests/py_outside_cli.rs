@@ -210,5 +210,8 @@ fn an_unknown_name_in_a_python_program_is_told_without_the_other_language() {
     std::fs::write(dir.join("p.py"), "print(set_x)\nprint(string)\n").unwrap();
     let (status, _, stderr) = run(&dir, &["p.py"], "");
     assert_ne!(status, 0);
-    assert!(stderr.contains("a part of Python that Ahsare lacks"), "{stderr}");
+    assert!(
+        stderr.contains("a part of Python that Ahsare lacks"),
+        "{stderr}"
+    );
 }
