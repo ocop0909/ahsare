@@ -77,3 +77,68 @@ fn counters_are_added_and_compared_by_their_counts() {
         ]
     );
 }
+
+/// docs/DESIGN_V98.md.
+#[test]
+fn a_program_that_ends_itself_can_be_kept_from_it() {
+    let src = r#"import sys
+def f(x):
+    try:
+        if x == 1:
+            sys.exit(3)
+        if x == 2:
+            raise SystemExit("bad")
+        if x == 3:
+            sys.exit()
+        return "ok"
+    except SystemExit as e:
+        return ("code", e.code)
+print(f(0), f(1), f(2), f(3))
+try:
+    try:
+        sys.exit(4)
+    except Exception:
+        print("no")
+    finally:
+        print("fin")
+except SystemExit:
+    print("yes")
+"#;
+    assert_eq!(
+        python(src),
+        [
+            "ok ('code', 3) ('code', 'bad') ('code', None)",
+            "fin",
+            "yes"
+        ]
+    );
+    let left = "import sys\ntry:\n    sys.exit(5)\nexcept (ValueError, SystemExit) as e:\n    print(e.code)\nsys.exit(4)\n";
+    let run = crate::run_source(&format!("{left}{}\n", crate::lexer::PYTHON_RULES_LINE));
+    assert_eq!((run.exit_status, run.error.is_none()), (Some(4), true));
+    assert_eq!(run.stdout, ["5"]);
+}
+
+#[test]
+fn the_least_of_nothing_is_a_value_error() {
+    let src = "try:\n    max([])\nexcept ValueError as e:\n    print(e)\ntry:\n    min([])\nexcept ValueError as e:\n    print(e)\n";
+    assert_eq!(
+        python(src),
+        [
+            "max() iterable argument is empty",
+            "min() iterable argument is empty",
+        ]
+    );
+}
+
+#[test]
+fn another_name_for_counter_and_what_sys_and_stat_say() {
+    let src = "import collections, stat, sys\nC = collections.Counter\nprint(C('aab'), C(x for x in 'zz')['z'])\nprint(stat.filemode(0o100644), stat.filemode(0o41777), stat.filemode(0o120777), stat.filemode(0o104711))\nprint(sys.version_info >= (3, 8), sys.version_info[0], sys.byteorder)\n";
+    assert_eq!(
+        python(src),
+        [
+            "Counter({'a': 2, 'b': 1}) 2",
+            "-rw-r--r-- drwxrwxrwt lrwxrwxrwx -rws--x--x",
+            "True 3 little",
+        ]
+    );
+}

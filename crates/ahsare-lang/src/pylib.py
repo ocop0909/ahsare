@@ -616,6 +616,21 @@ def __pl_stat_S_ISDIR(mode):
 def __pl_stat_S_ISLNK(mode):
     return mode & 61440 == 40960
 
+def __pl_stat_filemode(mode):
+    kinds = {32768: "-", 16384: "d", 40960: "l", 4096: "p", 8192: "c", 24576: "b", 49152: "s"}
+    out = kinds.get(mode & 61440, "?")
+    for i in range(3):
+        bits = (mode >> (6 - 3 * i)) & 7
+        out += "r" if bits & 4 else "-"
+        out += "w" if bits & 2 else "-"
+        special = (mode >> (11 - i)) & 1
+        letter = "sst"[i]
+        if special:
+            out += letter if bits & 1 else letter.upper()
+        else:
+            out += "x" if bits & 1 else "-"
+    return out
+
 def __plc_stat_S_IRUSR():
     return 256
 
@@ -2143,6 +2158,15 @@ def __plc_sys_platform():
 
 def __plc_sys_maxsize():
     return 9223372036854775807
+
+def __plc_sys_version_info():
+    return (3, 12, 0, "final", 0)
+
+def __plc_sys_version():
+    return "3.12.0 (Ahsare)"
+
+def __plc_sys_byteorder():
+    return "little"
 
 #: statistics
 def __pl_statistics_mean(data):

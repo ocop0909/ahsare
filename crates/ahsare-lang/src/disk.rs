@@ -1126,6 +1126,42 @@ pub(crate) fn back_to(n: usize) -> io::Result<()> {
     })
 }
 
+/// What the steps after the first `n` did to `path`.
+pub(crate) enum Since {
+    Nothing,
+    /// Whether it was there before them.
+    Was(bool),
+    Unknown,
+}
+
+pub(crate) fn since(path: &Path, n: usize) -> Since {
+    let path = &key(path);
+    with(|s| {
+        let Some(s) = s else { return Since::Unknown };
+        for step in s.steps.iter().skip(n) {
+            match step {
+                Step::Created(p) if path.starts_with(p) => return Since::Was(false),
+                Step::Moved { from, .. } if from == path => return Since::Was(true),
+                Step::Moved { from, to } if path.starts_with(from) || path.starts_with(to) => {
+                    return Since::Unknown;
+                }
+                Step::Replaced { path: p, .. }
+                | Step::Grew { path: p, .. }
+                | Step::DirGone(p)
+                | Step::LinkGone { path: p, .. }
+                | Step::Mode { path: p, .. }
+                | Step::Lost(p)
+                    if p == path =>
+                {
+                    return Since::Was(true);
+                }
+                _ => {}
+            }
+        }
+        Since::Nothing
+    })
+}
+
 /// From here the run writes down what it asked of the world, so that it can be resumed.
 pub fn keep_answers() {
     crate::tape::begin();

@@ -46,6 +46,8 @@ A Python program runs as it is written: no guide has to be read first. If Ahsare
 lacks something, `python3` runs the program where there is one, and a line says so;
 otherwise an error names it.
 
+  ahsare look [files, folders]  first of all: what tables, JSON, logs and folders hold, every
+                                row read, the odd rows named; short files whole
   ahsare undo                   take back what the last run did to files
   ahsare resume job.py          go on with a run that failed, once it is mended
   ahsare plan job.py            show what it would change, and change nothing
@@ -76,6 +78,7 @@ pub fn print_help() {
     println!("  ahsare do [--in DIR] <command>...          Run any command (rm, git, npm) so that `ahsare undo` takes back what it did to the project's files");
     println!("  ahsare guard claude [--user] [--off]      Make every command and edit of Claude Code in this project one that `ahsare undo` takes back");
     println!("  ahsare slim [FILE] [--write]              Move the long notes of CLAUDE.md or AGENTS.md to files the agent opens when it needs them, one line of each left behind");
+    println!("  ahsare look [FILE | DIR | -]..            Say in few lines what a folder, a table, a JSON file or a log holds: every column or key\n                                           with its kinds, ranges and counts, the odd rows with their places; short files whole");
     println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
     println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");
     println!("  ahsare why [--of <text>] [--all] [--commands] <file | -c \"..\" | - | py ..>\n                                           Where the last line of output (or the one that holds the text), or the\n                                           error, came from: the lines and values that led to it; touches no file");

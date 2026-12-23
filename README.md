@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.12 — experimental language core and 1.58-bit AI toolkit" width="100%">
+  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.13 — experimental language core and 1.58-bit AI toolkit" width="100%">
 </p>
 
 <p align="center">
@@ -9,9 +9,23 @@
   <a href="https://github.com/ocop0909/ahsare/releases/latest"><img src="https://img.shields.io/github/v/release/ocop0909/ahsare?color=38bdf8" alt="Latest Release"></a>
 </p>
 
-<h3 align="center">The language that takes back what the AI did</h3>
+<h3 align="center">Your agent reads a third fewer tokens, and gets the same answers right</h3>
 
-<p align="center">Claude Code deleted a file git never saw? <code>ahsare undo</code>. One binary with nothing else to install, which also runs the Python agents already write.</p>
+<p align="center">One call, <code>ahsare look</code>, tells an AI agent what it needs to know of its files. One binary with nothing else to install, which also runs the Python agents already write.</p>
+
+```text
+$ ahsare look TASK.md sales/ app.log      every row read, few lines said
+sales/2025-01.csv .. 2025-12.csv: 12 files with one header, a table of 960 rows, delimiter ","
+  region: 4 values: east 254, west 245, north 233, south 228
+  qty: int x889 1..9; empty x48 (2025-01.csv:28, ..); text x23 "n/a" (2025-01.csv:30, ..)
+  the header again x4: 2025-03.csv:43, 2025-06.csv:43, 2025-09.csv:43, 2025-12.csv:43
+```
+
+An agent begins a job on files with `ls`, `head` and a script of its own that counts keys, kinds and odd rows, and carries all of it through every later step. On six jobs the command was not made with, four times each with Claude Sonnet: **34% fewer tokens read, 25% fewer written, 18% fewer dollars, 24 of 24 answers right with it and without it**. The same advice without the command made the jobs 15% dearer. These are short jobs on files, with one model; the jobs, the checks and what the numbers do not say are in [docs/DESIGN_V100.md](docs/DESIGN_V100.md).
+
+To tell Claude Code about it: `ahsare skill --install .claude/skills`.
+
+**And what an agent did can be taken back.**
 
 ```text
 $ ahsare guard claude                     once, in your project: from now on every command and edit
@@ -39,17 +53,17 @@ A script's own changes are taken back wherever they were made. What other progra
 
 Ahsare is also a language of its own, with static checks Python does not have, proofs of a function's contract, and one program that runs on an interpreter, a JIT and as a native binary with the same output. Its syntax is measured against the real tokenizers (`o200k_base`, `cl100k_base`): 28 programs take 31% fewer tokens than in Python. That is the size of the program text, not of an agent's whole bill: in our experiment with six jobs, three times each, the agent spent 78% more with Ahsare than with Python and got one job wrong each time ([bench/agent](bench/agent/README.md)); the fault behind the wrong job is mended in this version, the cost is what we work on now.
 
-**New in `0.4.0-alpha.12`**, listed in the [release notes](docs/releases/0.4.0-alpha.12.md):
+**New in `0.4.0-alpha.13`**, listed in the [release notes](docs/releases/0.4.0-alpha.13.md):
 
-- **`ahsare check` runs nothing.** In every version before it ran the program it was asked to look at. Update if you or an agent use it.
-- **A long `CLAUDE.md` read only where it matters.** `ahsare slim` moves the long notes of an agent's instruction file to files the agent opens when it needs them. It helps files that have grown for months, not short ones ([docs/DESIGN_V95.md](docs/DESIGN_V95.md)).
+- **`ahsare look`**, described above.
+- **`ahsare resume` never pays twice.** A mended program that first asked whether a file was there made `resume` run finished commands again. It keeps its place now, or stops and changes nothing ([docs/DESIGN_V99.md](docs/DESIGN_V99.md)).
+- **What Ahsare lacks does not stop a script.** A `.py` program that uses something Ahsare has not is run by the machine's `python3`, where there is one, and a line says so; never after it changed a file or started a program. `AHSARE_PYTHON=0` turns it off ([docs/DESIGN_V98.md](docs/DESIGN_V98.md)).
 
 From the releases before:
 
 - **A guard for Claude Code.** `ahsare guard claude`, and what the agent does to the project's files can be taken back call by call, files only a shell command touched included ([docs/DESIGN_V93.md](docs/DESIGN_V93.md)).
 - **Any command can be taken back.** `ahsare do rm -rf src`, `ahsare do git clean -fdx`, and `ahsare undo` puts the project's folder back to the byte, `.git` and work nobody committed included ([docs/DESIGN_V92.md](docs/DESIGN_V92.md)).
 - **Whole numbers without a top and real `bytes`, in `.py` files.** `2**64`, `math.factorial(30)` and hashes modulo `2**61 - 1` give Python's digits; `b"..."`, `bytearray`, `encode`, files opened with `"rb"` and `hashlib` work on bytes, not on text ([docs/DESIGN_V89.md](docs/DESIGN_V89.md), [docs/DESIGN_V90.md](docs/DESIGN_V90.md)).
-- **What Ahsare lacks does not stop a script.** A `.py` program that uses something Ahsare has not is run by the machine's `python3`, where there is one, and a line says so; never after it changed a file or started a program. `AHSARE_PYTHON=0` turns it off ([docs/DESIGN_V98.md](docs/DESIGN_V98.md)).
 - **A program that can be taken back.** `ahsare plan script.py` runs a script to its end without touching a file and shows what it would create, change and remove; `ahsare apply` does exactly that. `ahsare undo` takes back what a run did to your files, a deleted folder included. `with transaction():` makes a block happen whole or not at all ([docs/DESIGN_V68.md](docs/DESIGN_V68.md)).
 - **A failed script goes on from where it stopped.** Mend the line and call `ahsare resume script.py`: the clone, the build and the three-minute test run it had finished are not done again, and no line is appended twice ([docs/DESIGN_V72.md](docs/DESIGN_V72.md)).
 - **A wrong result explains itself.** `ahsare why script.py` shows which lines, values and conditions made the last line of output, back to the file the data came from, with no `print` added and no file touched ([docs/DESIGN_V73.md](docs/DESIGN_V73.md)).
@@ -326,7 +340,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
 
 ## What is in the box
 
-**Ahsare (`0.4.0-alpha.12`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
+**Ahsare (`0.4.0-alpha.13`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
 1. **Indented bilingual (EN/TR) syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL** (`ahsare repl`), a canonical **formatter** (`ahsare fmt`), source-mapped diagnostics and a call-tree/latency **tracer** (`ahsare trace`). Programs run on an **interpreter** that executes instruction lists and translates loops and functions that run often into machine code in process (Cranelift; no C compiler needed). Python spellings and `.py` files are read by the same front end.
 2. **Compile-time checks beyond standard types:** physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow checks and explicit function capabilities (`uses FileSystem`). These are static-checker features of the interpreter; there is no cryptographic memory pinning or wiping.
 3. **Native C99 AOT (`ahsare build`):** programs are compiled through `clang -std=c99 -O3 -g` (with `#line` directives) into native executables. Integer-only programs use plain C `int64_t`/`bool` with checked arithmetic; every other program (lists, strings, maps, models, JSON, units of measure, the standard library) uses an embedded reference-counted C runtime that reproduces the interpreter's values and output. All 28 benchmark tasks compile natively and print exactly the interpreter's output; differential tests run the native binaries under AddressSanitizer/UBSan.
@@ -641,7 +655,7 @@ Shortcut (executes a remote script without inspection; only if you trust the sou
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.12` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.13` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
 
 Build from source:
 ```bash

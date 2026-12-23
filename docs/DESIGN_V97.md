@@ -1,5 +1,7 @@
 # V97: a Python program needs no guide
 
+First released in 0.4.0-alpha.13.
+
 > **Türkçe özet**
 >
 > - Altı işlik deneyde ajana yalnızca "Python yaz, `ahsare` ile çalıştır" dendi. Bütün işler doğru bitti, ama Python'dan pahalıya: tek bir eksik özellik ajanı 12-25 KB yardım ve 16 KB kılavuz okumaya gönderiyordu.
