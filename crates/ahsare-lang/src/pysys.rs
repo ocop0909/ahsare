@@ -39,6 +39,42 @@ fn text<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a str, LangErro
     }
 }
 
+/// The bytes of an argument: those of a text, or bytes themselves.
+fn raw<'a>(
+    args: &'a [Value],
+    i: usize,
+    what: &str,
+) -> Result<std::borrow::Cow<'a, [u8]>, LangError> {
+    match crate::pybytes::of(at(args, i)) {
+        Some(data) => Ok(data.into()),
+        None => Ok(text(args, i, what)?.as_bytes().into()),
+    }
+}
+
+/// [`raw`], where Python takes bytes and no text.
+fn only_bytes<'a>(
+    args: &'a [Value],
+    i: usize,
+    what: &str,
+    fault: &str,
+) -> Result<std::borrow::Cow<'a, [u8]>, LangError> {
+    if matches!(at(args, i), Value::Str(s) if !s.is_empty()) && crate::dict::python_rules_running()
+    {
+        return Err(err(format!("TypeError: {fault}")));
+    }
+    raw(args, i, what)
+}
+
+/// Bytes by Python's rules; the text they hold in a program of Ahsare's.
+fn bytes_or_text(data: Vec<u8>) -> Result<Value, LangError> {
+    if crate::dict::python_rules_running() {
+        return Ok(crate::pybytes::value(&data));
+    }
+    String::from_utf8(data).map(string).map_err(|_| {
+        err("ValueError: the decoded bytes are not UTF-8 text; an Ahsare text holds UTF-8")
+    })
+}
+
 fn int(args: &[Value], i: usize, what: &str) -> Result<i64, LangError> {
     match at(args, i) {
         Value::Int(n) => Ok(*n),
@@ -104,7 +140,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, LangError> {
         use crate::tape::Ask;
         let kind = match op {
             "listdir" | "split_dir" | "exists" | "isfile" | "isdir" | "islink" | "stat"
-            | "read" | "digest" => Ask::Look,
+            | "read" | "read_b" | "digest" => Ask::Look,
             "run" => Ask::Command,
             "chdir" => Ask::Stand,
             "mark" | "release" | "rollback" | "mkdtemp" | "mkstemp" => {
@@ -124,17 +160,11 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, LangError> {
 /// Does a change of the disk that was given back once more (`tape.rs`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn again(op: &str, args: &[Value]) -> Result<Value, LangError> {
-    let (path, bytes) = (text(args, 0, op)?, || text(args, 1, op));
+    let (path, bytes) = (text(args, 0, op)?, || raw(args, 1, op));
     let io = |r: std::io::Result<()>| r.map(|()| Value::Unit).map_err(|e| err(e.to_string()));
     match op {
-        "append" => io(crate::disk::append(
-            std::path::Path::new(path),
-            bytes()?.as_bytes(),
-        )),
-        "file_write" => io(crate::disk::write(
-            std::path::Path::new(path),
-            bytes()?.as_bytes(),
-        )),
+        "append" => io(crate::disk::append(std::path::Path::new(path), &bytes()?)),
+        "file_write" => io(crate::disk::write(std::path::Path::new(path), &bytes()?)),
         _ => outside::call(op, args),
     }
 }
@@ -158,30 +188,51 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
     match op {
         "digest" => digest(
             text(args, 0, "hashlib")?,
-            text(args, 1, "hashlib")?.as_bytes(),
+            &only_bytes(args, 1, "hashlib", "Strings must be encoded before hashing")?,
         ),
-        "b64encode" | "b64url" => {
+        // `md5(s.encode()).hexdigest()` and `b64encode(s.encode()).decode()`: from the text
+        // to the text, in built programs too.
+        "digest_text" => digest(
+            text(args, 0, "hashlib")?,
+            text(args, 1, "encode")?.as_bytes(),
+        ),
+        "b64text" | "b64urltext" => {
             use base64::Engine;
-            let data = text(args, 0, "base64")?.as_bytes();
-            Ok(string(if op == "b64url" {
+            let data = text(args, 0, "encode")?;
+            Ok(string(if op == "b64urltext" {
                 base64::engine::general_purpose::URL_SAFE.encode(data)
             } else {
                 base64::engine::general_purpose::STANDARD.encode(data)
             }))
         }
+        "b64encode" | "b64url" => {
+            use base64::Engine;
+            let data = only_bytes(
+                args,
+                0,
+                "base64",
+                "a bytes-like object is required, not 'str'",
+            )?;
+            let shown = if op == "b64url" {
+                base64::engine::general_purpose::URL_SAFE.encode(data)
+            } else {
+                base64::engine::general_purpose::STANDARD.encode(data)
+            };
+            bytes_or_text(shown.into_bytes())
+        }
         "b64decode" | "b64urldecode" => {
             use base64::Engine;
-            let data = text(args, 0, "base64")?.trim();
+            let data = raw(args, 0, "base64")?;
+            let data = data.trim_ascii();
             let bytes = if op == "b64urldecode" {
                 base64::engine::general_purpose::URL_SAFE.decode(data)
             } else {
                 base64::engine::general_purpose::STANDARD.decode(data)
             }
             .map_err(|e| err(format!("ValueError: not base64: {e}")))?;
-            String::from_utf8(bytes).map(string).map_err(|_| {
-                err("ValueError: the decoded bytes are not UTF-8 text; Ahsare keeps bytes as text")
-            })
+            bytes_or_text(bytes)
         }
+        op if op.starts_with("b_") => crate::pybytes::library(op, args),
         "utf8len" => Ok(Value::Int(match at(args, 0) {
             Value::Str(s) => s.len() as i64,
             Value::List(xs) => xs.len() as i64,
@@ -550,7 +601,9 @@ fn duplicate(v: &Value) -> Value {
         // A tuple and a frozenset never change: Python's copy is the same object.
         Value::List(xs) if xs.is_tuple() => v.clone(),
         Value::Map(m) if m.kind() == crate::dict::Kind::Frozen => v.clone(),
-        Value::List(xs) => Value::list(xs.to_vec()),
+        Value::List(xs) => {
+            Value::List(crate::value::List::from_items(xs.items().clone()).shaped(xs.shape()))
+        }
         Value::Map(m) => Value::map((**m).clone()),
         Value::Model(r) => Value::Model(r.duplicate()),
         other => other.clone(),
@@ -1463,6 +1516,10 @@ mod outside {
                     },
                 }
             }
+            "read_b" => {
+                let p = path()?;
+                bytes_or_text(disk::read(Path::new(p)).map_err(|e| os_error(&e, p))?)
+            }
             // The digest of a file's bytes, whatever they are.
             "digest" => {
                 let p = path()?;
@@ -1471,10 +1528,7 @@ mod outside {
             }
             "write" => {
                 let p = path()?;
-                done(
-                    disk::write(Path::new(p), text(args, 1, "write_text")?.as_bytes()),
-                    p,
-                )
+                done(disk::write(Path::new(p), &raw(args, 1, "write_text")?), p)
             }
             "getcwd" => std::env::current_dir()
                 .map(|p| name(&p))
@@ -1661,9 +1715,11 @@ mod outside {
             }
         }
         let input = match at(args, 4) {
-            Value::Str(s) => Some(s.to_string()),
-            _ => None,
+            Value::Unit => None,
+            _ => Some(raw(args, 4, "input")?.into_owned()),
         };
+        // Without `text=True` Python gives what the program wrote as bytes.
+        let binary = flag(args, 6) && crate::dict::python_rules_running();
         cmd.stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -1681,7 +1737,7 @@ mod outside {
         let feed = child.stdin.take().zip(input).map(|(mut pipe, s)| {
             std::thread::spawn(move || {
                 // A program that ends before it read everything is no error.
-                let _ = pipe.write_all(s.as_bytes());
+                let _ = pipe.write_all(&s);
             })
         });
         fn collect<R: std::io::Read + Send + 'static>(
@@ -1740,6 +1796,9 @@ mod outside {
         let code = status.code().unwrap_or(1);
         let read = |h: std::thread::JoinHandle<Vec<u8>>| {
             let all = h.join().unwrap_or_default();
+            if binary {
+                return crate::pybytes::value(&all);
+            }
             let s = String::from_utf8_lossy(&all).into_owned();
             string(if cfg!(windows) {
                 s.replace("\r\n", "\n")

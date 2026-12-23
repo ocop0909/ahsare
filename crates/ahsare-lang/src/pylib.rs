@@ -764,6 +764,9 @@ fn splice_read(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
                 needed.insert("__pl_dt_set".into());
             }
         }
+        if words.contains("digest") && words.iter().any(|w| w.starts_with("__pl_hashlib")) {
+            needed.insert("__pl_hashlib_digest".into());
+        }
         if words.contains("read_bytes") && words.iter().any(|w| w.starts_with("__pl_hashlib")) {
             needed.insert("__pl_hashlib_filehash".into());
         }
@@ -1437,7 +1440,7 @@ fn loop_elses(mut tokens: Vec<Token>) -> Vec<Token> {
 /// A function with `yield` gives the list of what it yields. That is what a caller sees
 /// that walks it, sums it or makes it a list; a function that prints between its values is
 /// refused. One that never ends gives as many values as its caller asks for and is run again
-/// for more (docs/DESIGN_V90.md): it may not change anything outside itself.
+/// for more (docs/DESIGN_V91.md): it may not change anything outside itself.
 fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
     const HELD: &str = "__py_yielded";
     let mut out = tokens.to_vec();

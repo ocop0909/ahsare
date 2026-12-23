@@ -33,19 +33,40 @@ pub(crate) enum Items {
 #[derive(Clone, Debug)]
 pub struct List(Arc<Block>);
 
-/// What a list shares: its items first (the machine code reads them there), and whether it is
-/// a tuple of a program read by Python's rules (docs/DESIGN_V71.md).
+/// What a list is to a program read by Python's rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shape {
+    #[default]
+    List,
+    /// A tuple (docs/DESIGN_V71.md).
+    Tuple,
+    /// `bytes` and `bytearray`: whole numbers from 0 to 255 (docs/DESIGN_V90.md).
+    Bytes,
+    ByteArray,
+    /// The lines of a file opened with "rb", still to be read.
+    Lines,
+}
+
+impl Shape {
+    #[inline]
+    pub(crate) fn is_bytes(self) -> bool {
+        matches!(self, Shape::Bytes | Shape::ByteArray)
+    }
+}
+
+/// What a list shares: its items first (the machine code reads them there), and what it
+/// is by Python's rules.
 #[derive(Clone, Debug)]
 #[repr(C)]
 pub(crate) struct Block {
     items: Items,
-    tuple: bool,
+    shape: Shape,
 }
 
 fn block(items: Items) -> Arc<Block> {
     Arc::new(Block {
         items,
-        tuple: false,
+        shape: Shape::List,
     })
 }
 
@@ -457,22 +478,44 @@ impl List {
     /// Whether the list is one of Python's tuples.
     #[inline]
     pub(crate) fn is_tuple(&self) -> bool {
-        self.0.tuple
+        self.0.shape == Shape::Tuple
+    }
+
+    #[inline]
+    pub(crate) fn shape(&self) -> Shape {
+        self.0.shape
+    }
+
+    /// Whether Python compares and joins the two: a tuple with a tuple, bytes with bytes.
+    #[inline]
+    pub(crate) fn alike(&self, other: &List) -> bool {
+        let (a, b) = (self.0.shape, other.0.shape);
+        a == b
+            || a.is_bytes() && b.is_bytes()
+            || matches!(
+                (a, b),
+                (Shape::List, Shape::Lines) | (Shape::Lines, Shape::List)
+            )
     }
 
     /// The list as a tuple, or as a list: another block when a name may still hold this one.
-    pub(crate) fn into_tuple(mut self, tuple: bool) -> List {
-        if self.0.tuple == tuple {
+    pub(crate) fn into_tuple(self, tuple: bool) -> List {
+        self.shaped(if tuple { Shape::Tuple } else { Shape::List })
+    }
+
+    /// The list as another kind of it.
+    pub(crate) fn shaped(mut self, shape: Shape) -> List {
+        if self.0.shape == shape {
             return self;
         }
         match Arc::get_mut(&mut self.0) {
             Some(own) => {
-                own.tuple = tuple;
+                own.shape = shape;
                 self
             }
             None => List(Arc::new(Block {
                 items: self.0.items.clone(),
-                tuple,
+                shape,
             })),
         }
     }
@@ -603,7 +646,7 @@ impl List {
 
 impl PartialEq for List {
     fn eq(&self, other: &List) -> bool {
-        self.0.items == other.0.items && self.0.tuple == other.0.tuple
+        self.0.items == other.0.items && self.alike(other)
     }
 }
 

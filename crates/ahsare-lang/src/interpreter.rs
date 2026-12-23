@@ -631,11 +631,17 @@ impl AhsareInterpreter {
             }
             "json_decode" => {
                 check_arity(1)?;
+                if let Some(text) = crate::pybytes::as_text(&args[0]) {
+                    return Ok(Some(json_decode_value(&text?)?));
+                }
                 let src = extract_str_arg(&args[0], "json_decode")?;
                 Ok(Some(json_decode_value(src)?))
             }
             "json_decode_exact" => {
                 check_arity(1)?;
+                if let Some(text) = crate::pybytes::as_text(&args[0]) {
+                    return Ok(Some(crate::json_numbers::decode(&text?, true)?));
+                }
                 let src = extract_str_arg(&args[0], "json_decode_exact")?;
                 Ok(Some(crate::json_numbers::decode(src, true)?))
             }
@@ -891,6 +897,20 @@ pub(crate) fn append_in_place(left: &mut Value, right: &Value) -> bool {
         }
         // Python's `t += (3,)` makes a new tuple: another name of `t` keeps the old one.
         (Value::List(l), Value::List(r)) if l.is_tuple() || r.is_tuple() => false,
+        // `a.extend([65])` of a `bytearray`: numbers that are bytes.
+        (Value::List(l), Value::List(r))
+            if l.shape() == crate::list::Shape::ByteArray
+                && !r.shape().is_bytes()
+                && r.iter().all(|v| matches!(v, Value::Int(0..=255))) =>
+        {
+            l.items_mut().extend_from(r.items());
+            true
+        }
+        (Value::List(l), Value::List(r))
+            if !l.alike(r) || l.shape() == crate::list::Shape::Bytes =>
+        {
+            false
+        }
         (Value::List(l), Value::List(r))
             if l.len().saturating_add(r.len()) <= stdlib::MAX_BUILT_LEN =>
         {

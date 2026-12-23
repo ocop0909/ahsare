@@ -404,7 +404,7 @@ def __pl_path_read_text(p, encoding=None, errors=None):
     return __py_sys("read", [p, errors]).replace("\r\n", "\n")
 
 def __pl_path_read_bytes(p):
-    return __py_sys("read", [p])
+    return __py_sys("read_b", [p])
 
 def __pl_path_write_text(p, data, encoding=None, errors=None, newline=None):
     __py_sys("write", [p, data])
@@ -583,7 +583,7 @@ def __pl_subprocess_failed(args, code):
 def __pl_subprocess_run(args, capture_output=False, text=None, shell=False, cwd=None, env=None, input=None, timeout=None, check=False, stdout=None, stderr=None, stdin=None, encoding=None, errors=None, universal_newlines=None):
     if stdin == -3 and input is None:
         input = ""
-    r = __py_sys("run", [args, shell, cwd, env, input, timeout])
+    r = __py_sys("run", [args, shell, cwd, env, input, timeout, not text and not universal_newlines and encoding is None and errors is None])
     if r[0] is None:
         raise TimeoutError("Command '" + str(args) + "' timed out after " + str(timeout) + " seconds")
     out = r[1]
@@ -606,7 +606,7 @@ def __pl_subprocess_run(args, capture_output=False, text=None, shell=False, cwd=
     return __pl_subprocess_CompletedProcess(args, r[0], out, err)
 
 def __pl_subprocess_check_output(args, text=None, shell=False, cwd=None, env=None, input=None, timeout=None, stderr=None, encoding=None, universal_newlines=None):
-    r = __pl_subprocess_run(args, False, text, shell, cwd, env, input, timeout, True, -1, stderr)
+    r = __pl_subprocess_run(args, False, text or universal_newlines or encoding is not None, shell, cwd, env, input, timeout, True, -1, stderr)
     return r.stdout
 
 def __pl_subprocess_check_call(args, shell=False, cwd=None, env=None, timeout=None, stdout=None, stderr=None):
@@ -1183,7 +1183,10 @@ class __pl_hashlib_hash:
     def hexdigest(self):
         return __py_lib("digest", [self.name, self.data])
     def update(self, more):
-        self.data = self.data + more
+        if len(self.data) == 0:
+            self.data = more
+        else:
+            self.data = self.data + more
 
 class __pl_hashlib_filehash:
     def __init__(self, name, path):
@@ -1191,6 +1194,9 @@ class __pl_hashlib_filehash:
         self.path = path
     def hexdigest(self):
         return __py_sys("digest", [self.path, self.name])
+
+def __pl_hashlib_digest(h):
+    return __py_lib("b_fromhex", [h.hexdigest()])
 
 def __pl_hashlib_new(name, data=""):
     return __pl_hashlib_hash(name, data)

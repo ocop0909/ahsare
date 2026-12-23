@@ -4184,7 +4184,7 @@ static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
         *out = ahs_py_deepcopy(a0);
         return 1;
     }
-    if (ahs_op_is(op, "digest")) {
+    if (ahs_op_is(op, "digest") || ahs_op_is(op, "digest_text")) {
         *out = ahs_py_digest(a0, a1);
         return 1;
     }
@@ -4236,8 +4236,9 @@ static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
             ahs_fail("TypeError: `len` of bytes needs a text");
         return 1;
     }
-    if (ahs_op_is(op, "b64encode") || ahs_op_is(op, "b64url")) {
-        *out = ahs_py_b64(a0, ahs_op_is(op, "b64url"));
+    if (ahs_op_is(op, "b64encode") || ahs_op_is(op, "b64url") || ahs_op_is(op, "b64text") ||
+        ahs_op_is(op, "b64urltext")) {
+        *out = ahs_py_b64(a0, ahs_op_is(op, "b64url") || ahs_op_is(op, "b64urltext"));
         return 1;
     }
     if (ahs_op_is(op, "quote")) {

@@ -312,15 +312,23 @@ pub(crate) fn call_with_arity(
             Ok(Value::Str(crate::Text::from(out)))
         }
         OUT_FN => {
-            write(logs, text(&args[0], "sys.stdout.write")?);
+            match crate::pybytes::of(&args[0]) {
+                // What another program printed, passed on.
+                Some(data) => write(logs, &String::from_utf8_lossy(&data)),
+                None => write(logs, text(&args[0], "sys.stdout.write")?),
+            }
             Ok(Value::Unit)
         }
         ERR_FN => {
-            let line = text(&args[0], "sys.stderr.write")?;
+            let data = crate::pybytes::of(&args[0]);
+            let line = match &data {
+                Some(data) => &data[..],
+                None => text(&args[0], "sys.stderr.write")?.as_bytes(),
+            };
             #[cfg(not(target_arch = "wasm32"))]
             {
                 use std::io::Write;
-                let _ = std::io::stderr().write_all(line.as_bytes());
+                let _ = std::io::stderr().write_all(line);
             }
             let _ = line;
             Ok(Value::Unit)
@@ -374,11 +382,15 @@ pub(crate) fn call_with_arity(
         }
         APPEND_FN => {
             let path = text(&args[0], "write")?;
-            let added = text(&args[1], "write")?;
+            let data = crate::pybytes::of(&args[1]);
+            let added = match &data {
+                Some(data) => &data[..],
+                None => text(&args[1], "write")?.as_bytes(),
+            };
             crate::tools::files_allowed("write", path)?;
             #[cfg(not(target_arch = "wasm32"))]
             crate::tape::around(crate::tape::Ask::Change, "append", &args[..2], || {
-                crate::disk::append(std::path::Path::new(path), added.as_bytes())
+                crate::disk::append(std::path::Path::new(path), added)
                     .map(|()| Value::Unit)
                     .map_err(|e| err(format!("write failed for `{path}`: {e}")))
             })?;
@@ -720,6 +732,7 @@ fn python_shown(v: &Value, repr: bool, out: &mut String) {
         Value::Float(x) => out.push_str(&python_float(*x)),
         Value::Str(s) if repr => python_quote(s, out),
         Value::Str(s) => out.push_str(s),
+        Value::List(items) if items.shape().is_bytes() => crate::pybytes::show(items, out),
         Value::List(items) => {
             out.push(if items.is_tuple() { '(' } else { '[' });
             for (i, item) in items.iter().enumerate() {
@@ -1235,7 +1248,8 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 crate::value::as_big(a).expect("a whole number"),
                 crate::value::as_big(b).expect("a whole number"),
             );
-            Ok(x.bit_op(&y, sign.chars().next().unwrap_or('^')).into_value())
+            Ok(x.bit_op(&y, sign.chars().next().unwrap_or('^'))
+                .into_value())
         }
         (Value::Int(x), Value::Int(y)) => Ok(Value::Int(match sign {
             "|" => x | y,
@@ -1341,6 +1355,8 @@ pub(crate) fn kind_name(v: &Value) -> &str {
         Value::Bool(_) => "bool",
         Value::Unit => "NoneType",
         Value::List(l) if l.is_tuple() => "tuple",
+        Value::List(l) if l.shape() == crate::list::Shape::Bytes => "bytes",
+        Value::List(l) if l.shape() == crate::list::Shape::ByteArray => "bytearray",
         Value::List(_) => "list",
         Value::Map(m) => match m.kind() {
             Kind::Set => "set",

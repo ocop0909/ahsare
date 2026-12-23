@@ -108,6 +108,10 @@ fn to_json(v: &Value) -> Option<Json> {
         Value::Float(f) => json!({"f": f.to_bits().to_string()}),
         Value::Str(s) => json!(s.as_str()),
         Value::List(l) => {
+            if let Some(data) = crate::pybytes::of(v) {
+                let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+                return Some(json!({ "b": hex }));
+            }
             let items = l.iter().map(|x| to_json(&x)).collect::<Option<Vec<_>>>()?;
             if l.is_tuple() {
                 json!({ "t": items })
@@ -136,6 +140,13 @@ fn from_json(j: &Json) -> Option<Value> {
         Json::Object(o) => {
             if let Some(f) = o.get("f") {
                 Value::Float(f64::from_bits(f.as_str()?.parse().ok()?))
+            } else if let Some(b) = o.get("b") {
+                let digits = b.as_str()?.as_bytes();
+                let data = digits
+                    .chunks(2)
+                    .map(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok())
+                    .collect::<Option<Vec<u8>>>()?;
+                crate::pybytes::value(&data)
             } else if let Some(t) = o.get("t") {
                 let items = t.as_array()?.iter().map(from_json).collect::<Option<_>>()?;
                 Value::List(List::new(items).into_tuple(true))
@@ -420,7 +431,9 @@ pub(crate) fn around(
     let answer = ask();
     let took = begun.elapsed().as_secs_f64();
     let kept = match &answer {
-        Ok(v) if matches!(op, "read" | "file_read") && size_of(v) > LONG_TEXT => Ok(Answer::Again),
+        Ok(v) if matches!(op, "read" | "read_b" | "file_read") && size_of(v) > LONG_TEXT => {
+            Ok(Answer::Again)
+        }
         Ok(v) => Ok(Answer::Value(v.clone())),
         Err(LangError::RuntimeError(m)) => Err(m.clone()),
         // An error of another kind ends the run: nothing comes after it.
