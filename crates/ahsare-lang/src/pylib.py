@@ -920,6 +920,20 @@ def __pl_itertools_groupby(iterable, key=None):
         out.append(tuple([last, group]))
     return out
 
+def __pl_itertools_count(start=0, step=1):
+    n = start
+    while True:
+        yield n
+        n += step
+
+def __pl_itertools_cycle(iterable):
+    items = list(iterable)
+    if not items:
+        return
+    while True:
+        for x in items:
+            yield x
+
 def __pl_itertools_islice(iterable, start, stop=(), step=1):
     items = list(iterable)
     if stop == ():

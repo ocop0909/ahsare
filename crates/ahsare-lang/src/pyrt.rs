@@ -84,6 +84,10 @@ pub(crate) const RX_GROUP: &str = "__py_rx_g";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a << n`, `a >> n` on whole numbers.
 pub(crate) const SHL_FN: &str = "__py_shl";
+/// What a generator that never ends was asked for: taken by the generator (`pylib.rs`).
+pub(crate) const GENB_FN: &str = "__py_genb";
+/// Sets what the next generator that never ends is asked for.
+pub(crate) const SETGENB_FN: &str = "__py_setgenb";
 /// `a % b` with Python's sign (that of `b`) when `b` cannot be read twice.
 pub(crate) const MOD_FN: &str = "__py_mod";
 pub(crate) const SHR_FN: &str = "__py_shr";
@@ -95,6 +99,14 @@ pub(crate) fn needs_files(name: &str) -> bool {
 
 /// How the error starts that ends a run on the program's own wish. No `try` takes it.
 pub(crate) const EXIT_PREFIX: &str = "The program ended itself with status ";
+
+/// A generator that never ends, used where no number of values is asked of it.
+pub(crate) const ENDLESS_UNASKED: &str = "This generator never ends, and this use of it would take all its values: walk it with `for` and `break`, or take a part with `islice(g(), n)` or `next(g())`";
+
+thread_local! {
+    /// What the next generator that never ends is asked for; 0 for nothing.
+    static GEN_BUDGET: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
 
 thread_local! {
     /// Whether the last printed line is still open: written without its end.
@@ -158,10 +170,10 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
     Some(match name {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
-        ARGV_FN | NOW_FN | ORDER_FN => 0,
+        ARGV_FN | NOW_FN | ORDER_FN | GENB_FN => 0,
         APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN | SHR_FN | MARK_FN
         | WHY_FN | MOD_FN => 2,
-        SET_FN | TUPLE_FN | WHAT_FN => 1,
+        SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
         FMT_FN | PCT_FN => 2,
@@ -510,6 +522,16 @@ pub(crate) fn call_with_arity(
         RX_GROUP => crate::pyre::match_group(&args[0], &args[1]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         MOD_FN => python_mod(&args[0], &args[1]),
+        GENB_FN => GEN_BUDGET.with(|b| match b.replace(0) {
+            0 => Err(err(ENDLESS_UNASKED.to_string())),
+            n => Ok(Value::Int(n)),
+        }),
+        SETGENB_FN => {
+            if let Value::Int(n) = args[0] {
+                GEN_BUDGET.with(|b| b.set(n.max(1)));
+            }
+            Ok(Value::Unit)
+        }
         SHL_FN | SHR_FN => match (&args[0], &args[1]) {
             (Value::Int(a), Value::Int(n)) if (0..64).contains(n) => {
                 Ok(Value::Int(if name == SHL_FN {
