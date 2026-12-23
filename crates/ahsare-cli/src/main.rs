@@ -1,5 +1,6 @@
 mod bench;
 mod commands;
+mod hand_over;
 mod pkg;
 mod publish;
 mod repl;

@@ -349,6 +349,7 @@ pub(crate) fn call_with_arity(
             {
                 use std::io::Write;
                 let _ = std::io::stderr().write_all(line);
+                crate::disk::said();
             }
             let _ = line;
             Ok(Value::Unit)

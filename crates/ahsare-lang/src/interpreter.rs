@@ -350,6 +350,7 @@ impl AhsareInterpreter {
         self.install_program(program);
         let code = self.code.clone();
         let mut stack = self.begin();
+        crate::run::began();
         let res = self.start_in(&code, &mut stack);
         self.stack = stack;
         res

@@ -258,7 +258,7 @@ function  proved  count_positive: for every List[Int] xs
 - `no call tried gives another result` usually means the change makes the same function. Leave it.
 - ``but no input meets the `requires` lines together`` under a proved function means its `requires` lines contradict each other and the proof is about no call at all.
 
-`ahsare skill` prints this working order with reference tables; `ahsare skill --install <dir>` writes it as a skill folder.
+`ahsare skill language` prints this working order with reference tables; `ahsare skill --install <dir>` writes it as a skill folder.
 
 ## 4. Engines
 

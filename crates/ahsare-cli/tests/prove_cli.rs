@@ -213,6 +213,9 @@ fn the_skill_folder_is_printed_and_installed() {
     let bench = Bench::new("skill");
     let page = text(&bench.run(&["skill"]).stdout);
     assert!(page.starts_with("---\nname: ahsare\n"), "{page}");
+    // It is read in every session: what it costs is part of what the language costs.
+    assert!(page.len() < 1500, "{} bytes", page.len());
+    assert!(text(&bench.run(&["skill", "language"]).stdout).contains("# Writing and proving"));
     assert!(text(&bench.run(&["skill", "proving"]).stdout).contains("# Getting a line proved"));
     assert!(text(&bench.run(&["skill", "errors"]).stdout).contains("# Errors and what to write"));
     let out = bench.run(&["skill", "--install", "skills"]);

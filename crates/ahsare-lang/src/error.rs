@@ -161,6 +161,13 @@ impl LangError {
 }
 
 impl LangError {
+    /// What went wrong, on one line and without the place or the help.
+    pub fn told(&self) -> String {
+        let text = self.format_diagnostic("", "");
+        let first = text.lines().next().unwrap_or("");
+        first.strip_prefix("error: ").unwrap_or(first).to_string()
+    }
+
     /// Formats this error as a rustc/Gleam-style source-mapped diagnostic.
     pub fn format_diagnostic(&self, filename: &str, source: &str) -> String {
         match self {
