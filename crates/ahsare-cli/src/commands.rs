@@ -49,6 +49,7 @@ pub fn print_help() {
     println!("  ahsare plan [--commands] [--json] <file | -c \"..\" | - | py ..>\n                                           Run a program without touching a file: shows what it\n                                           would create, change and remove, line by line");
     println!("  ahsare apply [N]                         Carry out the last plan (or plan N), if the files are still as they were");
     println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
+    println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");
     println!("  ahsare atomic <file | -c \"..\" | - | py ..>\n                                           Run a program; if it fails, its changes to files are taken back");
     println!("  ahsare history [N | clear]               The runs that changed files, newest first (AHSARE_UNDO=0: keep none)");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
@@ -717,9 +718,14 @@ pub(crate) fn report_run(
         return Err(CliError::Diagnostic(text));
     }
     let note = crate::way_back::finish(run.exit_status.unwrap_or(0) != 0);
-    // A plain program that ends itself with a status said what it wanted to say.
-    if let Some(note) = note.filter(|n| n.starts_with("atomic")) {
-        eprintln!("{note}");
+    // A plain program that ends itself with a status said what it wanted to say; that it can
+    // be gone on with it does not know.
+    if let Some(note) = note {
+        if note.starts_with("atomic") {
+            eprintln!("{note}");
+        } else if let Some(line) = note.lines().find(|l| l.contains("= resume:")) {
+            eprintln!("{}", line.trim());
+        }
     }
     // `sys.exit(n)`: what was printed is out; the process ends with the status asked for.
     if let Some(status) = run.exit_status {

@@ -635,6 +635,7 @@ pub fn eval_neg(val: Value) -> Result<Value, LangError> {
             .map(Value::Int)
             .ok_or_else(|| LangError::RuntimeError("Integer overflow on negation".into())),
         Value::Float(f) => Ok(Value::Float(-f)),
+        Value::Bool(b) if crate::dict::python_rules_running() => Ok(Value::Int(-i64::from(b))),
         Value::Qty { raw, dim, label } => Ok(Value::Qty {
             raw: -raw,
             dim,
@@ -673,6 +674,17 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             other => other,
         };
         return Ok(Value::Secret(Box::new(eval_arith(op, l, r)?)));
+    }
+
+    // To Python a Bool is the number 0 or 1: `hits += x == y`, `"-" * (n > 1)`.
+    if (matches!(left, Value::Bool(_)) || matches!(right, Value::Bool(_)))
+        && crate::dict::python_rules_running()
+    {
+        let number = |v: Value| match v {
+            Value::Bool(b) => Value::Int(i64::from(b)),
+            other => other,
+        };
+        return eval_arith(op, number(left), number(right));
     }
 
     if let Some(result) = crate::stdlib::sequence_arith(op, &left, &right) {

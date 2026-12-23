@@ -286,24 +286,29 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             if program_args().is_none() {
                 return Err(no_input(what));
             }
-            read_stdin(mode, what)
+            crate::pysys::told("stdin", &args[..1], || read_stdin(mode, what))
         }
         EXISTS_FN => {
             let path = text(&args[0], "os.path.exists")?;
             crate::tools::files_allowed("os.path.exists", path)?;
             #[cfg(not(target_arch = "wasm32"))]
-            let there = crate::disk::is_dir(std::path::Path::new(path)).is_some();
+            return crate::tape::around(crate::tape::Ask::Look, "exists", &args[..1], || {
+                let there = crate::disk::is_dir(std::path::Path::new(path)).is_some();
+                Ok(Value::Bool(there))
+            });
             #[cfg(target_arch = "wasm32")]
-            let there = false;
-            Ok(Value::Bool(there))
+            Ok(Value::Bool(false))
         }
         APPEND_FN => {
             let path = text(&args[0], "write")?;
             let added = text(&args[1], "write")?;
             crate::tools::files_allowed("write", path)?;
             #[cfg(not(target_arch = "wasm32"))]
-            crate::disk::append(std::path::Path::new(path), added.as_bytes())
-                .map_err(|e| err(format!("write failed for `{path}`: {e}")))?;
+            crate::tape::around(crate::tape::Ask::Change, "append", &args[..2], || {
+                crate::disk::append(std::path::Path::new(path), added.as_bytes())
+                    .map(|()| Value::Unit)
+                    .map_err(|e| err(format!("write failed for `{path}`: {e}")))
+            })?;
             let _ = added;
             Ok(Value::Unit)
         }
@@ -447,7 +452,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             crate::dict::set_insertion_order(true);
             Ok(Value::Unit)
         }
-        NOW_FN => {
+        NOW_FN => crate::pysys::told("now", &[], || {
             #[cfg(not(target_arch = "wasm32"))]
             let seconds = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -456,7 +461,7 @@ pub(crate) fn call(name: &str, args: &[Value], logs: &mut Vec<String>) -> Result
             #[cfg(target_arch = "wasm32")]
             let seconds = 0.0;
             Ok(Value::Float(seconds))
-        }
+        }),
         _ => Err(LangError::UnknownSymbol(name.to_string())),
     }
 }

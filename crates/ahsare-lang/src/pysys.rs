@@ -100,7 +100,55 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, LangError> {
     #[cfg(target_arch = "wasm32")]
     return Err(err(format!("`{op}`: the browser has no files or programs")));
     #[cfg(not(target_arch = "wasm32"))]
-    outside::call(op, &args)
+    {
+        use crate::tape::Ask;
+        let kind = match op {
+            "listdir" | "split_dir" | "exists" | "isfile" | "isdir" | "islink" | "stat"
+            | "read" | "digest" => Ask::Look,
+            "run" => Ask::Command,
+            "chdir" => Ask::Stand,
+            "mark" | "release" | "rollback" | "mkdtemp" | "mkstemp" => {
+                crate::tape::stop();
+                return outside::call(op, &args);
+            }
+            // Told anew each time: another answer shows in what the program asks next.
+            "getcwd" | "abspath" | "realpath" | "home" | "environ" | "which" | "tempdir" => {
+                return outside::call(op, &args)
+            }
+            _ => Ask::Change,
+        };
+        crate::tape::around(kind, op, &args, || outside::call(op, &args))
+    }
+}
+
+/// Does a change of the disk that was given back once more (`tape.rs`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn again(op: &str, args: &[Value]) -> Result<Value, LangError> {
+    let (path, bytes) = (text(args, 0, op)?, || text(args, 1, op));
+    let io = |r: std::io::Result<()>| r.map(|()| Value::Unit).map_err(|e| err(e.to_string()));
+    match op {
+        "append" => io(crate::disk::append(
+            std::path::Path::new(path),
+            bytes()?.as_bytes(),
+        )),
+        "file_write" => io(crate::disk::write(
+            std::path::Path::new(path),
+            bytes()?.as_bytes(),
+        )),
+        _ => outside::call(op, args),
+    }
+}
+
+/// [`crate::tape::around`] for what the clock and the keyboard say.
+pub(crate) fn told(
+    op: &str,
+    args: &[Value],
+    ask: impl FnOnce() -> Result<Value, LangError>,
+) -> Result<Value, LangError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::tape::around(crate::tape::Ask::Told, op, args, ask);
+    #[cfg(target_arch = "wasm32")]
+    ask()
 }
 
 fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
@@ -360,16 +408,18 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
         "cpus" => Ok(Value::Int(
             std::thread::available_parallelism().map_or(1, |n| n.get() as i64),
         )),
-        "now_us" => Ok(Value::Int(now_us())),
+        "now_us" => told(op, args, || Ok(Value::Int(now_us()))),
         "local_offset" => Ok(Value::Int(local_offset(int(args, 0, "datetime")?))),
         "sleep" => {
             let seconds = float(args, 0, "time.sleep")?;
             if seconds.is_nan() || seconds < 0.0 {
                 return Err(err("ValueError: sleep length must be non-negative"));
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            std::thread::sleep(std::time::Duration::from_secs_f64(seconds.min(1e9)));
-            Ok(Value::Unit)
+            told(op, args, || {
+                #[cfg(not(target_arch = "wasm32"))]
+                std::thread::sleep(std::time::Duration::from_secs_f64(seconds.min(1e9)));
+                Ok(Value::Unit)
+            })
         }
         "isabs" => {
             let p = text(args, 0, "os.path.isabs")?;
@@ -992,7 +1042,12 @@ fn fresh_seed() -> u64 {
     let run = u64::from(std::process::id());
     #[cfg(target_arch = "wasm32")]
     let run = 1u64;
-    (now_us() as u64) ^ run.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    let seed = (now_us() as u64) ^ run.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    // A run that is resumed draws the numbers of the run before.
+    match told("seed", &[], || Ok(Value::Int(seed as i64))) {
+        Ok(Value::Int(n)) => n as u64,
+        _ => seed,
+    }
 }
 
 fn random(op: &str, args: &[Value]) -> Result<Value, LangError> {

@@ -59,6 +59,8 @@ mod run;
 mod scopes;
 pub mod stack;
 mod stdlib;
+#[cfg(not(target_arch = "wasm32"))]
+mod tape;
 mod text;
 mod tools;
 mod tracer;

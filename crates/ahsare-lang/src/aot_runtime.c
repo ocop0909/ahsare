@@ -3358,6 +3358,7 @@ AHS_FN AV *ahs_place_field(AV *slot, const char *field) {
 
 static size_t ahs_resolve_index(AV i, size_t len, const char *what) {
     int64_t real;
+    if (i.tag == AT_BOOL && ahs_py_order) i = ahs_int(i.u.b);
     if (i.tag != AT_INT) ahs_fail("List index must be an integer, found %s", ahs_type_name(i));
     real = i.u.i < 0 ? (int64_t)len + i.u.i : i.u.i;
     if (real < 0 || real >= (int64_t)len)
@@ -3575,6 +3576,12 @@ static AV ahs_py_set_minus(AV a, AV b);
 
 AHS_FN AV ahs_arith(char op, AV a, AV b) {
     int64_t r;
+    if (ahs_py_order && (a.tag == AT_BOOL || b.tag == AT_BOOL)) {
+        /* To Python a Bool is the number 0 or 1. */
+        if (a.tag == AT_BOOL) a = ahs_int(a.u.b);
+        if (b.tag == AT_BOOL) b = ahs_int(b.u.b);
+        return ahs_arith(op, a, b);
+    }
     if (op == '-' && AHS_IS_SET(a) && AHS_IS_SET(b)) return ahs_py_set_minus(a, b);
     if (op == '+' && a.tag == AT_LIST && b.tag == AT_LIST && a.u.l->tuple != b.u.l->tuple)
         ahs_fail("TypeError: can only concatenate %s (not \"%s\") to %s", ahs_kind_name(a),
@@ -3660,6 +3667,7 @@ AHS_FN AV ahs_neg(AV v) {
         return ahs_int(-v.u.i);
     }
     if (v.tag == AT_FLOAT) return ahs_float(-v.u.f);
+    if (v.tag == AT_BOOL && ahs_py_order) return ahs_int(-(int64_t)v.u.b);
     if (v.tag == AT_QTY) return ahs_qty(-v.u.q->raw, v.u.q->dim, v.u.q->label);
     ahs_fail("Cannot negate value %s", ahs_type_name(v));
 }
@@ -3949,6 +3957,8 @@ AHS_FN AV ahs_f_float(AV v) {
         free(buf);
         return ahs_float(f);
     }
+    case AT_BOOL:
+        return ahs_float(v.u.b ? 1.0 : 0.0);
     default:
         ahs_fail("Cannot convert a %s value to Float", ahs_type_name(v));
     }
