@@ -125,3 +125,16 @@ fn the_least_of_nothing_is_a_value_error() {
         ]
     );
 }
+
+#[test]
+fn another_name_for_counter_and_what_sys_and_stat_say() {
+    let src = "import collections, stat, sys\nC = collections.Counter\nprint(C('aab'), C(x for x in 'zz')['z'])\nprint(stat.filemode(0o100644), stat.filemode(0o41777), stat.filemode(0o120777), stat.filemode(0o104711))\nprint(sys.version_info >= (3, 8), sys.version_info[0], sys.byteorder)\n";
+    assert_eq!(
+        python(src),
+        [
+            "Counter({'a': 2, 'b': 1}) 2",
+            "-rw-r--r-- drwxrwxrwt lrwxrwxrwx -rws--x--x",
+            "True 3 little",
+        ]
+    );
+}

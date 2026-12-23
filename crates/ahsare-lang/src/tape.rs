@@ -75,6 +75,8 @@ struct Tape {
     note: Option<String>,
     /// Commands of the run before that are past the point where it went on.
     left: Vec<String>,
+    /// The mended program is another one before its first command: it was stopped.
+    refused: Option<String>,
 }
 
 static TAPE: Mutex<Option<Tape>> = Mutex::new(None);
@@ -371,6 +373,33 @@ fn still_true(e: &Entry, args: &[Value], ended: f64) -> bool {
     }
 }
 
+/// The mended program looks at something the run before did not look at. What it would have
+/// seen then, if that can be told: the look comes in between, and the run before is given
+/// back from the same place on (docs/DESIGN_V99.md).
+fn looked_then(t: &Tape, op: &str, args: &[Value]) -> Option<bool> {
+    let only_there = op == "exists";
+    let (steps, at) = match t.given.checked_sub(1) {
+        Some(k) => (t.entries[k].steps, t.entries[k].at),
+        None => (0, t.entries.first().map_or(0.0, |e| e.at - e.took)),
+    };
+    let paths = named(args);
+    if paths.is_empty() || op.starts_with("listdir") || op.starts_with("split_dir") {
+        return None;
+    }
+    let mut then = true;
+    for p in &paths {
+        match crate::disk::since(p, steps) {
+            // As it is now, if nobody else changed it either.
+            crate::disk::Since::Nothing if as_it_was(p, p.exists(), at) => {
+                then = then && p.exists();
+            }
+            crate::disk::Since::Was(there) if only_there => then = then && there,
+            _ => return None,
+        }
+    }
+    Some(then)
+}
+
 /// Asks the world by `ask`, or gives the answer the run before got.
 pub(crate) fn around(
     kind: Ask,
@@ -400,6 +429,26 @@ pub(crate) fn around(
             return Next::Ask;
         };
         if e.hash != hash || e.ask != kind || !still_true(e, args, ended) {
+            if kind == Ask::Look && e.hash != hash {
+                if let Some(then) = looked_then(t, op, args) {
+                    return if op == "exists" {
+                        Next::Given(Ok(Value::Bool(then)))
+                    } else {
+                        Next::Again
+                    };
+                }
+            }
+            let is_command = |e: &Entry| e.ask == Ask::Command;
+            if !t.entries[..t.given].iter().any(is_command) {
+                if let Some(first) = t.entries[t.given..].iter().find(|e| is_command(e)) {
+                    // Going on would do again what the run before has done.
+                    t.refused = Some(first.text.clone());
+                    return Next::Given(Err(LangError::RuntimeError(format!(
+                        "{}1",
+                        crate::pyrt::EXIT_PREFIX
+                    ))));
+                }
+            }
             go_on(t);
             return Next::Ask;
         }
@@ -539,6 +588,12 @@ fn go_on(t: &mut Tape) {
 pub(crate) fn settled(failed: bool) -> Option<String> {
     with(|slot| {
         let t = slot.as_mut()?;
+        if let Some(first) = &t.refused {
+            return Some(format!(
+                "resume: stopped, and nothing was changed: the program does something else before `{first}`, or a file it read there was changed, so that would run a second time. \
+                 Put the lines up to it back as they were, or run the program without `resume` to do everything again"
+            ));
+        }
         if t.back.is_some() {
             if failed {
                 // It stopped before it came to anything new: all of the run before is still

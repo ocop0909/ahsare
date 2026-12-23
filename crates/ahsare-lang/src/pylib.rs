@@ -585,6 +585,41 @@ fn without_collections(tokens: &[Token]) -> Option<Vec<Token>> {
         out.push(tokens[i].clone());
         i += 1;
     }
+    // `C = collections.Counter`: every `C(..)` is that kind, when the name is nothing else.
+    let mut at = 0;
+    while at + 3 < out.len() {
+        let other = ident(out.get(at)).map(str::to_string);
+        let kind = ident(out.get(at + 2)).filter(|k| KINDS.contains(k));
+        if let (Some(other), Some(_), true) = (
+            other,
+            kind,
+            starts_line(&out, at)
+                && is(out.get(at + 1), &TokenKind::Eq)
+                && is(out.get(at + 3), &TokenKind::Newline),
+        ) {
+            let calls = (0..out.len()).all(|k| {
+                k == at
+                    || ident(out.get(k)) != Some(other.as_str())
+                    || is(out.get(k + 1), &TokenKind::LParen)
+                        && !matches!(
+                            out.get(k.wrapping_sub(1)).map(|t| &t.kind),
+                            Some(TokenKind::Dot | TokenKind::Kw(Keyword::Fn))
+                        )
+                        && !matches!(ident(out.get(k.wrapping_sub(1))), Some("def" | "class"))
+            });
+            if calls {
+                let kind = out[at + 2].kind.clone();
+                for t in &mut out {
+                    if matches!(&t.kind, TokenKind::Ident(w) if *w == other) {
+                        t.kind = kind.clone();
+                    }
+                }
+                let line = out[at].line;
+                out.splice(at..at + 3, [name("pass", line)]);
+            }
+        }
+        at += 1;
+    }
     Some(out)
 }
 
