@@ -295,6 +295,61 @@ fn fixed_places(x: f64, places: usize) -> String {
 }
 
 /// `fmt(value, format)` and `"{value:format}"`.
+/// `{n:05}` and `{n:8}` of a whole number (the spec as `parse_format` reads it: a `0` for
+/// zeros, then the width), written in one step; `None` for any other spec.
+pub(crate) fn whole_in_width(n: i64, spec: &str) -> Option<crate::Text> {
+    let b = spec.as_bytes();
+    let b = b.strip_suffix(b"d").unwrap_or(b);
+    let (zero, digits) = match b {
+        [b'0', rest @ ..] if !rest.is_empty() && rest.len() <= 3 => (true, rest),
+        [b'1'..=b'9', ..] if b.len() <= 3 => (false, b),
+        _ => return None,
+    };
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let width = digits.iter().fold(0usize, |w, d| w * 10 + usize::from(d - b'0'));
+    let mut buf = [0u8; 20];
+    let mut m = n.unsigned_abs();
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (m % 10) as u8;
+        m /= 10;
+        if m == 0 {
+            break;
+        }
+    }
+    let body = &buf[at..];
+    let len = body.len() + usize::from(n < 0);
+    let pad = width.saturating_sub(len);
+    // On the stack when it is short (a short text is kept inside the value), else on the heap.
+    let mut small = [0u8; 64];
+    let mut big = Vec::new();
+    let out: &mut [u8] = if len + pad <= small.len() {
+        &mut small[..len + pad]
+    } else {
+        big.resize(len + pad, 0);
+        &mut big[..]
+    };
+    let (sign_at, fill) = if zero { (0, b'0') } else { (pad, b' ') };
+    let mut k = 0;
+    if zero && n < 0 {
+        out[0] = b'-';
+        k = 1;
+    }
+    for _ in 0..pad {
+        out[k] = fill;
+        k += 1;
+    }
+    if !zero && n < 0 {
+        out[sign_at] = b'-';
+        k += 1;
+    }
+    out[k..].copy_from_slice(body);
+    std::str::from_utf8(out).ok().map(crate::Text::from)
+}
+
 pub(crate) fn format_value(value: &Value, spec: &str) -> Result<String, LangError> {
     let parsed = parse_format(spec).map_err(err)?;
     let numeric = matches!(value, Value::Int(_) | Value::Float(_));
