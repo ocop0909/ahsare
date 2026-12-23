@@ -1,10 +1,18 @@
 ---
 name: ahsare
-description: Run Python scripts with the `ahsare` binary, undo what a script did to files, or write and prove programs in Ahsare's own language (.ahs files).
+description: See what data files, logs and folders hold in one call before writing a script (`ahsare look`), run Python scripts with the `ahsare` binary, undo what a script did to files, or write and prove programs in Ahsare's own language (.ahs files).
 license: Apache-2.0
 ---
 
 # Ahsare
+
+Before a script that works on files, one call instead of `ls`, `head` and test scripts:
+
+```text
+ahsare look TASK.md data/ app.log
+```
+
+It prints short files whole, and of every table, JSON file and log each column or key with its kinds, ranges and counts, and the odd rows with their places. It has read every row: do not look at the data a second time.
 
 Write plain Python and run it with `ahsare` where you would use `python3`:
 

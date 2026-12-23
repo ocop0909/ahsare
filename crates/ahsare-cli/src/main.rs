@@ -1,6 +1,7 @@
 mod bench;
 mod commands;
 mod hand_over;
+mod look;
 mod pkg;
 mod publish;
 mod repl;
@@ -311,6 +312,7 @@ fn cli_main() {
         }
         "guard" => way_back::cmd_guard(&args[2..]),
         "slim" => slim::cmd_slim(&args[2..]),
+        "look" => look::cmd_look(&args[2..]),
         "do" => way_back::cmd_do(&args[2..]),
         "undo" => way_back::cmd_undo(&args[2..], false),
         "redo" => way_back::cmd_undo(&args[2..], true),
