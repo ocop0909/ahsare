@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V92.md: an Int and a Float compare exactly, also past 2^53, in the
+//! Tests for docs/DESIGN_V94.md: an Int and a Float compare exactly, also past 2^53, in the
 //! interpreter, in machine code made while it runs and in `in` / `.index` / `.count`.
 
 fn python(src: &str) -> String {
