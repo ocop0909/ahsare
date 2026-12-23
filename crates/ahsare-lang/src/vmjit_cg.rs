@@ -2082,7 +2082,10 @@ impl<'a> Cg<'a> {
         for (t, v) in [(ta, a), (tb, b)] {
             if t == Ty::I {
                 let shifted = self.b.ins().iadd_imm(v, 1 << 53);
-                let far = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, shifted, 1 << 54);
+                let far = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedGreaterThan, shifted, 1 << 54);
                 self.guard(far);
             }
         }

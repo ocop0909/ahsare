@@ -50,6 +50,7 @@ pub fn print_help() {
     println!("  ahsare apply [N]                         Carry out the last plan (or plan N), if the files are still as they were");
     println!("  ahsare do [--in DIR] <command>...          Run any command (rm, git, npm) so that `ahsare undo` takes back what it did to the project's files");
     println!("  ahsare guard claude [--user] [--off]      Make every command and edit of Claude Code in this project one that `ahsare undo` takes back");
+    println!("  ahsare slim [FILE] [--write]              Move the long notes of CLAUDE.md or AGENTS.md to files the agent opens when it needs them, one line of each left behind");
     println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
     println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");
     println!("  ahsare why [--of <text>] [--all] [--commands] <file | -c \"..\" | - | py ..>\n                                           Where the last line of output (or the one that holds the text), or the\n                                           error, came from: the lines and values that led to it; touches no file");
@@ -213,7 +214,7 @@ fn format_opt_metric(val: Option<f64>) -> String {
 pub fn cmd_check(file_path: &str) -> Result<()> {
     let bundle = load_program(file_path)?;
     let source = bundle.source.as_str();
-    let interp = AhsareInterpreter::from_source(source).map_err(|e| {
+    let interp = AhsareInterpreter::check_only(source).map_err(|e| {
         // A broken contract line is the one checker error whose message does not carry its
         // line; every other diagnostic of this command stays as it was.
         let line = match &e {
@@ -225,7 +226,6 @@ pub fn cmd_check(file_path: &str) -> Result<()> {
         if plain_errors() {
             return CliError::Diagnostic(bundle.format_diagnostic_at(&e, line));
         }
-        // The script's own statements have run: an error of theirs knows its line and values.
         let line = line.or_else(ahsare_lang::last_error_line);
         let mut text = bundle.format_repair(&e, line, ahsare_lang::last_fault().as_ref());
         for (line, message, help) in ahsare_lang::warnings(source) {

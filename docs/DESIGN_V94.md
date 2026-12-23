@@ -5,7 +5,7 @@
 > - Yorumlayıcıda, çalışırken üretilen makine kodunda (JIT), `ahsare build` ile derlenen programda, `in`, `.index`, `.count`, liste eşitliği ve sıralamada aynı kural.
 > - 2^53'ten küçük sayılarda hiçbir şey değişmedi; bu sayılarda karşılaştırma eskisi kadar hızlı.
 
-Not released yet: in `main` after 0.4.0-alpha.11.
+First released in 0.4.0-alpha.12.
 
 ## Why
 
