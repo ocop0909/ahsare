@@ -6239,6 +6239,18 @@ AHS_FN AV ahs_f_whole(AV v, int mode) {
     const char *name = mode == 0 ? "round" : mode == 1 ? "floor" : "ceil";
     double whole;
     if (v.tag == AT_INT) return v;
+    if (mode == 0 && ahs_py_order) {
+        /* Python's `round(x)`: a half goes to the even neighbour (stdlib.rs `python_round`) */
+        if (v.tag == AT_BOOL) return ahs_int(v.u.b ? 1 : 0);
+        if (v.tag != AT_FLOAT)
+            ahs_fail("TypeError: type %s doesn't define __round__ method", ahs_kind_name(v));
+        if (isnan(v.u.f)) ahs_fail("ValueError: cannot convert float NaN to integer");
+        if (isinf(v.u.f)) ahs_fail("OverflowError: cannot convert float infinity to integer");
+        whole = nearbyint(v.u.f);
+        if (whole < -9223372036854775808.0 || whole >= 9223372036854775807.0)
+            ahs_fail("`round` result does not fit in Int");
+        return ahs_int((int64_t)whole);
+    }
     if (v.tag != AT_FLOAT) ahs_fail("`%s` expects a number, found %s", name, ahs_type_name(v));
     whole = mode == 0 ? round(v.u.f) : mode == 1 ? floor(v.u.f) : ceil(v.u.f);
     if (!isfinite(whole) || whole < -9223372036854775808.0 || whole >= 9223372036854775808.0)
@@ -6248,10 +6260,102 @@ AHS_FN AV ahs_f_whole(AV v, int mode) {
 
 /* `round(x, places)`: scale, round half away from zero, unscale; the same exact IEEE steps
  * as the interpreter. */
+/* `x` rounded at the `p`-th decimal place (before the point when `p` is below 0), by its
+   exact value, a half to even (stdlib.rs `round_float_places`). */
+static double ahs_py_round_float(double x, int64_t p) {
+    double a = fabs(x), v;
+    FB b;
+    if (!isfinite(x) || x == 0.0) return x;
+    fb_init(&b);
+    if (p >= 0) {
+        if (p > 1100) return x;
+        py_fmt_fixed(&b, a, (size_t)p);
+        v = strtod(b.p, NULL);
+        fb_free(&b);
+        return copysign(v, x);
+    } else {
+        size_t m = (size_t)(-(p + 1)) + 1, k, i, hn;
+        int more = a != trunc(a), up, cmp = 0;
+        char *head;
+        if (m > 400) return copysign(0.0, x);
+        py_fmt_fixed(&b, trunc(a), 0);
+        k = b.len;
+        head = (char *)malloc(k + m + 3);
+        if (!head) ahs_fail("out of memory");
+        /* the digits kept, and the part cut off against one half of the place kept */
+        if (k > m) {
+            hn = k - m;
+            memcpy(head + 1, b.p, hn);
+            for (i = 0; i < m && !cmp; i++) {
+                char h = i == 0 ? '5' : '0', t = b.p[hn + i];
+                cmp = t > h ? 1 : t < h ? -1 : 0;
+            }
+        } else {
+            hn = 1;
+            head[1] = '0';
+            for (i = 0; i < m && !cmp; i++) {
+                char h = i == 0 ? '5' : '0', t = i + k < m ? '0' : b.p[i + k - m];
+                cmp = t > h ? 1 : t < h ? -1 : 0;
+            }
+        }
+        fb_free(&b);
+        up = cmp > 0 || (cmp == 0 && (more || ((head[hn] - '0') & 1)));
+        head[0] = '0';
+        if (up) {
+            for (i = hn; i > 0; i--) {
+                if (head[i] == '9') {
+                    head[i] = '0';
+                } else {
+                    head[i]++;
+                    break;
+                }
+            }
+            if (i == 0) head[0] = '1';
+        }
+        for (i = 0; i < m; i++) head[hn + 1 + i] = '0';
+        head[hn + 1 + m] = '\0';
+        v = strtod(head, NULL);
+        free(head);
+        return copysign(v, x);
+    }
+}
+
 AHS_FN AV ahs_f_round_places(AV x, AV places) {
     static const double pow10[16] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
                                      1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
     volatile double scaled;
+    if (ahs_py_order) {
+        /* Python's `round(x, n)` (stdlib.rs `python_round`) */
+        int64_t p, n;
+        if (places.tag == AT_UNIT) return ahs_f_whole(x, 0);
+        if (places.tag == AT_INT) p = places.u.i;
+        else if (places.tag == AT_BOOL) p = places.u.b ? 1 : 0;
+        else ahs_fail("TypeError: '%s' object cannot be interpreted as an integer", ahs_kind_name(places));
+        if (x.tag == AT_FLOAT) return ahs_float(ahs_py_round_float(x.u.f, p));
+        if (x.tag != AT_INT && x.tag != AT_BOOL)
+            ahs_fail("TypeError: type %s doesn't define __round__ method", ahs_kind_name(x));
+        n = x.tag == AT_INT ? x.u.i : (x.u.b ? 1 : 0);
+        if (p >= 0) return ahs_int(n);
+        if (p < -19) return ahs_int(0);
+        if (p == -19) {
+            /* the nearest multiple of 10^19 is 0, or out of reach of an Int */
+            if (n > 5000000000000000000LL || n < -5000000000000000000LL) ahs_fail("Integer overflow");
+            return ahs_int(0);
+        }
+        {
+            int64_t unit = 1, q, r, whole, k;
+            for (k = 0; k < -p; k++) unit *= 10;
+            q = n / unit;
+            r = n % unit;
+            if (r < 0) {
+                r += unit;
+                q -= 1;
+            }
+            if (2 * r > unit || (2 * r == unit && (q % 2 != 0))) q += 1;
+            if (__builtin_mul_overflow(q, unit, &whole)) ahs_fail("Integer overflow");
+            return ahs_int(whole);
+        }
+    }
     if (places.tag != AT_INT || places.u.i < 0 || places.u.i > 15)
         ahs_fail("`round` places must be an Int from 0 to 15");
     if (x.tag == AT_INT) return x;
