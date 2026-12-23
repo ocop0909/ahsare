@@ -1089,6 +1089,25 @@ fn fresh_seed() -> u64 {
     }
 }
 
+/// `random.random()` (`__py_random`).
+pub(crate) fn random_unit() -> Result<Value, LangError> {
+    RANDOM.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let rng = slot.get_or_insert_with(|| Twister::from_int(fresh_seed()));
+        Ok(Value::Float(rng.unit()))
+    })
+}
+
+/// A draw from 0 to `n - 1` (`__py_below`), as `rnd_below` draws it.
+pub(crate) fn random_below(n: &Value) -> Result<Value, LangError> {
+    if n.contains_secret() {
+        return Err(LangError::SecretLeak(
+            "Cannot pass a secret value to a library function".into(),
+        ));
+    }
+    random("rnd_below", std::slice::from_ref(n))
+}
+
 fn random(op: &str, args: &[Value]) -> Result<Value, LangError> {
     RANDOM.with(|slot| {
         let mut slot = slot.borrow_mut();
