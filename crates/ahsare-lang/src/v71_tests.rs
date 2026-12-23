@@ -87,3 +87,11 @@ fn a_bool_is_a_number() {
         ["2 2 - 0 0.5 -1 2.5 yes"]
     );
 }
+
+#[test]
+fn a_tuple_key_needs_no_brackets() {
+    assert_eq!(
+        py("g = {}\ng[1, 2] = 'x'\ng[3, 'a'] = 'y'\ng[1, 2] += '!'\nprint(g[1, 2], g, (1, 2) in g)\ndel g[1, 2]\nprint(g)\n"),
+        ["x! {(1, 2): 'x!', (3, 'a'): 'y'} True", "{(3, 'a'): 'y'}"]
+    );
+}

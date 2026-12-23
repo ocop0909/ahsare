@@ -627,6 +627,7 @@ pub(crate) fn take(args: &[Value], lines: usize) -> Value {
 }
 
 /// The program asked something outside itself (`tape.rs`): it stands with the statement.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn outside(text: &str) {
     if !on() {
         return;
