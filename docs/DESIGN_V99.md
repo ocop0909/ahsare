@@ -1,5 +1,7 @@
 # V99: a resumed run never pays twice
 
+First released in 0.4.0-alpha.13.
+
 In the third six-job experiment one of 54 runs was wrong. An agent fetched two files with a command that costs money, stopped to look at them, and wrote the rest of the program. The longer program began with `if not os.path.exists("users.json")`. The run before had not asked that, so `ahsare resume` held it for another program, took everything back and ran both commands a second time. Not running them again is the only thing `resume` is for.
 
 ## What changed

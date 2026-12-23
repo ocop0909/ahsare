@@ -1,5 +1,7 @@
 # V98: what Ahsare lacks does not cost a turn
 
+First released in 0.4.0-alpha.13.
+
 > **Türkçe özet**
 >
 > - V97'den sonra altı işlik deney tekrarlandı: "Python yaz, `ahsare` ile çalıştır" denen ajan Python'dan %12,5 pahalı (önce %56), kılavuzu okuyan ajan %51 pahalı.

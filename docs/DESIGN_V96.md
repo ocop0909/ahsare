@@ -10,7 +10,7 @@
 > - **Sessiz hata:** `nesne == 1` sınıfın `__eq__` yöntemine sormadan `False` diyordu.
 > - Bir sınıfın `__int__`, `__float__`, `__abs__`, `__round__`, `__pow__` yöntemleri ve `"%s" % nesne`; tekli `+x`.
 
-First released after 0.4.0-alpha.12.
+First released in 0.4.0-alpha.13.
 
 ## Why
 
