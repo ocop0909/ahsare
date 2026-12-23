@@ -247,7 +247,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     };
     parser
         .parse_program()
-        .map_err(|e| crate::hints::explain_parse_error(e, tokens))
+        .map_err(|e| crate::hints::explain_parse_error(e, tokens, python))
 }
 
 /// The declarations of `tokens` as written, with no pass run over them.
@@ -4315,6 +4315,25 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `+x`: a number as it is. Python refuses it on a text, and so does `0 + x`.
+    #[inline(never)]
+    fn parse_plus(&mut self, line: usize) -> Result<Expr, LangError> {
+        self.advance();
+        let base_depth = self.depth;
+        self.bump_depth()?;
+        let expr = self.parse_unary()?;
+        self.depth = base_depth;
+        if matches!(expr, Expr::IntLit(..) | Expr::FloatLit(..)) {
+            return Ok(expr);
+        }
+        Ok(Expr::Binary {
+            op: BinOp::Add,
+            left: Box::new(Expr::IntLit(0, line)),
+            right: Box::new(expr),
+            line,
+        })
+    }
+
     #[inline(never)]
     fn parse_tilde(&mut self, line: usize) -> Result<Expr, LangError> {
         self.advance();
@@ -4873,19 +4892,28 @@ impl<'a> Parser<'a> {
         }
         let asked = self.walrus.len();
         let else_expr = self.parse_cond_expr(true)?;
+        Ok(self.conditional([cond, then_expr, else_expr], [before, after, asked], line))
+    }
+
+    /// `then if cond else other`; `marks` count the names given before it, before `cond` and
+    /// before `other`.
+    #[inline(never)]
+    fn conditional(&mut self, parts: [Expr; 3], marks: [usize; 3], line: usize) -> Expr {
+        let [cond, then_expr, else_expr] = parts.map(Box::new);
+        let [before, after, asked] = marks;
         let whole = Expr::Cond {
-            cond: Box::new(cond),
-            then_expr: Box::new(then_expr),
-            else_expr: Box::new(else_expr),
+            cond,
+            then_expr,
+            else_expr,
             line,
         };
         if after == before && self.walrus.len() == asked {
-            return Ok(whole);
+            return whole;
         }
         // What the question gives stays in front of the whole.
         let second = self.walrus.split_off(asked);
         let first = self.walrus.drain(before..after).collect();
-        Ok(self.given_when(whole, first, second))
+        self.given_when(whole, first, second)
     }
 
     /// Parses `for names in iter [if cond]` after `item` (the caller saw `for`), and any
@@ -5047,6 +5075,23 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `left and right`, `left or right`, where `right` was read with the names given since
+    /// `before`. Built here to keep the functions that call themselves small on the stack.
+    #[inline(never)]
+    fn joined(&mut self, op: BinOp, left: Expr, right: Expr, before: usize, line: usize) -> Expr {
+        let whole = Expr::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+            line,
+        };
+        if self.walrus.len() == before {
+            return whole;
+        }
+        let given = self.walrus.split_off(before);
+        self.given_when(whole, given, Vec::new())
+    }
+
     fn parse_or(&mut self) -> Result<Expr, LangError> {
         let base_depth = self.depth;
         let mut left = self.parse_and()?;
@@ -5059,16 +5104,7 @@ impl<'a> Parser<'a> {
             self.advance();
             let before = self.walrus.len();
             let right = self.parse_and()?;
-            left = Expr::Binary {
-                op: BinOp::Or,
-                left: Box::new(left),
-                right: Box::new(right),
-                line,
-            };
-            if self.walrus.len() > before {
-                let given = self.walrus.split_off(before);
-                left = self.given_when(left, given, Vec::new());
-            }
+            left = self.joined(BinOp::Or, left, right, before, line);
         }
         self.depth = base_depth;
         Ok(left)
@@ -5086,16 +5122,7 @@ impl<'a> Parser<'a> {
             self.advance();
             let before = self.walrus.len();
             let right = self.parse_not()?;
-            left = Expr::Binary {
-                op: BinOp::And,
-                left: Box::new(left),
-                right: Box::new(right),
-                line,
-            };
-            if self.walrus.len() > before {
-                let given = self.walrus.split_off(before);
-                left = self.given_when(left, given, Vec::new());
-            }
+            left = self.joined(BinOp::And, left, right, before, line);
         }
         self.depth = base_depth;
         Ok(left)
@@ -5201,34 +5228,7 @@ impl<'a> Parser<'a> {
             let ordering =
                 self.python || matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
             if let (Some(middle), true) = (chain.take(), ordering) {
-                // `a < b < c` is `a < b and b < c`. The middle value is written once but
-                // read twice, so it must be a value that costs nothing to read again.
-                if !is_plain_value(&middle) {
-                    if self.python {
-                        if let Ok(whole) = chain_once(left, op, right, line) {
-                            left = whole;
-                            continue;
-                        }
-                    }
-                    return Err(LangError::ParseError {
-                        line,
-                        msg: "The middle of a chained comparison (`a < b < c`) is read twice: \
-                              store it in a variable first"
-                            .into(),
-                    });
-                }
-                left = Expr::Binary {
-                    op: BinOp::And,
-                    left: Box::new(left),
-                    right: Box::new(Expr::Binary {
-                        op,
-                        left: Box::new(middle),
-                        right: Box::new(right.clone()),
-                        line,
-                    }),
-                    line,
-                };
-                chain = Some(right);
+                (left, chain) = self.link(left, middle, op, right, line)?;
                 continue;
             }
             chain = ordering.then(|| right.clone());
@@ -5241,6 +5241,45 @@ impl<'a> Parser<'a> {
         }
         self.depth = base_depth;
         Ok(left)
+    }
+
+    /// `a < b < c` is `a < b and b < c`, where `left` is `a < b`: the whole, and the value a
+    /// further comparison goes on from. The middle value is written once but read twice, so
+    /// it must be one that costs nothing to read again, or is worked out once ([`chain_once`]).
+    #[inline(never)]
+    fn link(
+        &self,
+        left: Expr,
+        middle: Expr,
+        op: BinOp,
+        right: Expr,
+        line: usize,
+    ) -> Result<(Expr, Option<Expr>), LangError> {
+        if !is_plain_value(&middle) {
+            if self.python {
+                if let Ok(whole) = chain_once(left, op, right, line) {
+                    return Ok((whole, None));
+                }
+            }
+            return Err(LangError::ParseError {
+                line,
+                msg: "The middle of a chained comparison (`a < b < c`) is read twice: \
+                      store it in a variable first"
+                    .into(),
+            });
+        }
+        let whole = Expr::Binary {
+            op: BinOp::And,
+            left: Box::new(left),
+            right: Box::new(Expr::Binary {
+                op,
+                left: Box::new(middle),
+                right: Box::new(right.clone()),
+                line,
+            }),
+            line,
+        };
+        Ok((whole, Some(right)))
     }
 
     /// `a | b`, `a ^ b`, `a & b` (docs/DESIGN_V33.md): below comparison, above `+`, as in
@@ -5379,23 +5418,7 @@ impl<'a> Parser<'a> {
                     line,
                 })
             }
-            // `+x`: a number as it is. Python refuses it on a text, and so does `0 + x`.
-            TokenKind::Plus if self.python => {
-                self.advance();
-                let base_depth = self.depth;
-                self.bump_depth()?;
-                let expr = self.parse_unary()?;
-                self.depth = base_depth;
-                if matches!(expr, Expr::IntLit(..) | Expr::FloatLit(..)) {
-                    return Ok(expr);
-                }
-                Ok(Expr::Binary {
-                    op: BinOp::Add,
-                    left: Box::new(Expr::IntLit(0, line)),
-                    right: Box::new(expr),
-                    line,
-                })
-            }
+            TokenKind::Plus if self.python => self.parse_plus(line),
             // `~x` is `-x - 1`.
             TokenKind::Ident(w) if w == crate::lexer::TILDE_MARK => self.parse_tilde(line),
             TokenKind::Kw(Keyword::Not) | TokenKind::Bang => {

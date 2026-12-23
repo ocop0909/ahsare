@@ -158,6 +158,8 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::JSON_FN,
         crate::pyrt::ORDER_FN,
         crate::pyrt::FILL_FN,
+        crate::pyrt::DDICT_FN,
+        crate::pyrt::DDNEW_FN,
         crate::pyrt::IS_FN,
         crate::pyrt::BOR_FN,
         crate::pyrt::BAND_FN,

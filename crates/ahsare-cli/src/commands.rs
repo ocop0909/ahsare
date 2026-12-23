@@ -33,7 +33,32 @@ pub enum CliError {
 /// Result alias for CLI command handlers.
 pub type Result<T> = std::result::Result<T, CliError>;
 
-/// Prints CLI usage and version information.
+/// What `ahsare --help` prints: enough to run a program and to find the rest. The whole list
+/// is `ahsare help all`; a coding agent that asks for help pays for every line of it.
+pub fn print_short_help() {
+    println!(
+        "ahsare {} runs Python programs, itself: nothing else has to be installed
+
+  ahsare job.py [arguments]     run a program, as `python3 job.py` does
+  ahsare py - <<'EOF'           the same from standard input; `ahsare py -c \"..\"`
+
+A Python program runs as it is written: no guide has to be read first. If Ahsare
+lacks something, `python3` runs the program where there is one, and a line says so;
+otherwise an error names it.
+
+  ahsare undo                   take back what the last run did to files
+  ahsare resume job.py          go on with a run that failed, once it is mended
+  ahsare plan job.py            show what it would change, and change nothing
+  ahsare why job.py             the lines and values that led to its last output or error
+  ahsare check job.py           look for errors without running it
+
+  ahsare job.ahs, ahsare guide  Ahsare's own language and its one page
+  ahsare help all               every command and option",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+/// Prints every command and option.
 pub fn print_help() {
     println!(
         "ahsare {} - General-Purpose & 1.58-Bit AI Systems Language\n",
@@ -55,6 +80,7 @@ pub fn print_help() {
     println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");
     println!("  ahsare why [--of <text>] [--all] [--commands] <file | -c \"..\" | - | py ..>\n                                           Where the last line of output (or the one that holds the text), or the\n                                           error, came from: the lines and values that led to it; touches no file");
     println!("  ahsare atomic <file | -c \"..\" | - | py ..>\n                                           Run a program; if it fails, its changes to files are taken back");
+    println!("  (a .py program that uses what Ahsare lacks is run by python3; AHSARE_PYTHON=0: an error instead)");
     println!("  ahsare history [N | clear]               The runs that changed files, newest first (AHSARE_UNDO=0: keep none)");
     println!("  ahsare run [--jit|--require-jit] [--no-return-value] <file.ahs>\n                                           Execute an Ahsare program");
     println!("  ahsare run <file.ahs> [arguments] [-- arguments]\n                                           What follows the file is the program's own command line\n                                           (`sys.argv`); its standard input is `input()` and `sys.stdin`");
@@ -70,7 +96,7 @@ pub fn print_help() {
     println!("  ahsare mcp --tools <config.json>         MCP gateway: two tools (ahsare_tools, ahsare_run) in place of every tool behind it");
     println!(
         "  ahsare check <file.ahs> [--json]         Verify types, units, secrets, and capabilities\n                                           (--json: static report for tools, program not run;\n                                           --native: also analyse native compilation;\n                                           --max-errors N: independent errors listed (3);\n                                           --since old.json: only the change since that full report;
-                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)\n  ahsare skill [proving|errors]            Print the skill page for coding agents (working order, what `prove`\n                                           says and what to do then); `--install <dir>` writes it as an Agent\n                                           Skills folder, for example `ahsare skill --install .claude/skills`"
+                                           --save-report new.json: also save the full report)\n  ahsare profile                           Print the execution limits every engine enforces\n  ahsare guide                             Print the one-page language reference (for people and models)\n  ahsare skill [language|proving|errors]            Print the skill page for coding agents (working order, what `prove`\n                                           says and what to do then); `--install <dir>` writes it as an Agent\n                                           Skills folder, for example `ahsare skill --install .claude/skills`"
     );
     println!(
         "  ahsare test <file.ahs> [--json] [--seed N] [--calls N]\n                                           Run the `example` lines, then look for input that breaks a\n                                           function with `requires` / `ensures` lines (a counterexample)"
@@ -180,6 +206,14 @@ pub(crate) fn set_inline_program(name: &str, text: String, python: bool) {
         text
     };
     let _ = INLINE.set((name.to_string(), text));
+}
+
+/// The text of the program `file_path` names, as it is read (empty when it cannot be).
+pub(crate) fn source_text(file_path: &str) -> String {
+    match INLINE.get().filter(|(name, _)| name == file_path) {
+        Some((_, text)) => text.clone(),
+        None => read_source_file(file_path).unwrap_or_default(),
+    }
 }
 
 /// Loads a program file together with the modules it imports (`import "x.ahs"`).
@@ -300,6 +334,11 @@ const SKILL_PAGES: &[(&str, &str, &str)] = &[
         include_str!("../../../skills/ahsare/SKILL.md"),
     ),
     (
+        "language",
+        "references/language.md",
+        include_str!("../../../skills/ahsare/references/language.md"),
+    ),
+    (
         "proving",
         "references/proving.md",
         include_str!("../../../skills/ahsare/references/proving.md"),
@@ -311,8 +350,8 @@ const SKILL_PAGES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// `ahsare skill`: prints the skill page for models that write Ahsare; `ahsare skill proving`
-/// and `ahsare skill errors` print its references; `ahsare skill --install <dir>` writes the
+/// `ahsare skill`: prints the short skill page for models; `ahsare skill language`, `proving`
+/// and `errors` print its references; `ahsare skill --install <dir>` writes the
 /// folder `<dir>/ahsare` (for example `.claude/skills`), replacing an older copy.
 pub fn cmd_skill(args: &[String]) -> Result<()> {
     match args {
@@ -345,7 +384,9 @@ pub fn cmd_skill(args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => {
-            eprintln!("Usage: ahsare skill [proving|errors] | ahsare skill --install <dir>");
+            eprintln!(
+                "Usage: ahsare skill [language|proving|errors] | ahsare skill --install <dir>"
+            );
             std::process::exit(1);
         }
     }
@@ -689,6 +730,9 @@ pub(crate) fn report_run(
     run: &ahsare_lang::ProgramRun,
     opts: RunOptions,
 ) -> Result<()> {
+    if let Some(e) = &run.error {
+        crate::hand_over::consider(&e.told(), run.error_line, run.began, &bundle.source);
+    }
     // Lines printed before a runtime error are shown before the error, as a native binary does.
     for (i, log) in run.stdout.iter().enumerate() {
         if run.unfinished_line && i + 1 == run.stdout.len() {

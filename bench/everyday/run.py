@@ -11,6 +11,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+# What Ahsare lacks must show as an error here, not be run by Python for it.
+os.environ["AHSARE_PYTHON"] = "0"
+
 HERE = Path(__file__).resolve().parent
 exe = str(Path(sys.argv[1]).resolve())
 

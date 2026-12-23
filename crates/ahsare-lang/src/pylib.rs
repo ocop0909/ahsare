@@ -18,7 +18,13 @@ use std::sync::OnceLock;
 const SOURCE: &str = include_str!("pylib.py");
 
 /// The modules that are this file's alone: a name one of them lacks is an error here.
-const MODULES: [&str; 27] = [
+const MODULES: [&str; 33] = [
+    "stat",
+    "filecmp",
+    "html",
+    "concurrent",
+    "concurrent.futures",
+    "contextlib",
     "decimal",
     "logging",
     "ahsare",
@@ -437,6 +443,23 @@ impl Imports {
                 i += taken;
                 continue;
             }
+            // `os` has more names in Python than the library knows.
+            let inside = if chain.first() == Some(&"path") && chain.len() > 1 {
+                Some(("os.path", chain[1]))
+            } else {
+                chain.first().filter(|c| **c != "path").map(|c| ("os", *c))
+            };
+            if let (Bound::Module(m), Some((module, missing))) = (bound, inside) {
+                if m == "os" && !crate::habits::reads_name(tokens, i) {
+                    return Err(LangError::ParseError {
+                        line,
+                        msg: format!(
+                            "`{module}.{missing}` is not in Ahsare's library; `{module}` has: {}",
+                            members(module)
+                        ),
+                    });
+                }
+            }
             if is_ours(&full) && (!chain.is_empty() || matches!(bound, Bound::Member(..))) {
                 let missing = if chain.is_empty() { word } else { chain[0] };
                 return Err(LangError::ParseError {
@@ -570,9 +593,61 @@ fn without_collections(tokens: &[Token]) -> Option<Vec<Token>> {
 pub(crate) fn splice(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
     let plain = plain_words(tokens);
     let tokens = plain.as_deref().unwrap_or(tokens);
+    let tried = suppressed(tokens);
+    let plain = tried.or(plain.clone());
+    let tokens = plain.as_deref().unwrap_or(tokens);
     let dressed = dress_classes(tokens)?.or_else(|| plain.clone());
     let read = splice_read(dressed.as_deref().unwrap_or(tokens))?;
     Ok(read.or(dressed))
+}
+
+/// `with suppress(KeyError):` is a `try` whose handler does nothing.
+fn suppressed(tokens: &[Token]) -> Option<Vec<Token>> {
+    if !tokens
+        .iter()
+        .any(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "contextlib"))
+    {
+        return None;
+    }
+    let mut out = tokens.to_vec();
+    let mut any = false;
+    let mut from = 0;
+    while let Some(at) =
+        (from..out.len()).find(|&i| ident(out.get(i)) == Some("with") && starts_line(&out, i))
+    {
+        from = at + 1;
+        let head = match (ident(out.get(at + 1)), ident(out.get(at + 3))) {
+            (Some("suppress"), _) => at + 2,
+            (Some("contextlib"), Some("suppress")) if is(out.get(at + 2), &TokenKind::Dot) => {
+                at + 4
+            }
+            _ => continue,
+        };
+        let end = line_end(&out, at);
+        if !is(out.get(head), &TokenKind::LParen)
+            || !is(out.get(end.wrapping_sub(1)), &TokenKind::Colon)
+            || !is(out.get(end + 1), &TokenKind::Indent)
+        {
+            continue;
+        }
+        let line = out[at].line;
+        let kinds: Vec<Token> = out[head..end - 1].to_vec();
+        let close = block_end(&out, at) + 1;
+        let mut handler = vec![name("except", line)];
+        handler.extend(kinds);
+        handler.extend([
+            tok(TokenKind::Colon, line),
+            tok(TokenKind::Newline, line),
+            tok(TokenKind::Indent, line),
+            name("pass", line),
+            tok(TokenKind::Newline, line),
+            tok(TokenKind::Dedent, line),
+        ]);
+        out.splice(close.min(out.len())..close.min(out.len()), handler);
+        out.splice(at..end, [name("try", line), tok(TokenKind::Colon, line)]);
+        any = true;
+    }
+    any.then_some(out)
 }
 
 /// `...` as the body of a block is `pass`; `raise SystemExit(n)` where nothing takes it is
