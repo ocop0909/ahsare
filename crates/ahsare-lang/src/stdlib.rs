@@ -1220,6 +1220,10 @@ fn inverse_sqrt(b: f64) -> f64 {
 /// `b ** n` or `b ** -n` for a whole `n >= 1`: the correctly rounded result in practice
 /// (double-double squaring), or plain squaring when the result leaves `DD_POWER_RANGE`.
 fn whole_power(b: f64, n: u64, negative: bool) -> f64 {
+    // One multiplication is already correctly rounded: `x ** 2` needs no wider arithmetic.
+    if !negative && (n == 1 || n == 2) {
+        return if n == 2 { b * b } else { b };
+    }
     let plain = plain_power(b, n);
     if !(plain.abs() >= DD_POWER_RANGE.0 && plain.abs() <= DD_POWER_RANGE.1) {
         return if negative {

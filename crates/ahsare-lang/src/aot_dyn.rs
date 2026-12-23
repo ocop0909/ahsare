@@ -134,6 +134,13 @@ const BUILT_LIB_OPS: &[&str] = &[
     "b64url",
     "quote",
     "unquote",
+    "strftime",
+    "strptime",
+    "moment",
+    "moment_text",
+    "days",
+    "isocalendar",
+    "local_offset",
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
@@ -915,15 +922,6 @@ impl<'p> Emitter<'p> {
                             _ => "?",
                         };
                         return Err(self.unsupported(&format!("Python's library call `{op}`")));
-                    }
-                    // `f"{d:%Y-%m-%d}"`: a date as a text, which built programs do not write.
-                    if name == crate::pysys::LIB_FN
-                        && matches!(args.first(), Some(Expr::StrLit(op, _)) if op == "fmt")
-                        && matches!(args.get(1), Some(Expr::ListLit(two, _))
-                            if matches!(two.get(1), Some(Expr::StrLit(spec, _))
-                                if spec.contains('%') && !spec.ends_with('%')))
-                    {
-                        return Err(self.unsupported("Python's library call `strftime`"));
                     }
                     if name == stdlib::UNPACK_FN && !matches!(args.get(1), Some(Expr::IntLit(..))) {
                         return Err(self.unsupported("`__unpack` with a computed width"));
