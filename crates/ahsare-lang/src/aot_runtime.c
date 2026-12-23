@@ -4581,12 +4581,18 @@ static const char *ahs_kind_name(AV v) {
 }
 
 /* Equality by Python's rules (value.rs, `python_equal`). */
+AHS_FN int ahs_cmp_if(int op, int64_t i, double f);
+AHS_FN int ahs_cmp_fi(int op, double f, int64_t i);
+
 static int ahs_py_equal(AV a, AV b, int depth) {
     size_t k, pos;
     if (depth > 1000) ahs_fail("Maximum call depth exceeded in a comparison");
     if (a.tag != b.tag && ahs_is_number(a) && ahs_is_number(b)) {
         if (a.tag != AT_FLOAT && b.tag != AT_FLOAT)
             return (a.tag == AT_BOOL ? a.u.b : a.u.i) == (b.tag == AT_BOOL ? b.u.b : b.u.i);
+        /* 0 is AHS_EQ, named further down. */
+        if (a.tag == AT_INT) return ahs_cmp_if(0, a.u.i, b.u.f);
+        if (b.tag == AT_INT) return ahs_cmp_if(0, b.u.i, a.u.f);
         return ahs_as_number(a) == ahs_as_number(b);
     }
     if (a.tag != b.tag) return 0;
@@ -4729,6 +4735,8 @@ static int ahs_apply_f64(int op, double l, double r) {
 AHS_FN AV ahs_cmp(int op, AV a, AV b) {
     if (a.tag == AT_INT && b.tag == AT_INT)
         return ahs_bool(ahs_apply_ord(op, a.u.i < b.u.i ? -1 : (a.u.i > b.u.i)));
+    if (a.tag == AT_INT && b.tag == AT_FLOAT) return ahs_bool(ahs_cmp_if(op, a.u.i, b.u.f));
+    if (a.tag == AT_FLOAT && b.tag == AT_INT) return ahs_bool(ahs_cmp_fi(op, a.u.f, b.u.i));
     if ((a.tag == AT_INT || a.tag == AT_FLOAT) && (b.tag == AT_INT || b.tag == AT_FLOAT)) {
         double l = a.tag == AT_INT ? (double)a.u.i : a.u.f;
         double r = b.tag == AT_INT ? (double)b.u.i : b.u.f;
@@ -4851,6 +4859,18 @@ static int cmp_int_float(int64_t i, double f) {
     if (i < fi) return -1;
     if (i > fi) return 1;
     return f > fl ? -1 : 0;
+}
+
+/* `i op f` exactly (`int_float_cmp` in value.rs): an Int past 2^53 is not made a Float. */
+AHS_FN int ahs_cmp_if(int op, int64_t i, double f) {
+    if ((i >= -(INT64_C(1) << 53) && i <= (INT64_C(1) << 53)) || f != f)
+        return ahs_apply_f64(op, (double)i, f);
+    return ahs_apply_ord(op, cmp_int_float(i, f));
+}
+AHS_FN int ahs_cmp_fi(int op, double f, int64_t i) {
+    if ((i >= -(INT64_C(1) << 53) && i <= (INT64_C(1) << 53)) || f != f)
+        return ahs_apply_f64(op, f, (double)i);
+    return ahs_apply_ord(op, -cmp_int_float(i, f));
 }
 
 static int ahs_total_order(AV a, AV b) {
