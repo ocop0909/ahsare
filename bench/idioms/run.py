@@ -13,6 +13,9 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+# What Ahsare lacks must show as an error here, not be run by Python for it.
+os.environ["AHSARE_PYTHON"] = "0"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 exe = os.path.abspath(sys.argv[1])
 text = open(os.path.join(HERE, "snips.txt")).read()

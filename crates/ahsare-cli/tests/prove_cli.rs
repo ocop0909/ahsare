@@ -199,7 +199,7 @@ fn the_jit_takes_a_program_whose_lines_are_all_proved() {
 #[test]
 fn help_names_the_command_and_the_option() {
     let bench = Bench::new("help");
-    let out = bench.run(&["help"]);
+    let out = bench.run(&["help", "all"]);
     let printed = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(
         printed.contains("ahsare prove <file.ahs> [--json] [--strict]"),
@@ -213,6 +213,9 @@ fn the_skill_folder_is_printed_and_installed() {
     let bench = Bench::new("skill");
     let page = text(&bench.run(&["skill"]).stdout);
     assert!(page.starts_with("---\nname: ahsare\n"), "{page}");
+    // It is read in every session: what it costs is part of what the language costs.
+    assert!(page.len() < 1500, "{} bytes", page.len());
+    assert!(text(&bench.run(&["skill", "language"]).stdout).contains("# Writing and proving"));
     assert!(text(&bench.run(&["skill", "proving"]).stdout).contains("# Getting a line proved"));
     assert!(text(&bench.run(&["skill", "errors"]).stdout).contains("# Errors and what to write"));
     let out = bench.run(&["skill", "--install", "skills"]);
@@ -257,7 +260,7 @@ fn planted_faults_are_listed_with_the_call_that_shows_them() {
             .stdout,
     );
     assert!(json.contains("\"not_noticed\""), "{json}");
-    assert!(text(&bench.run(&["--help"]).stdout).contains("--faults"));
+    assert!(text(&bench.run(&["help", "all"]).stdout).contains("--faults"));
 }
 
 #[test]

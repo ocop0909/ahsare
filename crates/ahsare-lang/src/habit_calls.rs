@@ -2533,59 +2533,10 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes, python: boo
         }
     });
     // `except EvalErr as ex:` .. `ex.msg`, `ex.args`: the message the error was raised with.
-    let mut bound: HashSet<String> = HashSet::new();
-    crate::desugar::walk_program_stmts(program, &mut |s| {
-        if let Stmt::Assign {
-            name,
-            value: Expr::Call { name: called, .. },
-            ..
-        } = s
-        {
-            if called == "__py_message" {
-                bound.insert(name.clone());
-            }
-        }
-    });
-    if !bound.is_empty() {
-        for f in &mut program.functions {
-            name_kinds(&mut f.body);
-        }
-        name_kinds(&mut program.top_stmts);
-        crate::desugar::walk_program_exprs(program, &mut |e| {
-            let Expr::FieldAccess {
-                target,
-                field,
-                line,
-            } = e
-            else {
-                return;
-            };
-            let Expr::Var(name, _) = &**target else {
-                return;
-            };
-            if !bound.contains(name) {
-                return;
-            }
-            let held = Expr::Var(name.clone(), *line);
-            match field.as_str() {
-                "args" => *e = library_call("args_of", vec![held], *line),
-                "msg" | "message" | "reason" | "detail" | "text" | "error" => {
-                    *e = library_call(
-                        "kept_or",
-                        vec![held, Expr::StrLit(field.clone(), *line)],
-                        *line,
-                    )
-                }
-                _ => {
-                    *e = library_call(
-                        "kept",
-                        vec![held, Expr::StrLit(field.clone(), *line)],
-                        *line,
-                    )
-                }
-            }
-        });
+    for f in &mut program.functions {
+        name_kinds(&mut f.body);
     }
+    name_kinds(&mut program.top_stmts);
     if table.is_empty() {
         return;
     }
@@ -2666,6 +2617,7 @@ fn name_kinds(body: &mut [Stmt]) {
                     );
                 }
             });
+            held_fields(&mut body[at + 1..], &held);
         }
         match &mut body[at] {
             Stmt::If {
@@ -2685,6 +2637,63 @@ fn name_kinds(body: &mut [Stmt]) {
         }
         at += 1;
     }
+}
+
+/// `e.msg` in the lines of the handler that took `e`. The same name is another value
+/// elsewhere, and in a comprehension that loops with it.
+fn held_fields(body: &mut [Stmt], held: &str) {
+    let other = format!("{held}\0");
+    let rename = |e: &mut Expr, from: &str, to: &str| {
+        crate::desugar::walk_expr(e, &mut |x| {
+            if let Expr::Var(n, _) = x {
+                if n == from {
+                    *n = to.to_string();
+                }
+            }
+        });
+    };
+    crate::desugar::walk_stmts(body, &mut |e| {
+        if let Expr::ListComp {
+            item, vars, cond, ..
+        } = e
+        {
+            if vars.iter().any(|v| v == held) {
+                rename(item, held, &other);
+                if let Some(c) = cond {
+                    rename(c, held, &other);
+                }
+            }
+        }
+    });
+    crate::desugar::walk_stmts(body, &mut |e| {
+        let Expr::FieldAccess {
+            target,
+            field,
+            line,
+        } = e
+        else {
+            return;
+        };
+        if !matches!(&**target, Expr::Var(name, _) if name == held) {
+            return;
+        }
+        let value = Expr::Var(held.to_string(), *line);
+        let name = Expr::StrLit(field.clone(), *line);
+        *e = match field.as_str() {
+            "args" => library_call("args_of", vec![value], *line),
+            "msg" | "message" | "reason" | "detail" | "text" | "error" => {
+                library_call("kept_or", vec![value, name], *line)
+            }
+            _ => library_call("kept", vec![value, name], *line),
+        };
+    });
+    crate::desugar::walk_stmts(body, &mut |e| {
+        if let Expr::Var(n, _) = e {
+            if *n == other {
+                *n = held.to_string();
+            }
+        }
+    });
 }
 
 /// The helper functions of [`PRELUDE`] named in `wanted`.
@@ -2835,6 +2844,15 @@ pub(crate) fn finish(
         crate::habit_ops::type_names(program, &classes);
     }
     crate::habit_ops::operators(program, &classes)?;
+    if python {
+        crate::desugar::walk_program_exprs(program, &mut |e| {
+            if let Expr::Var(n, line) = e {
+                if n == "__file__" {
+                    *e = library_call("program", Vec::new(), *line);
+                }
+            }
+        });
+    }
     {
         // A class or function of the program's own called `Counter` stays its own.
         let mut own: std::collections::BTreeSet<String> =
@@ -2842,7 +2860,7 @@ pub(crate) fn finish(
         own.extend(program.models.iter().map(|m| m.name.clone()));
         own.extend(classes.parents.keys().cloned());
         own.extend(classes.errors.iter().cloned());
-        crate::habit_dict::default_maps(program, &own);
+        crate::habit_dict::default_maps(program, &own, &classes, python);
         if python {
             crate::habit_set::sets_as_maps(program, &own);
         }

@@ -89,6 +89,8 @@ pub struct Dict {
     /// The least size of the hash table CPython would have for this set: one made from
     /// other sets starts with room for all of them (0: the usual 8).
     room: usize,
+    /// What a `defaultdict` gives for a key it has not (docs/DESIGN_V97.md).
+    default: Option<std::sync::Arc<Value>>,
     /// How many members were taken out: their places in CPython's table stay taken.
     gone: usize,
     /// The members of a set of whole numbers in the order CPython walks them.
@@ -179,6 +181,20 @@ impl Dict {
 
     pub(crate) fn kind(&self) -> Kind {
         self.kind
+    }
+
+    pub(crate) fn set_default(&mut self, value: Value) {
+        self.default = Some(std::sync::Arc::new(value));
+    }
+
+    /// The value a key that is not there has: `0` in a `Counter`, a new one of its own in a
+    /// `defaultdict`.
+    pub(crate) fn made(&self) -> Option<Value> {
+        match &self.default {
+            Some(v) => Some(crate::pysys::fresh(v)),
+            None if self.kind == Kind::Counter => Some(Value::Int(0)),
+            None => None,
+        }
     }
 
     pub(crate) fn set_kind(&mut self, kind: Kind) {

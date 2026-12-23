@@ -55,6 +55,12 @@ def __pl_os_path_isdir(p):
 def __pl_os_path_islink(p):
     return __py_sys("islink", [p])
 
+def __pl_os_path_lexists(p):
+    return __py_sys("exists", [p]) or __py_sys("islink", [p])
+
+def __pl_os_path_samefile(a, b):
+    return __pl_os_path_realpath(a) == __pl_os_path_realpath(b)
+
 def __pl_os_path_isabs(p):
     return __py_lib("isabs", [p])
 
@@ -174,6 +180,46 @@ class __pl_os_stat_result:
 
 def __pl_os_stat(path):
     return __pl_os_stat_result(__py_sys("stat", [path]))
+
+def __pl_os_lstat(path):
+    return __pl_os_stat_result(__py_sys("lstat", [path]))
+
+def __pl_os_readlink(path):
+    return __py_sys("readlink", [path])
+
+class __pl_os_DirEntry:
+    def __init__(self, folder, name):
+        self.name = name
+        self.path = __pl_os_path_join(folder, name)
+    def is_file(self, follow_symlinks=True):
+        if not follow_symlinks and __py_sys("islink", [self.path]):
+            return False
+        return __py_sys("isfile", [self.path])
+    def is_dir(self, follow_symlinks=True):
+        if not follow_symlinks and __py_sys("islink", [self.path]):
+            return False
+        return __py_sys("isdir", [self.path])
+    def is_symlink(self):
+        return __py_sys("islink", [self.path])
+    def stat(self, follow_symlinks=True):
+        if follow_symlinks:
+            return __pl_os_stat(self.path)
+        return __pl_os_lstat(self.path)
+
+class __pl_osscan:
+    def __init__(self, entries):
+        self.entries = entries
+    def __iter__(self):
+        return iter(self.entries)
+    def __enter__(self):
+        return self.entries
+    def __exit__(self, kind, value, trace):
+        return False
+    def close(self):
+        pass
+
+def __pl_os_scandir(path="."):
+    return __pl_osscan([__pl_os_DirEntry(path, n) for n in __py_sys("listdir", [path])])
 
 def __pl_os_getenv(key, default=None):
     env = __py_sys("environ", [])
@@ -554,7 +600,93 @@ def __pl_tempfile_mkstemp(suffix="", prefix="tmp", dir=None):
 def __pl_tempfile_gettempdir():
     return __py_sys("tempdir", [])
 
+#: stat
+def __pl_stat_S_IFMT(mode):
+    return mode & 61440
+
+def __pl_stat_S_IMODE(mode):
+    return mode & 4095
+
+def __pl_stat_S_ISREG(mode):
+    return mode & 61440 == 32768
+
+def __pl_stat_S_ISDIR(mode):
+    return mode & 61440 == 16384
+
+def __pl_stat_S_ISLNK(mode):
+    return mode & 61440 == 40960
+
+def __plc_stat_S_IRUSR():
+    return 256
+
+def __plc_stat_S_IWUSR():
+    return 128
+
+def __plc_stat_S_IXUSR():
+    return 64
+
+def __plc_stat_S_IXGRP():
+    return 8
+
+def __plc_stat_S_IXOTH():
+    return 1
+
+#: filecmp
+def __pl_filecmp_cmp(f1, f2, shallow=True):
+    a = __py_sys("stat", [f1])
+    b = __py_sys("stat", [f2])
+    if a[0] != b[0] or a[2] & 61440 != 32768 or b[2] & 61440 != 32768:
+        return False
+    if shallow and a[1] == b[1]:
+        return True
+    return __py_sys("digest", [f1, "sha256"]) == __py_sys("digest", [f2, "sha256"])
+
+#: html
+def __pl_html_escape(s, quote=True):
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if quote:
+        s = s.replace('"', "&quot;").replace("'", "&#x27;")
+    return s
+
+#: concurrent.futures
+class __pl_concurrent_futures_Future:
+    def __init__(self, value, error):
+        self.value = value
+        self.error = error
+    def result(self, timeout=None):
+        if self.error is not None:
+            raise self.error
+        return self.value
+    def done(self):
+        return True
+
+class __pl_concurrent_futures_ThreadPoolExecutor:
+    def __init__(self, max_workers=None):
+        self.max_workers = max_workers
+    def __enter__(self):
+        return self
+    def __exit__(self, kind, value, trace):
+        return False
+    def shutdown(self, wait=True):
+        pass
+    def submit(self, fn, *args, **kwargs):
+        try:
+            return __pl_concurrent_futures_Future(fn(*args, **kwargs), None)
+        except Exception as e:
+            return __pl_concurrent_futures_Future(None, type(e).__name__ + ": " + str(e))
+    def map(self, fn, *iterables, timeout=None, chunksize=1):
+        return [fn(*xs) for xs in zip(*iterables)]
+
+def __pl_concurrent_futures_as_completed(fs, timeout=None):
+    return [f for f in fs]
+
 #: subprocess
+def __pl_subprocess_into(target, data):
+    if type(target) == "Map" and "__file" in target:
+        __py_append(target["__file"], data)
+    else:
+        __py_fwrite(target, data)
+
 class __pl_subprocess_CompletedProcess:
     def __init__(self, args, returncode, stdout=None, stderr=None):
         self.args = args
@@ -583,6 +715,8 @@ def __pl_subprocess_failed(args, code):
 def __pl_subprocess_run(args, capture_output=False, text=None, shell=False, cwd=None, env=None, input=None, timeout=None, check=False, stdout=None, stderr=None, stdin=None, encoding=None, errors=None, universal_newlines=None):
     if stdin == -3 and input is None:
         input = ""
+    elif type(stdin) == "List" and input is None:
+        input = __py_b_fread(stdin)
     r = __py_sys("run", [args, shell, cwd, env, input, timeout, not text and not universal_newlines and encoding is None and errors is None])
     if r[0] is None:
         raise TimeoutError("Command '" + str(args) + "' timed out after " + str(timeout) + " seconds")
@@ -594,12 +728,14 @@ def __pl_subprocess_run(args, capture_output=False, text=None, shell=False, cwd=
     elif not capture_output and stderr != -1:
         if stderr is None:
             __py_err(err)
+        elif stderr != -3:
+            __pl_subprocess_into(stderr, err)
         err = None
     if not capture_output and stdout != -1:
         if stdout is None:
             __py_out(out)
         elif stdout != -3:
-            __py_fwrite(stdout, out)
+            __pl_subprocess_into(stdout, out)
         out = None
     if check and r[0] != 0:
         __pl_subprocess_fail(args, r[0], out, err)

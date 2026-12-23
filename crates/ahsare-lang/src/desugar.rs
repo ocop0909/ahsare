@@ -1772,11 +1772,13 @@ fn resolve_properties(program: &mut Program) {
         .iter()
         .flat_map(|m| m.fields.iter().map(|f| f.name.clone()))
         .collect();
+    // In Python `x.f()` is never the function `f`: a method is a value's own.
+    let python = crate::effects::reads_as_python(program);
     let user_fns: HashSet<String> = program
         .functions
         .iter()
         .map(|f| f.name.clone())
-        .filter(|n| !n.starts_with("__"))
+        .filter(|n| !python && !n.starts_with("__"))
         .collect();
     let mut rewrite = |e: &mut Expr| {
         if let Expr::MethodCall {

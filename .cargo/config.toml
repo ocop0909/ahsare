@@ -1,0 +1,4 @@
+# The tests look at what Ahsare itself does: a program it cannot run is not handed to the
+# machine's Python (docs/DESIGN_V98.md).
+[env]
+AHSARE_PYTHON = "0"

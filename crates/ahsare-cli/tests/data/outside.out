@@ -1,0 +1,13 @@
+outside.py True
+True True
+0 0
+'one\ntwo\n' b'a\xff' 'bad\n'
+'one\ntwo\n'
+o.txt True False False True
+True True 5 8
+True False
+['b.bin', 'c.txt', 'e.txt', 'o.txt']
+[('l.txt', True), ('o.txt', False)]
+on
+[1, 4]
+[(1, 1), (2, 4), (3, 'three')]
