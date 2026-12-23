@@ -80,6 +80,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::ORDER_FN, &[0]),
     (crate::pyrt::STR_FN, &[1]),
     (crate::pyrt::FMT_FN, &[2]),
+    (crate::pyrt::PCT_FN, &[2]),
     (crate::pyrt::REPR_FN, &[1]),
     (crate::pyrt::OUT_FN, &[1]),
     (crate::pyrt::ERR_FN, &[1]),
@@ -2919,6 +2920,7 @@ impl<'p> Emitter<'p> {
             ("pow", 3) => format!("ahs_f_pow_mod({joined})"),
             ("fmt" | stdlib::FMT_FN, 2) => format!("ahs_f_fmt({joined})"),
             (crate::pyrt::FMT_FN, 2) => format!("ahs_py_fmt({joined})"),
+            (crate::pyrt::PCT_FN, 2) => format!("ahs_py_percent({joined})"),
             (stdlib::BY_FN, 1) => format!("ahs_f_by({joined})"),
             (stdlib::CONTRACT_FN, 4) => format!("ahs_f_contract({joined})"),
             // Only `ahsare test` weaves it, and that command runs on the interpreter.

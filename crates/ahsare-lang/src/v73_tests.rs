@@ -83,8 +83,12 @@ fn a_noted_program_prints_the_same() {
             continue;
         }
         let src = source_for_path(&path, std::fs::read_to_string(&path).unwrap());
-        // The clock and chance differ from run to run.
-        if src.contains("time") || src.contains("random") || src.contains("input(") {
+        // The clock and chance differ from run to run; and no program writes into the
+        // repository, which would make a build of it a changed one.
+        if ["time", "random", "input(", "open("]
+            .iter()
+            .any(|w| src.contains(w))
+        {
             continue;
         }
         let (plain, noted) = deep(|| (run_source(&src), run_and_ask(&src, None, false).0));

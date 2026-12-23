@@ -2277,10 +2277,17 @@ static size_t py_trimmed(const char *p, size_t n) {
 }
 
 /* `places` significant digits; an exponent for the very large and the very small. */
-static void py_fmt_general(FB *b, double a, size_t places, int keep_point) {
+static void py_fmt_general(FB *b, double a, size_t places, int keep_point, int alternate) {
     FB e;
     const char *mark;
     int exp, limit;
+    if (a == 0.0 && alternate) {
+        /* `#`: every one of the digits asked for, zeros too */
+        size_t k;
+        fb_puts(b, "0.");
+        for (k = 1; k < places; k++) fb_putc(b, '0');
+        return;
+    }
     if (a == 0.0) {
         fb_puts(b, keep_point ? "0.0" : "0");
         return;
@@ -2292,7 +2299,7 @@ static void py_fmt_general(FB *b, double a, size_t places, int keep_point) {
     limit = (int)places - keep_point;
     if (limit < !keep_point) limit = !keep_point;
     if (exp < -4 || exp >= limit) {
-        fb_put(b, e.p, py_trimmed(e.p, (size_t)(mark - e.p)));
+        fb_put(b, e.p, alternate ? (size_t)(mark - e.p) : py_trimmed(e.p, (size_t)(mark - e.p)));
         fb_puts(b, mark);
     } else {
         int after = (int)places - 1 - exp;
@@ -2300,7 +2307,7 @@ static void py_fmt_general(FB *b, double a, size_t places, int keep_point) {
         size_t kept;
         fb_init(&f);
         py_fmt_fixed(&f, a, (size_t)(after < 0 ? 0 : after));
-        kept = py_trimmed(f.p, f.len);
+        kept = alternate ? f.len : py_trimmed(f.p, f.len);
         fb_put(b, f.p, kept);
         if (keep_point && !memchr(f.p, '.', kept)) fb_puts(b, ".0");
         fb_free(&f);
@@ -2335,11 +2342,11 @@ static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec
         case 'g':
         case 'G':
         case 'n':
-            py_fmt_general(&body, a, places ? places : 1, 0);
+            py_fmt_general(&body, a, places ? places : 1, 0, p->alternate);
             break;
         case 0:
             if (p->has_places) {
-                py_fmt_general(&body, a, places ? places : 1, 1);
+                py_fmt_general(&body, a, places ? places : 1, 1, p->alternate);
             } else {
                 SB t = {NULL, 0, 0};
                 sb_put_py_float(&t, a);
@@ -2351,6 +2358,14 @@ static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec
             fb_free(&body);
             py_fmt_unknown(spec, spec_len, "float");
         }
+    }
+    /* `#`: the point stays, also with no digits after it. */
+    if (p->alternate && isfinite(a) && !memchr(body.p, '.', body.len)) {
+        char *e = (char *)memchr(body.p, 'e', body.len);
+        size_t at = e ? (size_t)(e - body.p) : body.len;
+        fb_putc(&body, ' ');
+        memmove(body.p + at + 1, body.p + at, body.len - 1 - at);
+        body.p[at] = '.';
     }
     if (p->group && isfinite(a)) {
         size_t at = body.len, percent = p->kind == '%', room, used;
@@ -3061,154 +3076,372 @@ AHS_FN AV ahs_py_fmt(AV v, AV spec) {
     return py_fmt_build(v, &p, s, n);
 }
 
-/* `"%+.1f %e" % (a, b)` (`__py_lib("percent", ...)`, pyfmt.rs `percent`): each format becomes
-   one of Python's format language. */
-/* One `%` format of the text at `*i` (just past the `%`): its flags, kind and where the kind
-   is. */
+/* `"%s has %.2f" % (name, x)` (pyfmt.rs `percent`): Python's `%` formatting, every flag
+   (`-0+ #`), widths and places (also `*`), `%(name)s` of a dict, and the kinds
+   `d i u o x X e E f F g G c s r a`, with Python's errors. */
 typedef struct {
-    size_t flags_at, flags_len, kind_at, kind_len;
-    char kind;
-    int left;
-} PyPiece;
+    int left, zero, plus, space, alt;
+    size_t width;
+    int has_prec;
+    size_t prec;
+} PyPct;
 
-static void py_percent_piece(const char *s, size_t n, size_t *i, PyPiece *x) {
-    size_t k;
-    x->flags_at = *i;
-    while (*i < n && s[*i] && strchr("-+ #0123456789.", s[*i])) (*i)++;
-    x->flags_len = *i - x->flags_at;
-    x->kind_at = *i;
-    x->kind_len = *i < n ? (size_t)utf8_len((unsigned char)s[*i]) : 0;
-    if (x->kind_at + x->kind_len > n) x->kind_len = n - x->kind_at;
-    x->kind = x->kind_len == 1 ? s[*i] : x->kind_len ? '?' : ' ';
-    *i += x->kind_len;
-    x->left = 0;
-    for (k = 0; k < x->flags_len; k++)
-        if (s[x->flags_at + k] == '-') x->left = 1;
+static size_t py_utf8_count(const char *p, size_t n) {
+    size_t i, k = 0;
+    for (i = 0; i < n; i++)
+        if (((unsigned char)p[i] & 0xC0) != 0x80) k++;
+    return k;
 }
 
-/* The format of Python's format language that a `%` format stands for. */
-static void py_percent_spec(const char *s, const PyPiece *x, FB *spec) {
-    size_t k;
-    char kind = x->kind;
-    if (kind == 's' || kind == 'r')
-        fb_putc(spec, x->left ? '<' : '>');
-    else if (x->left)
-        fb_putc(spec, '<');
-    for (k = 0; k < x->flags_len; k++)
-        if (s[x->flags_at + k] != '-') fb_putc(spec, s[x->flags_at + k]);
-    fb_putc(spec, kind == 'i' || kind == 'u' ? 'd' : kind == 'r' ? 's' : kind);
+static void py_pct_spaces(FB *out, size_t k, char c) {
+    while (k--) fb_putc(out, c);
 }
 
-/* A `%d` of a Float: as Rust's `as` turns it into an Int (NaN is 0, the rest saturates). */
-static AV py_percent_whole(AV v) {
-    double t;
-    if (v.tag != AT_FLOAT) return v;
-    t = trunc(v.u.f);
-    return ahs_int(isnan(t) ? 0
-                   : t >= 9223372036854775807.0 ? INT64_MAX
-                   : t <= -9223372036854775808.0 ? INT64_MIN
-                                                  : (int64_t)t);
+/* `text` in `width` characters, with spaces before it, or after it under `-`. */
+static void py_pct_pad(FB *out, const char *p, size_t n, size_t width, int left) {
+    size_t have = py_utf8_count(p, n), room = width > have ? width - have : 0;
+    if (!left) py_pct_spaces(out, room, ' ');
+    fb_put(out, p, n);
+    if (left) py_pct_spaces(out, room, ' ');
 }
 
-/* `"%+.1f %e" % (a, b)` (`__py_lib("percent", ...)`, pyfmt.rs `percent`): each format becomes
-   one of Python's format language. Every error is found in a first pass, so the second,
-   which builds the text, holds nothing a `try` would lose. */
+/* A whole number: places as least digits, the sign, the prefix of `#`, then the width with
+   spaces, or with zeros after the sign under `0` (`put_number` in pyfmt.rs). */
+static void py_pct_number(FB *out, const PyPct *f, int neg, const char *prefix, const char *digits) {
+    const char *sign = neg ? "-" : f->plus ? "+" : f->space ? " " : "";
+    size_t dn = strlen(digits), zeros = f->has_prec && f->prec > dn ? f->prec - dn : 0;
+    size_t len = strlen(sign) + strlen(prefix) + zeros + dn;
+    size_t room = f->width > len ? f->width - len : 0;
+    if (room && !f->left && !f->zero) py_pct_spaces(out, room, ' ');
+    fb_puts(out, sign);
+    fb_puts(out, prefix);
+    if (room && !f->left && f->zero) py_pct_spaces(out, room, '0');
+    py_pct_spaces(out, zeros, '0');
+    fb_puts(out, digits);
+    if (room && f->left) py_pct_spaces(out, room, ' ');
+}
+
+#define PY_PCT_FAIL(...) \
+    do { \
+        fb_free(&out); \
+        ahs_fail(__VA_ARGS__); \
+    } while (0)
+
 AHS_FN AV ahs_py_percent(AV text, AV args) {
     const char *s;
-    size_t n, i, next = 0, count;
+    size_t n, i = 0, next = 0, count;
     AV *items, one = args;
+    int mapping = 0, used_key = 0;
     FB out;
     if (text.tag != AT_STR) ahs_fail("TypeError: `%%` needs a text, found %s", ahs_type_name(text));
     s = text.u.s->data;
     n = text.u.s->len;
-    if (args.tag == AT_LIST) {
+    if (args.tag == AT_LIST && (args.u.l->tuple || !ahs_py_order)) {
         items = args.u.l->items;
         count = args.u.l->len;
     } else {
         items = &one;
         count = 1;
+        mapping = args.tag == AT_LIST || args.tag == AT_MAP;
     }
-    for (i = 0; i < n;) {
-        PyPiece x;
-        FB spec;
-        PySpec p;
-        AV v;
-        if (s[i] != '%') {
-            i++;
-            continue;
-        }
-        i++;
-        if (i < n && s[i] == '%') {
-            i++;
-            continue;
-        }
-        py_percent_piece(s, n, &i, &x);
-        if (next >= count) ahs_fail("TypeError: not enough arguments for format string");
-        v = items[next++];
-        if (!strchr("diuseEfFgGoxXr", x.kind) || x.kind == '\0' || x.kind == '?' || x.kind == ' ') {
-            char shown[8];
-            size_t k = x.kind_len ? x.kind_len : 1;
-            if (x.kind_len)
-                memcpy(shown, s + x.kind_at, x.kind_len);
-            else
-                shown[0] = ' ';
-            shown[k] = '\0';
-            ahs_fail("ValueError: unsupported format character '%s'", shown);
-        }
-        fb_init(&spec);
-        py_percent_spec(s, &x, &spec);
-        if (!py_spec_read(spec.p, spec.len, &p)) py_fmt_invalid(spec.p, spec.len, &spec);
-        if (x.kind == 's' || x.kind == 'r') {
-            AV str; /* only its kind is looked at */
-            str.tag = AT_STR;
-            str.u.s = NULL;
-            py_fmt_check(str, &p, spec.p, spec.len, &spec);
-        } else {
-            py_fmt_check(x.kind == 'd' || x.kind == 'i' || x.kind == 'u' ? py_percent_whole(v) : v,
-                         &p, spec.p, spec.len, &spec);
-        }
-        fb_free(&spec);
-    }
-    if (next < count) ahs_fail("TypeError: not all arguments converted during string formatting");
     fb_init(&out);
-    for (i = 0, next = 0; i < n;) {
-        PyPiece x;
-        FB spec;
-        PySpec p;
-        AV v, arg, shown;
-        size_t start;
-        if (s[i] != '%') {
-            start = i;
-            while (i < n && s[i] != '%') i++;
-            fb_put(&out, s + start, i - start);
-            continue;
-        }
+    while (i < n) {
+        size_t start = i, kind_at, kind_len;
+        PyPct f = {0, 0, 0, 0, 0, 0, 0, 0};
+        AV v, keyed;
+        int has_key = 0;
+        unsigned char kind;
+        while (i < n && s[i] != '%') i++;
+        fb_put(&out, s + start, i - start);
+        if (i >= n) break;
         i++;
         if (i < n && s[i] == '%') {
             fb_putc(&out, '%');
             i++;
             continue;
         }
-        py_percent_piece(s, n, &i, &x);
-        v = items[next++];
-        fb_init(&spec);
-        py_percent_spec(s, &x, &spec);
-        py_spec_read(spec.p, spec.len, &p);
-        if (x.kind == 's' || x.kind == 'r') {
-            SB t = {NULL, 0, 0};
-            sb_put_py(&t, v, x.kind == 'r');
-            arg = ahs_str_new(t.p ? t.p : "", t.len);
-            free(t.p);
-        } else if (x.kind == 'd' || x.kind == 'i' || x.kind == 'u') {
-            arg = ahs_retain(py_percent_whole(v));
-        } else {
-            arg = ahs_retain(v);
+        if (i < n && s[i] == '(') {
+            int depth = 1;
+            size_t k0, pos;
+            if (!mapping) PY_PCT_FAIL("TypeError: format requires a mapping");
+            k0 = ++i;
+            while (i < n && depth > 0) {
+                if (s[i] == '(') depth++;
+                else if (s[i] == ')') depth--;
+                i++;
+            }
+            if (depth > 0) PY_PCT_FAIL("ValueError: incomplete format key");
+            used_key = 1;
+            if (args.tag == AT_MAP) {
+                AV key = ahs_str_new(s + k0, i - 1 - k0);
+                int found = ahs_map_find(args.u.m, key.u.s, &pos);
+                ahs_release(key);
+                if (!found) PY_PCT_FAIL("KeyError: %.*s", (int)(i - 1 - k0), s + k0);
+                keyed = args.u.m->vals[pos];
+            } else {
+                PY_PCT_FAIL("TypeError: list indices must be integers or slices, not str");
+            }
+            has_key = 1;
         }
-        shown = py_fmt_build(arg, &p, spec.p, spec.len);
-        fb_put(&out, shown.u.s->data, shown.u.s->len);
-        ahs_release(shown);
-        ahs_release(arg);
-        fb_free(&spec);
+        for (; i < n; i++) {
+            if (s[i] == '-') f.left = 1;
+            else if (s[i] == '0') f.zero = 1;
+            else if (s[i] == '+') f.plus = 1;
+            else if (s[i] == ' ') f.space = 1;
+            else if (s[i] == '#') f.alt = 1;
+            else break;
+        }
+        if (i < n && s[i] == '*') {
+            AV w;
+            i++;
+            if (next >= count) PY_PCT_FAIL("TypeError: not enough arguments for format string");
+            w = items[next++];
+            if (w.tag == AT_INT) {
+                if (w.u.i < 0) f.left = 1;
+                f.width = w.u.i < 0 ? (size_t)(-(w.u.i + 1)) + 1 : (size_t)w.u.i;
+            } else if (w.tag == AT_BOOL) {
+                f.width = w.u.b ? 1 : 0;
+            } else {
+                PY_PCT_FAIL("TypeError: * wants int");
+            }
+        } else {
+            while (i < n && s[i] >= '0' && s[i] <= '9') {
+                size_t d = (size_t)(s[i] - '0');
+                f.width = f.width > (SIZE_MAX - d) / 10 ? SIZE_MAX : f.width * 10 + d;
+                i++;
+            }
+        }
+        if (i < n && s[i] == '.') {
+            i++;
+            f.has_prec = 1;
+            if (i < n && s[i] == '*') {
+                AV w;
+                i++;
+                if (next >= count) PY_PCT_FAIL("TypeError: not enough arguments for format string");
+                w = items[next++];
+                if (w.tag == AT_INT) f.prec = w.u.i > 0 ? (size_t)w.u.i : 0;
+                else if (w.tag == AT_BOOL) f.prec = w.u.b ? 1 : 0;
+                else PY_PCT_FAIL("TypeError: * wants int");
+            } else {
+                while (i < n && s[i] >= '0' && s[i] <= '9') {
+                    size_t d = (size_t)(s[i] - '0');
+                    f.prec = f.prec > (SIZE_MAX - d) / 10 ? SIZE_MAX : f.prec * 10 + d;
+                    i++;
+                }
+            }
+        }
+        /* one length mark of C's (`%ld`), which says nothing here */
+        if (i < n && (s[i] == 'h' || s[i] == 'l' || s[i] == 'L')) i++;
+        if (i >= n) PY_PCT_FAIL("ValueError: incomplete format");
+        kind_at = i;
+        kind = (unsigned char)s[i];
+        kind_len = (size_t)utf8_len(kind);
+        if (kind_at + kind_len > n) kind_len = n - kind_at;
+        i += kind_len;
+        if (has_key) {
+            v = keyed;
+        } else {
+            if (next >= count) PY_PCT_FAIL("TypeError: not enough arguments for format string");
+            v = items[next++];
+        }
+        {
+            switch (kind) {
+            case 'd':
+            case 'i':
+            case 'u': {
+                char digits[400];
+                int neg;
+                if (v.tag == AT_INT) {
+                    uint64_t m = v.u.i < 0 ? (uint64_t)0 - (uint64_t)v.u.i : (uint64_t)v.u.i;
+                    char rev[24];
+                    size_t k = 0, j;
+                    neg = v.u.i < 0;
+                    do {
+                        rev[k++] = (char)('0' + m % 10);
+                        m /= 10;
+                    } while (m);
+                    for (j = 0; j < k; j++) digits[j] = rev[k - 1 - j];
+                    digits[k] = '\0';
+                } else if (v.tag == AT_BOOL) {
+                    neg = 0;
+                    snprintf(digits, sizeof digits, "%d", v.u.b ? 1 : 0);
+                } else if (v.tag == AT_FLOAT) {
+                    double t;
+                    if (isnan(v.u.f)) PY_PCT_FAIL("ValueError: cannot convert float NaN to integer");
+                    if (isinf(v.u.f))
+                        PY_PCT_FAIL("OverflowError: cannot convert float infinity to integer");
+                    t = trunc(v.u.f);
+                    neg = t < 0.0;
+                    snprintf(digits, sizeof digits, "%.0f", fabs(t));
+                } else {
+                    PY_PCT_FAIL("TypeError: %%%c format: a real number is required, not %s", kind,
+                                ahs_kind_name(v));
+                }
+                py_pct_number(&out, &f, neg, "", digits);
+                break;
+            }
+            case 'x':
+            case 'X':
+            case 'o': {
+                char digits[32];
+                int64_t nv;
+                uint64_t m;
+                if (v.tag == AT_INT) nv = v.u.i;
+                else if (v.tag == AT_BOOL) nv = v.u.b ? 1 : 0;
+                else
+                    PY_PCT_FAIL("TypeError: %%%c format: an integer is required, not %s", kind,
+                                ahs_kind_name(v));
+                m = nv < 0 ? (uint64_t)0 - (uint64_t)nv : (uint64_t)nv;
+                snprintf(digits, sizeof digits, kind == 'x' ? "%llx" : kind == 'X' ? "%llX" : "%llo",
+                         (unsigned long long)m);
+                py_pct_number(&out, &f, nv < 0,
+                              !f.alt ? "" : kind == 'x' ? "0x" : kind == 'X' ? "0X" : "0o", digits);
+                break;
+            }
+            case 'e':
+            case 'E':
+            case 'f':
+            case 'F':
+            case 'g':
+            case 'G': {
+                double x;
+                PySpec p;
+                AV shown;
+                if (v.tag == AT_FLOAT) x = v.u.f;
+                else if (v.tag == AT_INT) x = (double)v.u.i;
+                else if (v.tag == AT_BOOL) x = v.u.b ? 1.0 : 0.0;
+                else PY_PCT_FAIL("TypeError: must be real number, not %s", ahs_kind_name(v));
+                /* the spec of Python's format language this format stands for, made in place */
+                memset(&p, 0, sizeof p);
+                p.fill = f.zero && !f.left ? "0" : " ";
+                p.fill_len = 1;
+                p.align = f.left ? '<' : f.zero ? '=' : 0;
+                p.sign = f.plus ? '+' : f.space ? ' ' : '-';
+                p.alternate = f.alt;
+                p.width = f.width;
+                p.has_places = f.has_prec;
+                p.places = f.prec;
+                p.kind = (char)kind;
+                shown = py_fmt_number(&p, x, "", 0);
+                fb_put(&out, shown.u.s->data, shown.u.s->len);
+                ahs_release(shown);
+                break;
+            }
+            case 's':
+                /* a text as it is, in no width: straight into the result */
+                if (v.tag == AT_STR && !f.has_prec && f.width == 0) {
+                    fb_put(&out, v.u.s->data, v.u.s->len);
+                    break;
+                }
+                /* fall through */
+            case 'r':
+            case 'a': {
+                SB t = {NULL, 0, 0};
+                const char *tp;
+                size_t tn;
+                sb_put_py(&t, v, kind != 's');
+                if (kind == 'a') {
+                    SB e = {NULL, 0, 0};
+                    size_t k = 0;
+                    while (k < t.len) {
+                        unsigned char c = (unsigned char)t.p[k];
+                        int len = utf8_len(c);
+                        uint32_t cp;
+                        char esc[16];
+                        if (c < 0x80) {
+                            sb_putc(&e, (char)c);
+                            k++;
+                            continue;
+                        }
+                        cp = len == 2 ? (uint32_t)(c & 0x1F) : len == 3 ? (uint32_t)(c & 0x0F) : (uint32_t)(c & 0x07);
+                        {
+                            int j;
+                            for (j = 1; j < len && k + (size_t)j < t.len; j++)
+                                cp = (cp << 6) | ((unsigned char)t.p[k + (size_t)j] & 0x3F);
+                        }
+                        k += (size_t)len;
+                        if (cp <= 0xFF) snprintf(esc, sizeof esc, "\\x%02x", cp);
+                        else if (cp <= 0xFFFF) snprintf(esc, sizeof esc, "\\u%04x", cp);
+                        else snprintf(esc, sizeof esc, "\\U%08x", cp);
+                        sb_puts(&e, esc);
+                    }
+                    free(t.p);
+                    t = e;
+                }
+                tp = t.p ? t.p : "";
+                tn = t.len;
+                if (f.has_prec) {
+                    size_t k = 0, chars = 0;
+                    while (k < tn && chars < f.prec) {
+                        k += (size_t)utf8_len((unsigned char)tp[k]);
+                        chars++;
+                    }
+                    if (k < tn) tn = k;
+                }
+                py_pct_pad(&out, tp, tn, f.width, f.left);
+                free(t.p);
+                break;
+            }
+            case 'c': {
+                char buf[4];
+                size_t bl;
+                uint32_t cp;
+                if (v.tag == AT_INT) {
+                    if (v.u.i < 0 || v.u.i >= 0x110000)
+                        PY_PCT_FAIL("OverflowError: %%c arg not in range(0x110000)");
+                    if (v.u.i >= 0xD800 && v.u.i <= 0xDFFF) PY_PCT_FAIL("ValueError: %%c arg is a surrogate");
+                    cp = (uint32_t)v.u.i;
+                } else if (v.tag == AT_BOOL) {
+                    cp = v.u.b ? 1 : 0;
+                } else if (v.tag == AT_STR && v.u.s->len > 0 &&
+                           py_utf8_count(v.u.s->data, v.u.s->len) == 1) {
+                    py_pct_pad(&out, v.u.s->data, v.u.s->len, f.width, f.left);
+                    break;
+                } else {
+                    PY_PCT_FAIL("TypeError: %%c requires int or char");
+                }
+                if (cp < 0x80) {
+                    buf[0] = (char)cp;
+                    bl = 1;
+                } else if (cp < 0x800) {
+                    buf[0] = (char)(0xC0 | (cp >> 6));
+                    buf[1] = (char)(0x80 | (cp & 0x3F));
+                    bl = 2;
+                } else if (cp < 0x10000) {
+                    buf[0] = (char)(0xE0 | (cp >> 12));
+                    buf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                    buf[2] = (char)(0x80 | (cp & 0x3F));
+                    bl = 3;
+                } else {
+                    buf[0] = (char)(0xF0 | (cp >> 18));
+                    buf[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+                    buf[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                    buf[3] = (char)(0x80 | (cp & 0x3F));
+                    bl = 4;
+                }
+                py_pct_pad(&out, buf, bl, f.width, f.left);
+                break;
+            }
+            default: {
+                char shown[8];
+                size_t k = kind_len ? kind_len : 1, at = py_utf8_count(s, kind_at);
+                uint32_t cp = kind;
+                int j;
+                if (kind_len) memcpy(shown, s + kind_at, kind_len);
+                else shown[0] = ' ';
+                shown[k] = '\0';
+                if (kind_len > 1) {
+                    cp = kind_len == 2 ? (uint32_t)(kind & 0x1F) : kind_len == 3 ? (uint32_t)(kind & 0x0F) : (uint32_t)(kind & 0x07);
+                    for (j = 1; (size_t)j < kind_len; j++) cp = (cp << 6) | ((unsigned char)s[kind_at + (size_t)j] & 0x3F);
+                }
+                PY_PCT_FAIL("ValueError: unsupported format character '%s' (0x%x) at index %zu", shown, cp, at);
+            }
+            }
+        }
+    }
+    if (!mapping && !used_key && next < count) {
+        fb_free(&out);
+        ahs_fail("TypeError: not all arguments converted during string formatting");
     }
     return fb_finish(&out);
 }
@@ -5899,6 +6132,8 @@ AHS_FN AV ahs_arith(char op, AV a, AV b) {
             return ahs_float(fmod(l, rr));
         }
     }
+    /* `fmt % args` of a Python program, the format held in a name. */
+    if (op == '%' && a.tag == AT_STR && ahs_py_order) return ahs_py_percent(a, b);
     ahs_fail("Cannot apply `%c` to %s and %s", op, ahs_type_name(a), ahs_type_name(b));
 }
 
