@@ -64,7 +64,7 @@ Trying the scripts showed places where a `.py` file gave another result than Pyt
 5. `cart.add(a).add(b)` with `return self`: the second call changed a copy.
 6. A dataclass was printed with its fields in the order of the alphabet.
 
-How far this goes: `bench/everyday/alias_fuzz.py` makes programs of three to nine random lines over four names and a map that mostly stand for one list. Of 1,500 such programs `main` printed something else than Python in 769, now it is 231. Programs people write are far tamer, but the number says plainly that an object with several names is followed by rules here, not by identity: when a list has three or more names and places at once, look at the result.
+(Since docs/DESIGN_V69.md such a name *is* the object, and the rules of points 1 to 3 and 5 are gone.) How far the rules went: `bench/everyday/alias_fuzz.py` makes programs of three to nine random lines over four names and a map that mostly stand for one list. Of 1,500 such programs `main` printed something else than Python in 769, now it is 231. Programs people write are far tamer, but the number says plainly that an object with several names is followed by rules here, not by identity: when a list has three or more names and places at once, look at the result.
 
 ## Measured
 

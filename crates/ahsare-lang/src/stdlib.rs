@@ -8,7 +8,6 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use crate::list::Items;
 use crate::value::{eval_arith, eval_cmp, List, ListView, Value};
@@ -682,7 +681,28 @@ fn loosely_equal(a: &Value, b: &Value) -> bool {
         (Value::Float(l), Value::Int(r)) => *l == (*r as f64),
         (Value::Bool(l), Value::Bool(r)) => l == r,
         (Value::Str(l), Value::Str(r)) => l.cmp(r) == Ordering::Equal,
-        _ => matches!(eval_cmp("==", a.clone(), b.clone()), Ok(Value::Bool(true))),
+        _ => match eval_cmp("==", a.clone(), b.clone()) {
+            Ok(same) => matches!(same, Value::Bool(true)),
+            Err(e) => {
+                if crate::dict::python_rules_running() {
+                    REFUSED.with(|r| *r.borrow_mut() = Some(e));
+                }
+                false
+            }
+        },
+    }
+}
+
+thread_local! {
+    /// What the last search could not compare, in a program read by Python's rules.
+    static REFUSED: std::cell::RefCell<Option<LangError>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What a search found, or the error a comparison on the way was.
+fn searched<T>(found: T) -> Result<T, LangError> {
+    match REFUSED.with(|r| r.borrow_mut().take()) {
+        Some(e) => Err(e),
+        None => Ok(found),
     }
 }
 
@@ -2002,12 +2022,12 @@ pub(crate) fn call_method(
         (Value::List(items), "contains") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            Value::Bool(loose_matches(items, &args[0]).next().is_some())
+            Value::Bool(searched(loose_matches(items, &args[0]).next())?.is_some())
         }
         (Value::List(items), "count") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            let n = loose_matches(items, &args[0]).count();
+            let n = searched(loose_matches(items, &args[0]).count())?;
             Value::Int(n as i64)
         }
         (Value::Str(s), "count") => {
@@ -2037,7 +2057,7 @@ pub(crate) fn call_method(
         (Value::List(items), "index") => {
             arity(1)?;
             reject_secrets(what, all)?;
-            let pos = loose_matches(items, &args[0]).next();
+            let pos = searched(loose_matches(items, &args[0]).next())?;
             Value::Int(pos.map_or(-1, |p| p as i64))
         }
         (Value::Str(s), "lines") => {
@@ -2327,7 +2347,7 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
         Value::Map(map) => {
             expect_arity(what, args, 1)?;
             let key = crate::map_keys::key_of(&args[0])?;
-            Arc::make_mut(map)
+            crate::value::to_change(map)
                 .remove(&key)
                 .map(|_| Value::Unit)
                 .ok_or_else(|| {
@@ -2344,8 +2364,7 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
                     "Cannot search a list that contains secret values".into(),
                 ));
             }
-            let pos = loose_matches(items, &args[0])
-                .next()
+            let pos = searched(loose_matches(items, &args[0]).next())?
                 .ok_or_else(|| err("`.remove()`: value not found in list"))?;
             items.items_mut().remove(pos);
             Ok(Value::Unit)

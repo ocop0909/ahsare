@@ -69,6 +69,7 @@ fn has_effect(name: &str) -> bool {
             | APPEND_FN
             | EXISTS_FN
             | ORDER_FN
+            | FILL_FN
             | crate::pysys::SYS_FN
             | crate::pysys::LIB_FN
     ) || name.starts_with("__show")
@@ -95,6 +96,127 @@ struct Effects<'a> {
     changes: HashMap<&'a str, BTreeSet<usize>>,
     /// For each function, the names from outside it that it or the functions it calls read.
     reads: HashMap<&'a str, BTreeSet<String>>,
+    /// Names share their objects (docs/DESIGN_V69.md): a local name may stand for a list of
+    /// the script's, so only one that was made in the function is the function's own.
+    one_object: bool,
+}
+
+/// The names a body only ever gives values made there, and among them those whose items are
+/// made there too.
+#[derive(Default)]
+struct Made {
+    not_own: HashSet<String>,
+    not_deep: HashSet<String>,
+}
+
+/// Whether `e` makes a new value; with `deep`, one whose items are new or plain as well.
+fn is_made(e: &Expr, deep: bool) -> bool {
+    match e {
+        Expr::IntLit(..)
+        | Expr::FloatLit(..)
+        | Expr::BoolLit(..)
+        | Expr::StrLit(..)
+        | Expr::StrInterp(..)
+        | Expr::UnitLit(..)
+        | Expr::Unary { .. }
+        | Expr::Range { .. } => true,
+        Expr::ListLit(items, _) => !deep || items.iter().all(|x| is_made(x, true)),
+        Expr::MapLit(pairs, _) => !deep || pairs.iter().all(|(_, x)| is_made(x, true)),
+        Expr::ListComp { item, .. } => !deep || is_made(item, true),
+        Expr::ModelInit { fields, .. } => !deep || fields.iter().all(|(_, x)| is_made(x, true)),
+        Expr::Binary {
+            op, left, right, ..
+        } => match op {
+            crate::ast::BinOp::Add => !deep || is_number(left) || is_number(right),
+            // `[[0] * 3] * 2`: the same row twice.
+            crate::ast::BinOp::Mul => {
+                !deep || !matches!(**left, Expr::ListLit(..)) || is_made(left, true)
+            }
+            _ => true,
+        },
+        Expr::Call { name, .. } => {
+            let plain = matches!(
+                name.as_str(),
+                "len" | "int" | "float" | "str" | "abs" | "sum" | "round" | "min" | "max"
+            );
+            plain
+                || !deep
+                    && (matches!(name.as_str(), "sorted" | "reversed" | "list" | "dict")
+                        || matches!(
+                            name.as_str(),
+                            "__py_list" | "__py_copy" | "__py_dict" | "__py_unique"
+                        )
+                        || name.starts_with("__py_new_"))
+        }
+        _ => false,
+    }
+}
+
+fn is_number(e: &Expr) -> bool {
+    use crate::ast::BinOp::*;
+    match e {
+        Expr::IntLit(..) | Expr::FloatLit(..) => true,
+        Expr::Binary {
+            op, left, right, ..
+        } => match op {
+            Sub | Div | Rem => true,
+            Mul | Add => is_number(left) || is_number(right) || *op == Mul,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+impl Made {
+    fn read(&mut self, body: &[Stmt]) {
+        for s in body {
+            match s {
+                Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                    if !is_made(value, false) {
+                        self.not_own.insert(name.clone());
+                    }
+                    if !is_made(value, true) {
+                        self.not_deep.insert(name.clone());
+                    }
+                }
+                // What is put into a list may be anyone's.
+                Stmt::CompoundAssign { name, value, .. } => {
+                    if !is_made(value, true) && !is_number(value) {
+                        self.not_deep.insert(name.clone());
+                    }
+                }
+                Stmt::IndexAssign { target, value, .. }
+                | Stmt::FieldAssign { target, value, .. } => {
+                    if let (Some(r), false) = (root(target), is_made(value, true)) {
+                        self.not_deep.insert(r.to_string());
+                    }
+                }
+                Stmt::For {
+                    var, body, iter, ..
+                } => {
+                    if !matches!(iter, Expr::Range { .. }) {
+                        self.not_own.insert(var.clone());
+                        self.not_deep.insert(var.clone());
+                    }
+                    self.read(body);
+                }
+                Stmt::While { body, .. } => self.read(body),
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.read(then_body);
+                    self.read(else_body);
+                }
+                Stmt::Try { body, handler, .. } => {
+                    self.read(body);
+                    self.read(handler);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// What one body is found to do while it is read.
@@ -104,11 +226,34 @@ struct Body<'b> {
     /// Parameters whose value the body changes in place.
     changed: BTreeSet<usize>,
     ok: bool,
+    /// Set where names share their objects.
+    made: Option<Made>,
 }
 
 impl Body<'_> {
     /// A change to the value the place `target` starts from.
     fn change(&mut self, target: &Expr) {
+        if let Some(made) = &self.made {
+            // `x.append(v)` changes `x`; `x[0].append(v)` an item, which may be anyone's.
+            let direct = matches!(target, Expr::Var(..));
+            if let Some(r) = root(target) {
+                let own = if direct {
+                    !made.not_own.contains(r)
+                } else {
+                    !made.not_own.contains(r) && !made.not_deep.contains(r)
+                };
+                let local = self.locals.contains(r);
+                let param = self.params.iter().any(|p| p == r);
+                if local && !own || param && (!direct || !own) {
+                    self.ok = false;
+                    return;
+                }
+            } else if !is_made(target, false) {
+                // `find(x).append(v)`: what a call gives.
+                self.ok = false;
+                return;
+            }
+        }
         match root(target) {
             Some(r) if self.locals.contains(r) => {}
             Some(r) => match self.params.iter().position(|p| p == r) {
@@ -136,6 +281,7 @@ impl<'a> Effects<'a> {
             unsafe_fns: HashSet::new(),
             changes: HashMap::new(),
             reads: HashMap::new(),
+            one_object: crate::effects::reads_as_python(program),
         };
         // A function of two declarations is never taken.
         let mut seen = HashSet::new();
@@ -312,7 +458,33 @@ impl<'a> Effects<'a> {
             locals,
             changed: BTreeSet::new(),
             ok: true,
+            made: self.one_object.then(|| {
+                let mut made = Made::default();
+                made.read(&f.body);
+                made
+            }),
         };
+        // `out.append(row)`: from here an item of `out` may be someone else's.
+        if let Some(made) = &mut body.made {
+            let mut given: Vec<String> = Vec::new();
+            stmt_exprs(&f.body, &mut |e| {
+                visit(e, &mut |x| {
+                    let Expr::MethodCall {
+                        target,
+                        method,
+                        args,
+                        ..
+                    } = x
+                    else {
+                        return;
+                    };
+                    if changes_target(method) && !args.iter().all(|a| is_made(a, true)) {
+                        given.extend(root(target).map(str::to_string));
+                    }
+                });
+            });
+            made.not_deep.extend(given);
+        }
         self.stmts(&f.body, &mut body);
         body.ok.then_some(body.changed)
     }
@@ -431,6 +603,7 @@ impl<'a> Effects<'a> {
             locals: HashSet::new(),
             changed: BTreeSet::new(),
             ok: true,
+            made: self.one_object.then(Made::default),
         };
         self.expr(e, &mut b);
         b.ok

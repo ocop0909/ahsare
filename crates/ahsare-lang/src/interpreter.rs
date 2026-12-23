@@ -858,7 +858,12 @@ pub(crate) fn append_in_place(left: &mut Value, right: &Value) -> bool {
         (Value::List(l), Value::List(r))
             if l.len().saturating_add(r.len()) <= stdlib::MAX_BUILT_LEN =>
         {
-            l.items_mut().extend_from(r.items());
+            if l.same(r) {
+                let own = r.items().clone();
+                l.items_mut().extend_from(&own);
+            } else {
+                l.items_mut().extend_from(r.items());
+            }
             true
         }
         _ => false,
@@ -1665,6 +1670,7 @@ impl AhsareInterpreter {
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
         let python = crate::dict::python_rules_running();
+        let classes = crate::value::kinds();
         let mut results: Vec<Option<Vec<ParItem>>> = Vec::with_capacity(blocks);
         results.resize_with(blocks, || None);
         let results = std::sync::Mutex::new(results);
@@ -1703,12 +1709,14 @@ impl AhsareInterpreter {
         std::thread::scope(|scope| {
             for mut w in workers {
                 let work = &work;
+                let classes = classes.clone();
                 let spawned = std::thread::Builder::new()
                     .name("ahsare-par".into())
                     .stack_size(crate::stack::PROFILE_STACK_BYTES)
                     .spawn_scoped(scope, move || {
                         crate::stack::declare_stack(crate::stack::PROFILE_STACK_BYTES);
                         crate::dict::set_insertion_order(python);
+                        crate::value::set_kinds(classes);
                         IN_PARALLEL.with(|c| c.set(true));
                         let mut stack = vec![Value::Unit; STACK_SLOTS];
                         work(&mut w, &mut stack);

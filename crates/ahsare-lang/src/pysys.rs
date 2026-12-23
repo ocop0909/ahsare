@@ -297,10 +297,39 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
                 })
                 .collect();
             let class = text(args, 0, "class")?.to_string();
+            crate::value::tell_apart(&class, at(args, 2));
             ORDERS.with(|o| o.borrow_mut().insert(class, names));
             Ok(Value::Unit)
         }
+        // Distinct values in one order of their own, whatever they are.
+        "by_key" => {
+            let mut keyed = Vec::new();
+            for v in items(at(args, 0)) {
+                keyed.push((crate::map_keys::key_of(&v)?.into_owned(), v));
+            }
+            keyed.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(Value::list(keyed.into_iter().map(|(_, v)| v).collect()))
+        }
+        // A whole number that is the same for equal values; a number is its own.
+        "hash" => Ok(Value::Int(match at(args, 0) {
+            Value::Int(n) => *n,
+            Value::Bool(b) => i64::from(*b),
+            other => {
+                let key = crate::map_keys::key_of(other)?;
+                match crate::map_keys::value_of(&key) {
+                    Value::Int(n) => n,
+                    _ => {
+                        let digest = blake3::hash(key.as_bytes());
+                        let mut eight = [0u8; 8];
+                        eight.copy_from_slice(&digest.as_bytes()[..8]);
+                        i64::from_le_bytes(eight) >> 2
+                    }
+                }
+            }
+        })),
         "holds_record" => Ok(Value::Bool(holds_record(at(args, 0)))),
+        "copy" => Ok(duplicate(at(args, 0))),
+        "deepcopy" => Ok(duplicate_deep(at(args, 0), &mut Default::default())),
         "asdict" => as_dict(at(args, 0)),
         // `int("ff", 16)`.
         "int" => {
@@ -385,12 +414,70 @@ pub(crate) fn fields_in_order(record: &crate::value::Record) -> Vec<(String, Val
 }
 
 fn holds_record(v: &Value) -> bool {
-    match v {
-        Value::Model(_) => true,
-        Value::List(xs) => xs.iter().any(|x| holds_record(&x)),
-        Value::Map(m) => m.iter().any(|(_, x)| holds_record(x)),
-        _ => false,
+    fn within(v: &Value, depth: usize) -> bool {
+        match v {
+            _ if depth > 200 => false,
+            Value::Model(_) => true,
+            Value::List(xs) if xs.is_plain() => false,
+            Value::List(xs) => xs.iter().any(|x| within(&x, depth + 1)),
+            Value::Map(m) => m.iter().any(|(k, x)| {
+                within(x, depth + 1)
+                    || !crate::map_keys::is_plain(k)
+                        && within(&crate::map_keys::value_of(k), depth + 1)
+            }),
+            _ => false,
+        }
     }
+    within(v, 0)
+}
+
+/// `copy.copy(v)`: a collection of its own with the items of `v`.
+fn duplicate(v: &Value) -> Value {
+    match v {
+        Value::List(xs) => Value::list(xs.to_vec()),
+        Value::Map(m) => Value::map((**m).clone()),
+        Value::Model(r) => Value::Model(r.duplicate()),
+        other => other.clone(),
+    }
+}
+
+/// `copy.deepcopy(v)`: every collection inside is copied once, however many names it has,
+/// so what pointed back to its parent points to the parent's copy.
+fn duplicate_deep(v: &Value, made: &mut std::collections::HashMap<usize, Value>) -> Value {
+    let at = crate::value::address(v);
+    if let Some(have) = at.and_then(|a| made.get(&a)) {
+        return have.clone();
+    }
+    let mut own = duplicate(v);
+    if let Some(a) = at {
+        made.insert(a, own.clone());
+    }
+    match &mut own {
+        Value::List(xs) if !xs.is_plain() => {
+            for k in 0..xs.len() {
+                if let Some(x) = xs.get(k) {
+                    let new = duplicate_deep(&x, made);
+                    xs.items_mut().set(k, new);
+                }
+            }
+        }
+        Value::Map(m) => {
+            let old: Vec<(crate::Text, Value)> =
+                m.iter().map(|(k, x)| (k.clone(), x.clone())).collect();
+            for (k, x) in old {
+                let new = duplicate_deep(&x, made);
+                crate::value::to_change(m).insert(k, new);
+            }
+        }
+        Value::Model(r) => {
+            for k in 0..r.values().len() {
+                let new = duplicate_deep(&r.values()[k].clone(), made);
+                r.values_mut()[k] = new;
+            }
+        }
+        _ => {}
+    }
+    own
 }
 
 fn as_dict(v: &Value) -> Result<Value, LangError> {
@@ -471,6 +558,15 @@ impl JsonStyle {
 
     fn write(&self, v: &Value, depth: usize, out: &mut String) -> Result<(), LangError> {
         match v {
+            Value::List(_) | Value::Map(_) => {
+                crate::pyrt::once(v, || self.write_value(v, depth, out))
+            }
+            _ => self.write_value(v, depth, out),
+        }
+    }
+
+    fn write_value(&self, v: &Value, depth: usize, out: &mut String) -> Result<(), LangError> {
+        match v {
             Value::Str(s) => self.quote(s, out),
             Value::List(xs) if !xs.is_empty() => {
                 out.push('[');
@@ -505,7 +601,7 @@ impl JsonStyle {
                 self.line(depth, out);
                 out.push('}');
             }
-            other => crate::pyrt::python_json(other, out)?,
+            other => crate::pyrt::python_json_value(other, out)?,
         }
         Ok(())
     }
@@ -897,6 +993,7 @@ pub(crate) fn reset() {
     RANDOM.with(|r| *r.borrow_mut() = None);
     KEPT.with(|k| k.borrow_mut().clear());
     ORDERS.with(|o| o.borrow_mut().clear());
+    crate::value::set_kinds(Default::default());
 }
 
 fn fresh_seed() -> u64 {

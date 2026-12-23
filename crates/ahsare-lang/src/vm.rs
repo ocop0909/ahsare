@@ -3150,7 +3150,7 @@ impl AhsareInterpreter {
                     (Value::Map(map), Value::Str(key))
                         if !key.starts_with(crate::map_keys::MARK) =>
                     {
-                        Arc::make_mut(map).put(key, rhs);
+                        crate::value::to_change(map).put(key, rhs);
                     }
                     _ => {}
                 }
@@ -3262,7 +3262,7 @@ impl AhsareInterpreter {
                 if let (Value::Map(map), Some(Value::Str(key))) =
                     (&mut target, peek(&self.script, slots, consts, bump.key))
                 {
-                    let held = Arc::get_mut(map)
+                    let held = crate::value::may_change(map)
                         .filter(|_| !key.starts_with(crate::map_keys::MARK))
                         .and_then(|map| map.get_mut(key.as_str()));
                     if let Some(Value::Int(n)) = held {
@@ -3403,9 +3403,9 @@ impl AhsareInterpreter {
                 let done = match (&**name, temps.len(), place) {
                     ("pop", 0, Value::List(items)) if !items.is_empty() => items.items_mut().pop(),
                     ("remove", 1, Value::Map(map)) => match &key {
-                        Some(key) if map.contains_key(key) => {
-                            Arc::make_mut(map).remove(key).map(|_| Value::Unit)
-                        }
+                        Some(key) if map.contains_key(key) => crate::value::to_change(map)
+                            .remove(key)
+                            .map(|_| Value::Unit),
                         _ => None,
                     },
                     _ => None,
@@ -3478,7 +3478,9 @@ impl AhsareInterpreter {
                 };
                 // A copy of a shared map keeps the entries in their places.
                 if let Some(Value::Map(map)) = target {
-                    if let Some(Value::List(items)) = Arc::make_mut(map).value_at_mut(found) {
+                    if let Some(Value::List(items)) =
+                        crate::value::to_change(map).value_at_mut(found)
+                    {
                         items.items_mut().push(item);
                     }
                 }
@@ -4089,7 +4091,7 @@ impl AhsareInterpreter {
                             if let (Value::Map(map), Some(Value::Str(key))) =
                                 (&mut target, peek(&self.script, slots, consts, bump.key))
                             {
-                                let held = Arc::get_mut(map)
+                                let held = crate::value::may_change(map)
                                     .filter(|_| !key.starts_with(crate::map_keys::MARK))
                                     .and_then(|map| map.get_mut(key.as_str()));
                                 if let Some(Value::Int(n)) = held {
@@ -5019,7 +5021,7 @@ impl AhsareInterpreter {
                             (Some(Value::Map(map)), Value::Str(k))
                                 if !k.starts_with(crate::map_keys::MARK) =>
                             {
-                                match Arc::make_mut(map).get_mut(k.as_str()) {
+                                match crate::value::to_change(map).get_mut(k.as_str()) {
                                     Some(Value::List(items))
                                         if items.len() < stdlib::MAX_BUILT_LEN =>
                                     {
@@ -5521,7 +5523,7 @@ impl AhsareInterpreter {
                         (Value::Map(map), Value::Str(key))
                             if !key.starts_with(crate::map_keys::MARK) =>
                         {
-                            Arc::make_mut(map).put(key, rhs);
+                            crate::value::to_change(map).put(key, rhs);
                             release(act.slots, idx);
                             return Ok(());
                         }
@@ -5551,7 +5553,7 @@ impl AhsareInterpreter {
                         if let (Value::Map(map), Value::Str(key)) =
                             (&mut target, held(act.slots, consts, idx))
                         {
-                            let map = Arc::make_mut(map);
+                            let map = crate::value::to_change(map);
                             let rhs = std::mem::replace(&mut rhs, Value::Unit);
                             match map.get_mut(key.as_str()) {
                                 Some(slot) => *slot = rhs,

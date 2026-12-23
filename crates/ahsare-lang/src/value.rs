@@ -6,6 +6,7 @@ pub use crate::list::{List, ListView};
 pub use crate::text::Text;
 use crate::LangError;
 use ahsare_ast::DimVec;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -54,6 +55,37 @@ pub enum Value {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Value>() == 40);
+
+/// What `held` holds, to change it. Another value may hold it too: a program of Ahsare's
+/// rules then gets a copy, so that the change stays with this holder; in a program read by
+/// Python's rules every holder names the one object, and all see the change
+/// (docs/DESIGN_V69.md).
+#[inline(always)]
+pub(crate) fn to_change<T: Clone>(held: &mut Arc<T>) -> &mut T {
+    if Arc::get_mut(held).is_none() && crate::dict::python_rules_running() {
+        return one_object(held);
+    }
+    Arc::make_mut(held)
+}
+
+/// [`to_change`] where it needs no copy.
+#[inline(always)]
+pub(crate) fn may_change<T: Clone>(held: &mut Arc<T>) -> Option<&mut T> {
+    if Arc::get_mut(held).is_none() && !crate::dict::python_rules_running() {
+        return None;
+    }
+    Some(to_change(held))
+}
+
+#[cold]
+#[inline(never)]
+fn one_object<T>(held: &mut Arc<T>) -> &mut T {
+    // SAFETY: a value lives on one thread while it is changed (a parallel loop runs only
+    // functions that change nothing outside themselves), and no caller keeps a reference
+    // into one collection while it changes another: a list given to `+=` as its own operand
+    // is the one case, and `append_in_place` copies that first.
+    unsafe { &mut *(Arc::as_ptr(held) as *mut T) }
+}
 
 /// The model name and the field names of a record, in the order of the names. Every record
 /// one `model` declaration builds shares one of these.
@@ -178,9 +210,21 @@ impl Record {
     #[inline]
     pub(crate) fn values_mut(&mut self) -> &mut [Value] {
         if Arc::get_mut(&mut self.values).is_none() {
+            if crate::dict::python_rules_running() {
+                // SAFETY: see `one_object`.
+                return unsafe { &mut *(Arc::as_ptr(&self.values) as *mut [Value]) };
+            }
             self.values = self.values.iter().cloned().collect();
         }
         Arc::get_mut(&mut self.values).expect("the values were just unshared")
+    }
+
+    /// A record of the same kind with values of its own.
+    pub(crate) fn duplicate(&self) -> Record {
+        Record {
+            shape: Arc::clone(&self.shape),
+            values: self.values.iter().cloned().collect(),
+        }
     }
 
     /// `true` when both are the very same record, not merely equal ones.
@@ -189,11 +233,152 @@ impl Record {
     }
 }
 
+/// How objects of the program's classes are told apart, in a program read by Python's rules.
+#[derive(Clone, Default)]
+pub(crate) struct Kinds {
+    /// Classes whose objects are equal only to themselves: no dataclass, no `__eq__`.
+    by_object: std::collections::HashSet<String>,
+    /// Classes with an `__eq__` of their own: the fields it compares, or `None` when it does
+    /// more than compare fields.
+    by_fields: std::collections::HashMap<String, Option<Vec<String>>>,
+    /// The object behind each map key that stands for one (`map_keys.rs`).
+    pub(crate) keys: Arc<std::sync::Mutex<std::collections::HashMap<String, Value>>>,
+}
+
+/// What an object is told apart by.
+pub(crate) enum Identity {
+    Object,
+    Value,
+    Fields(Vec<String>),
+    Unknown,
+}
+
+impl Kinds {
+    fn of(&self, class: &str) -> Identity {
+        if self.by_object.contains(class) {
+            return Identity::Object;
+        }
+        match self.by_fields.get(class) {
+            None => Identity::Value,
+            Some(Some(fields)) => Identity::Fields(fields.clone()),
+            Some(None) => Identity::Unknown,
+        }
+    }
+}
+
+thread_local! {
+    static KINDS: std::cell::RefCell<Arc<Kinds>> = std::cell::RefCell::new(Arc::default());
+}
+
+/// What objects of `class` are told apart by.
+pub(crate) fn identity(class: &str) -> Identity {
+    KINDS.with(|k| k.borrow().of(class))
+}
+
+thread_local! {
+    /// Whether the program has made a secret value.
+    static SECRET_MADE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn note_secret(made: bool) {
+    SECRET_MADE.with(|s| s.set(made));
+}
+
+/// Where a list, a map or a record is kept: what tells one object from an equal one.
+pub(crate) fn address(v: &Value) -> Option<usize> {
+    match v {
+        Value::List(l) if !l.is_plain() => Some(l.address()),
+        Value::Map(m) => Some(Arc::as_ptr(m) as usize),
+        Value::Model(r) => Some(Arc::as_ptr(&r.values) as *const u8 as usize),
+        _ => None,
+    }
+}
+
+/// `how`: `true` by the object, a list of names by those fields, `()` by an `__eq__` that
+/// does more than compare fields.
+pub(crate) fn tell_apart(class: &str, how: &Value) {
+    KINDS.with(|k| {
+        let mut k = k.borrow_mut();
+        let kinds = Arc::make_mut(&mut k);
+        match how {
+            Value::Bool(true) => {
+                kinds.by_object.insert(class.to_string());
+            }
+            Value::List(names) => {
+                let names = names.iter().map(|n| n.to_string()).collect();
+                kinds.by_fields.insert(class.to_string(), Some(names));
+            }
+            Value::Unit => {
+                kinds.by_fields.insert(class.to_string(), None);
+            }
+            _ => {}
+        }
+    });
+}
+
+/// For the threads of a parallel loop: what the program's own thread has.
+pub(crate) fn kinds() -> Arc<Kinds> {
+    KINDS.with(|k| k.borrow().clone())
+}
+
+pub(crate) fn set_kinds(kinds: Arc<Kinds>) {
+    // What was there is dropped outside the borrow: it may hold objects.
+    drop(KINDS.with(|k| k.replace(kinds)));
+}
+
+/// The error for two objects a collection cannot compare.
+fn own_equality(class: &str) -> LangError {
+    LangError::RuntimeError(format!(
+        "The `__eq__` of `{class}` does more than compare fields, and it is not called for objects inside a collection, a set or a dict key: compare the objects one by one (`any(x == y for y in ys)`)"
+    ))
+}
+
+/// The fields `kind` compares of two records of one class, as positions.
+fn compared(record: &Record, fields: &[String]) -> Vec<usize> {
+    fields
+        .iter()
+        .filter_map(|f| record.shape.fields.iter().position(|n| **n == **f))
+        .collect()
+}
+
 impl PartialEq for Record {
     fn eq(&self, other: &Record) -> bool {
+        if Arc::ptr_eq(&self.values, &other.values) {
+            return true;
+        }
+        if crate::dict::python_rules_running() {
+            match identity(&self.shape.name) {
+                Identity::Object => return false,
+                Identity::Fields(f) if self.shape.name == other.shape.name => {
+                    let (a, b) = (compared(self, &f), compared(other, &f));
+                    return a
+                        .iter()
+                        .zip(&b)
+                        .all(|(x, y)| self.values[*x] == other.values[*y]);
+                }
+                _ => {}
+            }
+        }
         (Arc::ptr_eq(&self.shape, &other.shape)
             || (self.shape.name == other.shape.name && self.shape.fields == other.shape.fields))
             && self.values == other.values
+    }
+}
+
+impl Record {
+    /// What the record is as a map key: its parts by value, or the object itself.
+    pub(crate) fn key_parts(&self) -> Result<Option<Vec<Value>>, LangError> {
+        Ok(match identity(&self.shape.name) {
+            Identity::Object => None,
+            Identity::Value => Some(self.values.to_vec()),
+            Identity::Fields(f) => Some(
+                compared(self, &f)
+                    .into_iter()
+                    .map(|at| self.values[at].clone())
+                    .collect(),
+            ),
+            Identity::Unknown => return Err(own_equality(&self.shape.name)),
+        })
     }
 }
 
@@ -215,6 +400,10 @@ impl Value {
 
     /// Returns `true` if the value is or recursively contains a [`Value::Secret`].
     pub fn contains_secret(&self) -> bool {
+        // A list that holds itself has no end to look for; no program has made a secret.
+        if crate::dict::python_rules_running() && !SECRET_MADE.with(Cell::get) {
+            return matches!(self, Value::Secret(_));
+        }
         match self {
             Value::Secret(_) => true,
             Value::List(items) => match items.view() {
@@ -306,6 +495,21 @@ impl Value {
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Only where names share their objects can a list hold itself.
+        if let (true, Some(at)) = (crate::dict::python_rules_ever(), address(self)) {
+            if !crate::pyrt::showing(at) {
+                return f.write_str("...");
+            }
+            let done = self.write_whole(f);
+            crate::pyrt::shown_whole();
+            return done;
+        }
+        self.write_whole(f)
+    }
+}
+
+impl Value {
+    fn write_whole(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Int(n) => write!(f, "{n}"),
             Value::Float(x) => write!(f, "{x}"),
@@ -1036,6 +1240,7 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
 
     match (left, right) {
         (Value::Int(l), Value::Int(r)) => Ok(Value::Bool(cmp_ord(op, l.cmp(&r)))),
+        (l, r) if by_python(&l, &r) => python_compare(op, &l, &r, 0).map(Value::Bool),
         (Value::Float(l), Value::Float(r)) => cmp_f64(op, l, r),
         (Value::Int(l), Value::Float(r)) => cmp_f64(op, l as f64, r),
         (Value::Float(l), Value::Int(r)) => cmp_f64(op, l, r as f64),
@@ -1103,6 +1308,165 @@ pub fn eval_cmp(op: &str, left: Value, right: Value) -> Result<Value, LangError>
             }
         },
     }
+}
+
+/// Whether two values are compared as Python compares them: collections and Bools of a
+/// program that runs by its rules.
+fn by_python(l: &Value, r: &Value) -> bool {
+    let kind = |v: &Value| {
+        matches!(
+            v,
+            Value::List(_) | Value::Map(_) | Value::Model(_) | Value::Bool(_)
+        )
+    };
+    kind(l)
+        && (kind(r) || matches!((l, r), (Value::Bool(_), Value::Int(_) | Value::Float(_))))
+        && crate::dict::python_rules_running()
+        || matches!((l, r), (Value::Int(_) | Value::Float(_), Value::Bool(_)))
+            && crate::dict::python_rules_running()
+}
+
+/// How deep collections inside collections are compared; one that holds itself goes past it.
+const COMPARE_DEPTH: usize = 1000;
+
+fn number_of(v: &Value) -> Option<Value> {
+    match v {
+        Value::Bool(b) => Some(Value::Int(i64::from(*b))),
+        Value::Int(_) | Value::Float(_) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+/// `==` and `!=` as Python has them for what is inside a collection too: `[1] == [1.0]`, one
+/// object equals itself, and two of different kinds are not equal.
+fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
+    if depth > COMPARE_DEPTH {
+        return Err(LangError::RuntimeError(
+            "Maximum call depth exceeded in a comparison".into(),
+        ));
+    }
+    match (l, r) {
+        (Value::Int(a), Value::Int(b)) => Ok(a == b),
+        (Value::Str(a), Value::Str(b)) => Ok(a == b),
+        (Value::List(a), Value::List(b)) => {
+            use crate::list::ListView;
+            if a.block() == b.block() {
+                return Ok(true);
+            }
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            match (a.view(), b.view()) {
+                (ListView::Int(x), ListView::Int(y)) => return Ok(x == y),
+                (ListView::Float(x), ListView::Float(y)) => return Ok(x == y),
+                (ListView::Bool(x), ListView::Bool(y)) => return Ok(x == y),
+                (ListView::Any(x), ListView::Any(y)) => {
+                    for (x, y) in x.iter().zip(y) {
+                        if !python_equal(x, y, depth + 1)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                _ => {}
+            }
+            for (x, y) in a.iter().zip(b.iter()) {
+                if !python_equal(&x, &y, depth + 1)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Value::Map(a), Value::Map(b)) => {
+            if Arc::ptr_eq(a, b) {
+                return Ok(true);
+            }
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            for (k, v) in a.iter() {
+                match b.get(k) {
+                    Some(w) if python_equal(v, w, depth + 1)? => {}
+                    _ => return Ok(false),
+                }
+            }
+            Ok(true)
+        }
+        (Value::Model(a), Value::Model(b)) => {
+            if Arc::ptr_eq(&a.values, &b.values) {
+                return Ok(true);
+            }
+            let same_kind = Arc::ptr_eq(&a.shape, &b.shape)
+                || (a.shape.name == b.shape.name && a.shape.fields == b.shape.fields);
+            if !same_kind {
+                return Ok(false);
+            }
+            match identity(&a.shape.name) {
+                Identity::Object => return Ok(false),
+                Identity::Unknown => return Err(own_equality(&a.shape.name)),
+                Identity::Fields(fields) => {
+                    for at in compared(a, &fields) {
+                        if !python_equal(&a.values[at], &b.values[at], depth + 1)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                Identity::Value => {}
+            }
+            for (x, y) in a.values.iter().zip(b.values.iter()) {
+                if !python_equal(x, y, depth + 1)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Value::Qty { .. }, Value::Qty { .. }) | (Value::Unit, Value::Unit) => Ok(l == r),
+        _ => match (number_of(l), number_of(r)) {
+            (Some(a), Some(b)) => Ok(matches!(eval_cmp("==", a, b)?, Value::Bool(true))),
+            (None, None) => Ok(l == r),
+            _ => Ok(false),
+        },
+    }
+}
+
+/// A comparison by Python's rules: lists by their first items that differ, a Bool as 0 or 1.
+fn python_compare(op: &str, l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
+    match op {
+        "==" => return python_equal(l, r, depth),
+        "!=" => return python_equal(l, r, depth).map(|same| !same),
+        _ => {}
+    }
+    if let (Value::List(a), Value::List(b)) = (l, r) {
+        for (x, y) in a.iter().zip(b.iter()) {
+            if !python_equal(&x, &y, depth + 1)? {
+                return python_compare(op, &x, &y, depth + 1);
+            }
+        }
+        return Ok(cmp_ord(op, a.len().cmp(&b.len())));
+    }
+    if let (Some(a), Some(b)) = (number_of(l), number_of(r)) {
+        return Ok(matches!(eval_cmp(op, a, b)?, Value::Bool(true)));
+    }
+    if matches!(
+        l,
+        Value::Map(_) | Value::Model(_) | Value::List(_) | Value::Bool(_)
+    ) {
+        if l.contains_secret() || r.contains_secret() {
+            return Err(LangError::SecretLeak(format!(
+                "Ordering comparison `{op}` is disallowed on secret values"
+            )));
+        }
+        return Err(LangError::RuntimeError(format!(
+            "Cannot compare {} and {} with `{op}`",
+            crate::stdlib::type_name(l),
+            crate::stdlib::type_name(r)
+        )));
+    }
+    Ok(matches!(
+        eval_cmp(op, l.clone(), r.clone())?,
+        Value::Bool(true)
+    ))
 }
 
 fn cmp_ord(op: &str, ord: std::cmp::Ordering) -> bool {
