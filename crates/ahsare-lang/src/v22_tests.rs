@@ -310,7 +310,7 @@ fn a_programs_own_names_and_a_lists_pop_stay() {
 #[test]
 fn what_is_not_supported_says_so() {
     let e = err("f = open(\"x\", \"r+\")\n");
-    assert!(e.contains("\"r\", \"w\" or \"a\""), "{e}");
+    assert!(e.contains("\"r\", \"w\", \"a\" or \"x\""), "{e}");
     let e = err("xs = [1]\nxs.write(\"a\")\n");
     assert!(e.contains("opened for writing"), "{e}");
     // Python's own words since docs/DESIGN_V85.md.

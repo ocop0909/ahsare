@@ -585,6 +585,41 @@ fn without_collections(tokens: &[Token]) -> Option<Vec<Token>> {
         out.push(tokens[i].clone());
         i += 1;
     }
+    // `C = collections.Counter`: every `C(..)` is that kind, when the name is nothing else.
+    let mut at = 0;
+    while at + 3 < out.len() {
+        let other = ident(out.get(at)).map(str::to_string);
+        let kind = ident(out.get(at + 2)).filter(|k| KINDS.contains(k));
+        if let (Some(other), Some(_), true) = (
+            other,
+            kind,
+            starts_line(&out, at)
+                && is(out.get(at + 1), &TokenKind::Eq)
+                && is(out.get(at + 3), &TokenKind::Newline),
+        ) {
+            let calls = (0..out.len()).all(|k| {
+                k == at
+                    || ident(out.get(k)) != Some(other.as_str())
+                    || is(out.get(k + 1), &TokenKind::LParen)
+                        && !matches!(
+                            out.get(k.wrapping_sub(1)).map(|t| &t.kind),
+                            Some(TokenKind::Dot | TokenKind::Kw(Keyword::Fn))
+                        )
+                        && !matches!(ident(out.get(k.wrapping_sub(1))), Some("def" | "class"))
+            });
+            if calls {
+                let kind = out[at + 2].kind.clone();
+                for t in &mut out {
+                    if matches!(&t.kind, TokenKind::Ident(w) if *w == other) {
+                        t.kind = kind.clone();
+                    }
+                }
+                let line = out[at].line;
+                out.splice(at..at + 3, [name("pass", line)]);
+            }
+        }
+        at += 1;
+    }
     Some(out)
 }
 
@@ -667,7 +702,14 @@ fn plain_words(tokens: &[Token]) -> Option<Vec<Token>> {
     };
     let kept = (0..tokens.len())
         .any(|i| ident(tokens.get(i)) == Some("SystemExit") && (i == 0 || !leaves(i - 1)));
-    if !(0..tokens.len()).any(|i| dots(i) || !kept && leaves(i)) {
+    // Where a handler names it, `sys.exit(n)` is an error that travels to it.
+    let exits = |i: usize| {
+        ident(tokens.get(i)) == Some("sys")
+            && is(tokens.get(i + 1), &TokenKind::Dot)
+            && ident(tokens.get(i + 2)) == Some("exit")
+            && is(tokens.get(i + 3), &TokenKind::LParen)
+    };
+    if !(0..tokens.len()).any(|i| dots(i) || leaves(i) || kept && exits(i)) {
         return None;
     }
     let mut out = Vec::with_capacity(tokens.len());
@@ -679,7 +721,23 @@ fn plain_words(tokens: &[Token]) -> Option<Vec<Token>> {
             i += 2;
             continue;
         }
-        if !kept && leaves(i) {
+        if kept && (leaves(i) || exits(i)) {
+            i += if leaves(i) { 2 } else { 3 };
+            out.push(name("__py_leave", line));
+            out.push(tok(TokenKind::LParen, line));
+            let given = is(tokens.get(i), &TokenKind::LParen);
+            if given {
+                i += 1;
+            }
+            if !given || is(tokens.get(i), &TokenKind::RParen) {
+                out.push(name("None", line));
+            }
+            if !given {
+                out.push(tok(TokenKind::RParen, line));
+            }
+            continue;
+        }
+        if leaves(i) {
             out.extend([
                 name("sys", line),
                 tok(TokenKind::Dot, line),

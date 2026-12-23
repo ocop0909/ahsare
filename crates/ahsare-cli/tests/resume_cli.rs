@@ -223,3 +223,58 @@ fn random_numbers_and_the_clock_stay_what_they_were() {
     assert_eq!(out, "True 1\n");
     assert_eq!(p.get("ran.txt").lines().count(), 1);
 }
+
+/// docs/DESIGN_V99.md.
+#[test]
+fn a_look_that_came_in_between_does_not_run_a_finished_command_again() {
+    // The first run fetches and stops; the longer program fetches only what is not there.
+    let p = Place::new("between");
+    let fetch = |n: &str, pad: &str| {
+        format!("{pad}out = subprocess.run(['sh', '-c', 'echo {n} >> ran.txt; echo {n}'], capture_output=True, text=True, check=True).stdout\n{pad}with open('{n}.txt', 'w') as f:\n{pad}    f.write(out)\n")
+    };
+    p.put(
+        "job.py",
+        &format!(
+            "import subprocess, sys\n{}{}sys.exit('look first')\n",
+            fetch("a", ""),
+            fetch("b", "")
+        ),
+    );
+    assert!(!p.ahsare(&["job.py"]).0);
+    p.put(
+        "job.py",
+        &format!(
+            "import os, subprocess\nif not os.path.exists('a.txt'):\n{}if not os.path.exists('b.txt'):\n{}print(open('a.txt').read() + open('b.txt').read())\nopen('c.txt', 'w').write('end')\n",
+            fetch("a", "    "),
+            fetch("b", "    ")
+        ),
+    );
+    let (ok, out, err) = p.ahsare(&["resume", "job.py"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "a\nb\n\n");
+    assert!(
+        err.contains("2 commands of the run before were not run again"),
+        "{err}"
+    );
+    assert_eq!(
+        (p.get("ran.txt"), p.get("c.txt")),
+        ("a\nb\n".into(), "end".into())
+    );
+}
+
+#[test]
+fn a_program_that_is_another_before_its_first_command_is_stopped() {
+    let p = Place::new("stopped");
+    let job = |first: &str| {
+        format!("import subprocess\n{first}\ntry:\n    subprocess.run(['sh', '-c', 'echo a >> ran.txt'])\nexcept Exception:\n    pass\nopen('n.txt', 'a').write('x')\n")
+    };
+    p.put("job.py", &format!("{}int('no')\n", job("")));
+    assert!(!p.ahsare(&["job.py"]).0);
+    p.put("job.py", &job("open('m.txt', 'w').write('m')"));
+    let (ok, _, err) = p.ahsare(&["resume", "job.py"]);
+    assert!(!ok && err.contains("nothing was changed"), "{err}");
+    assert_eq!(
+        (p.get("ran.txt"), p.get("n.txt"), p.get("m.txt")),
+        ("a\n".into(), "x".into(), String::new())
+    );
+}

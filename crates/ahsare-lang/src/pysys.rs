@@ -393,6 +393,12 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             match found {
                 Some(v) => Ok(v),
                 None if op == "kept_or" => Ok(args[0].clone()),
+                // `except SystemExit as e: e.code`.
+                None if field == "code" => Ok(match message.parse::<i64>() {
+                    Ok(n) => Value::Int(n),
+                    Err(_) if message.is_empty() => Value::Unit,
+                    Err(_) => string(message),
+                }),
                 None => Err(err(format!(
                     "AttributeError: this error has no attribute '{field}'; its text is {message:?}"
                 ))),

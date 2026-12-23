@@ -69,7 +69,7 @@ def main():
     exe, count = str(Path(args[0]).resolve()), int(args[1]) if len(args) > 1 else 200
     odd = []
     saved = {"same": 0, "edited": 0, "input": 0}
-    left = 0
+    left = stopped = 0
     for seed in range(count):
         r = random.Random(seed)
         n = r.randint(3, 14)
@@ -99,6 +99,7 @@ def main():
                 time.sleep(0.02)  # a later moment by the disk's clock
                 (one / "in0.txt").write_text("edited\n")
                 (two / "in0.txt").write_text("edited\n")
+            before = snapshot(one, {"job.py"})
             if "= resume:" not in first.stderr:
                 # No command came before the error: undone and run again.
                 subprocess.run([exe, "undo"], cwd=one, env=env, capture_output=True)
@@ -106,6 +107,12 @@ def main():
             else:
                 got = run(one, good, "resume")
                 saved[way] += "not run again" in got.stderr
+                if "resume: stopped, and nothing was changed" in got.stderr:
+                    # Another program before its first command: nothing may have been touched.
+                    stopped += 1
+                    if snapshot(one, {"job.py"}) != before:
+                        odd.append((seed, "stopped"))
+                    continue
             want = run(two, good)
             skip = {"job.py"} if way == "same" else {"job.py", "ran.log"}
             a, b = snapshot(two, skip), snapshot(one, skip)
@@ -125,7 +132,7 @@ def main():
                         if a.get(k, "-") != b.get(k, "-"):
                             print("  ", k, "fresh", a.get(k, "-"), "resumed", b.get(k, "-"))
     print(f"{count} programs: {len(odd)} left another folder than a fresh run; "
-        f"commands saved in {saved}; {left} said that a command's own changes stay; {odd[:12]}")
+        f"commands saved in {saved}; {left} said that a command's own changes stay, {stopped} were stopped; {odd[:12]}")
     sys.exit(1 if odd else 0)
 
 

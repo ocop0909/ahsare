@@ -53,6 +53,12 @@ with ThreadPoolExecutor(max_workers=4) as pool:
         except ValueError as err:
             out.append((futures[fut], str(err)))
     print(sorted(out, key=lambda x: x[0]))
+with open("new.txt", "x") as f:
+    f.write("made")
+try:
+    open("new.txt", "x")
+except FileExistsError as err:
+    print(err, open("new.txt").read())
 os.chdir("/")
 shutil.rmtree(d)
 sys.exit(0)

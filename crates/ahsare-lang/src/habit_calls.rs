@@ -316,6 +316,8 @@ fn __py_kind(err, table):
         return head
     if t.contains("by zero"):
         return "ZeroDivisionError"
+    if t.ends_with("` of an empty list"):
+        return "ValueError"
     if t.contains("out of bounds") or t.contains("from an empty list"):
         return "IndexError"
     if t.contains("JSON decoding failed"):
@@ -425,6 +427,8 @@ fn __py_message(err, table):
         return "could not convert string to float: '" + t[16..t.len - 10] + "'"
     if t == "Division by zero":
         return "division by zero"
+    if t.starts_with("`") and t.ends_with("` of an empty list"):
+        return t[1..t.len - 18] + "() iterable argument is empty"
     if __py_no_name(t) != "":
         return __py_no_name(t)
     if t.starts_with("Cannot apply `") and t.contains("` to ") and t.contains(" and "):
@@ -761,8 +765,10 @@ fn uses_bytes(program: &mut Program) -> bool {
 }
 
 impl Rewriter<'_> {
-    fn open_fn(&self) -> &'static str {
-        if self.bytes {
+    fn open_fn(&self, mode: &Expr) -> &'static str {
+        if matches!(mode, Expr::StrLit(m, _) if m.contains('x')) {
+            "__py_open_x"
+        } else if self.bytes {
             "__py_b_open"
         } else {
             OPEN_FN
@@ -2026,11 +2032,11 @@ impl Rewriter<'_> {
                         let mode = get("mode")
                             .cloned()
                             .unwrap_or(Expr::StrLit("r".into(), line));
-                        Some(call(self.open_fn(), vec![path.clone(), mode], line))
+                        Some(call(self.open_fn(&mode), vec![path.clone(), mode], line))
                     }
-                    ("open", [path, mode]) if only(&["encoding", "newline", "errors"]) => {
-                        Some(call(self.open_fn(), vec![path.clone(), mode.clone()], line))
-                    }
+                    ("open", [path, mode]) if only(&["encoding", "newline", "errors"]) => Some(
+                        call(self.open_fn(mode), vec![path.clone(), mode.clone()], line),
+                    ),
                     ("ord", [x]) if named.is_empty() => {
                         Some(call(pyrt::ORD_FN, vec![x.clone()], line))
                     }
