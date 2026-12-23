@@ -639,3 +639,49 @@ fn the_cache_can_be_seen_and_emptied() {
     let (wrong, _) = b.run(&["cache", "everything"], &[]);
     assert_eq!(wrong.code, Some(1));
 }
+
+/// `ahsare <args>` with `input` piped to its standard input.
+fn run_with_input(b: &Bench, args: &[&str], env: &[(&str, &str)], input: &str) -> (Seen, String) {
+    use std::io::Write;
+    let mut child = b
+        .command(args, env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("ahsare runs");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    split(&child.wait_with_output().unwrap())
+}
+
+#[test]
+fn a_built_python_program_gets_the_command_line_and_the_input() {
+    if !clang_ready() {
+        return;
+    }
+    let b = Bench::new("stdin");
+    b.write(
+        "io.py",
+        "import sys\nn = int(input())\ntotal = 0\nfor line in sys.stdin:\n    total += sum(int(p) for p in line.split())\nprint(n, total, sys.argv)\n",
+    );
+    let input = "3\n1 2 3\n4 5\n";
+    let (expected, trace) = run_with_input(&b, &["run", "--interp", "io.py", "a", "7"], &[], input);
+    assert_eq!(trace, "ahsare: run engine=interpreter reason=asked");
+    assert_eq!(expected.stdout, "3 15 ['io.py', 'a', '7']\n");
+    let (first, trace) = run_with_input(
+        &b,
+        &["run", "io.py", "a", "7"],
+        &[("AHSARE_NATIVE", "eager")],
+        input,
+    );
+    assert_eq!(trace, "ahsare: run engine=native cache=built");
+    assert_eq!(first, expected);
+    let (again, trace) = run_with_input(&b, &["run", "--native", "io.py", "a", "7"], &[], input);
+    assert_eq!(trace, "ahsare: run engine=native cache=hit");
+    assert_eq!(again, expected);
+}

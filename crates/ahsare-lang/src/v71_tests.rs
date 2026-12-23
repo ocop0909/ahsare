@@ -79,3 +79,11 @@ fn what_an_import_and_a_lambda_are_followed_by() {
         ["{\"t\": [1, 2]}", "3"]
     );
 }
+
+#[test]
+fn a_bool_is_a_number() {
+    assert_eq!(
+        py("xs = [3, 5, 8, 2]\nn = 0\nfor x in xs:\n    n += x > 4\nprint(n, True + True, '-' * (n > 1), (n > 1) - 1, True / 2, -True, True + 1.5, ['no', 'yes'][n == 2])\n"),
+        ["2 2 - 0 0.5 -1 2.5 yes"]
+    );
+}

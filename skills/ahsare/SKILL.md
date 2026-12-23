@@ -21,7 +21,18 @@ EOF
 ahsare -c 'for i in 1..4: i * i'    # Ahsare's own, shorter
 ```
 
-`os`, `pathlib`, `glob`, `shutil`, `subprocess`, `json`, `csv`, `re`, `argparse`, `datetime`, `itertools`, `collections`, `random`, `hashlib`, `urllib.parse` and the other everyday modules are in the binary. Not there: the network, `sqlite3`, packages from PyPI, integers beyond 64 bits, a generator without an end. Tuples and sets print as lists. A name a module lacks is an error before anything runs.
+`os`, `pathlib`, `glob`, `shutil`, `subprocess`, `json`, `csv`, `re`, `argparse`, `datetime`, `itertools`, `collections`, `random`, `hashlib`, `urllib.parse` and the other everyday modules are in the binary. Not there: the network, `sqlite3`, packages from PyPI, integers beyond 64 bits, a generator without an end. A name a module lacks is an error before anything runs.
+
+## A script that failed half-way
+
+Mend it and go on. Do not start over, and do not cut scripts into pieces for fear of this:
+
+```text
+ahsare job.py             # stops at line 40, after a clone and a build
+ahsare resume job.py      # the mended program goes on: commands that finished do not run again
+```
+
+`ahsare resume py - <<'EOF'` takes the mended text as well. A last command that failed is tried again.
 
 ## Changing files without fear
 

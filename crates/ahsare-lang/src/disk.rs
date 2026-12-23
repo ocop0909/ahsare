@@ -1041,6 +1041,107 @@ pub(crate) fn own(p: &Path) {
     });
 }
 
+/// How many steps the way back has now.
+pub(crate) fn steps() -> usize {
+    with(|s| s.as_ref().map_or(0, |s| s.steps.len()))
+}
+
+/// The folder the run is kept in, made if it has none yet.
+pub(crate) fn folder() -> Option<PathBuf> {
+    with(|s| {
+        s.as_mut()
+            .filter(|s| s.mode == Mode::Journal)
+            .and_then(|s| s.folder().ok())
+    })
+}
+
+/// The disk can be brought back to this moment: files written from now on are copied anew.
+pub(crate) fn settle() {
+    with(|s| {
+        if let Some(s) = s {
+            s.covered.clear();
+            s.adding = None;
+        }
+    });
+}
+
+/// Takes back every step after the first `n` (`tape.rs`; `n` is a moment of [`settle`]).
+pub(crate) fn back_to(n: usize) -> io::Result<()> {
+    with(|s| match s {
+        Some(s) if n <= s.steps.len() => {
+            s.marks = vec![(n, BTreeMap::new())];
+            take_back(s, 0)
+        }
+        _ => Ok(()),
+    })
+}
+
+/// From here the run writes down what it asked of the world, so that it can be resumed.
+pub fn keep_answers() {
+    crate::tape::begin();
+}
+
+/// Before [`finish`]: what is to be said about a run that was resumed, and for one that
+/// failed how many commands need not run again and how many seconds they took.
+pub fn answers(failed: bool) -> (Option<String>, Option<(usize, f64)>) {
+    let note = crate::tape::settled(failed);
+    let kept = if failed { crate::tape::failed() } else { None };
+    crate::tape::end();
+    (note, kept)
+}
+
+/// Goes on with the run kept in `folder` as one run: its steps are this run's, and undoing
+/// this run undoes both.
+pub fn resume(home: PathBuf, id: Option<u64>, about: Json) -> Result<u64, String> {
+    let home = home.canonicalize().unwrap_or(home);
+    let here = about["folder"].as_str().unwrap_or("").to_string();
+    let mut found = None;
+    for (n, folder) in kept(&home).into_iter().rev() {
+        let of = self::about(&folder);
+        let fits = match id {
+            Some(id) => id == n,
+            None => of["folder"].as_str() == Some(&here) && folder.join("tape.jsonl").is_file(),
+        };
+        if fits {
+            found = Some((n, folder, of));
+            break;
+        }
+    }
+    let Some((n, folder, of)) = found else {
+        return Err(match id {
+            Some(id) => format!("no run {id} is kept (`ahsare history`)"),
+            None => "no run in this folder stopped after it had started another program: there is nothing to go on from, run it again".into(),
+        });
+    };
+    if of["ended"] == "ok" {
+        return Err(format!(
+            "run {n} came to its end: there is nothing to go on from"
+        ));
+    }
+    if of["undone"] == json!(true) {
+        return Err(format!("run {n} was undone: run the program again"));
+    }
+    crate::tape::resume(&folder).map_err(|e| format!("run {n}: {e}"))?;
+    let steps = steps_of(&folder);
+    let commands = of["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.as_str().map(str::to_string))
+        .collect();
+    begin(Mode::Journal, home, about, true);
+    with(|s| {
+        if let Some(s) = s {
+            s.folder = Some(folder);
+            s.blobs = steps.len() + 1_000_000 * (1 + of["resumed"].as_u64().unwrap_or(0) as usize);
+            s.about["resumed"] = json!(of["resumed"].as_u64().unwrap_or(0) + 1);
+            s.steps = steps;
+            s.commands = commands;
+        }
+    });
+    Ok(n)
+}
+
 /// Whether the program may start `command` now. A plan holds it back.
 pub(crate) fn command(command: &str) -> bool {
     with(|s| match s {
@@ -1234,7 +1335,12 @@ pub fn finish(failed: bool, atomic: bool) -> Report {
         };
         // An open file keeps its folder on Windows.
         s.log = None;
-        if s.steps.is_empty() {
+        // A failed run that can be resumed is kept whatever it changed.
+        let tape = folder.join("tape.jsonl");
+        if !failed {
+            let _ = std::fs::remove_file(&tape);
+        }
+        if s.steps.is_empty() && !tape.is_file() {
             let _ = std::fs::remove_dir_all(&folder);
             return report;
         }

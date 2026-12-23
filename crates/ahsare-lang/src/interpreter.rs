@@ -681,10 +681,18 @@ impl AhsareInterpreter {
                 enforce_fs_cap(info)?;
                 let path = extract_str_arg(&args[0], "file_read")?;
                 crate::tools::files_allowed("file_read", path)?;
-                let content = read_text(path).map_err(|e| {
-                    LangError::RuntimeError(format!("file_read failed for `{path}`: {e}"))
-                })?;
-                Ok(Some(Value::Str(crate::Text::from(content))))
+                let read = || {
+                    read_text(path)
+                        .map(|t| Value::Str(crate::Text::from(t)))
+                        .map_err(|e| {
+                            LangError::RuntimeError(format!("file_read failed for `{path}`: {e}"))
+                        })
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                return crate::tape::around(crate::tape::Ask::Look, "file_read", &args[..1], read)
+                    .map(Some);
+                #[cfg(target_arch = "wasm32")]
+                read().map(Some)
             }
             "file_write" => {
                 check_arity(2)?;
@@ -692,13 +700,17 @@ impl AhsareInterpreter {
                 let path = extract_str_arg(&args[0], "file_write")?;
                 crate::tools::files_allowed("file_write", path)?;
                 let content = extract_str_arg(&args[1], "file_write")?;
-                #[cfg(not(target_arch = "wasm32"))]
-                let written = crate::disk::write(std::path::Path::new(path), content.as_bytes());
-                #[cfg(target_arch = "wasm32")]
-                let written = std::fs::write(path, content);
-                written.map_err(|e| {
+                let failed = |e: std::io::Error| {
                     LangError::RuntimeError(format!("file_write failed for `{path}`: {e}"))
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::tape::around(crate::tape::Ask::Change, "file_write", &args[..2], || {
+                    crate::disk::write(std::path::Path::new(path), content.as_bytes())
+                        .map(|()| Value::Unit)
+                        .map_err(failed)
                 })?;
+                #[cfg(target_arch = "wasm32")]
+                std::fs::write(path, content).map_err(failed)?;
                 Ok(Some(Value::Bool(true)))
             }
             // What a program written as Python reaches outside itself with (`pyrt.rs`).
@@ -748,6 +760,8 @@ pub(crate) fn extract_range_bound(val: &Value) -> Result<i64, LangError> {
 pub(crate) fn extract_list_index(val: &Value) -> Result<i64, LangError> {
     match val {
         Value::Int(n) => Ok(*n),
+        // `["no", "yes"][n > 1]` of Python.
+        Value::Bool(b) if crate::dict::python_rules_running() => Ok(i64::from(*b)),
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot use secret value as list index".into(),
         )),

@@ -813,3 +813,84 @@ AHS_FN AV ahs_f___py_mark(AV m, AV kind) {
     out.u.m->kind = !strcmp(kind.u.s->data, "Counter") ? AK_COUNTER : AK_FROZEN;
     return out;
 }
+
+/* `sys.argv`: the program's path, then its arguments. `ahsare run` names the program's own
+   file in AHSARE_ARGV0, as the interpreter shows it. */
+AHS_FN AV ahs_f___py_argv(void) {
+    AV out = ahs_list_new(ahs_argc > 0 ? (size_t)ahs_argc : 1);
+    const char *first = getenv("AHSARE_ARGV0");
+    int k;
+    for (k = 0; k < ahs_argc; k++) {
+        const char *a = (k == 0 && first && *first) ? first : ahs_argv[k];
+        ahs_list_push_move(out, ahs_str_new(a, strlen(a)));
+    }
+    return out;
+}
+
+/* Standard input as the interpreter reads it (`read_stdin` in pyrt.rs): 0, all that is left;
+   1, one line with its end (empty at the end); 2, one line without its end, an error at the
+   end (`input()`). */
+AHS_FN AV ahs_f___py_stdin(AV mode_v) {
+    int64_t mode = mode_v.tag == AT_INT ? mode_v.u.i : 0;
+    const char *what = mode == 2 ? "input()" : "sys.stdin";
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    int c;
+    AV text;
+#ifdef _WIN32
+    {
+        static int binary = 0;
+        if (!binary) _setmode(_fileno(stdin), _O_BINARY);
+        binary = 1;
+    }
+#endif
+    /* What the program printed so far is out before it waits for a line. */
+    fflush(stdout);
+    for (;;) {
+        if (mode == 0) {
+            size_t got;
+            if (cap - len < 4096) {
+                cap = cap ? cap * 2 : 8192;
+                buf = (char *)ahs_realloc(buf, cap);
+            }
+            got = fread(buf + len, 1, cap - len, stdin);
+            len += got;
+            if (got == 0) break;
+        } else {
+            c = getc(stdin);
+            if (c == EOF) break;
+            if (len + 1 >= cap) {
+                cap = cap ? cap * 2 : 128;
+                buf = (char *)ahs_realloc(buf, cap);
+            }
+            buf[len++] = (char)c;
+            if (c == '\n') break;
+        }
+        if (len > (size_t)AHS_MAX_BUILT * 4) {
+            free(buf);
+            ahs_fail_built_limit("String too long (more than %zu bytes)", (size_t)AHS_MAX_BUILT * 4);
+        }
+    }
+    if (ferror(stdin)) {
+        free(buf);
+        ahs_fail("`%s` could not read standard input: %s", what, strerror(errno));
+    }
+    if (!ahs_utf8_valid((const unsigned char *)buf, len)) {
+        free(buf);
+        ahs_fail("`%s` could not read standard input: stream did not contain valid UTF-8", what);
+    }
+    if (mode == 2) {
+        if (len == 0) {
+            free(buf);
+            ahs_fail("`input()`: standard input has no more lines (EOFError)");
+        }
+        if (buf[len - 1] == '\n') {
+            len--;
+            if (len && buf[len - 1] == '\r') len--;
+        }
+    }
+    text = ahs_str_new(buf ? buf : "", len);
+    free(buf);
+    return text;
+}
+
