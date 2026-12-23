@@ -372,6 +372,16 @@ fn __py_find_from(s, part, start, end):
         return -1
     return i + a
 
+fn __py_open_x(path, mode) uses FS:
+    if not (mode in ["x", "xt", "xb", "bx"]):
+        return __py_open(path, mode)
+    if __py_exists(path):
+        raise "FileExistsError: [Errno 17] File exists: '" + str(path) + "'"
+    f = __py_open(path, "w")
+    if "b" in mode:
+        f["bin"] = "b"
+    return f
+
 fn __py_b_open(path, mode) uses FS:
     if not ("b" in mode):
         return __py_open(path, mode)

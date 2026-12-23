@@ -765,8 +765,10 @@ fn uses_bytes(program: &mut Program) -> bool {
 }
 
 impl Rewriter<'_> {
-    fn open_fn(&self) -> &'static str {
-        if self.bytes {
+    fn open_fn(&self, mode: &Expr) -> &'static str {
+        if matches!(mode, Expr::StrLit(m, _) if m.contains('x')) {
+            "__py_open_x"
+        } else if self.bytes {
             "__py_b_open"
         } else {
             OPEN_FN
@@ -2023,10 +2025,10 @@ impl Rewriter<'_> {
                         let mode = get("mode")
                             .cloned()
                             .unwrap_or(Expr::StrLit("r".into(), line));
-                        Some(call(self.open_fn(), vec![path.clone(), mode], line))
+                        Some(call(self.open_fn(&mode), vec![path.clone(), mode], line))
                     }
                     ("open", [path, mode]) if only(&["encoding", "newline", "errors"]) => {
-                        Some(call(self.open_fn(), vec![path.clone(), mode.clone()], line))
+                        Some(call(self.open_fn(mode), vec![path.clone(), mode.clone()], line))
                     }
                     ("ord", [x]) if named.is_empty() => {
                         Some(call(pyrt::ORD_FN, vec![x.clone()], line))
