@@ -550,8 +550,8 @@ impl List {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    /// For `vmjit_cg.rs`: the address of the shared block.
-    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    /// The address of the shared block: `vmjit_cg.rs` reads through it, and two lists with
+    /// the same block are one object (`python_equal` in value.rs).
     pub(crate) fn block(&self) -> *const Items {
         Arc::as_ptr(&self.0)
     }
