@@ -610,7 +610,7 @@ impl<'a> Effects<'a> {
     }
 
     fn call_safe(&self, name: &str, args: &[Expr]) -> bool {
-        if name == PAR_MAP || name == PAR_PRE {
+        if name == PAR_MAP || name == PAR_PRE || aot_made(name) {
             return true;
         }
         if self.fns.contains_key(name) {
@@ -634,7 +634,7 @@ impl<'a> Effects<'a> {
         let mut found = false;
         visit(e, &mut |x| {
             if let Expr::Call { name, .. } = x {
-                found |= self.fns.contains_key(name.as_str()) || name == PAR_MAP;
+                found |= self.fns.contains_key(name.as_str()) || name == PAR_MAP || aot_made(name);
             }
         });
         found
@@ -654,11 +654,13 @@ impl<'a> Effects<'a> {
     }
 }
 
-/// Names a body gives a value: `x = ..`, `let x`, `x += ..`, `for x in ..`.
+/// Names a body makes its own: `let x`, `for x in ..`, an `except` name.
 fn assigned<'a>(body: &'a [Stmt], out: &mut HashSet<&'a str>) {
     for s in body {
         match s {
-            Stmt::Let { name, .. } | Stmt::Assign { name, .. } => {
+            // `x = ..` without a `let x` before it gives the script's `x` a value (a Python
+            // `global x` is written so): only a `let` makes a name of the function's own.
+            Stmt::Let { name, .. } => {
                 out.insert(name);
             }
             Stmt::For { var, body, .. } => {
@@ -1265,83 +1267,19 @@ fn rewrite_loops(
             continue;
         };
         let line = *line;
-        if leaves_early(inner) || var.starts_with("__par_") {
-            k += 1;
-            continue;
-        }
-        // Python's `for i in ..` is written `for __for_i in ..: i = __for_i` when `i` is
-        // used elsewhere too: the calls then read `i`, which holds the element.
-        let alias = match inner.first() {
-            Some(Stmt::Let {
-                name,
-                value: Expr::Var(v, _),
-                ..
-            })
-            | Some(Stmt::Assign {
-                name,
-                value: Expr::Var(v, _),
-                ..
-            }) if v == var => Some(name.clone()),
-            _ => None,
-        };
-        let rest = if alias.is_some() {
-            &inner[1..]
-        } else {
-            &inner[..]
-        };
-        let mut changes = HashSet::new();
-        touched(rest, effects, &mut changes);
-        let elem = match &alias {
-            Some(a) if !changes.contains(a) => a.clone(),
-            Some(_) => {
-                k += 1;
-                continue;
-            }
-            None => var.clone(),
-        };
-        let in_place = effects.changes_in_place(inner);
-        // The first call fit to be worked out ahead: a call of the program's own function
-        // that changes nothing, whose arguments read only `x` and names the body leaves alone.
-        let mut calls = Vec::new();
-        for s in inner.iter() {
-            always_called(s, &mut calls);
-            if skips_rest(s) {
-                break;
-            }
-        }
-        let fit = calls.into_iter().find(|c| {
-            let Expr::Call { name, .. } = c else {
-                return false;
-            };
-            if !effects.fns.contains_key(name.as_str())
-                || name.starts_with("__")
-                || !effects.expr_safe(c)
-            {
-                return false;
-            }
-            let reads = effects.reads_of(c);
-            if reads.iter().any(|n| changes.contains(n)) {
-                return false;
-            }
-            // A body that changes values in place may change one the call reads: only a
-            // list made on the loop line, plain values read, and no outside names.
-            !in_place
-                || fresh_list(iter) && {
-                    let mut direct = BTreeSet::new();
-                    free_names(c, &BTreeSet::new(), &mut direct);
-                    reads.iter().all(|n| *n == elem || direct.contains(n))
-                }
-        });
-        let Some(call) = fit.cloned() else {
+        let Some(LoopFit {
+            elem,
+            call,
+            captured,
+            guard: None,
+            in_place,
+        }) = loop_fit(var, iter, inner, effects, false)
+        else {
             k += 1;
             continue;
         };
         *count += 1;
         let n = *count;
-        let bound: BTreeSet<String> = [elem.clone()].into_iter().collect();
-        let mut free = BTreeSet::new();
-        free_names(&call, &bound, &mut free);
-        let captured: Vec<String> = free.into_iter().collect();
         let item_name = format!("__par_item_{n}");
         if std::env::var_os("AHSARE_PAR_DEBUG").is_some() {
             eprintln!("par: loop on line {line} works out {item_name} ahead");
@@ -1551,4 +1489,368 @@ fn fresh_list(e: &Expr) -> bool {
         ),
         _ => false,
     }
+}
+
+/// For `ahsare build`: comprehensions whose item and condition change nothing become
+/// `[__par_item_N(x, captured..) for x in xs if __par_cond_N(x, captured..)]`, the same
+/// program, with the work of an element in functions of its own. The dynamic C backend
+/// runs such a comprehension on every core (`aot_dyn.rs`, docs/DESIGN_V79.md). The map
+/// gives, for each generated function, the script names it reads besides its parameters:
+/// the backend takes the comprehension only when those hold plain numbers.
+pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
+    let mut out = program.clone();
+    let mut reads: HashMap<String, Vec<String>> = HashMap::new();
+    let mut made: Vec<FnDecl> = Vec::new();
+    let mut count = 0usize;
+    let mut loops = AotLoops::default();
+    {
+        let effects = Effects::new(program);
+        let recursive = effects.recursive();
+        let mut rewrite = |e: &mut Expr| {
+            let Expr::ListComp {
+                item,
+                vars,
+                iter,
+                cond,
+                line,
+            } = e
+            else {
+                return;
+            };
+            let line = *line;
+            if vars.len() != 1 || vars[0].starts_with("__par_") {
+                return;
+            }
+            if !effects.expr_safe(item) || !cond.as_ref().is_none_or(|c| effects.expr_safe(c)) {
+                return;
+            }
+            if !effects.calls_program(item)
+                && !cond.as_ref().is_some_and(|c| effects.calls_program(c))
+            {
+                return;
+            }
+            let var = vars[0].clone();
+            let bound: BTreeSet<String> = [var.clone()].into_iter().collect();
+            let mut free = BTreeSet::new();
+            free_names(item, &bound, &mut free);
+            if let Some(c) = cond {
+                free_names(c, &bound, &mut free);
+            }
+            let captured: Vec<String> = free.into_iter().collect();
+            count += 1;
+            let mut args = vec![Expr::Var(var.clone(), line)];
+            args.extend(captured.iter().map(|c| Expr::Var(c.clone(), line)));
+            let mut make = |name: String, value: &Expr| -> Expr {
+                let mut outside: BTreeSet<String> = effects.reads_of(value);
+                // An inner comprehension made earlier reads what its functions read.
+                visit(value, &mut |x| {
+                    if let Expr::Call { name: inner, .. } = x {
+                        if let Some(r) = reads.get(inner) {
+                            outside.extend(r.iter().cloned());
+                        }
+                    }
+                });
+                outside.remove(&var);
+                for c in &captured {
+                    outside.remove(c);
+                }
+                reads.insert(name.clone(), outside.into_iter().collect());
+                made.push(element_function(
+                    name.clone(),
+                    std::slice::from_ref(&var),
+                    &captured,
+                    value,
+                    effects.reach(value),
+                    line,
+                ));
+                Expr::Call {
+                    name,
+                    args: args.clone(),
+                    line,
+                }
+            };
+            let new_item = make(format!("__par_item_{count}"), item);
+            let new_cond = cond
+                .as_ref()
+                .map(|c| make(format!("__par_cond_{count}"), c));
+            **item = new_item;
+            *cond = new_cond.map(Box::new);
+            let _ = iter;
+        };
+        for f in out.functions.iter_mut() {
+            if recursive.contains(f.name.as_str()) {
+                continue;
+            }
+            aot_loops(&mut f.body, &effects, &mut loops);
+        }
+        aot_loops(&mut out.top_stmts, &effects, &mut loops);
+        for f in out.functions.iter_mut() {
+            if recursive.contains(f.name.as_str()) {
+                continue;
+            }
+            crate::desugar::walk_stmts(&mut f.body, &mut rewrite);
+        }
+        crate::desugar::walk_stmts(&mut out.top_stmts, &mut rewrite);
+        for g in out.globals.iter_mut() {
+            crate::desugar::walk_expr(&mut g.init, &mut rewrite);
+        }
+    }
+    out.functions.extend(made);
+    out.functions.extend(loops.made);
+    reads.extend(loops.reads);
+    AotRewrite {
+        program: out,
+        reads,
+        calls: loops.calls,
+    }
+}
+
+/// Whether [`aot_rewrite`] finds work to spread over threads in the program.
+pub(crate) fn aot_has_parallel(program: &Program) -> bool {
+    !aot_rewrite(program).reads.is_empty()
+}
+
+/// What [`aot_rewrite`] gives the dynamic C backend.
+pub(crate) struct AotRewrite {
+    pub(crate) program: Program,
+    /// For each function made, the script names it reads besides its parameters.
+    pub(crate) reads: HashMap<String, Vec<String>>,
+    /// For each `__par_loop_N`, the call it stands for, as written in the loop's body: the
+    /// loop makes it itself where the part worked out ahead does not reach.
+    pub(crate) calls: HashMap<String, Expr>,
+}
+
+/// The loops `aot_rewrite` took and the functions it made for them.
+#[derive(Default)]
+struct AotLoops {
+    made: Vec<FnDecl>,
+    reads: HashMap<String, Vec<String>>,
+    calls: HashMap<String, Expr>,
+    count: usize,
+}
+
+/// For `ahsare build`: in a `for x in a..b` loop whose body makes a call that changes nothing
+/// on every pass (see [`loop_fit`]), the call becomes `__par_loop_N(x, captured..)`. The
+/// dynamic C backend works those calls out ahead, on every core, in growing parts.
+fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
+    for st in body.iter_mut() {
+        match st {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                aot_loops(then_body, effects, loops);
+                aot_loops(else_body, effects, loops);
+            }
+            Stmt::While { body: inner, .. } => aot_loops(inner, effects, loops),
+            Stmt::Try {
+                body: inner,
+                handler,
+                ..
+            } => {
+                aot_loops(inner, effects, loops);
+                aot_loops(handler, effects, loops);
+            }
+            Stmt::For {
+                var,
+                iter,
+                body: inner,
+                line,
+            } => {
+                aot_loops(inner, effects, loops);
+                if !matches!(iter, Expr::Range { .. }) {
+                    continue;
+                }
+                let Some(fit) = loop_fit(var, iter, inner, effects, true) else {
+                    continue;
+                };
+                if !fit.captured.iter().all(|c| !c.starts_with("__")) {
+                    continue;
+                }
+                loops.count += 1;
+                let name = format!("__par_loop_{}", loops.count);
+                let mut outside = effects.reads_of(&fit.call);
+                if let Some(g) = &fit.guard {
+                    outside.extend(effects.reads_of(g));
+                    loops.made.push(element_function(
+                        format!("__par_lcond_{}", loops.count),
+                        std::slice::from_ref(&fit.elem),
+                        &fit.captured,
+                        g,
+                        effects.reach(g),
+                        *line,
+                    ));
+                }
+                outside.remove(&fit.elem);
+                for c in &fit.captured {
+                    outside.remove(c);
+                }
+                loops
+                    .reads
+                    .insert(name.clone(), outside.into_iter().collect());
+                loops.calls.insert(name.clone(), fit.call.clone());
+                loops.made.push(element_function(
+                    name.clone(),
+                    std::slice::from_ref(&fit.elem),
+                    &fit.captured,
+                    &fit.call,
+                    effects.reach(&fit.call),
+                    *line,
+                ));
+                let mut args = vec![Expr::Var(fit.elem.clone(), *line)];
+                args.extend(fit.captured.iter().map(|c| Expr::Var(c.clone(), *line)));
+                let with = Expr::Call {
+                    name,
+                    args,
+                    line: *line,
+                };
+                replace_call(inner, &fit.call, &with);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A function `aot_rewrite` made from a comprehension that changes nothing.
+fn aot_made(name: &str) -> bool {
+    name.starts_with("__par_item_")
+        || name.starts_with("__par_cond_")
+        || name.starts_with("__par_loop_")
+        || name.starts_with("__par_lcond_")
+}
+
+/// What a `for` loop works out ahead: the call, the name holding the element, the names the
+/// call reads from around it, and whether the body changes values in place.
+struct LoopFit {
+    elem: String,
+    call: Expr,
+    /// The condition of the `if` the call is made under, if any.
+    guard: Option<Expr>,
+    captured: Vec<String>,
+    in_place: bool,
+}
+
+/// The call a `for` loop without `break` or `return` makes on every pass that can be worked
+/// out ahead (see [`rewrite_loops`]).
+fn loop_fit(
+    var: &str,
+    iter: &Expr,
+    inner: &[Stmt],
+    effects: &Effects<'_>,
+    guarded: bool,
+) -> Option<LoopFit> {
+    if leaves_early(inner) || var.starts_with("__par_") {
+        return None;
+    }
+    // Python's `for i in ..` is written `for __for_i in ..: i = __for_i` when `i` is
+    // used elsewhere too: the calls then read `i`, which holds the element.
+    let alias = match inner.first() {
+        Some(Stmt::Let {
+            name,
+            value: Expr::Var(v, _),
+            ..
+        })
+        | Some(Stmt::Assign {
+            name,
+            value: Expr::Var(v, _),
+            ..
+        }) if v == var => Some(name.clone()),
+        _ => None,
+    };
+    let rest = if alias.is_some() {
+        &inner[1..]
+    } else {
+        inner
+    };
+    let mut changes = HashSet::new();
+    touched(rest, effects, &mut changes);
+    let elem = match &alias {
+        Some(a) if !changes.contains(a) => a.clone(),
+        Some(_) => {
+            return None;
+        }
+        None => var.to_string(),
+    };
+    let in_place = effects.changes_in_place(inner);
+    // The first call fit to be worked out ahead: a call of the program's own function
+    // that changes nothing, whose arguments read only `x` and names the body leaves alone.
+    let mut calls = Vec::new();
+    for s in inner.iter() {
+        always_called(s, &mut calls);
+        if skips_rest(s) {
+            break;
+        }
+    }
+    // What reads only `x` and names the body leaves alone, and changes nothing.
+    let steady = |c: &Expr| {
+        if !effects.expr_safe(c) {
+            return false;
+        }
+        let reads = effects.reads_of(c);
+        if reads.iter().any(|n| changes.contains(n)) {
+            return false;
+        }
+        // A body that changes values in place may change one the call reads: only a
+        // list made on the loop line, plain values read, and no outside names.
+        !in_place
+            || fresh_list(iter) && {
+                let mut direct = BTreeSet::new();
+                free_names(c, &BTreeSet::new(), &mut direct);
+                reads.iter().all(|n| *n == elem || direct.contains(n))
+            }
+    };
+    let fit_call = |c: &&Expr| {
+        let Expr::Call { name, .. } = c else {
+            return false;
+        };
+        effects.fns.contains_key(name.as_str()) && !name.starts_with("__") && steady(c)
+    };
+    let mut guard = None;
+    let mut fit = calls.into_iter().find(fit_call);
+    // Else, for a built program: the first such call made on every pass where an `if`
+    // before it holds whose condition is just as steady. The condition is worked out
+    // ahead too, and the call only where it holds, so no call is made the loop would
+    // not make.
+    if fit.is_none() && guarded {
+        for st in rest {
+            if let Stmt::If {
+                cond, then_body, ..
+            } = st
+            {
+                if steady(cond) {
+                    let mut inner_calls = Vec::new();
+                    for t in then_body {
+                        always_called(t, &mut inner_calls);
+                        if skips_rest(t) {
+                            break;
+                        }
+                    }
+                    if let Some(c) = inner_calls.into_iter().find(fit_call) {
+                        guard = Some(cond.clone());
+                        fit = Some(c);
+                        break;
+                    }
+                }
+            }
+            if skips_rest(st) {
+                break;
+            }
+        }
+    }
+    let call = fit.cloned()?;
+    let bound: BTreeSet<String> = [elem.clone()].into_iter().collect();
+    let mut free = BTreeSet::new();
+    free_names(&call, &bound, &mut free);
+    if let Some(g) = &guard {
+        free_names(g, &bound, &mut free);
+    }
+    let captured: Vec<String> = free.into_iter().collect();
+    Some(LoopFit {
+        elem,
+        call,
+        guard,
+        captured,
+        in_place,
+    })
 }

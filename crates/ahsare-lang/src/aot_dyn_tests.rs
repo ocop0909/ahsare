@@ -89,8 +89,18 @@ fn native_output_of(src: &str, c: &str) -> (bool, Vec<String>, String) {
 /// [`native_output_of`]; with `show_return` the binary is run as `ahsare run` runs it, asked
 /// for the entry function's result line.
 fn native_output_with(src: &str, c: &str, show_return: bool) -> (bool, Vec<String>, String) {
+    native_output_env(src, c, show_return, &[])
+}
+
+/// [`native_output_with`], the binary run with `envs` set besides.
+fn native_output_env(
+    src: &str,
+    c: &str,
+    show_return: bool,
+    envs: &[(&str, &str)],
+) -> (bool, Vec<String>, String) {
     let bin = compile_native(src, c);
-    let result = run_binary(&bin, show_return);
+    let result = run_binary_env(&bin, show_return, envs);
     // Sanitizer binaries are large; nothing is left behind in the temporary directory.
     let _ = std::fs::remove_file(&bin);
     result
@@ -140,7 +150,16 @@ fn platform_args(cmd: &mut Command) -> &mut Command {
 }
 
 fn run_binary(bin: &Path, show_return: bool) -> (bool, Vec<String>, String) {
+    run_binary_env(bin, show_return, &[])
+}
+
+fn run_binary_env(
+    bin: &Path,
+    show_return: bool,
+    envs: &[(&str, &str)],
+) -> (bool, Vec<String>, String) {
     let out = Command::new(bin)
+        .envs(envs.iter().copied())
         .env("ASAN_OPTIONS", "detect_leaks=1")
         .env(crate::SHOW_RETURN_ENV, if show_return { "1" } else { "" })
         .output()
@@ -167,6 +186,11 @@ fn assert_same(src: &str) {
 /// against `ahsare run`: the same lines, also before an error, and the same first line of the
 /// error. No sanitizer report on the way.
 pub(crate) fn assert_same_run(src: &str) {
+    assert_same_run_env(src, &[]);
+}
+
+/// [`assert_same_run`], the binary run with `envs` set besides.
+pub(crate) fn assert_same_run_env(src: &str, envs: &[(&str, &str)]) {
     let tokens = crate::lexer::lex(src).unwrap_or_else(|e| panic!("lex failed: {e:?}\n{src}"));
     let program =
         crate::parser::parse(&tokens).unwrap_or_else(|e| panic!("parse failed: {e:?}\n{src}"));
@@ -174,7 +198,7 @@ pub(crate) fn assert_same_run(src: &str) {
         .unwrap_or_else(|e| panic!("check failed: {e:?}\n{src}"));
     let c = crate::aot_dyn::emit_dynamic_c99(&program, "diff.ahs")
         .unwrap_or_else(|e| panic!("emit failed: {e:?}\n{src}"));
-    let (ok, lines, stderr) = native_output_of(src, &c);
+    let (ok, lines, stderr) = native_output_env(src, &c, false, envs);
     assert!(
         !stderr.contains("Sanitizer") && !stderr.contains("runtime error"),
         "sanitizer report:\n{stderr}\n{src}"

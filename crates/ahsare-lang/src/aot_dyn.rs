@@ -221,6 +221,39 @@ struct Emitter<'p> {
     /// own store: no call of a program function and no method that changes its target. Reads
     /// of `AV` variables then need no reference of their own.
     calm: bool,
+    /// For each function `par::aot_rewrite` made, the script names it reads besides its
+    /// parameters.
+    par_reads: HashMap<String, Vec<String>>,
+    /// For each loop function `par::aot_rewrite` made, the call it stands for.
+    par_calls: HashMap<String, Expr>,
+    /// The C of this pass's parallel comprehensions: a context type and a function each.
+    par_fns: String,
+    /// Parallel comprehensions emitted so far in this pass.
+    par_sites: usize,
+    /// Loops whose calls are worked out ahead, innermost last.
+    par_loops: Vec<ParLoop>,
+}
+
+/// A loop whose calls of `name` are worked out ahead, in parts kept in `pre`.
+struct ParLoop {
+    name: String,
+    /// The part worked out ahead (an `AV` list) and where it starts.
+    pre: String,
+    base: String,
+    /// The loop's counter and start: the pass is `k - s`.
+    k: String,
+    s: String,
+}
+
+/// A comprehension whose element work `par::aot_rewrite` moved into functions of its own.
+struct ParSite<'e> {
+    item: &'e str,
+    cond: Option<&'e str>,
+    /// The values the functions get after the element.
+    caps: &'e [Expr],
+    /// Script names the functions read that are held as `AV`s: each must hold a number, a
+    /// boolean or a text when the comprehension starts.
+    dyn_reads: Vec<String>,
 }
 
 /// One step from a variable to the place an argument names (`xs[i]`, `p.items`).
@@ -451,6 +484,12 @@ const MAX_REP_PASSES: usize = 48;
 
 /// Emits a complete C99 translation unit for `program` (already checked).
 pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<String, LangError> {
+    let crate::par::AotRewrite {
+        program: rewritten,
+        reads: par_reads,
+        calls: par_calls,
+    } = crate::par::aot_rewrite(program);
+    let program = &rewritten;
     if !program.views.is_empty() || !program.routes.is_empty() {
         let line = program
             .views
@@ -502,6 +541,11 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         decl_seq: 0,
         cur_fn: None,
         calm: false,
+        par_reads,
+        par_calls,
+        par_fns: String::new(),
+        par_sites: 0,
+        par_loops: Vec::new(),
     };
     em.validate_program()?;
     em.collect_globals();
@@ -604,10 +648,11 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         let _ = writeln!(out, "static AV {id};");
     }
     for k in 0..em.field_caches {
-        let _ = writeln!(out, "static AhsFieldCache fc{k};");
+        let _ = writeln!(out, "static AHS_TLS AhsFieldCache fc{k};");
     }
     out.push_str(&fn_protos);
     out.push('\n');
+    out.push_str(&em.par_fns);
     out.push_str(&fn_defs);
     out.push_str("static int ahs_program(void) {\n    ahs_start();\n");
     if em.rooting {
@@ -728,6 +773,9 @@ impl<'p> Emitter<'p> {
         self.found = Reps::default();
         self.rooted_slots.clear();
         self.field_caches = 0;
+        self.par_fns.clear();
+        self.par_sites = 0;
+        self.par_loops.clear();
         self.var_keys.clear();
         self.decl_seq = 0;
         self.next_id = 0;
@@ -1112,7 +1160,9 @@ impl<'p> Emitter<'p> {
     /// value (not a plain number) in a C variable of its own (not a caller's, lent).
     fn appends_in_place(&self, name: &str) -> bool {
         match self.lookup(name) {
-            Ok(c) => !c.starts_with('(') && !self.var_rep(&c).is_scalar(),
+            // Not while the name's kind is still unknown (`Bottom`): taking this way then
+            // would make it a whole value for good, though it only ever holds numbers.
+            Ok(c) => !c.starts_with('(') && self.var_rep(&c) == Rep::Dyn,
             Err(_) => false,
         }
     }
@@ -2008,6 +2058,7 @@ impl<'p> Emitter<'p> {
     }
 
     fn emit_for(&mut self, var: &str, iter: &Expr, body: &[Stmt]) -> Result<(), LangError> {
+        let mut pushed_loop = false;
         self.line("{");
         self.indent += 1;
         self.push_frame();
@@ -2021,11 +2072,17 @@ impl<'p> Emitter<'p> {
             self.line(&format!("{e} = {};", self.range_bound(&b)));
             self.close();
             let k = self.fresh("k");
+            let ahead = self.par_loop_setup(body, &s, &e, &k)?;
             self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
             self.indent += 1;
             self.line(&format!(
                 "if ((uint64_t)({k} - {s}) >= AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
             ));
+            if let Some((refill, lp)) = ahead {
+                self.line(&refill);
+                self.par_loops.push(lp);
+                pushed_loop = true;
+            }
             self.loop_stack
                 .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
@@ -2059,6 +2116,9 @@ impl<'p> Emitter<'p> {
         }
         let r = self.emit_block_stmts(body, false);
         self.loop_stack.pop();
+        if pushed_loop {
+            self.par_loops.pop();
+        }
         r?;
         self.pop_frame();
         self.indent -= 1;
@@ -2067,6 +2127,117 @@ impl<'p> Emitter<'p> {
         self.indent -= 1;
         self.line("}");
         Ok(())
+    }
+
+    /// For a range loop whose calls `par::aot_rewrite` marked: the context, the part worked
+    /// out ahead and the line that works out the next part, put at the top of each pass.
+    fn par_loop_setup(
+        &mut self,
+        body: &[Stmt],
+        s: &str,
+        e: &str,
+        k: &str,
+    ) -> Result<Option<(String, ParLoop)>, LangError> {
+        let Some((name, args)) = find_par_loop(body) else {
+            return Ok(None);
+        };
+        if !self.user_fns.contains(name) {
+            return Ok(None);
+        }
+        let Some(reads) = self.par_reads.get(name).cloned() else {
+            return Ok(None);
+        };
+        let mut dyn_reads = Vec::new();
+        for read in &reads {
+            let Some(c) = self.globals.get(read) else {
+                return Ok(None);
+            };
+            let plain = !self.untyped_globals.contains(read) && self.reps.global(read).is_scalar();
+            if !plain && !dyn_reads.contains(c) {
+                dyn_reads.push(c.clone());
+            }
+        }
+        let cond_name = name.replacen("__par_loop_", "__par_lcond_", 1);
+        let cond = self
+            .user_fns
+            .contains(cond_name.as_str())
+            .then_some(cond_name.as_str());
+        let site = ParSite {
+            item: name,
+            cond,
+            caps: &args[1..],
+            dyn_reads,
+        };
+        let (id, px, guard) = self.emit_par_context(&site, ParElems::Range(s))?;
+        let (use_, pre, base) = (self.fresh("use"), self.fresh("pre"), self.fresh("base"));
+        self.line(&format!("int {use_} = {guard};"));
+        self.line(&format!("AV {pre} = ahs_list_new(0);"));
+        self.root(&pre);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.owned.push(pre.clone());
+        }
+        self.line(&format!("size_t {base} = 0;"));
+        let at = format!("(size_t)({k} - {s})");
+        let refill = format!(
+            "if ({use_} && {at} - {base} >= {pre}.u.l->len) {{ AV w_ = ahs_par_window((size_t)({e} - {s}), {at}, ahs_pw_{id}, &{px}, &{use_}); ahs_q_release({pre}); {pre} = w_; {base} = {at}; }}"
+        );
+        Ok(Some((
+            refill,
+            ParLoop {
+                name: name.to_string(),
+                pre,
+                base,
+                k: k.to_string(),
+                s: s.to_string(),
+            },
+        )))
+    }
+
+    /// A call of a loop's marked function: from the part worked out ahead while it reaches,
+    /// else the call itself.
+    fn emit_par_loop_call(
+        &mut self,
+        at: usize,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<TV, LangError> {
+        let (pre, base, k, s) = {
+            let lp = &self.par_loops[at];
+            (lp.pre.clone(), lp.base.clone(), lp.k.clone(), lp.s.clone())
+        };
+        let rep = self.result_rep(name);
+        let pos = format!("((size_t)({k} - {s}) - {base})");
+        let t = if rep.is_scalar() {
+            let t = self.fresh("t");
+            self.line(&format!("{} {t};", rep.c_type()));
+            t
+        } else {
+            self.owned("ahs_unit()")
+        };
+        let item = format!("{pre}.u.l->items[{pos}]");
+        self.line(&format!("if ({pos} < {pre}.u.l->len) {{"));
+        self.indent += 1;
+        if rep.is_scalar() {
+            let v = self.coerce(&TV::new(item, Rep::Dyn), rep);
+            self.line(&format!("{t} = {v};"));
+        } else {
+            self.line(&format!("{t} = ahs_q_retain({item});"));
+        }
+        self.indent -= 1;
+        self.line("} else");
+        self.open();
+        let v = match self.par_calls.get(name).cloned() {
+            Some(call) => self.emit_tv(&call)?,
+            None => self.emit_user_call(name, args)?,
+        };
+        if rep.is_scalar() {
+            let c = self.coerce(&v, rep);
+            self.line(&format!("{t} = {c};"));
+        } else {
+            self.line(&format!("{t} = ahs_q_retain({});", v.av()));
+        }
+        self.close();
+        Ok(TV::new(t, rep))
     }
 
     /// A C expression of type `AV *` for an assignable place (`x`, `x[i]`, `x.f`, nested).
@@ -2420,6 +2591,22 @@ impl<'p> Emitter<'p> {
                 ),
             });
         }
+        // Python's `a % b`, read as `((a % b) + b) % b`: on two whole numbers one division,
+        // with the same errors (division by zero, and an overflow of `+ b`).
+        if op == BinOp::Rem {
+            if let Some((a, b)) = floored_rem_parts(left, right) {
+                let av = self.emit_tv(a)?;
+                let bv = self.emit_tv(b)?;
+                if av.rep == Rep::Int && bv.rep == Rep::Int {
+                    return Ok(
+                        self.scalar(Rep::Int, &format!("ahs_i_floormod({}, {})", av.c, bv.c))
+                    );
+                }
+                let r1 = self.emit_arith(BinOp::Rem, &av, &bv);
+                let r2 = self.emit_arith(BinOp::Add, &r1, &bv);
+                return Ok(self.emit_arith(BinOp::Rem, &r2, &bv));
+            }
+        }
         if !matches!(op, BinOp::And | BinOp::Or) {
             let l = self.emit_tv(left)?;
             let r = self.emit_tv(right)?;
@@ -2609,6 +2796,21 @@ impl<'p> Emitter<'p> {
         Ok(vals)
     }
 
+    /// A call of a program function.
+    fn emit_user_call(&mut self, name: &str, args: &[Expr]) -> Result<TV, LangError> {
+        if let Some(effects) = self.effects.get(name).filter(|e| e.lends_any()).cloned() {
+            return self.emit_lending_call(name, args, &effects);
+        }
+        let mut vals = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            let v = self.emit_tv(a)?;
+            self.found.raise_param(name, i, v.rep);
+            let rep = self.param_rep(name, i);
+            vals.push(self.coerce(&v, rep));
+        }
+        Ok(self.call_result(name, &vals.join(", ")))
+    }
+
     fn emit_call(&mut self, name: &str, args: &[Expr]) -> Result<TV, LangError> {
         let is_user = self.user_fns.contains(name);
         if !is_user {
@@ -2647,17 +2849,10 @@ impl<'p> Emitter<'p> {
             }
         }
         if is_user {
-            if let Some(effects) = self.effects.get(name).filter(|e| e.lends_any()).cloned() {
-                return self.emit_lending_call(name, args, &effects);
+            if let Some(at) = self.par_loops.iter().rposition(|lp| lp.name == name) {
+                return self.emit_par_loop_call(at, name, args);
             }
-            let mut vals = Vec::with_capacity(args.len());
-            for (i, a) in args.iter().enumerate() {
-                let v = self.emit_tv(a)?;
-                self.found.raise_param(name, i, v.rep);
-                let rep = self.param_rep(name, i);
-                vals.push(self.coerce(&v, rep));
-            }
-            return Ok(self.call_result(name, &vals.join(", ")));
+            return self.emit_user_call(name, args);
         }
         let tvs = {
             let mut tvs = Vec::with_capacity(args.len());
@@ -2895,6 +3090,11 @@ impl<'p> Emitter<'p> {
         self.line(&format!(
             "if ({it}.u.l->len > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
         ));
+        let par = self.par_site(item, vars, cond);
+        if let Some(site) = &par {
+            let n = format!("{it}.u.l->len");
+            self.emit_par_comp(site, &out, &n, ParElems::List(&it))?;
+        }
         let k = self.fresh("k");
         self.line(&format!(
             "for (size_t {k} = 0; {k} < {it}.u.l->len; {k}++) {{"
@@ -2940,6 +3140,10 @@ impl<'p> Emitter<'p> {
         }
         self.indent -= 1;
         self.line("}");
+        if par.is_some() {
+            self.indent -= 1;
+            self.line("}");
+        }
         Ok(out)
     }
 }
@@ -2968,6 +3172,10 @@ impl<'p> Emitter<'p> {
             self.line(&format!("ahs_q_list_reserve({out}, {n});"));
         } else {
             self.line(&format!("(void){n};"));
+        }
+        let par = self.par_site(item, vars, cond);
+        if let Some(site) = &par {
+            self.emit_par_comp(site, &out, &n, ParElems::Range(&s))?;
         }
         let k = self.fresh("k");
         self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
@@ -3012,7 +3220,204 @@ impl<'p> Emitter<'p> {
         }
         self.indent -= 1;
         self.line("}");
+        if par.is_some() {
+            self.indent -= 1;
+            self.line("}");
+        }
         Ok(out)
+    }
+}
+
+/// Where the elements of a parallel comprehension come from.
+#[derive(Clone, Copy)]
+enum ParElems<'a> {
+    /// `a..b`: the element is the start plus its position.
+    Range(&'a str),
+    /// The list `ahs_iter` made.
+    List(&'a str),
+}
+
+impl<'p> Emitter<'p> {
+    /// The parallel form of a comprehension, when `par::aot_rewrite` made one and every
+    /// script name its functions read is held as a plain number.
+    fn par_site<'e>(
+        &self,
+        item: &'e Expr,
+        vars: &[String],
+        cond: Option<&'e Expr>,
+    ) -> Option<ParSite<'e>> {
+        if vars.len() != 1 {
+            return None;
+        }
+        let Expr::Call { name, args, .. } = item else {
+            return None;
+        };
+        if !name.starts_with("__par_item_") || !self.user_fns.contains(name.as_str()) {
+            return None;
+        }
+        if !matches!(args.first(), Some(Expr::Var(v, _)) if *v == vars[0]) {
+            return None;
+        }
+        let cond_name = match cond {
+            None => None,
+            Some(Expr::Call {
+                name: c, args: ca, ..
+            }) if c.starts_with("__par_cond_") && ca == args => Some(c.as_str()),
+            Some(_) => return None,
+        };
+        let mut dyn_reads = Vec::new();
+        for f in std::iter::once(name.as_str()).chain(cond_name) {
+            for read in self.par_reads.get(f)? {
+                let c = self.globals.get(read)?;
+                let plain =
+                    !self.untyped_globals.contains(read) && self.reps.global(read).is_scalar();
+                if !plain && !dyn_reads.contains(c) {
+                    dyn_reads.push(c.clone());
+                }
+            }
+        }
+        Some(ParSite {
+            item: name,
+            cond: cond_name,
+            caps: &args[1..],
+            dyn_reads,
+        })
+    }
+
+    /// Opens `if (the values are fit for threads) { out = ahs_par_list(..); } else {`: the
+    /// caller emits the comprehension's own loop next and closes the block.
+    fn emit_par_comp(
+        &mut self,
+        site: &ParSite<'_>,
+        out: &str,
+        n: &str,
+        elems: ParElems<'_>,
+    ) -> Result<(), LangError> {
+        let list = match elems {
+            ParElems::List(l) => Some(l.to_string()),
+            ParElems::Range(_) => None,
+        };
+        let (id, px, guard) = self.emit_par_context(site, elems)?;
+        let guard = match list {
+            Some(l) => format!("{guard} && ahs_par_ready_items({l})"),
+            None => guard,
+        };
+        self.line(&format!("if ({guard}) {{"));
+        self.indent += 1;
+        let made = self.fresh("pl");
+        self.line(&format!(
+            "AV {made} = ahs_par_list({n}, ahs_pw_{id}, &{px});"
+        ));
+        self.line(&format!("ahs_q_release({out});"));
+        self.line(&format!("{out} = {made};"));
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
+        Ok(())
+    }
+
+    /// The context type and worker of a parallel site, and the context filled in here: its
+    /// id, the context variable and the C condition under which threads may read what it
+    /// holds.
+    fn emit_par_context(
+        &mut self,
+        site: &ParSite<'_>,
+        elems: ParElems<'_>,
+    ) -> Result<(usize, String, String), LangError> {
+        let mut caps = Vec::with_capacity(site.caps.len());
+        for c in site.caps {
+            caps.push(self.emit_tv(c)?);
+        }
+        let elem_rep = match elems {
+            ParElems::Range(_) => Rep::Int,
+            ParElems::List(_) => Rep::Dyn,
+        };
+        let fns: Vec<&str> = std::iter::once(site.item).chain(site.cond).collect();
+        for f in &fns {
+            self.found.raise_param(f, 0, elem_rep);
+            for (i, c) in caps.iter().enumerate() {
+                self.found.raise_param(f, i + 1, c.rep);
+            }
+        }
+        let id = self.par_sites;
+        self.par_sites += 1;
+        // The context: where the elements are, then each value in the form it is held.
+        let mut ctx = format!("struct ahs_pc_{id} {{\n");
+        match elems {
+            ParElems::Range(_) => ctx.push_str("    int64_t from;\n"),
+            ParElems::List(_) => ctx.push_str("    AV items;\n"),
+        }
+        for (i, c) in caps.iter().enumerate() {
+            let _ = writeln!(ctx, "    {} c{i};", c.rep.c_type());
+        }
+        ctx.push_str("};\n");
+        // The worker: one element, its condition, then its item.
+        let elem = match elems {
+            ParElems::Range(_) => "p->from + (int64_t)i".to_string(),
+            ParElems::List(_) => "p->items.u.l->items[i]".to_string(),
+        };
+        let call = |em: &Self, f: &str| -> String {
+            let mut args = vec![em.coerce(&TV::new(elem.clone(), elem_rep), em.param_rep(f, 0))];
+            for (i, c) in caps.iter().enumerate() {
+                args.push(em.coerce(&TV::new(format!("p->c{i}"), c.rep), em.param_rep(f, i + 1)));
+            }
+            format!("{}({})", fn_ident(f), args.join(", "))
+        };
+        let mut w = format!(
+            "static int ahs_pw_{id}(void *vp, size_t i, AV *out) {{\n    struct ahs_pc_{id} *p = (struct ahs_pc_{id} *)vp;\n"
+        );
+        if let Some(cf) = site.cond {
+            let rep = self.result_rep(cf);
+            let _ = writeln!(w, "    {} r = {};", rep.c_type(), call(self, cf));
+            let tv = TV::new("r", rep);
+            let t = self.truth(&tv);
+            let _ = writeln!(w, "    int keep = {t};");
+            if !rep.is_scalar() {
+                w.push_str("    ahs_q_release(r);\n");
+            }
+            w.push_str("    if (!keep) return 0;\n");
+        }
+        let rep = self.result_rep(site.item);
+        let _ = writeln!(w, "    {} v = {};", rep.c_type(), call(self, site.item));
+        let tv = TV::new("v", rep);
+        if rep.is_scalar() {
+            let _ = writeln!(w, "    *out = {};", tv.av());
+        } else {
+            w.push_str("    *out = v;\n");
+        }
+        w.push_str("    return 1;\n}\n");
+        self.par_fns.push_str(&ctx);
+        self.par_fns.push_str(&w);
+        // Only values a thread may read: numbers, booleans and texts.
+        let mut fit: Vec<String> = Vec::new();
+        for c in &caps {
+            if !c.rep.is_scalar() {
+                fit.push(format!("ahs_par_ready({})", c.av()));
+            }
+        }
+        for g in &site.dyn_reads {
+            fit.push(format!("ahs_par_ready({g})"));
+        }
+        let guard = if fit.is_empty() {
+            "1".to_string()
+        } else {
+            fit.join(" && ")
+        };
+        let px = self.fresh("px");
+        self.line(&format!("struct ahs_pc_{id} {px};"));
+        match elems {
+            ParElems::Range(s) => self.line(&format!("{px}.from = {s};")),
+            ParElems::List(l) => self.line(&format!("{px}.items = {l};")),
+        }
+        for (i, c) in caps.iter().enumerate() {
+            let v = if c.rep.is_scalar() {
+                c.c.clone()
+            } else {
+                c.av()
+            };
+            self.line(&format!("{px}.c{i} = {v};"));
+        }
+        Ok((id, px, guard))
     }
 }
 
@@ -3311,4 +3716,60 @@ fn is_place(expr: &Expr) -> bool {
 
 fn stmt_line(stmt: &Stmt) -> usize {
     stmt.line()
+}
+
+/// The call `par::aot_rewrite` marked in a loop's body (`__par_loop_N(..)`), outside the bodies
+/// of loops inside it, with its arguments.
+fn find_par_loop(body: &[Stmt]) -> Option<(&str, &[Expr])> {
+    fn in_expr(e: &Expr) -> Option<(&str, &[Expr])> {
+        if let Expr::Call { name, args, .. } = e {
+            if name.starts_with("__par_loop_") {
+                return Some((name.as_str(), args.as_slice()));
+            }
+        }
+        expr_children(e).into_iter().find_map(in_expr)
+    }
+    for st in body {
+        let found = stmt_exprs(st)
+            .into_iter()
+            .find_map(in_expr)
+            .or_else(|| match st {
+                Stmt::For { .. } | Stmt::While { .. } => None,
+                _ => stmt_blocks(st).into_iter().find_map(find_par_loop),
+            });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// `((a % b) + b) % b` with the same name or whole-number literal `b` in all three places:
+/// `a` and `b`.
+fn floored_rem_parts<'e>(left: &'e Expr, right: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+    let plain = |e: &Expr| matches!(e, Expr::Var(..) | Expr::IntLit(..));
+    let Expr::Binary {
+        op: BinOp::Add,
+        left: sum_l,
+        right: sum_r,
+        ..
+    } = left
+    else {
+        return None;
+    };
+    let Expr::Binary {
+        op: BinOp::Rem,
+        left: a,
+        right: b,
+        ..
+    } = &**sum_l
+    else {
+        return None;
+    };
+    let same = |x: &Expr, y: &Expr| match (x, y) {
+        (Expr::Var(m, _), Expr::Var(n, _)) => m == n,
+        (Expr::IntLit(m, _), Expr::IntLit(n, _)) => m == n,
+        _ => false,
+    };
+    (plain(b) && same(b, sum_r) && same(b, right)).then_some((&**a, &**b))
 }
