@@ -113,9 +113,49 @@ fn walk(root: &Path, skip: &Path) -> (Tree, usize) {
         return (out, odd);
     };
     out.insert(PathBuf::new(), top);
-    let mut open = vec![PathBuf::new()];
-    while let Some(dir) = open.pop() {
-        let Ok(names) = std::fs::read_dir(root.join(&dir)) else {
+    // Level by level: the folders of one level are read side by side.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let mut level = vec![PathBuf::new()];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        let mut take = |(found, odds): (Vec<(PathBuf, Entry)>, usize)| {
+            odd += odds;
+            next.extend(
+                found
+                    .iter()
+                    .filter(|(_, e)| e.kind == Kind::Dir)
+                    .map(|(p, _)| p.clone()),
+            );
+            out.extend(found);
+        };
+        if level.len() < 32 || threads == 1 {
+            take(read_dirs(root, skip, &level));
+        } else {
+            let share = level.len().div_ceil(threads);
+            std::thread::scope(|s| {
+                let parts: Vec<_> = level
+                    .chunks(share)
+                    .map(|part| s.spawn(move || read_dirs(root, skip, part)))
+                    .collect();
+                for part in parts {
+                    match part.join() {
+                        Ok(found) => take(found),
+                        // Not seen is not the same as not there.
+                        Err(cause) => std::panic::resume_unwind(cause),
+                    }
+                }
+            });
+        }
+        level = next;
+    }
+    (out, odd)
+}
+
+/// What stands in each of `dirs`, and how much of it cannot be held.
+fn read_dirs(root: &Path, skip: &Path, dirs: &[PathBuf]) -> (Vec<(PathBuf, Entry)>, usize) {
+    let (mut out, mut odd) = (Vec::new(), 0);
+    for dir in dirs {
+        let Ok(names) = std::fs::read_dir(root.join(dir)) else {
             odd += 1;
             continue;
         };
@@ -128,14 +168,9 @@ fn walk(root: &Path, skip: &Path) -> (Tree, usize) {
                 odd += 1;
                 continue;
             }
-            let Some(entry) = e.metadata().ok().and_then(|m| Entry::of(&whole, &m)) else {
-                continue;
-            };
-            let rel = dir.join(e.file_name());
-            if entry.kind == Kind::Dir {
-                open.push(rel.clone());
+            if let Some(entry) = e.metadata().ok().and_then(|m| Entry::of(&whole, &m)) {
+                out.push((dir.join(e.file_name()), entry));
             }
-            out.insert(rel, entry);
         }
     }
     (out, odd)
@@ -278,7 +313,18 @@ pub fn hold(home: &Path, root: &Path, limit: u64, about: Json) -> io::Result<(He
     cover.missing += failed;
     cover.copied -= failed;
     cover.files -= failed;
-    save(&tree, &index)?;
+    // An index that would say the same is not written again.
+    let same = !changed
+        && old.len() == tree.len()
+        && tree.iter().all(|(p, e)| {
+            e.kind == Kind::File
+                || old
+                    .get(p)
+                    .is_some_and(|o| (o.kind, o.mode, &o.link) == (e.kind, e.mode, &e.link))
+        });
+    if !same {
+        save(&tree, &index)?;
+    }
 
     let pending = home.join("pending");
     private_dir(&pending)?;
