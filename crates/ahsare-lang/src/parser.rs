@@ -2471,6 +2471,39 @@ impl<'a> Parser<'a> {
         Ok(vec![Self::make_assign(target, None, value, line)?])
     }
 
+    /// `a is b` / `a is not b` after `a` (Python's identity, docs/DESIGN_V69.md): when the
+    /// next token is the mark the habits put for `is` or `is not`, `left` becomes the test and
+    /// the answer is `true`. Out of line and working on `left` in place, so the frame of the
+    /// comparison loop every nested expression passes through stays as small as before.
+    #[inline(never)]
+    fn take_is(&mut self, left: &mut Expr) -> Result<bool, LangError> {
+        let yes = match self.peek_kind() {
+            TokenKind::Ident(s) if s == crate::habits::IS_MARK => true,
+            TokenKind::Ident(s) if s == crate::habits::IS_NOT_MARK => false,
+            _ => return Ok(false),
+        };
+        let line = self.line();
+        self.bump_depth()?;
+        self.advance();
+        let right = self.parse_bitor()?;
+        let l = std::mem::replace(left, Expr::UnitLit(line));
+        let same = Expr::Call {
+            name: crate::pyrt::IS_FN.to_string(),
+            args: vec![l, right],
+            line,
+        };
+        *left = if yes {
+            same
+        } else {
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr: Box::new(same),
+                line,
+            }
+        };
+        Ok(true)
+    }
+
     /// `xs` holds what `value` gives, as the list it is.
     fn fill(target: Expr, value: Expr, line: usize) -> Stmt {
         Stmt::Expr {
@@ -4058,30 +4091,7 @@ impl<'a> Parser<'a> {
                 chain = None;
                 continue;
             }
-            let object = match self.peek_kind() {
-                TokenKind::Ident(s) if s == crate::habits::IS_MARK => Some(true),
-                TokenKind::Ident(s) if s == crate::habits::IS_NOT_MARK => Some(false),
-                _ => None,
-            };
-            if let Some(yes) = object {
-                let line = self.line();
-                self.bump_depth()?;
-                self.advance();
-                let right = self.parse_bitor()?;
-                let same = Expr::Call {
-                    name: crate::pyrt::IS_FN.to_string(),
-                    args: vec![left, right],
-                    line,
-                };
-                left = if yes {
-                    same
-                } else {
-                    Expr::Unary {
-                        op: UnaryOp::Not,
-                        expr: Box::new(same),
-                        line,
-                    }
-                };
+            if self.take_is(&mut left)? {
                 chain = None;
                 continue;
             }
