@@ -5670,7 +5670,7 @@ impl<'a> Parser<'a> {
                         expr_line,
                         self.python,
                     )?)?;
-                    let toks = crate::habits::normalize(&inner, true);
+                    let toks = crate::habits::normalize_with(&inner, true, self.python);
                     let mut sub_parser = Parser {
                         tokens: &toks,
                         pos: 0,
@@ -5769,7 +5769,9 @@ impl<'a> Parser<'a> {
                 msg: crate::stdlib::unknown_format(format),
             });
         }
-        let toks = lex_inline_expr(&format!("\"{format}\""), line, self.python)?;
+        // In a Python file a string interpolates only with its `f`.
+        let prefix = if self.python { "f" } else { "" };
+        let toks = lex_inline_expr(&format!("{prefix}\"{format}\""), line, self.python)?;
         let mut sub_parser = Parser {
             tokens: &toks,
             pos: 0,

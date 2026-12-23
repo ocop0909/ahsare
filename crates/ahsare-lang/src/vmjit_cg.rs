@@ -301,6 +301,7 @@ fn tag_of_value(value: &Value) -> u8 {
         Value::Map(_) => 7,
         Value::Model(_) => TAG_MODEL,
         Value::Secret(_) => 9,
+        Value::Big(_) => 10,
     }
 }
 

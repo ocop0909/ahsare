@@ -186,6 +186,21 @@ impl Spec {
         out
     }
 
+    /// A whole number past 64 bits: as [`Spec::whole`], with its digits.
+    fn big(&self, b: &crate::bigint::Big, spec: &str) -> Result<String, LangError> {
+        let abs = b.abs();
+        let (prefix, digits, every) = match self.kind {
+            Some('b') => ("0b", abs.power_of_two_digits(1), 4),
+            Some('o') => ("0o", abs.power_of_two_digits(3), 4),
+            Some('x') => ("0x", abs.power_of_two_digits(4), 4),
+            Some('X') => ("0X", abs.power_of_two_digits(4).to_uppercase(), 4),
+            Some('c') => return Err(err("OverflowError: %c arg not in range(0x110000)")),
+            None | Some('d' | 'n') => ("", abs.to_string(), 3),
+            _ => return Err(unknown(spec, "int")),
+        };
+        self.whole_parts(b.is_negative(), prefix, &digits, every)
+    }
+
     fn whole(&self, n: i64, spec: &str) -> Result<String, LangError> {
         let abs = n.unsigned_abs();
         let (prefix, digits, every) = match self.kind {
@@ -203,16 +218,26 @@ impl Spec {
             None | Some('d' | 'n') => ("", abs.to_string(), 3),
             _ => return Err(unknown(spec, "int")),
         };
+        self.whole_parts(n < 0, prefix, &digits, every)
+    }
+
+    fn whole_parts(
+        &self,
+        negative: bool,
+        prefix: &str,
+        digits: &str,
+        every: usize,
+    ) -> Result<String, LangError> {
         if self.places.is_some() {
             return Err(err(
                 "ValueError: Precision not allowed in integer format specifier",
             ));
         }
-        let mut sign = self.sign_of(n < 0).to_string();
+        let mut sign = self.sign_of(negative).to_string();
         if self.alternate {
             sign.push_str(prefix);
         }
-        let body = self.grouped(&digits, every, self.width.saturating_sub(sign.len()));
+        let body = self.grouped(digits, every, self.width.saturating_sub(sign.len()));
         Ok(self.pad(&sign, &body, '>'))
     }
 
@@ -368,6 +393,10 @@ pub(crate) fn format(v: &Value, spec: &str) -> Result<String, LangError> {
         Value::Bool(b) if s.kind.is_some_and(|k| k != 's') => s.whole(i64::from(*b), spec),
         Value::Int(n) if s.kind.is_some_and(|k| "eEfFgG%".contains(k)) => s.number(*n as f64, spec),
         Value::Int(n) => s.whole(*n, spec),
+        Value::Big(b) if s.kind.is_some_and(|k| "eEfFgG%".contains(k)) => {
+            s.number(crate::value::big_to_float(b)?, spec)
+        }
+        Value::Big(b) => s.big(b, spec),
         Value::Float(x) => s.number(*x, spec),
         other => {
             if s.kind.is_some_and(|k| k != 's') || s.group.is_some() {
@@ -563,6 +592,21 @@ pub(crate) fn percent(text: &str, args: &Value) -> Result<String, LangError> {
                     put_number(&mut out, &flags, neg, "", &digits);
                 }
             }
+            'x' | 'X' | 'o' if matches!(v, Value::Big(_)) => {
+                let Value::Big(b) = v else { unreachable!() };
+                let (digits, prefix) = match kind {
+                    'x' => (b.power_of_two_digits(4), "0x"),
+                    'X' => (b.power_of_two_digits(4).to_uppercase(), "0X"),
+                    _ => (b.power_of_two_digits(3), "0o"),
+                };
+                put_number(
+                    &mut out,
+                    &flags,
+                    b.is_negative(),
+                    if alt { prefix } else { "" },
+                    &digits,
+                );
+            }
             'x' | 'X' | 'o' => {
                 let n = match v {
                     Value::Int(n) => *n,
@@ -592,6 +636,7 @@ pub(crate) fn percent(text: &str, args: &Value) -> Result<String, LangError> {
                 let x = match v {
                     Value::Float(x) => *x,
                     Value::Int(n) => *n as f64,
+                    Value::Big(b) => crate::value::big_to_float(b)?,
                     Value::Bool(t) => f64::from(u8::from(*t)),
                     other => {
                         return Err(err(format!(
@@ -696,6 +741,7 @@ struct Flags {
 fn whole_digits(v: &Value, kind: char) -> Result<(bool, String), LangError> {
     Ok(match v {
         Value::Int(n) => (*n < 0, n.unsigned_abs().to_string()),
+        Value::Big(b) => (b.is_negative(), b.abs().to_string()),
         Value::Bool(t) => (false, u8::from(*t).to_string()),
         Value::Float(x) if x.is_nan() => {
             return Err(err("ValueError: cannot convert float NaN to integer"))
