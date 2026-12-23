@@ -34,6 +34,11 @@ The hook before a call holds the folder as `ahsare do` does; the hook after it c
 - A call that was cancelled has no event after it. The end of the turn, the next prompt or the end of the session settles it.
 - `ahsare` called by the agent keeps its own log. When that log tells everything the call did, no second run is written; when it does not, the inner run is part of the larger one. So the agent can call `ahsare undo` itself.
 
+## Checked
+
+- `do_cli.rs` plays the events of a session: calls one after another, overlapping, cancelled, and `ahsare undo` called by the agent itself.
+- By hand, 2026-12-23, Claude Code 2.1.357 with Haiku on Linux: the agent ran `rm` on a file git had never seen, was given the note, and `ahsare undo` brought the file back to the byte.
+
 ## Limits
 
 - Those of docs/DESIGN_V92.md: only the project's folder, no network, no database elsewhere. In a home folder that is no project nothing is held.

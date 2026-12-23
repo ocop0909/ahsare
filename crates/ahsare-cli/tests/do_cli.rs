@@ -197,7 +197,11 @@ fn event(p: &Place, name: &str, id: &str, command: &str) -> String {
         .write_all(text.to_string().as_bytes())
         .unwrap();
     let o = child.wait_with_output().unwrap();
-    assert!(o.status.success() && o.stderr.is_empty(), "{}", crate::text(&o.stderr));
+    assert!(
+        o.status.success() && o.stderr.is_empty(),
+        "{}",
+        crate::text(&o.stderr)
+    );
     crate::text(&o.stdout)
 }
 
@@ -215,8 +219,13 @@ fn a_guarded_call_is_a_run_and_a_quiet_one_is_none() {
     assert!(p.good(&["history"]).0.contains("No run"));
     let note = event(&p, "PostToolUseFailure", "2", "rm -r src");
     let note: serde_json::Value = serde_json::from_str(&note).unwrap();
-    let note = note["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-    assert!(note.contains("removed 1 path") && note.contains("ahsare undo 1"), "{note}");
+    let note = note["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        note.contains("removed 1 path") && note.contains("ahsare undo 1"),
+        "{note}"
+    );
     assert!(p.good(&["history"]).0.contains("Bash: rm -r src"));
     p.good(&["undo"]);
     assert_eq!(p.all(), before);

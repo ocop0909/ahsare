@@ -397,8 +397,8 @@ pub fn settle_ended(home: &Path) {
         let lock = folder.with_extension("lock");
         // A guarded session holds it from one process to the next: it ends it itself.
         let of = super::about(&folder);
-        let age = nanos(std::time::SystemTime::now()) / 1_000_000_000
-            - of["at"].as_i64().unwrap_or(0);
+        let age =
+            nanos(std::time::SystemTime::now()) / 1_000_000_000 - of["at"].as_i64().unwrap_or(0);
         if of["guard"].is_string() && age < GUARD_AGE {
             continue;
         }
@@ -591,7 +591,11 @@ fn told_already(home: &Path, root: &Path, last: u64, steps: &[Step]) -> bool {
     let told = touched(steps, home)
         .iter()
         .filter(|p| !p.as_os_str().is_empty())
-        .all(|p| inner.iter().any(|(_, t)| t.iter().any(|q| p.starts_with(q))));
+        .all(|p| {
+            inner
+                .iter()
+                .any(|(_, t)| t.iter().any(|q| p.starts_with(q)))
+        });
     if !told {
         for (f, _) in &inner {
             let _ = set_about(f, "inside", json!(true));
