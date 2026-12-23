@@ -18,7 +18,8 @@ use std::sync::OnceLock;
 const SOURCE: &str = include_str!("pylib.py");
 
 /// The modules that are this file's alone: a name one of them lacks is an error here.
-const MODULES: [&str; 26] = [
+const MODULES: [&str; 27] = [
+    "decimal",
     "logging",
     "ahsare",
     "operator",
@@ -418,7 +419,12 @@ impl Imports {
                 i += taken;
                 continue;
             }
-            let error = |n: &str| n.ends_with("Error") || n.ends_with("Expired");
+            let error = |n: &str| {
+                n.ends_with("Error")
+                    || n.ends_with("Expired")
+                    || n == "InvalidOperation"
+                    || n == "DivisionByZero"
+            };
             if error(last) {
                 // Kinds of error are known by their ending.
                 let kind = if last == "TimeoutExpired" {

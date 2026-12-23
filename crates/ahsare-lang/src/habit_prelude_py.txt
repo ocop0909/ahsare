@@ -126,6 +126,8 @@ fn __py_typename(x):
 
 fn __py_typeshown(x):
     n = __py_what(x)
+    if type(x).starts_with("__pl_"):
+        return "<class '" + type(x).split("_")[3] + "." + n + "'>"
     if type(x) == n:
         return "<class '__main__." + n + "'>"
     if n == "Counter":

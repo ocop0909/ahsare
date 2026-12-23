@@ -363,9 +363,9 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             KEPT.with(|k| {
                 let mut k = k.borrow_mut();
                 k.retain(|(m, _)| *m != message);
-                // The settings of `logging` stay for the whole run.
+                // The settings of `logging` and `decimal` stay for the whole run.
                 if k.len() >= 64 {
-                    if let Some(at) = k.iter().position(|(m, _)| !m.starts_with("#logging.")) {
+                    if let Some(at) = k.iter().position(|(m, _)| !m.starts_with('#')) {
                         k.remove(at);
                     }
                 }

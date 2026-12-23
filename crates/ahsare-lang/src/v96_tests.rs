@@ -38,3 +38,46 @@ fn a_loop_may_skip_two_values_under_one_name() {
     let run = crate::run_source("for _, _, x in [[1, 2, 3]]:\n    print(x)\n");
     assert_eq!(run.stdout, ["3"]);
 }
+
+#[test]
+fn decimal_gives_what_python_gives() {
+    // `decimal_shop.out` is what CPython 3 prints for the program.
+    let want: Vec<&str> = include_str!("decimal_shop.out").lines().collect();
+    let got = python(include_str!("decimal_shop.py")).join("\n");
+    assert_eq!(got.lines().collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn a_class_gives_its_own_numbers() {
+    let src = r#"class M:
+    def __init__(self, n):
+        self.n = n
+    def __int__(self):
+        return self.n // 100
+    def __float__(self):
+        return self.n / 100
+    def __abs__(self):
+        return M(abs(self.n))
+    def __round__(self, k=0):
+        return M(self.n + k)
+    def __pow__(self, k):
+        return M(self.n ** k)
+    def __str__(self):
+        return f'{self.n / 100:.2f}'
+m = M(-250)
+print(int(M(799)), float(m), abs(m), round(m), round(m, 5), M(3) ** 2)
+print('%s|%.1f|%d|%5s|' % (m, m, M(799), 'x'), '%s' % m, '%s' % 5)
+print(int('5'), float('2.5'), abs(-2), round(2.675, 2), 2 ** 5, list(map(float, [M(100), 2])))
+x = 3
+print(+x, -(+x), 5 + +x)
+"#;
+    assert_eq!(
+        python(src),
+        [
+            "7 -2.5 2.50 -2.50 -2.45 0.09",
+            "-2.50|-2.5|7|    x| -2.50 5",
+            "5 2.5 2 2.67 32 [1.0, 2.0]",
+            "3 -3 8",
+        ]
+    );
+}

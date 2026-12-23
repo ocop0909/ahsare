@@ -302,6 +302,8 @@ fn __py_known(word, table):
             return true
         if n > 9 and word[n - 9..n] == "Exception":
             return true
+    if word == "InvalidOperation" or word == "DivisionByZero":
+        return true
     for pair in table.split(","):
         if pair.split(">")[0] == word:
             return true
@@ -345,7 +347,9 @@ fn __py_parent(kind, table):
             return two[1]
     if kind == "KeyError" or kind == "IndexError":
         return "LookupError"
-    if kind == "ZeroDivisionError" or kind == "OverflowError" or kind == "FloatingPointError":
+    if kind == "DivisionByZero":
+        return "ZeroDivisionError"
+    if kind == "InvalidOperation" or kind == "ZeroDivisionError" or kind == "OverflowError" or kind == "FloatingPointError":
         return "ArithmeticError"
     if kind == "FileNotFoundError" or kind == "PermissionError" or kind == "FileExistsError" or kind == "IsADirectoryError" or kind == "NotADirectoryError" or kind == "TimeoutError" or kind == "ConnectionError":
         return "OSError"

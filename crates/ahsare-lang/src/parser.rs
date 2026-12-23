@@ -5193,6 +5193,23 @@ impl<'a> Parser<'a> {
                     line,
                 })
             }
+            // `+x`: a number as it is. Python refuses it on a text, and so does `0 + x`.
+            TokenKind::Plus if self.python => {
+                self.advance();
+                let base_depth = self.depth;
+                self.bump_depth()?;
+                let expr = self.parse_unary()?;
+                self.depth = base_depth;
+                if matches!(expr, Expr::IntLit(..) | Expr::FloatLit(..)) {
+                    return Ok(expr);
+                }
+                Ok(Expr::Binary {
+                    op: BinOp::Add,
+                    left: Box::new(Expr::IntLit(0, line)),
+                    right: Box::new(expr),
+                    line,
+                })
+            }
             // `~x` is `-x - 1`.
             TokenKind::Ident(w) if w == crate::lexer::TILDE_MARK => self.parse_tilde(line),
             TokenKind::Kw(Keyword::Not) | TokenKind::Bang => {

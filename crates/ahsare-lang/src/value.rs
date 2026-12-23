@@ -261,6 +261,11 @@ impl Kinds {
         if self.by_object.contains(class) {
             return Identity::Object;
         }
+        // `Decimal("1.0")` is `Decimal("1.00")`: the number without the zeros at its end
+        // (`pylib.py` keeps it beside the one that is shown).
+        if class == "__pl_decimal_Decimal" {
+            return Identity::Fields(vec!["kn".to_string(), "ke".to_string()]);
+        }
         match self.by_fields.get(class) {
             None => Identity::Value,
             Some(Some(fields)) => Identity::Fields(fields.clone()),
