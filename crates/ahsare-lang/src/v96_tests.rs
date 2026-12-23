@@ -81,3 +81,45 @@ print(+x, -(+x), 5 + +x)
         ]
     );
 }
+
+#[test]
+fn a_name_given_after_and_waits_its_turn() {
+    let src = r#"def f(x):
+    print('f', x)
+    return x
+m = None
+if m and (t := int(m.group(2))):
+    print(t)
+if f(0) and (t := f(5)):
+    print(t)
+if f(1) or (t := f(6)):
+    print('b')
+x = f(0) and (y := f(9))
+print(x)
+xs = []
+if xs and (n := xs[0]) > 3:
+    print(n)
+elif (k := len(xs)) == 0:
+    print('empty', k)
+d = {'b': 4}
+print([(v := d[w]) + v if w in d else 0 for w in 'ab'])
+r = (v := d['a']) if 'a' in d else (v := -1)
+print(r, v)
+def g(m):
+    return m is not None and (q := m['k']) > 1 and q < 9
+print(g(None), g({'k': 5}), g({'k': 0}))
+rows = ['a=1', 'b', 'c=3']
+while rows and (row := rows.pop(0)):
+    if '=' in row and (value := row.split('=')[1]) and (n := int(value)) > 1:
+        print(row, value, n)
+print([y for x in [None, 2, 3] if x and (y := x * 2) > 4])
+print([y for x in [None, 2, 3] if x and (x > 2 or (z := x) == 2) and (y := x * 2)])
+"#;
+    assert_eq!(
+        python(src),
+        [
+            "f 0", "f 1", "b", "f 0", "0", "empty 0", "[0, 8]", "-1 -1", "False True False",
+            "c=3 3 3", "[6]", "[4, 6]",
+        ]
+    );
+}

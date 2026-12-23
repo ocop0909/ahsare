@@ -62,6 +62,15 @@ fn named_parts(p: &Pattern, value: Expr, line: usize, out: &mut Vec<(String, Exp
 }
 
 fn put_parts(e: &mut Expr, parts: &[(String, Expr)]) {
+    // What was set aside for its turn stands where it was read again: the outer one first,
+    // which holds the inner ones.
+    for (held, whole) in parts.iter().rev().filter(|(n, _)| n.starts_with(WHEN)) {
+        crate::desugar::walk_expr(e, &mut |x| {
+            if matches!(x, Expr::Var(name, _) if name == held) {
+                *x = whole.clone();
+            }
+        });
+    }
     crate::desugar::walk_expr(e, &mut |x| {
         if let Expr::Var(name, _) = x {
             if let Some((_, part)) = parts.iter().rev().find(|(n, _)| n == name) {
@@ -69,6 +78,85 @@ fn put_parts(e: &mut Expr, parts: &[(String, Expr)]) {
             }
         }
     });
+}
+
+/// How the hidden name of a [`Given::When`] starts.
+const WHEN: &str = "__when_";
+
+/// What `:=` gave inside the expression being read.
+enum Given {
+    /// `name := value`.
+    Name(String, Expr),
+    /// `a and b`, `a or b` or `x if c else y` with a `:=` in a part that may not be asked for:
+    /// the hidden name that stands for the whole, the whole, and what is given in its right
+    /// side (or in `x`) and in `y`.
+    When(String, Expr, Vec<Given>, Vec<Given>),
+}
+
+impl Given {
+    /// The lines that give the names, each in its turn.
+    fn lines(self, line: usize, out: &mut Vec<Stmt>) {
+        let set = |name: &str, value: Expr| Stmt::Assign {
+            name: name.to_string(),
+            value,
+            line,
+        };
+        let block = |given: Vec<Given>, held: &str, value: Expr| {
+            let mut body = Vec::new();
+            given.into_iter().for_each(|g| g.lines(line, &mut body));
+            body.push(set(held, value));
+            body
+        };
+        match self {
+            Given::Name(name, value) => out.push(set(&name, value)),
+            Given::When(held, whole, first, second) => match whole {
+                Expr::Binary {
+                    op, left, right, ..
+                } => {
+                    let asked = Expr::Var(held.clone(), line);
+                    let cond = if op == BinOp::Or {
+                        Expr::Unary {
+                            op: UnaryOp::Not,
+                            expr: Box::new(asked),
+                            line,
+                        }
+                    } else {
+                        asked
+                    };
+                    out.push(set(&held, *left));
+                    out.push(Stmt::If {
+                        cond,
+                        then_body: block(first, &held, *right),
+                        else_body: Vec::new(),
+                        line,
+                    });
+                }
+                Expr::Cond {
+                    cond,
+                    then_expr,
+                    else_expr,
+                    ..
+                } => out.push(Stmt::If {
+                    cond: *cond,
+                    then_body: block(first, &held, *then_expr),
+                    else_body: block(second, &held, *else_expr),
+                    line,
+                }),
+                other => out.push(set(&held, other)),
+            },
+        }
+    }
+
+    /// The names and what they stand for, for a comprehension.
+    fn parts(self, out: &mut Vec<(String, Expr)>) {
+        match self {
+            Given::Name(name, value) => out.push((name, value)),
+            Given::When(held, whole, first, second) => {
+                first.into_iter().chain(second).for_each(|g| g.parts(out));
+                out.push((held, whole));
+            }
+        }
+    }
 }
 
 /// Parses a slice of lexed [`Token`]s into a [`Program`].
@@ -199,7 +287,7 @@ struct Parser<'a> {
     /// A handler names kinds of error (docs/DESIGN_V26.md).
     kinds: bool,
     /// `(name := value)` read since the last statement: given before what they stand in.
-    walrus: Vec<(String, Expr)>,
+    walrus: Vec<Given>,
     /// The handlers being read that name kinds: the name each binds and the hidden name that
     /// holds the whole error, so that `raise` and `raise e` raise it again.
     handlers: Vec<(Option<String>, String)>,
@@ -4205,7 +4293,9 @@ impl<'a> Parser<'a> {
         line: usize,
     ) {
         // `if (y := f(x)) > 4`: the name stands for its value in the element.
-        parts.append(&mut self.walrus);
+        std::mem::take(&mut self.walrus)
+            .into_iter()
+            .for_each(|g| g.parts(parts));
         if let Some((p, held)) = pattern {
             named_parts(&p, Expr::Var(held, line), line, parts);
         }
@@ -4364,16 +4454,29 @@ impl<'a> Parser<'a> {
         self.advance(); // :
         self.advance(); // =
         let value = self.parse_expr()?;
-        self.walrus.push((name.clone(), value));
+        self.walrus.push(Given::Name(name.clone(), value));
         Ok(Expr::Var(name, line))
     }
 
     /// The names given inside the expression just read, as lines before it.
     fn walrus_stmts(&mut self, line: usize) -> Vec<Stmt> {
+        let mut out = Vec::new();
         std::mem::take(&mut self.walrus)
             .into_iter()
-            .map(|(name, value)| Stmt::Assign { name, value, line })
-            .collect()
+            .for_each(|g| g.lines(line, &mut out));
+        out
+    }
+
+    /// `whole` was read with names given in a part that may not be asked for (`if m and
+    /// (n := f(m)):`): those since `first` in its right side or first value, those since
+    /// `second` in its last one. The hidden name that stands for it.
+    #[inline(never)]
+    fn given_when(&mut self, whole: Expr, first: Vec<Given>, second: Vec<Given>) -> Expr {
+        let line = self.line();
+        let held = self.fresh_hidden("when");
+        self.walrus
+            .push(Given::When(held.clone(), whole, first, second));
+        Expr::Var(held, line)
     }
 
     fn parse_ui_block(&mut self) -> Result<Vec<UiStmt>, LangError> {
@@ -4675,7 +4778,9 @@ impl<'a> Parser<'a> {
     /// `a if cond else b` (right-associative, lowest precedence, as in Python), and
     /// `a else b`: `a`, or `b` when evaluating `a` stops with a runtime error.
     fn parse_cond_expr(&mut self, allow_cond: bool) -> Result<Expr, LangError> {
+        let before = self.walrus.len();
         let then_expr = self.parse_range()?;
+        let after = self.walrus.len();
         if allow_cond
             && matches!(self.peek_kind(), TokenKind::Kw(Keyword::Else))
             && !matches!(self.peek_n(1), TokenKind::Colon)
@@ -4703,13 +4808,21 @@ impl<'a> Parser<'a> {
                 msg: "Expected `else` / `değilse` in conditional expression `a if c else b`".into(),
             });
         }
+        let asked = self.walrus.len();
         let else_expr = self.parse_cond_expr(true)?;
-        Ok(Expr::Cond {
+        let whole = Expr::Cond {
             cond: Box::new(cond),
             then_expr: Box::new(then_expr),
             else_expr: Box::new(else_expr),
             line,
-        })
+        };
+        if after == before && self.walrus.len() == asked {
+            return Ok(whole);
+        }
+        // What the question gives stays in front of the whole.
+        let second = self.walrus.split_off(asked);
+        let first = self.walrus.drain(before..after).collect();
+        Ok(self.given_when(whole, first, second))
     }
 
     /// Parses `for names in iter [if cond]` after `item` (the caller saw `for`), and any
@@ -4881,6 +4994,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump_depth()?;
             self.advance();
+            let before = self.walrus.len();
             let right = self.parse_and()?;
             left = Expr::Binary {
                 op: BinOp::Or,
@@ -4888,6 +5002,10 @@ impl<'a> Parser<'a> {
                 right: Box::new(right),
                 line,
             };
+            if self.walrus.len() > before {
+                let given = self.walrus.split_off(before);
+                left = self.given_when(left, given, Vec::new());
+            }
         }
         self.depth = base_depth;
         Ok(left)
@@ -4903,6 +5021,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump_depth()?;
             self.advance();
+            let before = self.walrus.len();
             let right = self.parse_not()?;
             left = Expr::Binary {
                 op: BinOp::And,
@@ -4910,6 +5029,10 @@ impl<'a> Parser<'a> {
                 right: Box::new(right),
                 line,
             };
+            if self.walrus.len() > before {
+                let given = self.walrus.split_off(before);
+                left = self.given_when(left, given, Vec::new());
+            }
         }
         self.depth = base_depth;
         Ok(left)
