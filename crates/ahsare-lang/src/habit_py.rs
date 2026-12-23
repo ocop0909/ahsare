@@ -56,6 +56,19 @@ thread_local! {
 
 /// The names that only ever hold a text written out: every assignment to them is a text or an
 /// f-string, and none is a parameter or a loop's name.
+/// Whether `e` is a list written out of texts only.
+fn all_texts(e: &Expr) -> bool {
+    match e {
+        Expr::ListLit(items, _) => {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|i| matches!(i, Expr::StrLit(..) | Expr::StrInterp(..)))
+        }
+        _ => false,
+    }
+}
+
 fn text_names(program: &mut Program) -> std::collections::HashSet<String> {
     use std::collections::HashSet;
     let (mut text, mut other): (HashSet<String>, HashSet<String>) = Default::default();
@@ -76,6 +89,10 @@ fn text_names(program: &mut Program) -> std::collections::HashSet<String> {
             } else {
                 other.insert(name.clone());
             }
+        }
+        // A loop over written-out texts gives its name only texts.
+        Stmt::For { var, iter, .. } if all_texts(iter) => {
+            text.insert(var.clone());
         }
         Stmt::CompoundAssign { name, .. } | Stmt::For { var: name, .. } => {
             other.insert(name.clone());

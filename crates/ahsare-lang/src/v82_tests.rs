@@ -30,10 +30,10 @@ fn the_interpreter_prints_what_python_prints() {
     assert_eq!(
         &out[2..],
         [
-            "E ValueError Invalid format specifier 'q'",
-            "E ValueError Unknown format code 's' for object of type 'str'",
+            "E ValueError Unknown format code 'q' for object of type 'str'",
+            "E ValueError Cannot specify ',' with 's'.",
             "E ValueError Precision not allowed in integer format specifier",
-            "    t",
+            "E ValueError '=' alignment not allowed in string format specifier",
             "       w|",
         ]
     );

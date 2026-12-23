@@ -353,8 +353,9 @@ pub(crate) fn whole_in_width(n: i64, spec: &str) -> Option<crate::Text> {
 }
 
 pub(crate) fn format_value(value: &Value, spec: &str) -> Result<String, LangError> {
-    // A whole number past 64 bits is only made under Python's rules: its formats.
-    if let Value::Big(_) = value {
+    // A program read by Python's rules formats by Python's language (`True` as `1`, an Int
+    // made a Float for `f`, Python's errors); a whole number past 64 bits is only made there.
+    if matches!(value, Value::Big(_)) || crate::dict::python_rules_running() {
         return crate::pyfmt::format(value, spec);
     }
     let parsed = parse_format(spec).map_err(err)?;

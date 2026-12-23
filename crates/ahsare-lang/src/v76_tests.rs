@@ -53,7 +53,7 @@ fn the_interpreter_prints_what_python_prints() {
             "00042 ab   | +2.2 ff 1.234500e+03 10 0XFF 'q'",
             "E not enough arguments for format string",
             "E Precision not allowed in integer format specifier",
-            "E Unknown format code 's' for object of type 'str'",
+            "E Cannot specify ',' with 's'.",
         ]
     );
 }

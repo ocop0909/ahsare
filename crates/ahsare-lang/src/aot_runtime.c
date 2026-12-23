@@ -1982,6 +1982,8 @@ typedef struct {
     size_t fill_len;
     char align, sign, group, kind;
     int alternate, has_places;
+    /* a sign written (`-` too); `z`; `0` with no alignment; both `,` and `_` */
+    int sign_given, no_neg_zero, zero, both_groups;
     size_t width, places;
 } PySpec;
 
@@ -2058,6 +2060,7 @@ static long py_fmt_digits(const char *s, size_t n, size_t *i, long limit) {
 static int py_spec_read(const char *s, size_t n, PySpec *p) {
     size_t i = 0, first = n ? (size_t)utf8_len((unsigned char)s[0]) : 0;
     long w;
+    int fill_given = 0;
     memset(p, 0, sizeof *p);
     p->fill = " ";
     p->fill_len = 1;
@@ -2065,29 +2068,43 @@ static int py_spec_read(const char *s, size_t n, PySpec *p) {
     if (first && first < n && py_fmt_is_align(s[first])) {
         p->fill = s;
         p->fill_len = first;
+        fill_given = 1;
         p->align = s[first];
         i = first + 1;
     } else if (n && py_fmt_is_align(s[0])) {
         p->align = s[0];
         i = 1;
     }
-    if (i < n && (s[i] == '+' || s[i] == '-' || s[i] == ' ')) p->sign = s[i++];
+    if (i < n && (s[i] == '+' || s[i] == '-' || s[i] == ' ')) {
+        p->sign = s[i++];
+        p->sign_given = 1;
+    }
+    if (i < n && s[i] == 'z') {
+        p->no_neg_zero = 1;
+        i++;
+    }
     if (i < n && s[i] == '#') {
         p->alternate = 1;
         i++;
     }
-    if (i < n && s[i] == '0') {
-        if (!p->align) {
-            p->fill = "0";
-            p->fill_len = 1;
-            p->align = '=';
-        }
+    /* As CPython reads it: `0` is the fill when none is written, and with no alignment a
+       number's zeros go after its sign. */
+    if (i < n && s[i] == '0' && !fill_given) {
+        p->fill = "0";
+        p->fill_len = 1;
+        p->zero = !p->align;
         i++;
     }
     w = py_fmt_digits(s, n, &i, 10000);
     if (w == -2) return 0;
     p->width = w < 0 ? 0 : (size_t)w;
-    if (i < n && (s[i] == ',' || s[i] == '_')) p->group = s[i++];
+    if (i < n && (s[i] == ',' || s[i] == '_')) {
+        p->group = s[i++];
+        if (i < n && (s[i] == ',' || s[i] == '_')) {
+            p->both_groups = 1;
+            i++;
+        }
+    }
     if (i < n && s[i] == '.') {
         i++;
         w = py_fmt_digits(s, n, &i, 340);
@@ -2095,15 +2112,16 @@ static int py_spec_read(const char *s, size_t n, PySpec *p) {
         p->has_places = 1;
         p->places = (size_t)w;
     }
+    /* Any one character is a kind here; whether the value takes it is asked later. */
     if (i < n) {
-        if (!s[i] || !strchr("bcdeEfFgGnosxX%", s[i])) return 0;
+        if (!s[i] || (unsigned char)s[i] >= 128) return 0;
         p->kind = s[i++];
     }
     return i == n;
 }
 
 static int py_spec_fill_zero(const PySpec *p) {
-    return p->fill_len == 1 && p->fill[0] == '0' && p->align == '=';
+    return p->fill_len == 1 && p->fill[0] == '0' && (p->align == '=' || (!p->align && p->zero));
 }
 
 /* `sign` and `body` at the width; the sign stays in front of a fill that goes between. */
@@ -2111,7 +2129,7 @@ static AV py_fmt_pad(const PySpec *p, const char *sign, const char *body, size_t
                      char deflt) {
     FB out;
     size_t sign_len = strlen(sign), have = sign_len + utf8_count(body, body_len), gap, k, left;
-    char align = p->align ? p->align : deflt;
+    char align = p->align ? p->align : (deflt == '>' && p->zero) ? '=' : deflt;
     gap = p->width > have ? p->width - have : 0;
     if (!gap && !sign_len) return ahs_str_new(body, body_len);
     fb_init(&out);
@@ -2187,7 +2205,7 @@ static AV py_fmt_whole(const PySpec *p, long long v, const char *spec, size_t sp
         if (v < 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
             ahs_fail("OverflowError: %%c arg not in range(0x110000)");
         sb_put_cp(&one, (uint32_t)v);
-        out = py_fmt_pad(p, "", one.p, one.len, '<');
+        out = py_fmt_pad(p, "", one.p, one.len, '>');
         free(one.p);
         return out;
     }
@@ -2281,17 +2299,7 @@ static void py_fmt_general(FB *b, double a, size_t places, int keep_point, int a
     FB e;
     const char *mark;
     int exp, limit;
-    if (a == 0.0 && alternate) {
-        /* `#`: every one of the digits asked for, zeros too */
-        size_t k;
-        fb_puts(b, "0.");
-        for (k = 1; k < places; k++) fb_putc(b, '0');
-        return;
-    }
-    if (a == 0.0) {
-        fb_puts(b, keep_point ? "0.0" : "0");
-        return;
-    }
+    /* Zero goes the same way, with the exponent 0: `{0.0:.1}` is `0e+00`, as in Python. */
     fb_init(&e);
     py_fmt_exp(&e, a, places - 1);
     mark = strchr(e.p, 'e');
@@ -2316,7 +2324,7 @@ static void py_fmt_general(FB *b, double a, size_t places, int keep_point, int a
 }
 
 static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec_len) {
-    const char *sign = py_fmt_sign(p, signbit(x) && !isnan(x));
+    const char *sign;
     double a = fabs(x);
     int upper = p->kind == 'E' || p->kind == 'F' || p->kind == 'G';
     size_t places = p->has_places ? p->places : 6, k;
@@ -2358,6 +2366,14 @@ static AV py_fmt_number(const PySpec *p, double x, const char *spec, size_t spec
             fb_free(&body);
             py_fmt_unknown(spec, spec_len, "float");
         }
+    }
+    {
+        /* `z`: a number that rounds to zero is written without its minus. */
+        int negative = signbit(x) && !isnan(x), nonzero = 0;
+        for (k = 0; k < body.len; k++)
+            if (body.p[k] >= '1' && body.p[k] <= '9') nonzero = 1;
+        if (p->no_neg_zero && !nonzero) negative = 0;
+        sign = py_fmt_sign(p, negative);
     }
     /* `#`: the point stays, also with no digits after it. */
     if (p->alternate && isfinite(a) && !memchr(body.p, '.', body.len)) {
@@ -2993,50 +3009,92 @@ static int64_t py_date_int(AV v) {
     return 0;
 }
 
+static const char *ahs_kind_name(AV v);
+
 /* Every error `format` can give for `v` and the spec, before anything is built (a `try`
-   takes the error, so nothing may be held then). `owned` is freed first. */
+   takes the error, so nothing may be held then), in Python's order (`format` in pyfmt.rs).
+   `owned` is freed first. */
 static void py_fmt_check(AV v, const PySpec *p, const char *s, size_t n, FB *owned) {
-    const char *of = NULL;
-    char kind = p->kind;
-    if ((v.tag == AT_BOOL && kind && kind != 's') ||
-        (v.tag == AT_INT && !(kind && strchr("eEfFgG%", kind)))) {
-        long long w = v.tag == AT_BOOL ? v.u.b : v.u.i;
-        if (kind && !strchr("boxXcdn", kind)) {
-            of = "int";
-        } else if (kind == 'c') {
-            if (w < 0 || w > 0x10FFFF || (w >= 0xD800 && w <= 0xDFFF)) {
-                if (owned) fb_free(owned);
-                ahs_fail("OverflowError: %%c arg not in range(0x110000)");
-            }
-        } else if (p->has_places) {
-            if (owned) fb_free(owned);
-            ahs_fail("ValueError: Precision not allowed in integer format specifier");
-        }
-    } else if (v.tag == AT_INT || v.tag == AT_FLOAT) {
-        double x = v.tag == AT_INT ? (double)v.u.i : v.u.f;
-        if (isfinite(x) && kind && !strchr("fF%eEgGn", kind)) of = "float";
-    } else if (v.tag != AT_BOOL || !kind || kind == 's') {
-        if ((kind && kind != 's') || p->group) of = "str";
-    }
-    if (of) {
-        char last = n ? s[n - 1] : ' ';
+    const char *of = ahs_kind_name(v), *why = NULL;
+    int whole = v.tag == AT_INT || (v.tag == AT_BOOL && n > 0);
+    char kind = p->kind ? p->kind : whole ? 'd' : v.tag == AT_FLOAT ? 0 : 's';
+    int plain = v.tag == AT_UNIT || v.tag == AT_LIST ||
+                (v.tag == AT_MAP && (v.u.m->kind == AK_SET || v.u.m->kind == AK_FROZEN));
+    if (plain && n > 0) {
         if (owned) fb_free(owned);
-        ahs_fail("ValueError: Unknown format code '%c' for object of type '%s'", last, of);
+        ahs_fail("TypeError: unsupported format string passed to %s.__format__", of);
+    }
+    if (p->both_groups) {
+        if (owned) fb_free(owned);
+        ahs_fail("ValueError: Cannot specify both ',' and '_'.");
+    }
+    if (p->group) {
+        int fits = (kind && strchr("defgEG%F", kind)) || !kind ||
+                   (p->group == '_' && strchr("boxX", kind));
+        if (!fits) {
+            if (owned) fb_free(owned);
+            ahs_fail("ValueError: Cannot specify '%c' with '%c'.", p->group, kind);
+        }
+    }
+    if (whole && p->kind && strchr("eEfFgG%", p->kind)) return;
+    if (whole) {
+        long long w = v.tag == AT_BOOL ? v.u.b : v.u.i;
+        if (!strchr("bcdoxXn", kind)) {
+            if (owned) fb_free(owned);
+            py_fmt_unknown(s, n, of);
+        }
+        if (p->has_places)
+            why = "ValueError: Precision not allowed in integer format specifier";
+        else if (p->no_neg_zero)
+            why = "ValueError: Negative zero coercion (z) not allowed in integer format specifier";
+        else if (kind == 'c' && p->sign_given)
+            why = "ValueError: Sign not allowed with integer format specifier 'c'";
+        else if (kind == 'c' && p->alternate)
+            why = "ValueError: Alternate form (#) not allowed with integer format specifier 'c'";
+        else if (kind == 'c' && (w < 0 || w > 0x10FFFF || (w >= 0xD800 && w <= 0xDFFF)))
+            why = "OverflowError: %c arg not in range(0x110000)";
+    } else if (v.tag == AT_FLOAT) {
+        if (isfinite(v.u.f) && p->kind && !strchr("fF%eEgGn", p->kind)) {
+            if (owned) fb_free(owned);
+            py_fmt_unknown(s, n, of);
+        }
+    } else {
+        if (kind != 's') {
+            if (owned) fb_free(owned);
+            py_fmt_unknown(s, n, of);
+        }
+        if (p->sign_given && p->sign == ' ')
+            why = "ValueError: Space not allowed in string format specifier";
+        else if (p->sign_given)
+            why = "ValueError: Sign not allowed in string format specifier";
+        else if (p->no_neg_zero)
+            why = "ValueError: Negative zero coercion (z) not allowed in string format specifier";
+        else if (p->alternate)
+            why = "ValueError: Alternate form (#) not allowed in string format specifier";
+        else if (p->align == '=')
+            why = "ValueError: '=' alignment not allowed in string format specifier";
+    }
+    if (why) {
+        if (owned) fb_free(owned);
+        ahs_fail("%s", why);
     }
 }
 
-static void py_fmt_invalid(const char *s, size_t n, FB *owned) {
+static void py_fmt_invalid(AV v, const char *s, size_t n, FB *owned) {
     char shown[128];
     size_t k = n < sizeof shown - 1 ? n : sizeof shown - 1;
     memcpy(shown, s, k);
     shown[k] = '\0';
     if (owned) fb_free(owned);
-    ahs_fail("ValueError: Invalid format specifier '%s%s'", shown, k < n ? "..." : "");
+    ahs_fail("ValueError: Invalid format specifier '%s%s' for object of type '%s'", shown,
+             k < n ? "..." : "", ahs_kind_name(v));
 }
 
 /* `v` in the spec, once `py_fmt_check` has found nothing wrong. */
 static AV py_fmt_build(AV v, const PySpec *p, const char *s, size_t n) {
-    if (v.tag == AT_BOOL && p->kind && p->kind != 's') return py_fmt_whole(p, v.u.b, s, n);
+    if (v.tag == AT_BOOL && n > 0 && p->kind && strchr("eEfFgG%", p->kind))
+        return py_fmt_number(p, (double)v.u.b, s, n);
+    if (v.tag == AT_BOOL && n > 0) return py_fmt_whole(p, v.u.b, s, n);
     if (v.tag == AT_INT && p->kind && strchr("eEfFgG%", p->kind))
         return py_fmt_number(p, (double)v.u.i, s, n);
     if (v.tag == AT_INT) return py_fmt_whole(p, v.u.i, s, n);
@@ -3070,8 +3128,9 @@ AHS_FN AV ahs_py_fmt(AV v, AV spec) {
     s = spec.u.s->data;
     n = spec.u.s->len;
     /* A date kept as a text, in a date format. */
-    if (v.tag == AT_STR && memchr(s, '%', n)) return ahs_py_strftime(v, spec);
-    if (!py_spec_read(s, n, &p)) py_fmt_invalid(s, n, NULL);
+    if (v.tag == AT_STR && memchr(s, '%', n) && !py_spec_read(s, n, &p))
+        return ahs_py_strftime(v, spec);
+    if (!py_spec_read(s, n, &p)) py_fmt_invalid(v, s, n, NULL);
     py_fmt_check(v, &p, s, n, NULL);
     return py_fmt_build(v, &p, s, n);
 }
@@ -6704,6 +6763,8 @@ AHS_FN AV ahs_f_fmt(AV v, AV spec) {
     int zero = 0, numeric = v.tag == AT_INT || v.tag == AT_FLOAT;
     long width, places = -1, p;
     SB body = {NULL, 0, 0}, out = {NULL, 0, 0};
+    /* A program read by Python's rules formats by Python's language (`format_value`). */
+    if (ahs_py_order && spec.tag == AT_STR) return ahs_py_fmt(v, spec);
     if (spec.tag != AT_STR)
         ahs_fail("`fmt` expects the format as a String, found %s", ahs_type_name(spec));
     s = spec.u.s->data;
