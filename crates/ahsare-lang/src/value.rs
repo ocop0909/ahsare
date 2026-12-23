@@ -1070,6 +1070,9 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
         ("%", Value::Str(f), r) if crate::dict::python_rules_running() => {
             crate::pyfmt::percent(f.as_str(), &r).map(|s| Value::Str(crate::Text::from(s)))
         }
+        ("+" | "-", Value::Map(l), Value::Map(r)) if crate::pyrt::both_counters(&l, &r) => {
+            crate::pyrt::counters(op, &l, &r)
+        }
         (op_s, l, r) => Err(LangError::RuntimeError(format!(
             "Cannot apply `{op_s}` to {} and {}",
             crate::stdlib::type_name(&l),

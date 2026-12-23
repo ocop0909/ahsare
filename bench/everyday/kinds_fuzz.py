@@ -12,6 +12,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import os
+
+# What Ahsare lacks must show as an error here, not be run by Python for it.
+os.environ["AHSARE_PYTHON"] = "0"
 
 
 def scalar(r):

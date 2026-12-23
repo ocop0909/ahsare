@@ -9,6 +9,9 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+# What Ahsare lacks must show as an error here, not be run by Python for it.
+os.environ["AHSARE_PYTHON"] = "0"
+
 EXE = os.path.abspath(sys.argv[1])
 COUNT = int(sys.argv[2]) if len(sys.argv) > 2 else 500
 HEAD='''def new(x):

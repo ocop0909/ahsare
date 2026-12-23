@@ -161,6 +161,13 @@ impl LangError {
 }
 
 impl LangError {
+    /// What went wrong, on one line and without the place or the help.
+    pub fn told(&self) -> String {
+        let text = self.format_diagnostic("", "");
+        let first = text.lines().next().unwrap_or("");
+        first.strip_prefix("error: ").unwrap_or(first).to_string()
+    }
+
     /// Formats this error as a rustc/Gleam-style source-mapped diagnostic.
     pub fn format_diagnostic(&self, filename: &str, source: &str) -> String {
         match self {
@@ -182,6 +189,12 @@ impl LangError {
             LangError::CapabilityViolation { fn_name, missing } => {
                 format!(
                     "error: capability violation in `{fn_name}`: missing {missing}\n  --> {filename}\n   = note: declare required permissions with `uses {missing}` / `yetki {missing}`"
+                )
+            }
+            LangError::UnknownSymbol(sym) if crate::lexer::has_python_rules(source) => {
+                format!(
+                    "error: unknown symbol `{sym}`\n  --> {filename}\n   = help: {}",
+                    crate::hints::PYTHON_NAME
                 )
             }
             LangError::UnknownSymbol(sym) => match crate::hints::hint(self) {

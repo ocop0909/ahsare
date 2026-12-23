@@ -675,6 +675,17 @@ pub(crate) fn is_link(p: &Path) -> bool {
     )
 }
 
+/// Where a link leads, as it says.
+pub(crate) fn link_target(p: &Path) -> io::Result<PathBuf> {
+    if !is_link(p) {
+        return Err(match is_dir(p) {
+            None => io::ErrorKind::NotFound.into(),
+            Some(_) => io::ErrorKind::InvalidInput.into(),
+        });
+    }
+    std::fs::read_link(p)
+}
+
 /// The names in a folder, each with whether it is a folder.
 pub(crate) fn list(p: &Path) -> io::Result<Vec<(String, bool)>> {
     look(
@@ -1179,6 +1190,23 @@ pub fn resume(home: PathBuf, id: Option<u64>, about: Json) -> Result<u64, String
         }
     });
     Ok(n)
+}
+
+static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The program wrote to the error stream, which is shown at once.
+pub(crate) fn said() {
+    SAID.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the run so far can be forgotten: it changed no file, started no program and wrote
+/// nothing to the error stream. `false` when no session watched it.
+pub fn untouched() -> bool {
+    !SAID.load(std::sync::atomic::Ordering::Relaxed)
+        && with(|s| {
+            s.as_ref()
+                .is_some_and(|s| s.steps.is_empty() && s.commands.is_empty() && s.own.is_empty())
+        })
 }
 
 /// Whether the program may start `command` now. A plan holds it back.

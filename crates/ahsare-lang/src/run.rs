@@ -28,6 +28,8 @@ pub struct ProgramRun {
     /// Whether the last line of `stdout` was left without its end (`print(x, end="")`,
     /// `sys.stdout.write("x")` as the last thing written).
     pub unfinished_line: bool,
+    /// Whether the program was read and checked, and its first line began to run.
+    pub began: bool,
 }
 
 impl ProgramRun {
@@ -47,12 +49,14 @@ impl ProgramRun {
             caught: crate::fault::take_caught(),
             exit_status,
             unfinished_line: crate::pyrt::take_line_open(),
+            began: BEGAN.with(std::cell::Cell::get),
         }
     }
 }
 
 /// Runs `source` (one file, its imports already joined) on the interpreter.
 pub fn run_source(source: &str) -> ProgramRun {
+    BEGAN.with(|b| b.set(false));
     let mut interp = match AhsareInterpreter::from_source_keeping_output(source) {
         Ok(interp) => interp,
         Err((e, printed)) => return ProgramRun::stopped(printed, Value::Unit, Some(e)),
@@ -90,6 +94,12 @@ pub fn run_source(source: &str) -> ProgramRun {
 
 thread_local! {
     static RUN_ENDS_PROCESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BEGAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The program's first line is about to run.
+pub(crate) fn began() {
+    BEGAN.with(|b| b.set(true));
 }
 
 /// Says that the process ends right after the next [`run_source`] on this thread: the values

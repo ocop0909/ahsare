@@ -7,6 +7,9 @@ counts as running the same when both end without an error and print the same aft
 spellings of values are made alike: `True`/`true`, `None`/`()`, quotes, `2.0`/`2`."""
 import json, os, re, subprocess, sys, tempfile
 
+# What Ahsare lacks must show as an error here, not be run by Python for it.
+os.environ["AHSARE_PYTHON"] = "0"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 exe = os.path.abspath(sys.argv[1])
 out = sys.argv[2] if len(sys.argv) > 2 else None
