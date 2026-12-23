@@ -1608,7 +1608,12 @@ fn generators(tokens: &[Token]) -> Result<Option<Vec<Token>>, LangError> {
                 });
             }
             body.push(t.clone());
-            if first && returns {
+            // A bare `return`, also after `if done:` on the same line: what it yielded.
+            let bare = matches!(
+                out.get(k + 1).map(|t| &t.kind),
+                Some(TokenKind::Newline | TokenKind::Semicolon)
+            );
+            if returns && (first || bare) {
                 body.push(n(HELD, here));
             }
             k += 1;

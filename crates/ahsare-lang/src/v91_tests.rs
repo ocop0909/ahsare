@@ -60,3 +60,11 @@ fn a_generator_kept_in_a_name_goes_on_where_it_stopped() {
         ]
     );
 }
+
+#[test]
+fn a_bare_return_after_a_condition_ends_the_generator_with_what_it_yielded() {
+    let src = python(
+        "def count(n):\n    i = 0\n    while True:\n        if i >= n: return\n        yield i; i += 1\nprint([v for v in count(3)])\n",
+    );
+    assert_eq!(crate::run_source(&src).stdout, ["[0, 1, 2]"]);
+}

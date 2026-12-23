@@ -26,6 +26,7 @@ A generator that never ends gives as many values as its caller asks for, and is 
   - `name = g(..)` on a line of its own keeps the generator in the name as a map of its call (a `lambda`), the values worked out so far and where the reader stands; `next(name)`, `next(name, default)`, `for target in name:` (a `while` that takes one value at a time and stops at a mark) and `islice(name, [start,] stop)` take the next values from it (`__pl_gen_next` in `pylib.py`), running the call again with twice the budget when they run out.
   - Anywhere else (`list(g())`, `sum(count())`) the generator raises an error that says how to take a part, instead of running forever.
 - `itertools.count(start, step)` and `itertools.cycle(xs)` in `pylib.py`, generators like any other.
+- A bare `return` after a condition on the same line (`if i >= n: return`) gave nothing (`()`) where it should give what the generator yielded so far; it now does, as a `return` on a line of its own did.
 
 ## Limits
 
