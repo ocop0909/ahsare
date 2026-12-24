@@ -19,9 +19,17 @@ struct Spec {
     fill: char,
     align: Option<char>,
     sign: char,
+    /// Whether a sign is written in the spec (`-` too).
+    sign_given: bool,
+    /// `z`: a negative zero is written as zero.
+    no_negative_zero: bool,
+    /// `0` before the width with no alignment: a number's zeros go after its sign.
+    zero: bool,
     alternate: bool,
     width: usize,
     group: Option<char>,
+    /// Both `,` and `_`, which Python refuses whatever the value.
+    both_groups: bool,
     places: Option<usize>,
     kind: Option<char>,
 }
@@ -36,17 +44,23 @@ impl Spec {
             fill: ' ',
             align: None,
             sign: '-',
+            sign_given: false,
+            no_negative_zero: false,
+            zero: false,
             alternate: false,
             width: 0,
             group: None,
+            both_groups: false,
             places: None,
             kind: None,
         };
+        let mut fill_given = false;
         let first = spec.chars().next();
         let second_at = first.map_or(0, char::len_utf8);
         let mut i = 0;
         if is_align(b.get(second_at)) && first.is_some() {
             s.fill = first.unwrap_or(' ');
+            fill_given = true;
             s.align = Some(char::from(b[second_at]));
             i = second_at + 1;
         } else if is_align(b.first()) {
@@ -55,17 +69,22 @@ impl Spec {
         }
         if let Some(sign @ (b'+' | b'-' | b' ')) = b.get(i) {
             s.sign = char::from(*sign);
+            s.sign_given = true;
+            i += 1;
+        }
+        if b.get(i) == Some(&b'z') {
+            s.no_negative_zero = true;
             i += 1;
         }
         if b.get(i) == Some(&b'#') {
             s.alternate = true;
             i += 1;
         }
-        if b.get(i) == Some(&b'0') {
-            if s.align.is_none() {
-                s.fill = '0';
-                s.align = Some('=');
-            }
+        // As CPython reads it: `0` is the fill when none is written, and with no alignment
+        // a number's zeros go after its sign (a text's still after the text).
+        if b.get(i) == Some(&b'0') && !fill_given {
+            s.fill = '0';
+            s.zero = s.align.is_none();
             i += 1;
         }
         // Digits as a number; `None` when there are none or too many.
@@ -88,13 +107,18 @@ impl Spec {
         if let Some(g @ (b',' | b'_')) = b.get(i) {
             s.group = Some(char::from(*g));
             i += 1;
+            if let Some(b',' | b'_') = b.get(i) {
+                s.both_groups = true;
+                i += 1;
+            }
         }
         if b.get(i) == Some(&b'.') {
             i += 1;
             s.places = Some(number(&mut i)?);
         }
+        // Any one character is a kind here; whether the value takes it is asked later.
         if let Some(k) = b.get(i) {
-            if !b"bcdeEfFgGnosxX%".contains(k) {
+            if !k.is_ascii() {
                 return None;
             }
             s.kind = Some(char::from(*k));
@@ -121,10 +145,25 @@ impl Spec {
         default: char,
         body: impl FnOnce(&mut String),
     ) -> String {
+        let mut out = String::new();
+        self.emit_into(&mut out, sign, chars, bytes, default, body);
+        out
+    }
+
+    /// [`Spec::emit`], at the end of `out`.
+    fn emit_into(
+        &self,
+        out: &mut String,
+        sign: &[&str],
+        chars: usize,
+        bytes: usize,
+        default: char,
+        body: impl FnOnce(&mut String),
+    ) {
         let sign_chars: usize = sign.iter().map(|t| count(t)).sum();
         let sign_bytes: usize = sign.iter().map(|t| t.len()).sum();
         let gap = self.width.saturating_sub(sign_chars + chars);
-        let mut out = String::with_capacity(sign_bytes + bytes + gap * self.fill.len_utf8());
+        out.reserve(sign_bytes + bytes + gap * self.fill.len_utf8());
         let fill = |out: &mut String, n: usize| {
             if self.fill.is_ascii() {
                 out.extend(std::iter::repeat_n(self.fill, n));
@@ -135,36 +174,40 @@ impl Spec {
             }
         };
         let signs = |out: &mut String| sign.iter().for_each(|t| out.push_str(t));
+        let default = if default == '>' && self.zero {
+            '='
+        } else {
+            default
+        };
         match self.align.unwrap_or(default) {
             '<' => {
-                signs(&mut out);
-                body(&mut out);
-                fill(&mut out, gap);
+                signs(out);
+                body(out);
+                fill(out, gap);
             }
             '^' => {
-                fill(&mut out, gap / 2);
-                signs(&mut out);
-                body(&mut out);
-                fill(&mut out, gap - gap / 2);
+                fill(out, gap / 2);
+                signs(out);
+                body(out);
+                fill(out, gap - gap / 2);
             }
             '=' => {
-                signs(&mut out);
-                fill(&mut out, gap);
-                body(&mut out);
+                signs(out);
+                fill(out, gap);
+                body(out);
             }
             _ => {
-                fill(&mut out, gap);
-                signs(&mut out);
-                body(&mut out);
+                fill(out, gap);
+                signs(out);
+                body(out);
             }
         }
-        out
     }
 
     /// Whether the digits are filled with zeros up to the width (`{n:0=8,}`, `{n:08,}`):
     /// then the separators go between those zeros too, the slow way.
     fn zero_filled(&self) -> bool {
-        self.fill == '0' && self.align == Some('=')
+        self.fill == '0' && (self.align == Some('=') || (self.align.is_none() && self.zero))
     }
 
     /// The characters `digits` takes with its separators, one before every group of `every`.
@@ -237,7 +280,7 @@ impl Spec {
         };
         let mut zeros = 0;
         let mut out = group(0);
-        if self.fill == '0' && self.align == Some('=') {
+        if self.zero_filled() {
             while out.len() < room {
                 zeros += 1;
                 out = group(zeros);
@@ -254,7 +297,11 @@ impl Spec {
             Some('o') => ("0o", abs.power_of_two_digits(3), 4),
             Some('x') => ("0x", abs.power_of_two_digits(4), 4),
             Some('X') => ("0X", abs.power_of_two_digits(4).to_uppercase(), 4),
-            Some('c') => return Err(err("OverflowError: %c arg not in range(0x110000)")),
+            Some('c') => {
+                return Err(err(
+                    "OverflowError: Python int too large to convert to C long",
+                ))
+            }
             None | Some('d' | 'n') => ("", abs.to_string(), 3),
             _ => return Err(unknown(spec, "int")),
         };
@@ -313,7 +360,7 @@ impl Spec {
                     .ok()
                     .and_then(char::from_u32)
                     .ok_or_else(|| err("OverflowError: %c arg not in range(0x110000)"))?;
-                return Ok(self.pad("", &c.to_string(), '<'));
+                return Ok(self.pad("", &c.to_string(), '>'));
             }
             None | Some('d' | 'n') => ("", abs.to_string(), 3),
             _ => return Err(unknown(spec, "int")),
@@ -342,7 +389,13 @@ impl Spec {
     }
 
     fn number(&self, x: f64, spec: &str) -> Result<String, LangError> {
-        let sign = self.sign_of(x.is_sign_negative() && !x.is_nan());
+        let mut out = String::new();
+        self.number_into(x, spec, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`Spec::number`], at the end of `out`.
+    fn number_into(&self, x: f64, spec: &str, out: &mut String) -> Result<(), LangError> {
         let a = x.abs();
         let upper = matches!(self.kind, Some('E' | 'F' | 'G'));
         let places = self.places.unwrap_or(6);
@@ -363,6 +416,11 @@ impl Spec {
                 _ => return Err(unknown(spec, "float")),
             }
         };
+        // `z`: a number that rounds to zero is written without its minus.
+        let negative = x.is_sign_negative()
+            && !x.is_nan()
+            && !(self.no_negative_zero && !body.bytes().any(|c| (b'1'..=b'9').contains(&c)));
+        let sign = self.sign_of(negative);
         // `#`: the point stays, also with no digits after it.
         if self.alternate && a.is_finite() && !body.contains('.') {
             let at = body.find('e').unwrap_or(body.len());
@@ -377,21 +435,21 @@ impl Spec {
             let g = self.group.map_or(0, char::len_utf8);
             let chars = shown + tail.len() + usize::from(percent);
             let bytes = chars + (shown - head.len()) * (g - 1);
-            return Ok(self.emit(&[sign], chars, bytes, '>', |out| {
+            self.emit_into(out, &[sign], chars, bytes, '>', |out| {
                 self.push_grouped(out, head.as_bytes(), 3);
                 out.push_str(tail);
                 if percent {
                     out.push('%');
                 }
-            }));
+            });
+            return Ok(());
         }
         if self.kind == Some('%') && !upper && (self.group.is_none() || !a.is_finite()) {
-            return Ok(
-                self.emit(&[sign], count(&body) + 1, body.len() + 1, '>', |out| {
-                    out.push_str(&body);
-                    out.push('%');
-                }),
-            );
+            self.emit_into(out, &[sign], count(&body) + 1, body.len() + 1, '>', |out| {
+                out.push_str(&body);
+                out.push('%');
+            });
+            return Ok(());
         }
         if self.group.is_some() && a.is_finite() {
             let at = body.find(['.', 'e']).unwrap_or(body.len());
@@ -406,7 +464,10 @@ impl Spec {
         if upper {
             body = body.to_uppercase();
         }
-        Ok(self.pad(sign, &body, '>'))
+        self.emit_into(out, &[sign], count(&body), body.len(), '>', |out| {
+            out.push_str(&body)
+        });
+        Ok(())
     }
 }
 
@@ -480,13 +541,7 @@ fn exponent(a: f64, places: usize) -> String {
 
 /// `places` significant digits, with an exponent for the very large and the very small.
 fn general(a: f64, places: usize, keep_point: bool, alternate: bool) -> String {
-    if a == 0.0 && alternate {
-        // `#`: every one of the digits asked for, zeros too.
-        return format!("0.{}", "0".repeat(places - 1));
-    }
-    if a == 0.0 {
-        return if keep_point { "0.0" } else { "0" }.to_string();
-    }
+    // Zero goes the same way, with the exponent 0: `{0.0:.1}` is `0e+00`, as in Python.
     let e = exponent(a, places - 1);
     let (_, exp) = e.split_once('e').unwrap_or(("", "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
@@ -535,28 +590,116 @@ fn read_kept(spec: &str) -> Option<Spec> {
     })
 }
 
-/// `format(value, spec)`, `f"{value:spec}"`.
+/// `format(value, spec)`, `f"{value:spec}"`, with Python's errors in Python's order.
 pub(crate) fn format(v: &Value, spec: &str) -> Result<String, LangError> {
+    // A date is a text: `%Y`-style directives are its format, unless the spec reads as one
+    // of the format language's (`>8%` is the percent kind, which a text refuses).
     if let (Value::Str(s), true) = (v, spec.contains('%')) {
-        return strftime(s, spec);
+        if read_kept(spec).is_none() {
+            return strftime(s, spec);
+        }
     }
+    let of = crate::pyrt::kind_name(v);
     let Some(s) = read_kept(spec) else {
         return Err(err(format!(
-            "ValueError: Invalid format specifier '{spec}'"
+            "ValueError: Invalid format specifier '{spec}' for object of type '{of}'"
         )));
     };
-    match v {
-        Value::Bool(b) if s.kind.is_some_and(|k| k != 's') => s.whole(i64::from(*b), spec),
-        Value::Int(n) if s.kind.is_some_and(|k| "eEfFgG%".contains(k)) => s.number(*n as f64, spec),
-        Value::Int(n) => s.whole(*n, spec),
-        Value::Big(b) if s.kind.is_some_and(|k| "eEfFgG%".contains(k)) => {
-            s.number(crate::value::big_to_float(b)?, spec)
+    // `None`, lists, tuples and sets take only the empty spec.
+    let plain_object = match v {
+        Value::Unit => true,
+        Value::List(l) => {
+            l.shape() != crate::list::Shape::Bytes && l.shape() != crate::list::Shape::ByteArray
         }
-        Value::Big(b) => s.big(b, spec),
+        Value::Map(m) => matches!(m.kind(), crate::dict::Kind::Set | crate::dict::Kind::Frozen),
+        _ => false,
+    };
+    if plain_object && !spec.is_empty() {
+        return Err(err(format!(
+            "TypeError: unsupported format string passed to {of}.__format__"
+        )));
+    }
+    if s.both_groups {
+        return Err(err("ValueError: Cannot specify both ',' and '_'."));
+    }
+    let whole = matches!(v, Value::Int(_) | Value::Big(_))
+        || (matches!(v, Value::Bool(_)) && !spec.is_empty());
+    let floating = |k: char| "eEfFgG%".contains(k);
+    // The kind the value gives a spec that names none, and the separators it allows.
+    let kind = s.kind.unwrap_or(match v {
+        _ if whole => 'd',
+        Value::Float(_) => '\0',
+        _ => 's',
+    });
+    if let Some(g) = s.group {
+        let fits = "defgEG%F\0".contains(kind) || (g == '_' && "boxX".contains(kind));
+        if !fits {
+            return Err(err(format!(
+                "ValueError: Cannot specify '{g}' with '{kind}'."
+            )));
+        }
+    }
+    match v {
+        _ if whole && s.kind.is_some_and(floating) => {
+            let x = match v {
+                Value::Big(b) => crate::value::big_to_float(b)?,
+                Value::Bool(b) => f64::from(u8::from(*b)),
+                Value::Int(n) => *n as f64,
+                _ => 0.0,
+            };
+            s.number(x, spec)
+        }
+        _ if whole => {
+            if !"bcdoxXn".contains(kind) {
+                return Err(unknown(spec, of));
+            }
+            if s.places.is_some() {
+                return Err(err(
+                    "ValueError: Precision not allowed in integer format specifier",
+                ));
+            }
+            if s.no_negative_zero {
+                return Err(err(
+                    "ValueError: Negative zero coercion (z) not allowed in integer format specifier",
+                ));
+            }
+            if kind == 'c' && s.sign_given {
+                return Err(err(
+                    "ValueError: Sign not allowed with integer format specifier 'c'",
+                ));
+            }
+            if kind == 'c' && s.alternate {
+                return Err(err(
+                    "ValueError: Alternate form (#) not allowed with integer format specifier 'c'",
+                ));
+            }
+            match v {
+                Value::Big(b) => s.big(b, spec),
+                Value::Bool(b) => s.whole(i64::from(*b), spec),
+                Value::Int(n) => s.whole(*n, spec),
+                _ => Err(unknown(spec, of)),
+            }
+        }
         Value::Float(x) => s.number(*x, spec),
         other => {
-            if s.kind.is_some_and(|k| k != 's') || s.group.is_some() {
-                return Err(unknown(spec, "str"));
+            if kind != 's' {
+                return Err(unknown(spec, of));
+            }
+            let refused = if s.sign_given && s.sign == ' ' {
+                Some("Space not allowed in string format specifier")
+            } else if s.sign_given {
+                Some("Sign not allowed in string format specifier")
+            } else if s.no_negative_zero {
+                Some("Negative zero coercion (z) not allowed in string format specifier")
+            } else if s.alternate {
+                Some("Alternate form (#) not allowed in string format specifier")
+            } else if s.align == Some('=') {
+                Some("'=' alignment not allowed in string format specifier")
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                return Err(err(format!("ValueError: {why}")));
             }
             let mut shown = String::new();
             crate::pyrt::python_text(other, false, &mut shown);
@@ -818,13 +961,17 @@ pub(crate) fn percent(text: &str, args: &Value) -> Result<String, LangError> {
                     } else {
                         '-'
                     },
+                    sign_given: plus || space,
+                    no_negative_zero: false,
+                    zero: false,
                     alternate: alt,
                     width,
                     group: None,
+                    both_groups: false,
                     places: prec,
                     kind: Some(kind),
                 };
-                out.push_str(&spec.number(x, "")?);
+                spec.number_into(x, "", &mut out)?;
             }
             // A text as it is, in no width: straight into the result.
             's' if prec.is_none() && width == 0 && matches!(v, Value::Str(_)) => {

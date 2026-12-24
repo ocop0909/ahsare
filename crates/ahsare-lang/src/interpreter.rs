@@ -1043,6 +1043,16 @@ fn replace_short(s: &str, from: &str, to: &str) -> crate::Text {
     out
 }
 
+/// Python refuses to split at the empty text (Ahsare splits at white space there).
+fn empty_separator(sep: &str) -> Result<(), LangError> {
+    if sep.is_empty() && crate::dict::python_rules_running() {
+        return Err(LangError::RuntimeError(
+            "ValueError: empty separator".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The pieces of `s` between the places `sep` stands; the empty separator splits at runs of
 /// white space.
 fn split_text(s: &str, sep: &str) -> Vec<Value> {
@@ -1099,6 +1109,7 @@ pub(crate) fn eval_method_call(
     // The most frequent text and map methods, before the general table.
     match (target, method, args) {
         (Value::Str(s), "split", [Value::Str(sep)]) => {
+            empty_separator(sep)?;
             return Ok(Value::list(split_text(s, sep)));
         }
         (Value::Map(map), "contains", [Value::Str(key)])
@@ -1176,6 +1187,7 @@ pub(crate) fn eval_method_call(
             "split" => {
                 check_arity(1)?;
                 let sep = extract_str_arg(&args[0], "Str.split")?;
+                empty_separator(sep)?;
                 Ok(Value::list(split_text(s, sep)))
             }
             "contains" => {

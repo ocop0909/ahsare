@@ -356,34 +356,63 @@ fn __py_next_or(it, d):
 fn __py_title(s):
     out = []
     inside = false
-    for c in s.chars:
+    cs = s.chars
+    k = 0
+    for c in cs:
         if c.lower() == c.upper():
             out.push(c)
             inside = false
         else:
             if inside:
-                out.push(c.lower())
+                out.push(__py_lower_at(cs, k))
             else:
                 out.push(c.upper())
             inside = true
+        k += 1
     return "".join(out)
 
 fn __py_swapcase(s):
-    return "".join([(c.lower() if c == c.upper() else c.upper()) for c in s.chars])
+    cs = s.chars
+    out = []
+    k = 0
+    for c in cs:
+        if c == c.upper():
+            out.push(__py_lower_at(cs, k))
+        else:
+            out.push(c.upper())
+        k += 1
+    return "".join(out)
+
+fn __py_lower_at(cs, k):
+    c = cs[k]
+    if c != "Σ":
+        return c.lower()
+    # The final sigma: after a cased letter, with none after it.
+    before = k > 0 and cs[k - 1].lower() != cs[k - 1].upper()
+    after = k + 1 < len(cs) and cs[k + 1].lower() != cs[k + 1].upper()
+    if before and not after:
+        return "ς"
+    return "σ"
 
 fn __py_partition(s, sep):
+    if sep == "":
+        raise "ValueError: empty separator"
     i = s.find(sep)
     if i < 0:
         return [s, "", ""]
     return [s.slice(0, i), sep, s.slice(i + len(sep), len(s))]
 
 fn __py_rpartition(s, sep):
+    if sep == "":
+        raise "ValueError: empty separator"
     i = __py_rfind(s, sep)
     if i < 0:
         return ["", "", s]
     return [s.slice(0, i), sep, s.slice(i + len(sep), len(s))]
 
 fn __py_rsplit(s, sep, n):
+    if sep == "":
+        raise "ValueError: empty separator"
     parts = s.split(sep)
     k = len(parts) - n
     if n < 0 or k <= 1:
@@ -406,7 +435,10 @@ fn __py_expandtabs(s, n):
     at = 0
     for c in s.chars:
         if c == "\t":
-            k = n - at % n
+            # A tab size of 0 or less takes the tab out.
+            k = 0
+            if n > 0:
+                k = n - at % n
             out += " ".repeat(k)
             at += k
         else:

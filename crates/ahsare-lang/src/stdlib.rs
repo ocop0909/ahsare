@@ -353,8 +353,9 @@ pub(crate) fn whole_in_width(n: i64, spec: &str) -> Option<crate::Text> {
 }
 
 pub(crate) fn format_value(value: &Value, spec: &str) -> Result<String, LangError> {
-    // A whole number past 64 bits is only made under Python's rules: its formats.
-    if let Value::Big(_) = value {
+    // A program read by Python's rules formats by Python's language (`True` as `1`, an Int
+    // made a Float for `f`, Python's errors); a whole number past 64 bits is only made there.
+    if matches!(value, Value::Big(_)) || crate::dict::python_rules_running() {
         return crate::pyfmt::format(value, spec);
     }
     let parsed = parse_format(spec).map_err(err)?;
@@ -2529,6 +2530,17 @@ pub(crate) fn call_method(
             reject_secrets(what, all)?;
             let from = str_arg(what, &args[0])?;
             let to = str_arg(what, &args[1])?;
+            if from.is_empty() && crate::dict::python_rules_running() {
+                // Python puts `to` before every character and at the end.
+                let mut out = String::with_capacity(s.len() + to.len() * (s.char_len() + 1));
+                out.push_str(to);
+                for c in s.chars() {
+                    out.push(c);
+                    out.push_str(to);
+                }
+                check_len(out.chars().count(), what)?;
+                return Ok(Some(Value::Str(crate::Text::from(out))));
+            }
             if from.is_empty() {
                 return Err(err("`.replace()` needs a non-empty pattern"));
             }

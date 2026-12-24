@@ -1558,6 +1558,13 @@ impl Rewriter<'_> {
             ("find", [part, from, to]) if self.python => {
                 helper("__py_find_from", &[part, from, to])
             }
+            // `text.count(part, start[, end])`: a list's `count` takes one value only.
+            ("count", [part, from]) if self.python => {
+                helper("__py_count_from", &[part, from, &Expr::UnitLit(line)])
+            }
+            ("count", [part, from, to]) if self.python => {
+                helper("__py_count_from", &[part, from, to])
+            }
             ("rindex", [part]) => helper("__py_rindex", &[part]),
             ("isidentifier", []) => helper("__py_isidentifier", &[]),
             ("istitle", []) => helper("__py_istitle", &[]),

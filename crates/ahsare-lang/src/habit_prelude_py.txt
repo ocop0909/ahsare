@@ -118,12 +118,16 @@ fn __py_divmod(a, b):
     return __py_tuple([q, a - q * b])
 
 fn __py_partition(s, sep):
+    if sep == "":
+        raise "ValueError: empty separator"
     i = s.find(sep)
     if i < 0:
         return __py_tuple([s, "", ""])
     return __py_tuple([s.slice(0, i), sep, s.slice(i + len(sep), len(s))])
 
 fn __py_rpartition(s, sep):
+    if sep == "":
+        raise "ValueError: empty separator"
     i = __py_rfind(s, sep)
     if i < 0:
         return __py_tuple(["", "", s])
@@ -206,6 +210,8 @@ fn __py_raised_many(kind, all):
     return text
 
 fn __py_split(s, sep, n):
+    if sep == "":
+        raise "ValueError: empty separator"
     if n < 0:
         if sep == ():
             return s.split()
@@ -295,6 +301,17 @@ fn __py_del_step(xs, a, b, s):
     __py_fill(xs, [xs[i] for i in 0..n if not (i in gone)])
 
 fn __py_replace_n(s, a, b, n):
+    if a == "":
+        out = ""
+        k = 0
+        for c in s.chars:
+            if n < 0 or k < n:
+                out += b
+                k += 1
+            out += c
+        if n < 0 or k < n:
+            out += b
+        return out
     if n < 0:
         return s.replace(a, b)
     return b.join(__py_split(s, a, n))
@@ -350,6 +367,26 @@ fn __py_raised(kind, message):
     if __py_what(message) == "tuple":
         return __py_raised_many(kind, message)
     return kind + ": " + __py_str(message)
+
+fn __py_count_from(s, part, start, end):
+    n = len(s)
+    a = start
+    if a < 0:
+        a = a + n
+        if a < 0:
+            a = 0
+    b = n
+    if type(end) != "Unit":
+        b = end
+        if b < 0:
+            b = b + n
+            if b < 0:
+                b = 0
+        if b > n:
+            b = n
+    if a > n or a > b:
+        return 0
+    return s.slice(a, b).count(part)
 
 fn __py_find_from(s, part, start, end):
     n = len(s)
