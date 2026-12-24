@@ -4428,6 +4428,18 @@ static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
 AHS_FN AV ahs_f___py_str(AV v) {
     SB b = {NULL, 0, 0};
     if (v.tag == AT_STR) return ahs_retain(v);
+    if (v.tag == AT_INT) {
+        /* Its digits written from the end, then made a text in one step. */
+        char digits[24];
+        size_t at = sizeof digits;
+        uint64_t m = v.u.i < 0 ? 0 - (uint64_t)v.u.i : (uint64_t)v.u.i;
+        do {
+            digits[--at] = (char)('0' + m % 10);
+            m /= 10;
+        } while (m);
+        if (v.u.i < 0) digits[--at] = '-';
+        return ahs_str_new(digits + at, sizeof digits - at);
+    }
     sb_put_py(&b, v, 0);
     return sb_finish(&b);
 }
@@ -5681,6 +5693,14 @@ static AV ahs_key_owned(AV k) {
     SB b;
     AV bad;
     if (k.tag == AT_STR && ahs_key_plain(k.u.s)) return ahs_retain(k);
+    if (k.tag == AT_INT) {
+        /* The key `ahs_key_int` writes, made a text in one step. */
+        char key[18];
+        key[0] = 0;
+        key[1] = 'i';
+        ahs_hex16(key + 2, (uint64_t)k.u.i ^ (1ULL << 63));
+        return ahs_str_new(key, 18);
+    }
     if (!ahs_keyable(k, &bad))
         ahs_fail("Map key must be a string, a number, a Bool or a list of these, found %s",
                  ahs_type_name(bad));
