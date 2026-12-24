@@ -6491,6 +6491,29 @@ static int ahs_float_syntax(const char *p, size_t n) {
     return k == n;
 }
 
+/* `inf`, `infinity` and `nan`, in any case and with a sign, as Python's float() reads them. */
+static int ahs_endless_word(const char *p, size_t n, double *out) {
+    double sign = 1.0;
+    char w[9];
+    size_t k = 0, i;
+    if (n && (p[0] == '+' || p[0] == '-')) {
+        sign = p[0] == '-' ? -1.0 : 1.0;
+        k = 1;
+    }
+    if (n - k > 8 || n == k) return 0;
+    for (i = 0; k + i < n; i++) w[i] = (char)(p[k + i] >= 'A' && p[k + i] <= 'Z' ? p[k + i] + 32 : p[k + i]);
+    w[i] = '\0';
+    if (!strcmp(w, "inf") || !strcmp(w, "infinity")) {
+        *out = sign * INFINITY;
+        return 1;
+    }
+    if (!strcmp(w, "nan")) {
+        *out = NAN;
+        return 1;
+    }
+    return 0;
+}
+
 AHS_FN AV ahs_f_float(AV v) {
     switch (v.tag) {
     case AT_INT:
@@ -6506,7 +6529,11 @@ AHS_FN AV ahs_f_float(AV v) {
         memcpy(buf, v.u.s->data + s, e - s);
         buf[e - s] = '\0';
         f = ahs_float_syntax(buf, e - s) ? strtod(buf, &end) : 0.0;
-        if (!ahs_float_syntax(buf, e - s) || end != buf + (e - s) || !isfinite(f)) {
+        if (ahs_py_order && ahs_endless_word(buf, e - s, &f)) {
+            free(buf);
+            return ahs_float(f);
+        }
+        if (!ahs_float_syntax(buf, e - s) || end != buf + (e - s) || (!isfinite(f) && !ahs_py_order)) {
             free(buf);
             ahs_fail("Cannot convert \"%s\" to Float", v.u.s->data);
         }
