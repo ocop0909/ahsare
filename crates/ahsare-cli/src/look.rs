@@ -8,6 +8,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+#[path = "look_source.rs"]
+mod source;
+pub(crate) use source::{callers, other_heads, place};
+
 /// A file up to this size is printed as it is: a summary would be no shorter.
 const WHOLE: usize = 2_000;
 /// Source and prose are read, not counted.
@@ -1109,7 +1113,7 @@ fn taken(data: Vec<u8>, bytes: u64) -> Content {
     }
 }
 
-fn file(label: &str, p: &Path, r: &Content, out: &mut String) {
+fn file(label: &str, p: &Path, r: &Content, named: bool, out: &mut String) {
     let (n, ext) = (r.bytes, extension(p));
     let prose = PROSE.contains(&ext.as_str());
     if r.binary {
@@ -1131,6 +1135,8 @@ fn file(label: &str, p: &Path, r: &Content, out: &mut String) {
         // Said by `json`.
     } else if matches!(ext.as_str(), "csv" | "tsv") {
         table(&[(p.to_path_buf(), r.text.clone())], out);
+    } else if source::is_source(p) && source::outline(label, p, &r.text, named, out) {
+        // Said by `outline`.
     } else if prose {
         out.push_str(&format!(
             "{label}: {} lines, {n} bytes; it begins:\n",
@@ -1319,7 +1325,7 @@ fn path(p: &Path, named: bool, done: &mut Vec<PathBuf>, out: &mut String) -> boo
         return true;
     } else {
         match read(p) {
-            Ok(r) => file(&label, p, &r, out),
+            Ok(r) => file(&label, p, &r, named, out),
             Err(e) => {
                 out.push_str(&format!("{label}: {e}\n"));
                 return false;
@@ -1333,7 +1339,10 @@ fn path(p: &Path, named: bool, done: &mut Vec<PathBuf>, out: &mut String) -> boo
 pub fn cmd_look(args: &[String]) -> Result<()> {
     if args.iter().any(|a| a.starts_with("--")) {
         return Err(CliError::InvalidArgs(
-            "look: ahsare look [<file or folder> ..] (`-`: standard input)".into(),
+            "look: ahsare look [<file or folder> ..] [<name> ..] [\"<some words>\" ..] (`-`: \
+             standard input; a name: what defines and uses it in the source there; words: the \
+             functions nearest to them)"
+                .into(),
         ));
     }
     let here = [".".to_string()];
@@ -1341,12 +1350,29 @@ pub fn cmd_look(args: &[String]) -> Result<()> {
     let mut out = String::new();
     let mut well = true;
     let mut done = Vec::new();
+    // What is no file is a question about the source in the files and folders named with it.
+    let is_question = |a: &&String| *a != "-" && !Path::new(a).exists() && source::is_question(a);
+    let (questions, args): (Vec<&String>, Vec<&String>) = args.iter().partition(is_question);
+    let mut args = args;
+    if !questions.is_empty() {
+        let mut paths: Vec<PathBuf> = args
+            .iter()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir() || (p.is_file() && source::is_source(p)))
+            .collect();
+        args.retain(|a| !paths.contains(&PathBuf::from(a)));
+        if paths.is_empty() {
+            paths.push(PathBuf::from("."));
+        }
+        let questions: Vec<&str> = questions.iter().map(|q| q.as_str()).collect();
+        well &= source::ask(&paths, &questions, &mut out);
+    }
     for a in args {
         if a == "-" {
             let mut data = Vec::new();
             std::io::stdin().take(MOST).read_to_end(&mut data)?;
             let n = data.len() as u64;
-            file("-", Path::new("-"), &taken(data, n), &mut out);
+            file("-", Path::new("-"), &taken(data, n), true, &mut out);
         } else {
             well &= path(Path::new(a), true, &mut done, &mut out);
         }

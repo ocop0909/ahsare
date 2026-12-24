@@ -77,6 +77,10 @@ const PRELUDE_PYTHON: &str = include_str!("habit_prelude_py.txt");
 /// Before the name of such a helper in [`prelude_chunks`].
 const OF_PYTHON: &str = "py:";
 
+/// Helpers of that text which a program of Ahsare's gets too: they hold nothing of
+/// Python's own kinds (docs/DESIGN_V120.md).
+const OF_BOTH: [&str; 3] = ["__py_split", "__py_replace_n", "__py_bit_length"];
+
 /// The helper functions, in Ahsare. Each is added to a program that calls it; none calls
 /// another. They are written with what every engine runs.
 const PRELUDE: &str = r#"
@@ -1670,6 +1674,7 @@ impl Rewriter<'_> {
             ("isalpha" | "isalnum" | "isspace" | "isupper" | "islower" | "capitalize", []) => {
                 helper(&format!("__py_{method}"), &[])
             }
+            ("isascii", []) if !self.python => helper("__py_isascii", &[]),
             ("zfill", [n]) => helper("__py_zfill", &[n]),
             ("rjust" | "ljust" | "center", [n]) => helper(&format!("__py_{method}"), &[n, &space]),
             ("rjust" | "ljust" | "center", [n, c]) => helper(&format!("__py_{method}"), &[n, c]),
@@ -2022,6 +2027,7 @@ impl Rewriter<'_> {
                         && two.len() == 2
                         && !has_spread(two)
                         && two.iter().all(|a| as_named(a).is_none())
+                        && self.python
                         && !self.user.contains_key("zip") =>
                     {
                         Some(call("__py_dictzip", two.clone(), line))
@@ -2772,7 +2778,7 @@ fn prelude(wanted: &BTreeSet<String>, python: bool) -> Result<Vec<FnDecl>, LangE
         }
         for name in todo {
             seen.insert(name.clone());
-            let of_python = python
+            let of_python = (python || OF_BOTH.contains(&name.as_str()))
                 .then(|| format!("{OF_PYTHON}{name}"))
                 .filter(|n| chunks.contains_key(n.as_str()));
             let Some(&(at, text)) = chunks.get(of_python.as_deref().unwrap_or(&name)) else {
@@ -2874,6 +2880,76 @@ fn is_minus_one(e: &Expr) -> bool {
     }
 }
 
+/// What a model writes in an `.ahs` file as it would in Python or as Ahsare's other methods
+/// are written (docs/DESIGN_V120.md): `line.strip` for `line.strip()`, and `Item(*row)`.
+fn plain_spellings(program: &mut Program) {
+    // Methods of a text that no record of JSON has as a key.
+    const BARE: [&str; 14] = [
+        "strip",
+        "lstrip",
+        "rstrip",
+        "isalpha",
+        "isdigit",
+        "isalnum",
+        "isupper",
+        "islower",
+        "isspace",
+        "isascii",
+        "splitlines",
+        "casefold",
+        "swapcase",
+        "capitalize",
+    ];
+    let mut own: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
+    let mut sizes: HashMap<String, usize> = HashMap::new();
+    for m in &program.models {
+        own.extend(m.fields.iter().map(|f| f.name.clone()));
+        if m.fields.iter().all(|f| f.default.is_none()) {
+            sizes.insert(m.name.clone(), m.fields.len());
+        }
+    }
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        let new = match e {
+            Expr::FieldAccess {
+                target,
+                field,
+                line,
+            } if BARE.contains(&field.as_str()) && !own.contains(field.as_str()) => {
+                Expr::MethodCall {
+                    target: target.clone(),
+                    method: field.clone(),
+                    args: Vec::new(),
+                    line: *line,
+                }
+            }
+            Expr::Call { name, args, line } if args.len() == 1 => {
+                let (Some(n), Some((Expr::Var(row, _), false))) =
+                    (sizes.get(name.as_str()), as_spread(&args[0]))
+                else {
+                    return;
+                };
+                // As many as the record has fields, or the error of a wrong shape.
+                let row = call(
+                    crate::stdlib::UNPACK_FN,
+                    vec![
+                        Expr::Var(row.clone(), *line),
+                        Expr::IntLit(*n as i64, *line),
+                    ],
+                    *line,
+                );
+                let part = |k: usize| Expr::Index {
+                    target: Box::new(row.clone()),
+                    index: Box::new(Expr::IntLit(k as i64, *line)),
+                    line: *line,
+                };
+                call(name, (0..*n).map(part).collect(), *line)
+            }
+            _ => return,
+        };
+        *e = new;
+    });
+}
+
 /// Runs over a parsed program: resolves named arguments and defaults, turns the calls this
 /// file knows into what the language has, and adds the helper functions that are used.
 pub(crate) fn finish(
@@ -2884,10 +2960,14 @@ pub(crate) fn finish(
     python: bool,
     kinds: bool,
     global_names: &[String],
+    blocks: HashSet<String>,
 ) -> Result<(), LangError> {
     let lifts = !nested.is_empty() || !classes.is_empty();
     if python {
         kept_defaults(program, sigs);
+    }
+    if !python {
+        plain_spellings(program);
     }
     let classes = habit_lift::declare_classes(program, classes, sigs, python)?;
     let mut candidates = std::collections::BTreeMap::new();
@@ -2998,8 +3078,8 @@ pub(crate) fn finish(
             crate::habit_ops::nested_reprs(program, &classes)?;
         }
     }
-    if !classes.parents.is_empty() && !python {
-        habit_lift::write_back_loops(program);
+    if !python {
+        habit_lift::write_back_loops(program, !classes.parents.is_empty(), blocks);
     }
     if python {
         // Two names for one object are one object there (docs/DESIGN_V69.md): nothing is

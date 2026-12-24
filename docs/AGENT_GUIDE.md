@@ -29,7 +29,7 @@ double(21)
 - **Integer `/` truncates toward zero** and `%` keeps the sign of the dividend: `-5 / 2` is `-2`, while Python's `-5 // 2` is `-3`. Use `float(a) / b` for a fraction. When you port Python, check negative inputs, or keep the file named `.py`: there `/` and `%` are Python's.
 - **`a else b`** gives `b` when `a` fails with a value error: division by zero, a missing key, a bad index, a `raise`. It never hides integer overflow, a limit (1000 calls deep, 10000000 iterations per loop) or a file error: those stop the program.
 - **Names are block-scoped.** A name first assigned inside a loop, or on one way of an `if` only, does not exist after it; assign it before the block. A name that both ways of an `if` ... `else` assign can be read after it. In a function written with `def`, a name set in a block lives to the end of the function, as in Python.
-- **A function changes the list, map or record it is given** (`xs.push(v)`, `grid[r][c] = v`, `seen[k] = v`), as in Python. In an `.ahs` file `b = a` and the loop variable of `for row in grid:` are values of their own; a file named `.py` shares them, as Python does.
+- **A function changes the list, map or record it is given** (`xs.push(v)`, `grid[r][c] = v`, `seen[k] = v`), as in Python. So does a `for` loop over a list that changes its element. In an `.ahs` file `b = a` is a value of its own; a file named `.py` shares them, as Python does.
 - **Formats and sort keys:** `"{price:.2f}"`, `"{name:<10}{n:>5}"`, `"{id:05}"`; `people by it.age`, `rows by [it.team, -it.score]`.
 - **Every function can be called with a dot** (`xs.sorted`, `a.gcd(b)`), and `xs.price.sum` reads a column.
 - **`break` and `continue` work as in Python**, in `for` and `while` loops, and `pass` is an empty block.

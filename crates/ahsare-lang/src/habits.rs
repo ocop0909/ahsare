@@ -1484,7 +1484,10 @@ pub(crate) fn normalize_with(tokens: &[Token], inline: bool, python: bool) -> Ve
             // `a // b`: a floor division when what follows is made of the program's names;
             // otherwise the rest of the line was a comment, as it always was.
             TokenKind::Ident(w) if w == FLOOR_DIV => {
-                let end = line_end(tokens, i);
+                // In a bracket the lines after this one are no part of it.
+                let end = (i + 1..line_end(tokens, i))
+                    .find(|k| tokens[*k].line != t.line)
+                    .unwrap_or_else(|| line_end(tokens, i));
                 let known = tokens[i + 1..end].iter().enumerate().all(|(k, t)| {
                     let TokenKind::Ident(name) = &t.kind else {
                         return true;

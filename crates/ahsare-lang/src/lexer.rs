@@ -352,6 +352,7 @@ fn lex_with_base_line(
                     // A file read by Python's rules has no other use for `//`.
                     if after_value
                         && (python
+                            || paren_depth > 0 && closes_a_bracket(rest)
                             || is_division_tail(rest.trim())
                             || crate::habits::reads_as_expression(rest.trim()))
                     {
@@ -760,7 +761,7 @@ fn lex_with_base_line(
                             "f" | "rf" | "fr" | "r" | "b" | "rb" | "br" | "u"
                         )
                     } else {
-                        matches!(word.as_str(), "f" | "F" | "rf" | "fr")
+                        matches!(word.as_str(), "f" | "F" | "rf" | "fr" | "r" | "R")
                     };
                     if string_prefix
                         && pos < chars.len()
@@ -770,7 +771,7 @@ fn lex_with_base_line(
                             interpolate: prefix.contains('f'),
                             doubled: prefix.contains('f'),
                             python,
-                            raw: python && prefix.contains('r'),
+                            raw: prefix.contains('r'),
                         };
                         let (parts, next_pos) =
                             lex_string(&chars, pos + 1, line_no, chars[pos], style)?;
@@ -807,6 +808,12 @@ fn lex_with_base_line(
                         Some(kw @ (Keyword::Model | Keyword::View | Keyword::Route))
                             if !(tokens.len() == line_start_tok_count
                                 && declaration_follows(&chars, pos, kw == Keyword::View)) =>
+                        {
+                            TokenKind::Ident(word)
+                        }
+                        // `secret(x)` makes one; `secret = 3` is a name.
+                        Some(Keyword::Secret)
+                            if chars[pos..].iter().find(|c| **c != ' ') != Some(&'(') =>
                         {
                             TokenKind::Ident(word)
                         }
@@ -1140,6 +1147,20 @@ fn lex_number(chars: &[char], start: usize, line_no: usize) -> Result<(Token, us
             pos,
         ))
     }
+}
+
+/// Whether `rest` closes a bracket that was open before it: `xs[n // 2]) / 2.0`. What
+/// stands after `//` is then no comment.
+fn closes_a_bracket(rest: &str) -> bool {
+    let mut open = 0i32;
+    rest.chars().any(|c| {
+        open += match c {
+            '(' | '[' | '{' => 1,
+            ')' | ']' | '}' => -1,
+            _ => 0,
+        };
+        open < 0
+    })
 }
 
 /// Lexes a string up to its closing `quote`, read as `style` says.

@@ -1,5 +1,6 @@
 mod bench;
 mod commands;
+mod edit;
 mod hand_over;
 mod look;
 mod pkg;
@@ -380,6 +381,7 @@ fn cli_main() {
         "guard" => way_back::cmd_guard(&args[2..]),
         "slim" => slim::cmd_slim(&args[2..]),
         "look" => look::cmd_look(&args[2..]),
+        "edit" => edit::cmd_edit(&args[2..]),
         "do" => way_back::cmd_do(&args[2..]),
         "undo" => way_back::cmd_undo(&args[2..], false),
         "redo" => way_back::cmd_undo(&args[2..], true),
@@ -555,7 +557,11 @@ fn cli_main() {
             Ok(())
         }
         "guide" => {
-            print!("{}", ahsare_lang::QUICK_REFERENCE);
+            if args.get(2).is_some_and(|a| a == "--short") {
+                print!("{}", ahsare_lang::SHORT_REFERENCE);
+            } else {
+                print!("{}", ahsare_lang::QUICK_REFERENCE);
+            }
             Ok(())
         }
         "skill" => commands::cmd_skill(&args[2..]),

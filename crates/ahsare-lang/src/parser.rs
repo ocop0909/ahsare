@@ -82,6 +82,114 @@ fn put_parts(e: &mut Expr, parts: &[(String, Expr)]) {
 
 /// How the hidden name of a [`Given::When`] starts.
 const WHEN: &str = "__when_";
+/// `for p in ps where p.age > 3`, `by p.age`: the condition or key names the element as the
+/// loop does and not as `it` (docs/DESIGN_V120.md).
+#[inline(never)]
+fn say_it_by_name(iter: &mut Expr, name: &str) {
+    match iter {
+        // `by` is a call that takes `[[key, it] for it in list]`.
+        Expr::Call { name: f, args, .. } if f == stdlib::BY_FN && args.len() == 1 => {
+            say_it_in(&mut args[0], name);
+        }
+        Expr::ListComp { .. } => say_it_in(iter, name),
+        _ => {}
+    }
+}
+
+/// The same for the comprehension a `where` or `by` was read as, and for the list it is over.
+fn say_it_in(comp: &mut Expr, name: &str) {
+    let Expr::ListComp {
+        item,
+        vars,
+        iter,
+        cond,
+        ..
+    } = comp
+    else {
+        return;
+    };
+    if vars.len() != 1 || vars[0] != IT || name == IT {
+        return;
+    }
+    let (mut named, mut it) = (false, false);
+    let mut look = |e: &mut Expr| {
+        if let Expr::Var(n, _) = e {
+            named |= n == name;
+            it |= n == IT;
+        }
+    };
+    if let Some(cond) = cond {
+        crate::desugar::walk_expr(cond, &mut look);
+    } else if let Expr::ListLit(pair, _) = &mut **item {
+        // The key; the element after it is always `it`.
+        if let Some(key) = pair.first_mut() {
+            crate::desugar::walk_expr(key, &mut look);
+        }
+    }
+    if named && !it {
+        vars[0] = name.to_string();
+        crate::desugar::walk_expr(item, &mut |e| {
+            if let Expr::Var(n, _) = e {
+                if n == IT {
+                    *n = name.to_string();
+                }
+            }
+        });
+    }
+    say_it_by_name(iter, name);
+}
+
+/// A method that gives a value works on a copy of its record, so a field it sets would be
+/// lost: that is an error and not a silent loss.
+#[inline(never)]
+fn keeps_its_record(
+    decl: &FnDecl,
+    fields: &[ModelFieldDecl],
+    model: &str,
+) -> Result<(), LangError> {
+    let own = |n: &str| fields.iter().any(|f| f.name == n) && decl.params.iter().all(|p| p.name != n);
+    let mut open: Vec<&Stmt> = decl.body.iter().collect();
+    while let Some(s) = open.pop() {
+        let set = match s {
+            Stmt::Assign { name, .. } | Stmt::CompoundAssign { name, .. } if own(name) => name,
+            Stmt::FieldAssign {
+                target: Expr::Var(on, _),
+                field,
+                ..
+            } if on == "self" => field,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                open.extend(then_body.iter().chain(else_body));
+                continue;
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                open.extend(body);
+                continue;
+            }
+            Stmt::Try { body, handler, .. } => {
+                open.extend(body.iter().chain(handler));
+                continue;
+            }
+            _ => continue,
+        };
+        return Err(LangError::ParseError {
+            line: s.line(),
+            msg: format!(
+                "Method `{}` of `{model}` sets `{set}` and gives a value: change the record in a \
+                 method without a value, and give the value in another",
+                decl.name
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// How the two errors about a case list start: that block was meant as one.
+const CASES_END: &str = "A case list must end with";
+const CASES_IF: &str = "Only the last line of a case list";
 
 /// What `:=` gave inside the expression being read.
 enum Given {
@@ -819,6 +927,9 @@ impl<'a> Parser<'a> {
         }
         let nested = std::mem::take(&mut self.nested);
         let classes = std::mem::take(&mut self.classes);
+        // The methods of models that may change their record.
+        let blocks = self.methods.iter().filter(|m| !m.is_value);
+        let blocks = blocks.map(|m| m.decl.name.clone()).collect();
         crate::habit_calls::finish(
             &mut program,
             &mut self.sigs,
@@ -827,6 +938,7 @@ impl<'a> Parser<'a> {
             self.python,
             self.kinds,
             &self.global_names,
+            blocks,
         )?;
         crate::desugar::run(&mut program, std::mem::take(&mut self.methods))?;
         Ok(program)
@@ -887,6 +999,9 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
             if matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn)) || self.looks_like_fn_head() {
                 let decl = self.parse_fn_decl()?;
+                if self.last_fn_value {
+                    keeps_its_record(&decl, &fields, &name)?;
+                }
                 self.methods.push(MethodDecl {
                     model: name.clone(),
                     decl,
@@ -1259,11 +1374,17 @@ impl<'a> Parser<'a> {
         let body = if self.last_fn_value {
             self.advance();
             let value_line = self.line();
-            let value = self.parse_fn_value()?;
-            vec![Stmt::Return {
-                value: Some(value),
-                line: value_line,
-            }]
+            let (mut body, value) = self.parse_fn_value()?;
+            if !body.is_empty() && matches!(value, Expr::UnitLit(_)) {
+                // Without a value a method may change its record, as one written with `:`.
+                self.last_fn_value = false;
+            } else {
+                body.push(Stmt::Return {
+                    value: Some(value),
+                    line: value_line,
+                });
+            }
+            body
         } else {
             self.expect_kind(&TokenKind::Colon, ":")?;
             self.fn_head = true;
@@ -1516,14 +1637,85 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Body of `fn f(x) = ...`: one expression on the same line, or an indented case list
-    /// whose lines are `value if condition` and whose last line is the default `value`.
-    fn parse_fn_value(&mut self) -> Result<Expr, LangError> {
+    /// Body of `fn f(x) = ...`: one expression on the same line, or an indented block that
+    /// ends with its value: one line, or a case list. Statements may stand before it
+    /// (docs/DESIGN_V120.md).
+    fn parse_fn_value(&mut self) -> Result<(Vec<Stmt>, Expr), LangError> {
         if !matches!(self.peek_kind(), TokenKind::Newline) {
-            return self.parse_expr();
+            return Ok((Vec::new(), self.parse_expr()?));
         }
         self.skip_newlines();
         self.expect_kind(&TokenKind::Indent, "indented case list after `=`")?;
+        self.skip_newlines();
+        let mut stmts = Vec::new();
+        loop {
+            let at = self.pos;
+            let failed = match self.parse_case_list() {
+                Ok(value) => return Ok((stmts, value)),
+                Err(e) => e,
+            };
+            // The rest of the block is no value yet: one statement, then look again.
+            let about_cases = matches!(&failed, LangError::ParseError { msg, .. }
+                if msg.starts_with(CASES_END) || msg.starts_with(CASES_IF));
+            self.pos = at;
+            if about_cases || !self.starts_statement() {
+                return Err(failed);
+            }
+            stmts.extend(self.parse_stmt_line()?);
+            self.skip_newlines();
+            if matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
+                // No value at the end: the function is there for what it does.
+                let line = self.line();
+                if matches!(self.peek_kind(), TokenKind::Dedent) {
+                    self.advance();
+                }
+                return Ok((stmts, Expr::UnitLit(line)));
+            }
+        }
+    }
+
+    /// Whether the line at hand is a statement and no value: it starts with a statement's
+    /// word, or holds an assignment outside brackets.
+    fn starts_statement(&self) -> bool {
+        if let TokenKind::Kw(Keyword::If | Keyword::While | Keyword::For | Keyword::Return) =
+            self.peek_kind()
+        {
+            return true;
+        }
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_n(1), TokenKind::Colon | TokenKind::Ident(_))
+        {
+            return true;
+        }
+        let mut depth = 0i32;
+        for k in 0.. {
+            match self.peek_n(k) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof => break,
+                TokenKind::Eq
+                | TokenKind::PlusEq
+                | TokenKind::MinusEq
+                | TokenKind::StarEq
+                | TokenKind::SlashEq
+                    if depth == 0 =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        // A call for what it does: `xs.push(v)`.
+        let mut k = 0;
+        while matches!(self.peek_n(k), TokenKind::Ident(_) | TokenKind::Dot) {
+            k += 1;
+        }
+        k > 0 && matches!(self.peek_n(k), TokenKind::LParen)
+    }
+
+    /// Lines that are `value if condition`, the last one the default `value`, to the end of
+    /// the block.
+    fn parse_case_list(&mut self) -> Result<Expr, LangError> {
         let mut cases: Vec<(Expr, Option<Expr>, usize)> = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
@@ -1545,7 +1737,7 @@ impl<'a> Parser<'a> {
         let Some((default, None, _)) = cases.pop() else {
             return Err(LangError::ParseError {
                 line,
-                msg: "A case list must end with a default line that has no `if`".into(),
+                msg: format!("{CASES_END} a default line that has no `if`"),
             });
         };
         let mut expr = default;
@@ -1553,7 +1745,7 @@ impl<'a> Parser<'a> {
             let Some(cond) = cond else {
                 return Err(LangError::ParseError {
                     line,
-                    msg: "Only the last line of a case list may omit `if`".into(),
+                    msg: format!("{CASES_IF} may omit `if`"),
                 });
             };
             expr = Expr::Cond {
@@ -1820,7 +2012,7 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Keyword::For) => {
                 self.advance();
                 // `for i, (a, b) in ..`, `for first, *rest in ..`.
-                if self.python && self.at_loop_pattern() {
+                if self.at_loop_pattern() {
                     return self.parse_for_pattern(line);
                 }
                 // `for xs:` without `name in` binds each element to `it`.
@@ -1829,7 +2021,10 @@ impl<'a> Parser<'a> {
                 } else {
                     vec![IT.to_string()]
                 };
-                let iter = self.parse_expr()?;
+                let mut iter = self.parse_expr()?;
+                if let [name] = names.as_slice() {
+                    say_it_by_name(&mut iter, name);
+                }
                 self.expect_kind(&TokenKind::Colon, ":")?;
                 let mut body = self.parse_loop_body()?;
                 if names.len() == 1 {
@@ -3472,7 +3667,15 @@ impl<'a> Parser<'a> {
     fn at_loop_pattern(&self) -> bool {
         let mut nested = false;
         for i in 0..64 {
+            // `for (xs where it in ys):` starts with a value.
+            if !self.python
+                && matches!(self.peek_n(i), TokenKind::Ident(s) if s != "in")
+                && matches!(self.peek_n(i + 1), TokenKind::Ident(s) if s != "in")
+            {
+                return false;
+            }
             match self.peek_n(i) {
+                TokenKind::Star if !self.python => return false,
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::Star => nested = true,
                 TokenKind::Ident(s) if s == "in" => return nested,
                 TokenKind::Ident(_)
@@ -3575,14 +3778,22 @@ impl<'a> Parser<'a> {
         out.push(Stmt::Let {
             name: held.clone(),
             ty: None,
-            value: Expr::Call {
-                name: "__py_parts".into(),
-                args: vec![
-                    value,
-                    Expr::IntLit(n - i64::from(rest.is_some()), line),
-                    Expr::BoolLit(rest.is_some(), line),
-                ],
-                line,
+            value: if self.python {
+                Expr::Call {
+                    name: "__py_parts".into(),
+                    args: vec![
+                        value,
+                        Expr::IntLit(n - i64::from(rest.is_some()), line),
+                        Expr::BoolLit(rest.is_some(), line),
+                    ],
+                    line,
+                }
+            } else {
+                Expr::Call {
+                    name: stdlib::UNPACK_FN.into(),
+                    args: vec![value, Expr::IntLit(n, line)],
+                    line,
+                }
             },
             line,
         });
@@ -4965,12 +5176,15 @@ impl<'a> Parser<'a> {
         loop {
             self.advance();
             let mut pattern = None;
-            let vars = if self.python && self.at_loop_pattern() {
+            let vars = if self.at_loop_pattern() {
                 vec![self.comp_pattern(&mut pattern)?]
             } else {
                 self.parse_loop_names()?
             };
             let mut iter = self.parse_expr_no_cond()?;
+            if let [name] = vars.as_slice() {
+                say_it_by_name(&mut iter, name);
+            }
             if vars.len() > 1 {
                 // As in a `for` statement, two names over a map are its keys and values.
                 iter = Expr::Call {
@@ -4993,7 +5207,7 @@ impl<'a> Parser<'a> {
                     },
                 }));
             }
-            if self.python {
+            if self.python || pattern.is_some() {
                 self.comp_parts(pattern, &mut parts, cond.as_deref_mut(), &mut iter, line);
             }
             clauses.push((vars, iter, cond));

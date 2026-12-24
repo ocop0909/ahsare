@@ -267,3 +267,112 @@ fn json_among_the_lines_of_a_log_and_one_of_many_small_files() {
     );
     assert!(!out.contains("port = 801"), "{out}");
 }
+
+const RUST: &str = r#"//! Prices.
+/// The most a customer gets off, in percent.
+const MOST_OFF: u32 = 30;
+
+pub struct Cart {
+    items: Vec<u32>,
+}
+
+impl Cart {
+    /// What is to be paid after the discount.
+    pub fn total(
+        &self,
+        off: u32,
+    ) -> u32 {
+        let all = self.items.iter();
+        let sum: u32 = all.sum();
+        sum - sum * off.min(MOST_OFF) / 100
+    }
+}
+
+fn bill(cart: &Cart) -> String {
+    // total: not a use
+    format!("{}", cart.total(10))
+}
+
+trait Shown {
+    fn shown(
+        &self,
+    ) -> String;
+    fn other(&self);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_total() {
+        assert_eq!(Cart { items: vec![] }.total(1), 0);
+    }
+}
+"#;
+const PYTHON: &str = "RATES = {\n    'a': 1,\n}\n\nclass Store:\n    @property\n    def size(self):\n        return len(self.rows)\n\n    def load(self,\n             path):\n        self.rows = open(path).read()\n\ndef main():\n    print(Store().size, RATES)\n";
+const SCRIPT: &str = "export class Shop {\n  async open(door) {\n    if (door) {\n      this.go(door);\n    }\n  }\n}\n\nexport const add = (a, b) => {\n  return a + b;\n};\n\nfunction run() {\n  add(1, 2);\n}\n";
+
+#[test]
+fn source_says_its_definitions() {
+    let p = Place::new("outline");
+    let long = "// nothing but a line to make it long\n".repeat(200);
+    p.put("a.rs", format!("{RUST}{long}"));
+    p.put("b.py", format!("{PYTHON}{}", long.replace("//", "#")));
+    p.put("c.js", format!("{SCRIPT}{long}"));
+    let (ok, out) = p.look(&["a.rs", "b.py", "c.js"], "");
+    assert!(ok, "{out}");
+    has(
+        &out,
+        &[
+            "3-3 const MOST_OFF: u32 = 30;",
+            "5-7 pub struct Cart",
+            "9-19 impl Cart",
+            "11-18   pub fn total(&self, off: u32) -> u32",
+            "21-24 fn bill(cart: &Cart) -> String",
+            "27-29   fn shown(&self) -> String;",
+            "30-30   fn other(&self);",
+            "and 1 tests",
+            "1-3 RATES =",
+            "5-12 class Store:",
+            "7-8   def size(self):",
+            "10-12   def load(self, path):",
+            "14-15 def main():",
+            "1-7 export class Shop",
+            "9-11 export const add = (a, b) =>",
+            "13-15 function run()",
+        ],
+    );
+}
+
+#[test]
+fn a_name_says_its_definition_and_its_uses() {
+    let p = Place::new("names");
+    p.put("src/a.rs", RUST);
+    p.put("src/b.py", PYTHON);
+    p.put("c.js", SCRIPT);
+    let (ok, out) = p.look(&["total"], "");
+    assert!(ok, "{out}");
+    has(
+        &out,
+        &[
+            "== src/a.rs:10-18",
+            "        sum - sum * off.min(MOST_OFF) / 100",
+            "-- src/a.rs:3 const MOST_OFF: u32 = 30;",
+            "== total is used in 1 lines",
+            " 23 in bill: format!(\"{}\", cart.total(10))",
+            "in tests: src/a.rs (1)",
+        ],
+    );
+    let (ok, out) = p.look(&["src", "Store.size", "zzqq"], "");
+    assert!(!ok, "{out}");
+    has(
+        &out,
+        &[
+            "== src/b.py:6-8",
+            " 15 in main: print(Store().size, RATES)",
+            "zzqq: is not there: no file, and no source file here says this name",
+        ],
+    );
+    let (ok, out) = p.look(&["what is paid after a discount"], "");
+    assert!(ok, "{out}");
+    has(&out, &["== src/a.rs:10-18", "-- src/a.rs:3 const MOST_OFF: u32 = 30;"]);
+}

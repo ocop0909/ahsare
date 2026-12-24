@@ -190,6 +190,12 @@ fn __py_isalpha(s):
             return false
     return true
 
+fn __py_isascii(s):
+    for c in s.chars:
+        if __py_ord(c) > 127:
+            return false
+    return true
+
 fn __py_isalnum(s):
     if len(s) == 0:
         return false

@@ -78,6 +78,10 @@ mod why;
 /// program is run by the test suite and prints what the page says.
 pub const QUICK_REFERENCE: &str = include_str!("quick_reference.md");
 
+/// The short forms alone, a tenth of [`QUICK_REFERENCE`]: what a model needs to write a
+/// program shorter than its Python (`ahsare guide --short`, docs/DESIGN_V120.md).
+pub const SHORT_REFERENCE: &str = include_str!("short_reference.md");
+
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
 pub use aot::{
     compile_general_native, emit_general_c99, set_quick_native_build, AotBuildReport, NativeBackend,
@@ -172,6 +176,30 @@ mod v11_tests;
 #[cfg(test)]
 mod v13_tests;
 
+#[cfg(test)]
+mod v105_tests;
+#[cfg(test)]
+mod v106_tests;
+#[cfg(test)]
+mod v107_tests;
+#[cfg(test)]
+mod v108_tests;
+#[cfg(test)]
+mod v109_tests;
+#[cfg(test)]
+mod v110_tests;
+#[cfg(test)]
+mod v111_tests;
+#[cfg(test)]
+mod v112_tests;
+#[cfg(test)]
+mod v113_tests;
+#[cfg(test)]
+mod v114_tests;
+#[cfg(test)]
+mod v115_tests;
+#[cfg(test)]
+mod v120_tests;
 #[cfg(test)]
 mod v15_tests;
 #[cfg(test)]

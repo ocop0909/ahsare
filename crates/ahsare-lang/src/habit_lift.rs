@@ -2562,22 +2562,69 @@ fn may_change(body: &mut [Stmt], name: &str, own: &HashSet<String>) -> bool {
         {
             changes |= place_root(target) == Some(name);
         }
+        // A method of a model is a function whose first argument is the record.
+        Expr::MethodCall { target, method, .. } if own.contains(method.as_str()) => {
+            changes |= place_root(target) == Some(name);
+        }
         _ => {}
     });
     changes
 }
 
-/// In a program with classes, `for item in items:` whose body changes `item` (a method that
-/// sets a field, `item.count += 1`, `item.tags.append(..)`) changes the element of the
-/// list, as in Python: the loop goes over the places of the list and puts each element
-/// back at the end of its turn. In Ahsare the loop's variable is a copy, so without this
-/// the change would be lost without a word.
-pub(crate) fn write_back_loops(program: &mut Program) {
-    let own: HashSet<String> = program.functions.iter().map(|f| f.name.clone()).collect();
+/// The functions that change what one of their parameters holds, themselves or through a
+/// function they call; `found` holds the methods of models that do.
+fn changers(program: &mut Program, mut found: HashSet<String>) -> HashSet<String> {
+    loop {
+        let before = found.len();
+        for f in &mut program.functions {
+            if found.contains(&f.name) {
+                continue;
+            }
+            let body = &mut f.body;
+            if f.params.iter().any(|p| may_change(body, &p.name, &found)) {
+                found.insert(f.name.clone());
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// `for item in items:` whose body changes `item` (`item.count += 1`, `item.tags.push(..)`,
+/// a function or method that sets a field) changes the element of the list, as in Python:
+/// the loop goes over the places of the list and puts each element back at the end of its
+/// turn. In Ahsare the loop's variable is a copy, so without this the change would be lost
+/// without a word (docs/DESIGN_V120.md). With classes any function given the element may
+/// change it; without, those that do are known.
+pub(crate) fn write_back_loops(program: &mut Program, classes: bool, blocks: HashSet<String>) {
+    let own = if classes {
+        let names = program.functions.iter().map(|f| f.name.clone());
+        names.chain(blocks).collect()
+    } else {
+        changers(program, blocks)
+    };
     for f in &mut program.functions {
         write_back(&mut f.body, &own);
     }
     write_back(&mut program.top_stmts, &own);
+}
+
+/// `for xs where cond:` as the list `xs` and `cond`: the elements a changed one is among.
+fn picked(iter: &Expr, name: &str) -> Option<(Expr, Expr)> {
+    let Expr::ListComp {
+        item,
+        vars,
+        iter: from,
+        cond: Some(cond),
+        ..
+    } = iter
+    else {
+        return None;
+    };
+    let whole = matches!(&**item, Expr::Var(n, _) if n == name);
+    (whole && vars.len() == 1 && vars[0] == name && place_root(from).is_some())
+        .then(|| ((**from).clone(), (**cond).clone()))
 }
 
 fn write_back(stmts: &mut [Stmt], own: &HashSet<String>) {
@@ -2604,11 +2651,21 @@ fn write_back(stmts: &mut [Stmt], own: &HashSet<String>) {
             } => {
                 write_back(body, own);
                 let line = *line;
-                if name.starts_with("__") || place_root(iter).is_none() {
+                let picked = picked(iter, name);
+                if name.starts_with("__") || picked.is_none() && place_root(iter).is_none() {
                     continue;
                 }
                 if !may_change(body, name, own) {
                     continue;
+                }
+                if let Some((from, cond)) = picked {
+                    *iter = from;
+                    *body = vec![Stmt::If {
+                        cond,
+                        then_body: std::mem::take(body),
+                        else_body: Vec::new(),
+                        line,
+                    }];
                 }
                 let at = format!("__at_{name}");
                 let put = Stmt::IndexAssign {

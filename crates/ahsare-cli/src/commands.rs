@@ -48,6 +48,10 @@ otherwise an error names it.
 
   ahsare look [files, folders]  first of all: what tables, JSON, logs and folders hold, every
                                 row read, the odd rows named; short files whole
+                                (`ahsare look src/ parse "how a name is found"`: code by name and
+                                by words, whole functions instead of whole files)
+  ahsare edit < changes         change many files in one call; say only what is new (`ahsare
+                                edit` alone tells how)
   ahsare undo                   take back what the last run did to files
   ahsare resume job.py          go on with a run that failed, once it is mended
   ahsare plan job.py            show what it would change, and change nothing
@@ -79,6 +83,8 @@ pub fn print_help() {
     println!("  ahsare guard claude [--user] [--off]      Make every command and edit of Claude Code in this project one that `ahsare undo` takes back");
     println!("  ahsare slim [FILE] [--write]              Move the long notes of CLAUDE.md or AGENTS.md to files the agent opens when it needs them, one line of each left behind");
     println!("  ahsare look [FILE | DIR | -]..            Say in few lines what a folder, a table, a JSON file or a log holds: every column or key\n                                           with its kinds, ranges and counts, the odd rows with their places; short files whole");
+    println!("  ahsare look [DIR].. NAME.. | \"some words\"   The definitions of these names whole and every line that uses them; the functions nearest to the words");
+    println!("  ahsare edit [FILE [NAME]] < changes       Change many files in one call: `s/old/new/`, `- old line`, `+ new line` under `@ FILE NAME`; what fits is\n                                           done, the rest is named, and so are the callers of a function that takes other arguments now");
     println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
     println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");
     println!("  ahsare why [--of <text>] [--all] [--commands] <file | -c \"..\" | - | py ..>\n                                           Where the last line of output (or the one that holds the text), or the\n                                           error, came from: the lines and values that led to it; touches no file");
