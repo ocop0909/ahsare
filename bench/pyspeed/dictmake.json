@@ -57,6 +57,16 @@
       "before": 140.3,
       "after": 117.3,
       "python": 117.5
+    },
+    "letters": {
+      "before": 217.0,
+      "after": 48.5,
+      "python": 82.2
+    },
+    "int_keys": {
+      "before": 113.6,
+      "after": 88.4,
+      "python": 82.4
     }
   }
 }
