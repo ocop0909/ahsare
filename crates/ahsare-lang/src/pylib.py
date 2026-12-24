@@ -1000,21 +1000,33 @@ def __pl_itertools_permutations(iterable, r=None):
     out = []
     if k > n:
         return out
-    __pl_itertools_permute(pool, k, [], [False for _ in pool], out)
+    # Python's own order and steps: each pass swaps two places or turns a tail once.
+    at = [i for i in range(n)]
+    cycles = [n - i for i in range(k)]
+    out.append(tuple([pool[at[x]] for x in range(k)]))
+    while n > 0:
+        i = k - 1
+        while i >= 0:
+            cycles[i] -= 1
+            if cycles[i] == 0:
+                first = at[i]
+                j = i
+                while j < n - 1:
+                    at[j] = at[j + 1]
+                    j += 1
+                at[n - 1] = first
+                cycles[i] = n - i
+                i -= 1
+            else:
+                j = n - cycles[i]
+                t = at[i]
+                at[i] = at[j]
+                at[j] = t
+                out.append(tuple([pool[at[x]] for x in range(k)]))
+                break
+        if i < 0:
+            return out
     return out
-
-def __pl_itertools_permute(pool, k, taken, used, out):
-    if len(taken) == k:
-        out.append(tuple([x for x in taken]))
-        return None
-    i = 0
-    while i < len(pool):
-        if not used[i]:
-            now = [u for u in used]
-            now[i] = True
-            __pl_itertools_permute(pool, k, taken + [pool[i]], now, out)
-        i += 1
-    return None
 
 def __pl_itertools_product(*parts, repeat=1):
     pools = []

@@ -97,6 +97,27 @@ pub struct Dict {
     walk: OnceLock<Option<Box<[u32]>>>,
 }
 
+/// Whether two keys are the same text. Keys are mostly short (a field name, a word), so
+/// up to 16 bytes they are compared as two loads of 8 bytes each that may overlap, with no
+/// call to compare memory.
+#[inline(always)]
+fn same_key(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    let word = |s: &[u8], at: usize| u64::from_le_bytes(s[at..at + 8].try_into().unwrap_or([0; 8]));
+    let half = |s: &[u8], at: usize| u32::from_le_bytes(s[at..at + 4].try_into().unwrap_or([0; 4]));
+    match n {
+        0 => true,
+        1..=3 => a[0] == b[0] && a[n / 2] == b[n / 2] && a[n - 1] == b[n - 1],
+        4..=7 => half(a, 0) == half(b, 0) && half(a, n - 4) == half(b, n - 4),
+        8..=16 => word(a, 0) == word(b, 0) && word(a, n - 8) == word(b, n - 8),
+        _ => a == b,
+    }
+}
+
 /// The hash of a key: 8 bytes at a time, folded multiplications.
 #[inline]
 fn hash_of(key: &str) -> u64 {
@@ -247,7 +268,7 @@ impl Dict {
     #[inline]
     fn find(&self, key: &str) -> Option<usize> {
         if self.index.is_empty() {
-            return self.entries.iter().position(|(k, _)| k.as_str() == key);
+            return self.entries.iter().position(|(k, _)| same_key(k.as_str(), key));
         }
         self.find_hashed(key, hash_of(key))
     }
@@ -264,7 +285,7 @@ impl Dict {
                 return None;
             }
             let at = e as usize - 1;
-            if self.hashes[at] == h && self.entries[at].0.as_str() == key {
+            if self.hashes[at] == h && same_key(self.entries[at].0.as_str(), key) {
                 return Some(at);
             }
             slot = (slot + 1) & mask;
@@ -350,7 +371,7 @@ impl Dict {
             match self
                 .entries
                 .iter()
-                .position(|(k, _)| k.as_str() == key.as_str())
+                .position(|(k, _)| same_key(k.as_str(), key.as_str()))
             {
                 Some(at) => self.entries[at].1 = value,
                 None => self.push_new(key.clone(), value),
@@ -880,5 +901,23 @@ mod tests {
             *v = Value::Int(0);
         }
         assert_eq!(sorted.get("099"), Some(&Value::Int(0)));
+    }
+}
+
+#[cfg(test)]
+mod same_key_tests {
+    #[test]
+    fn same_key_is_text_equality() {
+        let words = [
+            "", "a", "b", "ab", "ba", "abc", "abd", "xbc", "abcd", "abce", "age", "agf", "name",
+            "nam", "names", "city", "cities", "a\u{e9}", "\u{e9}a", "abcdefg", "abcdefh",
+            "abcdefgh", "abcdefgi", "bbcdefgh", "abcdefghijklmnop", "abcdefghijklmnoq",
+            "bbcdefghijklmnop", "abcdefghXjklmnop", "abcdefghijklmnopq", "abcdefghijklmnopr",
+        ];
+        for a in words {
+            for b in words {
+                assert_eq!(super::same_key(a, b), a == b, "{a:?} {b:?}");
+            }
+        }
     }
 }

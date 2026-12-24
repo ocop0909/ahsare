@@ -37,6 +37,26 @@
       "before": 267.1,
       "after": 138.0,
       "python": 324.8
+    },
+    "perms": {
+      "before": 90.6,
+      "after": 27.6,
+      "python": 13.3
+    },
+    "tuple_sort": {
+      "before": 102.9,
+      "after": 43.3,
+      "python": 40.1
+    },
+    "pairs": {
+      "before": 72.0,
+      "after": 54.1,
+      "python": 51.1
+    },
+    "group_rows": {
+      "before": 140.3,
+      "after": 117.3,
+      "python": 117.5
     }
   }
 }

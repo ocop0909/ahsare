@@ -847,6 +847,9 @@ pub(crate) fn by_sorted(keys: &[Value], items: Vec<Value>) -> Result<Value, Lang
             })
             .collect();
         order.sort_by(|&a, &b| texts[a].cmp(texts[b]));
+    } else if let Some(rows) = int_rows(keys) {
+        // Keys like `(p[1], -p[0])`: rows of whole numbers, compared as rows.
+        order.sort_by(|&a, &b| rows[a].cmp(rows[b]));
     } else {
         order.sort_by(|&a, &b| total_order(&keys[a], &keys[b]));
     }
@@ -854,6 +857,19 @@ pub(crate) fn by_sorted(keys: &[Value], items: Vec<Value>) -> Result<Value, Lang
     Ok(Value::list(
         order.into_iter().filter_map(|i| slots[i].take()).collect(),
     ))
+}
+
+/// Every key as its row of whole numbers, when each key is a list or tuple of Ints only.
+fn int_rows(keys: &[Value]) -> Option<Vec<&[i64]>> {
+    keys.iter()
+        .map(|k| match k {
+            Value::List(l) => match l.view() {
+                ListView::Int(xs) => Some(xs),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// [`MAXBY_FN`] or [`MINBY_FN`] of its pairs' keys and elements: the first element with the
@@ -1095,6 +1111,9 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
         (Value::List(x), Value::List(y)) => {
             // Lists of values are compared in place: a pair like `[key, count]` is sorted
             // without copying its items.
+            if let (ListView::Int(xs), ListView::Int(ys)) = (x.view(), y.view()) {
+                return xs.cmp(ys);
+            }
             if let (ListView::Any(xs), ListView::Any(ys)) = (x.view(), y.view()) {
                 for (l, r) in xs.iter().zip(ys.iter()) {
                     match total_order(l, r) {
