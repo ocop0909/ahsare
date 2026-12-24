@@ -630,6 +630,13 @@ pub(crate) enum Op {
         x: u32,
         by: u8,
     },
+    /// `dst =` the record `recs[x]` makes, its given fields taken out of the temporaries
+    /// from `base` in the order they were written.
+    Rec {
+        dst: u32,
+        base: u32,
+        x: u32,
+    },
     /// The value in the temporary `t` becomes the text `print` shows of it.
     Show {
         t: u32,
@@ -994,6 +1001,8 @@ pub(crate) struct VmCode {
     pub(crate) vals: Box<[CallVal]>,
     pub(crate) meths: Box<[Meth]>,
     pub(crate) keys: Box<[MapKeys]>,
+    /// The records made by [`Op::Rec`].
+    recs: Box<[RecMake]>,
     pub(crate) muts: Box<[MutCall]>,
     lits: Box<[Box<str>]>,
     pub(crate) fields: Box<[Arc<str>]>,
@@ -1032,6 +1041,8 @@ struct Loop {
 
 struct Builder<'c> {
     fns: &'c [FnCode],
+    models: &'c [crate::resolve::ModelCode],
+    recs: Vec<RecMake>,
     ops: Vec<Op>,
     lines: Vec<u32>,
     consts: Vec<Value>,
@@ -1245,9 +1256,16 @@ fn moved_item<'e>(c: &'e CallLend, fc: &FnCode) -> Option<(VarRef, &'e str, &'e 
 }
 
 impl<'c> Builder<'c> {
-    fn new(fns: &'c [FnCode], nslots: usize, stmts: &[St]) -> Self {
+    fn new(
+        fns: &'c [FnCode],
+        models: &'c [crate::resolve::ModelCode],
+        nslots: usize,
+        stmts: &[St],
+    ) -> Self {
         Builder {
             fns,
+            models,
+            recs: Vec::new(),
             ops: Vec::new(),
             lines: Vec::new(),
             consts: Vec::new(),
@@ -1926,6 +1944,24 @@ impl<'c> Builder<'c> {
                 };
                 self.comp(cc, n1, dst, false, by_kind(&c.name));
             }
+            // `Model(a=..)`, and a class's first record: the given fields as instructions,
+            // the rest from defaults that are constants.
+            Ex::Model(m) if self.map.is_none() && self.rec_plan(m).is_some() => {
+                let Some(parts) = self.rec_plan(m) else {
+                    unreachable!("planned above")
+                };
+                let base = self.top;
+                for (_, value) in m.provided.iter() {
+                    let t = self.alloc();
+                    self.into(value, n1, t);
+                }
+                self.recs.push(RecMake {
+                    shape: self.models[m.model as usize].shape,
+                    parts,
+                });
+                let x = (self.recs.len() - 1) as u32;
+                self.emit(Op::Rec { dst, base, x });
+            }
             // `print(a, b)`: each value shown as it is worked out, then the line written.
             Ex::Print(items) if self.map.is_none() => {
                 let base = self.top;
@@ -2006,6 +2042,41 @@ impl<'c> Builder<'c> {
             rhs: *rhs,
         })
     }
+    /// How [`Op::Rec`] makes the record `m` writes: per field of the shape, the temporary
+    /// its given value comes in or its constant default. `None` where `eval.rs` must make
+    /// it: a field unknown or given twice, a wrong count, or a default worked out at the time.
+    fn rec_plan(&self, m: &crate::resolve::ModelEx) -> Option<Box<[RecPart]>> {
+        let model = self.models.get(m.model as usize)?;
+        if let Some(given) = m.argc {
+            crate::checker::check_positional_count(&model.name, model.fields.len(), given).ok()?;
+        }
+        let mut parts: Vec<Option<RecPart>> = vec![None; model.fields.len()];
+        for (at, (prov, _)) in m.provided.iter().enumerate() {
+            let crate::resolve::Prov::At(pos) = prov else {
+                return None;
+            };
+            parts[*pos as usize] = Some(RecPart::Temp(at as u32));
+        }
+        for (at, field) in model.fields.iter().enumerate() {
+            if parts[at].is_none() {
+                let default = if m.ovr {
+                    &field.default_ovr
+                } else {
+                    &field.default
+                };
+                match default.as_ref().map(|unit| &unit.ex) {
+                    Some(Ex::Const(value)) => parts[at] = Some(RecPart::Const(value.clone())),
+                    _ => return None,
+                }
+            }
+        }
+        model
+            .order
+            .iter()
+            .map(|at| parts[*at as usize].clone())
+            .collect()
+    }
+
     /// `[item for var in source if cond]` as instructions; with `map`, the item is a pair
     /// and the comprehension builds a map of them (`__py_dict` of it, as written).
     fn comp(&mut self, c: &CompEx, n1: usize, dst: u32, map: bool, by: u8) {
@@ -2702,6 +2773,7 @@ impl<'c> Builder<'c> {
             vals: self.vals.into(),
             meths: self.meths.into(),
             keys: self.keys.into(),
+            recs: self.recs.into(),
             muts: self.muts.into(),
             lits: self.lits.into(),
             fields: self.fields.into(),
@@ -2716,8 +2788,13 @@ impl<'c> Builder<'c> {
     }
 }
 
-fn build(fns: &[FnCode], nslots: usize, stmts: &[St]) -> Option<VmCode> {
-    let mut b = Builder::new(fns, nslots, stmts);
+fn build(
+    fns: &[FnCode],
+    models: &[crate::resolve::ModelCode],
+    nslots: usize,
+    stmts: &[St],
+) -> Option<VmCode> {
+    let mut b = Builder::new(fns, models, nslots, stmts);
     b.stmts(stmts, 0);
     b.finish()
 }
@@ -2727,13 +2804,25 @@ pub(crate) fn compile_all(code: &mut Compiled) {
     let lists: Vec<Option<VmCode>> = code
         .fns
         .iter()
-        .map(|fc| build(&code.fns, fc.nslots, &fc.body))
+        .map(|fc| build(&code.fns, &code.models, fc.nslots, &fc.body))
         .collect();
-    let top = build(&code.fns, code.top.nslots, &code.top.block.stmts);
+    let top = build(
+        &code.fns,
+        &code.models,
+        code.top.nslots,
+        &code.top.block.stmts,
+    );
     let routes: Vec<Option<VmCode>> = code
         .routes
         .iter()
-        .map(|route| build(&code.fns, route.unit.nslots, &route.unit.block.stmts))
+        .map(|route| {
+            build(
+                &code.fns,
+                &code.models,
+                route.unit.nslots,
+                &route.unit.block.stmts,
+            )
+        })
         .collect();
     for (at, (fc, list)) in code.fns.iter_mut().zip(lists).enumerate() {
         fc.vm = list.map(|mut list| {
@@ -2758,6 +2847,19 @@ pub(crate) fn compile_all(code: &mut Compiled) {
 }
 
 impl VmCode {
+    /// How many temporaries the record [`Op::Rec`] `x` makes takes its given fields from.
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn recs_given(&self, x: usize) -> usize {
+        self.recs[x]
+            .parts
+            .iter()
+            .filter(|p| matches!(p, RecPart::Temp(_)))
+            .count()
+    }
+
     /// How many instructions the list has.
     #[cfg_attr(
         not(all(feature = "jit", not(target_arch = "wasm32"))),
@@ -3176,6 +3278,35 @@ fn by_kind(name: &str) -> u8 {
 /// Where the elements of a comprehension at `base` wait for its keys' order.
 fn by_items(base: u32, pairs: bool) -> u32 {
     base + if pairs { 6 } else { 4 }
+}
+
+/// Where [`Op::Rec`] finds one field of the record it makes.
+#[derive(Clone)]
+enum RecPart {
+    /// The temporary this many places from the instruction's `base`.
+    Temp(u32),
+    /// A default that is a constant.
+    Const(Value),
+}
+
+/// A record [`Op::Rec`] makes: its shape and its fields in the shape's order.
+pub(crate) struct RecMake {
+    shape: &'static crate::value::Shape,
+    parts: Box<[RecPart]>,
+}
+
+/// [`Op::Rec`]: the record, its given fields taken out of their temporaries.
+#[inline(never)]
+fn rec_make(slots: &mut [Value], base: usize, rec: &RecMake) -> Value {
+    let values: Arc<[Value]> = rec
+        .parts
+        .iter()
+        .map(|part| match part {
+            RecPart::Temp(at) => std::mem::replace(&mut slots[base + *at as usize], Value::Unit),
+            RecPart::Const(value) => value.clone(),
+        })
+        .collect();
+    Value::Model(crate::value::Record::from_parts(rec.shape, values))
 }
 
 /// [`Op::Show`]: the value at `t` as the text `print` writes of it.
@@ -4822,6 +4953,10 @@ impl AhsareInterpreter {
                         comp_key(slots, base as usize, t as usize, x as usize);
                     }
                     Op::Show { t } => tri!(show(slots, t as usize)),
+                    Op::Rec { dst, base, x } => {
+                        let val = rec_make(slots, base as usize, &vc.recs[x as usize]);
+                        put(&mut slots[dst as usize], val);
+                    }
                     Op::PrintLine { base, n, dst } => {
                         self.print_line(slots, base as usize, n as usize);
                         put(&mut slots[dst as usize], Value::Unit);

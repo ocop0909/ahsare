@@ -100,14 +100,33 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    /// A shape for `name` with `fields`, which are put in order here.
-    pub(crate) fn new(name: &str, mut fields: Vec<Arc<str>>) -> Arc<Shape> {
+    /// A shape for `name` with `fields`, which are put in order here. It lives as long as the
+    /// process: a record holds its shape by address, so copying or dropping a record touches
+    /// no count every record of the model shares (on several threads at once such a count
+    /// made them wait on each other). A program makes one per `model` and class.
+    pub(crate) fn new(name: &str, mut fields: Vec<Arc<str>>) -> &'static Shape {
         fields.sort();
         fields.dedup();
-        Arc::new(Shape {
+        Box::leak(Box::new(Shape {
             name: name.into(),
             fields: fields.into(),
-        })
+        }))
+    }
+
+    /// [`Shape::new`] for a host's records, made one at a time: one shape per name and set
+    /// of field names, however many records are made.
+    fn shared(name: &str, fields: Vec<Arc<str>>) -> &'static Shape {
+        type Known = std::collections::HashMap<(Box<str>, Box<[Box<str>]>), &'static Shape>;
+        static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
+        let mut names: Vec<Box<str>> = fields.iter().map(|f| Box::from(&**f)).collect();
+        names.sort();
+        names.dedup();
+        let key = (Box::from(name), names.into_boxed_slice());
+        let known = KNOWN.get_or_init(Default::default);
+        let mut known = known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        known.entry(key).or_insert_with(|| Shape::new(name, fields))
     }
 
     /// The position of the field `field`.
@@ -136,7 +155,7 @@ impl Shape {
 /// items of a [`Value::List`].
 #[derive(Clone, Debug)]
 pub struct Record {
-    shape: Arc<Shape>,
+    shape: &'static Shape,
     values: Arc<[Value]>,
 }
 
@@ -150,13 +169,13 @@ impl Record {
             values.push(value);
         }
         Record {
-            shape: Shape::new(name, names),
+            shape: Shape::shared(name, names),
             values: values.into(),
         }
     }
 
     /// A record of `shape` holding `values`, one per field of the shape and in its order.
-    pub(crate) fn from_parts(shape: Arc<Shape>, values: Arc<[Value]>) -> Self {
+    pub(crate) fn from_parts(shape: &'static Shape, values: Arc<[Value]>) -> Self {
         debug_assert_eq!(shape.fields.len(), values.len());
         Record { shape, values }
     }
@@ -205,8 +224,8 @@ impl Record {
     }
 
     #[inline]
-    pub(crate) fn shape(&self) -> &Arc<Shape> {
-        &self.shape
+    pub(crate) fn shape(&self) -> &'static Shape {
+        self.shape
     }
 
     /// The field values, unshared.
@@ -225,7 +244,7 @@ impl Record {
     /// A record of the same kind with values of its own.
     pub(crate) fn duplicate(&self) -> Record {
         Record {
-            shape: Arc::clone(&self.shape),
+            shape: self.shape,
             values: self.values.iter().cloned().collect(),
         }
     }
@@ -367,7 +386,7 @@ impl PartialEq for Record {
                 _ => {}
             }
         }
-        (Arc::ptr_eq(&self.shape, &other.shape)
+        (std::ptr::eq(self.shape, other.shape)
             || (self.shape.name == other.shape.name && self.shape.fields == other.shape.fields))
             && self.values == other.values
     }
@@ -1793,7 +1812,7 @@ fn python_equal(l: &Value, r: &Value, depth: usize) -> Result<bool, LangError> {
             if Arc::ptr_eq(&a.values, &b.values) {
                 return Ok(true);
             }
-            let same_kind = Arc::ptr_eq(&a.shape, &b.shape)
+            let same_kind = std::ptr::eq(a.shape, b.shape)
                 || (a.shape.name == b.shape.name && a.shape.fields == b.shape.fields);
             if !same_kind {
                 return Ok(false);

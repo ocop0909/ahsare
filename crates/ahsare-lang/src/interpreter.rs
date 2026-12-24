@@ -1529,9 +1529,10 @@ impl AhsareInterpreter {
         w.ovr = self.ovr.clone();
         w.script = self.script.clone();
         w.secrets_seen = self.secrets_seen;
-        w.jit_tick = self.jit_tick;
-        w.jit_calls = self.jit_calls;
-        w.jit_heat = self.jit_heat;
+        // Machine code made before runs on the threads; none is asked for there (`heated`).
+        w.jit_tick = usize::MAX;
+        w.jit_calls = usize::MAX;
+        w.jit_heat = 0;
         w
     }
 
@@ -1823,6 +1824,9 @@ impl AhsareInterpreter {
         };
         let workers: Vec<AhsareInterpreter> = (1..threads).map(|_| self.par_worker()).collect();
         IN_PARALLEL.with(|c| c.set(true));
+        // This thread works beside them as they do: it asks for no machine code meanwhile.
+        let asks = (self.jit_tick, self.jit_calls, self.jit_heat);
+        (self.jit_tick, self.jit_calls, self.jit_heat) = (usize::MAX, usize::MAX, 0);
         std::thread::scope(|scope| {
             for mut w in workers {
                 let work = &work;
@@ -1843,6 +1847,7 @@ impl AhsareInterpreter {
             }
             work(self, stack);
         });
+        (self.jit_tick, self.jit_calls, self.jit_heat) = asks;
         IN_PARALLEL.with(|c| c.set(false));
         let results = results.into_inner().unwrap_or_default();
         for (b, done) in results.into_iter().enumerate() {
