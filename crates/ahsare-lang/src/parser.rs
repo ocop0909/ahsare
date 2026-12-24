@@ -82,6 +82,58 @@ fn put_parts(e: &mut Expr, parts: &[(String, Expr)]) {
 
 /// How the hidden name of a [`Given::When`] starts.
 const WHEN: &str = "__when_";
+/// `for p in ps where p.age > 3`, `by p.age`: the condition or key names the element as the
+/// loop does and not as `it` (docs/DESIGN_V115.md).
+#[inline(never)]
+fn say_it_by_name(iter: &mut Expr, name: &str) {
+    let mut at = iter;
+    loop {
+        // `by` is a call that takes `[[key, it] for it in list]`.
+        let comp = match at {
+            Expr::Call { name: f, args, .. } if f == stdlib::BY_FN && args.len() == 1 => {
+                &mut args[0]
+            }
+            other => other,
+        };
+        let Expr::ListComp {
+            item,
+            vars,
+            iter,
+            cond,
+            ..
+        } = comp
+        else {
+            return;
+        };
+        if vars.len() != 1 || vars[0] != IT || name == IT {
+            return;
+        }
+        let said = match (&mut **item, cond) {
+            (_, Some(cond)) => &mut **cond,
+            (Expr::ListLit(pair, _), None) if pair.len() == 2 => &mut pair[0],
+            _ => return,
+        };
+        let (mut named, mut it) = (false, false);
+        crate::desugar::walk_expr(said, &mut |e| {
+            if let Expr::Var(n, _) = e {
+                named |= n == name;
+                it |= n == IT;
+            }
+        });
+        if named && !it {
+            vars[0] = name.to_string();
+            crate::desugar::walk_expr(item, &mut |e| {
+                if let Expr::Var(n, _) = e {
+                    if n == IT {
+                        *n = name.to_string();
+                    }
+                }
+            });
+        }
+        at = iter;
+    }
+}
+
 /// How the two errors about a case list start: that block was meant as one.
 const CASES_END: &str = "A case list must end with";
 const CASES_IF: &str = "Only the last line of a case list";
@@ -1255,6 +1307,8 @@ impl<'a> Parser<'a> {
             self.advance();
             let value_line = self.line();
             let (mut body, value) = self.parse_fn_value()?;
+            // A method with statements may change its record, as one written with `:`.
+            self.last_fn_value = body.is_empty();
             body.push(Stmt::Return {
                 value: Some(value),
                 line: value_line,
@@ -1539,12 +1593,12 @@ impl<'a> Parser<'a> {
             stmts.extend(self.parse_stmt_line()?);
             self.skip_newlines();
             if matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
-                return Err(LangError::ParseError {
-                    line: self.line(),
-                    msg: "The block after `=` must end with the value the function gives: \
-                          write it as the last line, or write `:` for `=` and use `return`"
-                        .into(),
-                });
+                // No value at the end: the function is there for what it does.
+                let line = self.line();
+                if matches!(self.peek_kind(), TokenKind::Dedent) {
+                    self.advance();
+                }
+                return Ok((stmts, Expr::UnitLit(line)));
             }
         }
     }
@@ -1887,7 +1941,7 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Keyword::For) => {
                 self.advance();
                 // `for i, (a, b) in ..`, `for first, *rest in ..`.
-                if self.python && self.at_loop_pattern() {
+                if self.at_loop_pattern() {
                     return self.parse_for_pattern(line);
                 }
                 // `for xs:` without `name in` binds each element to `it`.
@@ -1896,7 +1950,10 @@ impl<'a> Parser<'a> {
                 } else {
                     vec![IT.to_string()]
                 };
-                let iter = self.parse_expr()?;
+                let mut iter = self.parse_expr()?;
+                if let [name] = names.as_slice() {
+                    say_it_by_name(&mut iter, name);
+                }
                 self.expect_kind(&TokenKind::Colon, ":")?;
                 let mut body = self.parse_loop_body()?;
                 if names.len() == 1 {
@@ -3539,6 +3596,13 @@ impl<'a> Parser<'a> {
     fn at_loop_pattern(&self) -> bool {
         let mut nested = false;
         for i in 0..64 {
+            // `for (xs where it in ys):` starts with a value.
+            if !self.python
+                && matches!(self.peek_n(i), TokenKind::Ident(_))
+                && matches!(self.peek_n(i + 1), TokenKind::Ident(s) if s != "in")
+            {
+                return false;
+            }
             match self.peek_n(i) {
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::Star => nested = true,
                 TokenKind::Ident(s) if s == "in" => return nested,
@@ -5032,12 +5096,15 @@ impl<'a> Parser<'a> {
         loop {
             self.advance();
             let mut pattern = None;
-            let vars = if self.python && self.at_loop_pattern() {
+            let vars = if self.at_loop_pattern() {
                 vec![self.comp_pattern(&mut pattern)?]
             } else {
                 self.parse_loop_names()?
             };
             let mut iter = self.parse_expr_no_cond()?;
+            if let [name] = vars.as_slice() {
+                say_it_by_name(&mut iter, name);
+            }
             if vars.len() > 1 {
                 // As in a `for` statement, two names over a map are its keys and values.
                 iter = Expr::Call {
@@ -5060,7 +5127,7 @@ impl<'a> Parser<'a> {
                     },
                 }));
             }
-            if self.python {
+            if self.python || pattern.is_some() {
                 self.comp_parts(pattern, &mut parts, cond.as_deref_mut(), &mut iter, line);
             }
             clauses.push((vars, iter, cond));

@@ -91,11 +91,62 @@ fn a_block_after_the_equals_sign_may_hold_statements() {
     assert_eq!(lines(BLOCKS), ["XIV IX big small A F 0 5"]);
 }
 
+const DOES: &str = "model Shop(items, n):
+    add(x) =
+        items.push(x)
+        n += 1
+    take() =
+        n -= 1
+        items.pop()
+s = Shop([], 0)
+s.add(4)
+s.add(5)
+x = s.take()
+print(s.items, s.n, x)
+pts = {}
+add(t, f, a) =
+    pts[t] = (pts[t] else 0) + (3 if f > a else 0)
+add(\"x\", 2, 1)
+add(\"x\", 3, 1)
+print(pts)
+";
+
 #[test]
-fn a_block_after_the_equals_sign_without_a_value_says_so() {
-    let run = crate::run_source("f(n) =\n    a = n\nf(1)\n");
-    let said = format!("{:?}", run.error);
-    assert!(said.contains("must end with the value"), "{said}");
+fn a_block_after_the_equals_sign_may_be_there_for_what_it_does() {
+    assert_eq!(lines(DOES), ["[4] 1 5", "{\"x\": 6}"]);
+}
+
+const PLAIN: &str = "model E(name, hours)
+rows = [(\"Ada\", 45), (\"Bo\", 38), (\"Cy\", 50)]
+staff = [E(*r) for r in rows]
+print(\", \".join(e.name for e in staff where e.hours > 40), [e.name for e in staff by -e.hours])
+for e in staff where e.hours > 40: e.hours = 40
+print(staff.hours, [x for x in [1, 5, 3] where it > 2])
+for i, (a, b) in enumerate(rows): print(i, a, b)
+print([a + str(i) for i, (a, b) in enumerate(rows)])
+print(\" a b \".strip, \"Ab\".isalpha, \"7\".isdigit, \"é\".isascii(), \"e\".isascii)
+print(dict(zip([\"a\"], [1])))
+";
+
+#[test]
+fn spellings_a_model_writes_first_run() {
+    assert_eq!(
+        lines(PLAIN),
+        [
+            "Ada, Cy [\"Cy\", \"Ada\", \"Bo\"]",
+            "[40, 38, 40] [5, 3]",
+            "0 Ada 45",
+            "1 Bo 38",
+            "2 Cy 50",
+            "[\"Ada0\", \"Bo1\", \"Cy2\"]",
+            "a b true true false true",
+            "{\"a\": 1}",
+        ]
+    );
+}
+
+#[test]
+fn a_case_list_without_a_default_says_so() {
     let run = crate::run_source("f(n) =\n    \"a\" if n > 1\nf(1)\n");
     let said = format!("{:?}", run.error);
     assert!(said.contains("default line"), "{said}");
@@ -126,7 +177,7 @@ fn secret_is_a_name_unless_it_is_called() {
 #[test]
 fn built_programs_do_the_same() {
     if native_toolchain_ready() {
-        for src in [LOOPS, BLOCKS, TEXTS] {
+        for src in [LOOPS, BLOCKS, TEXTS, DOES, PLAIN] {
             assert_same_run(src);
         }
     }
@@ -165,5 +216,5 @@ fn the_page_of_short_forms_runs() {
         ]
     );
     // The page is short, or it saves nothing.
-    assert!(page.len() < 2600, "{} bytes", page.len());
+    assert!(page.len() < 2800, "{} bytes", page.len());
 }

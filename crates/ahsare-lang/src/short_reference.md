@@ -1,4 +1,6 @@
-# Ahsare: Python with fewer marks. Write the short form.
+# Ahsare runs Python as you know it, and has shorter forms
+
+Write the program as you would in Python, straight away. Python's spellings all run, so there is nothing to check: use a form below where it comes to mind, Python otherwise. An error names its fix.
 
 ```ahsare
 "{1 + 1} and {3.14159:.2f}"          # a line that is only a value prints it; "{x}" needs no f

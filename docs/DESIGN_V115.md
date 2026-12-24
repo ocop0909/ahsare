@@ -27,6 +27,10 @@ Two of the three were faults of the language, the third a trap in it. They are m
 - **A block after `=` may hold statements** before its value or case list.
 - **`split(sep, n)` and `replace(a, b, n)`** in an `.ahs` file. The helpers were there only for
   Python's rules, and the program stopped with `unknown symbol __py_split`.
+- **A block after `=` without a value at its end** gives nothing: it is there for what it does.
+- **What a model writes first runs**: `e for e in staff where e.hours > 40` and `for e in staff by
+  -e.hours` (the loop's name for `it`), `for i, (a, b) in enumerate(rows)`, `Item(*row)`,
+  `line.strip` and the other checks of a text without `()`, `c.isascii()`.
 - **`secret` is a name** unless a bracket follows: `secret = encrypt(..)` was an error.
 - **`ahsare guide --short`** prints the page. A test runs its every line.
 
