@@ -3,6 +3,7 @@
 > **Türkçe özet:** Başka bir fonksiyonun içinde yazılıp dışarı verilen ve bir değer tutan fonksiyonlar (kapanışlar) artık dağıtıcıdan geçmeden doğrudan çağrılıyor.
 > - Böyle 500.000 çağrı 102 ms'den 59 ms'ye indi (Python 49). Yorumlayıcıda da makine kodunda da.
 > - Sözlüğe yeni anahtar eklemek daha az iş: dict_comp 86 ms'den 80 ms'ye indi (Python 73).
+> - `try` içinde sık yakalanan hatalar daha ucuz: hatanın türünü bulan yardımcılar artık makine koduna çevrilmeye çalışılmıyor. Her onuncu turda hata yakalayan döngü 64 ms'den 52 ms'ye indi (Python 36).
 > - 600 rastgele kapanış programı ve 900 sınıf programı eski sürümle aynı çıktıyı ve hata raporlarını veriyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
@@ -36,6 +37,11 @@ skipped the dispatcher only for plain functions named by text.
   when there are any, and the test that keeps a map's keys in order compares keys of 8 to 32
   bytes 8 bytes at a time instead of through `memcmp`.
 
+- **Error helpers stay instructions.** The library's helpers that name an error a `try` took
+  (`__py_kind`, `__py_known`, `__py_parent`, `__py_no_name`) read texts only. Machine code
+  for them guessed numbers, missed on the first text and was made again, six times per
+  helper, each compilation about 1.7 ms. They are never compiled now.
+
 ## Numbers
 
 Release build, cloud machine, median of 15 runs, ms (`bench/pyspeed`, times in
@@ -46,9 +52,11 @@ Release build, cloud machine, median of 15 runs, ms (`bench/pyspeed`, times in
 | `closures.py` | 101.7 | 58.8 | 48.9 |
 | `dict_comp.py` | 85.7 | 80.0 | 73.2 |
 | `funcval.py` | 54.2 | 54.7 | 74.5 |
+| `try_loop.py` | 63.5 | 51.9 | 36.2 |
 
 All 382 bench programs, fastest of 3 each: 6537 ms before, 6427 ms after; none moved by more
-than 8%.
+than 8%. With the error helpers left to the instruction list, 383 programs: 6450 ms before,
+6447 ms after, none moved by more than 8%.
 
 ## Checked
 

@@ -77,6 +77,11 @@
       "before": 101.7,
       "after": 58.8,
       "python": 48.9
+    },
+    "try_loop": {
+      "before": 63.5,
+      "after": 51.9,
+      "python": 36.2
     }
   }
 }

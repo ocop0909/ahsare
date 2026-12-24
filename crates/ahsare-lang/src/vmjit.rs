@@ -937,6 +937,17 @@ mod on {
         pc: usize,
     ) -> *mut Native {
         let cell = &vc.jit;
+        // The library's helpers that name an error a `try` took read texts only: machine
+        // code for them guesses numbers, misses, and is made again until its tries are
+        // over, which costs more than the helpers themselves.
+        if vc.unit > 0
+            && code.fns.get(vc.unit as usize - 1).is_some_and(|fc| {
+                matches!(&*fc.name, "__py_kind" | "__py_known" | "__py_parent" | "__py_no_name")
+            })
+        {
+            cell.state.store(NEVER, Ordering::Relaxed);
+            return std::ptr::null_mut();
+        }
         let Ok(mut arena) = code.jit.0.lock() else {
             return std::ptr::null_mut();
         };
