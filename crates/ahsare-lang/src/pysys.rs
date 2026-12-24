@@ -101,6 +101,80 @@ fn flag(args: &[Value], i: usize) -> bool {
     matches!(at(args, i), Value::Bool(true))
 }
 
+/// Every order of `r` of the items of `pool`, as tuples, in the order Python gives them:
+/// a row of positions and a count per place, one swap or one turn of a tail per order.
+fn permutations(pool: &[Value], r: usize) -> Result<Vec<Value>, LangError> {
+    let n = pool.len();
+    if r > n {
+        return Ok(Vec::new());
+    }
+    let tuple = |at: &[usize]| {
+        Value::List(
+            crate::value::List::new(at[..r].iter().map(|&i| pool[i].clone()).collect())
+                .into_tuple(true),
+        )
+    };
+    let mut at: Vec<usize> = (0..n).collect();
+    let mut cycles: Vec<usize> = (0..r).map(|i| n - i).collect();
+    let mut out = vec![tuple(&at)];
+    if n == 0 {
+        return Ok(out);
+    }
+    'next: loop {
+        for i in (0..r).rev() {
+            cycles[i] -= 1;
+            if cycles[i] == 0 {
+                at[i..].rotate_left(1);
+                cycles[i] = n - i;
+            } else {
+                let j = n - cycles[i];
+                at.swap(i, j);
+                if out.len() >= crate::stdlib::MAX_BUILT_LEN {
+                    return Err(err(format!(
+                        "List would exceed {} elements",
+                        crate::stdlib::MAX_BUILT_LEN
+                    )));
+                }
+                out.push(tuple(&at));
+                continue 'next;
+            }
+        }
+        return Ok(out);
+    }
+}
+
+/// Every choice of `r` of the items of `pool`, as tuples, in the order Python gives them.
+fn combinations(pool: &[Value], r: usize) -> Result<Vec<Value>, LangError> {
+    let n = pool.len();
+    if r > n {
+        return Ok(Vec::new());
+    }
+    let tuple = |at: &[usize]| {
+        Value::List(
+            crate::value::List::new(at.iter().map(|&i| pool[i].clone()).collect())
+                .into_tuple(true),
+        )
+    };
+    let mut at: Vec<usize> = (0..r).collect();
+    let mut out = vec![tuple(&at)];
+    loop {
+        let Some(i) = (0..r).rev().find(|&i| at[i] != i + n - r) else {
+            return Ok(out);
+        };
+        at[i] += 1;
+        for j in i + 1..r {
+            at[j] = at[j - 1] + 1;
+        }
+        if out.len() >= crate::stdlib::MAX_BUILT_LEN {
+            return Err(err(format!(
+                "List would exceed {} elements",
+                crate::stdlib::MAX_BUILT_LEN
+            )));
+        }
+        out.push(tuple(&at));
+    }
+}
+
 fn items(v: &Value) -> Vec<Value> {
     match v {
         Value::List(xs) => xs.to_vec(),
@@ -498,6 +572,28 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             }
         })),
         "holds_record" => Ok(Value::Bool(holds_record(at(args, 0)))),
+        // `itertools.permutations(pool, r)`: every order of `r` items, in Python's order.
+        "perm" => {
+            let pool = items(at(args, 0));
+            let n = pool.len();
+            let r = match at(args, 1) {
+                Value::Unit => n as i64,
+                _ => int(args, 1, "permutations")?,
+            };
+            if r < 0 {
+                return Err(err("ValueError: r must be non-negative"));
+            }
+            Ok(Value::list(permutations(&pool, r as usize)?))
+        }
+        // `itertools.combinations(pool, r)`: every choice of `r` items, in Python's order.
+        "comb" => {
+            let pool = items(at(args, 0));
+            let r = int(args, 1, "combinations")?;
+            if r < 0 {
+                return Err(err("ValueError: r must be non-negative"));
+            }
+            Ok(Value::list(combinations(&pool, r as usize)?))
+        }
         "copy" => Ok(duplicate(at(args, 0))),
         "deepcopy" => Ok(duplicate_deep(at(args, 0), &mut Default::default())),
         "asdict" => as_dict(at(args, 0)),

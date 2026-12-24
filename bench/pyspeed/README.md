@@ -63,3 +63,13 @@ Two programs (docs/DESIGN_V114.md), with their times in `dictmake.json`:
 | :--- | :--- |
 | `letters.py` | the letters of a 880,000-character text counted with `ch.isalpha()` and `cnt.get(ch, 0) + 1` |
 | `int_keys.py` | a `defaultdict(list)` of 1,000 whole-number keys, then a memo read with `k in memo` |
+
+## Permutations and combinations made by the library
+
+`perms.py` (above) and `combs.py` (docs/DESIGN_V115.md): `itertools.permutations` and
+`itertools.combinations` are made by the library itself. `perms`' "before" in `dictmake.json`
+is from before DESIGN_V113.
+
+| Program | What it does |
+| :--- | :--- |
+| `combs.py` | the 42,504 choices of `itertools.combinations(range(24), 5)`, each tested |

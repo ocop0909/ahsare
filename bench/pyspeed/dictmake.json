@@ -40,8 +40,8 @@
     },
     "perms": {
       "before": 90.6,
-      "after": 27.6,
-      "python": 13.3
+      "after": 12.0,
+      "python": 13.2
     },
     "tuple_sort": {
       "before": 102.9,
@@ -67,6 +67,11 @@
       "before": 113.6,
       "after": 88.4,
       "python": 82.4
+    },
+    "combs": {
+      "before": 21.0,
+      "after": 9.9,
+      "python": 13.7
     }
   }
 }

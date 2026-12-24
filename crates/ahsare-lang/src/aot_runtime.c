@@ -4216,6 +4216,94 @@ static AV ahs_py_rnd_sample(AV xs, AV kv) {
     return out;
 }
 
+/* One order of `itertools.permutations`: the first `r` items the positions `at` name. */
+static AV ahs_perm_tuple(AList *pool, const size_t *at, size_t r) {
+    AV t = ahs_list_new(r);
+    size_t i;
+    for (i = 0; i < r; i++) t.u.l->items[i] = ahs_retain(pool->items[at[i]]);
+    t.u.l->len = r;
+    t.u.l->tuple = 1;
+    return t;
+}
+
+/* `itertools.permutations(pool, r)`: every order of `r` items, in Python's order (`perm` in
+   pysys.rs). */
+static AV ahs_py_perm(AV poolv, AV rv) {
+    AList *pool;
+    size_t n, r, i, *at, *cycles;
+    int64_t want;
+    AV out;
+    if (poolv.tag != AT_LIST) return ahs_list_new(0);
+    pool = poolv.u.l;
+    n = pool->len;
+    want = rv.tag == AT_UNIT ? (int64_t)n : ahs_rnd_int(rv, "permutations");
+    if (want < 0) ahs_fail("ValueError: r must be non-negative");
+    out = ahs_list_new(0);
+    if ((uint64_t)want > (uint64_t)n) return out;
+    r = (size_t)want;
+    at = (size_t *)ahs_alloc(sizeof(size_t) * (n ? n : 1));
+    cycles = (size_t *)ahs_alloc(sizeof(size_t) * (r ? r : 1));
+    for (i = 0; i < n; i++) at[i] = i;
+    for (i = 0; i < r; i++) cycles[i] = n - i;
+    ahs_list_push_move(out, ahs_perm_tuple(pool, at, r));
+    while (n > 0) {
+        size_t k = r;
+        int more = 0;
+        while (k > 0) {
+            i = k - 1;
+            cycles[i] -= 1;
+            if (cycles[i] == 0) {
+                size_t first = at[i], j;
+                for (j = i; j + 1 < n; j++) at[j] = at[j + 1];
+                at[n - 1] = first;
+                cycles[i] = n - i;
+                k--;
+            } else {
+                size_t j = n - cycles[i], t = at[i];
+                at[i] = at[j];
+                at[j] = t;
+                ahs_list_push_move(out, ahs_perm_tuple(pool, at, r));
+                more = 1;
+                break;
+            }
+        }
+        if (!more) break;
+    }
+    free(at);
+    free(cycles);
+    return out;
+}
+
+/* `itertools.combinations(pool, r)`: every choice of `r` items, in Python's order (`comb`
+   in pysys.rs). */
+static AV ahs_py_comb(AV poolv, AV rv) {
+    AList *pool;
+    size_t n, r, i, j, *at;
+    int64_t want = ahs_rnd_int(rv, "combinations");
+    AV out;
+    if (want < 0) ahs_fail("ValueError: r must be non-negative");
+    out = ahs_list_new(0);
+    if (poolv.tag != AT_LIST) return out;
+    pool = poolv.u.l;
+    n = pool->len;
+    if ((uint64_t)want > (uint64_t)n) return out;
+    r = (size_t)want;
+    at = (size_t *)ahs_alloc(sizeof(size_t) * (r ? r : 1));
+    for (i = 0; i < r; i++) at[i] = i;
+    ahs_list_push_move(out, ahs_perm_tuple(pool, at, r));
+    for (;;) {
+        size_t k = r;
+        while (k > 0 && at[k - 1] == k - 1 + n - r) k--;
+        if (k == 0) break;
+        i = k - 1;
+        at[i] += 1;
+        for (j = i + 1; j < r; j++) at[j] = at[j - 1] + 1;
+        ahs_list_push_move(out, ahs_perm_tuple(pool, at, r));
+    }
+    free(at);
+    return out;
+}
+
 /* The operations of Python's library that work on values alone (`LIB_FN` in pysys.rs) and
    are built in; 1 with the answer in `*out`. */
 static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
@@ -4238,6 +4326,14 @@ static int ahs_py_lib_more(const AStr *op, AList *args, AV *out) {
     }
     if (ahs_op_is(op, "copy")) {
         *out = ahs_py_copy(a0);
+        return 1;
+    }
+    if (ahs_op_is(op, "perm")) {
+        *out = ahs_py_perm(a0, a1);
+        return 1;
+    }
+    if (ahs_op_is(op, "comb")) {
+        *out = ahs_py_comb(a0, a1);
         return 1;
     }
     if (ahs_op_is(op, "deepcopy")) {
