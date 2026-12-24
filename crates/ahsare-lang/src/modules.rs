@@ -823,6 +823,11 @@ pub fn bundle_from(
                 ));
             }
         }
+        // A program of one file is read again, as it is, by the run that follows: it takes
+        // this reading instead.
+        if f.is_entry && files.len() == 1 && text.ends_with('\n') {
+            crate::parser::keep_read(&text, program);
+        }
         rewritten.push(text);
     }
 

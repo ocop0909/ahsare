@@ -263,6 +263,11 @@ pub fn proof_race_allowed(source: &str) -> bool {
     if crate::fault::caught_reported() {
         return false;
     }
+    // A mark comes from a contract or loop line, and such a line starts with its word: a text
+    // without one has none to prove (and is not read a second time, prelude and all).
+    if !crate::lexer::MARK_WORDS.iter().any(|w| source.contains(w)) {
+        return false;
+    }
     let Ok(mut program) = parse_marked(source) else {
         return false;
     };

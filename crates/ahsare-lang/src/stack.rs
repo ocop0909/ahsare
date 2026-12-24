@@ -93,3 +93,115 @@ pub fn run_with_profile_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
         None => (work.take().expect("the thread never started"))(),
     }
 }
+
+/// Stack the machine-code compiler may need below its caller. Cranelift's optimiser recurses,
+/// and an unoptimised build of it keeps frames of more than 100 KiB: five nested rewrites of
+/// one comparison took 560 KiB on x86-64, more on other processors.
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+const COMPILE_ROOM: usize = if cfg!(debug_assertions) {
+    16 * 1024 * 1024
+} else {
+    2 * 1024 * 1024
+};
+
+/// Runs `work` (a call into Cranelift) where it has [`COMPILE_ROOM`] of stack: here when the
+/// current thread has that much left, otherwise on a thread of its own. A host's 2 MiB thread
+/// is not enough for a debug build of the compiler, and its frames are large enough to step
+/// over a guard page, so running out showed as a crash rather than a stack overflow report.
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+fn with_compile_room<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    if here().saturating_sub(floor()) >= COMPILE_ROOM {
+        return work();
+    }
+    let mut work = Some(work);
+    let done = std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("ahsare-compile".into())
+            .stack_size(COMPILE_ROOM + RESERVE_BYTES)
+            .spawn_scoped(scope, || (work.take().expect("work runs once"))());
+        match handle {
+            Ok(h) => match h.join() {
+                Ok(value) => Some(value),
+                Err(panic) => std::panic::resume_unwind(panic),
+            },
+            Err(_) => None,
+        }
+    });
+    match done {
+        Some(value) => value,
+        None => (work.take().expect("the thread never started"))(),
+    }
+}
+
+/// `module.define_function(id, cctx)`, with Cranelift's own work done where it has
+/// [`COMPILE_ROOM`] and the code placed in memory by the calling thread. The memory must come
+/// from here: a thread of its own allocates from a pool of its own, which can lie more than
+/// 2 GiB from the module's other code, past the reach of a call between them.
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub(crate) fn define_in_room(
+    module: &mut cranelift_jit::JITModule,
+    id: cranelift_module::FuncId,
+    cctx: &mut cranelift_codegen::Context,
+) -> Result<(), String> {
+    use cranelift_module::Module as _;
+    let isa = module.isa();
+    with_compile_room(|| {
+        let mut plane = cranelift_codegen::control::ControlPlane::default();
+        cctx.compile(isa, &mut plane)
+            .map(|_| ())
+            .map_err(|e| format!("Compilation error: {}", e.inner))
+    })?;
+    let code = cctx.compiled_code().ok_or("no code was made")?;
+    module
+        .define_function_bytes(
+            id,
+            &cctx.func,
+            u64::from(code.buffer.alignment),
+            code.code_buffer(),
+            code.buffer.relocs(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
+mod compile_room_tests {
+    /// Uses about `depth` × 64 KiB of stack, as an unoptimised optimiser pass does.
+    #[inline(never)]
+    fn deep(depth: usize) -> usize {
+        let block = std::hint::black_box([depth as u8; 64 * 1024]);
+        if depth == 0 {
+            block[0] as usize
+        } else {
+            deep(depth - 1) + std::hint::black_box(block[1]) as usize
+        }
+    }
+
+    #[test]
+    fn work_that_needs_more_than_a_small_thread_has_runs_where_it_fits() {
+        // 1.5 MiB of work on a 512 KiB thread: it would overflow where it was asked.
+        let got = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| super::with_compile_room(|| deep(24)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(got, 24 * 25 / 2);
+    }
+
+    #[test]
+    fn a_thread_with_room_does_the_work_itself() {
+        let caller = std::thread::current().id();
+        let got = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                super::declare_stack(64 << 20);
+                super::with_compile_room(|| std::thread::current().id()) != caller
+                    && super::with_compile_room(|| std::thread::current().id())
+                        == std::thread::current().id()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(got);
+    }
+}

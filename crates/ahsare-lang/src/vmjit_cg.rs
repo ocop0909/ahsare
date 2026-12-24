@@ -888,9 +888,9 @@ pub(crate) fn compile(
         return None;
     }
     let id = jit.declare_anonymous_function(&sig).ok()?;
-    if let Err(err) = jit.define_function(id, &mut module.cctx) {
+    if let Err(err) = crate::stack::define_in_room(jit, id, &mut module.cctx) {
         if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
-            eprintln!("ahsare jit: {err:?}");
+            eprintln!("ahsare jit: {err}");
         }
         jit.clear_context(&mut module.cctx);
         return None;

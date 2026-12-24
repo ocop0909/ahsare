@@ -2000,8 +2000,7 @@ impl Compiled<'_> {
             Body::User(i) => gen.stmts(&prog.functions[i].body, true)?,
         }
         gen.finish(mf);
-        self.module
-            .define_function(id, cctx)
+        crate::stack::define_in_room(&mut self.module, id, cctx)
             .map_err(|e| Unsup(format!("code generation failed: {e}")))?;
         let len = cctx.compiled_code().map_or(0, |c| c.code_buffer().len());
         self.sizes.push((id, len));

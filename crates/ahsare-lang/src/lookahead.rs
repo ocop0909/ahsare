@@ -72,7 +72,7 @@ pub fn set_tool_lookahead(host: Option<ToolAheadHost>) {
     HOST.with(|h| *h.borrow_mut() = host);
 }
 
-fn wanted() -> bool {
+pub(crate) fn wanted() -> bool {
     !OFF.with(Cell::get) && HOST.with(|h| h.borrow().is_some())
 }
 
