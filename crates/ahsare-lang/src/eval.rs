@@ -150,6 +150,15 @@ pub(crate) fn op_to(slot: &mut Value, op: BinOp, rhs: Value) -> Result<(), LangE
     Ok(())
 }
 
+/// What an index error calls a list: Python says "list assignment index" for `xs[i] = v`.
+fn list_label(stored: bool) -> &'static str {
+    if stored && crate::dict::python_rules_running() {
+        "List assignment"
+    } else {
+        "List"
+    }
+}
+
 /// The place `steps` lead to from `curr`. A collection another value still shares is copied
 /// on the way, so the change stays with this holder.
 pub(crate) fn walk_place<'v>(
@@ -163,7 +172,11 @@ pub(crate) fn walk_place<'v>(
             PlaceStep::Index(idx_val) => match curr {
                 Value::List(items) => {
                     let i = extract_list_index(idx_val)?;
-                    let pos = stdlib::resolve_index(i, items.len(), "List")?;
+                    let pos = stdlib::resolve_index(
+                        i,
+                        items.len(),
+                        list_label(is_last && insert_last_map_key),
+                    )?;
                     curr = &mut items.values_mut()[pos];
                 }
                 Value::Map(map) => {
@@ -296,7 +309,7 @@ where
     if let Value::List(items) = parent {
         if items.is_plain() {
             let i = extract_list_index(idx_val)?;
-            let pos = stdlib::resolve_index(i, items.len(), "List")?;
+            let pos = stdlib::resolve_index(i, items.len(), list_label(insert_last_map_key))?;
             let mut item = items.get(pos).unwrap_or(Value::Unit);
             let res = f(&mut item);
             items.items_mut().set(pos, item);

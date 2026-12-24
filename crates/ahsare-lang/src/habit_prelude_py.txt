@@ -260,6 +260,32 @@ fn __py_index(xs, v):
         raise "ValueError: " + __py_repr(v) + " is not in " + __py_what(xs)
     return i
 
+fn __py_index_from(xs, v, start, end):
+    if type(xs) == "String":
+        i = __py_find_from(xs, v, start, end)
+        if i < 0:
+            raise "ValueError: substring not found"
+        return i
+    n = len(xs)
+    a = start
+    if a < 0:
+        a = a + n
+        if a < 0:
+            a = 0
+    b = n
+    if type(end) != "Unit":
+        b = end
+        if b < 0:
+            b = b + n
+        if b > n:
+            b = n
+    i = a
+    while i < b:
+        if xs[i] == v:
+            return i
+        i += 1
+    raise "ValueError: " + __py_repr(v) + " is not in " + __py_what(xs)
+
 fn __py_rindex(s, v):
     i = __py_rfind(s, v)
     if i < 0:
@@ -339,7 +365,7 @@ fn __py_translate(s, table):
 fn __py_popitem(m):
     keys = m.keys
     if len(keys) == 0:
-        raise "KeyError: 'popitem(): dictionary is empty'"
+        raise "KeyError: popitem(): dictionary is empty"
     k = keys[len(keys) - 1]
     v = m[k]
     m.remove(k)
@@ -526,6 +552,16 @@ fn __py_rangeshown(a, b, s):
     if s == 1:
         return text + ")"
     return text + ", " + __py_str(s) + ")"
+
+fn __py_del(c, k):
+    if type(c) == "Map":
+        c.remove(k)
+    else:
+        if type(k) == "Int":
+            n = len(c)
+            if k >= n or k < -n:
+                raise "IndexError: list assignment index out of range"
+        c.pop(k)
 
 fn __py_leave(code):
     if type(code) == "Unit":

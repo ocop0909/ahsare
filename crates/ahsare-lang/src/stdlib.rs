@@ -754,6 +754,16 @@ fn str_arg<'a>(what: &str, v: &'a Value) -> Result<&'a str, LangError> {
     }
 }
 
+/// Python's words for `xs.pop(i)` that has nothing at `i`.
+#[cold]
+fn python_pop_failed(len: usize) -> &'static str {
+    if len == 0 {
+        "IndexError: pop from empty list"
+    } else {
+        "IndexError: pop index out of range"
+    }
+}
+
 /// Resolves a possibly negative (Python-style, `-1` is the last element) index.
 pub(crate) fn resolve_index(i: i64, len: usize, what: &str) -> Result<usize, LangError> {
     let len_i = len as i64;
@@ -921,6 +931,8 @@ fn rank(v: &Value) -> Option<Rank> {
         Value::Int(_) | Value::Float(_) | Value::Big(_) => Some(Rank::Num),
         Value::Qty { dim, .. } => Some(Rank::Qty(format!("{dim:?}"))),
         Value::Str(_) => Some(Rank::Str),
+        // Python's `True` and `False` are the numbers 1 and 0: they sort among numbers.
+        Value::Bool(_) if crate::dict::python_rules_running() => Some(Rank::Num),
         Value::Bool(_) => Some(Rank::Bool),
         Value::List(_) => Some(Rank::List),
         Value::Model(_) if crate::value::is_decimal(v) => Some(Rank::Num),
@@ -958,6 +970,13 @@ fn total_order(a: &Value, b: &Value) -> Ordering {
             .unwrap_or_else(|| rank(a).cmp(&rank(b))),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        // Only met under Python's rules, where a Bool is a number.
+        (Value::Bool(x), Value::Int(_) | Value::Float(_)) => {
+            total_order(&Value::Int(i64::from(*x)), b)
+        }
+        (Value::Int(_) | Value::Float(_), Value::Bool(y)) => {
+            total_order(a, &Value::Int(i64::from(*y)))
+        }
         (
             Value::Qty {
                 raw: x, dim: dx, ..
@@ -2724,6 +2743,18 @@ pub(crate) fn mutate_list(
     if method == "remove" {
         return remove_from(slot, what, &args);
     }
+    // Python's `d.pop(key)` of a map the reader could not tell was one.
+    if let (Value::Map(map), "pop", [key]) = (&mut *slot, method, &args[..]) {
+        if crate::dict::python_rules_running() {
+            let key = crate::map_keys::key_of(key)?;
+            return crate::value::to_change(map).remove(&key).ok_or_else(|| {
+                err(format!(
+                    "Key {} not found in map",
+                    crate::map_keys::shown(&key)
+                ))
+            });
+        }
+    }
     let items = match slot {
         Value::List(items) => items.items_mut(),
         Value::Secret(_) => {
@@ -2760,14 +2791,22 @@ pub(crate) fn mutate_list(
                     type_name(&args[0])
                 )));
             };
+            if crate::dict::python_rules_running() && resolve_index(*i, items.len(), "").is_err()
+            {
+                return Err(err(python_pop_failed(items.len())));
+            }
             let pos = resolve_index(*i, items.len(), "List")?;
             Ok(items.remove(pos))
         }
         "pop" => {
             expect_arity(what, &args, 0)?;
-            items
-                .pop()
-                .ok_or_else(|| err("`.pop()` from an empty list"))
+            items.pop().ok_or_else(|| {
+                if crate::dict::python_rules_running() {
+                    err(python_pop_failed(0))
+                } else {
+                    err("`.pop()` from an empty list")
+                }
+            })
         }
         "insert" => {
             // `xs.insert(i, v)`: `v` goes before position `i`. Like a slice bound, `i` counts
