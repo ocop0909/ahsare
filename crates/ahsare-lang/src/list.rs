@@ -694,6 +694,21 @@ impl Builder {
     pub(crate) fn finish(self) -> List {
         List(block(self.items))
     }
+
+    /// The items of `more` after these.
+    pub(crate) fn append(&mut self, more: Builder) {
+        if more.items.len() == 0 {
+            return;
+        }
+        if self.items.len() == 0 {
+            self.items = more.items;
+            return;
+        }
+        match (&mut self.items, more.items) {
+            (Items::Any(v), Items::Any(o)) => v.extend(o),
+            (_, o) => self.items.extend_from(&o),
+        }
+    }
 }
 
 /// The items of a list, one after another, as whole values. Whole values are moved out
