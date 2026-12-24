@@ -1,7 +1,6 @@
 #!/bin/bash
 # Built programs with and without threads on macOS: one-thread cost of thread-local values,
 # and the gain of four threads. Experiment only (branch mac/par-probe).
-set -e
 REAL=$(xcrun -f clang)
 mkdir -p /tmp/fc /tmp/pc
 cat > /tmp/fc/clang <<EOS
@@ -17,7 +16,7 @@ sysctl -n hw.ncpu machdep.cpu.brand_string || true
 for f in bench/loops/*.ahs bench/loops/*.py bench/parallel/*.ahs bench/parallel/*.py; do
   b=$(basename $f); case $b in time.py|time_run.py|make_data.py) continue;; esac
   d=$(dirname $f | xargs basename)
-  PATH=/tmp/fc:$PATH $A build $f -o /tmp/pc/x >/dev/null 2>&1 || { echo "skip $f"; continue; }
+  if ! PATH=/tmp/fc:$PATH $A build $f -o /tmp/pc/x > /tmp/pc/err.txt 2>&1; then echo "skip $f"; head -5 /tmp/pc/err.txt; continue; fi
   cp /tmp/last_program.c /tmp/pc/$d-$b.c
   $REAL -std=c99 -O3 -Wall -Wextra /tmp/pc/$d-$b.c -o /tmp/pc/$d-$b.one -lm -pthread 2>/dev/null
   $REAL -std=c99 -O3 -Wall -Wextra -DAHS_PAR_APPLE /tmp/pc/$d-$b.c -o /tmp/pc/$d-$b.par -lm -pthread 2>/dev/null
