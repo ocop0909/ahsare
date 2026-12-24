@@ -1,72 +1,66 @@
-# Ahsare 0.4: functions that hold a value are called straight
+# Ahsare 0.4: machine code made on a second core
 
-> **Türkçe özet:** Başka bir fonksiyonun içinde yazılıp dışarı verilen ve bir değer tutan fonksiyonlar (kapanışlar) artık dağıtıcıdan geçmeden doğrudan çağrılıyor.
-> - Böyle 500.000 çağrı 102 ms'den 59 ms'ye indi (Python 49). Yorumlayıcıda da makine kodunda da.
-> - Sözlüğe yeni anahtar eklemek daha az iş: dict_comp 86 ms'den 80 ms'ye indi (Python 73).
-> - `try` içinde sık yakalanan hatalar daha ucuz: hatanın türünü bulan yardımcılar artık makine koduna çevrilmeye çalışılmıyor. Her onuncu turda hata yakalayan döngü 64 ms'den 52 ms'ye indi (Python 36).
-> - 600 rastgele kapanış programı ve 900 sınıf programı eski sürümle aynı çıktıyı ve hata raporlarını veriyor.
+> **Türkçe özet:** Yorumlayıcı, sık çalışan bir listenin makine kodunu artık kendisi derleyip
+> beklemiyor: liste ikinci bir çekirdekteki derleyici iş parçacığına veriliyor, program
+> aynı anda talimat listesiyle sürüyor, makine kodu hazır olunca onu devralıyor.
+> - Bench'teki 293 programın toplam süresi 8.936 ms'den 8.565 ms'ye indi (Python 84.600 ms).
+>   `wordcount` 59 → 49 ms, `textmap/joinsplit` 89 → 83, `textmap/slices` 53 → 48,
+>   `pyspeed/perms` 38 → 36.
+> - Çıktılar değişmedi; tek çekirdekli makinede, test eşiklerinde ve paralel kavrayışın
+>   iş parçacıklarında derleme eskisi gibi yerinde yapılıyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-A program read by Python's rules turns a function written inside another and given out into a
-value `["__py_n_f_2", k]`: the lifted function's name and the values it holds. A call `f(x)`
-through such a value goes to the dispatcher `__py_call1(f, x)` (habit_lift.rs), which asks
-`type(f)` twice, reads `f[0]`, compares it with each name and reads `f[1]`, then calls the
-function: two calls and about fifteen instructions per call. `Op::CallVal` (DESIGN_V66) had
-skipped the dispatcher only for plain functions named by text.
+A list that gets hot (DESIGN_V18) was compiled by the thread that runs the program: the
+program stopped for the compilation, 1 to 3 ms a list with Cranelift. In a program that
+runs for tens of milliseconds those stops are a large part of the time: `textmap/slices`
+spent 9.5 ms of its 51 ms in four compilations, `parallel/wc_loop` 12.8 ms in five. The
+same cost kept the thresholds high (4096 calls, about 8,000 loop passes; DESIGN_V46).
 
 ## What changed
 
-- **Arms for functions that hold one value.** `carry_arms` reads the dispatcher's
-  `if type(f) == "List":` branch for arms `if f[0] == "name": return name(f[1], a1, .., an)`.
-  `CallVal` keeps them beside the plain arms.
-- **The frame made ready.** For such an arm the arguments move up one place and the held value
-  goes before them (`CallVal::pick_ready`), and the function is called at `base + 1`. The
-  function value stays where it is until the call is over, as for plain arms, so the slow
-  paths and error reports that look at it find the same function. A frame with no room left
-  goes to the dispatcher.
-- **Machine code** asks `ahs_ready` to make the frame ready and calls the function as it calls
-  any other. When the call has to be handed to the instruction list (the function has no
-  machine code yet, or the stack is deep), `ahs_unready` first puts the arguments back, so
-  that the instruction is run once, as written. A first try that handed the instruction over
-  with the frame already made ready moved the arguments twice; random programs with machine
-  code at every first pass found it.
-- **Adding a key to a map** (`Dict::push_new_hashed`): the three cached walks are let go only
-  when there are any, and the test that keeps a map's keys in order compares keys of 8 to 32
-  bytes 8 bytes at a time instead of through `memcmp`.
+- **A compiling thread.** `vmjit.rs` starts one thread (`ahsare-jit`, 32 MiB of stack) on
+  the first list it compiles. When a list asks for machine code, the running thread does
+  what needs the running frame, under the module's lock: the checks of before, the count of
+  tries, and `Meta::root` (the kinds of the frame's places and the script's names). It
+  then marks the list `PENDING`, hands the compiling thread the list and an `Arc` of the
+  program, and goes on with the instruction at hand. The compiling thread takes the lock,
+  runs the code generator and gives the list its machine code (`cell.code`, `call0`,
+  `READY`) as before; a compilation that made nothing leaves the list as it did.
+- **While a list is pending** it runs as instructions; asking again costs one load. Any
+  other list that wants machine code while the compiling thread holds the module asks on a
+  later pass (`try_lock`), so the running thread never waits on a compilation. A wrong
+  guess (`missed`) still takes the lock: it is rare.
+- **Where it compiles in place, as before:** `AHSARE_JIT_BG=0`; one core; a test's or
+  `AHSARE_JIT_AT`'s thresholds (unless `AHSARE_JIT_BG=1`); a thread of a parallel
+  comprehension; a list of another program than the interpreter's own; a compiling thread
+  that could not be started.
+- The compiling thread sets the program's map order (`dict::set_insertion_order`), the one
+  thread-local value the code generator reads.
 
-- **Error helpers stay instructions.** The library's helpers that name an error a `try` took
-  (`__py_kind`, `__py_known`, `__py_parent`, `__py_no_name`) read texts only. Machine code
-  for them guessed numbers, missed on the first text and was made again, six times per
-  helper, each compilation about 1.7 ms. They are never compiled now.
+Machine code already starts and stops at any instruction (the hand-overs of DESIGN_V18), so
+when it takes over changes nothing a program prints.
 
-## Numbers
+## Measured
 
-Release build, cloud machine, median of 15 runs, ms (`bench/pyspeed`, times in
-`dictmake.json`):
-
-| program | before | after | Python 3.13 |
-|---|---|---|---|
-| `closures.py` | 101.7 | 58.8 | 48.9 |
-| `dict_comp.py` | 85.7 | 80.0 | 73.2 |
-| `funcval.py` | 54.2 | 54.7 | 74.5 |
-| `try_loop.py` | 63.5 | 51.9 | 36.2 |
-
-All 382 bench programs, fastest of 3 each: 6537 ms before, 6427 ms after; none moved by more
-than 8%. With the error helpers left to the instruction list, 383 programs: 6450 ms before,
-6447 ms after, none moved by more than 8%.
+Wall time, median of 3 runs on 4 cores, the whole bench survey (293 programs with a Python
+twin, bench/parallel included): 8,936 ms before, 8,565 ms after; Python 84,600 ms. Four
+programs stay behind Python as before (`pyspeed/perms` 36 vs 29 ms, `pyspeed/pairs`,
+`textmap/slices`, `parallel/wc_loop` within a few per cent). Interleaved, median of 11:
+`loops/wordcount` 59.1 → 48.9 ms, `textmap/joinsplit` 88.6 → 82.5, `textmap/slices`
+52.6 → 48.2, `pyspeed/perms` 38.4 → 36.2; the parallel programs and the number loops did not
+move. Lowering the thresholds now that a compilation costs the program nothing (1024, 256 and
+64 calls) gave nothing on the loop programs, the probes of DESIGN_V46 or the slow ones, so
+they stay.
 
 ## Checked
 
-- 600 random programs of functions holding a value (one or two arguments, numbers, texts,
-  lists, Bools and Floats held, errors inside them caught), beside plain functions, lambdas and
-  functions holding two values: the same output and error reports as before, also with
-  machine code at every first pass, and the same output as Python 3.13.
-- 900 random programs of classes, each also with machine code at every first pass and with
-  every comprehension on threads: the same as before.
-- 3,276 programs, also with machine code at every first pass: no crash. 1,400 random Python
-  programs: the same as before.
-- The library tests and three new ones in `v116_tests.rs` (the interpreter, machine code at
-  every first pass, built programs); two new tests of key order and key equality in `dict.rs`.
+`jitcmp.py` with `AHSARE_JIT_BG=1` (every compilation on the compiling thread, at the
+thresholds 1, 2, 7 and the usual ones): 3,708 edge programs, the examples, 400 plain and
+1,500 generated programs, no difference apart from the known byte counts of out-of-memory
+reports. A first version gave the thread a 256 MiB stack: under the comparer's 3 GiB address
+limit one generated program then ran out of memory; 32 MiB does not. The tests of
+`vmjit_tests.rs` run every program also with the lists compiled away, and
+`lists_compiled_on_another_thread_take_over` checks that machine code made there takes over.

@@ -140,6 +140,15 @@ fn clear_frame(stack: &mut [Value], nslots: usize) {
 }
 
 impl AhsareInterpreter {
+    /// The running program, for a thread that compiles its lists (`vmjit.rs`).
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn compiled(&self) -> &Arc<Compiled> {
+        &self.code
+    }
+
     /// The names an error on each source line shows (`fault.rs`).
     pub(crate) fn debug_table(&self) -> &Arc<[crate::fault::LineName]> {
         &self.code.debug
@@ -1496,6 +1505,15 @@ thread_local! {
     static IN_PARALLEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether this thread works out items of a parallel comprehension.
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) fn in_parallel() -> bool {
+    IN_PARALLEL.with(std::cell::Cell::get)
+}
+
 /// How many threads a parallel comprehension may use: `AHSARE_THREADS`, else the cores.
 fn par_threads() -> usize {
     if par_forced() {
@@ -1757,6 +1775,9 @@ impl AhsareInterpreter {
             let x = items.get(i).unwrap_or(Value::Unit);
             match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
                 Ok(Some(v)) => out.push(v),
+                // Worked out ahead of a loop, a pass whose condition does not hold keeps its
+                // place: the loop makes no call there.
+                Ok(None) if partial => out.push(Value::Unit),
                 Ok(None) => {}
                 // Worked out ahead of a loop: the loop makes this call itself.
                 Err(_) if partial => {
@@ -1803,6 +1824,7 @@ impl AhsareInterpreter {
                             let x = items.get(at).unwrap_or(Value::Unit);
                             match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
                                 Ok(Some(v)) => out.push(v),
+                                Ok(None) if partial => out.push(Value::Unit),
                                 Ok(None) => {}
                                 Err(_) if partial => {
                                     par_forget();
@@ -1870,6 +1892,7 @@ impl AhsareInterpreter {
                 for at in lo..hi {
                     match interp.par_one(own, fns, &rest(at), &own_caps, depth, stack) {
                         Ok(Some(v)) => done.items.push(v),
+                        Ok(None) if partial => done.items.push(Value::Unit),
                         Ok(None) => {}
                         Err(e) => {
                             done.failed = Some((at - lo, e));

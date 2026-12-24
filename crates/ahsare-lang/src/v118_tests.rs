@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V116.md: a call through a function value that holds one value (a
+//! Tests for docs/DESIGN_V118.md: a call through a function value that holds one value (a
 //! function written inside another and given out) goes straight to that function, in the
 //! interpreter and in machine code; every other value still goes to the dispatcher.
 

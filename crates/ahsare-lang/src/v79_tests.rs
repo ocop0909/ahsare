@@ -120,12 +120,7 @@ fn a_whole_number_program_with_parallel_work_takes_the_threaded_backend() {
     let program = crate::parser::parse(&tokens).unwrap();
     crate::checker::check_program(&program).unwrap();
     let backend = crate::aot::native_backend(&program, "t.ahs").unwrap();
-    let want = if cfg!(target_os = "macos") {
-        crate::aot::NativeBackend::Typed
-    } else {
-        crate::aot::NativeBackend::Runtime
-    };
-    assert_eq!(backend, want);
+    assert_eq!(backend, crate::aot::NativeBackend::Runtime);
     if native_toolchain_ready() {
         assert_same_run_env(src, EAGER);
     }
