@@ -953,24 +953,7 @@ def __pl_itertools_chain_from_iterable(parts):
     return out
 
 def __pl_itertools_combinations(iterable, r):
-    pool = list(iterable)
-    n = len(pool)
-    out = []
-    if r > n:
-        return out
-    at = [i for i in range(r)]
-    while True:
-        out.append(tuple([pool[i] for i in at]))
-        i = r - 1
-        while i >= 0 and at[i] == i + n - r:
-            i -= 1
-        if i < 0:
-            return out
-        at[i] += 1
-        j = i + 1
-        while j < r:
-            at[j] = at[j - 1] + 1
-            j += 1
+    return __py_lib("comb", [list(iterable), r])
 
 def __pl_itertools_combinations_with_replacement(iterable, r):
     pool = list(iterable)
@@ -992,41 +975,7 @@ def __pl_itertools_combinations_with_replacement(iterable, r):
             i += 1
 
 def __pl_itertools_permutations(iterable, r=None):
-    pool = list(iterable)
-    n = len(pool)
-    k = n
-    if r is not None:
-        k = r
-    out = []
-    if k > n:
-        return out
-    # Python's own order and steps: each pass swaps two places or turns a tail once.
-    at = [i for i in range(n)]
-    cycles = [n - i for i in range(k)]
-    out.append(tuple([pool[at[x]] for x in range(k)]))
-    while n > 0:
-        i = k - 1
-        while i >= 0:
-            cycles[i] -= 1
-            if cycles[i] == 0:
-                first = at[i]
-                j = i
-                while j < n - 1:
-                    at[j] = at[j + 1]
-                    j += 1
-                at[n - 1] = first
-                cycles[i] = n - i
-                i -= 1
-            else:
-                j = n - cycles[i]
-                t = at[i]
-                at[i] = at[j]
-                at[j] = t
-                out.append(tuple([pool[at[x]] for x in range(k)]))
-                break
-        if i < 0:
-            return out
-    return out
+    return __py_lib("perm", [list(iterable), r])
 
 def __pl_itertools_product(*parts, repeat=1):
     pools = []

@@ -397,7 +397,7 @@ impl Spec {
     /// [`Spec::number`], at the end of `out`.
     fn number_into(&self, x: f64, spec: &str, out: &mut String) -> Result<(), LangError> {
         let a = x.abs();
-        let upper = matches!(self.kind, Some('E' | 'F' | 'G'));
+        let upper = matches!(self.kind, Some('E'..='G'));
         let places = self.places.unwrap_or(6);
         let mut body = if !a.is_finite() {
             if a.is_nan() { "nan" } else { "inf" }.to_string()
