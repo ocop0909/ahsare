@@ -166,6 +166,13 @@ mod on {
         MADE.with(|m| m.get())
     }
 
+    /// For the tests of this crate: counts on this thread the lists that a thread it
+    /// started (a parallel comprehension's) gave machine code.
+    #[cfg(test)]
+    pub(crate) fn add_made(n: usize) {
+        MADE.with(|m| m.set(m.get() + n));
+    }
+
     fn thresholds() -> (usize, usize, usize) {
         let c = config();
         match EAGER.with(|e| e.get()) {
