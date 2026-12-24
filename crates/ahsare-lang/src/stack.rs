@@ -109,7 +109,7 @@ const COMPILE_ROOM: usize = if cfg!(debug_assertions) {
 /// is not enough for a debug build of the compiler, and its frames are large enough to step
 /// over a guard page, so running out showed as a crash rather than a stack overflow report.
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-pub(crate) fn with_compile_room<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+fn with_compile_room<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     if here().saturating_sub(floor()) >= COMPILE_ROOM {
         return work();
     }
@@ -131,6 +131,36 @@ pub(crate) fn with_compile_room<R: Send>(work: impl FnOnce() -> R + Send) -> R {
         Some(value) => value,
         None => (work.take().expect("the thread never started"))(),
     }
+}
+
+/// `module.define_function(id, cctx)`, with Cranelift's own work done where it has
+/// [`COMPILE_ROOM`] and the code placed in memory by the calling thread. The memory must come
+/// from here: a thread of its own allocates from a pool of its own, which can lie more than
+/// 2 GiB from the module's other code, past the reach of a call between them.
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub(crate) fn define_in_room(
+    module: &mut cranelift_jit::JITModule,
+    id: cranelift_module::FuncId,
+    cctx: &mut cranelift_codegen::Context,
+) -> Result<(), String> {
+    use cranelift_module::Module as _;
+    let isa = module.isa();
+    with_compile_room(|| {
+        let mut plane = cranelift_codegen::control::ControlPlane::default();
+        cctx.compile(isa, &mut plane)
+            .map(|_| ())
+            .map_err(|e| format!("Compilation error: {}", e.inner))
+    })?;
+    let code = cctx.compiled_code().ok_or("no code was made")?;
+    module
+        .define_function_bytes(
+            id,
+            &cctx.func,
+            u64::from(code.buffer.alignment),
+            code.code_buffer(),
+            code.buffer.relocs(),
+        )
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]

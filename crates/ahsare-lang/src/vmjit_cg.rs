@@ -888,11 +888,7 @@ pub(crate) fn compile(
         return None;
     }
     let id = jit.declare_anonymous_function(&sig).ok()?;
-    let cctx = &mut module.cctx;
-    let defined = crate::stack::with_compile_room(|| {
-        jit.define_function(id, cctx).map_err(|e| format!("{e:?}"))
-    });
-    if let Err(err) = defined {
+    if let Err(err) = crate::stack::define_in_room(jit, id, &mut module.cctx) {
         if std::env::var_os("AHSARE_JIT_TRACE").is_some() {
             eprintln!("ahsare jit: {err}");
         }
