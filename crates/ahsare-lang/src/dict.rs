@@ -248,6 +248,14 @@ impl Dict {
         self.kind
     }
 
+    /// Takes every entry out, as Python's `clear()`: the map keeps its kind and the value a
+    /// `defaultdict` gives, and starts again as a new one would.
+    pub(crate) fn clear(&mut self) {
+        let mut fresh = Dict::of_kind(self.kind);
+        fresh.default = self.default.take();
+        *self = fresh;
+    }
+
     pub(crate) fn set_default(&mut self, value: Value) {
         self.default = Some(std::sync::Arc::new(value));
     }

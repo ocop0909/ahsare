@@ -1,6 +1,7 @@
 //! Tests for docs/DESIGN_V118.md: `a & b`, `a | b`, `a - b` and `set(items)` walk the
 //! members with the hashes they already have and fill the result's table once; members and
-//! the order Python walks them in stay what they were.
+//! the order Python walks them in stay what they were. `xs.clear()` of a name empties the
+//! list, map or set in place.
 
 use std::path::Path;
 
@@ -64,4 +65,82 @@ print(len(d), 1 in d, 2 in d)
             "29 True False",
         ]
     );
+}
+
+const CLEARS: &str = r#"from collections import defaultdict, Counter, deque
+m = {1: 2, 3: 4}; alias = m
+m.clear(); print(m, alias, len(alias))
+m[5] = 6; print(alias)
+s = {1, 2, 3}; s.clear(); s.add(9); print(s, type(s).__name__)
+xs = [1, 2, 3]; ys = xs; xs.clear(); print(xs, ys); xs.append(4); print(ys)
+d = defaultdict(list); d[1].append(2); d.clear(); d[3].append(4); print(dict(d))
+c = Counter("hello"); c.clear(); c["a"] += 1; print(c)
+class Box:
+    def __init__(self): self.items = [1, 2]
+b = Box(); b.items.clear(); print(b.items)
+def f(m):
+    m.clear()
+g = {1: 1}; f(g); print(g)
+q = deque([1, 2]); q.clear(); print(len(q))
+memo = {}
+def ways(n):
+    if n <= 1: return 1
+    if n in memo: return memo[n]
+    memo[n] = ways(n - 1) + ways(n - 2)
+    return memo[n]
+print(ways(50)); memo.clear(); print(len(memo), ways(10))
+t = (1, 2)
+try:
+    t.clear()
+except AttributeError as e:
+    print("AttributeError")
+"#;
+
+const CLEARED: [&str; 13] = [
+    "{} {} 0",
+    "{5: 6}",
+    "{9} set",
+    "[] []",
+    "[4]",
+    "{3: [4]}",
+    "Counter({'a': 1})",
+    "[]",
+    "{}",
+    "0",
+    "20365011074",
+    "0 89",
+    "AttributeError",
+];
+
+#[test]
+fn clear_empties_lists_maps_and_sets_in_place() {
+    let out = py(CLEARS);
+    assert_eq!(out, CLEARED);
+}
+
+#[test]
+fn clear_in_a_built_program_gives_what_the_interpreter_gives() {
+    if !crate::aot_dyn_tests::native_toolchain_ready() {
+        return;
+    }
+    let src = r#"m = {1: 2, 3: 4}
+m.clear()
+m[5] = 6
+s = {1, 2, 3}
+s.clear()
+s.add(9)
+xs = [1, 2, 3]
+xs.clear()
+xs.append(4)
+memo = {}
+def ways(n):
+    if n <= 1: return 1
+    if n in memo: return memo[n]
+    memo[n] = ways(n - 1) + ways(n - 2)
+    return memo[n]
+w = ways(50)
+memo.clear()
+print(m, s, xs, w, len(memo), ways(10))
+"#;
+    crate::aot_dyn_tests::assert_same_run(&source_for_path(Path::new("t.py"), src.to_string()));
 }

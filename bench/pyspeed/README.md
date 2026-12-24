@@ -81,8 +81,11 @@ each holding one value, and `try_loop.py`: a loop whose `try` takes a raised err
 tenth pass. Their times are in `dictmake.json`; `dict_comp`'s "after" there is now
 from this round (its "before" is from before DESIGN_V107).
 
-## Sets of whole numbers
+## Sets of whole numbers, and clear()
 
-`sets.py` (docs/DESIGN_V118.md): two sets of 300,000 and 200,000 whole numbers made with
-`set(range(...))`, then `&`, `|`, `-` and `^` of them, `sorted`, `max` and `min`. Its times are
-in `dictmake.json`.
+Two programs (docs/DESIGN_V118.md), with their times in `dictmake.json`:
+
+| Program | What it does |
+| :--- | :--- |
+| `sets.py` | two sets of 300,000 and 200,000 whole numbers made with `set(range(...))`, then `&`, `\|`, `-` and `^` of them, `sorted`, `max` and `min` |
+| `memo_clear.py` | a memo emptied with `clear()` before each of 3,000 rounds of a recursion that fills it |

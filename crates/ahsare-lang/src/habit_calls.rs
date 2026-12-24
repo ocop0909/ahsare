@@ -889,7 +889,11 @@ impl Rewriter<'_> {
         let backward = |me: &mut Self, list: Expr| -> Result<Expr, LangError> {
             let sorted = match key {
                 // `[True, 1]` stays in that order: equal values keep their first order too.
-                None => call("sorted", vec![call("reversed", vec![list_of(list, line)], line)], line),
+                None => call(
+                    "sorted",
+                    vec![call("reversed", vec![list_of(list, line)], line)],
+                    line,
+                ),
                 Some(key) => me.by(key, call("reversed", vec![list_of(list, line)], line), line)?,
             };
             Ok(call("reversed", vec![sorted], line))
@@ -2283,6 +2287,10 @@ impl Rewriter<'_> {
                     }
                     ("rfind", 1) if !own => {
                         *e = call(RFIND_FN, vec![(**target).clone(), args[0].clone()], line);
+                    }
+                    // On a name, the list method that empties it in place.
+                    ("clear", 0) if !own && matches!(**target, Expr::Var(..)) => {
+                        *method = crate::stdlib::CLEAR.to_string();
                     }
                     ("clear", 0) if !own => {
                         *e = call(CLEAR_FN, vec![(**target).clone()], line);

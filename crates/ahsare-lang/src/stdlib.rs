@@ -458,8 +458,11 @@ pub(crate) use crate::limits::MAX_BUILT_LEN;
 /// Methods that change the list (or, for `remove`, the map) stored in a variable, field or
 /// element in place.
 pub(crate) const MUTATING_LIST_METHODS: &[&str] = &[
-    "push", "append", "pop", "sort", "reverse", "insert", "remove", HEAP_PUSH, HEAP_POP,
+    "push", "append", "pop", "sort", "reverse", "insert", "remove", HEAP_PUSH, HEAP_POP, CLEAR,
 ];
+
+/// Python's `xs.clear()` of a list, map or set held by a name: every item taken out in place.
+pub(crate) const CLEAR: &str = "__clear";
 
 /// `heapq.heappush(h, v)` and `heapq.heappop(h)` of a `.py` file, as list methods that change
 /// the list in place (docs/DESIGN_V61.md).
@@ -2853,6 +2856,25 @@ pub(crate) fn mutate_list(
 ) -> Result<Value, LangError> {
     if method == HEAP_PUSH || method == HEAP_POP {
         return heap_step(slot, method, args);
+    }
+    if method == CLEAR {
+        expect_arity("clear", &args, 0)?;
+        match slot {
+            Value::Map(map) => crate::value::to_change(map).clear(),
+            Value::List(items) if items.is_tuple() => {
+                return Err(err(
+                    "AttributeError: 'tuple' object has no attribute 'clear'".to_string(),
+                ))
+            }
+            Value::List(items) => items.values_mut().clear(),
+            other => {
+                return Err(err(format!(
+                    "`clear` needs a list, a set or a map, found {}",
+                    type_name(other)
+                )))
+            }
+        }
+        return Ok(Value::Unit);
     }
     let label = MethodLabel::new(method);
     let what: &str = &label;
