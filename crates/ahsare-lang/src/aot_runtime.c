@@ -11893,6 +11893,25 @@ AHS_FN int ahs_par_ready(AV v) {
 }
 
 /* Whether threads may read every element of the list `l`. */
+/* The elements `ahs_par_window` worked out a part of a list loop from, `n` from `from`. */
+AHS_FN AV ahs_par_snap(AV l, size_t from, size_t n) {
+    AV out = ahs_list_new(n);
+    size_t k;
+    for (k = 0; k < n && from + k < l.u.l->len; k++) ahs_list_push_move(out, ahs_retain(l.u.l->items[from + k]));
+    return out;
+}
+/* Whether the loop's element is still the plain value a part was worked out from. */
+static inline int ahs_par_same(AV a, AV b) {
+    if (a.tag != b.tag) return 0;
+    switch (a.tag) {
+    case AT_UNIT: return 1;
+    case AT_INT: return a.u.i == b.u.i;
+    case AT_FLOAT: return memcmp(&a.u.f, &b.u.f, sizeof(double)) == 0;
+    case AT_BOOL: return a.u.b == b.u.b;
+    case AT_STR: return a.u.s == b.u.s;
+    default: return 0;
+    }
+}
 AHS_FN int ahs_par_ready_items(AV l) {
     size_t k;
     if (ahs_par_threads() < 2) return 0;

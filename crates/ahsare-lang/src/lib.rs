@@ -243,6 +243,8 @@ mod v117_tests;
 #[cfg(test)]
 mod v120_tests;
 #[cfg(test)]
+mod v121_tests;
+#[cfg(test)]
 mod v69_tests;
 #[cfg(test)]
 mod v71_tests;
