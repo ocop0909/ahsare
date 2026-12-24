@@ -512,7 +512,7 @@ AHS_FN AV ahs_str_new(const char *p, size_t n) {
    owner holds them (an immortal text has none), so sharing is safe. */
 static AV ahs_ascii_char[128];
 static AV ahs_str_lit(const char *p, size_t n);
-static AV ahs_str_char(const char *p, size_t n) {
+static inline __attribute__((always_inline)) AV ahs_str_char(const char *p, size_t n) {
     unsigned char c = (unsigned char)p[0];
     if (n == 1 && c < 128) {
         if (!ahs_ascii_char[c].u.s) ahs_ascii_char[c] = ahs_str_lit(p, 1);

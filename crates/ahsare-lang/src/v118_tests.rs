@@ -1,0 +1,61 @@
+//! Tests for docs/DESIGN_V118.md: a built program's `for x in xs:` loop over a list (not
+//! only over a range) works its call out ahead on every core, with one core's output.
+
+use crate::aot_dyn_tests::{assert_same_run_env, native_toolchain_ready};
+
+fn python(src: &str) -> String {
+    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
+}
+
+fn dynamic_c(src: &str) -> String {
+    let tokens = crate::lexer::lex(src).unwrap();
+    let program = crate::parser::parse(&tokens).unwrap();
+    crate::checker::check_program(&program).unwrap();
+    crate::aot_dyn::emit_dynamic_c99(&program, "t.ahs").unwrap()
+}
+
+/// Every parallel site spread over four threads at once, whatever its size.
+const EAGER: &[(&str, &str)] = &[("AHSARE_PAR_EAGER", "1"), ("AHSARE_THREADS", "4")];
+
+const WORK: &str = "def work(n):\n    s = 0\n    for k in range(50):\n        s = (s * 31 + n + k) % 1000003\n    return s\n";
+
+const PROGRAMS: &[&str] = &[
+    // A list read from a script name, a list made on the loop line, a list of texts.
+    "xs = [i * 3 for i in range(300)]\nt = 0\nfor x in xs:\n    t += work(x)\nbest = 0\nfor x in sorted(xs, reverse=True):\n    r = work(x)\n    if r > best:\n        best = r\nn = 0\nfor w in [str(i) for i in range(200)]:\n    n += work(len(w) * 7)\nprint(t, best, n)\n",
+    // A call under an `if`, and a list of lists whose element the call reads.
+    "rows = [[i, i + 1, i * 2] for i in range(250)]\nu = 0\nfor r in rows:\n    if r[0] % 3 == 1:\n        u += work(r[2])\nprint(u)\n",
+    // Errors in order: an element of the wrong kind stops the loop where one core stops it.
+    "def half(x):\n    return 100 // (x % 7)\nvals = [i + 1 for i in range(200)]\nv = 0\ntry:\n    for x in vals:\n        v += half(x)\nexcept ZeroDivisionError:\n    print(\"stopped at\", v)\nmixed = [1, 2, 3, \"a\", 5]\ntry:\n    for x in mixed:\n        v += work(x)\nexcept Exception as e:\n    print(\"caught\", v)\n",
+    // An empty list and a list of one.
+    "for x in []:\n    print(work(x))\nfor x in [5]:\n    print(work(x))\n",
+];
+
+#[test]
+fn list_loops_on_every_core_print_what_one_core_prints() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for p in PROGRAMS {
+        let src = python(&format!("{WORK}{p}"));
+        assert_same_run_env(&src, EAGER);
+        assert_same_run_env(&src, &[("AHSARE_THREADS", "1")]);
+    }
+}
+
+#[test]
+fn list_loops_are_taken() {
+    let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[0])));
+    assert_eq!(c.matches("ahs_par_window(it").count(), 3, "three list loops");
+    let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[1])));
+    assert!(c.contains("f_____par__lcond__"), "the `if` worked out ahead");
+}
+
+#[test]
+fn a_loop_that_changes_a_list_the_call_may_read_is_not_taken() {
+    // The body appends to a list in place and the loop walks a list held in a name, so the
+    // call could see an element the body changed.
+    let src = python(&format!(
+        "{WORK}xs = [[1], [2], [3]]\nfor x in xs:\n    xs[0].append(work(len(x)))\nprint(xs)\n"
+    ));
+    assert!(!dynamic_c(&src).contains("ahs_par_window(it"));
+}
