@@ -2539,9 +2539,8 @@ fn may_change(body: &mut [Stmt], name: &str, own: &HashSet<String>) -> bool {
 }
 
 /// The functions that change what one of their parameters holds, themselves or through a
-/// function they call.
-fn changers(program: &mut Program) -> HashSet<String> {
-    let mut found = HashSet::new();
+/// function they call; `found` holds the methods of models that do.
+fn changers(program: &mut Program, mut found: HashSet<String>) -> HashSet<String> {
     loop {
         let before = found.len();
         for f in &mut program.functions {
@@ -2565,11 +2564,12 @@ fn changers(program: &mut Program) -> HashSet<String> {
 /// turn. In Ahsare the loop's variable is a copy, so without this the change would be lost
 /// without a word (docs/DESIGN_V115.md). With classes any function given the element may
 /// change it; without, those that do are known.
-pub(crate) fn write_back_loops(program: &mut Program, classes: bool) {
+pub(crate) fn write_back_loops(program: &mut Program, classes: bool, blocks: HashSet<String>) {
     let own = if classes {
-        program.functions.iter().map(|f| f.name.clone()).collect()
+        let names = program.functions.iter().map(|f| f.name.clone());
+        names.chain(blocks).collect()
     } else {
-        changers(program)
+        changers(program, blocks)
     };
     for f in &mut program.functions {
         write_back(&mut f.body, &own);

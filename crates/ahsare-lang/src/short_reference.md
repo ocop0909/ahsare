@@ -16,7 +16,7 @@ for items: "{it.name}: {it.price * it.qty}"    # `it` is the element
 for items where it.qty == 0: it.qty = 5        # changes the list; `where`, `by` and `b = a` alone give copies
 items.price.max                      # a field of every element: a list
 (items.price * items.qty).sum        # element by element; also .sum .min .max .len .sorted
-(items where it.qty > 2).name.join(", ")
+(items where it.price > 5).name.join(", ")
 (items by -it.price)[0].name         # sorted by a key; `by [-it.price, it.name]` for two
 for i in 1 to 3: i                   # 0..n leaves n out
 for word, n in "b a b".split.counts: "{word} {n}"

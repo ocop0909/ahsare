@@ -811,6 +811,9 @@ impl<'a> Parser<'a> {
         }
         let nested = std::mem::take(&mut self.nested);
         let classes = std::mem::take(&mut self.classes);
+        // The methods of models that may change their record.
+        let blocks = self.methods.iter().filter(|m| !m.is_value);
+        let blocks = blocks.map(|m| m.decl.name.clone()).collect();
         crate::habit_calls::finish(
             &mut program,
             &mut self.sigs,
@@ -818,6 +821,7 @@ impl<'a> Parser<'a> {
             classes,
             self.python,
             self.kinds,
+            blocks,
         )?;
         crate::desugar::run(&mut program, std::mem::take(&mut self.methods))?;
         Ok(program)

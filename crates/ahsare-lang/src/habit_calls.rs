@@ -2879,6 +2879,7 @@ pub(crate) fn finish(
     classes: Vec<ClassDecl>,
     python: bool,
     kinds: bool,
+    blocks: HashSet<String>,
 ) -> Result<(), LangError> {
     let lifts = !nested.is_empty() || !classes.is_empty();
     if python {
@@ -2994,7 +2995,7 @@ pub(crate) fn finish(
         }
     }
     if !python {
-        habit_lift::write_back_loops(program, !classes.parents.is_empty());
+        habit_lift::write_back_loops(program, !classes.parents.is_empty(), blocks);
     }
     if python {
         // Two names for one object are one object there (docs/DESIGN_V69.md): nothing is

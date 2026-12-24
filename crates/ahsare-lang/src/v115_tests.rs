@@ -142,7 +142,7 @@ fn the_page_of_short_forms_runs() {
             "bag: 0",
             "40",
             "215",
-            "pen, bag",
+            "cup, bag",
             "bag",
             "1",
             "2",
