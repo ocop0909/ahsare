@@ -72,16 +72,46 @@ fn hex_int(body: &str) -> Option<i64> {
     if b.len() != 16 {
         return None;
     }
-    let mut n: u64 = 0;
-    for &c in b {
-        let d = match c {
-            b'0'..=b'9' => c - b'0',
-            b'a'..=b'f' => c - b'a' + 10,
-            _ => return None,
-        };
-        n = (n << 4) | u64::from(d);
+    let half = |at: usize| u64::from_be_bytes(b[at..at + 8].try_into().unwrap_or([0; 8]));
+    let (hi, lo) = (hex8(half(0))?, hex8(half(8))?);
+    Some((((hi << 32) | lo) ^ (1 << 63)) as i64)
+}
+
+/// The number eight lower-case hex digits stand for, the first in the highest byte of `x`,
+/// worked out on all eight at once; `None` if any byte is not such a digit.
+#[inline(always)]
+fn hex8(x: u64) -> Option<u64> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = ONES << 7;
+    if x & HIGH != 0 {
+        return None;
     }
-    Some((n ^ (1 << 63)) as i64)
+    // Every byte is below 0x80, so adding below 0x80 to each never carries into the next;
+    // the high bit of a sum says whether its byte reached the bound.
+    let at_least = |b: u64| x + (0x80 - b) * ONES;
+    let digit = at_least(b'0' as u64) & !at_least(b'9' as u64 + 1);
+    let letter = at_least(b'a' as u64) & !at_least(b'f' as u64 + 1);
+    if (digit | letter) & HIGH != HIGH {
+        return None;
+    }
+    // '0'..'9' keep their low four bits; 'a'..'f' (bit 6 set) add nine to theirs.
+    let mut d = (x & (ONES * 0x0f)) + ((x >> 6) & ONES) * 9;
+    d = (d | (d >> 4)) & 0x00ff_00ff_00ff_00ff;
+    d = (d | (d >> 8)) & 0x0000_ffff_0000_ffff;
+    Some((d | (d >> 16)) & 0xffff_ffff)
+}
+
+/// The whole number a key stands for, when it is one: no value is made.
+#[inline]
+pub(crate) fn int_of_key(k: &str) -> Option<i64> {
+    let b = k.as_bytes();
+    if b.len() == 18 && b[0] == MARK as u8 && b[1] == b'i' {
+        return hex_int(&k[2..]);
+    }
+    match value_of(k) {
+        Value::Int(n) => Some(n),
+        _ => None,
+    }
 }
 
 /// The two hex digits of every byte.
@@ -349,6 +379,37 @@ pub(crate) fn shown(k: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_int_refuses_any_byte_that_is_not_a_lower_hex_digit() {
+        let good = IntKey::new(-42);
+        assert_eq!(hex_int(&good.as_str()[2..]), Some(-42));
+        for bad in [b'g', b'A', b'F', b' ', 0u8, 0x7f, b'/', b':', b'`'] {
+            let mut b = good.as_str().as_bytes()[2..].to_vec();
+            b[7] = bad;
+            let text = String::from_utf8(b).unwrap();
+            assert_eq!(hex_int(&text), None, "byte {bad}");
+        }
+        assert_eq!(hex_int("00000000000000é"), None);
+        for n in [0i64, 1, -1, 9, 10, 15, 16, 0x0123_4567_89ab_cdef, i64::MIN, i64::MAX, -0xabc] {
+            assert_eq!(hex_int(&IntKey::new(n).as_str()[2..]), Some(n), "{n}");
+            assert_eq!(int_of_key(IntKey::new(n).as_str()), Some(n));
+        }
+        // Each byte value in each place: only lower-case hex digits are taken.
+        for place in 0..16 {
+            for byte in 0u8..0x80 {
+                let mut b = *b"0123456789abcdef";
+                b[place] = byte;
+                let text = String::from_utf8(b.to_vec()).unwrap();
+                let want = u64::from_str_radix(&text, 16)
+                    .ok()
+                    .filter(|_| !text.bytes().any(|c| c.is_ascii_uppercase() || c == b'+'))
+                    .map(|n| (n ^ (1 << 63)) as i64);
+                assert_eq!(hex_int(&text), want, "{text:?}");
+            }
+        }
+        assert_eq!(int_of_key("word"), None);
+    }
 
     #[test]
     fn whole_number_keys_are_the_hex_text_they_always_were() {

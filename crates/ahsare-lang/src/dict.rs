@@ -219,6 +219,17 @@ impl Dict {
 
     /// Before the members of the set `other` are added to this one: CPython makes room for
     /// all of them at once.
+    /// Room for `n` entries in a map that has none yet: its lists and its hash table are
+    /// made once at that size, and not grown and filled again on the way.
+    pub(crate) fn reserve_empty(&mut self, n: usize) {
+        if !self.entries.is_empty() || n <= SCAN {
+            return;
+        }
+        self.entries.reserve(n);
+        self.hashes.reserve(n);
+        self.index = vec![0u32; (n * 2).next_power_of_two().max(32)];
+    }
+
     pub(crate) fn room_for(&mut self, other: &Dict) {
         let size = if self.is_empty() {
             8
@@ -391,10 +402,19 @@ impl Dict {
     /// Puts `value` at `key`; the value that was there, if any.
     pub fn insert(&mut self, key: impl Into<Text>, value: Value) -> Option<Value> {
         let key = key.into();
-        if let Some(at) = self.find(&key) {
+        if self.index.is_empty() {
+            if let Some(at) = self.find(&key) {
+                return Some(std::mem::replace(&mut self.entries[at].1, value));
+            }
+            self.push_new(key, value);
+            return None;
+        }
+        // The hash is worked out once, for the search and for a new entry.
+        let h = hash_of(&key);
+        if let Some(at) = self.find_hashed(&key, h) {
             return Some(std::mem::replace(&mut self.entries[at].1, value));
         }
-        self.push_new(key, value);
+        self.push_new_hashed(key, value, Some(h));
         None
     }
 
@@ -571,6 +591,48 @@ impl Dict {
         }
     }
 
+    /// The entry numbers in the order [`Dict::iter`] walks them; `None` when that is the
+    /// entries' own order.
+    fn walk_ids(&self) -> Option<&[u32]> {
+        if insertion_order() {
+            if self.is_set() {
+                if let Some(order) = self.walk.get_or_init(|| self.set_walk()) {
+                    return Some(order);
+                }
+            }
+            return self.out_of_seq.then(|| self.seq_order());
+        }
+        (!self.sorted).then(|| self.order())
+    }
+
+    /// The keys in order with the hashes already worked out for them, so that another map
+    /// can be asked, or given them, without working them out again; `None` for a small map,
+    /// which keeps no hashes.
+    pub(crate) fn keys_hashed(&self) -> Option<impl Iterator<Item = (&Text, u64)> + '_> {
+        if self.index.is_empty() || self.hashes.len() != self.entries.len() {
+            return None;
+        }
+        let ids = self.walk_ids();
+        Some((0..self.entries.len()).map(move |i| {
+            let at = ids.map_or(i, |o| o[i] as usize);
+            (&self.entries[at].0, self.hashes[at])
+        }))
+    }
+
+    /// Whether `key`, whose hash is `h`, is there.
+    pub(crate) fn contains_hashed(&self, key: &str, h: u64) -> bool {
+        if self.index.is_empty() {
+            return self.find(key).is_some();
+        }
+        self.find_hashed(key, h).is_some()
+    }
+
+    /// Adds `key`, whose hash is `h` and which is not there: no search is made.
+    pub(crate) fn push_absent(&mut self, key: &Text, h: u64, value: Value) {
+        debug_assert!(self.find(key).is_none());
+        self.push_new_hashed(key.clone(), value, Some(h));
+    }
+
     /// The keys in order.
     pub fn keys(&self) -> impl DoubleEndedIterator<Item = &Text> + ExactSizeIterator + '_ {
         self.iter().map(|(k, _)| k)
@@ -609,14 +671,14 @@ impl Dict {
         };
         let mut hashes: Vec<i64> = Vec::with_capacity(came.len());
         for (k, _) in &self.entries {
-            match crate::map_keys::value_of(k) {
+            match crate::map_keys::int_of_key(k) {
                 // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
-                Value::Int(n) => {
+                Some(n) => {
                     let h = (n.unsigned_abs() % ((1u64 << 61) - 1)) as i64;
                     let h = if n < 0 { -h } else { h };
                     hashes.push(if h == -1 { -2 } else { h });
                 }
-                _ => return None,
+                None => return None,
             }
         }
         // After a removal the table is the size it had grown to.
