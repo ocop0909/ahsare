@@ -153,6 +153,16 @@ fn signature(p: &Program, f: &FnDecl, lent: &[bool]) -> String {
 /// A byte ceiling also bounds ordinary token counts for byte-level BPE. The
 /// target and its contracts are indivisible. Optional records are never cut.
 pub fn describe(source: &str, name: &str, budget: usize) -> Result<String, String> {
+    summarize(source, name, budget, 0)
+}
+
+/// Include the CLI newline when reporting the minimum successful request.
+pub fn describe_line(source: &str, name: &str, budget: usize) -> Result<String, String> {
+    summarize(source, name, budget, 1)
+}
+
+fn summarize(source: &str, name: &str, limit: usize, suffix: usize) -> Result<String, String> {
+    let budget = limit.saturating_sub(suffix);
     let p = checked(source)?;
     let at = target(&p, name)?;
     let changes = effects::analyze_changes(&p);
@@ -211,7 +221,7 @@ pub fn describe(source: &str, name: &str, budget: usize) -> Result<String, Strin
     };
     let need = out.len() + reserve;
     if need > budget {
-        return Err(format!("E_BUDGET need={need}"));
+        return Err(format!("E_BUDGET need={}", need + suffix));
     }
     for row in extra {
         if out.len() + 1 + row.len() + reserve <= budget {
@@ -337,6 +347,11 @@ mod tests {
         let src = "fn f(x: Int) -> Bool:\n    return x >= 50\nfn g():\n    print(f(1))\n";
         let full = describe(src, "f", 1024).unwrap();
         let min = full.split("\ncalled-by").next().unwrap().len() + "\nomitted 1".len();
+        assert_eq!(
+            describe_line(src, "f", min).unwrap_err(),
+            format!("E_BUDGET need={}", min + 1)
+        );
+        assert_eq!(describe_line(src, "f", min + 1).unwrap().len(), min);
         for budget in min..full.len() {
             let partial = describe(src, "f", budget).unwrap();
             assert!(partial.len() <= budget);

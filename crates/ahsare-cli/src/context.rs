@@ -26,7 +26,7 @@ pub fn command(args: &[String]) -> Result<()> {
             [n] => n.parse().map_err(|_| usage())?,
             _ => return Err(usage()),
         };
-        let text = context::describe(&source, name, budget.saturating_sub(1))
+        let text = context::describe_line(&source, name, budget)
             .map_err(CliError::Diagnostic)?;
         println!("{text}");
         return Ok(());

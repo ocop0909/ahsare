@@ -37,31 +37,24 @@ pub type Result<T> = std::result::Result<T, CliError>;
 /// is `ahsare help all`; a coding agent that asks for help pays for every line of it.
 pub fn print_short_help() {
     println!(
-        "ahsare {} runs Python programs, itself: nothing else has to be installed
+        "ahsare {}   Run programs and inspect or change code
 
-  ahsare job.py [arguments]     run a program, as `python3 job.py` does
-  ahsare py - <<'EOF'           the same from standard input; `ahsare py -c \"..\"`
+  ahsare look PATH [NAME]          files, data summaries, definitions and uses
+  ahsare context FILE FN [BYTES]   .ahs signature, contracts, rules and calls
+  ahsare delta FILE FN TEST NEW    preview a threshold change, --apply REV writes
+  ahsare edit < changes            edit many files at once, see 'ahsare edit'
+  ahsare undo                      restore files from the last run
 
-A Python program runs as it is written: no guide has to be read first. If Ahsare
-lacks something, `python3` runs the program where there is one, and a line says so;
-otherwise an error names it.
+  ahsare job.ahs [args]            run Ahsare, see 'ahsare guide'
+  ahsare job.py [args]             run Python, falling back to python3 if available
+  ahsare py -                      read Python from stdin, or use py -c 'code'
+  ahsare check FILE                check without running
+  ahsare plan FILE                 preview file changes
+  ahsare resume FILE               continue a failed run after a fix
+  ahsare why FILE                  trace the last output or error
 
-  ahsare look [files, folders]  first of all: what tables, JSON, logs and folders hold, every
-                                row read, the odd rows named; short files whole
-                                (`ahsare look src/ parse 'how a name is found'`: code by name and
-                                by words, whole functions instead of whole files)
-  ahsare context FILE FN [BYTES]   signature, contracts and direct neighbours
-  ahsare delta FILE FN TEST NEW    preview a threshold change (add --apply REV to write)
-  ahsare edit < changes         change many files in one call; say only what is new (`ahsare
-                                edit` alone tells how)
-  ahsare undo                   take back what the last run did to files
-  ahsare resume job.py          go on with a run that failed, once it is mended
-  ahsare plan job.py            show what it would change, and change nothing
-  ahsare why job.py             the lines and values that led to its last output or error
-  ahsare check job.py           look for errors without running it
-
-  ahsare job.ahs, ahsare guide  Ahsare's own language and its one page
-  ahsare help all               every command and option",
+  ahsare skill                     quick start for coding agents
+  ahsare help all                  every command and option",
         env!("CARGO_PKG_VERSION")
     );
 }

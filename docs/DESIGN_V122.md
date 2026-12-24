@@ -37,7 +37,7 @@ Use `ahsare_context` with `{"path":"shop.ahs","function":"free","bytes":512}`. A
 
 ## Reproduction
 
-Run `python3 bench/edit/context.py /path/to/ahsare` with a prebuilt CLI and Python's `tiktoken`. The interpreter checks premium and ordinary orders at 299, 300, 499 and 500 before and after the edit. The script then checks byte-for-byte restoration.
+Run `python3 bench/edit/context.py /path/to/ahsare` with a prebuilt CLI and Python's `tiktoken`. The interpreter checks premium and ordinary orders at 299, 300, 499 and 500 before and after the edit. An additional 288 comparisons cover all four operators, both guards and both directions across 18 inputs each. Every edit is undone and the original bytes compared.
 
 The token comparison counts each request independently for every top-level function in four example files, including each main function. A full file is counted again for each standalone request. A session retaining earlier reads could reuse them. The responses give different information. This measures only returned text, excluding prompts, model output, retries, tool definitions and caching. It cannot establish total agent cost.
 
