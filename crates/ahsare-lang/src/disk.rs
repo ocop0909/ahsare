@@ -1818,7 +1818,25 @@ pub fn history(home: &Path) -> Vec<Kept> {
         .collect()
 }
 
-/// Reverses a run (the last one that is not undone yet when `id` is `None`). Refuses when a
+/// Whether a run was started in the project `now` stands in, or changed a file there. The
+/// project: the nearest folder with `.git`, or the folder itself.
+fn of_here(run: &Json, now: &Json) -> bool {
+    let place = |a: &Json| {
+        let p = PathBuf::from(a["folder"].as_str()?);
+        Some(p.canonicalize().unwrap_or(p))
+    };
+    let Some(here) = place(now) else {
+        return true;
+    };
+    let root = here.ancestors().find(|d| d.join(".git").exists());
+    let root = root.unwrap_or(here.as_path());
+    let changed = run["after"].as_object().into_iter().flatten();
+    place(run).is_none_or(|p| p.starts_with(root))
+        || changed.into_iter().any(|(p, _)| Path::new(p).starts_with(root))
+}
+
+/// Reverses a run (when `id` is `None` the last one of this project that is not undone yet:
+/// another program may be at work in another one). Refuses when a
 /// file it would touch was changed since, unless `force`. The undo is a run of its own: it
 /// can be undone. `redo`: undo the last undo.
 pub fn undo(
@@ -1835,21 +1853,32 @@ pub fn undo(
         Some(id) => runs.into_iter().find(|(n, _)| *n == id).ok_or_else(|| {
             format!("There is no run {id}; `ahsare history` lists the runs that are kept")
         })?,
-        None => runs
-            .into_iter()
-            .rev()
-            .find(|(_, f)| {
-                let a = about(f);
-                a["plan"] != json!(true)
-                    && a["undone"] != json!(true)
-                    && a["inside"] != json!(true)
-                    && is_undo(&a) == redo
-            })
-            .ok_or(if redo {
-                "There is no undo to take back"
-            } else {
-                "No run that is kept changed anything"
-            })?,
+        None => {
+            let mut elsewhere = None;
+            let mut found = None;
+            for (n, f) in runs.into_iter().rev() {
+                let a = about(&f);
+                if a["plan"] == json!(true)
+                    || a["undone"] == json!(true)
+                    || a["inside"] == json!(true)
+                    || is_undo(&a) != redo
+                {
+                    continue;
+                }
+                if of_here(&a, &now) {
+                    found = Some((n, f));
+                    break;
+                }
+                elsewhere.get_or_insert((n, a["folder"].as_str().unwrap_or("?").to_string()));
+            }
+            found.ok_or_else(|| match (elsewhere, redo) {
+                (Some((n, folder)), _) => format!(
+                    "No run that is kept changed anything in this project. The last one elsewhere is run {n}, in {folder}: name its number to take it back"
+                ),
+                (None, true) => "There is no undo to take back".into(),
+                (None, false) => "No run that is kept changed anything".into(),
+            })?
+        }
     };
     let a = about(&folder);
     if a["plan"] == json!(true) {
@@ -1970,8 +1999,11 @@ pub fn apply(home: &Path, id: Option<u64>, now: Json) -> Result<(u64, Report), S
     let (id, folder) = kept(home)
         .into_iter()
         .rev()
-        .find(|(n, f)| id.map_or(f.join("plan.json").is_file(), |id| *n == id))
-        .ok_or("There is no plan to apply; `ahsare plan <file>` makes one")?;
+        .find(|(n, f)| match id {
+            Some(id) => *n == id,
+            None => f.join("plan.json").is_file() && of_here(&about(f), &now),
+        })
+        .ok_or("There is no plan of this project to apply; `ahsare plan <file>` makes one")?;
     let a = about(&folder);
     let steps: Vec<Json> = std::fs::read_to_string(folder.join("plan.json"))
         .ok()

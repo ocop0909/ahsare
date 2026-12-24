@@ -374,7 +374,15 @@ fn a_name_says_its_definition_and_its_uses() {
     );
     let (ok, out) = p.look(&["what is paid after a discount"], "");
     assert!(ok, "{out}");
-    has(&out, &["== src/a.rs:10-18", "-- src/a.rs:3 const MOST_OFF: u32 = 30;"]);
+    has(&out, &["== src/a.rs:10-18 in total", "-- src/a.rs:3 const MOST_OFF: u32 = 30;"]);
+    // A word that can only be a name is one.
+    p.put("src/d.py", "def parse_all(x):\n    return x\n");
+    let (ok, out) = p.look(&["read a whole text with parse_all"], "");
+    assert!(ok, "{out}");
+    has(&out, &["== src/d.py:1-2", "== parse_all is used in 0 lines"]);
+    let (ok, out) = p.look(&["the discount subtracted from a sum"], "");
+    assert!(ok && out.contains("the functions nearest to these words"), "{out}");
+    has(&out, &["== src/a.rs:10-18"]);
 }
 
 #[test]

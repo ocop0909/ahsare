@@ -472,7 +472,7 @@ pub(super) fn ask(paths: &[PathBuf], questions: &[&str], out: &mut String) -> bo
         }
         well &= match q.split_whitespace().count() {
             1 => asked.name(q),
-            _ => asked.says(q) || asked.words(q),
+            _ => asked.says(q) || asked.names_in(q) || asked.words(q),
         };
     }
     out.push_str(&asked.out);
@@ -668,6 +668,32 @@ impl Asked {
         true
     }
 
+    /// The definitions named among the words, when one of them can only be a name (`parse_qs`,
+    /// `CssError`). `false`: there is none.
+    fn names_in(&mut self, question: &str) -> bool {
+        let defined = |w: &&str| {
+            let mut defs = self.sources.iter().filter(|s| !s.test).flat_map(|s| &s.defs);
+            defs.any(|d| d.name == **w && !d.test && !VALUES.contains(&d.kind))
+        };
+        let names: Vec<&str> = question
+            .split(|c| !is_word(c))
+            .filter(|w| w.len() > 2)
+            .filter(defined)
+            .take(5)
+            .collect();
+        let only_a_name = |w: &&str| {
+            let inner = w.trim_matches('_');
+            inner.contains('_') || inner.chars().skip(1).any(char::is_uppercase)
+        };
+        if !names.iter().any(only_a_name) {
+            return false;
+        }
+        for name in names {
+            self.name(name);
+        }
+        true
+    }
+
     /// The lines that say these words just so, else those that say all of them, each with
     /// what stands around it. `false`: there are none, or too many to mean a place.
     fn says(&mut self, question: &str) -> bool {
@@ -730,6 +756,9 @@ impl Asked {
                 Some(d) => (d.doc, d.to),
                 None => (at.saturating_sub(8), (at + 8).min(s.lines.len() - 1)),
             };
+            // What stands above already is not said again.
+            let above = shown.iter().filter(|(a, _, to)| a == i && to < at);
+            let from = above.map(|(_, _, to)| to + 1).max().unwrap_or(0).max(from);
             let mut text = format!("== {}:{}-{}{names}\n", s.label, from + 1, to + 1);
             for l in &s.lines[from..=to] {
                 text.push_str(&super::short(l, 400));

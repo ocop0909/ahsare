@@ -296,3 +296,47 @@ fn any_program_of_changes_goes_back_to_the_byte() {
         assert_eq!(p.all(), after, "apply of\n{program}\n{planned}");
     }
 }
+
+#[test]
+fn undo_stays_in_its_project() {
+    let p = sample("projects");
+    let other = p.0.join("other");
+    std::fs::create_dir_all(other.join("deep")).unwrap();
+    let there = |dir: &Path, args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_ahsare"))
+            .args(args)
+            .current_dir(dir)
+            .env("AHSARE_UNDO_DIR", p.0.join("runs"))
+            .env_remove("AHSARE_UNDO")
+            .env("AHSARE_NATIVE", "0")
+            .output()
+            .unwrap();
+        (o.status.success(), text(&o.stdout) + &text(&o.stderr))
+    };
+    let before = p.all();
+    p.good(&["py", "-c", WORK]);
+    let after = p.all();
+    // The last run of all is not the last one here.
+    let write = "open('deep/x.txt', 'w').write('x')";
+    assert!(there(&other, &["py", "-c", write]).0);
+    p.good(&["undo"]);
+    assert_eq!(p.all(), before);
+    assert!(other.join("deep/x.txt").exists());
+    let e = p.bad(&["undo"]);
+    assert!(e.contains("in this project") && e.contains("is run 2"), "{e}");
+    // An undo elsewhere is not redone here, nor is this one there.
+    let (ok, out) = there(&other, &["redo"]);
+    assert!(!ok && out.contains("in this project"), "{out}");
+    p.good(&["redo"]);
+    assert_eq!(p.all(), after);
+    // By its number a run is taken back from anywhere; a plan is applied where it was made.
+    p.good(&["undo", "2"]);
+    assert!(!other.join("deep/x.txt").exists());
+    assert!(there(&other, &["plan", "py", "-c", write]).0);
+    assert!(p.bad(&["apply"]).contains("no plan of this project"));
+    assert!(there(&other, &["apply"]).0 && other.join("deep/x.txt").exists());
+    // Below the project with `.git` its runs are found too.
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    let (ok, out) = there(&other.join("deep"), &["undo"]);
+    assert!(ok && !other.join("deep/x.txt").exists(), "{out}");
+}

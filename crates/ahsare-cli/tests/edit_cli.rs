@@ -222,6 +222,13 @@ fn lines_that_stay_need_not_follow_each_other() {
         p.text("a.js"),
         "function one() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  const d = 4;\n  return d;\n}\n"
     );
+    // The same line to say where and to take out; a part of it first, the whole one next.
+    p.good("@ a.js\n= const a = 1;\n- const a = 1;\n+   const a = 5;\n- const b\n= const b = 2;\n+   const e = 6;\n");
+    assert!(p.text("a.js").contains("  const a = 5;\n  const b = 2;\n  const e = 6;\n"), "{}", p.text("a.js"));
+    // As `sed` wants it.
+    p.good("@ a.js\ns/return d;/return a \\&\\& d;/\n");
+    assert!(p.text("a.js").contains("  return a && d;\n"), "{}", p.text("a.js"));
+    p.good("@ a.js\ns/const a = 5/const a = 1/\n");
     // What is taken out is never more than what is said.
     let out = p.bad("@ a.js\n- const a = 1;\n- const c = 3;\n");
     assert!(out.contains("do not follow each other"), "{out}");

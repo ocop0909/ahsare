@@ -102,7 +102,8 @@ fn swap(line: &str) -> Option<std::result::Result<Step, String>> {
         )));
     }
     let all = end == "g";
-    let new = parts.swap_remove(1);
+    // `sed` wants a backslash before a `&` that is meant as one.
+    let new = parts.swap_remove(1).replace("\\&", "&");
     Some(Ok(Step::Swap(parts.swap_remove(0), new, all)))
 }
 
@@ -502,6 +503,21 @@ impl State {
             });
             // A line that stays only says where: others may stand between it and the next one.
             if lost.is_none() {
+                // A line named twice in a row, once to say where, is one line.
+                let twice = |x: &[&(char, String)]| {
+                    let (a, b) = (x[0].1.trim(), x[1].1.trim());
+                    !a.is_empty()
+                        && match (x[0].0, x[1].0) {
+                            ('=', '-') => a == b,
+                            ('-', '=') => b.contains(a),
+                            _ => false,
+                        }
+                };
+                if let Some(k) = said.windows(2).position(twice) {
+                    let mut once: Vec<(char, String)> = said.iter().map(|x| (*x).clone()).collect();
+                    once.remove(k);
+                    return self.put(&once, way, about);
+                }
                 let mut apart: Vec<(char, String)> = Vec::new();
                 let mut before = ' ';
                 for x in &said {
