@@ -906,7 +906,9 @@ mod on {
     ) -> *mut Native {
         let cell = &vc.jit;
         let away = background(interp, code);
-        if away.is_some() && cell.state.load(Ordering::Relaxed) == PENDING {
+        // Being compiled on the compiling thread: every thread runs it as instructions
+        // until the machine code is there (a parallel comprehension's too).
+        if cell.state.load(Ordering::Relaxed) == PENDING {
             return std::ptr::null_mut();
         }
         let mut arena = match code.jit.0.try_lock() {
