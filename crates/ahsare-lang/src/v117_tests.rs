@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V115.md: a `for` loop whose call that changes nothing sits under an
+//! Tests for docs/DESIGN_V117.md: a `for` loop whose call that changes nothing sits under an
 //! `if` runs its condition and its call on every core in the interpreter too, with one core's
 //! output and error report.
 //!

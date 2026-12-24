@@ -1297,7 +1297,7 @@ fn rewrite_loops(
             line,
         ));
         // A call under an `if` whose condition is as steady: the condition is worked out
-        // ahead too, and the call only where it holds (docs/DESIGN_V115.md).
+        // ahead too, and the call only where it holds (docs/DESIGN_V117.md).
         let cond_name = match &guard {
             Some(g) => {
                 let name = format!("__par_cond_{n}");
