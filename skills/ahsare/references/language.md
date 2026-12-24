@@ -142,3 +142,5 @@ function  proved  count_positive: for every List[Int] xs
 | `no call could be tried on it` | The function could not be called with made-up input. | Leave it. |
 
 A function does not have to notice every fault. Close the ones where the call printed is a result you would not accept.
+
+For a standalone .ahs function, start with `ahsare context FILE FN 512` (bytes). Keep its first word REV. If the returned rule matches the requested guard, use the whole rule in `ahsare delta FILE FN 'premium&amount>=500' 300 --apply REV`. Omit `--apply REV` to preview. Stop on a guard mismatch. On `return=unknown`, inspect the body and test callers. `ahsare undo` restores the file.

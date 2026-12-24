@@ -65,3 +65,7 @@
   - Already done: Llama/Mistral import and `tokenizer.json` (BPE) are verified on TinyLlama-1.1B.
 - **`0.5.0-alpha`:** machine code for text and map work (Floats, lists and records are already covered by the interpreter's own machine code). Continuous fuzz targets in CI. Grouped-query attention (GQA) is already done: the `.ahsq` runner caches only the key/value heads.
 - **`0.6.0-beta`:** network access in the library (files, paths and programs are there), DWARF / LSP tooling.
+
+### Agent workflow • alpha.14 development
+
+Use GitHub Actions for builds. The [context and delta experiment](docs/DESIGN_V122.md) measures tool text independently of [full agent trials](docs/DESIGN_V121.md). Next, run the fresh six tasks, count failures and retries, and check macOS before release. Extend change verification beyond single decisions, then address stable symbol identities, cross-session project memory, forbidden effects and end-to-end cost reporting.

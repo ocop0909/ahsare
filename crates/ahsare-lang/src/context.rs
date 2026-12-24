@@ -39,7 +39,7 @@ fn revision(source: &str) -> String {
 
 // Match just a comparison with an integer literal on its right. In particular,
 // a constant in arithmetic or a string is never an addressable threshold.
-fn threshold(e: &mut Expr) -> Option<(String, &mut i64, usize)> {
+fn threshold(e: &mut Expr) -> Option<(String, &mut i64, usize, BinOp)> {
     let Expr::Binary {
         left, op, right, ..
     } = e
@@ -52,7 +52,73 @@ fn threshold(e: &mut Expr) -> Option<(String, &mut i64, usize)> {
     let (Expr::Var(id, _), Expr::IntLit(n, line)) = (&**left, &mut **right) else {
         return None;
     };
-    Some((format!("{id}{}{n}", op.as_str()), n, *line))
+    Some((format!("{id}{}{n}", op.as_str()), n, *line, *op))
+}
+
+/// A whole decision that can be compared exactly over its typed inputs.
+/// A guard is true for AND, false for OR. In the other branch the result
+/// is independent of the comparison. Reject side effects and extra logic.
+struct Decision {
+    guard: Option<(String, bool)>,
+    field: String,
+    comparison: String,
+}
+
+impl Decision {
+    fn read(p: &Program, at: usize) -> Option<Self> {
+        let f = &p.functions[at];
+        if f.return_type != Some(TypeAnn::Bool)
+            || p.contracts.iter().any(|c| c.fn_name == f.name)
+        {
+            return None;
+        }
+        let [crate::ast::Stmt::Return { value: Some(expr), .. }] = f.body.as_slice() else {
+            return None;
+        };
+        let typed = |id: &str, ty: TypeAnn| {
+            f.params.iter().any(|a| a.name == id && a.ty.as_ref() == Some(&ty))
+        };
+        let (guard, test) = match expr {
+            Expr::Binary { op: op @ (BinOp::And | BinOp::Or), left, right, .. } => {
+                let (id, test) = match (&**left, &**right) {
+                    (Expr::Var(id, _), other) | (other, Expr::Var(id, _)) => (id, other),
+                    _ => return None,
+                };
+                if !typed(id, TypeAnn::Bool) {
+                    return None;
+                }
+                (Some((id.clone(), *op == BinOp::And)), test)
+            }
+            _ => (None, expr),
+        };
+        let Expr::Binary { left, .. } = test else { return None };
+        let Expr::Var(id, _) = &**left else { return None };
+        if !typed(id, TypeAnn::Int64) {
+            return None;
+        }
+        let mut test = test.clone();
+        let (comparison, ..) = threshold(&mut test)?;
+        Some(Self { guard, field: id.clone(), comparison })
+    }
+
+    fn selector(&self) -> String {
+        match &self.guard {
+            None => self.comparison.clone(),
+            Some((name, active)) => {
+                let join = if *active { "&" } else { "|" };
+                format!("{name}{join}{}", self.comparison)
+            }
+        }
+    }
+
+    fn difference(&self, lo: i128, hi: i128, rises: bool) -> String {
+        let guard = match &self.guard {
+            Some((name, active)) => format!("{name}={active} "),
+            None => String::new(),
+        };
+        let direction = if rises { "false->true" } else { "true->false" };
+        format!("return {direction} iff {guard}{}=[{lo},{hi}] otherwise=same", self.field)
+    }
 }
 
 fn signature(p: &Program, f: &FnDecl, lent: &[bool]) -> String {
@@ -92,6 +158,10 @@ pub fn describe(source: &str, name: &str, budget: usize) -> Result<String, Strin
     let changes = effects::analyze_changes(&p);
     let show = |f: &FnDecl| signature(&p, f, &changes[&f.name].lent);
     let mut out = format!("{} {}", revision(source), show(&p.functions[at]));
+    let decision = Decision::read(&p, at);
+    if let Some(rule) = &decision {
+        out.push_str(&format!("\nrule {}", rule.selector()));
+    }
     let mut calls = BTreeSet::new();
     let mut callers = BTreeSet::new();
     let mut rules = Vec::new();
@@ -101,7 +171,7 @@ pub fn describe(source: &str, name: &str, budget: usize) -> Result<String, Strin
         }
         desugar::walk_stmts(&mut f.body.clone(), &mut |e| {
             if i == at {
-                if let Some((key, _, _)) = threshold(e) {
+                if let Some((key, ..)) = threshold(e) {
                     rules.push(key)
                 }
             }
@@ -116,7 +186,7 @@ pub fn describe(source: &str, name: &str, budget: usize) -> Result<String, Strin
         });
     }
     let mut extra = Vec::new();
-    if !rules.is_empty() {
+    if decision.is_none() && !rules.is_empty() {
         extra.push(format!("thresholds {}", rules.join(" ")))
     }
     if !callers.is_empty() {
@@ -130,20 +200,28 @@ pub fn describe(source: &str, name: &str, budget: usize) -> Result<String, Strin
             extra.push(format!("calls {}", show(f)));
         }
     }
-    let mut omitted = 0;
+    // Reserve room for the omission count before filling the remaining budget.
+    // In particular, increasing the budget must never turn success into an error.
+    let full = out.len() + extra.iter().map(|r| r.len() + 1).sum::<usize>();
+    let mut omitted = extra.len();
+    let reserve = if full <= budget || omitted == 0 {
+        0
+    } else {
+        format!("\nomitted {omitted}").len()
+    };
+    let need = out.len() + reserve;
+    if need > budget {
+        return Err(format!("E_BUDGET need={need}"));
+    }
     for row in extra {
-        if out.len() + 1 + row.len() <= budget {
+        if out.len() + 1 + row.len() + reserve <= budget {
             out.push('\n');
             out.push_str(&row);
-        } else {
-            omitted += 1
+            omitted -= 1;
         }
     }
     if omitted > 0 {
-        out.push_str(&format!("\nomitted {omitted}"))
-    }
-    if out.len() > budget {
-        return Err(format!("E_BUDGET need={}", out.len()));
+        out.push_str(&format!("\nomitted {omitted}"));
     }
     Ok(out)
 }
@@ -166,16 +244,26 @@ pub fn delta(source: &str, name: &str, key: &str, new: i64) -> Result<Delta, Str
     }
     let mut expected = checked(source)?;
     let at = target(&expected, name)?;
+    let decision = Decision::read(&expected, at);
+    let comparison = if key.contains(['&', '|']) {
+        let rule = decision.as_ref().ok_or("E_GUARD")?;
+        if rule.selector() != key {
+            return Err("E_GUARD".into());
+        }
+        rule.comparison.as_str()
+    } else {
+        key
+    };
     let mut hits = Vec::new();
     desugar::walk_stmts(&mut expected.functions[at].body, &mut |e| {
-        if let Some((address, n, line)) = threshold(e) {
-            if address == key {
-                hits.push((*n, line));
+        if let Some((address, n, line, op)) = threshold(e) {
+            if address == comparison {
+                hits.push((*n, line, op));
                 *n = new;
             }
         }
     });
-    let (old, line) = match hits.as_slice() {
+    let (old, line, op) = match hits.as_slice() {
         [] => return Err("E_NO_MATCH".into()),
         [one] => *one,
         _ => return Err("E_AMBIGUOUS".into()),
@@ -199,12 +287,17 @@ pub fn delta(source: &str, name: &str, key: &str, new: i64) -> Result<Delta, Str
             continue;
         }
         let revision = revision(source);
-        let shift = i128::from(key.contains('>') && !key.contains('=') || key.contains("<="));
+        let shift = i128::from(matches!(op, BinOp::Gt | BinOp::Le));
         let lo = i128::from(old.min(new)) + shift;
         let hi = i128::from(old.max(new)) + shift - 1;
-        let report = format!(
-            "{revision} {name} {key} -> {new} L{line} predicate-diff=[{lo},{hi}] ast=1 checked"
-        );
+        let impact = match &decision {
+            Some(rule) => {
+                let rises = (new < old) == matches!(op, BinOp::Ge | BinOp::Gt);
+                rule.difference(lo, hi, rises)
+            }
+            None => format!("int-diff=[{lo},{hi}] return=unknown"),
+        };
+        let report = format!("{revision} {name} {key} -> {new} L{line} ast=1 checked {impact}");
         return Ok(Delta {
             revision,
             source: candidate,
@@ -237,6 +330,35 @@ mod tests {
         let text = describe(src, "more", 256).unwrap();
         assert!(text.contains("more(!xs:List)"), "{text}");
         assert!(text.contains("calls fill(!xs:List)"), "{text}");
+    }
+
+    #[test]
+    fn budgets_preserve_complete_records() {
+        let src = "fn f(x: Int) -> Bool:\n    return x >= 50\nfn g():\n    print(f(1))\n";
+        let full = describe(src, "f", 1024).unwrap();
+        let min = full.split("\ncalled-by").next().unwrap().len() + "\nomitted 1".len();
+        for budget in min..full.len() {
+            let partial = describe(src, "f", budget).unwrap();
+            assert!(partial.len() <= budget);
+            assert!(partial.contains("\nomitted "));
+        }
+        assert_eq!(describe(src, "f", full.len()).unwrap(), full);
+    }
+
+    #[test]
+    fn guard_is_part_of_the_request() {
+        let src = "fn free(premium: Bool, amount: Int) -> Bool:\n    return premium and amount >= 500\n";
+        let key = "premium&amount>=500";
+        assert!(describe(src, "free", 200).unwrap().contains(key));
+        let change = delta(src, "free", key, 300).unwrap();
+        assert!(change.report.contains("false->true iff premium=true amount=[300,499] otherwise=same"));
+        let other = src.replace(" and ", " or ");
+        assert_eq!(delta(&other, "free", key, 300).err().unwrap(), "E_GUARD");
+        let change = delta(&other, "free", "premium|amount>=500", 700).unwrap();
+        assert!(change.report.contains("true->false iff premium=false amount=[500,699]"));
+        let complex = src.replace("return", "print(1)\n    return");
+        assert!(delta(&complex, "free", key, 300).is_err());
+        assert!(delta(&complex, "free", "amount>=500", 300).unwrap().report.contains("return=unknown"));
     }
 
     #[test]

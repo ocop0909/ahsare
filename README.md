@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.13 — experimental language core and 1.58-bit AI toolkit" width="100%">
+  <img src="docs/assets/banner.svg" alt="Ahsare 0.4.0-alpha.14 — experimental language core and 1.58-bit AI toolkit" width="100%">
 </p>
 
 <p align="center">
@@ -53,7 +53,12 @@ A script's own changes are taken back wherever they were made. What other progra
 
 Ahsare is also a language of its own, with static checks Python does not have, proofs of a function's contract, and one program that runs on an interpreter, a JIT and as a native binary with the same output. Its syntax is measured against the real tokenizers (`o200k_base`, `cl100k_base`): 28 programs take 31% fewer tokens than in Python. That is the size of the program text, not of an agent's whole bill: in our experiment with six jobs, three times each, the agent spent 78% more with Ahsare than with Python and got one job wrong each time ([bench/agent](bench/agent/README.md)); the fault behind the wrong job is mended in this version, the cost is what we work on now.
 
-**New in `0.4.0-alpha.13`**, listed in the [release notes](docs/releases/0.4.0-alpha.13.md):
+**In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
+
+- Ask for a [checked function summary](docs/DESIGN_V122.md) with `ahsare context`. Preview a guarded threshold change with `ahsare delta`. On 16 independent queries, summary responses used 65.6–66.2% fewer tokens than `look`. They omit implementation details.
+- In two earlier [agent editing trials](docs/DESIGN_V121.md), costs rose 6.8% and fell 7.4% respectively. The second interval includes zero. Overall savings remain unproven.
+
+**Already available**
 
 - **`ahsare look`**, described above.
 - **`ahsare resume` never pays twice.** A mended program that first asked whether a file was there made `resume` run finished commands again. It keeps its place now, or stops and changes nothing ([docs/DESIGN_V99.md](docs/DESIGN_V99.md)).
@@ -340,7 +345,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
 
 ## What is in the box
 
-**Ahsare (`0.4.0-alpha.13`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
+**Ahsare (`0.4.0-alpha.14`)** is open-source (`Apache-2.0`) and written in Rust. It is alpha software: interfaces and file formats may change.
 1. **Indented bilingual (EN/TR) syntax** with functions, `model` records, `List`/`Map`, `serde_json`-backed JSON, an interactive **REPL** (`ahsare repl`), a canonical **formatter** (`ahsare fmt`), source-mapped diagnostics and a call-tree/latency **tracer** (`ahsare trace`). Programs run on an **interpreter** that executes instruction lists and translates loops and functions that run often into machine code in process (Cranelift; no C compiler needed). Python spellings and `.py` files are read by the same front end.
 2. **Compile-time checks beyond standard types:** physical/financial units (`Meter`, `Second`, `USD`), `secret(...)` information-flow checks and explicit function capabilities (`uses FileSystem`). These are static-checker features of the interpreter; there is no cryptographic memory pinning or wiping.
 3. **Native C99 AOT (`ahsare build`):** programs are compiled through `clang -std=c99 -O3 -g` (with `#line` directives) into native executables. Integer-only programs use plain C `int64_t`/`bool` with checked arithmetic; every other program (lists, strings, maps, models, JSON, units of measure, the standard library) uses an embedded reference-counted C runtime that reproduces the interpreter's values and output. All 28 benchmark tasks compile natively and print exactly the interpreter's output; differential tests run the native binaries under AddressSanitizer/UBSan.
@@ -348,7 +353,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
    - **AI-DSL kernels (`ahsare-ai-dsl`, `ahsare kernel-check`):** a 3-line tensor kernel DSL. `verify_shapes` proves *symbolic shapes* only (and signature validity); it says nothing about numerical correctness. Semantic rules (dtype of `rms`, one projection per weight, role/size consistency, literal dimensions) are enforced when the kernel is lowered to the IR. Numerics are checked by running a backend against the reference evaluator.
    - **Backends:** the reference evaluator runs any lowered kernel. The C99, WGSL and CUDA generators implement **only packed ternary `t158` weights and 1-2 projections**; kernels with `f32` / `sp24` / `lr` weights are reported as unsupported by those backends (never silently compiled as ternary).
    - **SafeTensors, `.ahsq` and `ahsare quantize` (`ahsare-safetensors`):** Hugging Face Llama/Mistral import, 8-bit and 4-bit grouped quantization and post-training absmean ternarisation into a persistent `.ahsq` file, a memory-mapped runner (`ahsare infer`) and `ahsare infer --demo`, a tiny randomly initialised Transformer that demonstrates the pipeline.
-   - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 6 tools: `ahsare_capabilities` and `ahsare_check_program` for general programs (the same report and ids as `check --json`, also as `structuredContent`; no tool runs a program), and four AI-DSL/quantization tools.
+   - **MCP server (`ahsare mcp`):** a sandboxed stdio JSON-RPC server with 7 tools including `ahsare_context` for compact inspection and preview, `ahsare_capabilities` and `ahsare_check_program` for general programs (the same report and ids as `check --json`, also as `structuredContent`; no tool runs a program), and four AI-DSL/quantization tools.
 
 ## Türkçe özet
 
@@ -507,6 +512,10 @@ A rejected program prints the line and the feature, e.g. ``error: line 16: nativ
 
 `ahsare run` also prints the entry function's non-Unit return value (`Return value: ...`) unless `--no-return-value` is given; a native binary never does.
 
+### Inspect and change a single Ahsare function (alpha.14 development branch)
+
+`ahsare context shop.ahs free 512` returns the checked signature, contracts and nearby calls within 512 bytes. `ahsare delta shop.ahs free 'premium&amount>=500' 300` previews a change to one comparison. Pass `--apply REV` to write it with undo enabled. See [the worked example and measurement method](docs/DESIGN_V122.md).
+
 ### `ahsare check --json` (for editors and AI agents)
 
 `ahsare check file.ahs --json` statically checks a program without running it and prints a versioned JSON report: `ok`, `diagnostics[]` (`kind` such as `parse`, `secret_leak`, `dimension_mismatch`, `capability`, `unknown_symbol`, plus an `id` per instance, `phase`, `symbol`, `line`, `message`, `help`), up to three independent errors with cascades suppressed, warnings for nested `it` and misspelt assignments, whether the check was `complete` or `truncated`, the declared functions/models/globals with their types, and the execution limits. `--native` adds whether `ahsare build` can compile it (a quick check generates no code). `--since old.json` prints a diff against a full report saved with `--save-report` (replaced atomically): `new`, `first_seen` (missed by a baseline that was cut short), `closed`, `unknown` (not rechecked, never counted as closed) and `ambiguous` (a repeated diagnostic whose count changed; its copies are not counted as closed). `report_id` names the findings and `source_id` the source text, imports included. A diff, another file's report or an older report version is refused. It exits non-zero when there are errors. The language as implemented is described in [docs/SPECIFICATION.md](docs/SPECIFICATION.md); every example there is run by the test suite.
@@ -655,7 +664,7 @@ Shortcut (executes a remote script without inspection; only if you trust the sou
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ocop0909/ahsare/main/scripts/install.sh | bash
 ```
-The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.13` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
+The installer verifies the SHA-256 checksum, smoke-tests the new binary, installs atomically and keeps the previous binary as `ahsare.previous`. `AHSARE_VERSION=core-v0.4.0-alpha.14` pins a tag and `AHSARE_INSTALL_DIR` sets the destination. Release artifacts carry GitHub build-provenance attestations (`gh attestation verify <file> --repo ocop0909/ahsare`).
 
 Build from source:
 ```bash

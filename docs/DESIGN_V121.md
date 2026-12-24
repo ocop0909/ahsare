@@ -5,7 +5,7 @@
 > - `ahsare edit`: bütün dosyalardaki bütün değişiklikler tek çağrıda; yalnız yeni olan yazılır, uymayan değişiklik adıyla söylenir.
 > - Ölçümler aşağıda, kaybettiklerimiz de içinde.
 
-First released in 0.4.0-alpha.14.
+In development for 0.4.0-alpha.14.
 
 ## Why
 
@@ -37,7 +37,16 @@ E
 
 A change is done only when its place is plain: a line that is there twice, or lines that do not follow each other, are named, and the rest is done. A Python file that could be read before and could not be afterwards is not written. When the head of a function changes, the places that call it are named. `ahsare undo` takes an edit back.
 
-RESULTS
+## Two earlier editing trials
+
+Each arm made three attempts on each of six tasks. Costs include failed attempts. The intervals cover the middle 90% of cost changes on resampling. These runs precede the standalone function summaries and guarded changes in [V122](DESIGN_V122.md).
+
+| Trial | Plain passed | With skill passed | Input tokens | Output tokens | Cost change | 90% interval |
+|---|---:|---:|---:|---:|---:|---:|
+| Libraries | 12/18 | 12/18 | +29.6% | −12.5% | +6.8% | +0.7% to +13.0% |
+| Mixed | 18/18 | 17/18 | +24.0% | −6.3% | −7.4% | −15.6% to +1.5% |
+
+The skill lost the first comparison. The second includes both savings and a small increase and one fewer passing attempt. The fresh tasks are still pending.
 
 ## Not done
 

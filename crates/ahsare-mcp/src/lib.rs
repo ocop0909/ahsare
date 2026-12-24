@@ -376,7 +376,7 @@ fn handle_tools_list(id: Value) -> String {
                         "path": {"type":"string","description":"Relative .ahs path under AHSARE_MCP_ROOT"},
                         "function": {"type":"string"},
                         "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
-                        "test": {"type":"string","description":"Comparison to change, e.g. amount>=500"},
+                        "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
                         "new": {"type":"integer","minimum":0}
                     },
                     "required":["path","function"],
