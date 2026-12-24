@@ -33,3 +33,8 @@ Three more (docs/DESIGN_V107.md), with their times in `dictmake.json`:
 
 `objects.py` (docs/DESIGN_V109.md): 200,000 objects of a class made in a comprehension, then a
 method of each summed. Its times are in `dictmake.json`.
+
+## Small items on every core
+
+`bench/parallel/small_items.py` (docs/DESIGN_V111.md): three million elements whose item is a
+small sum, in a parallel comprehension. Its times are in `dictmake.json`.

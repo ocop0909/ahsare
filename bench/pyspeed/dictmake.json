@@ -27,6 +27,11 @@
       "before": 136.6,
       "after": 49.9,
       "python": 93.0
+    },
+    "small_items (bench/parallel)": {
+      "before": 267.1,
+      "after": 138.0,
+      "python": 324.8
     }
   }
 }
