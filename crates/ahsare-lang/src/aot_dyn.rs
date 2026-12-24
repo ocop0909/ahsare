@@ -183,6 +183,9 @@ struct Frame {
 
 struct Emitter<'p> {
     program: &'p Program,
+    /// The comprehension about to be emitted is `__py_dict`'s pairs: each goes straight
+    /// into a map (docs/DESIGN_V107.md). Taken by the comprehension, so none inside it sees it.
+    comp_into_map: bool,
     user_fns: HashSet<&'p str>,
     models: HashMap<&'p str, &'p ModelDecl>,
     globals: HashMap<String, String>,
@@ -530,6 +533,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     }
     let mut em = Emitter {
         program,
+        comp_into_map: false,
         user_fns: program.functions.iter().map(|f| f.name.as_str()).collect(),
         models: program
             .models
@@ -698,7 +702,9 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         );
     }
     out.push_str(&main_body);
-    out.push_str(&em.release_globals());
+    // The script's names keep their values to the end: the process is about to end, and
+    // taking a large map or list apart value by value would only cost time (a leak checker
+    // still finds every value through them).
     out.push_str("    fflush(stdout);\n    return 0;\n}\n");
     out.push_str(crate::native_run::PARENT_WATCH_C);
     out.push_str(
@@ -1111,20 +1117,6 @@ impl<'p> Emitter<'p> {
     }
 
     // ------------------------------------------------------------------ output helpers
-
-    /// Statements releasing every global, in a stable order (run before `main` returns).
-    fn release_globals(&self) -> String {
-        let mut names: Vec<&String> = self
-            .globals
-            .values()
-            .filter(|c| !self.var_rep(c).is_scalar())
-            .collect();
-        names.sort();
-        names
-            .iter()
-            .map(|g| format!("    ahs_q_release({g});\n"))
-            .collect()
-    }
 
     fn line(&mut self, text: &str) {
         for _ in 0..self.indent {
@@ -1629,11 +1621,8 @@ impl<'p> Emitter<'p> {
             self.line("ahs_call_depth--;");
             self.line(&format!("return {r};"));
         } else {
+            // The script's names are left to the end of the process, as at the last line.
             self.line(&format!("ahs_q_release({r});"));
-            let globals = self.release_globals();
-            for l in globals.lines() {
-                self.line(l.trim());
-            }
             self.line("fflush(stdout);");
             self.line("return 0;");
         }
@@ -2845,6 +2834,24 @@ impl<'p> Emitter<'p> {
     }
 
     fn emit_call(&mut self, name: &str, args: &[Expr]) -> Result<TV, LangError> {
+        // `{k: v for ...}`, which the parser writes `__py_dict([[k, v] for ...])`: no pairs.
+        if let (
+            crate::habit_calls::DICT_FN,
+            [Expr::ListComp {
+                item,
+                vars,
+                iter,
+                cond,
+                ..
+            }],
+        ) = (name, args)
+        {
+            if matches!(&**item, Expr::ListLit(pair, _) if pair.len() == 2) {
+                self.comp_into_map = true;
+                let out = self.emit_list_comp(item, vars, iter, cond.as_deref())?;
+                return Ok(TV::dynamic(out));
+            }
+        }
         let is_user = self.user_fns.contains(name);
         if !is_user {
             if let Some(model) = self.models.get(name) {
@@ -3146,13 +3153,22 @@ impl<'p> Emitter<'p> {
         if let Expr::Range { start, end, .. } = iter {
             return self.emit_range_comp(item, vars, start, end, cond);
         }
-        let out = self.owned("ahs_list_new(0)");
+        let into_map = std::mem::take(&mut self.comp_into_map);
+        let out = self.owned(if into_map {
+            "ahs_map_new()"
+        } else {
+            "ahs_list_new(0)"
+        });
         let src = self.emit_expr(iter)?;
         let it = self.owned(&format!("ahs_iter({src})"));
         self.line(&format!(
             "if ({it}.u.l->len > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
         ));
-        let par = self.par_site(item, vars, cond);
+        let par = if into_map {
+            None
+        } else {
+            self.par_site(item, vars, cond)
+        };
         if let Some(site) = &par {
             let n = format!("{it}.u.l->len");
             self.emit_par_comp(site, &out, &n, ParElems::List(&it))?;
@@ -3190,8 +3206,7 @@ impl<'p> Emitter<'p> {
         }
         self.line(&format!("if ({keep})"));
         self.open();
-        let v = self.emit_expr(item)?;
-        self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({v}));"));
+        self.emit_comp_item(item, &out, into_map)?;
         self.close();
         // The names come after the unpacked item (rooted first), so they leave first.
         self.pop_frame();
@@ -3222,7 +3237,12 @@ impl<'p> Emitter<'p> {
         end: &Expr,
         cond: Option<&Expr>,
     ) -> Result<String, LangError> {
-        let out = self.owned("ahs_list_new(0)");
+        let into_map = std::mem::take(&mut self.comp_into_map);
+        let out = self.owned(if into_map {
+            "ahs_map_new()"
+        } else {
+            "ahs_list_new(0)"
+        });
         let a = self.emit_tv(start)?;
         let b = self.emit_tv(end)?;
         let (s, e) = (self.fresh("s"), self.fresh("e"));
@@ -3230,12 +3250,16 @@ impl<'p> Emitter<'p> {
         self.line(&format!("const int64_t {e} = {};", self.range_bound(&b)));
         let n = self.fresh("n");
         self.line(&format!("const size_t {n} = ahs_q_range_len({s}, {e});"));
-        if cond.is_none() {
+        if cond.is_none() && !into_map {
             self.line(&format!("ahs_q_list_reserve({out}, {n});"));
         } else {
             self.line(&format!("(void){n};"));
         }
-        let par = self.par_site(item, vars, cond);
+        let par = if into_map {
+            None
+        } else {
+            self.par_site(item, vars, cond)
+        };
         if let Some(site) = &par {
             self.emit_par_comp(site, &out, &n, ParElems::Range(&s))?;
         }
@@ -3267,11 +3291,7 @@ impl<'p> Emitter<'p> {
         }
         self.line(&format!("if ({keep})"));
         self.open();
-        let v = self.emit_tv(item)?;
-        self.line(&format!(
-            "ahs_list_push_move({out}, ahs_q_retain({}));",
-            v.av()
-        ));
+        self.emit_comp_item(item, &out, into_map)?;
         self.close();
         // The names come after the unpacked item (rooted first), so they leave first.
         self.pop_frame();
@@ -3287,6 +3307,25 @@ impl<'p> Emitter<'p> {
             self.line("}");
         }
         Ok(out)
+    }
+}
+
+impl<'p> Emitter<'p> {
+    /// One element of a comprehension into `out`: pushed onto the list, or with `into_map`
+    /// the pair `[k, v]` stored as `m[k] = v` stores it.
+    fn emit_comp_item(&mut self, item: &Expr, out: &str, into_map: bool) -> Result<(), LangError> {
+        if let (true, Expr::ListLit(pair, _)) = (into_map, item) {
+            let k = self.emit_expr(&pair[0])?;
+            let v = self.emit_expr(&pair[1])?;
+            self.line(&format!("ahs_map_insert({out}, {k}, {v});"));
+            return Ok(());
+        }
+        let v = self.emit_tv(item)?;
+        self.line(&format!(
+            "ahs_list_push_move({out}, ahs_q_retain({}));",
+            v.av()
+        ));
+        Ok(())
     }
 }
 
