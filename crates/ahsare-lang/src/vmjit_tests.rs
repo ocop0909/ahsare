@@ -480,7 +480,7 @@ fn lists_compiled_on_another_thread_take_over() {
     );
 }
 
-/// docs/DESIGN_V119.md: a comprehension that is not inside a loop asks for machine code
+/// docs/DESIGN_V120.md: a comprehension that is not inside a loop asks for machine code
 /// itself, and its machine code takes over in the middle of its passes.
 #[test]
 fn comprehensions_alone_get_machine_code() {

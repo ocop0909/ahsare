@@ -244,6 +244,11 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
     let spliced = crate::pylib::splice(tokens)?;
     let tokens = spliced.as_deref().unwrap_or(tokens);
     let written = tokens;
+    let global_names = if python {
+        crate::habits::global_names(tokens)
+    } else {
+        Vec::new()
+    };
     let tokens = &crate::habits::normalize_with(tokens, false, python)[..];
     let mut parser = Parser {
         tokens,
@@ -271,6 +276,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         plain_words: declared_contract_words(tokens),
         examples: Vec::new(),
         example_fns: Vec::new(),
+        global_names,
     };
     parser
         .parse_program()
@@ -306,6 +312,7 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         plain_words: Vec::new(),
         examples: Vec::new(),
         example_fns: Vec::new(),
+        global_names: Vec::new(),
     };
     parser.parse_program()
 }
@@ -366,6 +373,10 @@ struct Parser<'a> {
     /// Only the declarations are wanted: no pass runs over them (the helper functions of
     /// `habit_calls.rs` are read this way).
     raw: bool,
+    /// The names Python's `global` lines give the script (`habits::global_names`): a function
+    /// that sets one sets the script's, wherever the script first sets it, or if only
+    /// functions do.
+    global_names: Vec<String>,
     /// Whether the last `fn` parsed was `fn name(...) = value`.
     last_fn_value: bool,
     /// Whether the line being parsed is in the head of a function body, where contract lines
@@ -815,6 +826,7 @@ impl<'a> Parser<'a> {
             classes,
             self.python,
             self.kinds,
+            &self.global_names,
         )?;
         crate::desugar::run(&mut program, std::mem::take(&mut self.methods))?;
         Ok(program)
@@ -6041,6 +6053,7 @@ impl<'a> Parser<'a> {
                         plain_words: Vec::new(),
                         examples: Vec::new(),
                         example_fns: Vec::new(),
+                        global_names: Vec::new(),
                     };
                     if sub_parser.depth >= MAX_NESTING_DEPTH {
                         return Err(LangError::ParseError {
@@ -6143,6 +6156,7 @@ impl<'a> Parser<'a> {
             plain_words: Vec::new(),
             examples: Vec::new(),
             example_fns: Vec::new(),
+            global_names: Vec::new(),
         };
         if sub_parser.depth >= MAX_NESTING_DEPTH {
             return Err(LangError::ParseError {
