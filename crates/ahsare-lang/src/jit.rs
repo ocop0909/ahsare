@@ -1921,10 +1921,21 @@ impl Compiled<'_> {
             Body::User(i) => prog.functions[i].params.len(),
         };
         cctx.func.signature = signature(&self.module, nparams);
+        // On ARM, calls between the program's functions go by the callee's whole address. A
+        // call by offset reaches 128 MiB there, and cranelift-jit 0.116 lets an offset of up
+        // to 256 MiB through without a word: the call then lands elsewhere. Each function's
+        // code is a block of its own memory, and blocks can lie that far apart. (On x86 an
+        // offset out of reach stops the compile, and the interpreter runs the program.)
         let func_refs: Vec<FuncRef> = self
             .ids
             .iter()
-            .map(|&fid| self.module.declare_func_in_func(fid, &mut cctx.func))
+            .map(|&fid| {
+                let fref = self.module.declare_func_in_func(fid, &mut cctx.func);
+                if cfg!(target_arch = "aarch64") {
+                    cctx.func.dfg.ext_funcs[fref].colocated = false;
+                }
+                fref
+            })
             .collect();
         let mut helper_sig = self.module.make_signature();
         helper_sig.params.push(AbiParam::new(types::I64));
