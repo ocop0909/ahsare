@@ -983,6 +983,50 @@ pub(crate) struct Bump {
     pub(crate) key: Src,
     op: BinOp,
     rhs: i64,
+    /// The whole number the `else` side gives for a key the map has not, when it is one.
+    miss: Option<i64>,
+}
+
+/// Item `at` of the list a `for` loop walks (whole values there): moved out when the loop
+/// holds the only copy, copied otherwise.
+#[inline]
+fn loop_item(list: &mut Value, at: usize) -> Value {
+    match list {
+        Value::List(items) => match items.take_sole(at) {
+            Some(item) => item,
+            None => items.get(at).unwrap_or(Value::Unit),
+        },
+        _ => Value::Unit,
+    }
+}
+
+/// `m[k] = (m[k] else miss) op rhs` on a map that may change in place and a text key: done
+/// (`true`) when the key holds a whole number, or is new and the `else` side is one.
+#[inline]
+fn bump_held(bump: &Bump, map: &mut std::sync::Arc<crate::dict::Dict>, key: &crate::Text) -> bool {
+    if key.starts_with(crate::map_keys::MARK) {
+        return false;
+    }
+    let Some(map) = crate::value::may_change(map) else {
+        return false;
+    };
+    match map.get_mut(key.as_str()) {
+        Some(Value::Int(n)) => match int_op(bump.op, *n, bump.rhs) {
+            Some(Value::Int(sum)) => {
+                *n = sum;
+                true
+            }
+            _ => false,
+        },
+        Some(_) => false,
+        None => match bump.miss.and_then(|d| int_op(bump.op, d, bump.rhs)) {
+            Some(sum @ Value::Int(_)) => {
+                map.insert(key.clone(), sum);
+                true
+            }
+            _ => false,
+        },
+    }
 }
 
 /// One body as an instruction list.
@@ -2009,14 +2053,37 @@ impl<'c> Builder<'c> {
         let Ex::Bin(op, pair) = &s.value else {
             return None;
         };
-        let (Ex::CallFn(c), Ex::Const(Value::Int(rhs))) = (&pair[0], &pair[1]) else {
+        let Ex::Const(Value::Int(rhs)) = &pair[1] else {
             return None;
+        };
+        let src = |e: &Ex| match e {
+            Ex::Local(slot) => Some(Src::local(*slot)),
+            Ex::Global(id) => Some(Src::global(*id)),
+            _ => None,
+        };
+        let c = match &pair[0] {
+            Ex::CallFn(c) => c,
+            // `m[k] = m.get(k, d) op n`, as Python programs write it: the method `get` gives
+            // `d` for a key the map has not, whatever the map is (a `Counter` too).
+            Ex::Method(m) if &*m.method == "get" => {
+                let [k, Ex::Const(Value::Int(d))] = &*m.args else {
+                    return None;
+                };
+                return (src(&m.target)? == root && src(k)? == key).then_some(Bump {
+                    root,
+                    key,
+                    op: *op,
+                    rhs: *rhs,
+                    miss: Some(*d),
+                });
+            }
+            _ => return None,
         };
         let fc = &self.fns[c.f as usize];
         if c.args.len() != fc.nparams {
             return None;
         }
-        let (_, _, x, _, _) = else_parts(fc)?;
+        let (_, _, x, _, y) = else_parts(fc)?;
         // What a name of the `else` function stands for in the calling body.
         let outer = |e: &Ex| match e {
             Ex::Local(param) => match c.args.get(*param as usize)? {
@@ -2040,6 +2107,10 @@ impl<'c> Builder<'c> {
             key,
             op: *op,
             rhs: *rhs,
+            miss: match y {
+                Ex::Const(Value::Int(d)) => Some(*d),
+                _ => None,
+            },
         })
     }
     /// How [`Op::Rec`] makes the record `m` writes: per field of the shape, the temporary
@@ -3758,20 +3829,10 @@ impl AhsareInterpreter {
                     return FAST_NEXT;
                 };
                 let mut target = std::mem::replace(place, Value::Unit);
-                let mut done = false;
-                if let (Value::Map(map), Some(Value::Str(key))) =
-                    (&mut target, peek(&self.script, slots, consts, bump.key))
-                {
-                    let held = crate::value::may_change(map)
-                        .filter(|_| !key.starts_with(crate::map_keys::MARK))
-                        .and_then(|map| map.get_mut(key.as_str()));
-                    if let Some(Value::Int(n)) = held {
-                        if let Some(Value::Int(sum)) = int_op(bump.op, *n, bump.rhs) {
-                            *n = sum;
-                            done = true;
-                        }
-                    }
-                }
+                let done = match (&mut target, peek(&self.script, slots, consts, bump.key)) {
+                    (Value::Map(map), Some(Value::Str(key))) => bump_held(bump, map, key),
+                    _ => false,
+                };
                 if global {
                     if let Some(Some(place)) = self.script.get_mut(at) {
                         *place = target;
@@ -4030,8 +4091,8 @@ impl AhsareInterpreter {
                 }
                 match found {
                     ItemRef::Plain(item) => put_plain(&mut slots[var as usize], item),
-                    ItemRef::Value(found) => {
-                        let item = found.clone();
+                    ItemRef::Value(_) => {
+                        let item = loop_item(&mut slots[b], at);
                         put(&mut slots[var as usize], item);
                     }
                 }
@@ -4605,20 +4666,13 @@ impl AhsareInterpreter {
                         if let Some(place @ Value::Map(_)) = place {
                             // The map leaves its place while the key is read from another.
                             let mut target = std::mem::replace(place, Value::Unit);
-                            let mut done = false;
-                            if let (Value::Map(map), Some(Value::Str(key))) =
-                                (&mut target, peek(&self.script, slots, consts, bump.key))
-                            {
-                                let held = crate::value::may_change(map)
-                                    .filter(|_| !key.starts_with(crate::map_keys::MARK))
-                                    .and_then(|map| map.get_mut(key.as_str()));
-                                if let Some(Value::Int(n)) = held {
-                                    if let Some(Value::Int(sum)) = int_op(bump.op, *n, bump.rhs) {
-                                        *n = sum;
-                                        done = true;
+                            let done =
+                                match (&mut target, peek(&self.script, slots, consts, bump.key)) {
+                                    (Value::Map(map), Some(Value::Str(key))) => {
+                                        bump_held(bump, map, key)
                                     }
-                                }
-                            }
+                                    _ => false,
+                                };
                             if bump.root.kind() == GLOBAL {
                                 if let Some(Some(place)) = self.script.get_mut(at) {
                                     *place = target;
@@ -4895,8 +4949,8 @@ impl AhsareInterpreter {
                         }
                         match found {
                             ItemRef::Plain(item) => put_plain(&mut slots[var as usize], item),
-                            ItemRef::Value(found) => {
-                                let item = found.clone();
+                            ItemRef::Value(_) => {
+                                let item = loop_item(&mut slots[b], at);
                                 put(&mut slots[var as usize], item);
                             }
                         }
@@ -4927,8 +4981,8 @@ impl AhsareInterpreter {
                             }
                             match found {
                                 ItemRef::Plain(item) => put_plain(&mut slots[var as usize], item),
-                                ItemRef::Value(found) => {
-                                    let item = found.clone();
+                                ItemRef::Value(_) => {
+                                    let item = loop_item(&mut slots[b], at);
                                     put(&mut slots[var as usize], item);
                                 }
                             }

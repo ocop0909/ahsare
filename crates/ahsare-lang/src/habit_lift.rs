@@ -2750,65 +2750,12 @@ fn fast_in(stmts: &mut [Stmt], count: &mut usize) {
                 fast_in(handler, count);
             }
             Stmt::For { body, .. } => fast_in(body, count),
-            Stmt::IndexAssign {
-                target,
-                index,
-                op: None,
-                value,
-                line,
-            } => bump_get(target, index, value, *line),
             _ => {}
         }
         if let Some(new) = enumerate_loop(s, count) {
             *s = new;
         }
     }
-}
-
-/// `m[k] = m.get(k, d) + n` as `m[k] = (m[k] else d) + n`.
-fn bump_get(target: &Expr, index: &Expr, value: &mut Expr, line: usize) {
-    let (Expr::Var(m, _), Expr::Var(k, _)) = (target, index) else {
-        return;
-    };
-    let Expr::Binary {
-        op: BinOp::Add | BinOp::Sub,
-        left,
-        right,
-        ..
-    } = value
-    else {
-        return;
-    };
-    if !matches!(**right, Expr::IntLit(..)) {
-        return;
-    }
-    let Expr::MethodCall {
-        target: on,
-        method,
-        args,
-        ..
-    } = &**left
-    else {
-        return;
-    };
-    let same = matches!(&**on, Expr::Var(n, _) if n == m)
-        && matches!(args.first(), Some(Expr::Var(n, _)) if n == k);
-    if method != "get" || args.len() != 2 || !same || !is_pure(&args[1]) {
-        return;
-    }
-    let default = args[1].clone();
-    **left = call(
-        crate::desugar::ELSE_MARK,
-        vec![
-            Expr::Index {
-                target: Box::new(var(m, line)),
-                index: Box::new(var(k, line)),
-                line,
-            },
-            default,
-        ],
-        line,
-    );
 }
 
 /// The loop the parser makes of `for a, b in enumerate(xs):` (or `enumerate(xs, start)`)

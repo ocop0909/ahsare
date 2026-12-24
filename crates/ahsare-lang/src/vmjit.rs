@@ -226,9 +226,9 @@ mod on {
         #[inline(always)]
         pub(crate) fn heated(&self, heat: usize, hot: usize) -> bool {
             let state = self.state.load(Ordering::Relaxed);
-            // A run that asks for no machine code (machine code off, or the threads of a
-            // parallel comprehension) counts nothing: a count written on every call by several
-            // threads made them wait on each other. It still runs machine code made before.
+            // A run that asks for no machine code (machine code off) counts nothing: a count
+            // written on every call, for ever, by the threads of a parallel comprehension made
+            // them wait on each other. Once a list is hot, the count is not written either.
             if hot == usize::MAX {
                 return state == READY;
             }
