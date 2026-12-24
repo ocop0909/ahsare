@@ -26,6 +26,9 @@ const PROGRAMS: &[&str] = &[
     "rows = [[i, i + 1, i * 2] for i in range(250)]\nu = 0\nfor r in rows:\n    if r[0] % 3 == 1:\n        u += work(r[2])\nprint(u)\n",
     // Errors in order: an element of the wrong kind stops the loop where one core stops it.
     "def half(x):\n    return 100 // (x % 7)\nvals = [i + 1 for i in range(200)]\nv = 0\ntry:\n    for x in vals:\n        v += half(x)\nexcept ZeroDivisionError:\n    print(\"stopped at\", v)\nmixed = [1, 2, 3, \"a\", 5]\ntry:\n    for x in mixed:\n        v += work(x)\nexcept Exception as e:\n    print(\"caught\", v)\n",
+    // The body changes, in place, an element the loop reaches later: lists as elements are
+    // never worked out ahead.
+    "def first(r):\n    return work(r[0])\nrows = [[i] for i in range(300)]\nout = []\ni = 0\nfor x in list(rows):\n    out.append(first(x))\n    i += 1\n    if i < 300:\n        rows[i][0] = 7\nprint(sum(out))\n",
     // An empty list and a list of one.
     "for x in []:\n    print(work(x))\nfor x in [5]:\n    print(work(x))\n",
 ];
@@ -48,6 +51,12 @@ fn list_loops_are_taken() {
     assert_eq!(c.matches("ahs_par_window(it").count(), 3, "three list loops");
     let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[1])));
     assert!(c.contains("f_____par__lcond__"), "the `if` worked out ahead");
+}
+
+#[test]
+fn a_list_loop_works_ahead_only_over_plain_elements() {
+    let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[0])));
+    assert!(c.contains("ahs_par_ready_items(it"), "elements checked before threads read them");
 }
 
 #[test]

@@ -25,6 +25,8 @@ The rest is round seventy-nine's machinery unchanged: the window grows with the 
 
 `ahs_str_char` is now always inlined. With the call in a function of its own (`__par_loop_N`) clang stopped inlining it into `ahs_iter`, and a loop over the letters of a text ran 16% more instructions on one core; forced inline the same program is within 3% of the previous build on one core.
 
+A list loop works ahead only when every element is a number, a Bool or a text (`ahs_par_ready_items`, the test a list comprehension already made). The first version of this round left that out: a body that changed, in place, a list the loop reached later (`for x in list(rows): ... rows[i][0] = 7`) got the call worked out on the old contents. The interpreter passes the same rule to `__par_pre` as its "plain values only" flag, and was right.
+
 ## Measurements
 
 4-core cloud machine, clang 18, fastest of 7 runs, ms.

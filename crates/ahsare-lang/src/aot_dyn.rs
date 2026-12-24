@@ -2201,6 +2201,12 @@ impl<'p> Emitter<'p> {
             dyn_reads,
         };
         let (id, px, guard) = self.emit_par_context(&site, elems)?;
+        // As for a comprehension: threads read only numbers, booleans and texts, and an
+        // element the body could change in place is never worked out ahead.
+        let guard = match elems {
+            ParElems::List(l) => format!("{guard} && ahs_par_ready_items({l})"),
+            ParElems::Range(_) => guard,
+        };
         let (use_, pre, base) = (self.fresh("use"), self.fresh("pre"), self.fresh("base"));
         self.line(&format!("int {use_} = {guard};"));
         self.line(&format!("AV {pre} = ahs_list_new(0);"));
