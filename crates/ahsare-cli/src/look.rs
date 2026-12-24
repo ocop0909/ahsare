@@ -1198,6 +1198,9 @@ fn folder(dir: &Path, done: &mut Vec<PathBuf>, out: &mut String) {
         "{}: {count} files (name and bytes)\n",
         dir.display()
     ));
+    // A folder of source is told by its names: what a file defines is asked for by name.
+    let sources = |f: &[PathBuf]| f.iter().filter(|p| source::is_source(p)).count();
+    let program = found.iter().map(|(_, f)| sources(f)).sum::<usize>() > 12;
     let mut next: Vec<PathBuf> = Vec::new();
     let mut tables: Vec<Vec<PathBuf>> = Vec::new();
     for (at, files) in found.iter().take(60) {
@@ -1212,7 +1215,14 @@ fn folder(dir: &Path, done: &mut Vec<PathBuf>, out: &mut String) {
             }
             continue;
         }
-        let names: Vec<String> = files.iter().take(120).map(|p| listed(p)).collect();
+        let names: Vec<String> = files
+            .iter()
+            .take(120)
+            .map(|p| match program && source::is_source(p) {
+                true => name_of(p),
+                false => listed(p),
+            })
+            .collect();
         let more = match files.len() - names.len() {
             0 => String::new(),
             n => format!(" … {n} more"),
@@ -1228,6 +1238,10 @@ fn folder(dir: &Path, done: &mut Vec<PathBuf>, out: &mut String) {
             kinds.entry(extension(p)).or_default().push(p.clone());
         }
         for (ext, files) in kinds {
+            let part = matches!(ext.as_str(), "json" | "toml" | "lock" | "md") && at != dir;
+            if program && (part || source::is_source(&files[0])) {
+                continue;
+            }
             if matches!(ext.as_str(), "csv" | "tsv") && files.len() > 1 {
                 tables.push(files);
             } else if files.len() <= 3 {
@@ -1242,6 +1256,13 @@ fn folder(dir: &Path, done: &mut Vec<PathBuf>, out: &mut String) {
     }
     if found.len() > 60 {
         out.push_str(&format!("  … {} more folders\n", found.len() - 60));
+    }
+    if program {
+        out.push_str(&format!(
+            "source: `ahsare look {0} <name> ..`, `ahsare look {0} \"<words of the code>\"`, or \
+             name a file\n",
+            dir.display()
+        ));
     }
     for files in tables {
         let mut heads: BTreeMap<String, Vec<(PathBuf, String)>> = BTreeMap::new();

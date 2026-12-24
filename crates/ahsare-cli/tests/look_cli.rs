@@ -376,3 +376,51 @@ fn a_name_says_its_definition_and_its_uses() {
     assert!(ok, "{out}");
     has(&out, &["== src/a.rs:10-18", "-- src/a.rs:3 const MOST_OFF: u32 = 30;"]);
 }
+
+#[test]
+fn what_models_ask_of_other_peoples_javascript() {
+    let p = Place::new("js");
+    p.put(
+        "src/map.js",
+        "function Map(a) {\n  this.a = a;\n}\n\n/** Sets it. */\nMap.prototype.setIt =\n  function Map_setIt(k) {\n    this.k = k;\n  };\n\nMap.prototype.toJSON = function Map_toJSON() {\n  return this.setIt(1024 * 64);\n};\n",
+    );
+    let mut long = String::from("const parse = (input) => {\n");
+    for i in 0..60 {
+        long.push_str(&format!("  step({i});\n"));
+    }
+    long.push_str("  throw new Error(`Input length: ${n}, exceeds the maximum: ${max}`);\n};\n");
+    p.put("src/parse.js", long);
+    let (ok, out) = p.look(&["src", "setIt", "Map_toJSON"], "");
+    assert!(ok, "{out}");
+    has(
+        &out,
+        &[
+            "== src/map.js:5-9",
+            "    this.k = k;",
+            " 12 in toJSON: return this.setIt(1024 * 64);",
+            "== src/map.js:11-13",
+        ],
+    );
+    // Words that stand there just so are found before those that are only near.
+    let (ok, out) = p.look(&["src", "exceeds the maximum", "1024 * 64", "length exceeds input"], "");
+    assert!(ok, "{out}");
+    has(
+        &out,
+        &[
+            "1 lines say: exceeds the maximum",
+            "== src/parse.js:54-63 in parse",
+            "1 lines say: 1024 * 64",
+            "== src/map.js:11-13 in toJSON",
+            "1 lines say: length exceeds input",
+        ],
+    );
+    let (ok, out) = p.look(&["src", "setIt|zzqq"], "");
+    assert!(!ok && out.contains("== src/map.js:5-9") && out.contains("zzqq: is not there"), "{out}");
+    // Many files are told by their names alone.
+    for i in 0..12 {
+        p.put(&format!("src/f{i}.js"), "exports.one = 1;\n");
+    }
+    let (ok, out) = p.look(&["src"], "");
+    assert!(ok && out.contains("  ./: f0.js, f1.js, f10.js"), "{out}");
+    assert!(!out.contains("exports.one") && !out.contains("Map(a)"), "{out}");
+}

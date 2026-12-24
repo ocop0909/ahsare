@@ -212,3 +212,17 @@ fn python_stays_python_and_other_files_keep_their_form() {
     let (ok, _) = p.run(&["edit", "a.rs"], "s/A.one/A.two/\n");
     assert!(ok && p.text("a.rs").contains("    A.two();"));
 }
+
+#[test]
+fn lines_that_stay_need_not_follow_each_other() {
+    let p = Place::new("apart");
+    p.put("a.js", "function one() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  return a;\n}\n");
+    p.good("@ a.js\n= function one() {\n= const c = 3;\n+   const d = 4;\n- return a;\n+   return d;\n");
+    assert_eq!(
+        p.text("a.js"),
+        "function one() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  const d = 4;\n  return d;\n}\n"
+    );
+    // What is taken out is never more than what is said.
+    let out = p.bad("@ a.js\n- const a = 1;\n- const c = 3;\n");
+    assert!(out.contains("do not follow each other"), "{out}");
+}

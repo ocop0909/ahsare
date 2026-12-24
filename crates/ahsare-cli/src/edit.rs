@@ -500,6 +500,24 @@ impl State {
                     false => l.0.contains(o),
                 })
             });
+            // A line that stays only says where: others may stand between it and the next one.
+            if lost.is_none() {
+                let mut apart: Vec<(char, String)> = Vec::new();
+                let mut before = ' ';
+                for x in &said {
+                    let skip = is_skip(&x.1);
+                    if x.0 != '+' {
+                        if !skip && before != ' ' && (before == '=' || x.0 == '=') {
+                            apart.push(('=', "...".into()));
+                        }
+                        before = if skip { ' ' } else { x.0 };
+                    }
+                    apart.push((*x).clone());
+                }
+                if apart.len() > said.len() {
+                    return self.put(&apart, way, about);
+                }
+            }
             return Err(match lost {
                 Some(l) => format!(
                     "not in {}: {}.{}",

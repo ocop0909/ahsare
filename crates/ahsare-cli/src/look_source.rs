@@ -148,6 +148,9 @@ fn definition(line: &str, ext: &str) -> Option<(&'static str, String)> {
         }
     }
     match ext {
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" => {
+            set_function(t).or_else(|| headed(t, ext)).map(|name| ("fn", name.to_string()))
+        }
         "py" => {
             let name = first_word(t);
             let set = t[name.len()..].trim_start();
@@ -161,6 +164,19 @@ fn definition(line: &str, ext: &str) -> Option<(&'static str, String)> {
         "rs" | "go" | "zig" => None,
         _ => headed(t, ext).map(|name| ("fn", name.to_string())),
     }
+}
+
+/// `Cart.prototype.add = function (..) {`, `exports.add = (a, b) => {`, and the same with the
+/// function on the next line.
+fn set_function(t: &str) -> Option<&str> {
+    let end = t.find(|c| !is_word(c) && c != '.')?;
+    let (path, rest) = (&t[..end], t[end..].trim_start().strip_prefix('=')?);
+    let (_, name) = path.rsplit_once('.')?;
+    let rest = rest.trim();
+    let value = rest.strip_prefix("async").unwrap_or(rest).trim_start();
+    let opens = first_word(value) == "function" || value.ends_with("=> {");
+    let below = rest.is_empty() && (path.contains(".prototype.") || path.starts_with("exports."));
+    (!name.is_empty() && (opens || below)).then_some(name)
 }
 
 /// `name(a, b) {`, `int name(a, b) {`, and Ahsare's `name(a, b) = value`.
@@ -229,6 +245,10 @@ fn end_of(lines: &[String], from: usize, depth: usize, kind: &str, ext: &str) ->
         return end;
     }
     let value = VALUES.contains(&kind);
+    if kind == "fn" && first.ends_with(" =") && from + 1 < lines.len() {
+        // The function stands on the next line.
+        return end_of(lines, from + 1, depth_of(&lines[from + 1]), "function", ext);
+    }
     if first.ends_with(';') || (first.ends_with('}') && first.contains('{')) {
         return from;
     }
@@ -406,14 +426,14 @@ pub(super) fn outline(label: &str, p: &Path, text: &str, inside: bool, out: &mut
 pub(super) fn is_question(a: &str) -> bool {
     let named = |a: &str| {
         !a.is_empty()
-            && !a.starts_with(|c: char| c.is_ascii_digit())
             && a.replace("::", ".").split('.').all(|w| !w.is_empty() && w.chars().all(is_word))
     };
     let ends = a.rsplit_once('.').map_or("", |(_, e)| e);
     let file = SOURCES.contains(&ends) || super::PROSE.contains(&ends) || {
         ["csv", "tsv", "json", "jsonl", "log", "txt", "xml", "yaml", "yml"].contains(&ends)
     };
-    a.split_whitespace().count() > 1 && !a.contains(['/', '\\']) || named(a) && !file
+    let either = a.contains('|') && a.split('|').all(|w| named(w.trim()));
+    a.split_whitespace().count() > 1 && !a.contains(['/', '\\']) || either || named(a) && !file
 }
 
 struct Asked {
@@ -444,9 +464,15 @@ pub(super) fn ask(paths: &[PathBuf], questions: &[&str], out: &mut String) -> bo
     };
     let mut well = true;
     for q in questions {
+        if q.contains('|') && q.split('|').all(|w| w.split_whitespace().count() == 1) {
+            for name in q.split('|') {
+                well &= asked.name(name.trim());
+            }
+            continue;
+        }
         well &= match q.split_whitespace().count() {
             1 => asked.name(q),
-            _ => asked.words(q),
+            _ => asked.says(q) || asked.words(q),
         };
     }
     out.push_str(&asked.out);
@@ -557,6 +583,14 @@ impl Asked {
         if found.is_empty() && of.is_some() {
             return self.name(name);
         }
+        if found.is_empty() {
+            // `exports.add = function addTwo(..) {`
+            let own = format!("function {name}(");
+            for (i, s) in self.sources.iter().enumerate() {
+                let set = |k: &usize| s.lines[s.defs[*k].from].contains(&own);
+                found.extend((0..s.defs.len()).filter(set).map(|k| (i, k)));
+            }
+        }
         let room = |s: &Self| s.out.len() < ROOM;
         for (n, (i, k)) in found.iter().enumerate() {
             if self.told.contains(&(*i, *k)) {
@@ -586,7 +620,8 @@ impl Asked {
                         && n <= d.to
                         && (d.kind == "fn"
                             || FUNCTIONS.contains(&d.kind)
-                            || ["impl", "class"].contains(&d.kind))
+                            || ["impl", "class"].contains(&d.kind)
+                            || (VALUES.contains(&d.kind) && d.to > d.from + 1))
                 };
                 let around: Vec<&Def> = s.defs.iter().filter(holds).collect();
                 if s.test || around.last().is_some_and(|d| d.test) {
@@ -630,6 +665,81 @@ impl Asked {
             text.push_str(&format!("in tests: {}\n", all.join(", ")));
         }
         self.out.push_str(&text);
+        true
+    }
+
+    /// The lines that say these words just so, else those that say all of them, each with
+    /// what stands around it. `false`: there are none, or too many to mean a place.
+    fn says(&mut self, question: &str) -> bool {
+        let just = question.trim();
+        let low = just.to_lowercase();
+        let mut asked = stems(question);
+        asked.sort();
+        asked.dedup();
+        type Test<'a> = Box<dyn Fn(&str) -> bool + 'a>;
+        let mut ways: Vec<Test> = vec![
+            Box::new(|l: &str| l.contains(just)),
+            Box::new(|l: &str| l.to_lowercase().contains(&low)),
+        ];
+        if asked.len() > 2 {
+            ways.push(Box::new(|l: &str| {
+                let said = stems(l);
+                asked.iter().all(|w| said.contains(w))
+            }));
+        }
+        let mut hits: Vec<(usize, usize)> = Vec::new();
+        for way in ways {
+            for (i, s) in self.sources.iter().enumerate().filter(|(_, s)| !s.test) {
+                let lines = s.lines.iter().enumerate().filter(|(_, l)| way(l.as_str()));
+                hits.extend(lines.map(move |(n, _)| (i, n)));
+            }
+            if !hits.is_empty() {
+                break;
+            }
+        }
+        if hits.is_empty() || hits.len() > 30 {
+            return false;
+        }
+        self.out
+            .push_str(&format!("{} lines say: {just}\n", hits.len()));
+        let mut shown: Vec<(usize, usize, usize)> = Vec::new();
+        let mut room = 110_usize;
+        for (n, (i, at)) in hits.iter().enumerate() {
+            if shown.iter().any(|(a, from, to)| a == i && from <= at && at <= to) {
+                continue;
+            }
+            let s = &self.sources[*i];
+            let around: Vec<&Def> = s
+                .defs
+                .iter()
+                .filter(|d| d.doc <= *at && *at <= d.to && !["impl", "mod"].contains(&d.kind))
+                .collect();
+            let names: Vec<&str> = around.iter().map(|d| d.name.as_str()).collect();
+            let names = match names.is_empty() {
+                true => String::new(),
+                false => format!(" in {}", names.join(".")),
+            };
+            if n >= 6 || room == 0 || self.out.len() > ROOM {
+                let line = super::short(s.lines[*at].trim(), 130);
+                self.out
+                    .push_str(&format!("{}:{}{names}: {line}\n", s.label, at + 1));
+                continue;
+            }
+            // The whole function when it is short, else the lines next to it.
+            let (from, to) = match around.iter().find(|d| d.to - d.doc < 45) {
+                Some(d) => (d.doc, d.to),
+                None => (at.saturating_sub(8), (at + 8).min(s.lines.len() - 1)),
+            };
+            let mut text = format!("== {}:{}-{}{names}\n", s.label, from + 1, to + 1);
+            for l in &s.lines[from..=to] {
+                text.push_str(&super::short(l, 400));
+                text.push('\n');
+            }
+            shown.push((*i, from, to));
+            room = room.saturating_sub(to - from + 1);
+            self.out.push_str(&text);
+            self.constants(*i, &text);
+        }
         true
     }
 
