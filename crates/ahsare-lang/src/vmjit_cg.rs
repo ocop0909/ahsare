@@ -3241,73 +3241,13 @@ impl<'a> Cg<'a> {
                 true
             }
             Op::Push { root, val, .. } => {
-                // A number or Bool of the list's own kind, into room the list has. A list
-                // that is full, shared, of whole values or of another kind is `vm.rs`'s.
                 let Some(loc) = self.loc_of(root).filter(|_| root.kind() != TEMP) else {
                     return self.fast(st, None);
                 };
-                let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
-                if kept == KEEP_VALUES && self.meta.elem.get(loc).is_none_or(|t| *t == TAG_NONE) {
-                    // An empty list takes the form of its first item: compiled again once
-                    // the list has one.
-                    return self.step(st, None);
-                }
-                let guessed = (
-                    self.heap_guess(st, loc, 2, TAG_LIST),
-                    self.keep_guess(3, kept),
-                );
-                if let (true, Some(Keep::Values)) = guessed {
-                    // A value a temporary holds (a map, a text, a list) moves into room a
-                    // list of whole values has: its 40 bytes are copied and the temporary
-                    // holds nothing.
-                    let Some(t) = self.loc_of(val).filter(|_| val.kind() == TEMP) else {
-                        return self.fast(st, None);
-                    };
-                    if st.ty[t] != Ty::Unk {
-                        return self.fast(st, None);
-                    }
-                    let (ptr, len, shared) = self.list_of(loc, 2);
-                    self.guard_keep(shared, Keep::Values, 3);
-                    self.guard_unshared(shared);
-                    self.guard_room(shared, len);
-                    let addr = self.kept_addr(ptr, len, Keep::Values);
-                    let (base, off) = self.addr(t);
-                    let from = self.b.ins().iadd_imm(base, off as i64);
-                    self.move_value(from, addr);
-                    let more = self.b.ins().iadd_imm(len, 1);
-                    self.b
-                        .ins()
-                        .store(MemFlags::trusted(), more, shared, layout().vec_len);
-                    st.ty[t] = Ty::U;
-                    st.phys[t] = Phys::UnitMem;
-                    return true;
-                }
-                let (true, Some(keep @ Keep::Plain(kind))) = guessed else {
-                    return self.fast(st, None);
-                };
-                let Read::Val(tv, v) = self.read(st, val, 0) else {
-                    return self.fast(st, None);
-                };
-                if tv != kind {
-                    return self.fast(st, None);
-                }
-                let (ptr, len, shared) = self.list_of(loc, 2);
-                self.guard_keep(shared, keep, 3);
-                self.guard_unshared(shared);
-                self.guard_room(shared, len);
-                let addr = self.kept_addr(ptr, len, keep);
-                if kind == Ty::B {
-                    self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
-                } else {
-                    self.b.ins().store(MemFlags::trusted(), v, addr, 0);
-                }
-                let more = self.b.ins().iadd_imm(len, 1);
-                self.b
-                    .ins()
-                    .store(MemFlags::trusted(), more, shared, layout().vec_len);
-                self.take(st, val);
-                true
+                self.push_to(st, loc, val)
             }
+            // A comprehension's item goes into the list it builds as `push` puts it there.
+            Op::CompPush { base, t } => self.push_to(st, base as usize + 2, Src::temp(t)),
             Op::Len { dst, a, .. } => {
                 let Some(loc) = self.loc_of(a).filter(|_| a.kind() != TEMP) else {
                     return self.fast(st, None);
@@ -3473,10 +3413,9 @@ impl<'a> Cg<'a> {
             }
             Op::CallVal { x, base, dst } => self.call_val(st, x, base as usize, dst as usize),
             Op::MapBump { to, .. } | Op::SdPush { to, .. } => self.fast(st, Some(to)),
+            Op::CompSplit { t, a, b } => self.comp_split(st, t as usize, a as usize, b as usize),
             Op::Meth { .. }
-            | Op::CompPush { .. }
             | Op::CompPut { .. }
-            | Op::CompSplit { .. }
             | Op::CompKey { .. }
             | Op::ListNew { .. }
             | Op::MapNew { .. }
@@ -4564,6 +4503,117 @@ impl<'a> Cg<'a> {
             }
             ins => ins,
         }
+    }
+
+    /// `push` of `val` into the list at `loc`: a number or Bool of the list's own kind, or
+    /// a value a temporary holds into a list of whole values, into room the list has. A
+    /// list that is full, shared or of another kind is `vm.rs`'s.
+    fn push_to(&mut self, st: &mut St, loc: usize, val: Src) -> bool {
+        let kept = self.meta.keep.get(loc).copied().unwrap_or(TAG_NONE);
+        if kept == KEEP_VALUES && self.meta.elem.get(loc).is_none_or(|t| *t == TAG_NONE) {
+            // An empty list takes the form of its first item: compiled again once
+            // the list has one. A comprehension's own step does that work as quickly.
+            return if matches!(self.vc.ops[self.pc as usize], Op::CompPush { .. }) {
+                self.fast(st, None)
+            } else {
+                self.step(st, None)
+            };
+        }
+        let guessed = (
+            self.heap_guess(st, loc, 2, TAG_LIST),
+            self.keep_guess(3, kept),
+        );
+        if let (true, Some(Keep::Values)) = guessed {
+            // A value a temporary holds (a map, a text, a list) moves into room a
+            // list of whole values has: its 40 bytes are copied and the temporary
+            // holds nothing.
+            let Some(t) = self.loc_of(val).filter(|_| val.kind() == TEMP) else {
+                return self.fast(st, None);
+            };
+            if st.ty[t] != Ty::Unk {
+                return self.fast(st, None);
+            }
+            let (ptr, len, shared) = self.list_of(loc, 2);
+            self.guard_keep(shared, Keep::Values, 3);
+            self.guard_unshared(shared);
+            self.guard_room(shared, len);
+            let addr = self.kept_addr(ptr, len, Keep::Values);
+            let (base, off) = self.addr(t);
+            let from = self.b.ins().iadd_imm(base, off as i64);
+            self.move_value(from, addr);
+            let more = self.b.ins().iadd_imm(len, 1);
+            self.b
+                .ins()
+                .store(MemFlags::trusted(), more, shared, layout().vec_len);
+            st.ty[t] = Ty::U;
+            st.phys[t] = Phys::UnitMem;
+            return true;
+        }
+        let (true, Some(keep @ Keep::Plain(kind))) = guessed else {
+            return self.fast(st, None);
+        };
+        let Read::Val(tv, v) = self.read(st, val, 0) else {
+            return self.fast(st, None);
+        };
+        if tv != kind {
+            return self.fast(st, None);
+        }
+        let (ptr, len, shared) = self.list_of(loc, 2);
+        self.guard_keep(shared, keep, 3);
+        self.guard_unshared(shared);
+        self.guard_room(shared, len);
+        let addr = self.kept_addr(ptr, len, keep);
+        if kind == Ty::B {
+            self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
+        } else {
+            self.b.ins().store(MemFlags::trusted(), v, addr, 0);
+        }
+        let more = self.b.ins().iadd_imm(len, 1);
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), more, shared, layout().vec_len);
+        self.take(st, val);
+        true
+    }
+
+    /// [`Op::CompSplit`] of a pair of numbers (a list of two plain items, as `(i, i % 7)`
+    /// makes): the two go to `a` and `b`. The pair stays in `t` until the next element
+    /// takes its place. Anything else is the instruction list's own step (`fast`).
+    fn comp_split(&mut self, st: &mut St, t: usize, a: usize, b: usize) -> bool {
+        let seen = self.meta.elem.get(t).copied().unwrap_or(TAG_NONE);
+        let kept = self.meta.keep.get(t).copied().unwrap_or(TAG_NONE);
+        let (true, Some(keep @ Keep::Plain(_))) =
+            (self.heap_guess(st, t, 0, TAG_LIST), self.keep_guess(3, kept))
+        else {
+            return self.fast(st, None);
+        };
+        let Some(kind) = self.kept_kind(keep, 2, seen) else {
+            return self.fast(st, None);
+        };
+        // A map's values wait at `t + 1` when its items are walked: not this case.
+        match st.ty[t + 1] {
+            Ty::U => {}
+            Ty::Unk => {
+                let tag = self.tag_of(t + 1);
+                self.miss_unless(tag, TAG_UNIT, 4);
+            }
+            _ => return self.fast(st, None),
+        }
+        let (ptr, len, shared) = self.list_of(t, 0);
+        self.guard_keep(shared, keep, 3);
+        let other = self.b.ins().icmp_imm(IntCC::NotEqual, len, 2);
+        self.guard(other);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let one = self.b.ins().iconst(types::I64, 1);
+        let at0 = self.kept_addr(ptr, zero, keep);
+        let at1 = self.kept_addr(ptr, one, keep);
+        let x = self.load_kept(at0, keep, kind);
+        let y = self.load_kept(at1, keep, kind);
+        self.prep_write(st, a, false);
+        self.write(st, a, kind, x);
+        self.prep_write(st, b, false);
+        self.write(st, b, kind, y);
+        true
     }
 
     /// A comprehension's next element ([`Op::CompNext`], and [`Op::CompMore`] when `more`):
