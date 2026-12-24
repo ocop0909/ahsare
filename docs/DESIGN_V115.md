@@ -31,8 +31,30 @@ Two of the three were faults of the language, the third a trap in it. They are m
 - **What a model writes first runs**: `e for e in staff where e.hours > 40` and `for e in staff by
   -e.hours` (the loop's name for `it`), `for i, (a, b) in enumerate(rows)`, `Item(*row)`,
   `line.strip` and the other checks of a text without `()`, `c.isascii()`.
+- **`r"\d+"`** is a text without escapes and `{..}`, as in Python; it was an error.
+- **`(xs[k // 2] + xs[n // 2]) / 2.0`**: after `//` in an open bracket, a rest that closes the
+  bracket is no comment. The line was cut off there.
 - **`secret` is a name** unless a bracket follows: `secret = encrypt(..)` was an error.
 - **`ahsare guide --short`** prints the page. A test runs its every line.
+
+## Measured
+
+One answer per task, no tools, Claude Sonnet; source counted with `o200k_base`, output as billed
+(thinking included). Right means the exact output.
+
+| Tasks, none seen before | Python: source, output, right | Ahsare with the short page |
+| :--- | :--- | :--- |
+| 10, first page | 2,148, 3,243, 10/10 | 1,679, 4,364, 7/10 |
+| 12, first page, faults above partly mended | 2,021, 3,014, 11/12 | 1,828, 5,978, 11/12 |
+| the same 12, page that says "Python runs, write straight away" | 2,025, 3,246, 12/12 | 1,882, 2,884, 8/12 |
+| 12 harder, that page, faults mended, run 1 | 2,489, 3,730, 12/12 | 2,485, 4,364, 8/12 |
+| the same, run 2 | 2,504, 3,998, 12/12 | 2,387, 3,728, 8/12 |
+
+**A model does not save tokens by writing `.ahs`.** On new tasks its programs are 0 to 10% shorter
+than its Python, thinking about an unknown language takes that back, and more of them fail. The
+31% of the token benchmark holds for programs written by hand. An agent's plain Python, run by
+Ahsare, stays the better advice; what saves tokens is what the agent does not have to read
+(`ahsare look`, DESIGN_V100).
 
 ## Not done
 

@@ -146,6 +146,22 @@ fn spellings_a_model_writes_first_run() {
 }
 
 #[test]
+fn raw_texts_and_divisions_in_brackets_are_read_as_such() {
+    let src = r#"import re
+print(re.findall(r"\d+", "a1b22"), re.sub(r"a{2}", "x", "aab"), r"\w".len)
+xs = [1, 4, 6]
+n = 3
+print((xs[(n - 1) // 2] + xs[n // 2]) / 2.0)
+ys = [
+    1, // one
+    2 // two
+]
+print(ys) // done
+"#;
+    assert_eq!(lines(src), ["[\"1\", \"22\"] xb 2", "4", "[1, 2]"]);
+}
+
+#[test]
 fn a_case_list_without_a_default_says_so() {
     let run = crate::run_source("f(n) =\n    \"a\" if n > 1\nf(1)\n");
     let said = format!("{:?}", run.error);
