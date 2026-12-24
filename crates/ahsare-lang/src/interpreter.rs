@@ -987,6 +987,12 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
             )))
         }
         Value::Map(map) => {
+            // A whole number key is searched for with no text made.
+            if let Value::Int(n) = index {
+                if let Some(v) = map.get(crate::map_keys::IntKey::new(n).as_str()) {
+                    return Ok(v.clone());
+                }
+            }
             let key = extract_map_key(index)?;
             match map.get(&key) {
                 Some(v) => Ok(v.clone()),

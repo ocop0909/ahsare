@@ -22,6 +22,7 @@ pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
         Value::Secret(_) => Err(LangError::SecretLeak(
             "Cannot use secret value as map key".into(),
         )),
+        Value::Int(n) => Ok(Cow::Owned(IntKey::new(*n).as_str().to_string())),
         other => {
             let room = match other {
                 Value::List(items) => 2 + 19 * items.len(),
@@ -39,20 +40,48 @@ pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
 pub(crate) fn key_text(v: &Value) -> Result<crate::Text, LangError> {
     match v {
         Value::Str(s) if !s.starts_with(MARK) => Ok(s.clone()),
-        Value::Int(n) => {
-            let bits = (*n as u64) ^ (1 << 63);
-            let mut key = [0u8; 18];
-            key[..2].copy_from_slice(&[MARK as u8, b'i']);
-            for (i, byte) in bits.to_be_bytes().iter().enumerate() {
-                key[2 + 2 * i..4 + 2 * i].copy_from_slice(&HEX_PAIRS[*byte as usize]);
-            }
-            // SAFETY: every byte is ASCII (the mark, a letter and hex digits), so it is UTF-8.
-            Ok(crate::Text::from(unsafe {
-                std::str::from_utf8_unchecked(&key)
-            }))
-        }
+        Value::Int(n) => Ok(crate::Text::from(IntKey::new(*n).as_str())),
         other => key_of(other).map(|k| crate::Text::from(&*k)),
     }
+}
+
+/// The key a whole number is kept under, written on the stack: a map is searched with it
+/// without making a text.
+pub(crate) struct IntKey([u8; 18]);
+
+impl IntKey {
+    pub(crate) fn new(n: i64) -> IntKey {
+        let bits = (n as u64) ^ (1 << 63);
+        let mut key = [0u8; 18];
+        key[..2].copy_from_slice(&[MARK as u8, b'i']);
+        for (i, byte) in bits.to_be_bytes().iter().enumerate() {
+            key[2 + 2 * i..4 + 2 * i].copy_from_slice(&HEX_PAIRS[*byte as usize]);
+        }
+        IntKey(key)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        // SAFETY: every byte is ASCII (the mark, a letter and hex digits), so it is UTF-8.
+        unsafe { std::str::from_utf8_unchecked(&self.0) }
+    }
+}
+
+/// The whole number the sixteen hex digits `body` of an `i` key stand for.
+fn hex_int(body: &str) -> Option<i64> {
+    let b = body.as_bytes();
+    if b.len() != 16 {
+        return None;
+    }
+    let mut n: u64 = 0;
+    for &c in b {
+        let d = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            _ => return None,
+        };
+        n = (n << 4) | u64::from(d);
+    }
+    Some((n ^ (1 << 63)) as i64)
 }
 
 /// The two hex digits of every byte.
@@ -251,7 +280,10 @@ fn decode(k: &str) -> Option<Value> {
     let body = &rest[kind.len_utf8()..];
     Some(match kind {
         's' => Value::Str(crate::Text::from(body)),
-        'i' => Value::Int((u64::from_str_radix(body, 16).ok()? ^ (1 << 63)) as i64),
+        'i' => Value::Int(match hex_int(body) {
+            Some(n) => n,
+            None => (u64::from_str_radix(body, 16).ok()? ^ (1 << 63)) as i64,
+        }),
         'f' => {
             let ordered = u64::from_str_radix(body, 16).ok()?;
             let bits = if ordered >> 63 == 1 {

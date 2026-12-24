@@ -986,11 +986,52 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
 pub(crate) const QUICK_NONE_PUB: u8 = QUICK_NONE;
 
 /// What [`Op::SdPush`] works on: the map's place, and the call's frame, whose first slot
-/// is left for the map and whose next three hold the key, the default and the value.
+/// is left for the map and whose next three hold the key, the default and the value. A
+/// `test` other than [`TEST_NONE`] is a text test of the library instead (`s.isalpha()`,
+/// `__py_isalpha(s)`): its one argument is in the frame's first slot and `root` is unused.
 pub(crate) struct Group {
     pub(crate) root: Src,
     pub(crate) base: u32,
     pub(crate) dst: u32,
+    pub(crate) test: u8,
+}
+
+/// [`Group::test`]: `m.setdefault(k, d).append(v)`.
+pub(crate) const TEST_NONE: u8 = 0;
+const TEST_DIGIT: u8 = 1;
+const TEST_ALPHA: u8 = 2;
+const TEST_ALNUM: u8 = 3;
+const TEST_SPACE: u8 = 4;
+const TEST_UPPER: u8 = 5;
+const TEST_LOWER: u8 = 6;
+
+/// The text test a call of the library's helper `name` makes, answered in place for an
+/// ASCII text (every other value goes to the helper).
+fn text_test_of(name: &str) -> Option<u8> {
+    Some(match name {
+        "__py_isdigit" => TEST_DIGIT,
+        "__py_isalpha" => TEST_ALPHA,
+        "__py_isalnum" => TEST_ALNUM,
+        "__py_isspace" => TEST_SPACE,
+        "__py_isupper" => TEST_UPPER,
+        "__py_islower" => TEST_LOWER,
+        _ => return None,
+    })
+}
+
+/// What the helper (habit_prelude.txt) answers for an ASCII text `s`: `isdigit` holds only
+/// "0123456789", `isspace` only " \t\n\r", a letter is what has two cases.
+fn text_test(test: u8, s: &[u8]) -> bool {
+    let has = |f: fn(&u8) -> bool| s.iter().any(f);
+    let all = |f: fn(&u8) -> bool| !s.is_empty() && s.iter().all(f);
+    match test {
+        TEST_DIGIT => all(u8::is_ascii_digit),
+        TEST_ALPHA => all(u8::is_ascii_alphabetic),
+        TEST_ALNUM => all(u8::is_ascii_alphanumeric),
+        TEST_SPACE => all(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r')),
+        TEST_UPPER => has(u8::is_ascii_uppercase) && !has(u8::is_ascii_lowercase),
+        _ => has(u8::is_ascii_lowercase) && !has(u8::is_ascii_uppercase),
+    }
 }
 
 /// [`Op::SdPush`] in place: `true` when it was done (the key's list grew, or a new key got
@@ -1788,6 +1829,11 @@ impl<'c> Builder<'c> {
                     ("__py_sd_push", [Ex::Global(id), ..]) => Some(Src::global(*id)),
                     _ => None,
                 };
+                // `s.isalpha()` and its kin: an ASCII text is answered before the call.
+                let test = match &c.args[..] {
+                    [_] if group.is_none() => text_test_of(&fc.name).unwrap_or(TEST_NONE),
+                    _ => TEST_NONE,
+                };
                 if let Some(root) = group.filter(|root| root.kind() == GLOBAL) {
                     // The map is read first, as the call reads its arguments.
                     self.emit(Op::ChkG {
@@ -1800,9 +1846,18 @@ impl<'c> Builder<'c> {
                         self.into(arg, n1, t);
                     }
                 }
+                let group = match test {
+                    TEST_NONE => group,
+                    _ => Some(Src::local(base)),
+                };
                 let done = group.map(|root| {
                     let done = self.label();
-                    self.groups.push(Group { root, base, dst });
+                    self.groups.push(Group {
+                        root,
+                        base,
+                        dst,
+                        test,
+                    });
                     let x = (self.groups.len() - 1) as u32;
                     self.emit(Op::SdPush { x, to: done });
                     done
@@ -3102,9 +3157,16 @@ fn meth_call(
         [x] => {
             let x = peek(script, slots, consts, *x)?;
             // `key in map`, the commonest test a loop makes: the map read in place.
-            if let (Value::Map(map), Value::Str(key)) = (target, x) {
-                if &*m.name == "contains" && !key.starts_with(crate::map_keys::MARK) {
-                    return Some(Ok(Value::Bool(map.contains_key(key))));
+            if let (Value::Map(map), "contains") = (target, &*m.name) {
+                match x {
+                    Value::Str(key) if !key.starts_with(crate::map_keys::MARK) => {
+                        return Some(Ok(Value::Bool(map.contains_key(key))));
+                    }
+                    Value::Int(n) => {
+                        let key = crate::map_keys::IntKey::new(*n);
+                        return Some(Ok(Value::Bool(map.contains_key(key.as_str()))));
+                    }
+                    _ => {}
                 }
             }
             eval_method_call(target, &m.name, std::slice::from_ref(x))
@@ -3120,6 +3182,10 @@ fn meth_call(
                         .cloned()
                         .unwrap_or_else(|| default.clone()))
                 }
+                (Value::Map(map), Value::Int(n)) => Ok(map
+                    .get(crate::map_keys::IntKey::new(*n).as_str())
+                    .cloned()
+                    .unwrap_or_else(|| default.clone())),
                 _ => eval_method_call(target, &m.name, &[key.clone(), default.clone()]),
             }
         }
@@ -4209,6 +4275,15 @@ impl AhsareInterpreter {
     #[inline(never)]
     fn sd_push(&mut self, slots: &mut [Value], g: &Group) -> bool {
         let (b, at) = (g.base as usize, g.root.at());
+        if g.test != TEST_NONE {
+            let answer = match &slots[b] {
+                Value::Str(s) if s.is_ascii_text() => text_test(g.test, s.as_bytes()),
+                _ => return false,
+            };
+            put(&mut slots[b], Value::Unit);
+            put(&mut slots[g.dst as usize], Value::Bool(answer));
+            return true;
+        }
         let global = g.root.kind() == GLOBAL;
         let place = if global {
             self.script.get_mut(at).and_then(|slot| slot.as_mut())
