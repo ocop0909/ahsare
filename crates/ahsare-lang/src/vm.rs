@@ -3474,6 +3474,16 @@ fn comp_step(slots: &mut [Value], b: usize, var: usize) -> bool {
     true
 }
 
+/// A number that grows by one with each pass of the comprehension whose temporaries start
+/// at `b`: the range's next number, or the list's next position.
+#[inline(always)]
+fn comp_pass(slots: &[Value], b: usize) -> usize {
+    match slots[b] {
+        Value::Int(cur) => cur as usize,
+        _ => int_at(slots, b + 1) as usize,
+    }
+}
+
 /// Starts a comprehension ([`Op::CompPrep`]).
 #[inline(never)]
 fn comp_prep(slots: &mut [Value], b: usize, op: Op) -> Result<(), LangError> {
@@ -5390,12 +5400,17 @@ impl AhsareInterpreter {
                             continue;
                         }
                     }
-                    // A comprehension does not ask for machine code itself: it is one
-                    // expression, usually run once, and a compilation costs more than its
-                    // passes gain. In a loop that has machine code it is machine code too.
+                    // A comprehension asks for machine code as a loop does, every so many
+                    // passes: the list is compiled on the compiling thread while the
+                    // passes go on (docs/DESIGN_V116.md).
                     Op::CompMore { base, var, body } => {
                         if comp_step(slots, base as usize, var as usize) {
                             pc = body as usize;
+                            if comp_pass(slots, base as usize) & self.jit_tick == self.jit_tick
+                                && vc.jit.heated(self.jit_heat, self.jit_calls)
+                            {
+                                native!();
+                            }
                             continue;
                         }
                     }

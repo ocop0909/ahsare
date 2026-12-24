@@ -479,3 +479,24 @@ fn lists_compiled_on_another_thread_take_over() {
         "nothing was compiled away"
     );
 }
+
+/// docs/DESIGN_V121.md: a comprehension that is not inside a loop asks for machine code
+/// itself, and its machine code takes over in the middle of its passes.
+#[test]
+fn comprehensions_alone_get_machine_code() {
+    // A list of pairs, a map, a filter over a map's items and a sum over pairs.
+    prints(
+        "pairs = [(i, i % 7) for i in 0..30000]\nnames = {i: str(i) for i in 0..3000}\nsmall = {v: k for k, v in names.items() if k < 50}\ntotal = 0\nfor a, b in pairs:\n    total += a * b\nprint(pairs.len, names[2999], small.len, total)\n",
+        &["30000 2999 50 1349925005"],
+    );
+    // A failure in the middle of a comprehension's passes is the interpreter's.
+    fails(
+        "xs = [10 / (500 - i) for i in 0..3000]\nprint(xs.len)\n",
+        "Division by zero",
+    );
+    // A comprehension whose items change kind halfway.
+    prints(
+        "ys = [i if i < 1500 else str(i) for i in 0..3000]\nprint(ys[1499], ys[1500], ys.len)\n",
+        &["1499 1500 3000"],
+    );
+}

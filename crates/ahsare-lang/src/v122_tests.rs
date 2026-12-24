@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V121.md: a built loop over a list held in a name whose body changes
+//! Tests for docs/DESIGN_V122.md: a built loop over a list held in a name whose body changes
 //! lists in place (`out.append(f(x))`) works its call out ahead, and takes a value worked
 //! out ahead only while the element the loop reads is the one it was worked out from.
 

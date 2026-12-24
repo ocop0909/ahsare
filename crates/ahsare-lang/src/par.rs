@@ -1808,7 +1808,7 @@ fn loop_fit(
         // list made on the loop line, plain values read, and no outside names. A built
         // program (`checked`) may walk any list: it works ahead only over plain elements
         // and takes a value worked out ahead only while the element the loop reads is the
-        // one it was worked out from (docs/DESIGN_V121.md).
+        // one it was worked out from (docs/DESIGN_V122.md).
         !in_place
             || (checked || fresh_list(iter)) && {
                 let mut direct = BTreeSet::new();

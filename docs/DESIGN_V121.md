@@ -1,45 +1,57 @@
-# Ahsare 0.4: built loops that append their results
+# Ahsare 0.4: a comprehension on its own becomes machine code
 
-> **Türkçe özet:** Derlenen programlarda `for t in metinler: sonuc.append(puan(t))` biçimindeki döngüler de artık bütün çekirdeklerde.
-> - **Yapılan.** Gövde bir listeyi yerinde değiştirdiğinde (en sık: sonucu bir listeye eklemek) döngü ancak döngü satırında yapılan bir listeyi dolaşıyorsa alınıyordu. Artık bir isimde duran listeyi dolaşan döngü de alınıyor. Önceden hesaplanan değer, döngünün o turda okuduğu öğe hesaplandığı öğeyle aynıysa kullanılıyor; gövde listenin bir yerine başka bir değer koyduysa çağrı o turda yeniden yapılıyor.
-> - **Ölçülen.** 4 çekirdekli makinede 3000 metni puanlayıp sonuçları listeye ekleyen yeni ölçüm programı (`bench/parallel/append_loop.py`) 55 ms'den 31 ms'ye. Tek çekirdekte fark yüzde 2 komut.
-> - **Sınır.** Çağrının okuduğu fonksiyon, gövdenin değiştirdiği bir listeyi okuyorsa (örneğin `len(gorulen)`) döngü alınmıyor. Yalnız derlenen programlarda; yorumlayıcı eski kuralla çalışıyor.
+> **Türkçe özet:** Tek başına duran büyük bir liste ya da sözlük kavrayışı artık kendi
+> geçişleri sırasında makine koduna geçiyor; sayı aralığı üzerindeki kavrayışın adımı da
+> makine kodunun içinde yapılıyor.
+> - Talimat sayısı: `pyspeed/dict_comp` %16, `tuple_sort` %12, `pairs` %8 azaldı.
+>   Süre: `pairs` 70 → 67 ms, `dict_comp` 110 → 107, `tuple_sort` 59 → 54.
+> - Çıktılar değişmedi. Makine koduna geçmesi kazandırmayan kavrayışlar (her geçişte
+>   yorumlayıcıya dönen) eskisi gibi talimat listesinde kalıyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-The commonest loop a model writes over data is a map written out:
+A comprehension did not ask for machine code itself (DESIGN_V42): a compilation stopped the
+program for 1 to 3 ms, more than one comprehension usually gains. So a script whose work is
+one large comprehension (`pairs = [(i, i % 7) for i in range(300000)]`, `names = {i: str(i)
+for i in range(500000)}`) ran it to the end as instructions. Since DESIGN_V116 a list is
+compiled on a second core while the program runs on, so asking costs the program nothing.
 
-```python
-scores = []
-for t in texts:
-    scores.append(score(t))
-```
+When a comprehension inside a loop was machine code, every step of it was still a call of
+the instruction list's own step (`fast`), also over a range.
 
-Round one hundred and twenty (`docs/DESIGN_V120.md`) took built loops over a list, but `loop_fit` refused this one: the body changes a list in place (`scores.append`), and when a body changes values in place a loop was taken only over a list made on its own line (`fresh_list`), so that no change in the body could reach the elements the calls read.
+## What changed
 
-## How
+- **A comprehension asks.** `CompMore` counts its passes as a loop's end does (the range's
+  next number or the list's next position, every `tick` passes) and asks for machine code
+  with the loop's heat. The body of a comprehension (`CompMore`'s target) is a place where
+  machine code can start, so it takes over in the middle of the passes.
+- **Steps over a range in machine code.** `CompNext` and `CompMore` over a range compare
+  and count in registers when the next number and the end are known whole numbers;
+  `CompPrep` of a range tells the code generator so. Over anything else they stay `fast`.
+- **The cost rule** (`bans`) counts a comprehension's own instructions (`CompNext`,
+  `CompMore`, `CompSplit`, `CompPush`, `CompPut`, `CompKey`) as gaining nothing, as it
+  does texts and methods: they are the same work as machine code. A comprehension whose
+  passes hand back to the list (a filter on values of unknown kind) stays a list.
+- A place compiled again (after a wrong guess) that still gets no start there stays with
+  the instruction list, as a place compiled for a second time already did: one compilation
+  fewer for `textmap/wordfreq`.
 
-Two things could make a value worked out ahead wrong when the body changes lists in place: an element changed in place, or another value put into a slot of the list the loop walks (`xs[k] = 7`, `xs.insert(..)`, `xs.pop(..)`).
+## Measured
 
-- Elements: a built list loop works ahead only when every element is a number, a Bool or a text (`ahs_par_ready_items`, round one hundred and twenty), and those cannot be changed in place.
-- Slots: when `ahs_par_window` works out a part, `ahs_par_snap` keeps the elements it was worked out from (retained, so a text cannot be freed and its address reused). On each pass the value worked out ahead is taken only when the loop's element (the call's first argument) is the same one (`ahs_par_same`: the same number or Bool, or the same text object); otherwise the loop makes the call itself.
+Instructions (callgrind, compiling in place), main / new: `pyspeed/dict_comp` 427.6M /
+358.6M, `tuple_sort` 335.4M / 295.3M, `pairs` 476.6M / 440.3M. Wall time, interleaved,
+median of 15: `pairs` 69.9 → 66.9 ms (Python 67), `dict_comp` 110.5 → 107.5 (Python 92),
+`tuple_sort` 58.6 → 54.3 (Python 53), `wordfreq` 52.9 → 53.5. The whole survey (296
+programs incl. bench/parallel, interleaved, median of 3): 9,812 → 9,494 ms, same outputs;
+the programs that came out slower were measured again and were noise.
 
-So `loop_fit` takes a `checked` flag: built programs pass `true` and may walk any list; the call must still read nothing but the element and plain names (a function that reads the list the body appends to is refused). The interpreter passes `false` and keeps its rule.
+## Checked
 
-## Measurements
-
-4-core cloud machine, clang 18, fastest of 21 interleaved runs, ms.
-
-| program | previous main | this build, 1 thread | this build, 4 threads |
-|---|---:|---:|---:|
-| `bench/parallel/append_loop.py` (3000 texts scored, results appended) | 55 | 52 | 31 |
-
-One core: 777M instructions against 764M (1.7%).
-
-## Checks
-
-- `v121_tests.rs`: append loops taken with the element check; slots changed, popped and inserted, a list that grows while it is walked, an error in the middle: the same output on four threads forced and on one; a call that reads the list the body changes is not taken.
-- 150 random programs (`gen3`: loops over lists held in names with bodies that append, pop, set slots and grow the list): interpreter against built program, no new difference.
-- The same programs built: one thread, four threads forced on every site and the previous main print the same.
+With every compilation on the compiling thread (`AHSARE_JIT_BG=1`): 3,000 random programs
+whose hot parts are comprehensions (`comp_gen.py`), 600 method and 600 text/map programs
+against main, run as is, from the first pass and without machine code; `jitcmp.py` on the
+3,708 edge programs and 1,000 generated ones. No difference. `vmjit_tests.rs`:
+`comprehensions_alone_get_machine_code` (pairs, a map, a filtered map, an error in the
+middle of the passes, items that change kind).
