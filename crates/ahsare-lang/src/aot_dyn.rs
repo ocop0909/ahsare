@@ -168,6 +168,8 @@ const BUILT_LIB_OPS: &[&str] = &[
     "digest_text",
     "copy",
     "deepcopy",
+    "perm",
+    "comb",
 ];
 
 fn unsupported_at(line: usize, what: &str) -> LangError {
