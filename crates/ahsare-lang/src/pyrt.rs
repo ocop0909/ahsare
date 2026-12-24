@@ -58,6 +58,14 @@ pub(crate) const BAND_FN: &str = "__py_band";
 pub(crate) const SET_FN: &str = "__py_set";
 /// `__py_tuple(xs)`: a tuple of the values of `xs`.
 pub(crate) const TUPLE_FN: &str = "__py_tuple";
+/// `__py_dictof(pairs)`: `dict(pairs)` of a list whose every element is a list of two or
+/// more with a key first, in one step; `false` for anything else, which `__py_dict` then
+/// works out as written.
+pub(crate) const DICTOF_FN: &str = "__py_dictof";
+/// `__py_zipdict(keys, values)`: `dict(zip(keys, values))` of two lists, with no pairs made;
+/// `false` for anything else, or a key that cannot be one, which `__py_dictzip` then works
+/// out as written.
+pub(crate) const ZIPDICT_FN: &str = "__py_zipdict";
 /// `__py_what(x)`: the kind of a value by Python's name for it.
 pub(crate) const WHAT_FN: &str = "__py_what";
 /// `__py_mark(m, kind)`: the map `m` as a `frozenset` or a `Counter`.
@@ -191,9 +199,10 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         OUT_FN | ERR_FN | EXIT_FN | STDIN_FN | EXISTS_FN | ORD_FN | CHR_FN | STR_FN | REPR_FN
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN | GENB_FN => 0,
+        ZIPDICT_FN => 2,
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN
         | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
-        SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN => 1,
+        SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
         FMT_FN | PCT_FN => 2,
@@ -459,6 +468,8 @@ pub(crate) fn call_with_arity(
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
         WHY_FN => Ok(crate::why::take(args, logs.len())),
         WHAT_FN => Ok(Value::Str(crate::Text::from(kind_name(&args[0])))),
+        DICTOF_FN => Ok(dict_of(&args[0]).map_or(Value::Bool(false), Value::map)),
+        ZIPDICT_FN => Ok(zip_dict(&args[0], &args[1]).map_or(Value::Bool(false), Value::map)),
         TUPLE_FN => Ok(match &args[0] {
             Value::List(l) => Value::List(l.clone().into_tuple(true)),
             other => Value::List(
@@ -1475,4 +1486,38 @@ pub(crate) fn kind_name(v: &Value) -> &str {
         },
         Value::Qty { .. } | Value::Secret(_) => crate::stdlib::type_name(v),
     }
+}
+
+/// [`DICTOF_FN`]: the map of `pairs`, if every element is a list of two or more whose first
+/// item can be a key (`m[p[0]] = p[1]` for each, in order); else `None`, nothing changed.
+fn dict_of(pairs: &Value) -> Option<crate::Dict> {
+    let Value::List(pairs) = pairs else {
+        return None;
+    };
+    let mut out = crate::Dict::new();
+    for at in 0..pairs.len() {
+        let Some(Value::List(p)) = pairs.get(at) else {
+            return None;
+        };
+        if p.len() < 2 {
+            return None;
+        }
+        let key = crate::map_keys::key_text(&p.get(0)?).ok()?;
+        out.put(&key, p.get(1)?);
+    }
+    Some(out)
+}
+
+/// [`ZIPDICT_FN`]: the map of `keys[i]` to `values[i]` for every place both lists have, in
+/// order; `None` (nothing made) for anything but two lists, or a key that cannot be one.
+fn zip_dict(keys: &Value, values: &Value) -> Option<crate::Dict> {
+    let (Value::List(keys), Value::List(values)) = (keys, values) else {
+        return None;
+    };
+    let mut out = crate::Dict::new();
+    for at in 0..keys.len().min(values.len()) {
+        let key = crate::map_keys::key_text(&keys.get(at)?).ok()?;
+        out.put(&key, values.get(at)?);
+    }
+    Some(out)
 }

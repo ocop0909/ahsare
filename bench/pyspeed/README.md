@@ -13,3 +13,13 @@ and `python3` both run and that print the same line (twenty-ninth round, docs/DE
 
 `pyspeed.json` holds the times of the round (median of 15 interleaved runs, ms, the build of
 `main` before the round, the round's build and Python 3.13).
+
+## Maps made in one step
+
+Three more (docs/DESIGN_V107.md), with their times in `dictmake.json`:
+
+| Program | What it does |
+| :--- | :--- |
+| `dict_comp.py` | `{i: str(i) for i in range(500000)}` |
+| `dict_items.py` | 300,000 keys made, then `{k: v * 2 for k, v in d.items() if ...}` |
+| `dict_zip.py` | `dict(zip(keys, values))` of two lists, then `dict([(v, k) for k, v in d.items() if ...])` |

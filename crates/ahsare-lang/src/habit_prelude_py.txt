@@ -17,6 +17,9 @@ fn __py_zip_all(lists):
     return out
 
 fn __py_dict(pairs):
+    m = __py_dictof(pairs)
+    if m != false:
+        return m
     m = {}
     if type(pairs) == "Map" and __py_what(pairs) != "set":
         for k, v in pairs:
@@ -25,6 +28,12 @@ fn __py_dict(pairs):
     for p in pairs:
         m[p[0]] = p[1]
     return m
+
+fn __py_dictzip(keys, values):
+    m = __py_zipdict(keys, values)
+    if m != false:
+        return m
+    return __py_dict(zip(keys, values))
 
 fn __py_copy(x):
     kind = __py_what(x)

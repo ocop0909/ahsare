@@ -391,6 +391,19 @@ impl Dict {
         self.walk.take();
         match h {
             None => {}
+            // A larger table, from the hashes already worked out.
+            Some(h)
+                if !self.index.is_empty()
+                    && self.hashes.len() == at
+                    && (at + 1) * 2 > self.index.len() =>
+            {
+                self.hashes.push(h);
+                let mut index = vec![0u32; ((at + 1) * 2).next_power_of_two().max(32)];
+                for (at, h) in self.hashes.iter().enumerate() {
+                    Dict::put_in_index(&mut index, *h, at);
+                }
+                self.index = index;
+            }
             Some(_) if self.index.is_empty() || (at + 1) * 2 > self.index.len() => {
                 self.rebuild_index()
             }

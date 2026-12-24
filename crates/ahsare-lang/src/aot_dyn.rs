@@ -106,6 +106,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::BXOR_FN, &[2]),
     (crate::pyrt::SET_FN, &[1]),
     (crate::pyrt::TUPLE_FN, &[1]),
+    (crate::pyrt::DICTOF_FN, &[1]),
+    (crate::pyrt::ZIPDICT_FN, &[2]),
     (crate::pyrt::WHAT_FN, &[1]),
     (crate::pyrt::MARK_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),

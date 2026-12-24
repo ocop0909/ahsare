@@ -817,7 +817,12 @@ pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
 
 /// Two values that belong together: a list, or by Python's rules a tuple.
 fn pair(a: Value, b: Value) -> Value {
-    Value::List(List::new(vec![a, b]).into_tuple(crate::dict::python_rules_running()))
+    let list = match (&a, &b) {
+        // Two whole numbers are kept plain from the start, with no list of values made first.
+        (Value::Int(x), Value::Int(y)) => List::from_items(crate::list::Items::Int(vec![*x, *y])),
+        _ => List::new(vec![a, b]),
+    };
+    Value::List(list.into_tuple(crate::dict::python_rules_running()))
 }
 
 /// The keys of a map as a list, where Python takes a dict or a set for a list.

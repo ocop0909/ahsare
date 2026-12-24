@@ -1,0 +1,22 @@
+{
+  "runs": 15,
+  "unit": "ms",
+  "python": "3.13",
+  "programs": {
+    "dict_comp": {
+      "before": 284.5,
+      "after": 79.9,
+      "python": 72.0
+    },
+    "dict_items": {
+      "before": 310.7,
+      "after": 118.9,
+      "python": 125.7
+    },
+    "dict_zip": {
+      "before": 245.8,
+      "after": 102.2,
+      "python": 95.3
+    }
+  }
+}
