@@ -39,7 +39,7 @@
    depth, the `try` handlers, scratch room) is kept per thread, so the functions of a
    comprehension can run on several threads at once. macOS reaches such values through a
    call, which would slow every program: there the program keeps one thread. */
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(AHS_PAR_APPLE)
 #define AHS_TLS
 #define AHS_PAR_OK 0
 #else

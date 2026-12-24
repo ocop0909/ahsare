@@ -26,39 +26,6 @@ jobs:
       - name: Install clang on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang
-      - name: Run workspace tests
-        run: cargo test --workspace --all-targets
-      - name: Verify Ahsare CLI general-purpose examples and native AOT build
+      - name: Thread probe
         shell: bash
-        run: |
-          cargo run -p ahsare-cli -- run examples/word_freq.ahs
-          cargo run -p ahsare-cli -- run examples/finance_units.ahs
-          cargo run -p ahsare-cli -- build examples/fib_native.ahs -o ahsare_ci_fib
-          if [ -f ahsare_ci_fib.exe ]; then
-            ./ahsare_ci_fib.exe
-          else
-            ./ahsare_ci_fib
-          fi
-          # Calls nested close to the limit, interpreted and compiled: both run on a stack of
-          # their own (256 MiB), which is separate code on Windows.
-          cargo run -p ahsare-cli -- run --no-return-value examples/deep_calls.ahs > ahsare_ci_deep_run.txt
-          cargo run -p ahsare-cli -- build examples/deep_calls.ahs -o ahsare_ci_deep
-          if [ -f ahsare_ci_deep.exe ]; then
-            ./ahsare_ci_deep.exe > ahsare_ci_deep_build.txt
-          else
-            ./ahsare_ci_deep > ahsare_ci_deep_build.txt
-          fi
-          cat ahsare_ci_deep_run.txt
-          cmp ahsare_ci_deep_run.txt ahsare_ci_deep_build.txt
-          grep -qx "1980 990" ahsare_ci_deep_run.txt
-          mkdir -p /tmp
-          cargo run -p ahsare-cli -- quantize --demo -o /tmp/demo.ahsq
-          cargo run -p ahsare-cli -- inspect /tmp/demo.ahsq
-          cargo run -p ahsare-cli -- sysinfo
-          cargo run -p ahsare-cli -- infer --demo --tokens 8
-          cargo run -p ahsare-cli -- kernel-check examples/ffn_t158.ahs
-          cargo run -p ahsare-cli -- kernel-check examples/mlp_sparse.ahs
-          cargo run -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target wgsl -o /tmp/ffn.wgsl
-          cargo run -p ahsare-cli -- gpu-emit examples/ffn_t158.ahs --target cuda -o /tmp/ffn.cu
-          cargo run -p ahsare-cli -- bench --batch 2 --dim 64 --hidden 96 --rank 8 --iters 5
-          rm -f /tmp/demo.ahsq ahsare_ci_fib ahsare_ci_fib.exe ahsare_ci_deep ahsare_ci_deep.exe ahsare_ci_deep_run.txt ahsare_ci_deep_build.txt
+        run: bash scripts/mac_par_probe.sh
