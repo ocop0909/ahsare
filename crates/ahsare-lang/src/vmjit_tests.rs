@@ -52,6 +52,17 @@ fn same(src: &str) -> (Seen, usize) {
             }
             assert_eq!(got.all, plain.all, "threshold {at}, program:\n{src}");
         }
+        // And with the lists compiled on the compiling thread while the program runs on.
+        crate::vmjit::compile_away(true);
+        for at in [1, 7] {
+            eager(Some(at));
+            let got = seen(src);
+            assert_eq!(
+                got.all, plain.all,
+                "threshold {at}, compiled away, program:\n{src}"
+            );
+        }
+        crate::vmjit::compile_away(false);
         (plain, eager_made)
     })
 }
@@ -443,5 +454,28 @@ fn values_moved_into_lists_by_machine_code() {
     prints(
         "rows = [{\"i\": -1}]\nkeep = []\nfor i in 0..3000:\n    rows.push({\"i\": i, \"t\": \"x{i}\"})\n    if i == 1500:\n        keep = rows\n    rows.push(\"w{i % 10}\")\nn = 0\nfor r in rows:\n    if type(r) == \"Map\":\n        n += r[\"i\"]\nprint(n, rows.len, keep.len, rows[-1], keep[-1])\n",
         &["4498499 6001 3002 w9 {\"i\": 1500, \"t\": \"x1500\"}"],
+    );
+}
+
+/// docs/DESIGN_V115.md: a list is compiled on the compiling thread while the program runs
+/// on as instructions, and its machine code takes over once it is there.
+#[test]
+fn lists_compiled_on_another_thread_take_over() {
+    let src = "fn step(x):\n    return (x * 7 + 3) % 1000\ntotal = 0\nfor i in 0..400000:\n    total += step(i)\nprint(total)\n";
+    let before = crate::vmjit::away_made();
+    let got = crate::stack::run_with_profile_stack(|| {
+        crate::vmjit::compile_away(true);
+        eager(Some(16));
+        let got = seen(src);
+        crate::vmjit::compile_away(false);
+        eager(None);
+        got
+    });
+    let want: i64 = (0..400000i64).map(|i| (i * 7 + 3) % 1000).sum();
+    assert_eq!(got.printed, vec![want.to_string()]);
+    assert_eq!(got.error, None);
+    assert!(
+        crate::vmjit::away_made() > before,
+        "nothing was compiled away"
     );
 }
