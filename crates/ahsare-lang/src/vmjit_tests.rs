@@ -457,7 +457,7 @@ fn values_moved_into_lists_by_machine_code() {
     );
 }
 
-/// docs/DESIGN_V115.md: a list is compiled on the compiling thread while the program runs
+/// docs/DESIGN_V116.md: a list is compiled on the compiling thread while the program runs
 /// on as instructions, and its machine code takes over once it is there.
 #[test]
 fn lists_compiled_on_another_thread_take_over() {
