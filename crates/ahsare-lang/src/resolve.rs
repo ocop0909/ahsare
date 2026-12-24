@@ -397,7 +397,7 @@ pub(crate) struct ModelCode {
     pub(crate) name: String,
     pub(crate) fields: Vec<FieldCode>,
     /// What every record of the model shares: its name and its field names in their order.
-    pub(crate) shape: Arc<Shape>,
+    pub(crate) shape: &'static Shape,
     /// Per field of the shape: the declared field whose value it takes (the last one of a
     /// name, as a later field of the same name replaced an earlier one).
     pub(crate) order: Box<[u32]>,

@@ -51,7 +51,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Module as _};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 /// The size of a place of the frame, and of a script-level name.
 const SIZE: i32 = 40;
@@ -187,13 +187,13 @@ pub(crate) fn layout() -> &'static Layout {
             Some([ptr_at, len_at, cap_at]) => (Some(ptr_at), Some(len_at), Some(cap_at)),
             None => (None, None, None),
         };
-        // A record: the addresses of the shared shape and of the shared values, and the
-        // number of values, in an order to find out.
+        // A record: the address of its shape and of its shared values, and the number of
+        // values, in an order to find out.
         let mut fields = std::collections::BTreeMap::new();
         fields.insert("a".to_string(), Value::Int(7));
         fields.insert("b".to_string(), Value::Int(8));
         let mut record = Record::new("P", fields);
-        let shape_at = Arc::as_ptr(record.shape()) as usize - ARC_DATA as usize;
+        let shape_at = record.shape() as *const Shape as usize;
         let vals_at = record.values_mut().as_ptr() as usize - ARC_DATA as usize;
         let model = Some(Value::Model(record));
         // SAFETY: the three initialised words of the record.
@@ -420,7 +420,7 @@ pub(crate) struct Meta {
     keep: Vec<u8>,
     keep2: Vec<u8>,
     /// Per place that held a record: its shape and the tags of its field values.
-    shapes: HashMap<usize, (Arc<Shape>, Vec<u8>)>,
+    shapes: HashMap<usize, (&'static Shape, Vec<u8>)>,
     /// The address of the [`UnitInfo`] the list ran with when it was last compiled.
     info: usize,
 }
@@ -501,7 +501,7 @@ impl Meta {
                     }
                 }
                 Value::Model(record) => {
-                    let shape = Arc::clone(record.shape());
+                    let shape = record.shape();
                     let tags = shape
                         .fields
                         .iter()
@@ -1492,6 +1492,13 @@ impl<'a> Cg<'a> {
                 }
             }
             Op::Show { t } => put(hit, t as usize),
+            Op::Rec { dst, base, x } => {
+                let given = self.vc.recs_given(x as usize);
+                for loc in base as usize..base as usize + given {
+                    put(hit, loc);
+                }
+                put(hit, dst as usize);
+            }
             Op::PrintLine { base, n, dst } => {
                 for loc in base as usize..(base + n) as usize {
                     put(hit, loc);
@@ -1831,7 +1838,7 @@ impl<'a> Cg<'a> {
         let (shape, tags) = self.meta.shapes.get(&loc)?;
         let at = shape.find(&self.vc.fields[name as usize])?;
         let seen = *tags.get(at)?;
-        let want = Arc::as_ptr(shape) as usize as i64 - ARC_DATA as i64;
+        let want = *shape as *const Shape as usize as i64;
         let lay = layout();
         let tag = self.tag_of(loc);
         self.miss_unless(tag, TAG_MODEL, 0);

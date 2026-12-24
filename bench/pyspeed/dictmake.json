@@ -22,6 +22,11 @@
       "before": 225.0,
       "after": 100.2,
       "python": 86.8
+    },
+    "objects": {
+      "before": 136.6,
+      "after": 49.9,
+      "python": 93.0
     }
   }
 }

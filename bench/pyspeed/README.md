@@ -28,3 +28,8 @@ Three more (docs/DESIGN_V107.md), with their times in `dictmake.json`:
 
 `keys.py` (docs/DESIGN_V108.md): `sorted(data, key=...)`, `sum` of a generator and
 `max(data, key=...)` over 300,000 numbers. Its times are in `dictmake.json` beside the maps'.
+
+## Objects
+
+`objects.py` (docs/DESIGN_V109.md): 200,000 objects of a class made in a comprehension, then a
+method of each summed. Its times are in `dictmake.json`.

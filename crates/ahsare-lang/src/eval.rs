@@ -1490,10 +1490,7 @@ impl AhsareInterpreter {
             .iter()
             .map(|at| provided[*at as usize].take().unwrap_or(Value::Unit))
             .collect();
-        Ok(Value::Model(Record::from_parts(
-            model.shape.clone(),
-            values,
-        )))
+        Ok(Value::Model(Record::from_parts(model.shape, values)))
     }
 
     /// Evaluates an expression that has a frame of its own, on top of the running frame.
