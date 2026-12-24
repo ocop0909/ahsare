@@ -346,6 +346,14 @@ pub(crate) enum Op {
         x: u32,
         to: u32,
     },
+    /// `m.setdefault(k, d).append(v)` (`__py_sd_push(m, k, d, v)`) as `groups[x]` describes
+    /// it, for a map with a text key: done in place, `dst` becomes `()` and the body goes on
+    /// at `to`. In every other case the map is put where the call takes it, and the call
+    /// that follows does the statement.
+    SdPush {
+        x: u32,
+        to: u32,
+    },
     /// `dst` becomes a new text that starts with `lits[lit]`, with room for `cap` bytes.
     StrNew {
         dst: u32,
@@ -954,7 +962,7 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::CallB { .. } => FK_CALLB,
         Op::StrNew { .. } => FK_STRNEW,
         Op::StrAdd { .. } => FK_STRADD,
-        Op::MapBump { .. } => FK_BUMP,
+        Op::MapBump { .. } | Op::SdPush { .. } => FK_BUMP,
         Op::Meth { .. } => FK_METH,
         Op::ForInNext { .. } | Op::ForInMore { .. } => FK_FORIN,
         Op::JmpCmp { .. } | Op::JmpCmpNot { .. } => FK_CMP,
@@ -976,6 +984,51 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
     allow(dead_code)
 )]
 pub(crate) const QUICK_NONE_PUB: u8 = QUICK_NONE;
+
+/// What [`Op::SdPush`] works on: the map's place, and the call's frame, whose first slot
+/// is left for the map and whose next three hold the key, the default and the value.
+pub(crate) struct Group {
+    pub(crate) root: Src,
+    pub(crate) base: u32,
+    pub(crate) dst: u32,
+}
+
+/// [`Op::SdPush`] in place: `true` when it was done (the key's list grew, or a new key got
+/// the default with the value in it); `false` leaves everything as it was.
+#[inline]
+fn group_push(map: &mut std::sync::Arc<crate::dict::Dict>, slots: &mut [Value], b: usize) -> bool {
+    if !matches!(&slots[b + 1], Value::Str(key) if !key.starts_with(crate::map_keys::MARK))
+        || !matches!(slots[b + 2], Value::List(_))
+    {
+        return false;
+    }
+    let Some(map) = crate::value::may_change(map) else {
+        return false;
+    };
+    let Value::Str(key) = std::mem::replace(&mut slots[b + 1], Value::Unit) else {
+        unreachable!("a text, looked at above")
+    };
+    match map.get_mut(key.as_str()) {
+        Some(Value::List(items)) => {
+            let v = std::mem::replace(&mut slots[b + 3], Value::Unit);
+            items.items_mut().push(v);
+        }
+        Some(_) => {
+            slots[b + 1] = Value::Str(key);
+            return false;
+        }
+        None => {
+            let v = std::mem::replace(&mut slots[b + 3], Value::Unit);
+            let mut fresh = std::mem::replace(&mut slots[b + 2], Value::Unit);
+            if let Value::List(items) = &mut fresh {
+                items.items_mut().push(v);
+            }
+            map.insert(key, fresh);
+        }
+    }
+    clear(slots, (b + 1) as Slot, (b + 4) as Slot);
+    true
+}
 
 /// What [`Op::MapBump`] works on.
 pub(crate) struct Bump {
@@ -1041,6 +1094,7 @@ pub(crate) struct VmCode {
     pub(crate) bcalls: Box<[(Box<str>, u32, u8)]>,
     pub(crate) lends: Box<[Lend]>,
     pub(crate) bumps: Box<[Bump]>,
+    pub(crate) groups: Box<[Group]>,
     pub(crate) pairs: Box<[[Src; 3]]>,
     pub(crate) vals: Box<[CallVal]>,
     pub(crate) meths: Box<[Meth]>,
@@ -1095,6 +1149,7 @@ struct Builder<'c> {
     bcalls: Vec<(Box<str>, u32, u8)>,
     lends: Vec<Lend>,
     bumps: Vec<Bump>,
+    groups: Vec<Group>,
     pairs: Vec<[Src; 3]>,
     vals: Vec<CallVal>,
     meths: Vec<Meth>,
@@ -1318,6 +1373,7 @@ impl<'c> Builder<'c> {
             bcalls: Vec::new(),
             lends: Vec::new(),
             bumps: Vec::new(),
+            groups: Vec::new(),
             pairs: Vec::new(),
             vals: Vec::new(),
             meths: Vec::new(),
@@ -1725,10 +1781,32 @@ impl<'c> Builder<'c> {
                     return self.else_call(c, fc, parts, lvl, dst);
                 }
                 let base = self.top;
-                for arg in c.args.iter() {
-                    let t = self.alloc();
-                    self.into(arg, n1, t);
+                // `m.setdefault(k, d).append(v)` on a named map: the map is not copied into
+                // the frame, as `SdPush` changes it where it is.
+                let group = match (&*fc.name, &c.args[..]) {
+                    ("__py_sd_push", [Ex::Local(slot), ..]) => Some(Src::local(*slot)),
+                    ("__py_sd_push", [Ex::Global(id), ..]) => Some(Src::global(*id)),
+                    _ => None,
+                };
+                if let Some(root) = group.filter(|root| root.kind() == GLOBAL) {
+                    // The map is read first, as the call reads its arguments.
+                    self.emit(Op::ChkG {
+                        id: root.at() as u32,
+                    });
                 }
+                for (i, arg) in c.args.iter().enumerate() {
+                    let t = self.alloc();
+                    if i > 0 || group.is_none() {
+                        self.into(arg, n1, t);
+                    }
+                }
+                let done = group.map(|root| {
+                    let done = self.label();
+                    self.groups.push(Group { root, base, dst });
+                    let x = (self.groups.len() - 1) as u32;
+                    self.emit(Op::SdPush { x, to: done });
+                    done
+                });
                 // A function without parameters still starts its frame at `base`.
                 self.max_top = self.max_top.max(base + 1);
                 let arms = dispatch_arms(fc);
@@ -1751,6 +1829,9 @@ impl<'c> Builder<'c> {
                         base,
                         dst,
                     });
+                }
+                if let Some(done) = done {
+                    self.place(done);
                 }
                 self.native += 1;
             }
@@ -2747,6 +2828,7 @@ impl<'c> Builder<'c> {
                 | Op::JmpCmpNot { to, .. }
                 | Op::JmpHasG { to, .. }
                 | Op::MapBump { to, .. }
+                | Op::SdPush { to, .. }
                 | Op::Index2 { to, .. }
                 | Op::RowChk { to, .. } => *to = at(*to),
                 Op::ForLoop { exit, .. }
@@ -2840,6 +2922,7 @@ impl<'c> Builder<'c> {
             bcalls: self.bcalls.into(),
             lends: self.lends.into(),
             bumps: self.bumps.into(),
+            groups: self.groups.into(),
             pairs: self.pairs.into(),
             vals: self.vals.into(),
             meths: self.meths.into(),
@@ -3018,6 +3101,12 @@ fn meth_call(
         [] => eval_method_call(target, &m.name, &[]),
         [x] => {
             let x = peek(script, slots, consts, *x)?;
+            // `key in map`, the commonest test a loop makes: the map read in place.
+            if let (Value::Map(map), Value::Str(key)) = (target, x) {
+                if &*m.name == "contains" && !key.starts_with(crate::map_keys::MARK) {
+                    return Some(Ok(Value::Bool(map.contains_key(key))));
+                }
+            }
             eval_method_call(target, &m.name, std::slice::from_ref(x))
         }
         // `m.get(key, default)` with a text key: read in place, nothing copied but the answer.
@@ -3812,6 +3901,16 @@ impl AhsareInterpreter {
                     out.push_str(&root.lits[lit as usize]);
                 }
             }
+            Op::SdPush { x, .. } if K == FK_BUMP => {
+                let g = &root.groups[x as usize];
+                if depth + 1 >= MAX_CALL_DEPTH {
+                    return FAST_SLOW;
+                }
+                if self.sd_push(slots, g) {
+                    return FAST_DONE;
+                }
+                return FAST_NEXT;
+            }
             Op::MapBump { x, .. } if K == FK_BUMP => {
                 // As `vm.rs` does it, step by step.
                 let bump = &root.bumps[x as usize];
@@ -4102,6 +4201,49 @@ impl AhsareInterpreter {
             _ => return FAST_SLOW,
         }
         FAST_DONE
+    }
+
+    /// [`Op::SdPush`]: `true` when done in place (the call's result, `()`, is put where it
+    /// goes); otherwise the map is copied into the first slot of the call's frame, for the
+    /// call that follows.
+    #[inline(never)]
+    fn sd_push(&mut self, slots: &mut [Value], g: &Group) -> bool {
+        let (b, at) = (g.base as usize, g.root.at());
+        let global = g.root.kind() == GLOBAL;
+        let place = if global {
+            self.script.get_mut(at).and_then(|slot| slot.as_mut())
+        } else {
+            slots.get_mut(at)
+        };
+        if let Some(place @ Value::Map(_)) = place {
+            // The map leaves its place while the frame is read.
+            let mut target = std::mem::replace(place, Value::Unit);
+            let done = match &mut target {
+                Value::Map(map) => group_push(map, slots, b),
+                _ => false,
+            };
+            if global {
+                if let Some(Some(place)) = self.script.get_mut(at) {
+                    *place = target;
+                }
+            } else {
+                slots[at] = target;
+            }
+            if done {
+                put(&mut slots[g.dst as usize], Value::Unit);
+                return true;
+            }
+        }
+        let map = if global {
+            self.script
+                .get(at)
+                .and_then(|slot| slot.as_ref())
+                .map(copy_of)
+        } else {
+            slots.get(at).map(copy_of)
+        };
+        put(&mut slots[b], map.unwrap_or(Value::Unit));
+        false
     }
 
     /// [`Op::MutM`]: the arguments are taken from their temporaries, then the name is
@@ -4459,10 +4601,11 @@ impl AhsareInterpreter {
                     Op::ModK { dst, a, k } => {
                         if let Some(l) = int_of(&self.script, slots, consts, a) {
                             release_plain(slots, a);
-                            put_plain(
-                                &mut slots[dst as usize],
-                                crate::value::Plain::I(l.rem_euclid(k as i64)),
-                            );
+                            // `k` is from 1 to 2^30, so the remainder made non-negative
+                            // is `rem_euclid`'s, written out so that it stays in the loop.
+                            let r = l % k as i64;
+                            let r = if r < 0 { r + k as i64 } else { r };
+                            put_plain(&mut slots[dst as usize], crate::value::Plain::I(r));
                             pc += 1;
                             continue;
                         }
@@ -4652,6 +4795,12 @@ impl AhsareInterpreter {
                     }
                     Op::Call { rel, f, base, dst } => {
                         call_op!(rel, f, base, dst, true);
+                    }
+                    Op::SdPush { x, to } => {
+                        if self.sd_push(slots, &vc.groups[x as usize]) {
+                            pc = to as usize;
+                            continue;
+                        }
                     }
                     Op::MapBump { x, to } => {
                         let bump = &vc.bumps[x as usize];

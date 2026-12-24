@@ -635,6 +635,7 @@ fn flow_of(op: &Op) -> (Option<u32>, bool) {
         | Op::Index2 { to, .. }
         | Op::RowChk { to, .. }
         | Op::MapBump { to, .. }
+        | Op::SdPush { to, .. }
         | Op::JmpHasG { to, .. } => (Some(to), true),
         Op::ForLoop { exit, .. } | Op::ForInNext { exit, .. } | Op::CompNext { exit, .. } => {
             (Some(exit), true)
@@ -1407,6 +1408,14 @@ impl<'a> Cg<'a> {
                 let bump = &self.vc.bumps[x as usize];
                 place(hit, bump.root);
                 read(hit, bump.key);
+            }
+            Op::SdPush { x, .. } => {
+                let g = &self.vc.groups[x as usize];
+                place(hit, g.root);
+                for at in g.base..g.base + 4 {
+                    put(hit, at as usize);
+                }
+                put(hit, g.dst as usize);
             }
             Op::StrNew { dst, .. } => put(hit, dst as usize),
             Op::Meth { dst, a, x } => {
@@ -3362,7 +3371,7 @@ impl<'a> Cg<'a> {
                 self.fast(st, None)
             }
             Op::CallVal { x, base, dst } => self.call_val(st, x, base as usize, dst as usize),
-            Op::MapBump { to, .. } => self.fast(st, Some(to)),
+            Op::MapBump { to, .. } | Op::SdPush { to, .. } => self.fast(st, Some(to)),
             Op::Meth { .. }
             | Op::CompPush { .. }
             | Op::CompPut { .. }

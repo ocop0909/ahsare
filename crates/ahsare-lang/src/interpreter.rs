@@ -1880,6 +1880,7 @@ impl AhsareInterpreter {
         let workers: Vec<AhsareInterpreter> = (1..threads).map(|_| self.par_worker()).collect();
         IN_PARALLEL.with(|c| c.set(true));
         std::thread::scope(|scope| {
+            let mut started = Vec::new();
             for mut w in workers {
                 let work = &work;
                 let classes = classes.clone();
@@ -1893,11 +1894,19 @@ impl AhsareInterpreter {
                         IN_PARALLEL.with(|c| c.set(true));
                         let mut stack = vec![Value::Unit; STACK_SLOTS];
                         work(&mut w, &mut stack);
+                        par_made()
                     });
                 // A thread that cannot start leaves its blocks to the others.
-                drop(spawned);
+                started.extend(spawned.ok());
             }
             work(self, stack);
+            for t in started {
+                match t.join() {
+                    Ok(made) => par_made_add(made),
+                    // As the scope would at its end.
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
         });
         IN_PARALLEL.with(|c| c.set(false));
         let results = results.into_inner().unwrap_or_default();
@@ -1928,6 +1937,26 @@ impl AhsareInterpreter {
         Ok(())
     }
 }
+
+/// For the tests: the lists a thread of a parallel comprehension gave machine code, counted
+/// on the thread that started it as well.
+#[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
+fn par_made() -> usize {
+    crate::vmjit::made()
+}
+
+#[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
+fn par_made_add(n: usize) {
+    crate::vmjit::add_made(n);
+}
+
+#[cfg(not(all(test, feature = "jit", not(target_arch = "wasm32"))))]
+fn par_made() -> usize {
+    0
+}
+
+#[cfg(not(all(test, feature = "jit", not(target_arch = "wasm32"))))]
+fn par_made_add(_: usize) {}
 
 /// An element worked out ahead of a loop failed: the loop makes that call itself and
 /// reports it, so nothing of this try is kept.
