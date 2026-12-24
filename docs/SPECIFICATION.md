@@ -212,7 +212,7 @@ print(total, seen, limit)
 
 **Arguments.** A function that changes a list, map or record it was given changes the caller's: `xs.push(v)`, `xs[i] = v`, `m[k] = v`, `p.field = v`, a block method, or passing the parameter on to a function that does one of these. The argument may be a variable, an element or a field (`fill(grid[0], 3)`, `stock(shop.bag, 1)`). Nothing else changed:
 
-- `b = a` still gives `b` a value of its own, and so does the loop variable of `for row in grid:` (write `grid[i][j] = v` to change an element);
+- `b = a` still gives `b` a value of its own. A loop over a variable, element or field that changes its loop variable (`for row in grid: row[0] = v`, `for p in ps: p.x = v`, `for ps where it.x > 9: it.x = 0`) changes the element; one that gives it a new value (`for x in xs: x = 0`), or goes over anything else (`for x in xs by it`), does not;
 - a function that only reads its arguments, or gives its parameter a new value (`xs = []`, `xs += [1]`), leaves the caller's variable as it is. After such an assignment the parameter is the function's own name: the caller keeps what the variable held at that moment;
 - numbers, strings and Bools are never changed through a parameter.
 

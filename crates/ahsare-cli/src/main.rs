@@ -555,7 +555,11 @@ fn cli_main() {
             Ok(())
         }
         "guide" => {
-            print!("{}", ahsare_lang::QUICK_REFERENCE);
+            if args.get(2).is_some_and(|a| a == "--short") {
+                print!("{}", ahsare_lang::SHORT_REFERENCE);
+            } else {
+                print!("{}", ahsare_lang::QUICK_REFERENCE);
+            }
             Ok(())
         }
         "skill" => commands::cmd_skill(&args[2..]),

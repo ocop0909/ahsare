@@ -114,7 +114,7 @@ What differs (a file whose name ends in `.py` is read by Python's rules on the f
 | `a or b` gives `a` or `b` | `and` / `or` give `true` or `false`: write `a if a else b` |
 | `'a\n'` | single quotes are raw text, without escapes: write `"a\n"` |
 | a dict keeps the order of insertion | in a `.py` file it does; in an `.ahs` file a map is walked in the order of its keys |
-| `a = shelf.items[0]`, then `a.count += 1` | in a `.py` file the change goes back to `shelf.items[0]`, as in Python; in an `.ahs` file `a` is a copy (an object is a value, only a `for` loop's element is put back): change it where it is, `shelf.items[0].count += 1` |
+| `a = shelf.items[0]`, then `a.count += 1` | in a `.py` file the change goes back to `shelf.items[0]`, as in Python; in an `.ahs` file `a` is a copy (an object is a value; a `for` loop's element is put back): change it where it is, `shelf.items[0].count += 1` |
 | `@property`, `@staticmethod` and other decorators inside a class, `obj.new_field = 1` outside the class | not there |
 | `{1, 2}` prints `{1, 2}`, `(1, 2)` prints `(1, 2)` | a set and a tuple are lists: `[1, 2]` |
 | `a - b` on sets | in a `.py` file it is the difference; in an `.ahs` file write `a.difference(b)` (`a \| b`, `a & b`, `a ^ b` work in both) |
@@ -125,7 +125,7 @@ What differs (a file whose name ends in `.py` is read by Python's rules on the f
 
 Shorter forms of its own: `xs where it > 0`, `ps by it.score` (largest first `ps by -it.score`), `d[k] else default`, `0..n`, `"{x}"` without the `f`.
 
-A function that changes a list, map or record it was given (`xs.push(v)`, `m[k] = v`, `p.x = v`) changes the caller's; `b = a` and the loop variable of `for row in grid:` are values of their own, so change an element as `grid[i][j] = v`. A loop stops with an error after 10000000 iterations, and calls nest 1000 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
+A function that changes a list, map or record it was given (`xs.push(v)`, `m[k] = v`, `p.x = v`) changes the caller's; so does a `for` loop that changes its element (`for p in ps: p.x = 0`, `for ps where it.x > 9: it.x = 0`). `b = a`, `xs where ..` and `xs by ..` are values of their own. A loop stops with an error after 10000000 iterations, and calls nest 1000 deep. Every keyword also has a Turkish spelling (`fn`/`işlev`, `if`/`eğer`, `break`/`kır`): see the specification.
 
 ## Files and JSON
 

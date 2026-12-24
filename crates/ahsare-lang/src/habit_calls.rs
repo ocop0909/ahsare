@@ -77,6 +77,10 @@ const PRELUDE_PYTHON: &str = include_str!("habit_prelude_py.txt");
 /// Before the name of such a helper in [`prelude_chunks`].
 const OF_PYTHON: &str = "py:";
 
+/// Helpers of that text which a program of Ahsare's gets too: they hold nothing of
+/// Python's own kinds (docs/DESIGN_V115.md).
+const OF_BOTH: [&str; 3] = ["__py_split", "__py_replace_n", "__py_bit_length"];
+
 /// The helper functions, in Ahsare. Each is added to a program that calls it; none calls
 /// another. They are written with what every engine runs.
 const PRELUDE: &str = r#"
@@ -2764,7 +2768,7 @@ fn prelude(wanted: &BTreeSet<String>, python: bool) -> Result<Vec<FnDecl>, LangE
         }
         for name in todo {
             seen.insert(name.clone());
-            let of_python = python
+            let of_python = (python || OF_BOTH.contains(&name.as_str()))
                 .then(|| format!("{OF_PYTHON}{name}"))
                 .filter(|n| chunks.contains_key(n.as_str()));
             let Some(&(at, text)) = chunks.get(of_python.as_deref().unwrap_or(&name)) else {
@@ -2989,8 +2993,8 @@ pub(crate) fn finish(
             crate::habit_ops::nested_reprs(program, &classes)?;
         }
     }
-    if !classes.parents.is_empty() && !python {
-        habit_lift::write_back_loops(program);
+    if !python {
+        habit_lift::write_back_loops(program, !classes.parents.is_empty());
     }
     if python {
         // Two names for one object are one object there (docs/DESIGN_V69.md): nothing is

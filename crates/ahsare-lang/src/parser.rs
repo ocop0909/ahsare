@@ -82,6 +82,9 @@ fn put_parts(e: &mut Expr, parts: &[(String, Expr)]) {
 
 /// How the hidden name of a [`Given::When`] starts.
 const WHEN: &str = "__when_";
+/// How the two errors about a case list start: that block was meant as one.
+const CASES_END: &str = "A case list must end with";
+const CASES_IF: &str = "Only the last line of a case list";
 
 /// What `:=` gave inside the expression being read.
 enum Given {
@@ -1247,11 +1250,12 @@ impl<'a> Parser<'a> {
         let body = if self.last_fn_value {
             self.advance();
             let value_line = self.line();
-            let value = self.parse_fn_value()?;
-            vec![Stmt::Return {
+            let (mut body, value) = self.parse_fn_value()?;
+            body.push(Stmt::Return {
                 value: Some(value),
                 line: value_line,
-            }]
+            });
+            body
         } else {
             self.expect_kind(&TokenKind::Colon, ":")?;
             self.fn_head = true;
@@ -1504,14 +1508,86 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Body of `fn f(x) = ...`: one expression on the same line, or an indented case list
-    /// whose lines are `value if condition` and whose last line is the default `value`.
-    fn parse_fn_value(&mut self) -> Result<Expr, LangError> {
+    /// Body of `fn f(x) = ...`: one expression on the same line, or an indented block that
+    /// ends with its value: one line, or a case list. Statements may stand before it
+    /// (docs/DESIGN_V115.md).
+    fn parse_fn_value(&mut self) -> Result<(Vec<Stmt>, Expr), LangError> {
         if !matches!(self.peek_kind(), TokenKind::Newline) {
-            return self.parse_expr();
+            return Ok((Vec::new(), self.parse_expr()?));
         }
         self.skip_newlines();
         self.expect_kind(&TokenKind::Indent, "indented case list after `=`")?;
+        self.skip_newlines();
+        let mut stmts = Vec::new();
+        loop {
+            let at = self.pos;
+            let failed = match self.parse_case_list() {
+                Ok(value) => return Ok((stmts, value)),
+                Err(e) => e,
+            };
+            // The rest of the block is no value yet: one statement, then look again.
+            let about_cases = matches!(&failed, LangError::ParseError { msg, .. }
+                if msg.starts_with(CASES_END) || msg.starts_with(CASES_IF));
+            self.pos = at;
+            if about_cases || !self.starts_statement() {
+                return Err(failed);
+            }
+            stmts.extend(self.parse_stmt_line()?);
+            self.skip_newlines();
+            if matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
+                return Err(LangError::ParseError {
+                    line: self.line(),
+                    msg: "The block after `=` must end with the value the function gives: \
+                          write it as the last line, or write `:` for `=` and use `return`"
+                        .into(),
+                });
+            }
+        }
+    }
+
+    /// Whether the line at hand is a statement and no value: it starts with a statement's
+    /// word, or holds an assignment outside brackets.
+    fn starts_statement(&self) -> bool {
+        if let TokenKind::Kw(
+            Keyword::If | Keyword::While | Keyword::For | Keyword::Return,
+        ) = self.peek_kind()
+        {
+            return true;
+        }
+        if matches!(self.peek_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_n(1), TokenKind::Colon | TokenKind::Ident(_))
+        {
+            return true;
+        }
+        let mut depth = 0i32;
+        for k in 0.. {
+            match self.peek_n(k) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof => break,
+                TokenKind::Eq
+                | TokenKind::PlusEq
+                | TokenKind::MinusEq
+                | TokenKind::StarEq
+                | TokenKind::SlashEq
+                    if depth == 0 =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        // A call for what it does: `xs.push(v)`.
+        let mut k = 0;
+        while matches!(self.peek_n(k), TokenKind::Ident(_) | TokenKind::Dot) {
+            k += 1;
+        }
+        k > 0 && matches!(self.peek_n(k), TokenKind::LParen)
+    }
+
+    /// Lines that are `value if condition`, the last one the default `value`, to the end of
+    /// the block.
+    fn parse_case_list(&mut self) -> Result<Expr, LangError> {
         let mut cases: Vec<(Expr, Option<Expr>, usize)> = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
@@ -1533,7 +1609,7 @@ impl<'a> Parser<'a> {
         let Some((default, None, _)) = cases.pop() else {
             return Err(LangError::ParseError {
                 line,
-                msg: "A case list must end with a default line that has no `if`".into(),
+                msg: format!("{CASES_END} a default line that has no `if`"),
             });
         };
         let mut expr = default;
@@ -1541,7 +1617,7 @@ impl<'a> Parser<'a> {
             let Some(cond) = cond else {
                 return Err(LangError::ParseError {
                     line,
-                    msg: "Only the last line of a case list may omit `if`".into(),
+                    msg: format!("{CASES_IF} may omit `if`"),
                 });
             };
             expr = Expr::Cond {
