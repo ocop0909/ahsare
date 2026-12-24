@@ -56,6 +56,8 @@ pub(crate) const STDLIB_FUNCTIONS: &[&str] = &[
     "fmt",
     FMT_FN,
     BY_FN,
+    MAXBY_FN,
+    MINBY_FN,
     UNPACK_FN,
     PAIRS_FN,
     POW_FN,
@@ -165,6 +167,12 @@ pub(crate) const FMT_FN: &str = "__fmt";
 /// Internal name the parser gives `xs by key`: it gets `[key, element]` pairs and gives the
 /// elements back in the order of their keys (elements with equal keys keep their order).
 pub(crate) const BY_FN: &str = "__by";
+
+/// Internal names for `max(xs, key=f)` and `min(xs, key=f)` of a program read by Python's
+/// rules: given `[key, element]` pairs as [`BY_FN`] is, the first element with the largest or
+/// the smallest key, found in one pass (docs/DESIGN_V108.md).
+pub(crate) const MAXBY_FN: &str = "__maxby";
+pub(crate) const MINBY_FN: &str = "__minby";
 
 /// Widest field a format may ask for.
 pub(crate) const MAX_FORMAT_WIDTH: usize = 10_000;
@@ -813,6 +821,100 @@ pub(crate) fn iteration_items(v: Value) -> Result<Vec<Value>, LangError> {
             type_name(&other)
         ))),
     }
+}
+
+/// [`BY_FN`] of its pairs' keys and elements: the elements in the order of their keys, equal
+/// keys keeping their order.
+pub(crate) fn by_sorted(keys: &[Value], items: Vec<Value>) -> Result<Value, LangError> {
+    check_orderable(keys, "by")?;
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    // The sort is stable either way; whole numbers and texts are compared as such.
+    if keys.iter().all(|k| matches!(k, Value::Int(_))) {
+        let ints: Vec<i64> = keys
+            .iter()
+            .map(|k| match k {
+                Value::Int(n) => *n,
+                _ => 0,
+            })
+            .collect();
+        order.sort_by_key(|&i| ints[i]);
+    } else if keys.iter().all(|k| matches!(k, Value::Str(_))) {
+        let texts: Vec<&str> = keys
+            .iter()
+            .map(|k| match k {
+                Value::Str(t) => t.as_str(),
+                _ => "",
+            })
+            .collect();
+        order.sort_by(|&a, &b| texts[a].cmp(texts[b]));
+    } else {
+        order.sort_by(|&a, &b| total_order(&keys[a], &keys[b]));
+    }
+    let mut slots: Vec<Option<Value>> = items.into_iter().map(Some).collect();
+    Ok(Value::list(
+        order.into_iter().filter_map(|i| slots[i].take()).collect(),
+    ))
+}
+
+/// [`MAXBY_FN`] or [`MINBY_FN`] of its pairs' keys and elements: the first element with the
+/// largest or the smallest key, after the checks [`BY_FN`] makes.
+pub(crate) fn by_best(
+    keys: Vec<Value>,
+    items: Vec<Value>,
+    want_min: bool,
+) -> Result<Value, LangError> {
+    check_orderable(&keys, "by")?;
+    if keys.is_empty() {
+        let what = if want_min { "min" } else { "max" };
+        return Err(err(format!("`{what}` of an empty list")));
+    }
+    // The first of the best: a later key equal to it does not take its place.
+    let mut best = 0;
+    for at in 1..keys.len() {
+        let better = match total_order(&keys[at], &keys[best]) {
+            Ordering::Less => want_min,
+            Ordering::Greater => !want_min,
+            Ordering::Equal => false,
+        };
+        if better {
+            best = at;
+        }
+    }
+    Ok(items.into_iter().nth(best).unwrap_or(Value::Unit))
+}
+
+/// The keys and the elements of `[key, element]` pairs ([`BY_FN`]), each pair read in place.
+fn by_pairs(arg: &Value) -> Result<(Vec<Value>, Vec<Value>), LangError> {
+    // The pairs are read in place: each `[key, element]` gives copies of its two
+    // values, and no pair is unpacked into a vector of its own.
+    let held;
+    let pairs: &[Value] = match arg {
+        Value::List(list) => {
+            held = list.values();
+            &held
+        }
+        other => {
+            held = std::borrow::Cow::Owned(iteration_items(other.clone())?);
+            &held
+        }
+    };
+    let mut keys = Vec::with_capacity(pairs.len());
+    let mut items = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let (key, item) = match pair {
+            Value::List(pair) if pair.len() == 2 => match pair.view() {
+                ListView::Any(two) => (two[0].clone(), two[1].clone()),
+                _ => match (pair.get(0), pair.get(1)) {
+                    (Some(key), Some(item)) => (key, item),
+                    _ => return Err(err("`by` expects [key, element] pairs")),
+                },
+            },
+            _ => return Err(err("`by` expects [key, element] pairs")),
+        };
+        keys.push(key);
+        items.push(item);
+    }
+    Ok((keys, items))
 }
 
 /// Two values that belong together: a list, or by Python's rules a tuple.
@@ -1969,63 +2071,15 @@ pub(crate) fn call_function_checked(
             expect_arity("pow", args, 2)?;
             power(&args[0], &args[1])?
         }
+        MAXBY_FN | MINBY_FN => {
+            expect_arity(name, args, 1)?;
+            let (keys, items) = by_pairs(&args[0])?;
+            by_best(keys, items, name == MINBY_FN)?
+        }
         BY_FN => {
             expect_arity("by", args, 1)?;
-            // The pairs are read in place: each `[key, element]` gives copies of its two
-            // values, and no pair is unpacked into a vector of its own.
-            let held;
-            let pairs: &[Value] = match &args[0] {
-                Value::List(list) => {
-                    held = list.values();
-                    &held
-                }
-                other => {
-                    held = std::borrow::Cow::Owned(iteration_items(other.clone())?);
-                    &held
-                }
-            };
-            let mut keys = Vec::with_capacity(pairs.len());
-            let mut items = Vec::with_capacity(pairs.len());
-            for pair in pairs {
-                let (key, item) = match pair {
-                    Value::List(pair) if pair.len() == 2 => match pair.view() {
-                        ListView::Any(two) => (two[0].clone(), two[1].clone()),
-                        _ => match (pair.get(0), pair.get(1)) {
-                            (Some(key), Some(item)) => (key, item),
-                            _ => return Err(err("`by` expects [key, element] pairs")),
-                        },
-                    },
-                    _ => return Err(err("`by` expects [key, element] pairs")),
-                };
-                keys.push(key);
-                items.push(item);
-            }
-            check_orderable(&keys, "by")?;
-            let mut order: Vec<usize> = (0..keys.len()).collect();
-            // The sort is stable either way; whole numbers and texts are compared as such.
-            if keys.iter().all(|k| matches!(k, Value::Int(_))) {
-                let ints: Vec<i64> = keys
-                    .iter()
-                    .map(|k| match k {
-                        Value::Int(n) => *n,
-                        _ => 0,
-                    })
-                    .collect();
-                order.sort_by_key(|&i| ints[i]);
-            } else if keys.iter().all(|k| matches!(k, Value::Str(_))) {
-                let texts: Vec<&str> = keys
-                    .iter()
-                    .map(|k| match k {
-                        Value::Str(t) => t.as_str(),
-                        _ => "",
-                    })
-                    .collect();
-                order.sort_by(|&a, &b| texts[a].cmp(texts[b]));
-            } else {
-                order.sort_by(|&a, &b| total_order(&keys[a], &keys[b]));
-            }
-            let mut slots: Vec<Option<Value>> = items.into_iter().map(Some).collect();
-            Value::list(order.into_iter().filter_map(|i| slots[i].take()).collect())
+            let (keys, items) = by_pairs(&args[0])?;
+            by_sorted(&keys, items)?
         }
         "fmt" | FMT_FN => {
             expect_arity("fmt", args, 2)?;

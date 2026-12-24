@@ -288,5 +288,7 @@ mod v105_tests;
 mod v106_tests;
 #[cfg(test)]
 mod v107_tests;
+#[cfg(test)]
+mod v108_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_tests;

@@ -6399,6 +6399,42 @@ AHS_FN AV ahs_f_by(AV v) {
     return out;
 }
 
+/* `__maxby(pairs)`, `__minby(pairs)` (stdlib.rs): the element of the first pair with the
+   largest or the smallest key, in one pass, after the checks `ahs_f_by` makes. */
+static AV ahs_best_by(AV v, int want_min) {
+    AV pairs = ahs_iter(v), out;
+    size_t k, best = 0, n = pairs.u.l->len;
+    for (k = 0; k < n; k++) {
+        AV pair = pairs.u.l->items[k];
+        if (pair.tag != AT_LIST || pair.u.l->len != 2) {
+            ahs_release(pairs);
+            ahs_fail("`by` expects [key, element] pairs");
+        }
+    }
+    for (k = 0; k < n; k++) {
+        AV first = pairs.u.l->items[0].u.l->items[0], key = pairs.u.l->items[k].u.l->items[0];
+        if (ahs_rank(first) < 0 || ahs_rank(key) != ahs_rank(first) || ahs_unorderable(key) ||
+            (first.tag == AT_QTY && !ahs_dim_eq(first.u.q->dim, key.u.q->dim))) {
+            const char *a = ahs_type_name(first), *b = ahs_type_name(ahs_rank(first) < 0 ? first : key);
+            ahs_release(pairs);
+            ahs_fail("`by` cannot order %s and %s values", a, b);
+        }
+    }
+    if (n == 0) {
+        ahs_release(pairs);
+        ahs_fail("`%s` of an empty list", want_min ? "min" : "max");
+    }
+    for (k = 1; k < n; k++) {
+        int c = ahs_total_order(pairs.u.l->items[k].u.l->items[0], pairs.u.l->items[best].u.l->items[0]);
+        if (want_min ? c < 0 : c > 0) best = k;
+    }
+    out = ahs_retain(pairs.u.l->items[best].u.l->items[1]);
+    ahs_release(pairs);
+    return out;
+}
+AHS_FN AV ahs_f___maxby(AV v) { return ahs_best_by(v, 0); }
+AHS_FN AV ahs_f___minby(AV v) { return ahs_best_by(v, 1); }
+
 AHS_FN AV ahs_f_reversed(AV v) {
     size_t k;
     AV out;

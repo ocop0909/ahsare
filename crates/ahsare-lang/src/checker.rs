@@ -272,6 +272,18 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         StaticType::List(Box::new(StaticType::Unknown)),
         CapabilityMask::PURE,
     );
+    reg(
+        stdlib::MAXBY_FN,
+        1,
+        StaticType::Unknown,
+        CapabilityMask::PURE,
+    );
+    reg(
+        stdlib::MINBY_FN,
+        1,
+        StaticType::Unknown,
+        CapabilityMask::PURE,
+    );
     reg(stdlib::FMT_FN, 2, StaticType::Str, CapabilityMask::PURE);
     reg(
         stdlib::CONTRACT_FN,

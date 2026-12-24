@@ -50,6 +50,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (stdlib::POW_FN, &[2]),
     ("fmt", &[2]),
     (stdlib::BY_FN, &[1]),
+    (stdlib::MAXBY_FN, &[1]),
+    (stdlib::MINBY_FN, &[1]),
     (stdlib::FMT_FN, &[2]),
     ("lcm", &[2]),
     ("counts", &[1]),
