@@ -1,32 +1,36 @@
 ---
 name: ahsare
-description: See what data files, logs and folders hold in one call before writing a script (`ahsare look`), run Python scripts with the `ahsare` binary, undo what a script did to files, or write and prove programs in Ahsare's own language (.ahs files).
+description: Find code and change many files in one call each (`ahsare look`, `ahsare edit`), see what data files, logs and folders hold, run Python scripts, undo what a script did, or write and prove .ahs programs.
 license: Apache-2.0
 ---
 
 # Ahsare
 
-Before a script that works on files, one call instead of `ls`, `head` and test scripts:
+`ahsare look`, instead of `ls`, `head`, `grep` and reading files:
+
+- `ahsare look TASK.md data/ app.log`: short files whole; of tables, JSON and logs every column with kinds, ranges, odd rows. Every row was read.
+- `ahsare look [PATH ..] NAME ..`: these definitions whole, and every use.
+- `ahsare look [PATH ..] "some words"`: the functions nearest to words the code would use.
+
+Do not open the same place again.
+
+`ahsare edit`: all changes of all files in one call.
 
 ```text
-ahsare look TASK.md data/ app.log
+ahsare edit <<'E'
+@ src/shop.py Cart.total   file, and definition if any
+s/off/rate/g               inside a line, as sed
+- for item in items:       a line to take out; a unique part will do
+- ...                      all lines up to the next one named
+- return sum
++     return total(items)  put there instead, indented as in the file
+= n = 0                    a line that stays; `+` goes after it
++     m = 1
+@ src/new.py
++ X = 1
+E
 ```
 
-It prints short files whole, and of every table, JSON file and log each column or key with its kinds, ranges and counts, and the odd rows with their places. It has read every row: do not look at the data a second time.
+Never repeat code that stays. What does not fit is named: send only that again. Do not reread the result.
 
-Write plain Python and run it with `ahsare` where you would use `python3`:
-
-```text
-ahsare job.py [arguments]
-ahsare py - <<'EOF'
-print(7 / 2)
-EOF
-```
-
-Nothing has to be read first. If Ahsare lacks something, it names it, or hands the script to `python3` and says so. An error prints the values on its line, so do not add `print` lines to find them.
-
-Only when you need it:
-
-- `ahsare undo`: takes back what the last run did to files. `ahsare plan job.py`: shows the changes and makes none.
-- `ahsare resume job.py`: after a script failed half-way and was mended, finished commands do not run again.
-- An `.ahs` file, `ahsare check` or `ahsare prove`: read `ahsare skill language` first.
+`ahsare job.py` or `ahsare py - <<'EOF'` runs plain Python; an error prints the values on its line. `ahsare undo` takes back what the last run did to files. For `.ahs` files read `ahsare skill language` first.
