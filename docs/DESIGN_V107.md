@@ -55,9 +55,8 @@ Release build, cloud machine, median of 15 interleaved runs, ms (`bench/pyspeed`
 | `dict_zip.py`: two lists, `dict(zip(...))`, then `dict([(v, k) for k, v in d.items() if ...])` | 245.8 | 102.2 | 95.3 |
 | `dict(zip(range(300000), range(300000)))` | 136 | 44 | 31 |
 
-Built programs: `dict_zip.py` 137 → 105 ms. Built dict comprehensions still take the prelude's
-loop (244 ms for `dict_comp.py`, slower than the interpreter); `ahsare run` answers these from
-the interpreter.
+Built programs: `dict_zip.py` 137 → 105 ms. Built dict comprehensions still took the prelude's
+loop after this step (see the later step below).
 
 The 369 `.py` programs under `bench/` print the same and take 5437 ms before, 4862 after (the
 three new ones included); no other program moved by more than 8%.
@@ -77,3 +76,34 @@ three new ones included); no other program moved by more than 8%.
   same output and reports as before, also with machine code.
 - The `ahsare-lang` library tests, four new ones in `v107_tests.rs` (Python's output, machine
   code at the first pass, the errors of pairs that cannot be split, built programs) and clippy.
+
+## A later step: built programs
+
+`ahsare build` now writes `__py_dict` of a comprehension whose item is a pair as the
+comprehension's own loop over a new map: each pair is stored with `ahs_map_insert`, as a map
+literal stores it, and no list of pairs is made (`Emitter::comp_into_map`, `emit_comp_item`).
+Two costs that every built program paid go too:
+
+- `str(n)` of a whole number writes its digits and makes the text in one step, and a whole
+  number used as a map key gets its key text in one step: before, each went through a growing
+  buffer that was then copied and freed.
+- At the end of the program the script's names are no longer taken apart value by value: the
+  process ends right after, and a leak checker still reaches every value through them. A map of
+  500,000 entries cost about a quarter of `dict_comp.py`'s time in being freed.
+
+Built, median of 11 runs, ms:
+
+| program | before | after |
+|---|---|---|
+| `dict_comp.py` | 240.7 | 130.8 |
+| `dict_items.py` | 202.2 | 128.4 |
+| `dict_zip.py` | 102.6 | 93.2 |
+
+Built `dict_comp.py` is still slower than the interpreter (80 ms): each text and each key is a
+separate allocation in the C runtime, where the interpreter keeps short texts inline.
+
+Checked: 400 of the random programs above built with this step and with the step before give the
+same output, exit code and error line (93 of them end in an error), and 307 print what the
+interpreter prints; `scripts/native_equivalence.py` matches all 54 programs it can build; 79 of
+the `.py` programs under `bench/` built print the same as before (629 → 535 ms in all); the
+`ahsare-lang` library tests.
