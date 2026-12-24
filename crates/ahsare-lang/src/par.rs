@@ -1273,9 +1273,9 @@ fn rewrite_loops(
             elem,
             call,
             captured,
-            guard: None,
+            guard,
             in_place,
-        }) = loop_fit(var, iter, inner, effects, false)
+        }) = loop_fit(var, iter, inner, effects, true)
         else {
             k += 1;
             continue;
@@ -1296,6 +1296,23 @@ fn rewrite_loops(
             effects.reach(&call),
             line,
         ));
+        // A call under an `if` whose condition is as steady: the condition is worked out
+        // ahead too, and the call only where it holds (docs/DESIGN_V115.md).
+        let cond_name = match &guard {
+            Some(g) => {
+                let name = format!("__par_cond_{n}");
+                made.push(element_function(
+                    name.clone(),
+                    std::slice::from_ref(&elem),
+                    &captured,
+                    g,
+                    effects.reach(g),
+                    line,
+                ));
+                name
+            }
+            None => String::new(),
+        };
         let (it, pre, at, base) = (
             format!("__par_it_{n}"),
             format!("__par_pre_{n}"),
@@ -1367,7 +1384,7 @@ fn rewrite_loops(
                             args: vec![
                                 v(&it),
                                 Expr::StrLit(item_name, line),
-                                Expr::StrLit(String::new(), line),
+                                Expr::StrLit(cond_name, line),
                                 Expr::ListLit(captured.iter().map(|c| v(c)).collect(), line),
                                 // Plain values only: the body changes values in place.
                                 Expr::BoolLit(in_place, line),

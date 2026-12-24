@@ -1751,6 +1751,9 @@ impl AhsareInterpreter {
             let x = items.get(i).unwrap_or(Value::Unit);
             match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
                 Ok(Some(v)) => out.push(v),
+                // Worked out ahead of a loop, a pass whose condition does not hold keeps its
+                // place: the loop makes no call there.
+                Ok(None) if partial => out.push(Value::Unit),
                 Ok(None) => {}
                 // Worked out ahead of a loop: the loop makes this call itself.
                 Err(_) if partial => {
@@ -1797,6 +1800,7 @@ impl AhsareInterpreter {
                             let x = items.get(at).unwrap_or(Value::Unit);
                             match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
                                 Ok(Some(v)) => out.push(v),
+                                Ok(None) if partial => out.push(Value::Unit),
                                 Ok(None) => {}
                                 Err(_) if partial => {
                                     par_forget();
@@ -1864,6 +1868,7 @@ impl AhsareInterpreter {
                 for at in lo..hi {
                     match interp.par_one(own, fns, &rest(at), &own_caps, depth, stack) {
                         Ok(Some(v)) => done.items.push(v),
+                        Ok(None) if partial => done.items.push(Value::Unit),
                         Ok(None) => {}
                         Err(e) => {
                             done.failed = Some((at - lo, e));
