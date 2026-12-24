@@ -125,6 +125,32 @@ fn same_key(a: &str, b: &str) -> bool {
     }
 }
 
+/// `a < b` for two keys: two keys of one length up to 32 bytes (a whole number's key among
+/// them) compared 8 bytes at a time, as numbers read most significant byte first.
+#[inline]
+fn key_before(a: &str, b: &str) -> bool {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let n = x.len();
+    if n != y.len() || !(8..=32).contains(&n) {
+        return a < b;
+    }
+    let word = |s: &[u8], at: usize| u64::from_be_bytes(s[at..at + 8].try_into().unwrap_or([0; 8]));
+    let mut at = 0;
+    while at + 8 <= n {
+        let (p, q) = (word(x, at), word(y, at));
+        if p != q {
+            return p < q;
+        }
+        at += 8;
+    }
+    if at < n {
+        // The last bytes, read with the ones before them (already equal).
+        let (p, q) = (word(x, n - 8), word(y, n - 8));
+        return p < q;
+    }
+    false
+}
+
 /// The hash of a key: 8 bytes at a time, folded multiplications.
 #[inline]
 fn hash_of(key: &str) -> u64 {
@@ -401,12 +427,15 @@ impl Dict {
     fn push_new_hashed(&mut self, key: Text, value: Value, known: Option<u64>) {
         if self.sorted {
             if let Some((last, _)) = self.entries.last() {
-                if last.as_str() >= key.as_str() {
+                if !key_before(last.as_str(), key.as_str()) {
                     self.sorted = false;
                 }
             }
         }
-        self.order.take();
+        // The walks made since the last change are let go; most maps that grow have none.
+        if self.order.get().is_some() {
+            self.order.take();
+        }
         let at = self.entries.len();
         let h = (!self.index.is_empty() || at + 1 > SCAN)
             .then(|| known.unwrap_or_else(|| hash_of(&key)));
@@ -415,8 +444,12 @@ impl Dict {
             self.seqs.push(self.next_seq);
         }
         self.next_seq += 1;
-        self.seq_order.take();
-        self.walk.take();
+        if self.seq_order.get().is_some() {
+            self.seq_order.take();
+        }
+        if self.walk.get().is_some() {
+            self.walk.take();
+        }
         match h {
             None => {}
             // A larger table, from the hashes already worked out.
@@ -913,6 +946,21 @@ mod tests {
 
 #[cfg(test)]
 mod same_key_tests {
+    #[test]
+    fn key_before_is_text_order() {
+        let words = [
+            "abcdefgh", "abcdefgi", "abcdefgg", "\0i8000000000000001", "\0i8000000000000002",
+            "\0i7fffffffffffffff", "\0i8000000000000100", "abcdefghijklmnopq", "abcdefghijklmnopr",
+            "Abcdefghijklmnopq", "abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz012344",
+            "a\u{e9}bcdefgh", "a\u{e8}bcdefgh", "short", "shorter", "",
+        ];
+        for a in words {
+            for b in words {
+                assert_eq!(super::key_before(a, b), a < b, "{a:?} {b:?}");
+            }
+        }
+    }
+
     #[test]
     fn same_key_is_text_equality() {
         let words = [

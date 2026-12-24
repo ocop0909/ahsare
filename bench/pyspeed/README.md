@@ -73,3 +73,9 @@ is from before DESIGN_V113.
 | Program | What it does |
 | :--- | :--- |
 | `combs.py` | the 42,504 choices of `itertools.combinations(range(24), 5)`, each tested |
+
+## Functions that hold a value
+
+`closures.py` (docs/DESIGN_V116.md): 500,000 calls of functions that another function made,
+each holding one value. Its times are in `dictmake.json`; `dict_comp`'s "after" there is now
+from this round (its "before" is from before DESIGN_V107).
