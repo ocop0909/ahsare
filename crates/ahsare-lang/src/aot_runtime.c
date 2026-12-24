@@ -11901,7 +11901,7 @@ AHS_FN AV ahs_par_snap(AV l, size_t from, size_t n) {
     return out;
 }
 /* Whether the loop's element is still the plain value a part was worked out from. */
-static inline int ahs_par_same(AV a, AV b) {
+static inline __attribute__((unused)) int ahs_par_same(AV a, AV b) {
     if (a.tag != b.tag) return 0;
     switch (a.tag) {
     case AT_UNIT: return 1;
