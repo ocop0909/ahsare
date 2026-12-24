@@ -192,7 +192,7 @@ fn __py_isalpha(s):
 
 fn __py_isascii(s):
     for c in s.chars:
-        if ord(c) > 127:
+        if __py_ord(c) > 127:
             return false
     return true
 

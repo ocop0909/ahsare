@@ -96,8 +96,8 @@ const DOES: &str = "model Shop(items, n):
         items.push(x)
         n += 1
     drop() =
-        n -= 1
         items.pop()
+        n -= 1
     last() =
         k = len(items) - 1
         items[k]
