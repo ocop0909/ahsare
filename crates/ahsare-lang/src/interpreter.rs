@@ -140,6 +140,15 @@ fn clear_frame(stack: &mut [Value], nslots: usize) {
 }
 
 impl AhsareInterpreter {
+    /// The running program, for a thread that compiles its lists (`vmjit.rs`).
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn compiled(&self) -> &Arc<Compiled> {
+        &self.code
+    }
+
     /// The names an error on each source line shows (`fault.rs`).
     pub(crate) fn debug_table(&self) -> &Arc<[crate::fault::LineName]> {
         &self.code.debug
@@ -1494,6 +1503,15 @@ thread_local! {
     /// Set on a thread that works out items of a parallel comprehension: one inside it
     /// runs on that thread alone.
     static IN_PARALLEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread works out items of a parallel comprehension.
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) fn in_parallel() -> bool {
+    IN_PARALLEL.with(std::cell::Cell::get)
 }
 
 /// How many threads a parallel comprehension may use: `AHSARE_THREADS`, else the cores.

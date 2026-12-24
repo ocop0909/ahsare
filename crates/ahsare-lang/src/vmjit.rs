@@ -105,6 +105,10 @@ mod on {
         tick_heat: usize,
         /// `AHSARE_JIT_TRACE`: one line on stderr per compilation and per wrong guess.
         trace: bool,
+        /// Lists are compiled on a thread of their own while the program runs on
+        /// ([`background`]). Tests ask for it themselves (`compile_away`).
+        #[cfg_attr(test, allow(dead_code))]
+        away: bool,
     }
 
     fn config() -> &'static Config {
@@ -115,11 +119,20 @@ mod on {
                 hot: usize::MAX,
                 tick_heat: 0,
                 trace: false,
+                away: false,
             };
             if std::env::var("AHSARE_JIT").is_ok_and(|v| v == "0") || !vmjit_cg::layout().ok {
                 return off;
             }
             let trace = std::env::var_os("AHSARE_JIT_TRACE").is_some();
+            // A second core compiles while the first runs on: by default with the usual
+            // thresholds, `AHSARE_JIT_BG=1` with a test's too, `AHSARE_JIT_BG=0` never.
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let away = |usual: bool| match std::env::var("AHSARE_JIT_BG").as_deref() {
+                Ok("0") => false,
+                Ok("1") => true,
+                _ => usual && cores > 1,
+            };
             match std::env::var("AHSARE_JIT_AT")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
@@ -131,12 +144,14 @@ mod on {
                     hot: n.max(1),
                     tick_heat: n.max(1),
                     trace,
+                    away: away(false),
                 },
                 None => Config {
                     tick: TICK,
                     hot: HOT,
                     tick_heat: TICK_HEAT,
                     trace,
+                    away: away(true),
                 },
             }
         })
@@ -201,6 +216,8 @@ mod on {
 
     const READY: usize = usize::MAX - 1;
     const NEVER: usize = usize::MAX;
+    /// Being compiled on the compiling thread.
+    const PENDING: usize = usize::MAX - 2;
 
     /// What a list knows about its machine code.
     pub(crate) struct JitCell {
@@ -875,7 +892,9 @@ mod on {
     }
 
     /// Compiles `vc` (again) for a start at `pc` in the frame `slots`, and gives the list
-    /// the new machine code. Null when the list has, and gets, none for this start.
+    /// the new machine code. Null when the list has, and gets, none for this start, and
+    /// while its machine code is being made on the compiling thread ([`background`]): the
+    /// list runs on as instructions meanwhile and takes the machine code once it is there.
     #[cold]
     fn compile(
         interp: &AhsareInterpreter,
@@ -886,8 +905,22 @@ mod on {
         pc: usize,
     ) -> *mut Native {
         let cell = &vc.jit;
-        let Ok(mut arena) = code.jit.0.lock() else {
+        let away = background(interp, code);
+        // Being compiled on the compiling thread: every thread runs it as instructions
+        // until the machine code is there (a parallel comprehension's too).
+        if cell.state.load(Ordering::Relaxed) == PENDING {
             return std::ptr::null_mut();
+        }
+        let mut arena = match code.jit.0.try_lock() {
+            Ok(arena) => arena,
+            // The compiling thread has the module: the list asks again on a later pass.
+            Err(std::sync::TryLockError::WouldBlock) if away.is_some() => {
+                return std::ptr::null_mut()
+            }
+            Err(_) => match code.jit.0.lock() {
+                Ok(arena) => arena,
+                Err(_) => return std::ptr::null_mut(),
+            },
         };
         if arena.is_none() {
             *arena = vmjit_cg::Module::new().map(Box::new);
@@ -906,9 +939,8 @@ mod on {
         {
             return old;
         }
-        let mut meta: Meta = module.metas.remove(&key).unwrap_or_default();
+        let meta = module.metas.entry(key).or_default();
         if meta.compiles >= MAX_COMPILES {
-            module.metas.insert(key, meta);
             if !old.is_null() {
                 // The last machine code stays; its wrong guesses leave to the list.
                 // SAFETY: machine code a list points to lives as long as the program.
@@ -923,7 +955,49 @@ mod on {
         }
         meta.compiles += 1;
         let started = config().trace.then(std::time::Instant::now);
+        // What the frame and the script hold is read here, on the running thread.
         meta.root(vc, slots, &interp.script, info, pc as u32);
+        let python = crate::dict::python_rules_running();
+        if let Some(whole) = away {
+            cell.state.store(PENDING, Ordering::Relaxed);
+            drop(arena);
+            let job = Job {
+                code: whole,
+                vc: key,
+                pc,
+                python,
+                started,
+            };
+            match send(job) {
+                Ok(()) => return std::ptr::null_mut(),
+                // No compiling thread: the list is compiled here after all.
+                Err(job) => return build(code, vc, job.pc, job.started),
+            }
+        }
+        drop(arena);
+        build(code, vc, pc, started)
+    }
+
+    /// Makes the machine code [`compile`] prepared (its notes rooted in the frame), on the
+    /// running thread or on the compiling one, and gives it to the list.
+    fn build(
+        code: &Compiled,
+        vc: &VmCode,
+        pc: usize,
+        started: Option<std::time::Instant>,
+    ) -> *mut Native {
+        let cell = &vc.jit;
+        let key = vc as *const VmCode as usize;
+        let Ok(mut arena) = code.jit.0.lock() else {
+            cell.state.store(NEVER, Ordering::Relaxed);
+            return std::ptr::null_mut();
+        };
+        let Some(module) = arena.as_mut() else {
+            cell.state.store(NEVER, Ordering::Relaxed);
+            return std::ptr::null_mut();
+        };
+        let old = cell.code.load(Ordering::Acquire);
+        let meta: Meta = module.metas.remove(&key).unwrap_or_default();
         // The code generator is given no chance to end the program: a list it fails on
         // simply stays an instruction list.
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -975,10 +1049,108 @@ mod on {
                 } else {
                     // SAFETY: as above.
                     unsafe { (*old).stale.store(false, Ordering::Relaxed) };
+                    cell.state.store(READY, Ordering::Relaxed);
                 }
                 old
             }
         }
+    }
+
+    /// The compiling thread's stack: Cranelift's room (`stack::with_compile_room`, 16 MiB in
+    /// a debug build) and more. Address space a program that fills memory may want too, so
+    /// no more than that.
+    const COMPILER_STACK: usize = 32 * 1024 * 1024;
+
+    /// A list given to the compiling thread.
+    struct Job {
+        /// The program the list is part of, kept alive until its machine code is made.
+        code: std::sync::Arc<Compiled>,
+        /// The list (`&VmCode`, inside `code`).
+        vc: usize,
+        pc: usize,
+        /// Whether the program reads its maps by Python's rules (the code generator asks).
+        python: bool,
+        started: Option<std::time::Instant>,
+    }
+
+    /// The compiling thread, started on the first list it is given; `None` when no thread
+    /// could be started.
+    fn compiler() -> Option<&'static Mutex<std::sync::mpsc::Sender<Job>>> {
+        static COMPILER: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> = OnceLock::new();
+        COMPILER
+            .get_or_init(|| {
+                let (tx, rx) = std::sync::mpsc::channel::<Job>();
+                std::thread::Builder::new()
+                    .name("ahsare-jit".into())
+                    .stack_size(COMPILER_STACK)
+                    .spawn(move || {
+                        crate::stack::declare_stack(COMPILER_STACK);
+                        while let Ok(job) = rx.recv() {
+                            crate::dict::set_insertion_order(job.python);
+                            // SAFETY: the list lives inside `job.code`, which this job keeps.
+                            let vc = unsafe { &*(job.vc as *const VmCode) };
+                            let made = build(&job.code, vc, job.pc, job.started);
+                            #[cfg(test)]
+                            if !made.is_null() {
+                                AWAY_MADE.fetch_add(1, Ordering::Relaxed);
+                            }
+                            #[cfg(not(test))]
+                            let _ = made;
+                        }
+                    })
+                    .ok()
+                    .map(|_| Mutex::new(tx))
+            })
+            .as_ref()
+    }
+
+    fn send(job: Job) -> Result<(), Job> {
+        let Some(tx) = compiler() else {
+            return Err(job);
+        };
+        let Ok(tx) = tx.lock() else {
+            return Err(job);
+        };
+        tx.send(job).map_err(|e| e.0)
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(test)]
+    static AWAY_MADE: AtomicUsize = AtomicUsize::new(0);
+
+    /// For the tests of this crate: how many lists the compiling thread gave machine code,
+    /// for every test of the process.
+    #[cfg(test)]
+    pub(crate) fn away_made() -> usize {
+        AWAY_MADE.load(Ordering::Relaxed)
+    }
+
+    /// For the tests of this crate: interpreters on this thread compile on the compiling
+    /// thread (`true`) even under a test's threshold, as a run with the usual thresholds
+    /// does.
+    #[cfg(test)]
+    pub(crate) fn compile_away(on: bool) {
+        AWAY.with(|a| a.set(on));
+    }
+
+    /// The program to keep alive when a list of `code` is compiled on the compiling thread
+    /// rather than by the running one; `None` for the running one: machine code off the
+    /// usual thresholds (tests, `AHSARE_JIT_AT`) unless `AHSARE_JIT_BG=1`, `AHSARE_JIT_BG=0`,
+    /// one core, a parallel comprehension's thread, or a list of another program.
+    fn background(interp: &AhsareInterpreter, code: &Compiled) -> Option<std::sync::Arc<Compiled>> {
+        #[cfg(test)]
+        let wanted = AWAY.with(|a| a.get());
+        #[cfg(not(test))]
+        let wanted = config().away && EAGER.with(|e| e.get()).is_none();
+        if !wanted || crate::interpreter::in_parallel() {
+            return None;
+        }
+        let whole = interp.compiled();
+        std::ptr::eq(&**whole, code).then(|| whole.clone())
     }
 
     /// For [`vmjit_cg`]: the per-list notes of a module.
