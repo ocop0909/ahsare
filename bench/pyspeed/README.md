@@ -38,3 +38,7 @@ method of each summed. Its times are in `dictmake.json`.
 
 `bench/parallel/wc.py` (docs/DESIGN_V110.md): 6,000,000 words in 200 files counted with
 `d[w] = d.get(w, 0) + 1`. Its times are in `dictmake.json`.
+## Small items on every core
+
+`bench/parallel/small_items.py` (docs/DESIGN_V111.md): three million elements whose item is a
+small sum, in a parallel comprehension. Its times are in `dictmake.json`.

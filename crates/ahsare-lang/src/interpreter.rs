@@ -1545,6 +1545,14 @@ thread_local! {
 /// One item of a parallel comprehension: `None` when its condition leaves it out.
 type ParItem = Result<Option<Value>, LangError>;
 
+/// What one thread worked out of one block of a parallel comprehension: its items, plain
+/// numbers kept plain, and the element that failed with its error, if one did (the block
+/// stops there).
+struct ParBlock {
+    items: crate::list::Builder,
+    failed: Option<(usize, LangError)>,
+}
+
 impl AhsareInterpreter {
     /// An interpreter for another thread: the same program and the same values of the
     /// script's names, nothing printed yet.
@@ -1699,7 +1707,12 @@ impl AhsareInterpreter {
                 "`__par_map` takes 4 arguments".into(),
             ));
         };
-        let items = stdlib::iteration_items(items.clone())?;
+        // The elements stay in their list: a range of millions is millions of plain numbers,
+        // five times the memory as whole values.
+        let items = match items {
+            Value::List(list) => list.clone(),
+            other => crate::List::new(stdlib::iteration_items(other.clone())?),
+        };
         let code = self.code.clone();
         let find = |v: &Value| match v {
             Value::Str(s) if !s.is_empty() => code.fn_index.get(&**s).copied(),
@@ -1716,7 +1729,7 @@ impl AhsareInterpreter {
             _ => Vec::new(),
         };
         let n = items.len();
-        let mut out: Vec<Value> = Vec::with_capacity(n);
+        let mut out = crate::list::Builder::new(n);
         let mut stack = vec![Value::Unit; STACK_SLOTS];
         // A traced run records every step on this thread, in order; a run that keeps the
         // errors a `try` took (`--caught`) keeps them on this thread too.
@@ -1735,7 +1748,8 @@ impl AhsareInterpreter {
         let started = std::time::Instant::now();
         let mut i = 0;
         while i < n {
-            match self.par_one(&code, (item, cond), &items[i], &caps, depth, &mut stack) {
+            let x = items.get(i).unwrap_or(Value::Unit);
+            match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
                 Ok(Some(v)) => out.push(v),
                 Ok(None) => {}
                 // Worked out ahead of a loop: the loop makes this call itself.
@@ -1753,7 +1767,7 @@ impl AhsareInterpreter {
                     self.par_rest(
                         &code,
                         (item, cond),
-                        &items[i..],
+                        (&items, i),
                         &caps,
                         (depth, partial),
                         threads,
@@ -1768,7 +1782,7 @@ impl AhsareInterpreter {
                         self.par_rest(
                             &code,
                             (item, cond),
-                            &items[i..],
+                            (&items, i),
                             &caps,
                             (depth, partial),
                             threads,
@@ -1779,8 +1793,9 @@ impl AhsareInterpreter {
                     }
                     if rest < 0.0005 {
                         // Little is left: the rest runs here without looking at the clock.
-                        for x in &items[i..] {
-                            match self.par_one(&code, (item, cond), x, &caps, depth, &mut stack) {
+                        for at in i..n {
+                            let x = items.get(at).unwrap_or(Value::Unit);
+                            match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
                                 Ok(Some(v)) => out.push(v),
                                 Ok(None) => {}
                                 Err(_) if partial => {
@@ -1795,7 +1810,7 @@ impl AhsareInterpreter {
                 }
             }
         }
-        Ok(Value::list(out))
+        Ok(Value::List(out.finish()))
     }
 
     /// The elements `rest` on `threads` threads, this one among them; their items go to
@@ -1806,15 +1821,16 @@ impl AhsareInterpreter {
         &mut self,
         code: &Arc<Compiled>,
         fns: (u32, Option<u32>),
-        rest: &[Value],
+        (list, from): (&crate::List, usize),
         caps: &[Value],
         (depth, partial): ((usize, usize), bool),
         threads: usize,
-        out: &mut Vec<Value>,
+        out: &mut crate::list::Builder,
         stack: &mut Vec<Value>,
     ) -> Result<(), LangError> {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        let n = rest.len();
+        let n = list.len() - from;
+        let rest = |at: usize| list.get(from + at).unwrap_or(Value::Unit);
         let threads = threads.min(n);
         // Small blocks, taken in turn: items of unequal cost spread over the threads.
         let block = (n / (threads * 16)).max(1);
@@ -1823,7 +1839,7 @@ impl AhsareInterpreter {
         let failed = AtomicBool::new(false);
         let python = crate::dict::python_rules_running();
         let classes = crate::value::kinds();
-        let mut results: Vec<Option<Vec<ParItem>>> = Vec::with_capacity(blocks);
+        let mut results: Vec<Option<ParBlock>> = Vec::with_capacity(blocks);
         results.resize_with(blocks, || None);
         let results = std::sync::Mutex::new(results);
         let work = |interp: &mut AhsareInterpreter, stack: &mut Vec<Value>| {
@@ -1841,14 +1857,19 @@ impl AhsareInterpreter {
                 }
                 let lo = b * block;
                 let hi = (lo + block).min(n);
-                let mut done = Vec::with_capacity(hi - lo);
-                for x in &rest[lo..hi] {
-                    let r = interp.par_one(own, fns, x, &own_caps, depth, stack);
-                    let bad = r.is_err();
-                    done.push(r);
-                    if bad {
-                        failed.store(true, Ordering::Relaxed);
-                        break;
+                let mut done = ParBlock {
+                    items: crate::list::Builder::new(hi - lo),
+                    failed: None,
+                };
+                for at in lo..hi {
+                    match interp.par_one(own, fns, &rest(at), &own_caps, depth, stack) {
+                        Ok(Some(v)) => done.items.push(v),
+                        Ok(None) => {}
+                        Err(e) => {
+                            done.failed = Some((at - lo, e));
+                            failed.store(true, Ordering::Relaxed);
+                            break;
+                        }
                     }
                 }
                 if let Ok(mut all) = results.lock() {
@@ -1883,31 +1904,25 @@ impl AhsareInterpreter {
         for (b, done) in results.into_iter().enumerate() {
             let Some(done) = done else {
                 // Not reached because an error came first: worked out here, in order.
-                for x in &rest[b * block..((b + 1) * block).min(n)] {
+                for at in b * block..((b + 1) * block).min(n) {
                     if partial {
                         return Ok(());
                     }
-                    if let Some(v) = self.par_one(code, fns, x, caps, depth, stack)? {
+                    if let Some(v) = self.par_one(code, fns, &rest(at), caps, depth, stack)? {
                         out.push(v);
                     }
                 }
                 continue;
             };
-            for (k, r) in done.into_iter().enumerate() {
-                match r {
-                    Ok(Some(v)) => out.push(v),
-                    Ok(None) => {}
-                    Err(_) if partial => {
-                        par_forget();
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        // Again on this thread, for the report a single thread gives.
-                        let x = &rest[b * block + k];
-                        self.par_one(code, fns, x, caps, depth, stack)?;
-                        return Err(e);
-                    }
+            out.append(done.items);
+            if let Some((k, e)) = done.failed {
+                if partial {
+                    par_forget();
+                    return Ok(());
                 }
+                // Again on this thread, for the report a single thread gives.
+                self.par_one(code, fns, &rest(b * block + k), caps, depth, stack)?;
+                return Err(e);
             }
         }
         Ok(())
