@@ -70,3 +70,9 @@ waiting came from the shared shape count and from the count written with machine
 `v109_tests::functions_hot_on_threads_get_machine_code` keeps it so. The survey of the 374
 bench programs, before this note against the corrected build: no output changed, only
 `objects.py` (137 to 57 ms) and `records.py` (32 to 26 ms) moved.
+
+A run that keeps the errors a `try` took (`ahsare run --caught`) now stays on one thread, as
+a traced run does: the threads of a parallel loop do not listen for those errors, so the ones
+a loop worked out ahead on them were lost. The library test that counts them failed whenever
+a test that sends every loop to threads ran beside it;
+`v109_tests::errors_a_try_took_are_kept_with_threads_on` keeps it so.

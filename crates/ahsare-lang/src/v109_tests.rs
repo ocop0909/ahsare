@@ -86,3 +86,16 @@ fn functions_hot_on_threads_get_machine_code() {
     assert_eq!(run.stdout, ["1499925"]);
     assert!(made > 0, "the threads made no machine code");
 }
+
+/// A run that keeps the errors a `try` took (`--caught`) keeps every one of them when its
+/// loops would go to threads: the threads do not listen, so such a run stays on one.
+#[test]
+fn errors_a_try_took_are_kept_with_threads_on() {
+    let src = "fn item(xs, i):\n    return xs[i] * 2\nfn safe(xs, i):\n    try:\n        return item(xs, i)\n    except e:\n        return -1\ntotal = 0\nfor k in 0..5:\n    total += safe([1, 2, 3], k)\nprint(total)\n";
+    crate::interpreter::PAR_FORCE.store(true, Ordering::Relaxed);
+    crate::set_caught_reported(true);
+    let run = crate::run_source(src);
+    crate::set_caught_reported(false);
+    assert_eq!(run.stdout, ["10"]);
+    assert_eq!(run.caught.0.len(), 2, "{:?}", run.caught);
+}

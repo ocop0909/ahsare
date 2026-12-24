@@ -1609,8 +1609,12 @@ impl AhsareInterpreter {
                 "`__par_pre` takes 6 arguments".into(),
             ));
         };
-        // A traced run records every step on this thread, in order.
-        let threads = if IN_PARALLEL.with(std::cell::Cell::get) || self.trace_events.is_some() {
+        // A traced run records every step on this thread, in order; a run that keeps the
+        // errors a `try` took (`--caught`) keeps them on this thread too.
+        let threads = if IN_PARALLEL.with(std::cell::Cell::get)
+            || self.trace_events.is_some()
+            || crate::fault::caught_reported()
+        {
             1
         } else {
             par_threads()
@@ -1687,8 +1691,12 @@ impl AhsareInterpreter {
         let n = items.len();
         let mut out: Vec<Value> = Vec::with_capacity(n);
         let mut stack = vec![Value::Unit; STACK_SLOTS];
-        // A traced run records every step on this thread, in order.
-        let threads = if IN_PARALLEL.with(std::cell::Cell::get) || self.trace_events.is_some() {
+        // A traced run records every step on this thread, in order; a run that keeps the
+        // errors a `try` took (`--caught`) keeps them on this thread too.
+        let threads = if IN_PARALLEL.with(std::cell::Cell::get)
+            || self.trace_events.is_some()
+            || crate::fault::caught_reported()
+        {
             1
         } else {
             par_threads()
