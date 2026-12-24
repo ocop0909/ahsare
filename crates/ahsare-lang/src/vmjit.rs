@@ -811,8 +811,17 @@ mod on {
         let mut native = cell.code.load(Ordering::Acquire);
         // SAFETY: machine code a list points to lives as long as the program.
         if native.is_null() || unsafe { (*native).stale.load(Ordering::Relaxed) } {
+            let again = !native.is_null();
             native = compile(interp, code, vc, slots, info, pc);
             if native.is_null() {
+                return Enter::At(pc);
+            }
+            // SAFETY: as below.
+            let nat = unsafe { &*native };
+            if again && !nat.entries.contains(&(pc as u32)) {
+                // Compiled again, for this place, and still without a start here: the
+                // place stays with the instruction list, as below.
+                nat.wanted.store(u32::MAX / 2, Ordering::Relaxed);
                 return Enter::At(pc);
             }
         }
