@@ -1,146 +1,100 @@
-//! Tests for docs/DESIGN_V118.md: `a & b`, `a | b`, `a - b` and `set(items)` walk the
-//! members with the hashes they already have and fill the result's table once; members and
-//! the order Python walks them in stay what they were. `xs.clear()` of a name empties the
-//! list, map or set in place.
+//! Tests for docs/DESIGN_V118.md: a call through a function value that holds one value (a
+//! function written inside another and given out) goes straight to that function, in the
+//! interpreter and in machine code; every other value still goes to the dispatcher.
 
 use std::path::Path;
 
+use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};
 use crate::{source_for_path, AhsareInterpreter};
 
+fn py_source(src: &str) -> String {
+    source_for_path(Path::new("t.py"), src.to_string())
+}
+
 fn py(src: &str) -> Vec<String> {
-    let src = source_for_path(Path::new("t.py"), src.to_string());
+    let src = py_source(src);
     match AhsareInterpreter::from_source(&src) {
         Ok(i) => i.logs,
         Err(e) => panic!("{e}\n{src}"),
     }
 }
 
-#[test]
-fn set_operations_give_what_python_gives() {
-    let out = py(r#"a = set(range(0, 3000, 2))
-b = set(range(0, 3000, 3))
-c = {7, 3, 3, 12, 9, 40, 1}
-print(len(a & b), len(a | b), len(a - b), len(b - a), len(a ^ b))
-print(sorted(a & b)[:6], sorted(a | b)[-4:], sorted(a - b)[:5])
-print(list(c & {1, 3, 9, 100}), list(c | {2, 64}), list(c - {3, 40}))
-print(sorted(set([5, 5, 1, 9, 1, 0, -3]) | {(1, 2)}, key=str))
-print(a.union(c) == a | c, a.intersection(c) == a & c, a.difference(c) == a - c)
-print(len(set(range(100000)) - set(range(50, 99999))))
-"#);
-    assert_eq!(
-        out,
-        [
-            "500 2000 1000 500 1500",
-            "[0, 6, 12, 18, 24, 30] [2994, 2996, 2997, 2998] [2, 4, 8, 10, 14]",
-            "[1, 3, 9] [64, 1, 2, 3, 7, 40, 9, 12] [1, 12, 9, 7]",
-            "[(1, 2), -3, 0, 1, 5, 9]",
-            "True True True",
-            "51",
-        ]
-    );
-}
-
-#[test]
-fn a_set_made_with_room_still_takes_out_and_finds_members() {
-    // The table made at its final size at the start must behave as one grown step by step.
-    let out = py(
-        r#"s = set([3, 1, 3, 2, 9, 9, 4, 4, 4, 5, 6, 7, 8, 10, 11, 12])
-s.discard(3)
-s.add(100)
-print(len(s), 3 in s, 100 in s, 12 in s, sorted(s)[:4])
-u = set(range(20)) | set(range(10, 40))
-for x in range(0, 40, 2):
-    u.discard(x)
-print(len(u), 39 in u, 38 in u, sorted(u)[:5])
-d = set(range(30)) - {1, 2}
-d.add(1)
-print(len(d), 1 in d, 2 in d)
-"#,
-    );
-    assert_eq!(
-        out,
-        [
-            "12 False True True [1, 2, 4, 5]",
-            "20 True False [1, 3, 5, 7, 9]",
-            "29 True False",
-        ]
-    );
-}
-
-const CLEARS: &str = r#"from collections import defaultdict, Counter, deque
-m = {1: 2, 3: 4}; alias = m
-m.clear(); print(m, alias, len(alias))
-m[5] = 6; print(alias)
-s = {1, 2, 3}; s.clear(); s.add(9); print(s, type(s).__name__)
-xs = [1, 2, 3]; ys = xs; xs.clear(); print(xs, ys); xs.append(4); print(ys)
-d = defaultdict(list); d[1].append(2); d.clear(); d[3].append(4); print(dict(d))
-c = Counter("hello"); c.clear(); c["a"] += 1; print(c)
-class Box:
-    def __init__(self): self.items = [1, 2]
-b = Box(); b.items.clear(); print(b.items)
-def f(m):
-    m.clear()
-g = {1: 1}; f(g); print(g)
-q = deque([1, 2]); q.clear(); print(len(q))
-memo = {}
-def ways(n):
-    if n <= 1: return 1
-    if n in memo: return memo[n]
-    memo[n] = ways(n - 1) + ways(n - 2)
-    return memo[n]
-print(ways(50)); memo.clear(); print(len(memo), ways(10))
-t = (1, 2)
-try:
-    t.clear()
-except AttributeError as e:
-    print("AttributeError")
+const CLOSURES: &str = r#"def make(k):
+    def f(x):
+        return x * 10 + k
+    return f
+def pair(k):
+    def g(x, y):
+        return (x + k, y - k)
+    return g
+def two(a, b):
+    def h(x):
+        return x + a * b
+    return h
+def with_default(k):
+    def d(x, y=5):
+        return x + y + k
+    return d
+def plain(x):
+    return -x
+fs = [make(1), make(2), two(3, 4), plain, lambda x: x * 3, with_default(100)]
+out = []
+for i in range(300):
+    for f in fs:
+        out.append(f(i))
+print(sum(out), out[:12])
+p = pair(7)
+print([p(i, i * 2) for i in range(4)])
+table = {"a": make(5), "b": two(1, 1)}
+print(table["a"](3), table["b"](3), with_default(1)(2, 3))
+words = ["bb", "a", "ccc"]
+order = {"a": 2, "bb": 0, "ccc": 1}
+def keyer(m):
+    def key(w):
+        return m[w]
+    return key
+print(sorted(words, key=keyer(order)))
+def div(k):
+    def q(x):
+        return x // k
+    return q
+z = div(0)
+for v in [3, 4]:
+    try:
+        print(z(v))
+    except ZeroDivisionError:
+        print("ZeroDivisionError")
 "#;
 
-const CLEARED: [&str; 13] = [
-    "{} {} 0",
-    "{5: 6}",
-    "{9} set",
-    "[] []",
-    "[4]",
-    "{3: [4]}",
-    "Counter({'a': 1})",
-    "[]",
-    "{}",
-    "0",
-    "20365011074",
-    "0 89",
-    "AttributeError",
+const CLOSURES_OUT: &[&str] = &[
+    r#"1112400 [1, 2, 12, 0, 0, 105, 11, 12, 13, -1, 3, 106]"#,
+    r#"[(7, -7), (8, -5), (9, -3), (10, -1)]"#,
+    r#"35 4 6"#,
+    r#"['bb', 'ccc', 'a']"#,
+    r#"ZeroDivisionError"#,
+    r#"ZeroDivisionError"#,
 ];
 
 #[test]
-fn clear_empties_lists_maps_and_sets_in_place() {
-    let out = py(CLEARS);
-    assert_eq!(out, CLEARED);
+fn closures_answer_as_python_does() {
+    assert_eq!(py(CLOSURES), CLOSURES_OUT);
+}
+
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+#[test]
+fn machine_code_calls_closures_as_the_interpreter_does() {
+    let run = crate::stack::run_with_profile_stack(|| {
+        crate::vmjit::eager(Some(1));
+        let out = py(CLOSURES);
+        crate::vmjit::eager(None);
+        out
+    });
+    assert_eq!(run, CLOSURES_OUT);
 }
 
 #[test]
-fn clear_in_a_built_program_gives_what_the_interpreter_gives() {
-    if !crate::aot_dyn_tests::native_toolchain_ready() {
-        return;
+fn built_programs_call_closures_as_the_interpreter_does() {
+    if native_toolchain_ready() {
+        assert_same_run(&py_source(CLOSURES));
     }
-    let src = r#"m = {1: 2, 3: 4}
-m.clear()
-m[5] = 6
-s = {1, 2, 3}
-s.clear()
-s.add(9)
-xs = [1, 2, 3]
-xs.clear()
-xs.append(4)
-memo = {}
-def ways(n):
-    if n <= 1: return 1
-    if n in memo: return memo[n]
-    memo[n] = ways(n - 1) + ways(n - 2)
-    return memo[n]
-w = ways(50)
-memo.clear()
-print(m, s, xs, w, len(memo), ways(10))
-"#;
-    crate::aot_dyn_tests::assert_same_run(&source_for_path(Path::new("t.py"), src.to_string()));
 }

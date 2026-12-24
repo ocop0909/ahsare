@@ -76,14 +76,14 @@ is from before DESIGN_V113.
 
 ## Functions that hold a value
 
-`closures.py` (docs/DESIGN_V116.md): 500,000 calls of functions that another function made,
+`closures.py` (docs/DESIGN_V118.md): 500,000 calls of functions that another function made,
 each holding one value, and `try_loop.py`: a loop whose `try` takes a raised error every
 tenth pass. Their times are in `dictmake.json`; `dict_comp`'s "after" there is now
 from this round (its "before" is from before DESIGN_V107).
 
 ## Sets of whole numbers, and clear()
 
-Two programs (docs/DESIGN_V118.md), with their times in `dictmake.json`:
+Two programs (docs/DESIGN_V119.md), with their times in `dictmake.json`:
 
 | Program | What it does |
 | :--- | :--- |

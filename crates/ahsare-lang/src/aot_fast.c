@@ -36,7 +36,9 @@ AHS_INLINE void ahs_q_store(AV *slot, AV v) {
 
 /* Makes the address of a script-level variable known outside the program's own code, so the
    compiler reads the variable from memory after `setjmp` returns for a caught error. */
+#if !defined(AHS_TLS_SLOW)
 static AHS_TLS void *volatile ahs_kept;
+#endif
 AHS_INLINE void ahs_q_keep(void *p) { ahs_kept = p; }
 
 /* Int arithmetic: `ahs_arith` on two Ints. */
@@ -296,6 +298,9 @@ typedef struct {
 } AhsFieldCache;
 
 AHS_INLINE size_t ahs_q_field_pos(AV m, const char *field, AhsFieldCache *c) {
+#if defined(AHS_TLS_SLOW)
+    if (AHS_RARE(ahs_par_on)) return ahs_field_pos(m, field);
+#endif
     if (AHS_RARE(m.u.d->names != c->names)) {
         c->pos = ahs_field_pos(m, field);
         c->names = m.u.d->names;

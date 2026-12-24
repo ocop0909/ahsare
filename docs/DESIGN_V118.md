@@ -1,80 +1,72 @@
-# Ahsare 0.4: set operations with the hashes members already have; clear() in place
+# Ahsare 0.4: functions that hold a value are called straight
 
-> **Türkçe özet:** Kümelerde kesişim, birleşim, fark ve simetrik fark artık her üyenin karmasını yeniden hesaplamıyor ve sonucu tek seferde ayrılan bir tabloya yazıyor.
-> - 300 bin ve 200 bin sayılık iki kümeyle yapılan ölçüm 326 ms'den 227 ms'ye indi. Python 106 ms, yani hâlâ iki katı.
-> - `sorted`, `min`, `max` ve `sum` bir kümenin üyeleri tam sayıysa onları önce Python'un dolaşma sırasına dizmiyor; o sıra sonucu değiştirmiyor.
-> - Python'un dolaşma sırası, son tabloda iki üye aynı yere düşmüyorsa her üye için ayrı ayrı yerleştirme yapılmadan bulunuyor.
-> - `xs.clear()` artık listeyi, sözlüğü ya da kümeyi yerinde tek adımda boşaltıyor (önce anahtarlar tek tek siliniyordu). Önbelleğini her turda boşaltan bir program 59 ms'den 43 ms'ye indi (Python 33). Derlenmiş programlarda da aynı.
-> - 2.000 rastgele küme programında çıktı (yazılan sıra dahil) önceki sürümle aynı; 500 rastgele `clear` programında çıktı Python'la aynı.
+> **Türkçe özet:** Başka bir fonksiyonun içinde yazılıp dışarı verilen ve bir değer tutan fonksiyonlar (kapanışlar) artık dağıtıcıdan geçmeden doğrudan çağrılıyor.
+> - Böyle 500.000 çağrı 102 ms'den 59 ms'ye indi (Python 49). Yorumlayıcıda da makine kodunda da.
+> - Sözlüğe yeni anahtar eklemek daha az iş: dict_comp 86 ms'den 80 ms'ye indi (Python 73).
+> - `try` içinde sık yakalanan hatalar daha ucuz: hatanın türünü bulan yardımcılar artık makine koduna çevrilmeye çalışılmıyor. Her onuncu turda hata yakalayan döngü 64 ms'den 52 ms'ye indi (Python 36).
+> - 600 rastgele kapanış programı ve 900 sınıf programı eski sürümle aynı çıktıyı ve hata raporlarını veriyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-Sets were the largest gap left against Python among the probes of DESIGN_V113 to V116: `a & b`,
-`a | b` and `a - b` of sets of a few hundred thousand whole numbers took 2.6 times Python's
-time. A set is a map whose keys are texts (DESIGN_V30), and each operation worked out every
-member's hash twice (once to ask the other set, once to add it to the result), searched the
-result for each new member, and grew the result's table step by step.
+A program read by Python's rules turns a function written inside another and given out into a
+value `["__py_n_f_2", k]`: the lifted function's name and the values it holds. A call `f(x)`
+through such a value goes to the dispatcher `__py_call1(f, x)` (habit_lift.rs), which asks
+`type(f)` twice, reads `f[0]`, compares it with each name and reads `f[1]`, then calls the
+function: two calls and about fifteen instructions per call. `Op::CallVal` (DESIGN_V66) had
+skipped the dispatcher only for plain functions named by text.
 
 ## What changed
 
-- `Dict::keys_hashed` walks the members in the order a walk gives, each with the hash the map
-  already keeps. `&`, `|`, `-` and `^` ask the other set with that hash (`contains_hashed`)
-  and add a member they know is new with no search (`push_absent`).
-- The result's lists and table are made once at the size the operation can reach
-  (`reserve_empty`): `a | b` and `a ^ b` at `len(a) + len(b)`, `a - b` at `len(a)`.
-  `set(items)` makes its table at the number of items and searches each member once.
-- CPython's walk order (DESIGN_V71) is worked out without placing the members in every
-  table the set had on its way when no two members share a home place in the last table:
-  that table's size hangs only on the number of members, and each member then sits at its
-  home. Otherwise the members are placed one by one as before.
-- `sorted`, `min`, `max` and `sum` of a map whose keys are all whole numbers read the keys as
-  they are kept: their answers do not hang on the walk order, so none is made.
-  `sorted` of a list of whole numbers sorts the numbers.
-- A whole-number key is read eight hex digits at a time (`hex_int`).
+- **Arms for functions that hold one value.** `carry_arms` reads the dispatcher's
+  `if type(f) == "List":` branch for arms `if f[0] == "name": return name(f[1], a1, .., an)`.
+  `CallVal` keeps them beside the plain arms.
+- **The frame made ready.** For such an arm the arguments move up one place and the held value
+  goes before them (`CallVal::pick_ready`), and the function is called at `base + 1`. The
+  function value stays where it is until the call is over, as for plain arms, so the slow
+  paths and error reports that look at it find the same function. A frame with no room left
+  goes to the dispatcher.
+- **Machine code** asks `ahs_ready` to make the frame ready and calls the function as it calls
+  any other. When the call has to be handed to the instruction list (the function has no
+  machine code yet, or the stack is deep), `ahs_unready` first puts the arguments back, so
+  that the instruction is run once, as written. A first try that handed the instruction over
+  with the frame already made ready moved the arguments twice; random programs with machine
+  code at every first pass found it.
+- **Adding a key to a map** (`Dict::push_new_hashed`): the three cached walks are let go only
+  when there are any, and the test that keeps a map's keys in order compares keys of 8 to 32
+  bytes 8 bytes at a time instead of through `memcmp`.
 
-The members of each result, and the order Python would walk them in, are what they were.
-
-### `clear()`
-
-`xs.clear()` of a `.py` file was the prelude's `__py_clear`, which took the keys out one by one
-(or popped the items one by one). On a name it is now the list method `__clear` (stdlib.rs,
-`CLEAR`), which changes what the name holds in place, as `heapq.heappush` does (DESIGN_V61): a
-map starts again as a new map of its kind, keeping a `defaultdict`'s default; a list is emptied;
-a tuple is `AttributeError: 'tuple' object has no attribute 'clear'`, as in Python (the
-prelude had emptied it). Built programs have it as `ahs_mm_clear`. `clear()` on anything other
-than a name (`self.items.clear()`) still goes through the prelude.
+- **Error helpers stay instructions.** The library's helpers that name an error a `try` took
+  (`__py_kind`, `__py_known`, `__py_parent`, `__py_no_name`) read texts only. Machine code
+  for them guessed numbers, missed on the first text and was made again, six times per
+  helper, each compilation about 1.7 ms. They are never compiled now.
 
 ## Numbers
 
-Release build, cloud machine, median of 15 runs, ms (`bench/pyspeed/sets.py`, times in
+Release build, cloud machine, median of 15 runs, ms (`bench/pyspeed`, times in
 `dictmake.json`):
 
 | program | before | after | Python 3.13 |
 |---|---|---|---|
-| `sets.py` | 326.2 | 226.9 | 106.2 |
-| `memo_clear.py` | 58.9 | 42.5 | 32.8 |
+| `closures.py` | 101.7 | 58.8 | 48.9 |
+| `dict_comp.py` | 85.7 | 80.0 | 73.2 |
+| `funcval.py` | 54.2 | 54.7 | 74.5 |
+| `try_loop.py` | 63.5 | 51.9 | 36.2 |
 
-`&`, `|` and `-` of sets of 150,000 and 100,000 numbers: 97 to 72 ms (Python 33).
-`set(range(0, 300000, 2))` and `set(range(0, 300000, 3))`: 46 to 39 ms (Python 25).
-The 384 programs of `bench/` take the same time and print the same.
+All 382 bench programs, fastest of 3 each: 6537 ms before, 6427 ms after; none moved by more
+than 8%. With the error helpers left to the instruction list, 383 programs: 6450 ms before,
+6447 ms after, none moved by more than 8%.
 
-## What is left
+## Checked
 
-A member is a text of 18 bytes and a value beside it, 72 bytes where CPython keeps 16, and
-each set's walk order is still worked out from those texts. Sets stay about twice Python's
-time; a set of whole numbers kept as numbers would close that, and is the next step.
-
-## Checks
-
-- 2,000 random programs of sets (whole numbers, texts, tuples; `&`, `|`, `-`, `^`, the
-  methods, `discard`, printing in walk order): the same output as before.
-- `v118_tests.rs`: results and walk orders against Python's; a set made with room takes out
-  and finds members as one grown step by step.
-- `hex_int` against `u64::from_str_radix` for every byte in every place.
-- 500 random programs of `clear` on lists, maps, sets, `defaultdict`, `Counter` and `deque`
-  (through aliases, a `global` in a function, every few passes): the same output as Python,
-  as before, and with machine code from the first pass; the 43 of them that build give the
-  same output built.
-- The library tests.
+- 600 random programs of functions holding a value (one or two arguments, numbers, texts,
+  lists, Bools and Floats held, errors inside them caught), beside plain functions, lambdas and
+  functions holding two values: the same output and error reports as before, also with
+  machine code at every first pass, and the same output as Python 3.13.
+- 900 random programs of classes, each also with machine code at every first pass and with
+  every comprehension on threads: the same as before.
+- 3,276 programs, also with machine code at every first pass: no crash. 1,400 random Python
+  programs: the same as before.
+- The library tests and three new ones in `v118_tests.rs` (the interpreter, machine code at
+  every first pass, built programs); two new tests of key order and key equality in `dict.rs`.
