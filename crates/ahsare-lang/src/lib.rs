@@ -177,6 +177,28 @@ mod v11_tests;
 mod v13_tests;
 
 #[cfg(test)]
+mod v105_tests;
+#[cfg(test)]
+mod v106_tests;
+#[cfg(test)]
+mod v107_tests;
+#[cfg(test)]
+mod v108_tests;
+#[cfg(test)]
+mod v109_tests;
+#[cfg(test)]
+mod v110_tests;
+#[cfg(test)]
+mod v111_tests;
+#[cfg(test)]
+mod v112_tests;
+#[cfg(test)]
+mod v113_tests;
+#[cfg(test)]
+mod v114_tests;
+#[cfg(test)]
+mod v115_tests;
+#[cfg(test)]
 mod v15_tests;
 #[cfg(test)]
 mod v16_tests;
@@ -286,27 +308,5 @@ mod v94_tests;
 mod v96_tests;
 #[cfg(test)]
 mod v97_tests;
-#[cfg(test)]
-mod v105_tests;
-#[cfg(test)]
-mod v106_tests;
-#[cfg(test)]
-mod v107_tests;
-#[cfg(test)]
-mod v108_tests;
-#[cfg(test)]
-mod v109_tests;
-#[cfg(test)]
-mod v110_tests;
-#[cfg(test)]
-mod v111_tests;
-#[cfg(test)]
-mod v112_tests;
-#[cfg(test)]
-mod v113_tests;
-#[cfg(test)]
-mod v114_tests;
-#[cfg(test)]
-mod v115_tests;
 #[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
 mod vmjit_tests;

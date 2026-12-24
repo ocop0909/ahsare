@@ -2867,8 +2867,7 @@ pub(crate) fn mutate_list(
                     type_name(&args[0])
                 )));
             };
-            if crate::dict::python_rules_running() && resolve_index(*i, items.len(), "").is_err()
-            {
+            if crate::dict::python_rules_running() && resolve_index(*i, items.len(), "").is_err() {
                 return Err(err(python_pop_failed(items.len())));
             }
             let pos = resolve_index(*i, items.len(), "List")?;

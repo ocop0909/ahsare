@@ -1552,9 +1552,8 @@ impl<'a> Parser<'a> {
     /// Whether the line at hand is a statement and no value: it starts with a statement's
     /// word, or holds an assignment outside brackets.
     fn starts_statement(&self) -> bool {
-        if let TokenKind::Kw(
-            Keyword::If | Keyword::While | Keyword::For | Keyword::Return,
-        ) = self.peek_kind()
+        if let TokenKind::Kw(Keyword::If | Keyword::While | Keyword::For | Keyword::Return) =
+            self.peek_kind()
         {
             return true;
         }

@@ -893,7 +893,11 @@ impl Rewriter<'_> {
         let backward = |me: &mut Self, list: Expr| -> Result<Expr, LangError> {
             let sorted = match key {
                 // `[True, 1]` stays in that order: equal values keep their first order too.
-                None => call("sorted", vec![call("reversed", vec![list_of(list, line)], line)], line),
+                None => call(
+                    "sorted",
+                    vec![call("reversed", vec![list_of(list, line)], line)],
+                    line,
+                ),
                 Some(key) => me.by(key, call("reversed", vec![list_of(list, line)], line), line)?,
             };
             Ok(call("reversed", vec![sorted], line))

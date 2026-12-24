@@ -101,7 +101,8 @@ fn a_block_after_the_equals_sign_without_a_value_says_so() {
     assert!(said.contains("default line"), "{said}");
 }
 
-const TEXTS: &str = "print(\"10:01 ERROR db timeout\".split(\" \", 2), \"aXbXc\".replace(\"X\", \"-\", 1))
+const TEXTS: &str =
+    "print(\"10:01 ERROR db timeout\".split(\" \", 2), \"aXbXc\".replace(\"X\", \"-\", 1))
 print([l.split(\",\", 1) for l in \"a,b,c\\nd,e\".lines])
 ";
 

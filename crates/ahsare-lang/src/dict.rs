@@ -275,7 +275,10 @@ impl Dict {
     #[inline]
     fn find(&self, key: &str) -> Option<usize> {
         if self.index.is_empty() {
-            return self.entries.iter().position(|(k, _)| same_key(k.as_str(), key));
+            return self
+                .entries
+                .iter()
+                .position(|(k, _)| same_key(k.as_str(), key));
         }
         self.find_hashed(key, hash_of(key))
     }
@@ -916,13 +919,43 @@ mod same_key_tests {
     #[test]
     fn same_key_is_text_equality() {
         let words = [
-            "", "a", "b", "ab", "ba", "abc", "abd", "xbc", "abcd", "abce", "age", "agf", "name",
-            "nam", "names", "city", "cities", "a\u{e9}", "\u{e9}a", "abcdefg", "abcdefh",
-            "abcdefgh", "abcdefgi", "bbcdefgh", "abcdefghijklmnop", "abcdefghijklmnoq",
-            "bbcdefghijklmnop", "abcdefghXjklmnop", "abcdefghijklmnopq", "abcdefghijklmnopr",
-            "\0i8000000000000001", "\0i8000000000000002", "\0i7000000000000001",
-            "abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz012346",
-            "Xbcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz0123456",
+            "",
+            "a",
+            "b",
+            "ab",
+            "ba",
+            "abc",
+            "abd",
+            "xbc",
+            "abcd",
+            "abce",
+            "age",
+            "agf",
+            "name",
+            "nam",
+            "names",
+            "city",
+            "cities",
+            "a\u{e9}",
+            "\u{e9}a",
+            "abcdefg",
+            "abcdefh",
+            "abcdefgh",
+            "abcdefgi",
+            "bbcdefgh",
+            "abcdefghijklmnop",
+            "abcdefghijklmnoq",
+            "bbcdefghijklmnop",
+            "abcdefghXjklmnop",
+            "abcdefghijklmnopq",
+            "abcdefghijklmnopr",
+            "\0i8000000000000001",
+            "\0i8000000000000002",
+            "\0i7000000000000001",
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz012346",
+            "Xbcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz0123456",
             "abcdefghijklmnopqrstuvwxyz0123457",
         ];
         for a in words {
