@@ -28,24 +28,28 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang
       - name: Build lib tests
         run: cargo test -p ahsare-lang --lib --no-run
-      - name: JIT random programs, 2 MiB
+      - name: Lib tests, try 1
         continue-on-error: true
-        run: cargo test -p ahsare-lang --lib jit_tests::random_programs_match_the_interpreter -- --test-threads=1
-      - name: Prove fuzz, 2 MiB
+        run: cargo test -p ahsare-lang --lib
+      - name: Lib tests, try 2
         continue-on-error: true
-        run: cargo test -p ahsare-lang --lib prove_fuzz_tests::proved_lines_hold_on_every_input_tried -- --test-threads=1
-      - name: JIT random programs, 1 MiB
+        run: cargo test -p ahsare-lang --lib
+      - name: Lib tests, try 3
         continue-on-error: true
-        env:
-          RUST_MIN_STACK: "1048576"
-        run: cargo test -p ahsare-lang --lib jit_tests::random_programs_match_the_interpreter -- --test-threads=1
-      - name: Prove fuzz, 1 MiB
+        run: cargo test -p ahsare-lang --lib
+      - name: The two long tests side by side, 4 times
         continue-on-error: true
-        env:
-          RUST_MIN_STACK: "1048576"
-        run: cargo test -p ahsare-lang --lib prove_fuzz_tests::proved_lines_hold_on_every_input_tried -- --test-threads=1
-      - name: Prove text fuzz, 1 MiB
-        continue-on-error: true
-        env:
-          RUST_MIN_STACK: "1048576"
-        run: cargo test -p ahsare-lang --lib prove_text_fuzz_tests -- --test-threads=1
+        run: |
+          for i in 1 2 3 4; do
+            cargo test -p ahsare-lang --lib -- jit_tests::random_programs_match_the_interpreter prove_fuzz_tests::proved_lines_hold_on_every_input_tried prove_text_fuzz_tests --test-threads=3 || echo "TRY $i FAILED"
+          done
+      - name: Crash reports
+        if: always()
+        shell: bash
+        run: |
+          ls -la ~/Library/Logs/DiagnosticReports/ /Library/Logs/DiagnosticReports/ 2>/dev/null | tail -20
+          for f in ~/Library/Logs/DiagnosticReports/*ahsare* /Library/Logs/DiagnosticReports/*ahsare*; do
+            [ -f "$f" ] || continue
+            echo "===== $f"
+            head -c 60000 "$f"
+          done
