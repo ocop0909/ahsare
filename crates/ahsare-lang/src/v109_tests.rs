@@ -69,3 +69,20 @@ fn built_programs_make_the_objects_as_the_interpreter_does() {
         assert_same_run(&python(SRC));
     }
 }
+
+/// A function that gets hot only on the threads of a parallel comprehension still gets
+/// machine code there.
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+#[test]
+fn functions_hot_on_threads_get_machine_code() {
+    let src = "def row(y):\n    out = 0\n    for x in range(30):\n        out += (x * y) % 7\n    return out\nrows = [row(y) for y in range(20000)]\nprint(sum(rows))\n";
+    let (run, made) = crate::stack::run_with_profile_stack(|| {
+        crate::interpreter::PAR_FORCE.store(true, Ordering::Relaxed);
+        let before = crate::vmjit::made();
+        let run = crate::run_source(&python(src));
+        (run, crate::vmjit::made() - before)
+    });
+    assert!(run.error.is_none(), "{:?}", run.error);
+    assert_eq!(run.stdout, ["1499925"]);
+    assert!(made > 0, "the threads made no machine code");
+}

@@ -31,10 +31,10 @@ line that holds the count, and the threads were slower than one.
   that are constants compiles to a new `Rec { dst, base, x }`; any other (a field unknown or
   given twice, a wrong count, a default worked out at the time) stays with `eval.rs`. A class
   with `__init__` makes its object this way, then calls `__init__`.
-- **Threads ask for no machine code.** A thread working out items of a parallel comprehension,
-  and the main thread while it works beside them, runs with the thresholds that ask for none,
-  and `JitCell::heated` then counts nothing: a count written on every call by several threads
-  made them wait too. Machine code made before still runs there.
+- **No count written for ever.** With machine code off, `JitCell::heated` wrote a list's count
+  on every call, for the whole run, and the threads of a parallel comprehension waited on that
+  write too: it now counts nothing then. With machine code on, the count stops being written
+  once the list is hot, as before.
 
 ## Numbers
 
@@ -58,3 +58,15 @@ Release build, cloud machine, four cores, median of 15 interleaved runs, ms:
 - The `ahsare-lang` library tests and five new ones in `v109_tests.rs` (Python's output, every
   comprehension on threads, machine code at the first pass, one shape per name and field names,
   built programs).
+
+## A correction
+
+The first version of this change had the threads of a parallel comprehension, and the main
+thread beside them, ask for no machine code at all. A function that only got hot on those
+threads then ran in `vm.rs` for the whole comprehension: `bench/parallel/mandel.py` went from
+53 ms to 1,140 ms, `primes.py` from 615 ms to 3,026 ms. The threads ask for machine code again
+as they did before; what this note measured stays (`objects.py` four threads 55 ms), since the
+waiting came from the shared shape count and from the count written with machine code off.
+`v109_tests::functions_hot_on_threads_get_machine_code` keeps it so. The survey of the 374
+bench programs, before this note against the corrected build: no output changed, only
+`objects.py` (137 to 57 ms) and `records.py` (32 to 26 ms) moved.
