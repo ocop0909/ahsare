@@ -718,10 +718,15 @@ pub(crate) struct Lend {
 }
 
 /// What [`Op::CallVal`] calls: the dispatcher `f` and the functions its plain arms call.
+/// `carry` are the arms for a function that holds one value (a function written inside
+/// another and given out, `[name, value]`): the function takes that value, then the `n`
+/// arguments of the call.
 pub(crate) struct CallVal {
     pub(crate) f: u32,
     pub(crate) rel: u16,
     pub(crate) names: Box<[(Box<str>, u32)]>,
+    pub(crate) carry: Box<[(Box<str>, u32)]>,
+    pub(crate) n: u32,
 }
 
 #[cfg_attr(
@@ -738,6 +743,16 @@ impl CallVal {
                 .iter()
                 .position(|(n, _)| **n == *name.as_str())
                 .map_or(0, |at| at + 1),
+            Value::List(items) if !self.carry.is_empty() && items.len() == 2 => {
+                match items.get(0) {
+                    Some(Value::Str(name)) => self
+                        .carry
+                        .iter()
+                        .position(|(n, _)| **n == *name.as_str())
+                        .map_or(0, |at| self.names.len() + at + 1),
+                    _ => 0,
+                }
+            }
             _ => 0,
         }
     }
@@ -747,8 +762,119 @@ impl CallVal {
     pub(crate) fn target(&self, slot: &Value, base: u32) -> (u32, u32) {
         match self.pick(slot) {
             0 => (self.f, base),
-            at => (self.names[at - 1].1, base + 1),
+            at if at <= self.names.len() => (self.names[at - 1].1, base + 1),
+            at => (self.carry[at - 1 - self.names.len()].1, base + 1),
         }
+    }
+
+    /// [`CallVal::pick`] for the call at `base` of the frame `slots`, with the frame made
+    /// ready for the arm: for a function that holds a value, the arguments move up one
+    /// place and the value goes before them, the function value staying where it is. 0
+    /// (the dispatcher) when the frame has no room for that.
+    pub(crate) fn pick_ready(&self, slots: &mut [Value], base: usize) -> usize {
+        let at = self.pick(&slots[base]);
+        if at <= self.names.len() {
+            return at;
+        }
+        let n = self.n as usize;
+        if base + n + 2 > slots.len() {
+            return 0;
+        }
+        let held = match &slots[base] {
+            Value::List(items) => items.get(1).unwrap_or(Value::Unit),
+            _ => return 0,
+        };
+        for k in (0..n).rev() {
+            let v = std::mem::replace(&mut slots[base + 1 + k], Value::Unit);
+            put(&mut slots[base + 2 + k], v);
+        }
+        put(&mut slots[base + 1], held);
+        at
+    }
+}
+
+/// The arms `if f[0] == "name": return name(f[1], a1, .., an)` of a dispatcher's
+/// `if type(f) == "List":`, for functions that hold one value, as names and functions.
+fn carry_arms(fc: &FnCode) -> Vec<(Box<str>, u32)> {
+    let mut out = Vec::new();
+    if !fc.name.starts_with("__py_call") || fc.nparams == 0 {
+        return out;
+    }
+    let is_at = |e: &Ex, k: i64| match e {
+        Ex::Index(pair) => matches!(&**pair, [Ex::Local(0), Ex::Const(Value::Int(i))] if *i == k),
+        Ex::IndexVar(VarRef::Local(0), i) => matches!(&**i, Ex::Const(Value::Int(i)) if *i == k),
+        _ => false,
+    };
+    for st in fc.body.iter() {
+        let StKind::If(_, _, otherwise) = &st.kind else {
+            continue;
+        };
+        let [St {
+            kind: StKind::If(_, then, _),
+            ..
+        }] = &*otherwise.stmts
+        else {
+            break;
+        };
+        for arm in then.stmts.iter() {
+            let StKind::If(Ex::Bin(BinOp::Eq, pair), body, otherwise) = &arm.kind else {
+                continue;
+            };
+            let [head, Ex::Const(Value::Str(name))] = &**pair else {
+                continue;
+            };
+            if !is_at(head, 0) || !otherwise.stmts.is_empty() {
+                continue;
+            }
+            let [St {
+                kind: StKind::Return(Some(Ex::CallFn(c))),
+                ..
+            }] = &*body.stmts
+            else {
+                continue;
+            };
+            let holds_one = c.args.len() == fc.nparams
+                && is_at(&c.args[0], 1)
+                && c.args[1..]
+                    .iter()
+                    .enumerate()
+                    .all(|(i, a)| matches!(a, Ex::Local(s) if *s as usize == i + 1));
+            if holds_one {
+                out.push((name.as_str().into(), c.f));
+            }
+        }
+        break;
+    }
+    out
+}
+
+impl CallVal {
+    /// Undoes [`CallVal::pick_ready`] for an arm whose function holds a value: the held
+    /// value goes and the arguments move back down one place.
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn unready(&self, slots: &mut [Value], base: usize) {
+        let n = self.n as usize;
+        if base + n + 2 > slots.len() {
+            return;
+        }
+        for k in 0..n {
+            let v = std::mem::replace(&mut slots[base + 2 + k], Value::Unit);
+            put(&mut slots[base + 1 + k], v);
+        }
+        put(&mut slots[base + 1 + n], Value::Unit);
+    }
+}
+
+/// [`Op::CallVal`] through a function that holds a value: the function, with its frame made
+/// ready at `base + 1`; `None` leaves the call to the dispatcher.
+#[inline(never)]
+fn call_val_carry(cv: &CallVal, slots: &mut [Value], base: usize) -> Option<u32> {
+    match cv.pick_ready(slots, base) {
+        at if at > cv.names.len() => Some(cv.carry[at - 1 - cv.names.len()].1),
+        _ => None,
     }
 }
 
@@ -1865,15 +1991,21 @@ impl<'c> Builder<'c> {
                 // A function without parameters still starts its frame at `base`.
                 self.max_top = self.max_top.max(base + 1);
                 let arms = dispatch_arms(fc);
+                let carry = carry_arms(fc);
                 if arms
                     .iter()
                     .all(|(_, f)| fns[*f as usize].nparams + 1 == fc.nparams)
-                    && !arms.is_empty()
+                    && carry
+                        .iter()
+                        .all(|(_, f)| fns[*f as usize].nparams == fc.nparams)
+                    && !(arms.is_empty() && carry.is_empty())
                 {
                     self.vals.push(CallVal {
                         f: c.f,
                         rel: n1 as u16,
                         names: arms.into(),
+                        carry: carry.into(),
+                        n: (fc.nparams - 1) as u32,
                     });
                     let x = (self.vals.len() - 1) as u32;
                     self.emit(Op::CallVal { x, base, dst });
@@ -4857,6 +4989,7 @@ impl AhsareInterpreter {
                                 .iter()
                                 .find(|(n, _)| **n == *name.as_str())
                                 .map(|(_, f)| *f),
+                            Value::List(_) => call_val_carry(cv, slots, base as usize),
                             _ => None,
                         };
                         let (rel, f, base) = match named {
