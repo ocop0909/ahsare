@@ -29,7 +29,7 @@ memmap2 = "0.9"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 cranelift-codegen = "=0.116.1"
 cranelift-frontend = "=0.116.1"
-cranelift-jit = "=0.116.1"
+cranelift-jit = "=0.139.0"
 cranelift-module = "=0.116.1"
 cranelift-native = "=0.116.1"
 ahsare-ast = { path = "crates/ahsare-ast" }
