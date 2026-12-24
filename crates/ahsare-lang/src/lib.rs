@@ -10,6 +10,7 @@ mod case_map;
 mod check_report;
 mod checker;
 mod contracts;
+pub mod context;
 mod desugar;
 mod det_math;
 mod dict;

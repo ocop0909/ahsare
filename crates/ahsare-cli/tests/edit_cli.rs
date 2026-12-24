@@ -233,3 +233,26 @@ fn lines_that_stay_need_not_follow_each_other() {
     let out = p.bad("@ a.js\n- const a = 1;\n- const c = 3;\n");
     assert!(out.contains("do not follow each other"), "{out}");
 }
+
+#[test]
+fn threshold_preview_apply_and_undo() {
+    let p = Place::new("threshold");
+    let source = "fn free(premium: Bool, amount: Int) -> Bool:\r\n    return premium and amount >= 500 # keep 500\r\n";
+    p.put("shop.ahs", source);
+    let args = ["delta", "shop.ahs", "free", "amount>=500", "300"];
+    let (ok, preview) = p.run(&args, "");
+    assert!(ok, "{preview}");
+    assert_eq!(p.text("shop.ahs"), source);
+    let rev = preview.split_whitespace().next().unwrap();
+    let mut apply = args.to_vec();
+    apply.extend(["--apply", rev]);
+    p.put("shop.ahs", &format!("{source}# changed\n"));
+    assert!(!p.run(&apply, "").0);
+    assert_eq!(p.text("shop.ahs"), format!("{source}# changed\n"));
+    p.put("shop.ahs", source);
+    let (ok, report) = p.run(&apply, "");
+    assert!(ok, "{report}");
+    assert_eq!(p.text("shop.ahs"), source.replacen("500", "300", 1));
+    assert!(p.run(&["undo"], "").0);
+    assert_eq!(p.text("shop.ahs"), source);
+}

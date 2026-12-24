@@ -130,3 +130,38 @@ fn version_json_and_mcp_capabilities_name_the_same_build() {
     let bad = ahsare(&dir, &["version", "--yaml"]);
     assert!(!bad.status.success());
 }
+
+#[test]
+fn compact_context_and_delta_are_read_only() {
+    let dir = project("context");
+    let source = "fn free(amount: Int) -> Bool:\n    return amount >= 500\n";
+    std::fs::write(dir.join("shop.ahs"), source).unwrap();
+    let request = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ahsare_context","arguments":args}});
+    let answers = mcp(
+        &dir,
+        &[
+            request(json!({"path":"shop.ahs","function":"free"})),
+            request(json!({"path":"shop.ahs","function":"free","test":"amount>=500","new":300})),
+            request(json!({"path":"../shop.ahs","function":"free"})),
+            request(json!({"path":"shop.ahs","function":"free","bytes":10})),
+        ],
+    );
+    let local = ahsare(&dir, &["context", "shop.ahs", "free"]);
+    assert!(local.status.success());
+    assert_eq!(
+        answers[0]["result"]["content"][0]["text"],
+        String::from_utf8(local.stdout).unwrap().trim()
+    );
+    assert!(answers[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("[300,499]"));
+    for r in &answers[2..] {
+        assert_eq!(r["result"]["isError"], true);
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("shop.ahs")).unwrap(),
+        source
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

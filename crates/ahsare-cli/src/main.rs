@@ -1,5 +1,6 @@
 mod bench;
 mod commands;
+mod context;
 mod edit;
 mod hand_over;
 mod look;
@@ -381,6 +382,7 @@ fn cli_main() {
         "guard" => way_back::cmd_guard(&args[2..]),
         "slim" => slim::cmd_slim(&args[2..]),
         "look" => look::cmd_look(&args[2..]),
+        "context" | "delta" => context::command(&args[1..]),
         "edit" => edit::cmd_edit(&args[2..]),
         "do" => way_back::cmd_do(&args[2..]),
         "undo" => way_back::cmd_undo(&args[2..], false),

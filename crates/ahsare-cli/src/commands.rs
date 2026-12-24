@@ -50,6 +50,8 @@ otherwise an error names it.
                                 row read, the odd rows named; short files whole
                                 (`ahsare look src/ parse 'how a name is found'`: code by name and
                                 by words, whole functions instead of whole files)
+  ahsare context FILE FN [BYTES]   signature, contracts and direct neighbours
+  ahsare delta FILE FN TEST NEW    preview a threshold change (add --apply REV to write)
   ahsare edit < changes         change many files in one call; say only what is new (`ahsare
                                 edit` alone tells how)
   ahsare undo                   take back what the last run did to files
@@ -84,6 +86,8 @@ pub fn print_help() {
     println!("  ahsare slim [FILE] [--write]              Move the long notes of CLAUDE.md or AGENTS.md to files the agent opens when it needs them, one line of each left behind");
     println!("  ahsare look [FILE | DIR | -]..            Say in few lines what a folder, a table, a JSON file or a log holds: every column or key\n                                           with its kinds, ranges and counts, the odd rows with their places; short files whole");
     println!("  ahsare look [DIR].. NAME.. | \"some words\"   The definitions of these names whole and every line that uses them; the functions nearest to the words");
+    println!("  ahsare context FILE FN [BYTES]            Checked signature, contracts and direct neighbours (default 1024 bytes)");
+    println!("  ahsare delta FILE FN 'amount>=500' 300 [--apply REV]   Preview or apply one integer threshold change");
     println!("  ahsare edit [FILE [NAME]] < changes       Change many files in one call: `s/old/new/`, `- old line`, `+ new line` under `@ FILE NAME`; what fits is\n                                           done, the rest is named, and so are the callers of a function that takes other arguments now");
     println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
     println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");

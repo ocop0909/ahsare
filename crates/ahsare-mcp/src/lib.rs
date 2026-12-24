@@ -28,9 +28,10 @@ use serde_json::{json, Value};
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// Every tool this server offers, in `tools/list` order.
-pub const TOOL_NAMES: [&str; 6] = [
+pub const TOOL_NAMES: [&str; 7] = [
     "ahsare_capabilities",
     "ahsare_check_program",
+    "ahsare_context",
     "ahsare_verify_kernel",
     "ahsare_compile_kernel",
     "ahsare_benchmark_matrix",
@@ -367,6 +368,22 @@ fn handle_tools_list(id: Value) -> String {
                 },
             },
             {
+                "name": "ahsare_context",
+                "description": "Read a checked function signature, contracts, mutation hints (!) and direct neighbours. Optionally preview one integer comparison change. Single .ahs file, no write or execution.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type":"string","description":"Relative .ahs path under AHSARE_MCP_ROOT"},
+                        "function": {"type":"string"},
+                        "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
+                        "test": {"type":"string","description":"Comparison to change, e.g. amount>=500"},
+                        "new": {"type":"integer","minimum":0}
+                    },
+                    "required":["path","function"],
+                    "additionalProperties":false
+                }
+            },
+            {
                 "name": "ahsare_verify_kernel",
                 "description": "Parses an Ahsare AI-DSL kernel, proves symbolic tensor shapes and reports the tile SRAM footprint. Token numbers are heuristic estimates, not tokenizer measurements; a savings figure (signed: negative is an overhead) is given only for a kernel that computes the reference FFN (rms -> w1 -> silu -> w2).",
                 "inputSchema": {
@@ -473,6 +490,10 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
     let tool_res = match tool_name {
         "ahsare_capabilities" => tool_capabilities(),
         "ahsare_check_program" => tool_check_program(args),
+        "ahsare_context" => match resolve_allowed_root().and_then(|root| context_in(&root, args)) {
+            Ok(text) => mcp_tool_result(text, false),
+            Err(e) => mcp_tool_result(e, true),
+        },
         "ahsare_verify_kernel" => tool_verify_kernel(args),
         "ahsare_compile_kernel" => tool_compile_kernel(args),
         "ahsare_benchmark_matrix" => tool_benchmark_matrix(args),
@@ -585,6 +606,21 @@ fn check_program_file(
     raw_path: &str,
     opts: &ahsare_lang::CheckOptions,
 ) -> Result<Value, String> {
+    let canon = program_path(canon_root, raw_path)?;
+    let report = ahsare_lang::check_report_file_with(&without_verbatim_prefix(&canon), opts);
+    let inside = |f: &Value| {
+        f.as_str()
+            .and_then(|f| std::fs::canonicalize(f).ok())
+            .is_some_and(|f| f.starts_with(canon_root))
+    };
+    let files = report["files"].as_array().cloned().unwrap_or_default();
+    if !files.iter().all(inside) {
+        return Err("Access denied: the program imports a file outside AHSARE_MCP_ROOT".into());
+    }
+    Ok(report)
+}
+
+fn program_path(canon_root: &Path, raw_path: &str) -> Result<PathBuf, String> {
     const DENIED: &str = "Access denied: the program must lie inside AHSARE_MCP_ROOT";
     let relative = Path::new(raw_path);
     if relative.is_absolute()
@@ -614,17 +650,37 @@ fn check_program_file(
             McpLimits::MAX_SOURCE_BYTES
         ));
     }
-    let report = ahsare_lang::check_report_file_with(&without_verbatim_prefix(&canon), opts);
-    let inside = |f: &Value| {
-        f.as_str()
-            .and_then(|f| std::fs::canonicalize(f).ok())
-            .is_some_and(|f| f.starts_with(canon_root))
+    Ok(canon)
+}
+
+fn context_in(root: &Path, args: &Value) -> Result<String, String> {
+    let path = program_path(root, args["path"].as_str().ok_or("E_PATH")?)?;
+    let name = args["function"].as_str().ok_or("E_NAME")?;
+    let budget = match args.get("bytes") {
+        None => 1024,
+        Some(n) => n
+            .as_u64()
+            .filter(|n| (1..=65536).contains(n))
+            .ok_or("E_BYTES")? as usize,
     };
-    let files = report["files"].as_array().cloned().unwrap_or_default();
-    if !files.iter().all(inside) {
-        return Err("Access denied: the program imports a file outside AHSARE_MCP_ROOT".into());
+    let source = std::fs::read_to_string(path).map_err(|_| "E_READ")?;
+    check_source_size(&source)?;
+    match (args.get("test"), args.get("new")) {
+        (None, None) => ahsare_lang::context::describe(&source, name, budget),
+        (Some(t), Some(n)) => {
+            let preview = ahsare_lang::context::delta(
+                &source,
+                name,
+                t.as_str().ok_or("E_TEST")?,
+                n.as_i64().ok_or("E_RANGE")?,
+            )?;
+            if preview.report.len() > budget {
+                return Err(format!("E_BUDGET need={}", preview.report.len()));
+            }
+            Ok(preview.report)
+        }
+        _ => Err("E_PAIR test new".into()),
     }
-    Ok(report)
 }
 
 /// `path` without the Windows verbatim prefix `\\?\` that `canonicalize` adds to a drive
@@ -1430,6 +1486,7 @@ mod tests {
             vec![
                 "ahsare_capabilities",
                 "ahsare_check_program",
+                "ahsare_context",
                 "ahsare_verify_kernel",
                 "ahsare_compile_kernel",
                 "ahsare_benchmark_matrix",

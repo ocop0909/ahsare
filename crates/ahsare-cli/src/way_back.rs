@@ -108,7 +108,7 @@ fn home() -> Option<PathBuf> {
     set("HOME").map(|h| PathBuf::from(h).join(".local/share/ahsare/runs"))
 }
 
-fn need_home() -> Result<PathBuf> {
+pub(crate) fn need_home() -> Result<PathBuf> {
     home().ok_or_else(|| {
         CliError::InvalidArgs("no folder to keep runs in: set AHSARE_UNDO_DIR".into())
     })

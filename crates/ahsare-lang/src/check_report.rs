@@ -48,7 +48,7 @@ impl Default for CheckOptions {
     }
 }
 
-fn type_name(ann: &TypeAnn) -> String {
+pub(crate) fn type_name(ann: &TypeAnn) -> String {
     match ann {
         TypeAnn::Int64 => "Int".into(),
         TypeAnn::Float64 => "Float".into(),
@@ -69,7 +69,7 @@ fn opt_type(ann: Option<&TypeAnn>) -> Json {
 }
 
 /// Stable kind name, a short fix hint, and the line (when the error carries one).
-fn classify(err: &LangError) -> (&'static str, &'static str, Option<usize>) {
+pub(crate) fn classify(err: &LangError) -> (&'static str, &'static str, Option<usize>) {
     match err {
         LangError::LexError { line, .. } => ("lex", "fix the token at this line", Some(*line)),
         LangError::ParseError { line, .. } => ("parse", "fix the syntax at this line", Some(*line)),
