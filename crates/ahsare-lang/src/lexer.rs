@@ -810,6 +810,12 @@ fn lex_with_base_line(
                         {
                             TokenKind::Ident(word)
                         }
+                        // `secret(x)` makes one; `secret = 3` is a name.
+                        Some(Keyword::Secret)
+                            if chars[pos..].iter().find(|c| **c != ' ') != Some(&'(') =>
+                        {
+                            TokenKind::Ident(word)
+                        }
                         // So do `var`, `let` and `sync` (`var = 3`, `print(let)`); `sync`
                         // also opens a line as `sync var x`.
                         Some(Keyword::Var | Keyword::Let | Keyword::Sync)

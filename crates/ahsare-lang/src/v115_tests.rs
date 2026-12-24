@@ -118,6 +118,12 @@ fn split_and_replace_take_a_limit() {
 }
 
 #[test]
+fn secret_is_a_name_unless_it_is_called() {
+    let src = "secret = \"ab\"\nsecret += \"c\"\nprint(secret, [secret.len, 1])\nk = secret(3)\n";
+    assert_eq!(lines(src), ["abc [3, 1]"]);
+}
+
+#[test]
 fn built_programs_do_the_same() {
     if native_toolchain_ready() {
         for src in [LOOPS, BLOCKS, TEXTS] {

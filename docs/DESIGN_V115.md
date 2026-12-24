@@ -27,6 +27,7 @@ Two of the three were faults of the language, the third a trap in it. They are m
 - **A block after `=` may hold statements** before its value or case list.
 - **`split(sep, n)` and `replace(a, b, n)`** in an `.ahs` file. The helpers were there only for
   Python's rules, and the program stopped with `unknown symbol __py_split`.
+- **`secret` is a name** unless a bracket follows: `secret = encrypt(..)` was an error.
 - **`ahsare guide --short`** prints the page. A test runs its every line.
 
 ## Not done
