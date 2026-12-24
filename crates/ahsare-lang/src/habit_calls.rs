@@ -2952,6 +2952,7 @@ fn plain_spellings(program: &mut Program) {
 
 /// Runs over a parsed program: resolves named arguments and defaults, turns the calls this
 /// file knows into what the language has, and adds the helper functions that are used.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish(
     program: &mut Program,
     sigs: &mut Vec<Signature>,

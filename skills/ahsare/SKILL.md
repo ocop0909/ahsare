@@ -31,6 +31,6 @@ s/off/rate/g               inside a line, as sed
 E
 ```
 
-Never repeat code that stays. What does not fit is named: send only that again. Do not reread the result.
+Never repeat code that stays. What does not fit is named: send only that again. Do not reread it.
 
 `ahsare job.py` or `ahsare py - <<'EOF'` runs plain Python; an error prints the values on its line. `ahsare undo` takes back what the last run did to files. For `.ahs` files read `ahsare skill language` first.
