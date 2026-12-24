@@ -683,6 +683,13 @@ fn bans(
                 Op::Clear { .. } | Op::RangeChk { .. } | Op::ChkG { .. } | Op::Jmp { .. } => 2,
                 // Building a text costs the same work in machine code (`fast`).
                 Op::StrNew { .. } | Op::StrAdd { .. } | Op::Meth { .. } => 0,
+                // So does a comprehension's own step (`fast`).
+                Op::CompNext { .. }
+                | Op::CompMore { .. }
+                | Op::CompSplit { .. }
+                | Op::CompPush { .. }
+                | Op::CompPut { .. }
+                | Op::CompKey { .. } => 0,
                 Op::Ret { .. } | Op::RetVal { .. } | Op::Out { .. } => 0,
                 _ => GAIN,
             };
@@ -1110,6 +1117,7 @@ impl<'a> Cg<'a> {
             match *op {
                 Op::ForNext { body: at, .. }
                 | Op::ForInMore { body: at, .. }
+                | Op::CompMore { body: at, .. }
                 | Op::LoopCmp { to: at, .. } => candidates[at as usize] = true,
                 Op::LoopPass { .. } => {
                     leaders[pc + 1] = true;
@@ -3386,8 +3394,17 @@ impl<'a> Cg<'a> {
             | Op::MapNew { .. }
             | Op::MutM { .. }
             | Op::PushAt { .. } => self.fast(st, None),
-            Op::CompNext { exit, .. } => self.fast(st, Some(exit)),
-            Op::CompMore { body, .. } => self.fast(st, Some(body)),
+            Op::CompNext { base, var, exit } => self.comp_next(st, base, var, exit, false),
+            Op::CompMore { base, var, body } => self.comp_next(st, base, var, body, true),
+            Op::CompPrep { base, range, .. } => {
+                let on = self.step(st, None);
+                if range {
+                    // Over a range the next number and the end are whole numbers.
+                    st.hint[base as usize] = Ty::I;
+                    st.hint[base as usize + 1] = Ty::I;
+                }
+                on
+            }
             _ => {
                 let (alt, falls) = flow_of(&op);
                 debug_assert!(falls);
@@ -4450,6 +4467,43 @@ impl<'a> Cg<'a> {
             }
             ins => ins,
         }
+    }
+
+    /// A comprehension's next element ([`Op::CompNext`], and [`Op::CompMore`] when `more`):
+    /// over a range, in machine code; otherwise the instruction list's own step (`fast`).
+    /// `to` is where `CompNext` goes when there is none, and where `CompMore` goes when
+    /// there is one.
+    fn comp_next(&mut self, st: &mut St, base: u32, var: u32, to: u32, more: bool) -> bool {
+        let b = base as usize;
+        let (Read::Val(Ty::I, cur), Read::Val(Ty::I, end)) =
+            (self.read_loc(st, b, 0), self.read_loc(st, b + 1, 1))
+        else {
+            return self.fast(st, Some(to));
+        };
+        let done = self
+            .b
+            .ins()
+            .icmp(IntCC::SignedGreaterThanOrEqual, cur, end);
+        let next = self.b.ins().iadd_imm(cur, 1);
+        if !more {
+            self.branch(st, done, true, to);
+            self.prep_write(st, var as usize, false);
+            self.write(st, b, Ty::I, next);
+            self.write(st, var as usize, Ty::I, cur);
+            return true;
+        }
+        let again = self.b.create_block();
+        let on = self.b.create_block();
+        self.b.ins().brif(done, on, &[], again, &[]);
+        self.b.switch_to_block(again);
+        let mut looped = st.clone();
+        self.prep_write(&mut looped, var as usize, false);
+        self.write(&mut looped, b, Ty::I, next);
+        self.write(&mut looped, var as usize, Ty::I, cur);
+        let there = self.edge(to, looped);
+        self.b.ins().jump(there, &[]);
+        self.b.switch_to_block(on);
+        true
     }
 
     /// The code that brings the state `from` to what the block at `target` starts with.
