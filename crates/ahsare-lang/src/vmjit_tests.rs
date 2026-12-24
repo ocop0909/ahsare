@@ -500,3 +500,24 @@ fn comprehensions_alone_get_machine_code() {
         &["1499 1500 3000"],
     );
 }
+
+/// docs/DESIGN_V122.md: a comprehension's item goes into its list, and a pair of numbers
+/// is split, in machine code; a list that fills up, items of another kind and pairs that
+/// are not pairs go back to the instruction list.
+#[test]
+fn comprehension_pushes_and_pairs_in_machine_code() {
+    prints(
+        "pairs = [(i, i % 7) for i in 0..20000]\nprods = [a * b for a, b in pairs]\nfl = [x * 0.5 for x in 0..6000]\nprint(sum(prods), prods.len, fl[5999])\n",
+        &["599989999 20000 2999.5"],
+    );
+    // Pairs that stop being pairs, and items that change kind.
+    prints(
+        "xs = [(i, i + 1) for i in 0..5000]\nxs.push((1, 2, 3))\nn = 0\ntry:\n    ys = [a + b for a, b in xs]\nexcept:\n    n = 1\nzs = [i if i % 2 == 0 else str(i) for i in 0..5000]\nprint(n, zs[4999], zs.len)\n",
+        &["1 4999 5000"],
+    );
+    // A sum past 64 bits is the interpreter's error.
+    fails(
+        "big = [9223372036854775807 for i in 0..3000]\nprint(sum(big))\n",
+        "Integer overflow",
+    );
+}
