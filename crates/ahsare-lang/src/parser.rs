@@ -2705,7 +2705,7 @@ impl<'a> Parser<'a> {
                         format.strip_suffix('d').unwrap_or(format)
                     };
                     if !format.contains('{') && !format.is_empty() && !wide {
-                        crate::stdlib::parse_format(format).map_err(&bad)?;
+                        crate::stdlib::parse_format(format).map_err(bad)?;
                     }
                     if format.is_empty() {
                         value
