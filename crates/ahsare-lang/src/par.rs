@@ -1678,9 +1678,6 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 line,
             } => {
                 aot_loops(inner, effects, loops);
-                if !matches!(iter, Expr::Range { .. }) {
-                    continue;
-                }
                 let Some(fit) = loop_fit(var, iter, inner, effects, true) else {
                     continue;
                 };

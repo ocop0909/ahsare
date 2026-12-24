@@ -2093,7 +2093,7 @@ impl<'p> Emitter<'p> {
             self.line(&format!("{e} = {};", self.range_bound(&b)));
             self.close();
             let k = self.fresh("k");
-            let ahead = self.par_loop_setup(body, &s, &e, &k)?;
+            let ahead = self.par_loop_setup(body, ParElems::Range(&s), &format!("(size_t)({e} - {s})"), &k)?;
             self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
             self.indent += 1;
             self.line(&format!(
@@ -2121,6 +2121,8 @@ impl<'p> Emitter<'p> {
             self.line(&format!("{it} = ahs_iter({v});"));
             self.close();
             let k = self.fresh("k");
+            let ahead =
+                self.par_loop_setup(body, ParElems::List(&it), &format!("{it}.u.l->len"), &k)?;
             self.line(&format!(
                 "for (size_t {k} = 0; {k} < {it}.u.l->len; {k}++) {{"
             ));
@@ -2128,6 +2130,11 @@ impl<'p> Emitter<'p> {
             self.line(&format!(
                 "if ({k} >= AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
             ));
+            if let Some((refill, lp)) = ahead {
+                self.line(&refill);
+                self.par_loops.push(lp);
+                pushed_loop = true;
+            }
             self.loop_stack
                 .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
@@ -2155,10 +2162,14 @@ impl<'p> Emitter<'p> {
     fn par_loop_setup(
         &mut self,
         body: &[Stmt],
-        s: &str,
-        e: &str,
+        elems: ParElems<'_>,
+        n: &str,
         k: &str,
     ) -> Result<Option<(String, ParLoop)>, LangError> {
+        let s = match elems {
+            ParElems::Range(s) => s.to_string(),
+            ParElems::List(_) => "0".to_string(),
+        };
         let Some((name, args)) = find_par_loop(body) else {
             return Ok(None);
         };
@@ -2189,7 +2200,7 @@ impl<'p> Emitter<'p> {
             caps: &args[1..],
             dyn_reads,
         };
-        let (id, px, guard) = self.emit_par_context(&site, ParElems::Range(s))?;
+        let (id, px, guard) = self.emit_par_context(&site, elems)?;
         let (use_, pre, base) = (self.fresh("use"), self.fresh("pre"), self.fresh("base"));
         self.line(&format!("int {use_} = {guard};"));
         self.line(&format!("AV {pre} = ahs_list_new(0);"));
@@ -2200,7 +2211,7 @@ impl<'p> Emitter<'p> {
         self.line(&format!("size_t {base} = 0;"));
         let at = format!("(size_t)({k} - {s})");
         let refill = format!(
-            "if ({use_} && {at} - {base} >= {pre}.u.l->len) {{ AV w_ = ahs_par_window((size_t)({e} - {s}), {at}, ahs_pw_{id}, &{px}, &{use_}); ahs_q_release({pre}); {pre} = w_; {base} = {at}; }}"
+            "if ({use_} && {at} - {base} >= {pre}.u.l->len) {{ AV w_ = ahs_par_window({n}, {at}, ahs_pw_{id}, &{px}, &{use_}); ahs_q_release({pre}); {pre} = w_; {base} = {at}; }}"
         );
         Ok(Some((
             refill,
@@ -2209,7 +2220,7 @@ impl<'p> Emitter<'p> {
                 pre,
                 base,
                 k: k.to_string(),
-                s: s.to_string(),
+                s,
             },
         )))
     }
