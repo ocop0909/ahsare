@@ -1,7 +1,7 @@
 #!/bin/bash
 # Built programs with and without threads on macOS: one-thread cost of thread-local values,
 # and the gain of four threads. Experiment only (branch mac/par-probe).
-REAL=$(xcrun -f clang)
+REAL=/usr/bin/clang
 mkdir -p /tmp/fc /tmp/pc
 cat > /tmp/fc/clang <<EOS
 #!/bin/sh
