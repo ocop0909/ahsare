@@ -131,7 +131,7 @@ acc.withdraw(500)
 | Rust | 984 vs 2070 | **0.48x** | 27 of 27 tasks |
 | C | 984 vs 3376 | **0.29x** | 27 of 27 tasks |
 
-What this measures is the language's own idiom: the solutions are written by hand in the short forms Ahsare offers. A model that writes Ahsare from a one-page reference mostly writes the same loops and names it would write in Python, and the programs models wrote in our agent trials came out about as long as their Python twins (1.05 times their tokens; [docs/DESIGN_V13.md](docs/DESIGN_V13.md)).
+What this measures is the language's own idiom: the solutions are written by hand in the short forms Ahsare offers. A model that writes Ahsare from a one-page reference mostly writes the same loops and names it would write in Python, and the programs models wrote in our agent trials came out about as long as their Python twins (1.05 times their tokens; [docs/DESIGN_V13.md](docs/DESIGN_V13.md)). With a short page of only the short forms its programs were 0 to 10% shorter on new tasks and more of them failed ([docs/DESIGN_V115.md](docs/DESIGN_V115.md)): let an agent write plain Python and run it with `ahsare`.
 
 ## Why Ahsare
 
