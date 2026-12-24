@@ -7,7 +7,7 @@
 > - Yolda bir hata düzeldi: `Counter` ve `defaultdict` üzerinde `get(k, d)` olmayan anahtar için `d` yerine 0 veriyordu.
 > - 374 programlık taramada 9 program hızlandı, hiçbiri yavaşlamadı, hiçbir çıktı değişmedi.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

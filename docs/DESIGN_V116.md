@@ -9,7 +9,7 @@
 > - Çıktılar değişmedi; tek çekirdekli makinede, test eşiklerinde ve paralel kavrayışın
 >   iş parçacıklarında derleme eskisi gibi yerinde yapılıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

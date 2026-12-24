@@ -9,7 +9,7 @@
 > - Hata düzeltmesi: Python programında `global n` ile değiştirilen bir ad, betik onu ilk satırda değil de daha sonra, bir bloğun içinde ya da yalnızca bir fonksiyonda kuruyorsa çalışmıyordu (`Cannot apply + to Unit and Int`). 600 rastgele `global` programının önce 56'sı, şimdi hepsi Python'la aynı sonucu veriyor.
 > - 2.000 rastgele küme programında çıktı (yazılan sıra dahil) önceki sürümle aynı; 500 rastgele `clear` programında ve 600 rastgele `defaultdict` programında çıktı önceki sürümle aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

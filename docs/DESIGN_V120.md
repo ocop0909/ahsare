@@ -6,7 +6,7 @@
 > - `f(n) =` altında satırlar yazılabiliyor; son satır fonksiyonun verdiği değer.
 > - `.ahs` dosyasında `split(" ", 2)` ve `replace(a, b, 1)` çalışıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

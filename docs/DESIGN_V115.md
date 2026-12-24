@@ -5,7 +5,7 @@
 > - Negatif `r` için `ValueError`, sayı olmayan `r` için `TypeError` veriliyor, Python'daki gibi. `r=True` gibi değerler Python'daki gibi çalışıyor.
 > - 500 rastgele programın çıktısı Python'unkiyle aynı; derlenmiş programlar yorumlayıcıyla aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

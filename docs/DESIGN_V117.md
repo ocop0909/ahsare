@@ -5,7 +5,7 @@
 > - **Ölçülen.** macOS makinesinde (Apple M1, 3 sanal çekirdek), derlenen programlar: Mandelbrot 207 ms'den 77 ms'ye (2,7 kat), asal sayı 333 ms'den 141 ms'ye (2,4 kat), ızgara 2 kat; bench/loops'un 22 programında tek çekirdekte fark gürültü düzeyinde (yüzde 0 ile 4). Yorumlayıcıda `if` altında çağrı yapan döngü 4 çekirdekte 193 ms'den 83 ms'ye.
 > - **Sınır.** macOS'ta sözlük ağırlıklı işler (200 dosyada kelime sayma) üç çekirdekte hızlanmıyor; bellek ayırma iş parçacıkları arasında sıraya giriyor.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

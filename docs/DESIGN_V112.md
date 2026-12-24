@@ -6,7 +6,7 @@
 > - `anahtar in sözlük` sınaması sözlüğü yerinde okuyor.
 > - 376 programlık taramada çıktı değişmedi, yavaşlayan yok. 2.600 rastgele programın çıktısı eski sürümle aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

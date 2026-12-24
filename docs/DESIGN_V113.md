@@ -6,7 +6,7 @@
 > - `ahsare` komutu küçük bellek bloklarını mimalloc'tan, büyükleri sistemden alıyor. 300.000 demetlik liste 72 ms'den 54 ms'ye, satır gruplama 140 ms'den 117 ms'ye indi (Python 51 ve 118). Açılış 0,2 ms uzadı.
 > - 376 programlık taramada çıktı değişmedi; toplam süre biraz azaldı.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

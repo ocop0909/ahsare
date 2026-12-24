@@ -7,7 +7,7 @@
 > - Sözlük büyürken anahtarların özeti yeniden hesaplanmıyor; iki metnin toplanması (`"item" + str(i)`) yerinde yapılıyor.
 > - Çıktılar ve hata raporları değişmedi: 1.400 rastgele programda (5.600 ifade) eski sürümle, makine koduyla ve derlenmiş programla aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

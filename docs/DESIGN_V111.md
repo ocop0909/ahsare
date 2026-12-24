@@ -5,7 +5,7 @@
 > - Sebep: iş parçacıkları öğeleri kırk baytlık kopyalara açıp sonuçları ayrı ayrı biriktiriyordu; 400 MB taze bellek demekti ve sistem onu verirken hepsi bekliyordu. Öğeler artık listede yerinde okunuyor, sayılar düz sayı olarak geri dönüyor.
 > - `primes.py` 611 → 520 ms, `objects.py` 54 → 39 ms. 374 programlık taramada yavaşlayan yok, çıktı değişmedi.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

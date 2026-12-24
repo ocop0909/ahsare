@@ -12,7 +12,7 @@ Q='Make the changes below in this folder and nothing else. They will be tested a
 PAGE=open(HERE+'/../../skills/ahsare/SKILL.md').read().split('---\n',2)[2].strip()+'\n\n'
 def run(x):
     n,arm,k=x;d=f'{WORK}/{secrets.token_hex(5)}';os.mkdir(d);jobs.make(d,k)
-    e={**{a:v for a,v in os.environ.items() if a!='CLAUDECODE'},'DISABLE_AUTOUPDATER':'1','AHSARE_UNDO_DIR':WORK+'/undo'}
+    e={**{a:v for a,v in os.environ.items() if a!='CLAUDECODE'},'DISABLE_AUTOUPDATER':'1','AHSARE_UNDO_DIR':d+'.undo'}
     if arm=='ahsare':e['PATH']=os.path.dirname(BIN)+':'+e['PATH']
     try:o=json.loads(subprocess.run(['claude','-p',(PAGE if arm=='ahsare' else '')+Q+jobs.J[k][1],'--model','sonnet','--allowedTools','Bash,Read,Edit,Write,Grep,Glob','--disallowedTools','Agent','--output-format','json'],cwd=d,env=e,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=420).stdout)
     except Exception as ex:return x,None,str(ex)[:150]

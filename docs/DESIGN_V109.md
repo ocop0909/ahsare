@@ -6,7 +6,7 @@
 > - Bir sınıfın ilk nesnesi ağaç yorumlayıcısı yerine komutlarla kuruluyor; paralel iş parçacıkları makine kodu sayacına yazmıyor.
 > - Çıktılar değişmedi: 900 rastgele sınıf programı eski sürümle, makine koduyla, tek ve çok çekirdekle aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

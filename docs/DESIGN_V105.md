@@ -7,7 +7,7 @@
 > - Yolda: `for f in ["%g", "%.1f"]: print(f % x)` artık çalışıyor.
 > - Metin yöntemleri: 28.000 rastgele çağrıda Python'dan farklı sonuç 201'den 0'a indi (`split("")` ve `partition("")` Python'un hatasını veriyor, `replace("", "-")` `'-a-b-c-'`, `"ΣΑΣ".title()` `'Σας'`, `count(x, başlangıç, bitiş)`, `expandtabs(0)`, derlenmiş programda `startswith(("a", "b"))`).
 
-Not released yet: in `main` after 0.4.0-alpha.11.
+First released in 0.4.0-alpha.14.
 
 ## Why
 
@@ -49,7 +49,7 @@ A second sweep, 28,000 random calls of text methods (`split`, `rsplit`, `partiti
 
 ## A later step: f-string holes written in place
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 > **Türkçe özet:** `.py` dosyasında `f"{x}"` deliği artık ara bir metin yapılmadan, Python'un yazışıyla doğrudan metne ekleniyor. 200.000 satırlık bir f-string listesi 77 → 67 ms (Python 66), günlük ayrıştırıcı 202 → 187 ms (Python 196). Derlenmiş programlarda `float("inf")`, `float("nan")` ve `float("1e400")` artık Python'daki gibi okunuyor.
 

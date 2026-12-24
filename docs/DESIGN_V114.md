@@ -5,7 +5,7 @@
 > - Sayı anahtarlı sözlükte `m[k]`, `k in m`, `m.get(k, d)` ve `d[k].append(v)` anahtar için metin üretmeden arıyor; aynı yer bir kez aranıyor. Sayı anahtarlı ölçüm programı 114 ms'den 88 ms'ye indi (Python 82).
 > - ASCII olmayan metinler ve öteki değerler eskisi gibi kütüphanenin yardımcısına gidiyor; cevaplar değişmedi.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

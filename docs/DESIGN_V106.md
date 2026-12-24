@@ -7,7 +7,7 @@
 > - 9.000 rastgele denemede kalan farklar yalnızca demetin liste olarak görünmesi ve liste anahtarlarının kabul edilmesi (bilinen sınırlar).
 > - Rastgele 30 dosyanın 24'ü önce hiç çalışmıyordu, hiçbiri makine koduna derlenmiyordu; şimdi 30'u da çalışıyor ve derleniyor, derlenmiş programlar yorumlayıcıyla aynı yazıyor.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 

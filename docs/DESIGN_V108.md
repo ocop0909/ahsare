@@ -6,7 +6,7 @@
 > - `print(...)` artık ağaç yorumlayıcısına düşmüyor: içindeki ifadeler komutlarla çalışıyor. `print(max(xs, key=f))` 117 ms'den 37 ms'ye indi.
 > - Başka hiçbir çıktı değişmedi: 1.400 rastgele Python programı ve 700 rastgele `.ahs` programı tam hata raporlarıyla öncekiyle aynı.
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+First released in 0.4.0-alpha.14.
 
 ## Why
 
