@@ -944,6 +944,15 @@ fn pair(a: Value, b: Value) -> Value {
 }
 
 /// The keys of a map as a list, where Python takes a dict or a set for a list.
+/// The keys of a map whose keys are all whole numbers, in the order they are kept: for
+/// `sorted`, `min`, `max` and `sum`, whose answers do not hang on the order of a walk.
+fn int_keys_any_order(v: &Value) -> Option<Vec<i64>> {
+    match v {
+        Value::Map(m) if crate::dict::python_rules_running() && !m.is_empty() => m.int_keys_kept(),
+        _ => None,
+    }
+}
+
 fn keys_as_list(v: &Value) -> Option<Value> {
     match v {
         Value::Map(m) if crate::dict::python_rules_running() => Some(Value::list(
@@ -1167,6 +1176,15 @@ fn check_orderable(items: &[Value], what: &str) -> Result<(), LangError> {
 }
 
 fn sorted_values(mut items: Vec<Value>, what: &str) -> Result<Vec<Value>, LangError> {
+    // Whole numbers only: sorted as numbers, the order equal ones keep cannot be told apart.
+    if items.iter().all(|v| matches!(v, Value::Int(_))) {
+        let mut numbers: Vec<i64> = items
+            .iter()
+            .map(|v| if let Value::Int(n) = v { *n } else { 0 })
+            .collect();
+        numbers.sort_unstable();
+        return Ok(numbers.into_iter().map(Value::Int).collect());
+    }
     check_orderable(&items, what)?;
     items.sort_by(total_order);
     Ok(items)
@@ -1188,6 +1206,16 @@ fn render_join(items: &[Value], sep: &str) -> Result<String, LangError> {
 pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangError> {
     let what = if want_min { "min" } else { "max" };
     reject_secrets(what, &[list])?;
+    if let Some(numbers) = int_keys_any_order(list) {
+        let best = if want_min {
+            numbers.iter().min()
+        } else {
+            numbers.iter().max()
+        };
+        if let Some(best) = best {
+            return Ok(Value::Int(*best));
+        }
+    }
     if let Some(keys) = keys_as_list(list) {
         return extreme_of(&keys, want_min);
     }
@@ -1906,6 +1934,12 @@ pub(crate) fn call_function_checked(
                     total
                 }
                 other => {
+                    if let Some(numbers) = int_keys_any_order(other) {
+                        if let Some(total) = numbers.iter().try_fold(0i64, |t, n| t.checked_add(*n))
+                        {
+                            return Ok(Some(Value::Int(total)));
+                        }
+                    }
                     if let Some(list) = keys_as_list(other) {
                         return call_function(name, &[list]);
                     }
@@ -1918,6 +1952,12 @@ pub(crate) fn call_function_checked(
         }
         "sorted" => {
             expect_arity(name, args, 1)?;
+            if let Some(mut numbers) = int_keys_any_order(&args[0]) {
+                numbers.sort_unstable();
+                return Ok(Some(Value::list(
+                    numbers.into_iter().map(Value::Int).collect(),
+                )));
+            }
             Value::list(sorted_values(iteration_items(args[0].clone())?, name)?)
         }
         "reversed" => {
@@ -2867,8 +2907,7 @@ pub(crate) fn mutate_list(
                     type_name(&args[0])
                 )));
             };
-            if crate::dict::python_rules_running() && resolve_index(*i, items.len(), "").is_err()
-            {
+            if crate::dict::python_rules_running() && resolve_index(*i, items.len(), "").is_err() {
                 return Err(err(python_pop_failed(items.len())));
             }
             let pos = resolve_index(*i, items.len(), "List")?;

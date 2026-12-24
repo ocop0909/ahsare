@@ -80,3 +80,9 @@ is from before DESIGN_V113.
 each holding one value, and `try_loop.py`: a loop whose `try` takes a raised error every
 tenth pass. Their times are in `dictmake.json`; `dict_comp`'s "after" there is now
 from this round (its "before" is from before DESIGN_V107).
+
+## Sets of whole numbers
+
+`sets.py` (docs/DESIGN_V118.md): two sets of 300,000 and 200,000 whole numbers made with
+`set(range(...))`, then `&`, `|`, `-` and `^` of them, `sorted`, `max` and `min`. Its times are
+in `dictmake.json`.

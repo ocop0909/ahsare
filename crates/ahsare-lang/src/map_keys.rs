@@ -72,8 +72,8 @@ fn hex_int(body: &str) -> Option<i64> {
     if b.len() != 16 {
         return None;
     }
-    let half = |at: usize| u64::from_be_bytes(b[at..at + 8].try_into().unwrap_or([0; 8]));
-    let (hi, lo) = (hex8(half(0))?, hex8(half(8))?);
+    let all = u128::from_be_bytes(b.try_into().ok()?);
+    let (hi, lo) = (hex8((all >> 64) as u64)?, hex8(all as u64)?);
     Some((((hi << 32) | lo) ^ (1 << 63)) as i64)
 }
 
@@ -99,6 +99,16 @@ fn hex8(x: u64) -> Option<u64> {
     d = (d | (d >> 4)) & 0x00ff_00ff_00ff_00ff;
     d = (d | (d >> 8)) & 0x0000_ffff_0000_ffff;
     Some((d | (d >> 16)) & 0xffff_ffff)
+}
+
+/// The whole number of a key written by [`IntKey`]; `None` for any other key.
+#[inline]
+pub(crate) fn int_key(k: &str) -> Option<i64> {
+    let b = k.as_bytes();
+    if b.len() == 18 && b[0] == MARK as u8 && b[1] == b'i' {
+        return hex_int(&k[2..]);
+    }
+    None
 }
 
 /// The whole number a key stands for, when it is one: no value is made.
@@ -391,7 +401,19 @@ mod tests {
             assert_eq!(hex_int(&text), None, "byte {bad}");
         }
         assert_eq!(hex_int("00000000000000é"), None);
-        for n in [0i64, 1, -1, 9, 10, 15, 16, 0x0123_4567_89ab_cdef, i64::MIN, i64::MAX, -0xabc] {
+        for n in [
+            0i64,
+            1,
+            -1,
+            9,
+            10,
+            15,
+            16,
+            0x0123_4567_89ab_cdef,
+            i64::MIN,
+            i64::MAX,
+            -0xabc,
+        ] {
             assert_eq!(hex_int(&IntKey::new(n).as_str()[2..]), Some(n), "{n}");
             assert_eq!(int_of_key(IntKey::new(n).as_str()), Some(n));
         }

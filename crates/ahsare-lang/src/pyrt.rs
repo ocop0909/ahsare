@@ -1418,6 +1418,17 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 // A copy of `y`, from which each member of `x` is taken, or to which it is
                 // added.
                 out.room_for(y);
+                if let (Some(ys), Some(xs)) = (y.keys_hashed(), x.keys_hashed()) {
+                    // The same steps with the hashes the members already have.
+                    out.reserve_empty(x.len() + y.len());
+                    ys.for_each(|(k, h)| out.push_absent(k, h, on()));
+                    for (k, h) in xs {
+                        if out.remove_hashed(k, h).is_none() {
+                            out.push_absent(k, h, on());
+                        }
+                    }
+                    return Ok(Value::Map(std::sync::Arc::new(out)));
+                }
                 y.keys().for_each(|k| out.put(k, on()));
                 for k in x.keys() {
                     if out.remove(k).is_none() {

@@ -312,7 +312,10 @@ impl Dict {
     #[inline]
     fn find(&self, key: &str) -> Option<usize> {
         if self.index.is_empty() {
-            return self.entries.iter().position(|(k, _)| same_key(k.as_str(), key));
+            return self
+                .entries
+                .iter()
+                .position(|(k, _)| same_key(k.as_str(), key));
         }
         self.find_hashed(key, hash_of(key))
     }
@@ -498,6 +501,21 @@ impl Dict {
     /// Takes `key` out; its value, if it was there.
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         let at = self.find(key)?;
+        Some(self.remove_at(at))
+    }
+
+    /// [`Dict::remove`] of a key whose hash is `h`.
+    pub(crate) fn remove_hashed(&mut self, key: &str, h: u64) -> Option<Value> {
+        let at = if self.index.is_empty() {
+            self.find(key)?
+        } else {
+            self.find_hashed(key, h)?
+        };
+        Some(self.remove_at(at))
+    }
+
+    /// Takes out entry `at`; its value.
+    fn remove_at(&mut self, at: usize) -> Value {
         self.order.take();
         let last = self.entries.len() - 1;
         self.gone += usize::from(self.is_set());
@@ -515,7 +533,7 @@ impl Dict {
             let (_, value) = self.entries.swap_remove(at);
             self.index = Vec::new();
             self.hashes.clear();
-            return Some(value);
+            return value;
         }
         // Take the slot out of the index (backward-shift deletion keeps every probe chain
         // whole), then point the slot of the entry that moves into `at` at its new place.
@@ -543,7 +561,7 @@ impl Dict {
         }
         self.hashes.swap_remove(at);
         let (_, value) = self.entries.swap_remove(at);
-        Some(value)
+        value
     }
 
     /// The index slot of entry `at`.
@@ -619,6 +637,16 @@ impl Dict {
         }))
     }
 
+    /// The keys as whole numbers, in the order they are kept (not the order a walk gives),
+    /// when every key is one: for an answer the order cannot change, such as the largest
+    /// key, a sum or a sorted list, with no walk made.
+    pub(crate) fn int_keys_kept(&self) -> Option<Vec<i64>> {
+        self.entries
+            .iter()
+            .map(|(k, _)| crate::map_keys::int_key(k))
+            .collect()
+    }
+
     /// Whether `key`, whose hash is `h`, is there.
     pub(crate) fn contains_hashed(&self, key: &str, h: u64) -> bool {
         if self.index.is_empty() {
@@ -671,15 +699,13 @@ impl Dict {
         };
         let mut hashes: Vec<i64> = Vec::with_capacity(came.len());
         for (k, _) in &self.entries {
-            match crate::map_keys::int_of_key(k) {
-                // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
-                Some(n) => {
-                    let h = (n.unsigned_abs() % ((1u64 << 61) - 1)) as i64;
-                    let h = if n < 0 { -h } else { h };
-                    hashes.push(if h == -1 { -2 } else { h });
-                }
-                None => return None,
-            }
+            // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
+            const MODULUS: u64 = (1 << 61) - 1;
+            let n = crate::map_keys::int_of_key(k)?;
+            let a = n.unsigned_abs();
+            let h = if a < MODULUS { a } else { a % MODULUS } as i64;
+            let h = if n < 0 { -h } else { h };
+            hashes.push(if h == -1 { -2 } else { h });
         }
         // After a removal the table is the size it had grown to.
         let start = if self.gone > 0 {
@@ -687,6 +713,36 @@ impl Dict {
         } else {
             self.room.max(8)
         };
+        // The size the table ends at hangs only on how many members came in. When no two
+        // members have the same home place in that last table, each sits at its home however
+        // the tables before it were filled: the walk is the members in the order of their
+        // homes, found without placing them in every table on the way.
+        if self.gone == 0 {
+            let mut size = start;
+            for used in 1..=came.len() {
+                if used * 5 >= (size - 1) * 3 {
+                    let want = if used > 50_000 { used * 2 } else { used * 4 };
+                    size = (want + 1).next_power_of_two().max(8);
+                }
+            }
+            let mask = size - 1;
+            let mut table: Vec<u32> = vec![u32::MAX; size];
+            let mut clash = false;
+            for &e in &came {
+                let home = hashes[e as usize] as u64 as usize & mask;
+                if table[home] != u32::MAX {
+                    clash = true;
+                    break;
+                }
+                table[home] = e;
+            }
+            if !clash {
+                let came: Vec<u32> = table.into_iter().filter(|e| *e != u32::MAX).collect();
+                let same =
+                    !self.out_of_seq && came.iter().enumerate().all(|(at, e)| at as u32 == *e);
+                return (!same).then(|| came.into_boxed_slice());
+            }
+        }
         let mut table: Vec<u32> = vec![u32::MAX; start];
         let place = |table: &mut Vec<u32>, e: u32| {
             let mask = table.len() - 1;
@@ -1011,10 +1067,23 @@ mod same_key_tests {
     #[test]
     fn key_before_is_text_order() {
         let words = [
-            "abcdefgh", "abcdefgi", "abcdefgg", "\0i8000000000000001", "\0i8000000000000002",
-            "\0i7fffffffffffffff", "\0i8000000000000100", "abcdefghijklmnopq", "abcdefghijklmnopr",
-            "Abcdefghijklmnopq", "abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz012344",
-            "a\u{e9}bcdefgh", "a\u{e8}bcdefgh", "short", "shorter", "",
+            "abcdefgh",
+            "abcdefgi",
+            "abcdefgg",
+            "\0i8000000000000001",
+            "\0i8000000000000002",
+            "\0i7fffffffffffffff",
+            "\0i8000000000000100",
+            "abcdefghijklmnopq",
+            "abcdefghijklmnopr",
+            "Abcdefghijklmnopq",
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz012344",
+            "a\u{e9}bcdefgh",
+            "a\u{e8}bcdefgh",
+            "short",
+            "shorter",
+            "",
         ];
         for a in words {
             for b in words {
@@ -1026,13 +1095,43 @@ mod same_key_tests {
     #[test]
     fn same_key_is_text_equality() {
         let words = [
-            "", "a", "b", "ab", "ba", "abc", "abd", "xbc", "abcd", "abce", "age", "agf", "name",
-            "nam", "names", "city", "cities", "a\u{e9}", "\u{e9}a", "abcdefg", "abcdefh",
-            "abcdefgh", "abcdefgi", "bbcdefgh", "abcdefghijklmnop", "abcdefghijklmnoq",
-            "bbcdefghijklmnop", "abcdefghXjklmnop", "abcdefghijklmnopq", "abcdefghijklmnopr",
-            "\0i8000000000000001", "\0i8000000000000002", "\0i7000000000000001",
-            "abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz012346",
-            "Xbcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz0123456",
+            "",
+            "a",
+            "b",
+            "ab",
+            "ba",
+            "abc",
+            "abd",
+            "xbc",
+            "abcd",
+            "abce",
+            "age",
+            "agf",
+            "name",
+            "nam",
+            "names",
+            "city",
+            "cities",
+            "a\u{e9}",
+            "\u{e9}a",
+            "abcdefg",
+            "abcdefh",
+            "abcdefgh",
+            "abcdefgi",
+            "bbcdefgh",
+            "abcdefghijklmnop",
+            "abcdefghijklmnoq",
+            "bbcdefghijklmnop",
+            "abcdefghXjklmnop",
+            "abcdefghijklmnopq",
+            "abcdefghijklmnopr",
+            "\0i8000000000000001",
+            "\0i8000000000000002",
+            "\0i7000000000000001",
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz012346",
+            "Xbcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz0123456",
             "abcdefghijklmnopqrstuvwxyz0123457",
         ];
         for a in words {
