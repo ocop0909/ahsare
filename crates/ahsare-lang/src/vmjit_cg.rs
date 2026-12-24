@@ -1481,10 +1481,35 @@ impl<'a> Cg<'a> {
                     put(hit, loc);
                 }
             }
-            Op::CompPrep { base, pairs, .. } => {
+            Op::CompPrep {
+                base, pairs, by, ..
+            } => {
                 for loc in base as usize..base as usize + if pairs { 6 } else { 4 } {
                     put(hit, loc);
                 }
+                if by != 0 {
+                    put(hit, base as usize + if pairs { 6 } else { 4 });
+                }
+            }
+            Op::Show { t } => put(hit, t as usize),
+            Op::PrintLine { base, n, dst } => {
+                for loc in base as usize..(base + n) as usize {
+                    put(hit, loc);
+                }
+                put(hit, dst as usize);
+            }
+            Op::CompKey { base, t, x } => {
+                put(hit, base as usize + 2);
+                put(hit, t as usize);
+                put(hit, t as usize + 1);
+                put(hit, x as usize);
+            }
+            Op::CompByEnd { base, dst, x, .. } => {
+                for loc in base as usize..base as usize + 4 {
+                    put(hit, loc);
+                }
+                put(hit, x as usize);
+                put(hit, dst as usize);
             }
             Op::CompNext { base, var, .. } | Op::CompMore { base, var, .. } => {
                 for loc in base as usize..base as usize + 2 {
@@ -3335,6 +3360,7 @@ impl<'a> Cg<'a> {
             | Op::CompPush { .. }
             | Op::CompPut { .. }
             | Op::CompSplit { .. }
+            | Op::CompKey { .. }
             | Op::ListNew { .. }
             | Op::MapNew { .. }
             | Op::MutM { .. }

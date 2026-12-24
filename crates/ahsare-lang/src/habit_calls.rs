@@ -1819,23 +1819,18 @@ impl Rewriter<'_> {
                     ("sorted", [list]) if !named.is_empty() && only(&["key", "reverse"]) => {
                         Some(self.sorted(list.clone(), get("key"), get("reverse"), line)?)
                     }
-                    ("min", [list]) if get("key").is_some() && only(&["key"]) => {
-                        let sorted = self.by(get("key").unwrap_or(list), list.clone(), line)?;
-                        Some(Expr::Index {
-                            target: Box::new(sorted),
-                            index: Box::new(Expr::IntLit(0, line)),
-                            line,
-                        })
-                    }
-                    // The first of the largest: the last of what is sorted turned round.
-                    ("max", [list]) if get("key").is_some() && only(&["key"]) => {
-                        let turned = call("reversed", vec![list_of(list.clone(), line)], line);
-                        let sorted = self.by(get("key").unwrap_or(list), turned, line)?;
-                        Some(Expr::Index {
-                            target: Box::new(sorted),
-                            index: Box::new(Expr::IntLit(-1, line)),
-                            line,
-                        })
+                    // The first of the smallest or the largest key, in one pass.
+                    ("min" | "max", [list]) if get("key").is_some() && only(&["key"]) => {
+                        let pairs = self.by(get("key").unwrap_or(list), list.clone(), line)?;
+                        let best = if name == "min" {
+                            crate::stdlib::MINBY_FN
+                        } else {
+                            crate::stdlib::MAXBY_FN
+                        };
+                        match pairs {
+                            Expr::Call { args, .. } => Some(call(best, args, line)),
+                            other => Some(other),
+                        }
                     }
                     ("map", [f, list]) if named.is_empty() => {
                         let (applied, x) = self.applied(f, line)?;

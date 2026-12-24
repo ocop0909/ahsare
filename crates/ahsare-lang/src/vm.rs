@@ -580,6 +580,9 @@ pub(crate) enum Op {
         /// With `items`, the source is the target of `.items()`, which anything but a map
         /// is still given.
         meth: bool,
+        /// What is made of `[key, element]` pairs ([`Op::CompKey`]): 0 nothing (a list or a
+        /// map), [`BY_SORT`], [`BY_MAX`] or [`BY_MIN`].
+        by: u8,
     },
     /// The first element of a comprehension in `var`, or on to `exit` when there is none.
     CompNext {
@@ -611,6 +614,31 @@ pub(crate) enum Op {
         t: u32,
         a: u32,
         b: u32,
+    },
+    /// The key in the temporary `t` joins the keys at `base + 2`, the element in `t + 1`
+    /// the elements at `x`, for `xs by key`, `sorted(xs, key=f)`, `max(xs, key=f)`.
+    CompKey {
+        base: u32,
+        t: u32,
+        x: u32,
+    },
+    /// `dst =` what the keys at `base + 2` and the elements at `x` make, as `by` says; the
+    /// temporaries are emptied.
+    CompByEnd {
+        base: u32,
+        dst: u32,
+        x: u32,
+        by: u8,
+    },
+    /// The value in the temporary `t` becomes the text `print` shows of it.
+    Show {
+        t: u32,
+    },
+    /// `print` of the `n` texts from `base`, taken out of them: one line; `dst = ()`.
+    PrintLine {
+        base: u32,
+        n: u32,
+        dst: u32,
     },
     /// `dst =` the list the comprehension built; its temporaries are emptied.
     CompEnd {
@@ -925,7 +953,9 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::JmpCmp { .. } | Op::JmpCmpNot { .. } => FK_CMP,
         Op::SetG { .. } | Op::LetG { .. } => FK_SETG,
         Op::CompNext { .. } | Op::CompMore { .. } => FK_COMP,
-        Op::CompPush { .. } | Op::CompPut { .. } | Op::CompSplit { .. } => FK_CPUSH,
+        Op::CompPush { .. } | Op::CompPut { .. } | Op::CompSplit { .. } | Op::CompKey { .. } => {
+            FK_CPUSH
+        }
         Op::ListNew { .. } | Op::MapNew { .. } => FK_NEW,
         Op::MutM { .. } => FK_MUT,
         Op::JmpIf { .. } | Op::JmpIfNot { .. } => FK_TRUTH,
@@ -1621,7 +1651,7 @@ impl<'c> Builder<'c> {
                 let Ex::Comp(cc) = &c.args[0] else {
                     unreachable!("matched above")
                 };
-                self.comp(cc, n1, dst, true);
+                self.comp(cc, n1, dst, true, 0);
             }
             Ex::CallFn(c) if self.map.is_none() => {
                 let fns = self.fns;
@@ -1859,7 +1889,7 @@ impl<'c> Builder<'c> {
                     && comp_native(c)
                     && !(matches!(c.item, Ex::Const(_)) && c.cond.is_none()) =>
             {
-                self.comp(c, n1, dst, false);
+                self.comp(c, n1, dst, false, 0);
             }
             Ex::Method(m) if self.map.is_none() && m.args.len() <= 4 => {
                 // The target first, then the arguments, as `eval.rs` works them out; each
@@ -1880,6 +1910,35 @@ impl<'c> Builder<'c> {
                 });
                 let x = (self.meths.len() - 1) as u32;
                 self.emit(Op::Meth { dst, a, x });
+            }
+            // `xs by key`, `sorted(xs, key=f)`, `max(xs, key=f)`, `min(xs, key=f)`: the keys
+            // and the elements gathered apart, with no pair made for each.
+            Ex::CallAny(c)
+                if self.map.is_none()
+                    && c.f.is_none()
+                    && by_kind(&c.name) != 0
+                    && matches!(&c.args[..], [Ex::Comp(cc)]
+                        if comp_native(cc)
+                            && matches!(&cc.item, Ex::List(p) | Ex::Tuple(p) if p.len() == 2)) =>
+            {
+                let Ex::Comp(cc) = &c.args[0] else {
+                    unreachable!("matched above")
+                };
+                self.comp(cc, n1, dst, false, by_kind(&c.name));
+            }
+            // `print(a, b)`: each value shown as it is worked out, then the line written.
+            Ex::Print(items) if self.map.is_none() => {
+                let base = self.top;
+                for arg in items.iter() {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                    self.emit(Op::Show { t });
+                }
+                self.emit(Op::PrintLine {
+                    base,
+                    n: items.len() as u32,
+                    dst,
+                });
             }
             Ex::CallAny(c) if self.map.is_none() && c.f.is_none() => {
                 let base = self.top;
@@ -1949,11 +2008,16 @@ impl<'c> Builder<'c> {
     }
     /// `[item for var in source if cond]` as instructions; with `map`, the item is a pair
     /// and the comprehension builds a map of them (`__py_dict` of it, as written).
-    fn comp(&mut self, c: &CompEx, n1: usize, dst: u32, map: bool) {
+    fn comp(&mut self, c: &CompEx, n1: usize, dst: u32, map: bool, by: u8) {
         let (next, exit) = (self.label(), self.label());
         let pairs = c.vars.len() == 2;
         let base = self.alloc();
         for _ in 0..if pairs { 5 } else { 3 } {
+            self.alloc();
+        }
+        // `__by`, `__maxby`, `__minby` of the pairs: the elements wait here, the keys at
+        // `base + 2` ([`by_items`]).
+        if by != 0 {
             self.alloc();
         }
         // `for k, v in m` and `for k, v in m.items()` (the parser's `__pairs(m)`): the map
@@ -1989,6 +2053,7 @@ impl<'c> Builder<'c> {
             pairs,
             items: items.is_some(),
             meth: items.is_some_and(|(_, meth)| meth),
+            by,
         });
         // Two names: each element comes into a temporary of its own and is split there.
         let var = if pairs { base + 4 } else { c.vars[0] };
@@ -2002,12 +2067,17 @@ impl<'c> Builder<'c> {
             self.jump(cond, n1, false, next);
         }
         let t = self.alloc();
-        match (&c.item, map) {
+        match (&c.item, map || by != 0) {
             (Ex::List(pair) | Ex::Tuple(pair), true) => {
                 self.alloc();
                 self.into(&pair[0], n1, t);
                 self.into(&pair[1], n1, t + 1);
-                self.emit(Op::CompPut { base, t });
+                if by != 0 {
+                    let x = by_items(base, pairs);
+                    self.emit(Op::CompKey { base, t, x });
+                } else {
+                    self.emit(Op::CompPut { base, t });
+                }
             }
             _ => {
                 self.into(&c.item, n1, t);
@@ -2023,7 +2093,12 @@ impl<'c> Builder<'c> {
             body: head,
         });
         self.place(exit);
-        self.emit(Op::CompEnd { base, dst });
+        if by != 0 {
+            let x = by_items(base, pairs);
+            self.emit(Op::CompByEnd { base, dst, x, by });
+        } else {
+            self.emit(Op::CompEnd { base, dst });
+        }
         if pairs {
             self.clear(base + 4, base + 6);
         }
@@ -2949,6 +3024,7 @@ fn comp_prep(slots: &mut [Value], b: usize, op: Op) -> Result<(), LangError> {
         pairs,
         items,
         meth,
+        by,
         ..
     } = op
     else {
@@ -3005,6 +3081,10 @@ fn comp_prep(slots: &mut [Value], b: usize, op: Op) -> Result<(), LangError> {
     } else {
         Value::List(List::new(Vec::new()))
     };
+    if by != 0 {
+        let x = by_items(b as u32, pairs) as usize;
+        put(&mut slots[x], Value::List(List::new(Vec::new())));
+    }
     put(&mut slots[b + 2], out);
     put(
         &mut slots[b + 3],
@@ -3073,6 +3153,67 @@ impl MapKeys {
     )]
     pub(crate) fn len(&self) -> usize {
         self.keys.len()
+    }
+}
+
+/// [`Op::CompPrep`]'s `by`: the elements in the order of their keys.
+pub(crate) const BY_SORT: u8 = 1;
+/// The first element with the largest key.
+pub(crate) const BY_MAX: u8 = 2;
+/// The first element with the smallest key.
+pub(crate) const BY_MIN: u8 = 3;
+
+/// The `by` of a call of `name` given pairs; 0 for any other name.
+fn by_kind(name: &str) -> u8 {
+    match name {
+        stdlib::BY_FN => BY_SORT,
+        stdlib::MAXBY_FN => BY_MAX,
+        stdlib::MINBY_FN => BY_MIN,
+        _ => 0,
+    }
+}
+
+/// Where the elements of a comprehension at `base` wait for its keys' order.
+fn by_items(base: u32, pairs: bool) -> u32 {
+    base + if pairs { 6 } else { 4 }
+}
+
+/// [`Op::Show`]: the value at `t` as the text `print` writes of it.
+#[inline(never)]
+fn show(slots: &mut [Value], t: usize) -> Result<(), LangError> {
+    let shown = slots[t].to_observable_string("print")?;
+    put(&mut slots[t], Value::Str(crate::Text::from(shown)));
+    Ok(())
+}
+
+/// [`Op::CompKey`]: the key and the element taken out of `t` and `t + 1` onto their lists.
+#[inline(never)]
+fn comp_key(slots: &mut [Value], b: usize, t: usize, x: usize) {
+    let key = std::mem::replace(&mut slots[t], Value::Unit);
+    let item = std::mem::replace(&mut slots[t + 1], Value::Unit);
+    if let Value::List(keys) = &mut slots[b + 2] {
+        keys.items_mut().push(key);
+    }
+    if let Value::List(items) = &mut slots[x] {
+        items.items_mut().push(item);
+    }
+}
+
+/// [`Op::CompByEnd`]: what the keys and the elements make, the temporaries emptied.
+#[inline(never)]
+fn comp_by_end(slots: &mut [Value], b: usize, x: usize, by: u8) -> Result<Value, LangError> {
+    let keys = std::mem::replace(&mut slots[b + 2], Value::Unit);
+    let items = std::mem::replace(&mut slots[x], Value::Unit);
+    clear(slots, b as Slot, (b + 4) as Slot);
+    let (Value::List(keys), Value::List(items)) = (keys, items) else {
+        return Err(LangError::RuntimeError(
+            "internal: a comprehension lost its keys".into(),
+        ));
+    };
+    let (keys, items) = (keys.into_vec(), items.into_vec());
+    match by {
+        BY_SORT => stdlib::by_sorted(&keys, items),
+        _ => stdlib::by_best(keys, items, by == BY_MIN),
     }
 }
 
@@ -3595,6 +3736,9 @@ impl AhsareInterpreter {
             }
             Op::CompPush { base, t } if K == FK_CPUSH => {
                 comp_push(slots, base as usize, t as usize);
+            }
+            Op::CompKey { base, t, x } if K == FK_CPUSH => {
+                comp_key(slots, base as usize, t as usize, x as usize);
             }
             Op::CompSplit { t, a, b } if K == FK_CPUSH => {
                 if comp_split(slots, t as usize, a as usize, b as usize).is_err() {
@@ -4674,6 +4818,18 @@ impl AhsareInterpreter {
                     Op::CompSplit { t, a, b } => {
                         tri!(comp_split(slots, t as usize, a as usize, b as usize));
                     }
+                    Op::CompKey { base, t, x } => {
+                        comp_key(slots, base as usize, t as usize, x as usize);
+                    }
+                    Op::Show { t } => tri!(show(slots, t as usize)),
+                    Op::PrintLine { base, n, dst } => {
+                        self.print_line(slots, base as usize, n as usize);
+                        put(&mut slots[dst as usize], Value::Unit);
+                    }
+                    Op::CompByEnd { base, dst, x, by } => {
+                        let val = tri!(comp_by_end(slots, base as usize, x as usize, by));
+                        put(&mut slots[dst as usize], val);
+                    }
                     Op::CompNext { base, var, exit } => {
                         if !comp_step(slots, base as usize, var as usize) {
                             pc = exit as usize;
@@ -5589,6 +5745,25 @@ impl AhsareInterpreter {
             return Err(depth_error(name));
         }
         Err(LangError::UnknownSymbol(name.to_string()))
+    }
+
+    /// [`Op::PrintLine`]: the texts from `base` joined by spaces as one line of output, as
+    /// `eval.rs` writes it; their places are emptied.
+    #[inline(never)]
+    fn print_line(&mut self, slots: &mut [Value], base: usize, n: usize) {
+        let mut line = String::new();
+        for (i, slot) in slots[base..base + n].iter_mut().enumerate() {
+            if i > 0 {
+                line.push(' ');
+            }
+            if let Value::Str(text) = std::mem::replace(slot, Value::Unit) {
+                line.push_str(&text);
+            }
+        }
+        // A line left open by `print(.., end="")` or `sys.stdout.write` is ended by this one.
+        if !(crate::pyrt::line_open() && crate::pyrt::close_line(&mut self.logs, &line)) {
+            self.logs.push(line);
+        }
     }
 
     #[inline(never)]

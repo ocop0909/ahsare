@@ -23,3 +23,8 @@ Three more (docs/DESIGN_V107.md), with their times in `dictmake.json`:
 | `dict_comp.py` | `{i: str(i) for i in range(500000)}` |
 | `dict_items.py` | 300,000 keys made, then `{k: v * 2 for k, v in d.items() if ...}` |
 | `dict_zip.py` | `dict(zip(keys, values))` of two lists, then `dict([(v, k) for k, v in d.items() if ...])` |
+
+## Sorting and picking by a key
+
+`keys.py` (docs/DESIGN_V108.md): `sorted(data, key=...)`, `sum` of a generator and
+`max(data, key=...)` over 300,000 numbers. Its times are in `dictmake.json` beside the maps'.
