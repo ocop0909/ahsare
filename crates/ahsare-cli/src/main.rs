@@ -17,6 +17,73 @@ mod tools;
 mod verify;
 mod way_back;
 
+/// Memory for values. Small blocks (a value's list, a tuple, a text, a map entry) come from
+/// mimalloc, whose free lists are per thread and short: a program that makes and drops
+/// millions of them, or makes them on one core and drops them on another, spends far less
+/// in the allocator. Large blocks (a growing list or map) stay with the system's allocator,
+/// which grows them without copying. A block is given back to the one it came from: both
+/// sides go by its size, which is the same in every call about it.
+#[cfg(not(target_arch = "wasm32"))]
+mod memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    const SMALL: usize = 512;
+
+    pub(crate) struct Split;
+
+    // SAFETY: every call goes to the allocator the block's size picks; a block that
+    // crosses the line on `realloc` is moved by hand.
+    unsafe impl GlobalAlloc for Split {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if layout.size() <= SMALL {
+                unsafe { mimalloc::MiMalloc.alloc(layout) }
+            } else {
+                unsafe { System.alloc(layout) }
+            }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if layout.size() <= SMALL {
+                unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) }
+            } else {
+                unsafe { System.alloc_zeroed(layout) }
+            }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            if layout.size() <= SMALL {
+                unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) }
+            } else {
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            match (layout.size() <= SMALL, new_size <= SMALL) {
+                (true, true) => unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) },
+                (false, false) => unsafe { System.realloc(ptr, layout, new_size) },
+                _ => {
+                    // SAFETY: the caller promises `new_size` rounded to `align` fits.
+                    let new =
+                        unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+                    let to = unsafe { self.alloc(new) };
+                    if !to.is_null() {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(ptr, to, layout.size().min(new_size));
+                            self.dealloc(ptr, layout);
+                        }
+                    }
+                    to
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static ALLOC: memory::Split = memory::Split;
+
 /// Stack for the CLI's work: what the interpreter's limits need (see `ahsare_lang::stack`),
 /// far more than Windows' 1 MiB main-thread stack. This is only reserved address space, pages
 /// are committed as they are touched.

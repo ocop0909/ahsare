@@ -43,3 +43,14 @@ method of each summed. Its times are in `dictmake.json`.
 
 `bench/parallel/small_items.py` (docs/DESIGN_V111.md): three million elements whose item is a
 small sum, in a parallel comprehension. Its times are in `dictmake.json`.
+
+## Small tuples
+
+Three programs (docs/DESIGN_V113.md), with their times in `dictmake.json` beside
+`group_rows.py`, which moved with them:
+
+| Program | What it does |
+| :--- | :--- |
+| `perms.py` | the 40,320 orders of `itertools.permutations(range(8))`, each tested |
+| `tuple_sort.py` | 100,000 points sorted by `key=lambda p: (p[1], -p[0])` |
+| `pairs.py` | 300,000 tuples made in a comprehension, then `sum(a * b for a, b in pairs)` |
