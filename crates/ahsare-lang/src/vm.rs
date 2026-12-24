@@ -74,7 +74,7 @@ impl Src {
     fn local(slot: u32) -> Src {
         Src(slot | LOCAL << KIND_SHIFT)
     }
-    fn temp(slot: u32) -> Src {
+    pub(crate) fn temp(slot: u32) -> Src {
         Src(slot | TEMP << KIND_SHIFT)
     }
     fn konst(at: u32) -> Src {

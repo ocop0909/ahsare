@@ -1,45 +1,49 @@
-# Ahsare 0.4: built loops that append their results
+# Ahsare 0.4: a comprehension's items go in, and pairs come apart, in machine code
 
-> **Türkçe özet:** Derlenen programlarda `for t in metinler: sonuc.append(puan(t))` biçimindeki döngüler de artık bütün çekirdeklerde.
-> - **Yapılan.** Gövde bir listeyi yerinde değiştirdiğinde (en sık: sonucu bir listeye eklemek) döngü ancak döngü satırında yapılan bir listeyi dolaşıyorsa alınıyordu. Artık bir isimde duran listeyi dolaşan döngü de alınıyor. Önceden hesaplanan değer, döngünün o turda okuduğu öğe hesaplandığı öğeyle aynıysa kullanılıyor; gövde listenin bir yerine başka bir değer koyduysa çağrı o turda yeniden yapılıyor.
-> - **Ölçülen.** 4 çekirdekli makinede 3000 metni puanlayıp sonuçları listeye ekleyen yeni ölçüm programı (`bench/parallel/append_loop.py`) 55 ms'den 31 ms'ye. Tek çekirdekte fark yüzde 2 komut.
-> - **Sınır.** Çağrının okuduğu fonksiyon, gövdenin değiştirdiği bir listeyi okuyorsa (örneğin `len(gorulen)`) döngü alınmıyor. Yalnız derlenen programlarda; yorumlayıcı eski kuralla çalışıyor.
+> **Türkçe özet:** Makine koduna geçen bir kavrayış artık her elemanı listeye kendisi
+> ekliyor ve `for a, b in pairs` gibi sayı çiftlerini kendisi ayırıyor; `sum()` tam sayı
+> listesini tek geçişte topluyor.
+> - `pyspeed/pairs` 66 → 47 ms (Python 67), talimat sayısı yarıya indi (476M → 238M).
+> - `parallel/small_items` 183 → 123 ms.
+> - Çıktılar değişmedi; dolan liste, başka türden eleman ve çift olmayan değer eskisi gibi
+>   talimat listesine gidiyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-The commonest loop a model writes over data is a map written out:
+Since DESIGN_V121 a comprehension becomes machine code and steps over a range in registers,
+but each item still went into the list through the instruction list's own step (`fast`),
+and `for a, b in pairs` split every pair there too. `sum` of a list added its items one
+`Value` at a time.
 
-```python
-scores = []
-for t in texts:
-    scores.append(score(t))
-```
+## What changed
 
-Round one hundred and twenty (`docs/DESIGN_V120.md`) took built loops over a list, but `loop_fit` refused this one: the body changes a list in place (`scores.append`), and when a body changes values in place a loop was taken only over a list made on its own line (`fresh_list`), so that no change in the body could reach the elements the calls read.
+- **`CompPush` as `push`.** The machine code that `push` has (DESIGN_V46: a number or Bool
+  of the list's own kind into room the list has, or a value a temporary holds moved into a
+  list of whole values) is now a function, `push_to`, and `CompPush` uses it with the
+  comprehension's list (`base + 2`). A list that is full, shared, empty or of another kind
+  goes to the instruction list (an empty one by `fast`, as before).
+- **`CompSplit` of a pair of numbers.** When the element is a list of two plain items of one
+  kind (as `(i, i % 7)` makes) and no map values wait beside it, the two are read into
+  registers. The pair stays in its temporary until the next element takes its place (the
+  instruction list empties it at once); nothing a program sees depends on that. Anything
+  else is `fast`.
+- **`sum` of whole numbers.** A list that keeps whole numbers as such (`Items::Int`) is
+  added up in one pass with a check for overflow; on overflow the usual path decides (an
+  error in an `.ahs` program, a big number by Python's rules).
 
-## How
+## Measured
 
-Two things could make a value worked out ahead wrong when the body changes lists in place: an element changed in place, or another value put into a slot of the list the loop walks (`xs[k] = 7`, `xs.insert(..)`, `xs.pop(..)`).
+Instructions (callgrind, compiling in place), main / new: `pyspeed/pairs` 476.6M / 237.6M.
+Wall time, interleaved, median of 11 to 15: `pairs` 66.5 → 47.0 ms (Python 67),
+`parallel/small_items` 182.6 → 123.0. The whole survey (302 programs incl. bench/parallel,
+interleaved, median of 3): 9,263 → 9,022 ms, same outputs; the programs that came out slower
+were measured again and were noise.
 
-- Elements: a built list loop works ahead only when every element is a number, a Bool or a text (`ahs_par_ready_items`, round one hundred and twenty), and those cannot be changed in place.
-- Slots: when `ahs_par_window` works out a part, `ahs_par_snap` keeps the elements it was worked out from (retained, so a text cannot be freed and its address reused). On each pass the value worked out ahead is taken only when the loop's element (the call's first argument) is the same one (`ahs_par_same`: the same number or Bool, or the same text object); otherwise the loop makes the call itself.
+## Checked
 
-So `loop_fit` takes a `checked` flag: built programs pass `true` and may walk any list; the call must still read nothing but the element and plain names (a function that reads the list the body appends to is refused). The interpreter passes `false` and keeps its rule.
-
-## Measurements
-
-4-core cloud machine, clang 18, fastest of 21 interleaved runs, ms.
-
-| program | previous main | this build, 1 thread | this build, 4 threads |
-|---|---:|---:|---:|
-| `bench/parallel/append_loop.py` (3000 texts scored, results appended) | 55 | 52 | 31 |
-
-One core: 777M instructions against 764M (1.7%).
-
-## Checks
-
-- `v121_tests.rs`: append loops taken with the element check; slots changed, popped and inserted, a list that grows while it is walked, an error in the middle: the same output on four threads forced and on one; a call that reads the list the body changes is not taken.
-- 150 random programs (`gen3`: loops over lists held in names with bodies that append, pop, set slots and grow the list): interpreter against built program, no new difference.
-- The same programs built: one thread, four threads forced on every site and the previous main print the same.
+With every compilation on the compiling thread (`AHSARE_JIT_BG=1`): 3,000 `comp_gen`
+programs, 600 method and 600 text/map programs against main in three modes, `jitcmp.py` on
+3,708 edge and 1,000 generated programs. Two differences, both the byte count in an
+out-of-memory report (known). `vmjit_tests.rs`: `comprehension_pushes_and_pairs_in_machine_code`.
