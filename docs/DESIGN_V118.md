@@ -1,57 +1,72 @@
-# Ahsare 0.4: a comprehension on its own becomes machine code
+# Ahsare 0.4: functions that hold a value are called straight
 
-> **Türkçe özet:** Tek başına duran büyük bir liste ya da sözlük kavrayışı artık kendi
-> geçişleri sırasında makine koduna geçiyor; sayı aralığı üzerindeki kavrayışın adımı da
-> makine kodunun içinde yapılıyor.
-> - Talimat sayısı: `pyspeed/dict_comp` %16, `tuple_sort` %12, `pairs` %8 azaldı.
->   Süre: `pairs` 70 → 67 ms, `dict_comp` 110 → 107, `tuple_sort` 59 → 54.
-> - Çıktılar değişmedi. Makine koduna geçmesi kazandırmayan kavrayışlar (her geçişte
->   yorumlayıcıya dönen) eskisi gibi talimat listesinde kalıyor.
+> **Türkçe özet:** Başka bir fonksiyonun içinde yazılıp dışarı verilen ve bir değer tutan fonksiyonlar (kapanışlar) artık dağıtıcıdan geçmeden doğrudan çağrılıyor.
+> - Böyle 500.000 çağrı 102 ms'den 59 ms'ye indi (Python 49). Yorumlayıcıda da makine kodunda da.
+> - Sözlüğe yeni anahtar eklemek daha az iş: dict_comp 86 ms'den 80 ms'ye indi (Python 73).
+> - `try` içinde sık yakalanan hatalar daha ucuz: hatanın türünü bulan yardımcılar artık makine koduna çevrilmeye çalışılmıyor. Her onuncu turda hata yakalayan döngü 64 ms'den 52 ms'ye indi (Python 36).
+> - 600 rastgele kapanış programı ve 900 sınıf programı eski sürümle aynı çıktıyı ve hata raporlarını veriyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-A comprehension did not ask for machine code itself (DESIGN_V42): a compilation stopped the
-program for 1 to 3 ms, more than one comprehension usually gains. So a script whose work is
-one large comprehension (`pairs = [(i, i % 7) for i in range(300000)]`, `names = {i: str(i)
-for i in range(500000)}`) ran it to the end as instructions. Since DESIGN_V116 a list is
-compiled on a second core while the program runs on, so asking costs the program nothing.
-
-When a comprehension inside a loop was machine code, every step of it was still a call of
-the instruction list's own step (`fast`), also over a range.
+A program read by Python's rules turns a function written inside another and given out into a
+value `["__py_n_f_2", k]`: the lifted function's name and the values it holds. A call `f(x)`
+through such a value goes to the dispatcher `__py_call1(f, x)` (habit_lift.rs), which asks
+`type(f)` twice, reads `f[0]`, compares it with each name and reads `f[1]`, then calls the
+function: two calls and about fifteen instructions per call. `Op::CallVal` (DESIGN_V66) had
+skipped the dispatcher only for plain functions named by text.
 
 ## What changed
 
-- **A comprehension asks.** `CompMore` counts its passes as a loop's end does (the range's
-  next number or the list's next position, every `tick` passes) and asks for machine code
-  with the loop's heat. The body of a comprehension (`CompMore`'s target) is a place where
-  machine code can start, so it takes over in the middle of the passes.
-- **Steps over a range in machine code.** `CompNext` and `CompMore` over a range compare
-  and count in registers when the next number and the end are known whole numbers;
-  `CompPrep` of a range tells the code generator so. Over anything else they stay `fast`.
-- **The cost rule** (`bans`) counts a comprehension's own instructions (`CompNext`,
-  `CompMore`, `CompSplit`, `CompPush`, `CompPut`, `CompKey`) as gaining nothing, as it
-  does texts and methods: they are the same work as machine code. A comprehension whose
-  passes hand back to the list (a filter on values of unknown kind) stays a list.
-- A place compiled again (after a wrong guess) that still gets no start there stays with
-  the instruction list, as a place compiled for a second time already did: one compilation
-  fewer for `textmap/wordfreq`.
+- **Arms for functions that hold one value.** `carry_arms` reads the dispatcher's
+  `if type(f) == "List":` branch for arms `if f[0] == "name": return name(f[1], a1, .., an)`.
+  `CallVal` keeps them beside the plain arms.
+- **The frame made ready.** For such an arm the arguments move up one place and the held value
+  goes before them (`CallVal::pick_ready`), and the function is called at `base + 1`. The
+  function value stays where it is until the call is over, as for plain arms, so the slow
+  paths and error reports that look at it find the same function. A frame with no room left
+  goes to the dispatcher.
+- **Machine code** asks `ahs_ready` to make the frame ready and calls the function as it calls
+  any other. When the call has to be handed to the instruction list (the function has no
+  machine code yet, or the stack is deep), `ahs_unready` first puts the arguments back, so
+  that the instruction is run once, as written. A first try that handed the instruction over
+  with the frame already made ready moved the arguments twice; random programs with machine
+  code at every first pass found it.
+- **Adding a key to a map** (`Dict::push_new_hashed`): the three cached walks are let go only
+  when there are any, and the test that keeps a map's keys in order compares keys of 8 to 32
+  bytes 8 bytes at a time instead of through `memcmp`.
 
-## Measured
+- **Error helpers stay instructions.** The library's helpers that name an error a `try` took
+  (`__py_kind`, `__py_known`, `__py_parent`, `__py_no_name`) read texts only. Machine code
+  for them guessed numbers, missed on the first text and was made again, six times per
+  helper, each compilation about 1.7 ms. They are never compiled now.
 
-Instructions (callgrind, compiling in place), main / new: `pyspeed/dict_comp` 427.6M /
-358.6M, `tuple_sort` 335.4M / 295.3M, `pairs` 476.6M / 440.3M. Wall time, interleaved,
-median of 15: `pairs` 69.9 → 66.9 ms (Python 67), `dict_comp` 110.5 → 107.5 (Python 92),
-`tuple_sort` 58.6 → 54.3 (Python 53), `wordfreq` 52.9 → 53.5. The whole survey (296
-programs incl. bench/parallel, interleaved, median of 3): 9,812 → 9,494 ms, same outputs;
-the programs that came out slower were measured again and were noise.
+## Numbers
+
+Release build, cloud machine, median of 15 runs, ms (`bench/pyspeed`, times in
+`dictmake.json`):
+
+| program | before | after | Python 3.13 |
+|---|---|---|---|
+| `closures.py` | 101.7 | 58.8 | 48.9 |
+| `dict_comp.py` | 85.7 | 80.0 | 73.2 |
+| `funcval.py` | 54.2 | 54.7 | 74.5 |
+| `try_loop.py` | 63.5 | 51.9 | 36.2 |
+
+All 382 bench programs, fastest of 3 each: 6537 ms before, 6427 ms after; none moved by more
+than 8%. With the error helpers left to the instruction list, 383 programs: 6450 ms before,
+6447 ms after, none moved by more than 8%.
 
 ## Checked
 
-With every compilation on the compiling thread (`AHSARE_JIT_BG=1`): 3,000 random programs
-whose hot parts are comprehensions (`comp_gen.py`), 600 method and 600 text/map programs
-against main, run as is, from the first pass and without machine code; `jitcmp.py` on the
-3,708 edge programs and 1,000 generated ones. No difference. `vmjit_tests.rs`:
-`comprehensions_alone_get_machine_code` (pairs, a map, a filtered map, an error in the
-middle of the passes, items that change kind).
+- 600 random programs of functions holding a value (one or two arguments, numbers, texts,
+  lists, Bools and Floats held, errors inside them caught), beside plain functions, lambdas and
+  functions holding two values: the same output and error reports as before, also with
+  machine code at every first pass, and the same output as Python 3.13.
+- 900 random programs of classes, each also with machine code at every first pass and with
+  every comprehension on threads: the same as before.
+- 3,276 programs, also with machine code at every first pass: no crash. 1,400 random Python
+  programs: the same as before.
+- The library tests and three new ones in `v118_tests.rs` (the interpreter, machine code at
+  every first pass, built programs); two new tests of key order and key equality in `dict.rs`.

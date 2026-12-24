@@ -35,7 +35,8 @@ use crate::resolve::{Compiled, UnitInfo, VarRef};
 use crate::value::{List, ListView, Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
-    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_pick, ahs_step, fast_fn, Ctx, Metas, CTX_INTERP,
+    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_pick, ahs_ready, ahs_step, ahs_unready, fast_fn,
+    Ctx, Metas, CTX_INTERP,
     CTX_MISS_SITE, CTX_MISS_TAG, CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN,
     CTX_SLOTS_END, ENTRY_CALLED, ENTRY_LENT, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
 };
@@ -2390,7 +2391,14 @@ impl<'a> Cg<'a> {
     fn call_val(&mut self, st: &mut St, x: u32, base: usize, dst: usize) -> bool {
         let cv = &self.vc.vals[x as usize];
         let (rel, disp) = (cv.rel, cv.f);
-        let arms: Vec<u32> = cv.names.iter().map(|(_, f)| *f).collect();
+        let plain = cv.names.len();
+        let held = cv.n as usize + 2;
+        let arms: Vec<u32> = cv
+            .names
+            .iter()
+            .chain(cv.carry.iter())
+            .map(|(_, f)| *f)
+            .collect();
         if arms
             .iter()
             .chain(std::iter::once(&disp))
@@ -2429,6 +2437,49 @@ impl<'a> Cg<'a> {
                 0 => (disp, base),
                 _ => (arms[at - 1], base + 1),
             };
+            if at > plain {
+                // A function that holds a value: `ahs_ready` moves the arguments up one
+                // place and puts the value before them, and the function is called at
+                // `base + 1`. A frame with no room for that hands the instruction to
+                // `vm.rs`.
+                let ready = self
+                    .b
+                    .ins()
+                    .iconst(types::I64, ahs_ready as *const () as usize as i64);
+                let vc = self
+                    .b
+                    .ins()
+                    .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+                let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+                let call = self.b.ins().call_indirect(
+                    self.step_sig,
+                    ready,
+                    &[self.ctx, vc, self.slots, self.info, pc, self.dn],
+                );
+                let made = self.b.inst_results(call)[0];
+                let (fast, slow) = (self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(made, fast, &[], slow, &[]);
+                self.b.switch_to_block(slow);
+                let mut low = sub.clone();
+                self.held_call(&mut low, base, held, dst);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(fast);
+                for loc in base + 1..(base + held).min(self.nloc) {
+                    sub.ty[loc] = Ty::Unk;
+                    sub.phys[loc] = Phys::Sync;
+                }
+                self.call_with(
+                    &mut sub,
+                    (rel, f, frame, dst),
+                    ahs_unready as *const () as usize,
+                );
+                sub.hint[dst] = Ty::Unk;
+                self.b.ins().jump(join, &[]);
+                if after.is_none() {
+                    after = Some(sub);
+                }
+                continue;
+            }
             self.call(&mut sub, rel, f, frame, dst);
             // The arms differ only in their guess for the answer.
             sub.hint[dst] = Ty::Unk;
@@ -2454,6 +2505,43 @@ impl<'a> Cg<'a> {
         st.ty[base] = Ty::U;
         st.phys[base] = Phys::UnitMem;
         true
+    }
+
+    /// [`Self::call_val`]'s arm for a function that holds a value: the instruction handed
+    /// to `vm.rs`. Afterwards the frame from `base` to the end of the moved arguments holds
+    /// what the call left, the answer is in `dst`, and any name may have changed.
+    fn held_call(&mut self, st: &mut St, base: usize, held: usize, dst: usize) {
+        let step = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            step,
+            &[self.ctx, vc, self.slots, self.info, pc, self.dn],
+        );
+        let at = self.b.inst_results(call)[0];
+        let (on, away) = (self.b.create_block(), self.b.create_block());
+        let next = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        self.b.ins().brif(next, on, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[at]);
+        self.b.switch_to_block(on);
+        self.reload_sp();
+        for loc in 0..self.nloc {
+            if loc == dst || loc >= self.nframe || (loc >= base && loc < base + held) {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            }
+        }
     }
 
     fn reload_sp(&mut self) {
@@ -4186,6 +4274,18 @@ impl<'a> Cg<'a> {
     /// machine code when it has some and `vm.rs` would run its list in the same loop, else
     /// through `vm.rs`.
     fn call(&mut self, st: &mut St, rel: u16, f: u32, base: usize, dst: usize) -> bool {
+        self.call_with(st, (rel, f, base, dst), ahs_step as *const () as usize)
+    }
+
+    /// [`Self::call`], with `through` handed the instruction when the call cannot go
+    /// straight to machine code (`ahs_step`, or a function that first undoes what the
+    /// machine code made ready for the call).
+    fn call_with(
+        &mut self,
+        st: &mut St,
+        (rel, f, base, dst): (u16, u32, usize, usize),
+        through: usize,
+    ) -> bool {
         let fc = &self.code.fns[f as usize];
         let Some(list) = &fc.vm else {
             return self.step(st, None);
@@ -4251,7 +4351,7 @@ impl<'a> Cg<'a> {
         let slow = self.b.ins().bor(deep, nested);
         let slow = self.b.ins().bor(slow, tight);
         let slow = self.b.ins().bor(slow, none);
-        let (direct, through, after) = (
+        let (direct, through_block, after) = (
             self.b.create_block(),
             self.b.create_block(),
             self.b.create_block(),
@@ -4261,7 +4361,7 @@ impl<'a> Cg<'a> {
             .ins()
             .iconst(types::I64, self.vc as *const VmCode as usize as i64);
         let pc = self.b.ins().iconst(types::I64, self.pc as i64);
-        self.b.ins().brif(slow, through, &[], direct, &[]);
+        self.b.ins().brif(slow, through_block, &[], direct, &[]);
 
         self.b.switch_to_block(direct);
         let info = self
@@ -4318,11 +4418,8 @@ impl<'a> Cg<'a> {
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
 
-        self.b.switch_to_block(through);
-        let step = self
-            .b
-            .ins()
-            .iconst(types::I64, ahs_step as *const () as usize as i64);
+        self.b.switch_to_block(through_block);
+        let step = self.b.ins().iconst(types::I64, through as i64);
         let call = self.b.ins().call_indirect(
             self.step_sig,
             step,

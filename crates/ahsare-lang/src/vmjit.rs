@@ -454,6 +454,57 @@ mod on {
         vc.vals[x as usize].pick(slot) as u64
     }
 
+    /// The frame of the [`crate::vm::Op::CallVal`] at `at` made ready for an arm whose
+    /// function holds a value ([`crate::vm::CallVal::pick_ready`]): 1 when it was, 0 when
+    /// the frame has no room.
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_ready(
+        ctx: *mut Ctx,
+        vc: *const VmCode,
+        slots: *mut Value,
+        _info: *const UnitInfo,
+        at: u64,
+        _dn: u64,
+    ) -> u64 {
+        // SAFETY: the list and the frame of the running machine code, which runs to the end
+        // of the stack of values.
+        let vc = unsafe { &*vc };
+        let crate::vm::Op::CallVal { x, base, .. } = vc.ops[at as usize] else {
+            return 0;
+        };
+        let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
+        let slots = unsafe { std::slice::from_raw_parts_mut(slots, len) };
+        let cv = &vc.vals[x as usize];
+        u64::from(cv.pick_ready(slots, base as usize) > cv.names.len())
+    }
+
+    /// [`ahs_step`] for a [`crate::vm::Op::CallVal`] whose frame [`ahs_ready`] made ready:
+    /// the arguments are put back where the instruction has them first.
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_unready(
+        ctx: *mut Ctx,
+        vc: *const VmCode,
+        slots: *mut Value,
+        info: *const UnitInfo,
+        at: u64,
+        dn: u64,
+    ) -> u64 {
+        // SAFETY: as in `ahs_ready`.
+        let list = unsafe { &*vc };
+        if let crate::vm::Op::CallVal { x, base, .. } = list.ops[at as usize] {
+            let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
+            let frame = unsafe { std::slice::from_raw_parts_mut(slots, len) };
+            list.vals[x as usize].unready(frame, base as usize);
+        }
+        unsafe { ahs_step(ctx, vc, slots, info, at, dn) }
+    }
+
     /// [`ahs_fast`] for the fast-case kind `kind` ([`crate::vm::fast_kind`]).
     pub(crate) fn fast_fn(kind: u8) -> usize {
         use crate::vm::*;
@@ -914,6 +965,17 @@ mod on {
         pc: usize,
     ) -> *mut Native {
         let cell = &vc.jit;
+        // The library's helpers that name an error a `try` took read texts only: machine
+        // code for them guesses numbers, misses, and is made again until its tries are
+        // over, which costs more than the helpers themselves.
+        if vc.unit > 0
+            && code.fns.get(vc.unit as usize - 1).is_some_and(|fc| {
+                matches!(&*fc.name, "__py_kind" | "__py_known" | "__py_parent" | "__py_no_name")
+            })
+        {
+            cell.state.store(NEVER, Ordering::Relaxed);
+            return std::ptr::null_mut();
+        }
         let away = background(interp, code);
         // Being compiled on the compiling thread: every thread runs it as instructions
         // until the machine code is there (a parallel comprehension's too).
