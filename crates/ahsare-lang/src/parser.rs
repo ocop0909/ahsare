@@ -86,53 +86,57 @@ const WHEN: &str = "__when_";
 /// loop does and not as `it` (docs/DESIGN_V115.md).
 #[inline(never)]
 fn say_it_by_name(iter: &mut Expr, name: &str) {
-    let mut at = iter;
-    loop {
+    match iter {
         // `by` is a call that takes `[[key, it] for it in list]`.
-        let sorts = matches!(&*at, Expr::Call { name: f, args, .. }
-            if f == stdlib::BY_FN && args.len() == 1);
-        let comp = match at {
-            Expr::Call { args, .. } if sorts => &mut args[0],
-            Expr::ListComp { .. } => at,
-            _ => return,
-        };
-        let Expr::ListComp {
-            item,
-            vars,
-            iter,
-            cond,
-            ..
-        } = comp
-        else {
-            return;
-        };
-        if vars.len() != 1 || vars[0] != IT || name == IT {
-            return;
+        Expr::Call { name: f, args, .. } if f == stdlib::BY_FN && args.len() == 1 => {
+            say_it_in(&mut args[0], name);
         }
-        let said = match (&mut **item, cond) {
-            (_, Some(cond)) => &mut **cond,
-            (Expr::ListLit(pair, _), None) if pair.len() == 2 => &mut pair[0],
-            _ => return,
-        };
-        let (mut named, mut it) = (false, false);
-        crate::desugar::walk_expr(said, &mut |e| {
+        Expr::ListComp { .. } => say_it_in(iter, name),
+        _ => {}
+    }
+}
+
+/// The same for the comprehension a `where` or `by` was read as, and for the list it is over.
+fn say_it_in(comp: &mut Expr, name: &str) {
+    let Expr::ListComp {
+        item,
+        vars,
+        iter,
+        cond,
+        ..
+    } = comp
+    else {
+        return;
+    };
+    if vars.len() != 1 || vars[0] != IT || name == IT {
+        return;
+    }
+    let (mut named, mut it) = (false, false);
+    let mut look = |e: &mut Expr| {
+        if let Expr::Var(n, _) = e {
+            named |= n == name;
+            it |= n == IT;
+        }
+    };
+    if let Some(cond) = cond {
+        crate::desugar::walk_expr(cond, &mut look);
+    } else if let Expr::ListLit(pair, _) = &mut **item {
+        // The key; the element after it is always `it`.
+        if let Some(key) = pair.first_mut() {
+            crate::desugar::walk_expr(key, &mut look);
+        }
+    }
+    if named && !it {
+        vars[0] = name.to_string();
+        crate::desugar::walk_expr(item, &mut |e| {
             if let Expr::Var(n, _) = e {
-                named |= n == name;
-                it |= n == IT;
+                if n == IT {
+                    *n = name.to_string();
+                }
             }
         });
-        if named && !it {
-            vars[0] = name.to_string();
-            crate::desugar::walk_expr(item, &mut |e| {
-                if let Expr::Var(n, _) = e {
-                    if n == IT {
-                        *n = name.to_string();
-                    }
-                }
-            });
-        }
-        at = &mut **iter;
     }
+    say_it_by_name(iter, name);
 }
 
 /// How the two errors about a case list start: that block was meant as one.
