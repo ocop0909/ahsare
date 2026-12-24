@@ -54,3 +54,12 @@ Three programs (docs/DESIGN_V113.md), with their times in `dictmake.json` beside
 | `perms.py` | the 40,320 orders of `itertools.permutations(range(8))`, each tested |
 | `tuple_sort.py` | 100,000 points sorted by `key=lambda p: (p[1], -p[0])` |
 | `pairs.py` | 300,000 tuples made in a comprehension, then `sum(a * b for a, b in pairs)` |
+
+## Letters and whole-number keys
+
+Two programs (docs/DESIGN_V114.md), with their times in `dictmake.json`:
+
+| Program | What it does |
+| :--- | :--- |
+| `letters.py` | the letters of a 880,000-character text counted with `ch.isalpha()` and `cnt.get(ch, 0) + 1` |
+| `int_keys.py` | a `defaultdict(list)` of 1,000 whole-number keys, then a memo read with `k in memo` |

@@ -1411,9 +1411,14 @@ impl<'a> Cg<'a> {
             }
             Op::SdPush { x, .. } => {
                 let g = &self.vc.groups[x as usize];
-                place(hit, g.root);
-                for at in g.base..g.base + 4 {
-                    put(hit, at as usize);
+                if g.test == crate::vm::TEST_NONE {
+                    place(hit, g.root);
+                    for at in g.base..g.base + 4 {
+                        put(hit, at as usize);
+                    }
+                } else {
+                    read(hit, g.root);
+                    put(hit, g.base as usize);
                 }
                 put(hit, g.dst as usize);
             }

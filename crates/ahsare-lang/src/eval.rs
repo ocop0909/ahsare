@@ -180,29 +180,45 @@ pub(crate) fn walk_place<'v>(
                     curr = &mut items.values_mut()[pos];
                 }
                 Value::Map(map) => {
-                    let key = extract_map_key_str(idx_val)?;
-                    let key: &str = &key;
-                    if is_last && insert_last_map_key {
-                        let map = crate::value::to_change(map);
-                        // An existing key keeps its allocation; only a new key is copied.
-                        if !map.contains_key(key) {
-                            map.insert(key.to_string(), Value::Unit);
+                    // A whole number key is written on the stack, and the key is searched
+                    // for once.
+                    let (int_key, text_key);
+                    let key: &str = match idx_val {
+                        Value::Int(n) => {
+                            int_key = crate::map_keys::IntKey::new(*n);
+                            int_key.as_str()
                         }
-                        curr = map.get_mut(key).expect("key was just ensured");
-                    } else {
-                        if !map.contains_key(key) {
+                        other => {
+                            text_key = extract_map_key_str(other)?;
+                            &text_key
+                        }
+                    };
+                    let found = map.position(key);
+                    let map = match found {
+                        Some(_) => crate::value::to_change(map),
+                        None if is_last && insert_last_map_key => {
+                            let map = crate::value::to_change(map);
+                            // Only a new key is copied.
+                            map.insert(key.to_string(), Value::Unit);
+                            map
+                        }
+                        None => {
                             let Some(made) = map.made() else {
                                 return Err(LangError::RuntimeError(format!(
                                     "Key {} not found in map",
                                     crate::map_keys::shown(key)
                                 )));
                             };
-                            crate::value::to_change(map).insert(key.to_string(), made);
+                            let map = crate::value::to_change(map);
+                            map.insert(key.to_string(), made);
+                            map
                         }
-                        curr = crate::value::to_change(map)
-                            .get_mut(key)
-                            .expect("key was just checked");
-                    }
+                    };
+                    let at = match found {
+                        Some(at) => at,
+                        None => map.position(key).expect("key was just put in"),
+                    };
+                    curr = map.value_at_mut(at).expect("a position the map gave");
                 }
                 Value::Secret(_) => {
                     return Err(LangError::SecretLeak(
