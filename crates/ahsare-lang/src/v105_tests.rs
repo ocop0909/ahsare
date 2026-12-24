@@ -75,3 +75,35 @@ fn text_methods_answer_and_refuse_as_python() {
         assert_same_run(&python(TEXTS));
     }
 }
+
+/// The section "A later step": a hole of an f-string is written as Python writes its value,
+/// with no text made for it on the way, in loops with machine code too.
+const HOLES: &str = "class P:\n    def __str__(self):\n        return 'pp'\n    def __repr__(self):\n        return 'rp'\nxs = [1, 2.5, 's', None, True, [1, 'x'], {'k': (2.5,)}, P(), 1e20, -0.0]\nfor x in xs:\n    print(f\"<{x}|{x!r}>\")\nout = []\nfor i in range(3000):\n    out.append(f\"{i % 7}-{i * 0.5}-{i % 2 == 0}-{xs[i % 3]}\")\nprint(out[2999], len(out))\nfor t in ['inf', '-Infinity', ' nan ', '1e400']:\n    print(float(t))\n";
+
+#[test]
+fn holes_are_written_as_python_writes_them() {
+    let out = crate::run_source(&python(HOLES)).stdout;
+    assert_eq!(
+        out,
+        [
+            "<1|1>",
+            "<2.5|2.5>",
+            "<s|'s'>",
+            "<None|None>",
+            "<True|True>",
+            "<[1, 'x']|[1, 'x']>",
+            "<{'k': (2.5,)}|{'k': (2.5,)}>",
+            "<pp|rp>",
+            "<1e+20|1e+20>",
+            "<-0.0|-0.0>",
+            "3-1499.5-False-s 3000",
+            "inf",
+            "-inf",
+            "nan",
+            "inf",
+        ]
+    );
+    if native_toolchain_ready() {
+        assert_same_run(&python(HOLES));
+    }
+}

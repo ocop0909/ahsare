@@ -358,6 +358,9 @@ pub(crate) enum Op {
         t: u32,
         src: Src,
         lit: u32,
+        /// The hole was `__py_str(src)`: the value is written as Python writes it, with no
+        /// text made for it on the way.
+        py: bool,
     },
     /// Calls the built-in `bcalls[x]` names; its arguments stand at `base..`.
     CallB {
@@ -1648,9 +1651,25 @@ impl<'c> Builder<'c> {
                 });
                 while let Some(part) = parts.next() {
                     if let IPart::Ex(inner) = part {
+                        // A hole of a program read by Python's rules is `__py_str(x)`.
+                        let (inner, py) = match inner {
+                            Ex::CallAny(c)
+                                if c.f.is_none()
+                                    && c.args.len() == 1
+                                    && &*c.name == crate::pyrt::STR_FN =>
+                            {
+                                (&c.args[0], true)
+                            }
+                            other => (other, false),
+                        };
                         let src = self.last(inner, n1);
                         let tail = lit(self, &mut parts);
-                        self.emit(Op::StrAdd { t, src, lit: tail });
+                        self.emit(Op::StrAdd {
+                            t,
+                            src,
+                            lit: tail,
+                            py,
+                        });
                         // The hole's own temporaries are free again.
                         self.top = t + 1;
                     }
@@ -2712,6 +2731,17 @@ fn peek<'v>(
     }
 }
 
+/// `val` as `__py_str` writes it: Python's text of it, a secret refused as there.
+#[inline(never)]
+fn python_shown(val: &Value) -> Result<String, LangError> {
+    if val.contains_secret() {
+        val.to_observable_string(crate::pyrt::STR_FN)?;
+    }
+    let mut out = String::new();
+    crate::pyrt::python_text(val, false, &mut out);
+    Ok(out)
+}
+
 /// Adds what `src` holds to the text in `slots[t]` in place, when that is a text and `src`
 /// holds a whole number or another text; `false` (nothing done) otherwise.
 #[inline]
@@ -3239,10 +3269,14 @@ impl AhsareInterpreter {
                     out.push_str(&root.lits[lit as usize]);
                 }
             }
-            Op::StrAdd { t, src, lit } if K == FK_STRADD => {
+            Op::StrAdd { t, src, lit, py } if K == FK_STRADD => {
                 if !str_add_in_place(&self.script, slots, consts, t as usize, src) {
                     // Any other value as `vm.rs` shows it (a Bool, a number with a point).
                     let shown = match peek(&self.script, slots, consts, src) {
+                        Some(val) if py => match python_shown(val) {
+                            Ok(shown) => shown,
+                            Err(_) => return FAST_SLOW,
+                        },
                         Some(val) => match val.to_observable_string("string interpolation") {
                             Ok(shown) => shown,
                             Err(_) => return FAST_SLOW,
@@ -4147,7 +4181,7 @@ impl AhsareInterpreter {
                             out.push_str(&vc.lits[lit as usize]);
                         }
                     }
-                    Op::StrAdd { t, src, lit } => {
+                    Op::StrAdd { t, src, lit, py } => {
                         // A whole number or a text joins the text where it lies: moving a
                         // text kept inside its value right after its bytes were written makes
                         // the processor wait for the writes.
@@ -4166,8 +4200,13 @@ impl AhsareInterpreter {
                         match peek(&self.script, slots, consts, src) {
                             Some(Value::Int(n)) => out.push_int(*n),
                             Some(Value::Str(text)) => out.push_str(text),
+                            Some(val) if py => out.push_str(&tri!(python_shown(val))),
                             Some(val) => out
                                 .push_str(&tri!(val.to_observable_string("string interpolation"))),
+                            None if py => {
+                                let val = tri!(self.take(slots, consts, src));
+                                out.push_str(&tri!(python_shown(&val)));
+                            }
                             None => {
                                 let val = tri!(self.take(slots, consts, src));
                                 out.push_str(&tri!(

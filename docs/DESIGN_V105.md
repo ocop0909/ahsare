@@ -46,3 +46,17 @@ A second sweep, 28,000 random calls of text methods (`split`, `rsplit`, `partiti
 
 - `format(float("inf"), "x")` still writes `inf` where Python refuses the kind.
 - `f % 2.5` with `f` a text held by a name the reader cannot tell is a text (a function's parameter, say) and a written-out number on the right is still taken as a remainder.
+
+## A later step: f-string holes written in place
+
+Not released yet: in `main` after 0.4.0-alpha.13.
+
+> **Türkçe özet:** `.py` dosyasında `f"{x}"` deliği artık ara bir metin yapılmadan, Python'un yazışıyla doğrudan metne ekleniyor. 200.000 satırlık bir f-string listesi 77 → 67 ms (Python 66), günlük ayrıştırıcı 202 → 187 ms (Python 196). Derlenmiş programlarda `float("inf")`, `float("nan")` ve `float("1e400")` artık Python'daki gibi okunuyor.
+
+In a program read by Python's rules every hole of an f-string is `__py_str(x)`: the interpreter made a text for `x`, then copied it into the f-string's text. `StrAdd` now has a flag `py`, set when the hole is that call: the value goes straight into the text, a whole number or a text in place, anything else as `python_text` writes it, a secret refused as `__py_str` refuses it. `f"{n:02d}"` (`__py_str(format(n, "02d"))`) loses the second call too.
+
+A program that builds 200,000 lines with four holes each, median of 5, ms: 77 → 67 (Python 3.13: 66). The log parser of `bench/pyspeed/logre.py`: 202 → 187 (Python 196), the last program of `bench/pyspeed` that was not ahead of Python.
+
+Found on the way: built programs refused `float("inf")`, `float("-Infinity")`, `float("nan")` and `float("1e400")`, which Python reads (`ahs_endless_word` in aot_runtime.c, under Python's rules only).
+
+Checked: 120 random files of about 60 f-strings each (numbers, Bools, `None`, texts, lists, maps, sets, a class with `__str__` and `__repr__`, `!r`): the same as Python and as before, interpreted, with machine code at every pass (`AHSARE_JIT_AT=1`), and built (40 files; tuples, which this note's Limits list, and numbers past 64 bits, which built programs refuse, left out).
