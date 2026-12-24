@@ -2883,6 +2883,7 @@ pub(crate) fn finish(
     classes: Vec<ClassDecl>,
     python: bool,
     kinds: bool,
+    global_names: &[String],
 ) -> Result<(), LangError> {
     let lifts = !nested.is_empty() || !classes.is_empty();
     if python {
@@ -3060,7 +3061,7 @@ pub(crate) fn finish(
             .collect();
         habit_lift::fast_loops(program, &python);
         if lifts || py_file || !python.is_empty() {
-            habit_lift::keep_block_names(program, &python, true);
+            habit_lift::keep_block_names(program, &python, true, global_names);
         }
     }
     // A line that only calls a function declared with `def`, or one of the helpers of this

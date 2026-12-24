@@ -65,8 +65,8 @@
     },
     "int_keys": {
       "before": 113.6,
-      "after": 88.4,
-      "python": 82.4
+      "after": 53.5,
+      "python": 79.9
     },
     "combs": {
       "before": 21.0,
@@ -92,6 +92,11 @@
       "before": 58.9,
       "after": 42.5,
       "python": 32.8
+    },
+    "append_by_number": {
+      "before": 55.3,
+      "after": 26.1,
+      "python": 42.1
     }
   }
 }

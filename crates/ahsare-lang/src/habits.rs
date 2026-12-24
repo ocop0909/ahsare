@@ -278,6 +278,28 @@ pub(crate) fn join_triple_quotes(src: &str) -> Option<String> {
 }
 
 /// The lines of the program as written on which a function is declared with `def`.
+/// The names Python's `global` lines ask for, in a program that has no name `global` of its
+/// own. [`normalize_with`] takes those lines out (a function then sets the script's name).
+pub(crate) fn global_names(tokens: &[Token]) -> Vec<String> {
+    if !tokens.iter().any(|t| is_word(Some(t), "global")) || bound_names(tokens).contains("global")
+    {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if is_word(Some(t), "global") && starts_line(tokens, i) {
+            for k in i + 1..line_end(tokens, i) {
+                if let Some(name) = ident(tokens.get(k)) {
+                    if !out.iter().any(|n| n == name) {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn def_lines(tokens: &[Token]) -> Vec<usize> {
     let mut lines = Vec::new();
     for (i, t) in tokens.iter().enumerate() {

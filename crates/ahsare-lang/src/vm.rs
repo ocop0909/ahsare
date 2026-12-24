@@ -4323,8 +4323,16 @@ impl AhsareInterpreter {
                     return FAST_SLOW;
                 }
                 let found = {
-                    let Value::Str(k) = held(slots, consts, key) else {
-                        return FAST_SLOW;
+                    // A whole-number key is searched for as the text the map keeps it under,
+                    // written on the stack.
+                    let int_key;
+                    let k: &str = match held(slots, consts, key) {
+                        Value::Str(k) if !k.starts_with(crate::map_keys::MARK) => k.as_str(),
+                        Value::Int(n) => {
+                            int_key = crate::map_keys::IntKey::new(*n);
+                            int_key.as_str()
+                        }
+                        _ => return FAST_SLOW,
                     };
                     let target = if at.kind() == GLOBAL {
                         self.script.get(at.at()).and_then(Option::as_ref)
@@ -5986,12 +5994,22 @@ impl AhsareInterpreter {
                         } else {
                             slots.get_mut(root.at())
                         };
-                        // A list kept in a map under a text key: added to where it is.
-                        let held = match (target, &key) {
-                            (Some(Value::Map(map)), Value::Str(k))
-                                if !k.starts_with(crate::map_keys::MARK) =>
-                            {
-                                match crate::value::to_change(map).get_mut(k.as_str()) {
+                        // A list kept in a map under a text or whole-number key: added to
+                        // where it is.
+                        let int_key;
+                        let k = match &key {
+                            Value::Str(k) if !k.starts_with(crate::map_keys::MARK) => {
+                                Some(k.as_str())
+                            }
+                            Value::Int(n) => {
+                                int_key = crate::map_keys::IntKey::new(*n);
+                                Some(int_key.as_str())
+                            }
+                            _ => None,
+                        };
+                        let held = match (target, k) {
+                            (Some(Value::Map(map)), Some(k)) => {
+                                match crate::value::to_change(map).get_mut(k) {
                                     Some(Value::List(items))
                                         if items.len() < stdlib::MAX_BUILT_LEN =>
                                     {

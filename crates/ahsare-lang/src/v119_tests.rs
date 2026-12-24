@@ -1,7 +1,8 @@
 //! Tests for docs/DESIGN_V119.md: `a & b`, `a | b`, `a - b` and `set(items)` walk the
 //! members with the hashes they already have and fill the result's table once; members and
 //! the order Python walks them in stay what they were. `xs.clear()` of a name empties the
-//! list, map or set in place.
+//! list, map or set in place. `m[k].append(v)` with a whole-number key adds where the list
+//! is. A name a `global` line gives the script is the script's wherever the script sets it.
 
 use std::path::Path;
 
@@ -143,4 +144,61 @@ memo.clear()
 print(m, s, xs, w, len(memo), ways(10))
 "#;
     crate::aot_dyn_tests::assert_same_run(&source_for_path(Path::new("t.py"), src.to_string()));
+}
+
+#[test]
+fn append_to_a_list_under_a_whole_number_key() {
+    let out = py(r#"from collections import defaultdict
+d = defaultdict(list)
+for i in range(3000):
+    d[i % 10].append(i)
+m = {k: [] for k in range(-3, 3)}
+for i in range(60):
+    m[i % 6 - 3].append(i)
+print(len(d), d[7][:3], sum(len(v) for v in d.values()), m[-3][:3], m[2][-1])
+"#);
+    assert_eq!(out, ["10 [7, 17, 27] 3000 [0, 6, 12] 59"]);
+}
+
+#[test]
+fn a_global_line_gives_the_script_its_name_wherever_the_script_sets_it() {
+    // Set after other lines of the script.
+    let out = py(r#"x = 5
+calls = 0
+best = None
+def track(v):
+    global calls, best
+    calls += 1
+    if best is None or v > best:
+        best = v
+for v in [4, 9, 2, 9]:
+    track(v)
+print(calls, best)
+"#);
+    assert_eq!(out, ["4 9"]);
+    // Set inside a block of the script.
+    let out = py(r#"data = [3, 1, 2]
+if len(data) > 0:
+    total = 0
+def add(v):
+    global total
+    total = total + v
+for d in data:
+    add(d)
+print(total)
+"#);
+    assert_eq!(out, ["6"]);
+    // Set only by functions.
+    let out = py(r#"items = []
+def setup():
+    global count
+    count = 10
+setup()
+def bump():
+    global count
+    count += 1
+bump()
+print(count)
+"#);
+    assert_eq!(out, ["11"]);
 }

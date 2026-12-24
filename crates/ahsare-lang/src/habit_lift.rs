@@ -2153,11 +2153,44 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
 /// unknown symbol; here the function sets the name to `()` at its start, and a loop whose
 /// variable is read after the loop hands it on through a plain name. Only the functions in
 /// `python` (and the script, with `script` set) are read this way. A name a `global` line
-/// gives the script is left alone: a function sets the script's.
-pub(crate) fn keep_block_names(program: &mut Program, python: &HashSet<&str>, script: bool) {
+/// gives the script (`global_names`) is left alone: a function sets the script's. One the
+/// script never sets itself starts as `()`.
+pub(crate) fn keep_block_names(
+    program: &mut Program,
+    python: &HashSet<&str>,
+    script: bool,
+    global_names: &[String],
+) {
     let mut script_names: BTreeSet<String> = BTreeSet::new();
     assigned(&program.top_stmts, &mut script_names);
-    let script_vars: BTreeSet<String> = program.globals.iter().map(|g| g.name.clone()).collect();
+    // The names the script sets on its own lines, not inside a block.
+    let set_at_top: BTreeSet<&str> = program
+        .top_stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Let { name, .. } | Stmt::Assign { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    for name in global_names {
+        // Set only inside a block (`if ...: total = 0`) or only by functions: the script's
+        // name from the start, which those lines then set.
+        if !set_at_top.contains(name.as_str()) && !program.globals.iter().any(|g| g.name == *name) {
+            program.globals.push(GlobalVarDecl {
+                name: name.clone(),
+                is_sync: false,
+                ty: None,
+                init: Expr::UnitLit(0),
+                line: 0,
+            });
+        }
+    }
+    let script_vars: BTreeSet<String> = program
+        .globals
+        .iter()
+        .map(|g| g.name.clone())
+        .chain(global_names.iter().cloned())
+        .collect();
     for f in &mut program.functions {
         let ours = python.contains(f.name.as_str())
             || f.name.starts_with("__py_c_")
