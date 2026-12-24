@@ -521,3 +521,18 @@ fn comprehension_pushes_and_pairs_in_machine_code() {
         "Integer overflow",
     );
 }
+
+/// docs/DESIGN_V124.md: a comprehension over a list of numbers steps in machine code, and
+/// the keys and elements of `sorted`/`max`/`min` by a key go onto their lists there.
+#[test]
+fn comprehensions_over_lists_and_keys_in_machine_code() {
+    prints(
+        &py("data = [(i * 7919) % 1003 for i in range(30000)]\ntop = sorted(data, key=lambda x: -x)[:3]\nsq = [x * x for x in data if x % 2]\nbest = max(data, key=lambda x: x % 100)\nlow = min(data, key=lambda x: (x % 10, -x))\nrows = sorted([[i % 10, i // 10] for i in range(20000)], key=lambda p: (p[1], -p[0]))\nprint(top, len(sq), sum(sq), best, low, rows[0], rows[-1])\n"),
+        &["[1002, 1002, 1002] 14984 5015370928 699 1000 [9, 0] [0, 1999]"],
+    );
+    // A list whose items change kind in the middle of a comprehension's passes.
+    prints(
+        &py("xs = list(range(20000))\nxs.append('a')\nn = 0\ntry:\n    ys = [x + 1 for x in xs]\nexcept TypeError:\n    n = 1\nzs = [str(x) for x in xs]\nprint(n, len(zs), zs[-1])\n"),
+        &["1 20001 a"],
+    );
+}
