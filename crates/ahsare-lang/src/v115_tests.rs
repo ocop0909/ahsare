@@ -95,14 +95,17 @@ const DOES: &str = "model Shop(items, n):
     add(x) =
         items.push(x)
         n += 1
-    take() =
+    drop() =
         n -= 1
         items.pop()
+    last() =
+        k = len(items) - 1
+        items[k]
 s = Shop([], 0)
 s.add(4)
 s.add(5)
-x = s.take()
-print(s.items, s.n, x)
+s.drop()
+print(s.items, s.n, s.last())
 pts = {}
 add(t, f, a) =
     pts[t] = (pts[t] else 0) + (3 if f > a else 0)
@@ -113,7 +116,7 @@ print(pts)
 
 #[test]
 fn a_block_after_the_equals_sign_may_be_there_for_what_it_does() {
-    assert_eq!(lines(DOES), ["[4] 1 5", "{\"x\": 6}"]);
+    assert_eq!(lines(DOES), ["[4] 1 4", "{\"x\": 6}"]);
 }
 
 const PLAIN: &str = "model E(name, hours)
@@ -159,6 +162,15 @@ ys = [
 print(ys) // done
 "#;
     assert_eq!(lines(src), ["[\"1\", \"22\"] xb 2", "4", "[1, 2]"]);
+}
+
+#[test]
+fn a_method_that_gives_a_value_does_not_lose_a_change() {
+    let run = crate::run_source(
+        "model S(items, n):\n    take() =\n        n -= 1\n        items.pop()\ns = S([1], 1)\nprint(s.take())\n",
+    );
+    let e = format!("{:?}", run.error);
+    assert!(e.contains("sets `n` and gives a value"), "{e}");
 }
 
 #[test]

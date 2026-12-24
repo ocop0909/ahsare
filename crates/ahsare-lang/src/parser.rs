@@ -139,6 +139,54 @@ fn say_it_in(comp: &mut Expr, name: &str) {
     say_it_by_name(iter, name);
 }
 
+/// A method that gives a value works on a copy of its record, so a field it sets would be
+/// lost: that is an error and not a silent loss.
+#[inline(never)]
+fn keeps_its_record(
+    decl: &FnDecl,
+    fields: &[ModelFieldDecl],
+    model: &str,
+) -> Result<(), LangError> {
+    let own = |n: &str| fields.iter().any(|f| f.name == n) && decl.params.iter().all(|p| p.name != n);
+    let mut open: Vec<&Stmt> = decl.body.iter().collect();
+    while let Some(s) = open.pop() {
+        let set = match s {
+            Stmt::Assign { name, .. } | Stmt::CompoundAssign { name, .. } if own(name) => name,
+            Stmt::FieldAssign {
+                target: Expr::Var(on, _),
+                field,
+                ..
+            } if on == "self" => field,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                open.extend(then_body.iter().chain(else_body));
+                continue;
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                open.extend(body);
+                continue;
+            }
+            Stmt::Try { body, handler, .. } => {
+                open.extend(body.iter().chain(handler));
+                continue;
+            }
+            _ => continue,
+        };
+        return Err(LangError::ParseError {
+            line: s.line(),
+            msg: format!(
+                "Method `{}` of `{model}` sets `{set}` and gives a value: change the record in a \
+                 method without a value, and give the value in another",
+                decl.name
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// How the two errors about a case list start: that block was meant as one.
 const CASES_END: &str = "A case list must end with";
 const CASES_IF: &str = "Only the last line of a case list";
@@ -939,6 +987,9 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
             if matches!(self.peek_kind(), TokenKind::Kw(Keyword::Fn)) || self.looks_like_fn_head() {
                 let decl = self.parse_fn_decl()?;
+                if self.last_fn_value {
+                    keeps_its_record(&decl, &fields, &name)?;
+                }
                 self.methods.push(MethodDecl {
                     model: name.clone(),
                     decl,
@@ -1312,12 +1363,15 @@ impl<'a> Parser<'a> {
             self.advance();
             let value_line = self.line();
             let (mut body, value) = self.parse_fn_value()?;
-            // A method with statements may change its record, as one written with `:`.
-            self.last_fn_value = body.is_empty();
-            body.push(Stmt::Return {
-                value: Some(value),
-                line: value_line,
-            });
+            if !body.is_empty() && matches!(value, Expr::UnitLit(_)) {
+                // Without a value a method may change its record, as one written with `:`.
+                self.last_fn_value = false;
+            } else {
+                body.push(Stmt::Return {
+                    value: Some(value),
+                    line: value_line,
+                });
+            }
             body
         } else {
             self.expect_kind(&TokenKind::Colon, ":")?;
@@ -3603,7 +3657,7 @@ impl<'a> Parser<'a> {
         for i in 0..64 {
             // `for (xs where it in ys):` starts with a value.
             if !self.python
-                && matches!(self.peek_n(i), TokenKind::Ident(_))
+                && matches!(self.peek_n(i), TokenKind::Ident(s) if s != "in")
                 && matches!(self.peek_n(i + 1), TokenKind::Ident(s) if s != "in")
             {
                 return false;
