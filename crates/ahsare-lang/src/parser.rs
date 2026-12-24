@@ -89,11 +89,12 @@ fn say_it_by_name(iter: &mut Expr, name: &str) {
     let mut at = iter;
     loop {
         // `by` is a call that takes `[[key, it] for it in list]`.
+        let sorts = matches!(&*at, Expr::Call { name: f, args, .. }
+            if f == stdlib::BY_FN && args.len() == 1);
         let comp = match at {
-            Expr::Call { name: f, args, .. } if f == stdlib::BY_FN && args.len() == 1 => {
-                &mut args[0]
-            }
-            other => other,
+            Expr::Call { args, .. } if sorts => &mut args[0],
+            Expr::ListComp { .. } => at,
+            _ => return,
         };
         let Expr::ListComp {
             item,
@@ -130,7 +131,7 @@ fn say_it_by_name(iter: &mut Expr, name: &str) {
                 }
             });
         }
-        at = iter;
+        at = &mut **iter;
     }
 }
 

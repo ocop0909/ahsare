@@ -2927,7 +2927,10 @@ fn plain_spellings(program: &mut Program) {
                 // As many as the record has fields, or the error of a wrong shape.
                 let row = call(
                     crate::stdlib::UNPACK_FN,
-                    vec![Expr::Var(row.clone(), *line), Expr::IntLit(*n as i64, *line)],
+                    vec![
+                        Expr::Var(row.clone(), *line),
+                        Expr::IntLit(*n as i64, *line),
+                    ],
                     *line,
                 );
                 let part = |k: usize| Expr::Index {
