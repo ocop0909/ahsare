@@ -48,7 +48,7 @@ otherwise an error names it.
 
   ahsare look [files, folders]  first of all: what tables, JSON, logs and folders hold, every
                                 row read, the odd rows named; short files whole
-                                (`ahsare look src/ parse "how a name is found"`: code by name and
+                                (`ahsare look src/ parse 'how a name is found'`: code by name and
                                 by words, whole functions instead of whole files)
   ahsare edit < changes         change many files in one call; say only what is new (`ahsare
                                 edit` alone tells how)
