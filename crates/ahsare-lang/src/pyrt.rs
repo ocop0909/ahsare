@@ -485,11 +485,11 @@ pub(crate) fn call_with_arity(
                     m.keys().for_each(|k| set.put(k, Value::Bool(true)));
                 }
                 other => {
-                    for v in crate::stdlib::iteration_items(other.clone())? {
-                        let key = crate::map_keys::key_of(&v)?;
-                        if !set.contains_key(&key) {
-                            set.insert(key.as_ref(), Value::Bool(true));
-                        }
+                    // Each key searched for once; one already there keeps its place.
+                    let items = crate::stdlib::iteration_items(other.clone())?;
+                    set.reserve_empty(items.len());
+                    for v in items {
+                        set.put(&crate::map_keys::key_text(&v)?, Value::Bool(true));
                     }
                 }
             }
@@ -1402,6 +1402,13 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
             if sign == "&" {
                 // The smaller one is walked, and asked of the other.
                 let (few, many) = if x.len() < y.len() { (x, y) } else { (y, x) };
+                if let Some(keys) = few.keys_hashed() {
+                    // Each member once, with the hash it already has.
+                    for (k, h) in keys.filter(|&(k, h)| many.contains_hashed(k, h)) {
+                        out.push_absent(k, h, on());
+                    }
+                    return Ok(Value::Map(std::sync::Arc::new(out)));
+                }
                 for k in few.keys().filter(|k| many.contains_key(k)) {
                     out.put(k, on());
                 }
@@ -1411,6 +1418,17 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 // A copy of `y`, from which each member of `x` is taken, or to which it is
                 // added.
                 out.room_for(y);
+                if let (Some(ys), Some(xs)) = (y.keys_hashed(), x.keys_hashed()) {
+                    // The same steps with the hashes the members already have.
+                    out.reserve_empty(x.len() + y.len());
+                    ys.for_each(|(k, h)| out.push_absent(k, h, on()));
+                    for (k, h) in xs {
+                        if out.remove_hashed(k, h).is_none() {
+                            out.push_absent(k, h, on());
+                        }
+                    }
+                    return Ok(Value::Map(std::sync::Arc::new(out)));
+                }
                 y.keys().for_each(|k| out.put(k, on()));
                 for k in x.keys() {
                     if out.remove(k).is_none() {
@@ -1419,11 +1437,24 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 }
                 return Ok(Value::Map(std::sync::Arc::new(out)));
             }
+            out.reserve_empty(x.len() + y.len());
             out.room_for(x);
-            x.keys().for_each(|k| out.put(k, on()));
+            match x.keys_hashed() {
+                Some(keys) => keys.for_each(|(k, h)| out.push_absent(k, h, on())),
+                None => x.keys().for_each(|k| out.put(k, on())),
+            }
             out.room_for(y);
-            for k in y.keys().filter(|k| !x.contains_key(k)) {
-                out.put(k, on());
+            match y.keys_hashed() {
+                Some(keys) => {
+                    for (k, h) in keys.filter(|&(k, h)| !x.contains_hashed(k, h)) {
+                        out.push_absent(k, h, on());
+                    }
+                }
+                None => {
+                    for k in y.keys().filter(|k| !x.contains_key(k)) {
+                        out.put(k, on());
+                    }
+                }
             }
             Ok(Value::Map(std::sync::Arc::new(out)))
         }
@@ -1450,6 +1481,13 @@ pub(crate) fn set_difference(a: &crate::Dict, b: &crate::Dict) -> Value {
     // Few to take out: CPython copies the set and removes them.
     if a.len() / 4 > b.len() {
         out.room_for(a);
+    }
+    if let Some(keys) = a.keys_hashed() {
+        out.reserve_empty(a.len());
+        for (k, h) in keys.filter(|&(k, h)| !b.contains_hashed(k, h)) {
+            out.push_absent(k, h, Value::Bool(true));
+        }
+        return Value::Map(std::sync::Arc::new(out));
     }
     for k in a.keys().filter(|k| !b.contains_key(k)) {
         out.put(k, Value::Bool(true));

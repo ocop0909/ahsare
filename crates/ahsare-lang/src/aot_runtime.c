@@ -11576,6 +11576,40 @@ AHS_FN AV ahs_mm_sort(AV *slot) {
     return ahs_unit();
 }
 
+/* Python's `xs.clear()` of a list, map or set held by a name (stdlib.rs, `CLEAR`): every
+   item taken out in place; a map keeps its kind and starts again as a new one would. */
+AHS_FN AV ahs_mm_clear(AV *slot) {
+    size_t i;
+    if (slot->tag == AT_MAP) {
+        AMap *m;
+        ahs_own(slot);
+        m = slot->u.m;
+        for (i = 0; i < m->len; i++) {
+            ahs_release(m->keys[i]);
+            ahs_release(m->vals[i]);
+        }
+        m->len = 0;
+        free(m->idx);
+        m->idx = NULL;
+        m->idx_cap = 0;
+        m->sorted = 1;
+        m->settled = 0;
+        m->room = 8;
+        m->gone = 0;
+        return ahs_unit();
+    }
+    if (slot->tag == AT_LIST) {
+        AList *l;
+        if (slot->u.l->tuple) ahs_fail("AttributeError: 'tuple' object has no attribute 'clear'");
+        l = ahs_mut_list(slot, "clear");
+        for (i = 0; i < l->len; i++) ahs_release(l->items[i]);
+        l->len = 0;
+        return ahs_unit();
+    }
+    ahs_fail("`clear` needs a list, a set or a map, found %s", ahs_type_name(*slot));
+    return ahs_unit();
+}
+
 AHS_FN AV ahs_mm_reverse(AV *slot) {
     AList *l = ahs_mut_list(slot, "reverse");
     size_t i = 0, j = l->len;

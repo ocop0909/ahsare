@@ -125,6 +125,32 @@ fn same_key(a: &str, b: &str) -> bool {
     }
 }
 
+/// `a < b` for two keys: two keys of one length up to 32 bytes (a whole number's key among
+/// them) compared 8 bytes at a time, as numbers read most significant byte first.
+#[inline]
+fn key_before(a: &str, b: &str) -> bool {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let n = x.len();
+    if n != y.len() || !(8..=32).contains(&n) {
+        return a < b;
+    }
+    let word = |s: &[u8], at: usize| u64::from_be_bytes(s[at..at + 8].try_into().unwrap_or([0; 8]));
+    let mut at = 0;
+    while at + 8 <= n {
+        let (p, q) = (word(x, at), word(y, at));
+        if p != q {
+            return p < q;
+        }
+        at += 8;
+    }
+    if at < n {
+        // The last bytes, read with the ones before them (already equal).
+        let (p, q) = (word(x, n - 8), word(y, n - 8));
+        return p < q;
+    }
+    false
+}
+
 /// The hash of a key: 8 bytes at a time, folded multiplications.
 #[inline]
 fn hash_of(key: &str) -> u64 {
@@ -193,6 +219,17 @@ impl Dict {
 
     /// Before the members of the set `other` are added to this one: CPython makes room for
     /// all of them at once.
+    /// Room for `n` entries in a map that has none yet: its lists and its hash table are
+    /// made once at that size, and not grown and filled again on the way.
+    pub(crate) fn reserve_empty(&mut self, n: usize) {
+        if !self.entries.is_empty() || n <= SCAN {
+            return;
+        }
+        self.entries.reserve(n);
+        self.hashes.reserve(n);
+        self.index = vec![0u32; (n * 2).next_power_of_two().max(32)];
+    }
+
     pub(crate) fn room_for(&mut self, other: &Dict) {
         let size = if self.is_empty() {
             8
@@ -209,6 +246,14 @@ impl Dict {
 
     pub(crate) fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// Takes every entry out, as Python's `clear()`: the map keeps its kind and the value a
+    /// `defaultdict` gives, and starts again as a new one would.
+    pub(crate) fn clear(&mut self) {
+        let mut fresh = Dict::of_kind(self.kind);
+        fresh.default = self.default.take();
+        *self = fresh;
     }
 
     pub(crate) fn set_default(&mut self, value: Value) {
@@ -275,7 +320,10 @@ impl Dict {
     #[inline]
     fn find(&self, key: &str) -> Option<usize> {
         if self.index.is_empty() {
-            return self.entries.iter().position(|(k, _)| same_key(k.as_str(), key));
+            return self
+                .entries
+                .iter()
+                .position(|(k, _)| same_key(k.as_str(), key));
         }
         self.find_hashed(key, hash_of(key))
     }
@@ -365,10 +413,19 @@ impl Dict {
     /// Puts `value` at `key`; the value that was there, if any.
     pub fn insert(&mut self, key: impl Into<Text>, value: Value) -> Option<Value> {
         let key = key.into();
-        if let Some(at) = self.find(&key) {
+        if self.index.is_empty() {
+            if let Some(at) = self.find(&key) {
+                return Some(std::mem::replace(&mut self.entries[at].1, value));
+            }
+            self.push_new(key, value);
+            return None;
+        }
+        // The hash is worked out once, for the search and for a new entry.
+        let h = hash_of(&key);
+        if let Some(at) = self.find_hashed(&key, h) {
             return Some(std::mem::replace(&mut self.entries[at].1, value));
         }
-        self.push_new(key, value);
+        self.push_new_hashed(key, value, Some(h));
         None
     }
 
@@ -401,12 +458,15 @@ impl Dict {
     fn push_new_hashed(&mut self, key: Text, value: Value, known: Option<u64>) {
         if self.sorted {
             if let Some((last, _)) = self.entries.last() {
-                if last.as_str() >= key.as_str() {
+                if !key_before(last.as_str(), key.as_str()) {
                     self.sorted = false;
                 }
             }
         }
-        self.order.take();
+        // The walks made since the last change are let go; most maps that grow have none.
+        if self.order.get().is_some() {
+            self.order.take();
+        }
         let at = self.entries.len();
         let h = (!self.index.is_empty() || at + 1 > SCAN)
             .then(|| known.unwrap_or_else(|| hash_of(&key)));
@@ -415,8 +475,12 @@ impl Dict {
             self.seqs.push(self.next_seq);
         }
         self.next_seq += 1;
-        self.seq_order.take();
-        self.walk.take();
+        if self.seq_order.get().is_some() {
+            self.seq_order.take();
+        }
+        if self.walk.get().is_some() {
+            self.walk.take();
+        }
         match h {
             None => {}
             // A larger table, from the hashes already worked out.
@@ -445,6 +509,21 @@ impl Dict {
     /// Takes `key` out; its value, if it was there.
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         let at = self.find(key)?;
+        Some(self.remove_at(at))
+    }
+
+    /// [`Dict::remove`] of a key whose hash is `h`.
+    pub(crate) fn remove_hashed(&mut self, key: &str, h: u64) -> Option<Value> {
+        let at = if self.index.is_empty() {
+            self.find(key)?
+        } else {
+            self.find_hashed(key, h)?
+        };
+        Some(self.remove_at(at))
+    }
+
+    /// Takes out entry `at`; its value.
+    fn remove_at(&mut self, at: usize) -> Value {
         self.order.take();
         let last = self.entries.len() - 1;
         self.gone += usize::from(self.is_set());
@@ -462,7 +541,7 @@ impl Dict {
             let (_, value) = self.entries.swap_remove(at);
             self.index = Vec::new();
             self.hashes.clear();
-            return Some(value);
+            return value;
         }
         // Take the slot out of the index (backward-shift deletion keeps every probe chain
         // whole), then point the slot of the entry that moves into `at` at its new place.
@@ -490,7 +569,7 @@ impl Dict {
         }
         self.hashes.swap_remove(at);
         let (_, value) = self.entries.swap_remove(at);
-        Some(value)
+        value
     }
 
     /// The index slot of entry `at`.
@@ -538,6 +617,58 @@ impl Dict {
         }
     }
 
+    /// The entry numbers in the order [`Dict::iter`] walks them; `None` when that is the
+    /// entries' own order.
+    fn walk_ids(&self) -> Option<&[u32]> {
+        if insertion_order() {
+            if self.is_set() {
+                if let Some(order) = self.walk.get_or_init(|| self.set_walk()) {
+                    return Some(order);
+                }
+            }
+            return self.out_of_seq.then(|| self.seq_order());
+        }
+        (!self.sorted).then(|| self.order())
+    }
+
+    /// The keys in order with the hashes already worked out for them, so that another map
+    /// can be asked, or given them, without working them out again; `None` for a small map,
+    /// which keeps no hashes.
+    pub(crate) fn keys_hashed(&self) -> Option<impl Iterator<Item = (&Text, u64)> + '_> {
+        if self.index.is_empty() || self.hashes.len() != self.entries.len() {
+            return None;
+        }
+        let ids = self.walk_ids();
+        Some((0..self.entries.len()).map(move |i| {
+            let at = ids.map_or(i, |o| o[i] as usize);
+            (&self.entries[at].0, self.hashes[at])
+        }))
+    }
+
+    /// The keys as whole numbers, in the order they are kept (not the order a walk gives),
+    /// when every key is one: for an answer the order cannot change, such as the largest
+    /// key, a sum or a sorted list, with no walk made.
+    pub(crate) fn int_keys_kept(&self) -> Option<Vec<i64>> {
+        self.entries
+            .iter()
+            .map(|(k, _)| crate::map_keys::int_key(k))
+            .collect()
+    }
+
+    /// Whether `key`, whose hash is `h`, is there.
+    pub(crate) fn contains_hashed(&self, key: &str, h: u64) -> bool {
+        if self.index.is_empty() {
+            return self.find(key).is_some();
+        }
+        self.find_hashed(key, h).is_some()
+    }
+
+    /// Adds `key`, whose hash is `h` and which is not there: no search is made.
+    pub(crate) fn push_absent(&mut self, key: &Text, h: u64, value: Value) {
+        debug_assert!(self.find(key).is_none());
+        self.push_new_hashed(key.clone(), value, Some(h));
+    }
+
     /// The keys in order.
     pub fn keys(&self) -> impl DoubleEndedIterator<Item = &Text> + ExactSizeIterator + '_ {
         self.iter().map(|(k, _)| k)
@@ -576,15 +707,13 @@ impl Dict {
         };
         let mut hashes: Vec<i64> = Vec::with_capacity(came.len());
         for (k, _) in &self.entries {
-            match crate::map_keys::value_of(k) {
-                // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
-                Value::Int(n) => {
-                    let h = (n.unsigned_abs() % ((1u64 << 61) - 1)) as i64;
-                    let h = if n < 0 { -h } else { h };
-                    hashes.push(if h == -1 { -2 } else { h });
-                }
-                _ => return None,
-            }
+            // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
+            const MODULUS: u64 = (1 << 61) - 1;
+            let n = crate::map_keys::int_of_key(k)?;
+            let a = n.unsigned_abs();
+            let h = if a < MODULUS { a } else { a % MODULUS } as i64;
+            let h = if n < 0 { -h } else { h };
+            hashes.push(if h == -1 { -2 } else { h });
         }
         // After a removal the table is the size it had grown to.
         let start = if self.gone > 0 {
@@ -592,6 +721,36 @@ impl Dict {
         } else {
             self.room.max(8)
         };
+        // The size the table ends at hangs only on how many members came in. When no two
+        // members have the same home place in that last table, each sits at its home however
+        // the tables before it were filled: the walk is the members in the order of their
+        // homes, found without placing them in every table on the way.
+        if self.gone == 0 {
+            let mut size = start;
+            for used in 1..=came.len() {
+                if used * 5 >= (size - 1) * 3 {
+                    let want = if used > 50_000 { used * 2 } else { used * 4 };
+                    size = (want + 1).next_power_of_two().max(8);
+                }
+            }
+            let mask = size - 1;
+            let mut table: Vec<u32> = vec![u32::MAX; size];
+            let mut clash = false;
+            for &e in &came {
+                let home = hashes[e as usize] as u64 as usize & mask;
+                if table[home] != u32::MAX {
+                    clash = true;
+                    break;
+                }
+                table[home] = e;
+            }
+            if !clash {
+                let came: Vec<u32> = table.into_iter().filter(|e| *e != u32::MAX).collect();
+                let same =
+                    !self.out_of_seq && came.iter().enumerate().all(|(at, e)| at as u32 == *e);
+                return (!same).then(|| came.into_boxed_slice());
+            }
+        }
         let mut table: Vec<u32> = vec![u32::MAX; start];
         let place = |table: &mut Vec<u32>, e: u32| {
             let mask = table.len() - 1;
@@ -914,15 +1073,73 @@ mod tests {
 #[cfg(test)]
 mod same_key_tests {
     #[test]
+    fn key_before_is_text_order() {
+        let words = [
+            "abcdefgh",
+            "abcdefgi",
+            "abcdefgg",
+            "\0i8000000000000001",
+            "\0i8000000000000002",
+            "\0i7fffffffffffffff",
+            "\0i8000000000000100",
+            "abcdefghijklmnopq",
+            "abcdefghijklmnopr",
+            "Abcdefghijklmnopq",
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz012344",
+            "a\u{e9}bcdefgh",
+            "a\u{e8}bcdefgh",
+            "short",
+            "shorter",
+            "",
+        ];
+        for a in words {
+            for b in words {
+                assert_eq!(super::key_before(a, b), a < b, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn same_key_is_text_equality() {
         let words = [
-            "", "a", "b", "ab", "ba", "abc", "abd", "xbc", "abcd", "abce", "age", "agf", "name",
-            "nam", "names", "city", "cities", "a\u{e9}", "\u{e9}a", "abcdefg", "abcdefh",
-            "abcdefgh", "abcdefgi", "bbcdefgh", "abcdefghijklmnop", "abcdefghijklmnoq",
-            "bbcdefghijklmnop", "abcdefghXjklmnop", "abcdefghijklmnopq", "abcdefghijklmnopr",
-            "\0i8000000000000001", "\0i8000000000000002", "\0i7000000000000001",
-            "abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz012346",
-            "Xbcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz0123456",
+            "",
+            "a",
+            "b",
+            "ab",
+            "ba",
+            "abc",
+            "abd",
+            "xbc",
+            "abcd",
+            "abce",
+            "age",
+            "agf",
+            "name",
+            "nam",
+            "names",
+            "city",
+            "cities",
+            "a\u{e9}",
+            "\u{e9}a",
+            "abcdefg",
+            "abcdefh",
+            "abcdefgh",
+            "abcdefgi",
+            "bbcdefgh",
+            "abcdefghijklmnop",
+            "abcdefghijklmnoq",
+            "bbcdefghijklmnop",
+            "abcdefghXjklmnop",
+            "abcdefghijklmnopq",
+            "abcdefghijklmnopr",
+            "\0i8000000000000001",
+            "\0i8000000000000002",
+            "\0i7000000000000001",
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz012346",
+            "Xbcdefghijklmnopqrstuvwxyz012345",
+            "abcdefghijklmnopqrstuvwxyz0123456",
             "abcdefghijklmnopqrstuvwxyz0123457",
         ];
         for a in words {

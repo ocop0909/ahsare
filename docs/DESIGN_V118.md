@@ -1,49 +1,72 @@
-# Ahsare 0.4: built loops over a list on every core
+# Ahsare 0.4: functions that hold a value are called straight
 
-> **Türkçe özet:** Derlenen programlarda yalnız `for i in range(..)` değil, `for x in liste:` döngüleri de artık bütün çekirdeklerde.
-> - **Yapılan.** Yetmiş dokuzuncu turdan beri derlenen programlar, bir aralık üzerinde dönen döngüde her turda yapılan ve hiçbir şeyi değiştirmeyen çağrıyı önceden, bütün çekirdeklerde hesaplıyordu. Liste üzerinde dönen döngü (`for t in texts: s = score(t)`) tek çekirdekte kalıyordu. Artık aynı iş liste döngüsünde de yapılıyor; çağrı bir `if` altındaysa koşul da önceden hesaplanıyor. Ayrıca bir metnin harflerini okuyan küçük yardımcı her zaman satır içine alınıyor.
-> - **Ölçülen.** 4 çekirdekli makinede 3000 metni puanlayan yeni ölçüm programı (`bench/parallel/score_loop.py`) 55 ms'den 30 ms'ye; tam sayı işi yapan bir liste döngüsü 562 ms'den 153 ms'ye (3,7 kat). Tek çekirdekte fark gürültü düzeyinde.
-> - **Sınır.** Gövde bir listeyi yerinde değiştiriyorsa (örneğin `sonuc.append(..)`) ve döngü bir isimde duran listeyi dolaşıyorsa çağrı alınmıyor: çağrının okuduğu bir öğe gövdede değişmiş olabilir.
+> **Türkçe özet:** Başka bir fonksiyonun içinde yazılıp dışarı verilen ve bir değer tutan fonksiyonlar (kapanışlar) artık dağıtıcıdan geçmeden doğrudan çağrılıyor.
+> - Böyle 500.000 çağrı 102 ms'den 59 ms'ye indi (Python 49). Yorumlayıcıda da makine kodunda da.
+> - Sözlüğe yeni anahtar eklemek daha az iş: dict_comp 86 ms'den 80 ms'ye indi (Python 73).
+> - `try` içinde sık yakalanan hatalar daha ucuz: hatanın türünü bulan yardımcılar artık makine koduna çevrilmeye çalışılmıyor. Her onuncu turda hata yakalayan döngü 64 ms'den 52 ms'ye indi (Python 36).
+> - 600 rastgele kapanış programı ve 900 sınıf programı eski sürümle aynı çıktıyı ve hata raporlarını veriyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-Round seventy-nine (`docs/DESIGN_V79.md`) taught built programs to work a loop's call out ahead on every core, but only for `for i in range(..)`. A model writes loops over the data it has far more often: `for row in rows:`, `for path in files:`, `for t in texts:`. The interpreter already took those (`docs/DESIGN_V38.md`); built programs, which are meant to be the fast ones, did not.
+A program read by Python's rules turns a function written inside another and given out into a
+value `["__py_n_f_2", k]`: the lifted function's name and the values it holds. A call `f(x)`
+through such a value goes to the dispatcher `__py_call1(f, x)` (habit_lift.rs), which asks
+`type(f)` twice, reads `f[0]`, compares it with each name and reads `f[1]`, then calls the
+function: two calls and about fifteen instructions per call. `Op::CallVal` (DESIGN_V66) had
+skipped the dispatcher only for plain functions named by text.
 
-## How
+## What changed
 
-`par::aot_loops` no longer skips a loop whose iterable is not a range: the same `loop_fit` decides, with the same rules as the interpreter. A body that changes values in place keeps its call only when the loop walks a list made on its own line and the call reads nothing but the element and plain names.
+- **Arms for functions that hold one value.** `carry_arms` reads the dispatcher's
+  `if type(f) == "List":` branch for arms `if f[0] == "name": return name(f[1], a1, .., an)`.
+  `CallVal` keeps them beside the plain arms.
+- **The frame made ready.** For such an arm the arguments move up one place and the held value
+  goes before them (`CallVal::pick_ready`), and the function is called at `base + 1`. The
+  function value stays where it is until the call is over, as for plain arms, so the slow
+  paths and error reports that look at it find the same function. A frame with no room left
+  goes to the dispatcher.
+- **Machine code** asks `ahs_ready` to make the frame ready and calls the function as it calls
+  any other. When the call has to be handed to the instruction list (the function has no
+  machine code yet, or the stack is deep), `ahs_unready` first puts the arguments back, so
+  that the instruction is run once, as written. A first try that handed the instruction over
+  with the frame already made ready moved the arguments twice; random programs with machine
+  code at every first pass found it.
+- **Adding a key to a map** (`Dict::push_new_hashed`): the three cached walks are let go only
+  when there are any, and the test that keeps a map's keys in order compares keys of 8 to 32
+  bytes 8 bytes at a time instead of through `memcmp`.
 
-In `aot_dyn.rs`, `par_loop_setup` takes the elements as `ParElems` (a range start, or the list `ahs_iter` made) and the count as C text. A list loop builds the same context as a list comprehension (`items` is the list the loop walks), and the line at the top of each pass refills the part worked out ahead from the pass number `k`:
+- **Error helpers stay instructions.** The library's helpers that name an error a `try` took
+  (`__py_kind`, `__py_known`, `__py_parent`, `__py_no_name`) read texts only. Machine code
+  for them guessed numbers, missed on the first text and was made again, six times per
+  helper, each compilation about 1.7 ms. They are never compiled now.
 
-```c
-if (use && k - base >= pre.u.l->len) { AV w_ = ahs_par_window(it.u.l->len, k, ahs_pw_0, &px, &use); ... }
-```
+## Numbers
 
-The rest is round seventy-nine's machinery unchanged: the window grows with the pass number, the first passes run one at a time until the clock says threads pay, an error stops the window at the first failing pass and the loop then makes that call itself, so it raises in order.
+Release build, cloud machine, median of 15 runs, ms (`bench/pyspeed`, times in
+`dictmake.json`):
 
-`ahs_str_char` is now always inlined. With the call in a function of its own (`__par_loop_N`) clang stopped inlining it into `ahs_iter`, and a loop over the letters of a text ran 16% more instructions on one core; forced inline the same program is within 3% of the previous build on one core.
+| program | before | after | Python 3.13 |
+|---|---|---|---|
+| `closures.py` | 101.7 | 58.8 | 48.9 |
+| `dict_comp.py` | 85.7 | 80.0 | 73.2 |
+| `funcval.py` | 54.2 | 54.7 | 74.5 |
+| `try_loop.py` | 63.5 | 51.9 | 36.2 |
 
-## Measurements
+All 382 bench programs, fastest of 3 each: 6537 ms before, 6427 ms after; none moved by more
+than 8%. With the error helpers left to the instruction list, 383 programs: 6450 ms before,
+6447 ms after, none moved by more than 8%.
 
-4-core cloud machine, clang 18, fastest of 7 runs, ms.
+## Checked
 
-| program | previous main | this build, 1 thread | this build, 4 threads |
-|---|---:|---:|---:|
-| `bench/parallel/score_loop.py` (3000 texts scored in a list loop) | 55 | 53 | 30 |
-| a list loop calling an integer function, 400 elements | 562 | 539 | 153 |
-
-All 301 bench programs that build, previous main against this build (fastest of 3, default threads): the same output, the same total time; the programs that looked slower run the same instruction count (code placement noise).
-
-## Checks
-
-- 300 random programs written to hit list loops (calls on the element, under an `if`, with errors, with bodies that change lists): interpreter against built program, no new difference (29 differ on the previous main in the same way: whole numbers past 64 bits).
-- 159 of them built: one thread, four threads forced on every site (`AHSARE_PAR_EAGER=1`) and the previous main's build print the same.
-- ThreadSanitizer on 17 of them with four threads forced, half with the macOS layout (`AHS_TLS_SLOW`): no warning. ASan and UBSan clean.
-- `v118_tests.rs`: list loops taken and printing what one core prints; a loop whose body changes a list the call may read is not taken.
-
-## Not done
-
-- Loops over the keys or items of a map (`for k, v in d.items()`) are not taken yet.
-- A body that appends its results to a list still blocks a loop over a list held in a name, even when the elements are plain numbers or texts that cannot be changed in place.
+- 600 random programs of functions holding a value (one or two arguments, numbers, texts,
+  lists, Bools and Floats held, errors inside them caught), beside plain functions, lambdas and
+  functions holding two values: the same output and error reports as before, also with
+  machine code at every first pass, and the same output as Python 3.13.
+- 900 random programs of classes, each also with machine code at every first pass and with
+  every comprehension on threads: the same as before.
+- 3,276 programs, also with machine code at every first pass: no crash. 1,400 random Python
+  programs: the same as before.
+- The library tests and three new ones in `v118_tests.rs` (the interpreter, machine code at
+  every first pass, built programs); two new tests of key order and key equality in `dict.rs`.

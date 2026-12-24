@@ -1,61 +1,100 @@
-//! Tests for docs/DESIGN_V118.md: a built program's `for x in xs:` loop over a list (not
-//! only over a range) works its call out ahead on every core, with one core's output.
+//! Tests for docs/DESIGN_V118.md: a call through a function value that holds one value (a
+//! function written inside another and given out) goes straight to that function, in the
+//! interpreter and in machine code; every other value still goes to the dispatcher.
 
-use crate::aot_dyn_tests::{assert_same_run_env, native_toolchain_ready};
+use std::path::Path;
 
-fn python(src: &str) -> String {
-    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
+use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};
+use crate::{source_for_path, AhsareInterpreter};
+
+fn py_source(src: &str) -> String {
+    source_for_path(Path::new("t.py"), src.to_string())
 }
 
-fn dynamic_c(src: &str) -> String {
-    let tokens = crate::lexer::lex(src).unwrap();
-    let program = crate::parser::parse(&tokens).unwrap();
-    crate::checker::check_program(&program).unwrap();
-    crate::aot_dyn::emit_dynamic_c99(&program, "t.ahs").unwrap()
+fn py(src: &str) -> Vec<String> {
+    let src = py_source(src);
+    match AhsareInterpreter::from_source(&src) {
+        Ok(i) => i.logs,
+        Err(e) => panic!("{e}\n{src}"),
+    }
 }
 
-/// Every parallel site spread over four threads at once, whatever its size.
-const EAGER: &[(&str, &str)] = &[("AHSARE_PAR_EAGER", "1"), ("AHSARE_THREADS", "4")];
+const CLOSURES: &str = r#"def make(k):
+    def f(x):
+        return x * 10 + k
+    return f
+def pair(k):
+    def g(x, y):
+        return (x + k, y - k)
+    return g
+def two(a, b):
+    def h(x):
+        return x + a * b
+    return h
+def with_default(k):
+    def d(x, y=5):
+        return x + y + k
+    return d
+def plain(x):
+    return -x
+fs = [make(1), make(2), two(3, 4), plain, lambda x: x * 3, with_default(100)]
+out = []
+for i in range(300):
+    for f in fs:
+        out.append(f(i))
+print(sum(out), out[:12])
+p = pair(7)
+print([p(i, i * 2) for i in range(4)])
+table = {"a": make(5), "b": two(1, 1)}
+print(table["a"](3), table["b"](3), with_default(1)(2, 3))
+words = ["bb", "a", "ccc"]
+order = {"a": 2, "bb": 0, "ccc": 1}
+def keyer(m):
+    def key(w):
+        return m[w]
+    return key
+print(sorted(words, key=keyer(order)))
+def div(k):
+    def q(x):
+        return x // k
+    return q
+z = div(0)
+for v in [3, 4]:
+    try:
+        print(z(v))
+    except ZeroDivisionError:
+        print("ZeroDivisionError")
+"#;
 
-const WORK: &str = "def work(n):\n    s = 0\n    for k in range(50):\n        s = (s * 31 + n + k) % 1000003\n    return s\n";
-
-const PROGRAMS: &[&str] = &[
-    // A list read from a script name, a list made on the loop line, a list of texts.
-    "xs = [i * 3 for i in range(300)]\nt = 0\nfor x in xs:\n    t += work(x)\nbest = 0\nfor x in sorted(xs, reverse=True):\n    r = work(x)\n    if r > best:\n        best = r\nn = 0\nfor w in [str(i) for i in range(200)]:\n    n += work(len(w) * 7)\nprint(t, best, n)\n",
-    // A call under an `if`, and a list of lists whose element the call reads.
-    "rows = [[i, i + 1, i * 2] for i in range(250)]\nu = 0\nfor r in rows:\n    if r[0] % 3 == 1:\n        u += work(r[2])\nprint(u)\n",
-    // Errors in order: an element of the wrong kind stops the loop where one core stops it.
-    "def half(x):\n    return 100 // (x % 7)\nvals = [i + 1 for i in range(200)]\nv = 0\ntry:\n    for x in vals:\n        v += half(x)\nexcept ZeroDivisionError:\n    print(\"stopped at\", v)\nmixed = [1, 2, 3, \"a\", 5]\ntry:\n    for x in mixed:\n        v += work(x)\nexcept Exception as e:\n    print(\"caught\", v)\n",
-    // An empty list and a list of one.
-    "for x in []:\n    print(work(x))\nfor x in [5]:\n    print(work(x))\n",
+const CLOSURES_OUT: &[&str] = &[
+    r#"1112400 [1, 2, 12, 0, 0, 105, 11, 12, 13, -1, 3, 106]"#,
+    r#"[(7, -7), (8, -5), (9, -3), (10, -1)]"#,
+    r#"35 4 6"#,
+    r#"['bb', 'ccc', 'a']"#,
+    r#"ZeroDivisionError"#,
+    r#"ZeroDivisionError"#,
 ];
 
 #[test]
-fn list_loops_on_every_core_print_what_one_core_prints() {
-    if !native_toolchain_ready() {
-        return;
-    }
-    for p in PROGRAMS {
-        let src = python(&format!("{WORK}{p}"));
-        assert_same_run_env(&src, EAGER);
-        assert_same_run_env(&src, &[("AHSARE_THREADS", "1")]);
-    }
+fn closures_answer_as_python_does() {
+    assert_eq!(py(CLOSURES), CLOSURES_OUT);
+}
+
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+#[test]
+fn machine_code_calls_closures_as_the_interpreter_does() {
+    let run = crate::stack::run_with_profile_stack(|| {
+        crate::vmjit::eager(Some(1));
+        let out = py(CLOSURES);
+        crate::vmjit::eager(None);
+        out
+    });
+    assert_eq!(run, CLOSURES_OUT);
 }
 
 #[test]
-fn list_loops_are_taken() {
-    let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[0])));
-    assert_eq!(c.matches("ahs_par_window(it").count(), 3, "three list loops");
-    let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[1])));
-    assert!(c.contains("f_____par__lcond__"), "the `if` worked out ahead");
-}
-
-#[test]
-fn a_loop_that_changes_a_list_the_call_may_read_is_not_taken() {
-    // The body appends to a list in place and the loop walks a list held in a name, so the
-    // call could see an element the body changed.
-    let src = python(&format!(
-        "{WORK}xs = [[1], [2], [3]]\nfor x in xs:\n    xs[0].append(work(len(x)))\nprint(xs)\n"
-    ));
-    assert!(!dynamic_c(&src).contains("ahs_par_window(it"));
+fn built_programs_call_closures_as_the_interpreter_does() {
+    if native_toolchain_ready() {
+        assert_same_run(&py_source(CLOSURES));
+    }
 }

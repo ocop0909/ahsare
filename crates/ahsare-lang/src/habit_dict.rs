@@ -852,9 +852,18 @@ fn hoist_keys(s: &mut Stmt, kinds: &Kinds, line: usize) -> Vec<Stmt> {
             line,
         });
     };
+    // A key that is more than a name or a value written out is worked out once, into a
+    // name of its own: the test for the key, the default put in and the change then read
+    // that name (and a list such a loop changes can be machine code).
+    let plain = |index: &Expr| {
+        matches!(
+            index,
+            Expr::Var(..) | Expr::IntLit(..) | Expr::StrLit(..) | Expr::BoolLit(..)
+        )
+    };
     let wanted = |target: &Expr, index: &Expr| {
         kinds.made(target).is_some_and(|m| !m.counter)
-            && !steady(index)
+            && !plain(index)
             && steady(target)
             && !has_comprehension(index)
     };
@@ -866,7 +875,7 @@ fn hoist_keys(s: &mut Stmt, kinds: &Kinds, line: usize) -> Vec<Stmt> {
             ..
         } if wanted(target, index)
             || (kinds.made(target).is_some_and(|m| m.counter)
-                && !steady(index)
+                && !plain(index)
                 && steady(target)
                 && !has_comprehension(index)) =>
         {
