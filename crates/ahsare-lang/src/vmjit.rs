@@ -1002,6 +1002,14 @@ mod on {
         };
         let key = vc as *const VmCode as usize;
         let old = cell.code.load(Ordering::Acquire);
+        // Another thread (a parallel comprehension's) compiled the list while this one
+        // waited for the module: its machine code serves here too.
+        // SAFETY: machine code a list points to lives as long as the program.
+        if let Some(nat) = unsafe { old.as_ref() } {
+            if !nat.stale.load(Ordering::Relaxed) && nat.entries.contains(&(pc as u32)) {
+                return old;
+            }
+        }
         if old.is_null()
             && module
                 .metas
