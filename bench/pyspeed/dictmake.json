@@ -27,6 +27,11 @@
       "before": 136.6,
       "after": 49.9,
       "python": 93.0
+    },
+    "wc (bench/parallel)": {
+      "before": 652.4,
+      "after": 514.1,
+      "python": 550.0
     }
   }
 }

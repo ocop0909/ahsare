@@ -1055,9 +1055,12 @@ fn empty_separator(sep: &str) -> Result<(), LangError> {
 
 /// The pieces of `s` between the places `sep` stands; the empty separator splits at runs of
 /// white space.
-fn split_text(s: &str, sep: &str) -> Vec<Value> {
+pub(crate) fn split_text(s: &str, sep: &str) -> Vec<Value> {
     let piece = |p: &str| Value::Str(crate::Text::from(p));
     if sep.is_empty() {
+        if s.is_ascii() {
+            return split_ascii_space(s);
+        }
         return s.split_whitespace().map(piece).collect();
     }
     if s.len() <= 256 && sep.len() > 1 {
@@ -1088,6 +1091,30 @@ fn split_text(s: &str, sep: &str) -> Vec<Value> {
         return out;
     }
     s.split(sep).map(piece).collect()
+}
+
+/// `split()` of ASCII text: the same pieces as `split_whitespace` (tab, line feed, vertical
+/// tab, form feed, carriage return and space are its ASCII whitespace), found by a plain
+/// scan of the bytes instead of decoding each character.
+fn split_ascii_space(s: &str) -> Vec<Value> {
+    let space = |b: u8| b == b' ' || b.wrapping_sub(b'\t') < 5;
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut out = Vec::with_capacity(n / 8 + 1);
+    let mut at = 0;
+    loop {
+        while at < n && space(bytes[at]) {
+            at += 1;
+        }
+        if at == n {
+            return out;
+        }
+        let from = at;
+        while at < n && !space(bytes[at]) {
+            at += 1;
+        }
+        out.push(Value::Str(crate::Text::from(&s[from..at])));
+    }
 }
 
 pub(crate) fn eval_method_call(
@@ -1529,10 +1556,9 @@ impl AhsareInterpreter {
         w.ovr = self.ovr.clone();
         w.script = self.script.clone();
         w.secrets_seen = self.secrets_seen;
-        // Machine code made before runs on the threads; none is asked for there (`heated`).
-        w.jit_tick = usize::MAX;
-        w.jit_calls = usize::MAX;
-        w.jit_heat = 0;
+        w.jit_tick = self.jit_tick;
+        w.jit_calls = self.jit_calls;
+        w.jit_heat = self.jit_heat;
         w
     }
 
@@ -1824,9 +1850,6 @@ impl AhsareInterpreter {
         };
         let workers: Vec<AhsareInterpreter> = (1..threads).map(|_| self.par_worker()).collect();
         IN_PARALLEL.with(|c| c.set(true));
-        // This thread works beside them as they do: it asks for no machine code meanwhile.
-        let asks = (self.jit_tick, self.jit_calls, self.jit_heat);
-        (self.jit_tick, self.jit_calls, self.jit_heat) = (usize::MAX, usize::MAX, 0);
         std::thread::scope(|scope| {
             for mut w in workers {
                 let work = &work;
@@ -1847,7 +1870,6 @@ impl AhsareInterpreter {
             }
             work(self, stack);
         });
-        (self.jit_tick, self.jit_calls, self.jit_heat) = asks;
         IN_PARALLEL.with(|c| c.set(false));
         let results = results.into_inner().unwrap_or_default();
         for (b, done) in results.into_iter().enumerate() {

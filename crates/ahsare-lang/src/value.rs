@@ -65,7 +65,11 @@ const _: () = assert!(std::mem::size_of::<Value>() == 40);
 /// (docs/DESIGN_V69.md).
 #[inline(always)]
 pub(crate) fn to_change<T: Clone>(held: &mut Arc<T>) -> &mut T {
-    if Arc::get_mut(held).is_none() && crate::dict::python_rules_running() {
+    if sole(held) {
+        // SAFETY: as `sole` says, nothing else reaches the value.
+        return unsafe { &mut *(Arc::as_ptr(held) as *mut T) };
+    }
+    if crate::dict::python_rules_running() {
         return one_object(held);
     }
     Arc::make_mut(held)
@@ -74,10 +78,28 @@ pub(crate) fn to_change<T: Clone>(held: &mut Arc<T>) -> &mut T {
 /// [`to_change`] where it needs no copy.
 #[inline(always)]
 pub(crate) fn may_change<T: Clone>(held: &mut Arc<T>) -> Option<&mut T> {
-    if Arc::get_mut(held).is_none() && !crate::dict::python_rules_running() {
+    if sole(held) {
+        // SAFETY: as `sole` says, nothing else reaches the value.
+        return Some(unsafe { &mut *(Arc::as_ptr(held) as *mut T) });
+    }
+    if !crate::dict::python_rules_running() {
         return None;
     }
-    Some(to_change(held))
+    Some(one_object(held))
+}
+
+/// Whether `held` is the one holder of its value, with no weak pointer to it: what
+/// `Arc::get_mut` asks, read with two plain loads instead of its locked exchange, which
+/// costs more than the rest of a map's bump. No other holder can appear meanwhile: this
+/// one is borrowed to change, and there is none to clone from or upgrade.
+#[inline(always)]
+fn sole<T>(held: &Arc<T>) -> bool {
+    if Arc::strong_count(held) == 1 && Arc::weak_count(held) == 0 {
+        // What another thread did with the value before it let go of it happens before.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        return true;
+    }
+    false
 }
 
 #[cold]

@@ -623,6 +623,19 @@ impl List {
         }
     }
 
+    /// The whole value at `at`, moved out and replaced by `()`, when nothing else holds the
+    /// list: a `for` loop over a list only it holds (the pieces `split` gave) takes each
+    /// item instead of copying it, as the items it passed are read no more.
+    #[inline]
+    pub(crate) fn take_sole(&mut self, at: usize) -> Option<Value> {
+        match &mut Arc::get_mut(&mut self.0)?.items {
+            Items::Any(values) => values
+                .get_mut(at)
+                .map(|v| std::mem::replace(v, Value::Unit)),
+            _ => None,
+        }
+    }
+
     /// Adds `value` at the end.
     pub fn push(&mut self, value: Value) {
         self.items_mut().push(value);

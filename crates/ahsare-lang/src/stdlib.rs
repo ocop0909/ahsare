@@ -2598,11 +2598,9 @@ pub(crate) fn call_method(
                     .collect(),
             )
         }
-        (Value::Str(s), "split") if args.is_empty() => Value::list(
-            s.split_whitespace()
-                .map(|p| Value::Str(crate::Text::from(p)))
-                .collect(),
-        ),
+        (Value::Str(s), "split") if args.is_empty() => {
+            Value::list(crate::interpreter::split_text(s, ""))
+        }
         (Value::Str(s), "replace") => {
             arity(2)?;
             reject_secrets(what, all)?;
