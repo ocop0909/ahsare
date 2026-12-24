@@ -60,11 +60,16 @@ fn a_list_loop_works_ahead_only_over_plain_elements() {
 }
 
 #[test]
-fn a_loop_that_changes_a_list_the_call_may_read_is_not_taken() {
-    // The body appends to a list in place and the loop walks a list held in a name, so the
-    // call could see an element the body changed.
+fn a_loop_that_changes_an_element_in_place_never_works_it_out_ahead() {
+    // The body appends to a list that is an element of the list the loop walks, so the
+    // call could see an element the body changed: lists as elements are never worked out
+    // ahead (since docs/DESIGN_V125.md the loop is compiled with that check at run time).
     let src = python(&format!(
         "{WORK}xs = [[1], [2], [3]]\nfor x in xs:\n    xs[0].append(work(len(x)))\nprint(xs)\n"
     ));
-    assert!(!dynamic_c(&src).contains("ahs_par_window(it"));
+    let c = dynamic_c(&src);
+    assert!(!c.contains("ahs_par_window(it") || c.contains("ahs_par_ready_items(it"));
+    if native_toolchain_ready() {
+        assert_same_run_env(&src, EAGER);
+    }
 }

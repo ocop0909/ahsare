@@ -275,6 +275,9 @@ struct ParLoop {
     /// The loop's counter and start: the pass is `k - s`.
     k: String,
     s: String,
+    /// For a loop over a list: the elements the part was worked out from. A value worked
+    /// out ahead is taken only while the loop's element is still the one it came from.
+    snap: Option<String>,
 }
 
 /// A comprehension whose element work `par::aot_rewrite` moved into functions of its own.
@@ -2216,8 +2219,26 @@ impl<'p> Emitter<'p> {
         }
         self.line(&format!("size_t {base} = 0;"));
         let at = format!("(size_t)({k} - {s})");
+        let snap = match elems {
+            ParElems::List(_) => {
+                let snap = self.fresh("snap");
+                self.line(&format!("AV {snap} = ahs_list_new(0);"));
+                self.root(&snap);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.owned.push(snap.clone());
+                }
+                Some(snap)
+            }
+            ParElems::Range(_) => None,
+        };
+        let keep_snap = match (&snap, elems) {
+            (Some(snap), ParElems::List(l)) => format!(
+                " ahs_q_release({snap}); {snap} = ahs_par_snap({l}, {at}, {pre}.u.l->len);"
+            ),
+            _ => String::new(),
+        };
         let refill = format!(
-            "if ({use_} && {at} - {base} >= {pre}.u.l->len) {{ AV w_ = ahs_par_window({n}, {at}, ahs_pw_{id}, &{px}, &{use_}); ahs_q_release({pre}); {pre} = w_; {base} = {at}; }}"
+            "if ({use_} && {at} - {base} >= {pre}.u.l->len) {{ AV w_ = ahs_par_window({n}, {at}, ahs_pw_{id}, &{px}, &{use_}); ahs_q_release({pre}); {pre} = w_; {base} = {at};{keep_snap} }}"
         );
         Ok(Some((
             refill,
@@ -2227,6 +2248,7 @@ impl<'p> Emitter<'p> {
                 base,
                 k: k.to_string(),
                 s,
+                snap,
             },
         )))
     }
@@ -2239,12 +2261,27 @@ impl<'p> Emitter<'p> {
         name: &str,
         args: &[Expr],
     ) -> Result<TV, LangError> {
-        let (pre, base, k, s) = {
+        let (pre, base, k, s, snap) = {
             let lp = &self.par_loops[at];
-            (lp.pre.clone(), lp.base.clone(), lp.k.clone(), lp.s.clone())
+            (
+                lp.pre.clone(),
+                lp.base.clone(),
+                lp.k.clone(),
+                lp.s.clone(),
+                lp.snap.clone(),
+            )
         };
         let rep = self.result_rep(name);
         let pos = format!("((size_t)({k} - {s}) - {base})");
+        // The element the call is made on (the first argument) against the one the part was
+        // worked out from: the body may have put another value in the list's slot.
+        let same = match (&snap, args.first()) {
+            (Some(snap), Some(first)) => {
+                let e = self.emit_tv(first)?;
+                format!(" && ahs_par_same({}, {snap}.u.l->items[{pos}])", e.av())
+            }
+            _ => String::new(),
+        };
         let t = if rep.is_scalar() {
             let t = self.fresh("t");
             self.line(&format!("{} {t};", rep.c_type()));
@@ -2253,7 +2290,7 @@ impl<'p> Emitter<'p> {
             self.owned("ahs_unit()")
         };
         let item = format!("{pre}.u.l->items[{pos}]");
-        self.line(&format!("if ({pos} < {pre}.u.l->len) {{"));
+        self.line(&format!("if ({pos} < {pre}.u.l->len{same}) {{"));
         self.indent += 1;
         if rep.is_scalar() {
             let v = self.coerce(&TV::new(item, Rep::Dyn), rep);

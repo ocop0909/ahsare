@@ -1275,7 +1275,7 @@ fn rewrite_loops(
             captured,
             guard,
             in_place,
-        }) = loop_fit(var, iter, inner, effects, true)
+        }) = loop_fit(var, iter, inner, effects, true, false)
         else {
             k += 1;
             continue;
@@ -1678,7 +1678,7 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 line,
             } => {
                 aot_loops(inner, effects, loops);
-                let Some(fit) = loop_fit(var, iter, inner, effects, true) else {
+                let Some(fit) = loop_fit(var, iter, inner, effects, true, true) else {
                     continue;
                 };
                 if !fit.captured.iter().all(|c| !c.starts_with("__")) {
@@ -1755,6 +1755,7 @@ fn loop_fit(
     inner: &[Stmt],
     effects: &Effects<'_>,
     guarded: bool,
+    checked: bool,
 ) -> Option<LoopFit> {
     if leaves_early(inner) || var.starts_with("__par_") {
         return None;
@@ -1804,9 +1805,12 @@ fn loop_fit(
             return false;
         }
         // A body that changes values in place may change one the call reads: only a
-        // list made on the loop line, plain values read, and no outside names.
+        // list made on the loop line, plain values read, and no outside names. A built
+        // program (`checked`) may walk any list: it works ahead only over plain elements
+        // and takes a value worked out ahead only while the element the loop reads is the
+        // one it was worked out from (docs/DESIGN_V125.md).
         !in_place
-            || fresh_list(iter) && {
+            || (checked || fresh_list(iter)) && {
                 let mut direct = BTreeSet::new();
                 free_names(c, &BTreeSet::new(), &mut direct);
                 reads.iter().all(|n| *n == elem || direct.contains(n))
