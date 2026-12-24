@@ -37,14 +37,25 @@
 
 /* Every core (docs/DESIGN_V79.md): what the code of a program changes while it runs (the call
    depth, the `try` handlers, scratch room) is kept per thread, so the functions of a
+<<<<<<< HEAD
    comprehension can run on several threads at once. macOS reaches such values through a
    call, which would slow every program: there the program keeps one thread. */
 #if defined(__APPLE__) && !defined(AHS_PAR_APPLE)
+=======
+   comprehension can run on several threads at once. macOS reaches a thread's own values
+   through a call (docs/DESIGN_V115.md): there the values used on every call (`AhsHot`) are the
+   program's own while it runs on one thread, and each thread's only while threads work.
+   `AHS_PAR_OFF` keeps a program on one thread. */
+#if defined(AHS_PAR_OFF)
+>>>>>>> perf/par-mac
 #define AHS_TLS
 #define AHS_PAR_OK 0
 #else
 #define AHS_TLS _Thread_local
 #define AHS_PAR_OK 1
+#if defined(__APPLE__)
+#define AHS_TLS_SLOW 1
+#endif
 #endif
 /* Set while worker threads run: reference counts then change atomically. */
 static int ahs_par_on = 0;
@@ -144,7 +155,9 @@ static void ahs_map_sort(AMap *m);
 
 /* The shared execution profile (limits.rs). The emitter defines both limits before this file;
  * the fallbacks keep the runtime compilable on its own. */
+#if !defined(AHS_TLS_SLOW)
 static AHS_TLS int ahs_call_depth = 0;
+#endif
 #ifndef AHS_MAX_CALL_DEPTH
 #define AHS_MAX_CALL_DEPTH 1000
 #endif
@@ -165,9 +178,33 @@ typedef struct AhsTry {
     int recover_only; /* set by `a else b`: unrecoverable errors pass this handler by */
     AV err;
 } AhsTry;
+#if defined(AHS_TLS_SLOW)
+typedef struct {
+    int call_depth;
+    AhsTry *try_top;
+    AV **roots;
+    size_t roots_len, roots_cap;
+    int raising_user;
+    void *volatile kept;
+} AhsHot;
+/* The program's thread's values, and while threads work each thread's own. */
+static AhsHot ahs_hot_main;
+static AHS_TLS AhsHot *ahs_hot_mine;
+static inline __attribute__((always_inline, unused)) AhsHot *ahs_hot(void) {
+    return __builtin_expect(ahs_par_on, 0) ? ahs_hot_mine : &ahs_hot_main;
+}
+#define ahs_call_depth (ahs_hot()->call_depth)
+#define ahs_try_top (ahs_hot()->try_top)
+#define ahs_roots (ahs_hot()->roots)
+#define ahs_roots_len (ahs_hot()->roots_len)
+#define ahs_roots_cap (ahs_hot()->roots_cap)
+#define ahs_raising_user (ahs_hot()->raising_user)
+#define ahs_kept (ahs_hot()->kept)
+#else
 static AHS_TLS AhsTry *ahs_try_top = NULL;
 static AHS_TLS AV **ahs_roots = NULL;
 static AHS_TLS size_t ahs_roots_len = 0, ahs_roots_cap = 0;
+#endif
 static AHS_NORETURN void ahs_unwind(AhsTry *h, char *msg, size_t n, int heap);
 
 /* Which errors `a else b` recovers from: the same lists as `error.rs`
@@ -197,7 +234,16 @@ static const char *const ahs_unrecoverable_after_name[] = {
     " result too long",
     NULL,
 };
+#if !defined(AHS_TLS_SLOW)
 static AHS_TLS int ahs_raising_user = 0;
+#endif
+/* Field caches stand in the program's code: per thread, or on macOS shared and left alone
+   while threads work (`ahs_q_field_pos`). */
+#if defined(AHS_TLS_SLOW)
+#define AHS_FC
+#else
+#define AHS_FC AHS_TLS
+#endif
 
 static int ahs_starts_with(const char *m, size_t n, const char *p) {
     size_t k = strlen(p);
@@ -11628,6 +11674,11 @@ static unsigned long __stdcall ahs_par_thread(void *arg) {
 }
 #else
 static void *ahs_par_thread(void *arg) {
+#if defined(AHS_TLS_SLOW)
+    AhsHot mine;
+    memset(&mine, 0, sizeof mine);
+    ahs_hot_mine = &mine;
+#endif
     ahs_par_work((AhsParJob *)arg);
     ahs_par_thread_done();
     return NULL;
@@ -11652,6 +11703,11 @@ static int ahs_par_spread(AhsParJob *j, int threads) {
         char c = (char)k;
         (void)ahs_str_char(&c, 1);
     }
+#if defined(AHS_TLS_SLOW)
+    /* This thread's values while threads work: a copy, taken back afterwards. */
+    AhsHot mine = ahs_hot_main;
+    ahs_hot_mine = &mine;
+#endif
     ahs_par_on = 1;
     for (k = 0; k < threads - 1; k++) {
 #ifdef _WIN32
@@ -11686,6 +11742,10 @@ static int ahs_par_spread(AhsParJob *j, int threads) {
 #endif
     }
     ahs_par_on = 0;
+#if defined(AHS_TLS_SLOW)
+    ahs_hot_main.roots = mine.roots;
+    ahs_hot_main.roots_cap = mine.roots_cap;
+#endif
     ahs_call_depth = saved_depth;
     ahs_try_top = saved_try;
     ahs_roots_len = saved_roots;

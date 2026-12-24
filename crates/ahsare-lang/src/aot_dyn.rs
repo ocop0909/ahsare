@@ -679,7 +679,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         let _ = writeln!(out, "static AV {id};");
     }
     for k in 0..em.field_caches {
-        let _ = writeln!(out, "static AHS_TLS AhsFieldCache fc{k};");
+        let _ = writeln!(out, "static AHS_FC AhsFieldCache fc{k};");
     }
     out.push_str(&fn_protos);
     out.push('\n');

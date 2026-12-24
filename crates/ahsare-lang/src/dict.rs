@@ -114,6 +114,13 @@ fn same_key(a: &str, b: &str) -> bool {
         1..=3 => a[0] == b[0] && a[n / 2] == b[n / 2] && a[n - 1] == b[n - 1],
         4..=7 => half(a, 0) == half(b, 0) && half(a, n - 4) == half(b, n - 4),
         8..=16 => word(a, 0) == word(b, 0) && word(a, n - 8) == word(b, n - 8),
+        // A whole number's key (18 bytes) among them.
+        17..=32 => {
+            word(a, 0) == word(b, 0)
+                && word(a, 8) == word(b, 8)
+                && word(a, n - 16) == word(b, n - 16)
+                && word(a, n - 8) == word(b, n - 8)
+        }
         _ => a == b,
     }
 }
@@ -913,6 +920,10 @@ mod same_key_tests {
             "nam", "names", "city", "cities", "a\u{e9}", "\u{e9}a", "abcdefg", "abcdefh",
             "abcdefgh", "abcdefgi", "bbcdefgh", "abcdefghijklmnop", "abcdefghijklmnoq",
             "bbcdefghijklmnop", "abcdefghXjklmnop", "abcdefghijklmnopq", "abcdefghijklmnopr",
+            "\0i8000000000000001", "\0i8000000000000002", "\0i7000000000000001",
+            "abcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz012346",
+            "Xbcdefghijklmnopqrstuvwxyz012345", "abcdefghijklmnopqrstuvwxyz0123456",
+            "abcdefghijklmnopqrstuvwxyz0123457",
         ];
         for a in words {
             for b in words {

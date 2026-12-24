@@ -18,8 +18,8 @@ for f in bench/loops/*.ahs bench/loops/*.py bench/parallel/*.ahs bench/parallel/
   d=$(dirname $f | xargs basename)
   if ! PATH=/tmp/fc:$PATH $A build $f -o /tmp/pc/x > /tmp/pc/err.txt 2>&1; then echo "skip $f"; head -5 /tmp/pc/err.txt; continue; fi
   cp /tmp/last_program.c /tmp/pc/$d-$b.c
-  $REAL -std=c99 -O3 -Wall -Wextra /tmp/pc/$d-$b.c -o /tmp/pc/$d-$b.one -lm -pthread 2>/dev/null
-  $REAL -std=c99 -O3 -Wall -Wextra -DAHS_PAR_APPLE /tmp/pc/$d-$b.c -o /tmp/pc/$d-$b.par -lm -pthread 2>/dev/null
+  $REAL -std=c99 -O3 -Wall -Wextra /tmp/pc/$d-$b.c -DAHS_PAR_OFF -o /tmp/pc/$d-$b.one -lm -pthread 2>/dev/null
+  $REAL -std=c99 -O3 -Wall -Wextra /tmp/pc/$d-$b.c -o /tmp/pc/$d-$b.par -lm -pthread 2>/dev/null
 done
 python3 - <<'EOP'
 import subprocess, time, os, glob, statistics
