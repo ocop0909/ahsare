@@ -2010,6 +2010,23 @@ impl Rewriter<'_> {
                     ("set", [value]) if named.is_empty() => {
                         Some(call(UNIQUE_FN, vec![value.clone()], line))
                     }
+                    // `dict(zip(keys, values))`: no pairs made between the two.
+                    (
+                        "dict",
+                        [Expr::Call {
+                            name: zip,
+                            args: two,
+                            ..
+                        }],
+                    ) if named.is_empty()
+                        && zip == "zip"
+                        && two.len() == 2
+                        && !has_spread(two)
+                        && two.iter().all(|a| as_named(a).is_none())
+                        && !self.user.contains_key("zip") =>
+                    {
+                        Some(call("__py_dictzip", two.clone(), line))
+                    }
                     // `dict(pairs)`, `dict(other)`.
                     ("dict", [value]) if named.is_empty() => {
                         Some(call(DICT_FN, vec![value.clone()], line))

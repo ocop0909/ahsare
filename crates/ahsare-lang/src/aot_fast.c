@@ -928,6 +928,37 @@ AHS_FN AV ahs_f___py_tuple(AV v) {
     ahs_release(items);
     return out;
 }
+/* `__py_dictof(pairs)` (pyrt.rs): the map of a list of lists of two or more whose first items
+   can be keys, else `false` (nothing made). */
+AHS_FN AV ahs_f___py_dictof(AV v) {
+    AV out, bad;
+    size_t k;
+    if (v.tag != AT_LIST) return ahs_bool(false);
+    for (k = 0; k < v.u.l->len; k++) {
+        AV p = v.u.l->items[k];
+        if (p.tag != AT_LIST || p.u.l->len < 2 || !ahs_keyable(p.u.l->items[0], &bad))
+            return ahs_bool(false);
+    }
+    out = ahs_map_new();
+    for (k = 0; k < v.u.l->len; k++) {
+        AV p = v.u.l->items[k];
+        ahs_map_insert(out, p.u.l->items[0], p.u.l->items[1]);
+    }
+    return out;
+}
+/* `__py_zipdict(keys, values)` (pyrt.rs): `dict(zip(keys, values))` of two lists whose keys
+   can be keys, else `false` (nothing made). */
+AHS_FN AV ahs_f___py_zipdict(AV keys, AV vals) {
+    AV out, bad;
+    size_t k, n;
+    if (keys.tag != AT_LIST || vals.tag != AT_LIST) return ahs_bool(false);
+    n = keys.u.l->len < vals.u.l->len ? keys.u.l->len : vals.u.l->len;
+    for (k = 0; k < n; k++)
+        if (!ahs_keyable(keys.u.l->items[k], &bad)) return ahs_bool(false);
+    out = ahs_map_new();
+    for (k = 0; k < n; k++) ahs_map_insert(out, keys.u.l->items[k], vals.u.l->items[k]);
+    return out;
+}
 AHS_FN AV ahs_f___py_what(AV v) {
     const char *name = ahs_kind_name(v);
     return ahs_str_new(name, strlen(name));

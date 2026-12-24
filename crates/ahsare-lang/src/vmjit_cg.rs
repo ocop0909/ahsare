@@ -1481,8 +1481,8 @@ impl<'a> Cg<'a> {
                     put(hit, loc);
                 }
             }
-            Op::CompPrep { base, .. } => {
-                for loc in base as usize..base as usize + 4 {
+            Op::CompPrep { base, pairs, .. } => {
+                for loc in base as usize..base as usize + if pairs { 6 } else { 4 } {
                     put(hit, loc);
                 }
             }
@@ -1495,6 +1495,17 @@ impl<'a> Cg<'a> {
             Op::CompPush { base, t } => {
                 put(hit, base as usize + 2);
                 put(hit, t as usize);
+            }
+            Op::CompSplit { t, a, b } => {
+                put(hit, t as usize);
+                put(hit, t as usize + 1);
+                put(hit, a as usize);
+                put(hit, b as usize);
+            }
+            Op::CompPut { base, t } => {
+                put(hit, base as usize + 2);
+                put(hit, t as usize);
+                put(hit, t as usize + 1);
             }
             Op::CompEnd { base, dst } => {
                 for loc in base as usize..base as usize + 4 {
@@ -3322,6 +3333,8 @@ impl<'a> Cg<'a> {
             Op::MapBump { to, .. } => self.fast(st, Some(to)),
             Op::Meth { .. }
             | Op::CompPush { .. }
+            | Op::CompPut { .. }
+            | Op::CompSplit { .. }
             | Op::ListNew { .. }
             | Op::MapNew { .. }
             | Op::MutM { .. }

@@ -34,6 +34,27 @@ pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
     }
 }
 
+/// [`key_of`] as a map keeps it: a text key as it is (nothing copied when it is long), a
+/// whole number written where it is, with no text made on the way.
+pub(crate) fn key_text(v: &Value) -> Result<crate::Text, LangError> {
+    match v {
+        Value::Str(s) if !s.starts_with(MARK) => Ok(s.clone()),
+        Value::Int(n) => {
+            let bits = (*n as u64) ^ (1 << 63);
+            let mut key = [0u8; 18];
+            key[..2].copy_from_slice(&[MARK as u8, b'i']);
+            for (i, byte) in bits.to_be_bytes().iter().enumerate() {
+                key[2 + 2 * i..4 + 2 * i].copy_from_slice(&HEX_PAIRS[*byte as usize]);
+            }
+            // SAFETY: every byte is ASCII (the mark, a letter and hex digits), so it is UTF-8.
+            Ok(crate::Text::from(unsafe {
+                std::str::from_utf8_unchecked(&key)
+            }))
+        }
+        other => key_of(other).map(|k| crate::Text::from(&*k)),
+    }
+}
+
 /// The two hex digits of every byte.
 const HEX_PAIRS: [[u8; 2]; 256] = {
     const HEX: &[u8; 16] = b"0123456789abcdef";

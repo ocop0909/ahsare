@@ -663,6 +663,7 @@ static const char *ahs_kind_name(AV v);
 AHS_FN void ahs_map_insert(AV map, AV key, AV val);
 AHS_FN AV ahs_f_sorted(AV v);
 static AV ahs_iter(AV v);
+static int ahs_keyable(AV v, AV *bad);
 
 static void sb_put(SB *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) {

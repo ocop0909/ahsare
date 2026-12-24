@@ -568,6 +568,18 @@ pub(crate) enum Op {
         base: u32,
         range: bool,
         cond: bool,
+        /// It builds a map (`{k: v for ...}` of a program read by Python's rules), through
+        /// [`Op::CompPut`].
+        map: bool,
+        /// Two names: `base + 4` takes each element, `base + 5` the values still to come of
+        /// a map walked by `.items()` ([`Op::CompSplit`]).
+        pairs: bool,
+        /// The source is a map's pairs not yet made (what `__pairs(x)` gives): a map is
+        /// walked by its keys and values as they are.
+        items: bool,
+        /// With `items`, the source is the target of `.items()`, which anything but a map
+        /// is still given.
+        meth: bool,
     },
     /// The first element of a comprehension in `var`, or on to `exit` when there is none.
     CompNext {
@@ -585,6 +597,20 @@ pub(crate) enum Op {
     CompPush {
         base: u32,
         t: u32,
+    },
+    /// The key in the temporary `t` gets the value in `t + 1` in the map the comprehension
+    /// builds, as `m[k] = v` stores it.
+    CompPut {
+        base: u32,
+        t: u32,
+    },
+    /// `a, b =` the pair in the temporary `t`, for `[.. for a, b in pairs]`; `t` is emptied.
+    /// When `t + 1` holds the values of a map still to come (last first), `t` holds the key
+    /// and the value is taken from there.
+    CompSplit {
+        t: u32,
+        a: u32,
+        b: u32,
     },
     /// `dst =` the list the comprehension built; its temporaries are emptied.
     CompEnd {
@@ -899,7 +925,7 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::JmpCmp { .. } | Op::JmpCmpNot { .. } => FK_CMP,
         Op::SetG { .. } | Op::LetG { .. } => FK_SETG,
         Op::CompNext { .. } | Op::CompMore { .. } => FK_COMP,
-        Op::CompPush { .. } => FK_CPUSH,
+        Op::CompPush { .. } | Op::CompPut { .. } | Op::CompSplit { .. } => FK_CPUSH,
         Op::ListNew { .. } | Op::MapNew { .. } => FK_NEW,
         Op::MutM { .. } => FK_MUT,
         Op::JmpIf { .. } | Op::JmpIfNot { .. } => FK_TRUTH,
@@ -1583,6 +1609,20 @@ impl<'c> Builder<'c> {
                 self.emit(Op::Load { dst, src: unit });
                 self.native += 1;
             }
+            // `{k: v for ...}` of a program read by Python's rules: the pairs go straight into
+            // the map, with no list of them made first.
+            Ex::CallFn(c)
+                if self.map.is_none()
+                    && &*self.fns[c.f as usize].name == "__py_dict"
+                    && matches!(&c.args[..], [Ex::Comp(cc)]
+                        if comp_native(cc)
+                            && matches!(&cc.item, Ex::List(p) | Ex::Tuple(p) if p.len() == 2)) =>
+            {
+                let Ex::Comp(cc) = &c.args[0] else {
+                    unreachable!("matched above")
+                };
+                self.comp(cc, n1, dst, true);
+            }
             Ex::CallFn(c) if self.map.is_none() => {
                 let fns = self.fns;
                 let fc = &fns[c.f as usize];
@@ -1816,51 +1856,10 @@ impl<'c> Builder<'c> {
             // A literal for every element is built in one step by `eval.rs`.
             Ex::Comp(c)
                 if self.map.is_none()
-                    && c.vars.len() == 1
+                    && comp_native(c)
                     && !(matches!(c.item, Ex::Const(_)) && c.cond.is_none()) =>
             {
-                let (next, exit) = (self.label(), self.label());
-                let base = self.alloc();
-                for _ in 0..3 {
-                    self.alloc();
-                }
-                let range = if let Ex::Range(pair) = &c.iter {
-                    // Each end is checked as it is worked out, as `eval.rs` does it.
-                    self.into(&pair[0], n1, base);
-                    self.emit(Op::RangeChk { t: base });
-                    self.into(&pair[1], n1, base + 1);
-                    self.emit(Op::RangeChk { t: base + 1 });
-                    true
-                } else {
-                    self.into(&c.iter, n1, base);
-                    false
-                };
-                self.emit(Op::CompPrep {
-                    base,
-                    range,
-                    cond: c.cond.is_some(),
-                });
-                let var = c.vars[0];
-                self.emit(Op::CompNext { base, var, exit });
-                let head = self.label();
-                self.place(head);
-                if let Some(cond) = &c.cond {
-                    self.jump(cond, n1, false, next);
-                }
-                let t = self.alloc();
-                self.into(&c.item, n1, t);
-                self.emit(Op::CompPush { base, t });
-                self.top = t;
-                self.place(next);
-                self.clear(c.lo, c.hi);
-                self.emit(Op::CompMore {
-                    base,
-                    var,
-                    body: head,
-                });
-                self.place(exit);
-                self.emit(Op::CompEnd { base, dst });
-                self.native += 1;
+                self.comp(c, n1, dst, false);
             }
             Ex::Method(m) if self.map.is_none() && m.args.len() <= 4 => {
                 // The target first, then the arguments, as `eval.rs` works them out; each
@@ -1947,6 +1946,88 @@ impl<'c> Builder<'c> {
             op: *op,
             rhs: *rhs,
         })
+    }
+    /// `[item for var in source if cond]` as instructions; with `map`, the item is a pair
+    /// and the comprehension builds a map of them (`__py_dict` of it, as written).
+    fn comp(&mut self, c: &CompEx, n1: usize, dst: u32, map: bool) {
+        let (next, exit) = (self.label(), self.label());
+        let pairs = c.vars.len() == 2;
+        let base = self.alloc();
+        for _ in 0..if pairs { 5 } else { 3 } {
+            self.alloc();
+        }
+        // `for k, v in m` and `for k, v in m.items()` (the parser's `__pairs(m)`): the map
+        // itself, its pairs never made.
+        let items = match &c.iter {
+            Ex::CallAny(p)
+                if pairs && p.f.is_none() && &*p.name == stdlib::PAIRS_FN && p.args.len() == 1 =>
+            {
+                Some(items_of(&p.args[0]))
+            }
+            Ex::Method(_) if pairs => Some(items_of(&c.iter)).filter(|(_, meth)| *meth),
+            _ => None,
+        };
+        let range = if let Some((target, _)) = items {
+            self.into(target, n1, base);
+            false
+        } else if let Ex::Range(pair) = &c.iter {
+            // Each end is checked as it is worked out, as `eval.rs` does it.
+            self.into(&pair[0], n1, base);
+            self.emit(Op::RangeChk { t: base });
+            self.into(&pair[1], n1, base + 1);
+            self.emit(Op::RangeChk { t: base + 1 });
+            true
+        } else {
+            self.into(&c.iter, n1, base);
+            false
+        };
+        self.emit(Op::CompPrep {
+            base,
+            range,
+            cond: c.cond.is_some(),
+            map,
+            pairs,
+            items: items.is_some(),
+            meth: items.is_some_and(|(_, meth)| meth),
+        });
+        // Two names: each element comes into a temporary of its own and is split there.
+        let var = if pairs { base + 4 } else { c.vars[0] };
+        self.emit(Op::CompNext { base, var, exit });
+        let head = self.label();
+        self.place(head);
+        if let [a, b] = c.vars[..] {
+            self.emit(Op::CompSplit { t: var, a, b });
+        }
+        if let Some(cond) = &c.cond {
+            self.jump(cond, n1, false, next);
+        }
+        let t = self.alloc();
+        match (&c.item, map) {
+            (Ex::List(pair) | Ex::Tuple(pair), true) => {
+                self.alloc();
+                self.into(&pair[0], n1, t);
+                self.into(&pair[1], n1, t + 1);
+                self.emit(Op::CompPut { base, t });
+            }
+            _ => {
+                self.into(&c.item, n1, t);
+                self.emit(Op::CompPush { base, t });
+            }
+        }
+        self.top = t;
+        self.place(next);
+        self.clear(c.lo, c.hi);
+        self.emit(Op::CompMore {
+            base,
+            var,
+            body: head,
+        });
+        self.place(exit);
+        self.emit(Op::CompEnd { base, dst });
+        if pairs {
+            self.clear(base + 4, base + 6);
+        }
+        self.native += 1;
     }
 
     /// `x else y`: the function it was lowered to, built into the caller. The arguments are
@@ -2624,6 +2705,9 @@ impl VmCode {
         for h in self.handlers.iter() {
             let _ = writeln!(out, "  try {}..{} -> {}", h.start, h.end, h.target);
         }
+        for (x, (name, argc, _)) in self.bcalls.iter().enumerate() {
+            let _ = writeln!(out, "  call {x}: {name}/{argc}");
+        }
         out
     }
 }
@@ -2857,7 +2941,35 @@ fn comp_step(slots: &mut [Value], b: usize, var: usize) -> bool {
 
 /// Starts a comprehension ([`Op::CompPrep`]).
 #[inline(never)]
-fn comp_prep(slots: &mut [Value], b: usize, range: bool, cond: bool) -> Result<(), LangError> {
+fn comp_prep(slots: &mut [Value], b: usize, op: Op) -> Result<(), LangError> {
+    let Op::CompPrep {
+        range,
+        cond,
+        map,
+        pairs,
+        items,
+        meth,
+        ..
+    } = op
+    else {
+        unreachable!("only `CompPrep` is given")
+    };
+    if items {
+        // The keys are walked; the values wait at `b + 5`, the last first.
+        let (keys, values) = match &slots[b] {
+            Value::Map(m) => (
+                Value::list(m.keys().map(|k| crate::map_keys::value_of(k)).collect()),
+                Value::list(m.values().rev().cloned().collect()),
+            ),
+            other if meth => (eval_method_call(other, "items", &[])?, Value::Unit),
+            // What `__pairs` gives for anything but a map: the value itself.
+            _ => (std::mem::replace(&mut slots[b], Value::Unit), Value::Unit),
+        };
+        put(&mut slots[b], keys);
+        put(&mut slots[b + 5], values);
+    } else if pairs {
+        put(&mut slots[b + 5], Value::Unit);
+    }
     let count = if range {
         // Both ends were checked as they were worked out.
         let s0 = extract_range_bound(&slots[b])?;
@@ -2888,7 +3000,12 @@ fn comp_prep(slots: &mut [Value], b: usize, range: bool, cond: bool) -> Result<(
     if count > MAX_LOOP_ITERATIONS {
         return Err(loop_limit());
     }
-    put(&mut slots[b + 2], Value::List(List::new(Vec::new())));
+    let out = if map {
+        Value::map(crate::Dict::new())
+    } else {
+        Value::List(List::new(Vec::new()))
+    };
+    put(&mut slots[b + 2], out);
     put(
         &mut slots[b + 3],
         Value::Int(if cond { 0 } else { count as i64 }),
@@ -2957,6 +3074,65 @@ impl MapKeys {
     pub(crate) fn len(&self) -> usize {
         self.keys.len()
     }
+}
+
+/// `m.items()` as its target and `true`; anything else as it is.
+fn items_of(x: &Ex) -> (&Ex, bool) {
+    match x {
+        Ex::Method(m) if m.args.is_empty() && &*m.method == "items" => (&m.target, true),
+        other => (other, false),
+    }
+}
+
+/// Whether a comprehension is worked as instructions: one name, or two over anything but a
+/// range (whose numbers cannot be split; `eval.rs` says so).
+fn comp_native(c: &CompEx) -> bool {
+    match c.vars.len() {
+        1 => true,
+        2 => !matches!(c.iter, Ex::Range(_)),
+        _ => false,
+    }
+}
+
+/// [`Op::CompSplit`]: a list of two is split as it is, anything else as `a, b = v` splits it
+/// (or says why it cannot), before anything is changed.
+#[inline(never)]
+fn comp_split(slots: &mut [Value], t: usize, a: usize, b: usize) -> Result<(), LangError> {
+    if let Value::List(values) = &mut slots[t + 1] {
+        let value = values.items_mut().pop();
+        let key = std::mem::replace(&mut slots[t], Value::Unit);
+        put(&mut slots[a], key);
+        put(&mut slots[b], value.unwrap_or(Value::Unit));
+        return Ok(());
+    }
+    let (x, y) = match &slots[t] {
+        Value::List(items) if items.len() == 2 => (items.get(0), items.get(1)),
+        other => {
+            let width = Value::Int(2);
+            let split = stdlib::call_function(stdlib::UNPACK_FN, &[other.clone(), width])?;
+            match split {
+                Some(Value::List(items)) => (items.get(0), items.get(1)),
+                _ => (None, None),
+            }
+        }
+    };
+    put(&mut slots[t], Value::Unit);
+    put(&mut slots[a], x.unwrap_or(Value::Unit));
+    put(&mut slots[b], y.unwrap_or(Value::Unit));
+    Ok(())
+}
+
+/// [`Op::CompPut`]: the key at `t` gets the value at `t + 1`; the key's error (a secret)
+/// leaves both where they are.
+#[inline(never)]
+fn comp_put(slots: &mut [Value], b: usize, t: usize) -> Result<(), LangError> {
+    let key = crate::map_keys::key_text(&slots[t])?;
+    let value = std::mem::replace(&mut slots[t + 1], Value::Unit);
+    put(&mut slots[t], Value::Unit);
+    if let Value::Map(out) = &mut slots[b + 2] {
+        crate::value::to_change(out).put(&key, value);
+    }
+    Ok(())
 }
 
 /// The element in the temporary `t` joins the list the comprehension at `b` builds, made
@@ -3419,6 +3595,16 @@ impl AhsareInterpreter {
             }
             Op::CompPush { base, t } if K == FK_CPUSH => {
                 comp_push(slots, base as usize, t as usize);
+            }
+            Op::CompSplit { t, a, b } if K == FK_CPUSH => {
+                if comp_split(slots, t as usize, a as usize, b as usize).is_err() {
+                    return FAST_SLOW;
+                }
+            }
+            Op::CompPut { base, t } if K == FK_CPUSH => {
+                if comp_put(slots, base as usize, t as usize).is_err() {
+                    return FAST_SLOW;
+                }
             }
             Op::ListNew {
                 dst,
@@ -4481,8 +4667,12 @@ impl AhsareInterpreter {
                             continue;
                         }
                     }
-                    Op::CompPrep { base, range, cond } => {
-                        tri!(comp_prep(slots, base as usize, range, cond));
+                    op @ Op::CompPrep { base, .. } => {
+                        tri!(comp_prep(slots, base as usize, op));
+                    }
+                    Op::CompPut { base, t } => tri!(comp_put(slots, base as usize, t as usize)),
+                    Op::CompSplit { t, a, b } => {
+                        tri!(comp_split(slots, t as usize, a as usize, b as usize));
                     }
                     Op::CompNext { base, var, exit } => {
                         if !comp_step(slots, base as usize, var as usize) {
@@ -5284,6 +5474,14 @@ impl AhsareInterpreter {
                 release(slots, a);
                 release(slots, b);
                 return Ok(Value::Bool(holds));
+            }
+            // `"item" + str(i)`: one text made of the two, read where they are.
+            if op == BinOp::Add {
+                let mut joined = x.clone();
+                joined.push_str(y);
+                release(slots, a);
+                release(slots, b);
+                return Ok(Value::Str(joined));
             }
         }
         let l = self.take(slots, consts, a)?;
