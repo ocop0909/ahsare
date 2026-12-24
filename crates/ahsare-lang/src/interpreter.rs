@@ -202,16 +202,28 @@ impl AhsareInterpreter {
     fn read(src: &str) -> Result<Program, LangError> {
         crate::error::clear_fault();
         crate::pyrt::reset();
-        let tokens = lex(src)?;
-        let mut program = if crate::why::on() {
-            crate::lookahead::without(|| parse(&tokens))
+        // The loader that checked the file may have read it already (`parser::keep_read`).
+        let kept = if crate::why::on() {
+            None
         } else {
-            parse(&tokens)
-        }?;
+            crate::parser::take_read(src)
+        };
+        let mut program = match kept {
+            Some(program) => program,
+            None => {
+                let tokens = lex(src)?;
+                if crate::why::on() {
+                    crate::lookahead::without(|| parse(&tokens))
+                } else {
+                    parse(&tokens)
+                }?
+            }
+        };
         let mut checked = check_program(&program);
         if checked.is_err() && crate::lookahead::planned() {
             // The hidden calls of the read-ahead pass must never be why a program is
             // refused: it is taken again as it was written.
+            let tokens = lex(src)?;
             program = crate::lookahead::without(|| parse(&tokens))?;
             checked = check_program(&program);
         }
@@ -573,6 +585,11 @@ impl AhsareInterpreter {
     /// Computes the content-addressed BLAKE3 semantic hash of the current program.
     pub fn semantic_hash(&self) -> NodeHash {
         program_semantic_hash(&self.program)
+    }
+
+    /// The program's functions, in the order they were written.
+    pub(crate) fn functions(&self) -> &[crate::ast::FnDecl] {
+        &self.program.functions
     }
 
     pub(crate) fn has_fn(&self, name: &str) -> bool {

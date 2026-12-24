@@ -432,8 +432,7 @@ fn name_of(p: &Path) -> String {
 }
 
 fn label_of(p: &Path) -> String {
-    let label = p.display().to_string();
-    label.strip_prefix("./").unwrap_or(&label).to_string()
+    p.strip_prefix(".").unwrap_or(p).display().to_string()
 }
 
 /// Files with one header are one table.
