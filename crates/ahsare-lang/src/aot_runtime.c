@@ -37,17 +37,11 @@
 
 /* Every core (docs/DESIGN_V79.md): what the code of a program changes while it runs (the call
    depth, the `try` handlers, scratch room) is kept per thread, so the functions of a
-<<<<<<< HEAD
-   comprehension can run on several threads at once. macOS reaches such values through a
-   call, which would slow every program: there the program keeps one thread. */
-#if defined(__APPLE__) && !defined(AHS_PAR_APPLE)
-=======
    comprehension can run on several threads at once. macOS reaches a thread's own values
    through a call (docs/DESIGN_V115.md): there the values used on every call (`AhsHot`) are the
    program's own while it runs on one thread, and each thread's only while threads work.
    `AHS_PAR_OFF` keeps a program on one thread. */
 #if defined(AHS_PAR_OFF)
->>>>>>> perf/par-mac
 #define AHS_TLS
 #define AHS_PAR_OK 0
 #else
