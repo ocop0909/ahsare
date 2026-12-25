@@ -49,8 +49,14 @@ impl Totals {
     }
 
     fn summary(&self, attempts: usize) -> Result<Value> {
-        let tokens = self.input.checked_add(self.output).ok_or_else(|| error("overflow"))?;
-        let unit = (self.passed > 0).then(|| self.usd / self.passed as f64);
+        let tokens = self
+            .input
+            .checked_add(self.output)
+            .ok_or_else(|| error("overflow"))?;
+        let unit = match self.passed {
+            0 => None,
+            n => Some(self.usd / n as f64),
+        };
         Ok(json!({
             "attempts": attempts, "passed": self.passed, "input": self.input,
             "output": self.output, "tokens": tokens, "turns": self.turns,
@@ -60,7 +66,10 @@ impl Totals {
 }
 
 fn compare(data: &Value) -> Result<Value> {
-    let rows = data.as_array().filter(|v| !v.is_empty()).ok_or_else(|| error("empty"))?;
+    let rows = data
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| error("empty"))?;
     let mut arms = [Totals::default(), Totals::default()];
     let mut seen = BTreeSet::new();
     let mut tasks = BTreeSet::new();
@@ -70,7 +79,10 @@ fn compare(data: &Value) -> Result<Value> {
             return Err(error("row"));
         };
         let run = run.as_u64().ok_or_else(|| error("run"))?;
-        let task = task.as_str().filter(|s| !s.is_empty()).ok_or_else(|| error("task"))?;
+        let task = task
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| error("task"))?;
         let index = match arm.as_str() {
             Some("plain") => 0,
             Some("ahsare" | "skill") => 1,
@@ -84,7 +96,9 @@ fn compare(data: &Value) -> Result<Value> {
         arms[index].record(values)?;
     }
     // A dense grid 0..repeats × tasks × arms, with each cell unique.
-    let expected = repeats.checked_mul(tasks.len() as u64).and_then(|n| n.checked_mul(2));
+    let expected = repeats
+        .checked_mul(tasks.len() as u64)
+        .and_then(|n| n.checked_mul(2));
     if expected != Some(rows.len() as u64) {
         return Err(error("incomplete"));
     }
@@ -128,9 +142,21 @@ pub fn command(args: &[String]) -> Result<()> {
         println!("arm pass input output turns USD failed_USD USD/pass");
         for name in ["plain", "ahsare"] {
             let r = &report[name];
-            let price = |k: &str| r[k].as_f64().map_or_else(|| "-".into(), |n| format!("{n:.4}"));
-            println!("{name} {}/{} {} {} {} {} {} {}", r["passed"], r["attempts"],
-                r["input"], r["output"], r["turns"], price("usd"), price("failed_usd"), price("usd_per_pass"));
+            let price = |k: &str| {
+                r[k].as_f64()
+                    .map_or_else(|| "-".into(), |n| format!("{n:.4}"))
+            };
+            println!(
+                "{name} {}/{} {} {} {} {} {} {}",
+                r["passed"],
+                r["attempts"],
+                r["input"],
+                r["output"],
+                r["turns"],
+                price("usd"),
+                price("failed_usd"),
+                price("usd_per_pass")
+            );
         }
         if let Some(n) = report["usd_change_pct"].as_f64() {
             println!("USD {n:+.1}%");

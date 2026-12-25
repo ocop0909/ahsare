@@ -266,7 +266,10 @@ fn use_the_attached_jsdoc_shown_by_look_without_widening_substitutions() {
     let expected = source.replace("  */", "  * Limit the count.\n  */");
     assert_eq!(p.text("text.mjs"), expected);
     p.good("@ text.mjs Text.replaceAll\ns/replace(s)/apply(s)/\n");
-    assert_eq!(p.text("text.mjs"), expected.replace("return replace", "return apply"));
+    assert_eq!(
+        p.text("text.mjs"),
+        expected.replace("return replace", "return apply")
+    );
     p.put("text.mjs", source.replace("  */", "  */\n").as_str());
     p.bad("@ text.mjs Text.replaceAll\n= * Same as replace\n+ * No.\n");
     assert!(!p.text("text.mjs").contains("No."));

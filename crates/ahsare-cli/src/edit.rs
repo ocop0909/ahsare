@@ -793,11 +793,13 @@ fn jsdoc(file: &File, part: &Part, start: usize) -> Option<(usize, usize)> {
     let [(_, Step::Lines(lines))] = part.steps.as_slice() else {
         return None;
     };
-    if !matches!(file.path.extension()?.to_str()?, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx")
-        || !lines.iter().any(|(sign, _)| *sign == '=')
-        || !lines.iter().all(|(_, line)| {
-            line.trim_start().starts_with("* ") && !line.contains("*/")
-        })
+    if !matches!(
+        file.path.extension()?.to_str()?,
+        "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx"
+    ) || !lines.iter().any(|(sign, _)| *sign == '=')
+        || !lines
+            .iter()
+            .all(|(_, line)| line.trim_start().starts_with("* ") && !line.contains("*/"))
     {
         return None;
     }

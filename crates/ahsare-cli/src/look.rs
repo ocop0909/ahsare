@@ -1386,8 +1386,12 @@ pub fn cmd_look(args: &[String]) -> Result<()> {
     let mut args = args;
     let mut budget = None;
     let mut first = 1;
-    let size = |s: &str| s.parse::<usize>().ok().filter(|n| *n > 0)
-        .ok_or_else(|| CliError::InvalidArgs("look: positive integer required".into()));
+    let size = |s: &str| {
+        s.parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| CliError::InvalidArgs("look: positive integer required".into()))
+    };
     if let [flag, n, rest @ ..] = args {
         if flag == "--bytes" {
             budget = Some(size(n)?);

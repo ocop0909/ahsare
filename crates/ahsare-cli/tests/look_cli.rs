@@ -436,14 +436,20 @@ fn what_models_ask_of_other_peoples_javascript() {
 #[test]
 fn byte_pages_keep_utf8_lines_and_resume_without_overlap() {
     let p = Place::new("bytes");
-    let source = (1..=16).map(|i| format!("item_{i} = 'şğü'\n")).collect::<Vec<_>>().join("");
+    let source = (1..=16)
+        .map(|i| format!("item_{i} = 'şğü'\n"))
+        .collect::<Vec<_>>()
+        .join("");
     p.put("page.py", source);
     let (ok, all) = p.look(&["page.py"], "");
     assert!(ok && all.len() > 80);
     let mut joined = String::new();
     let mut start = 1;
     for _ in 0..=all.lines().count() {
-        let (ok, text) = p.look(&["--bytes", "80", "--from", &start.to_string(), "page.py"], "");
+        let (ok, text) = p.look(
+            &["--bytes", "80", "--from", &start.to_string(), "page.py"],
+            "",
+        );
         assert!(ok && text.len() <= 80, "{text}");
         if let Some((part, next)) = text.rsplit_once("--from ") {
             let n = next.trim().parse::<usize>().unwrap();
