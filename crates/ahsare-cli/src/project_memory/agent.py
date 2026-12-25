@@ -12,7 +12,7 @@ import sys
 
 BINARY, STATE, *ARGS = sys.argv[1:]
 MODES = ("dna", "context", "note", "failed", "history", "handoff", "resume", "forget",
-         "cost", "meter", "preview", "repair", "ask", "grammar", "merge")
+         "cost", "meter", "preview", "repair", "ask", "grammar", "select", "merge")
 parser = argparse.ArgumentParser(prog="ahsare agent", allow_abbrev=False)
 parser.add_argument("mode", choices=MODES)
 parser.add_argument("items", nargs="*")
@@ -21,6 +21,7 @@ parser.add_argument("--encoding", choices=["cl100k_base", "o200k_base", "bytes"]
 parser.add_argument("--known")
 parser.add_argument("--strict", action="store_true")
 parser.add_argument("--gbnf", action="store_true")
+parser.add_argument("--keys", action="store_true")
 split = ARGS.index("--") if "--" in ARGS else len(ARGS)
 opt = parser.parse_intermixed_args(ARGS[:split])
 forward = ARGS[split+1:]
@@ -85,6 +86,8 @@ def storage():
         revision TEXT, UNIQUE(target,kind,content,revision));
       CREATE TABLE IF NOT EXISTS saves(
         label TEXT PRIMARY KEY, summary TEXT, snapshot TEXT, seq INTEGER);
+      CREATE TABLE IF NOT EXISTS menus(
+        ref TEXT UNIQUE, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS traffic(
         mode TEXT, unit TEXT, failed INTEGER, calls INTEGER, sent INTEGER, received INTEGER,
         PRIMARY KEY(mode,unit,failed));
@@ -283,6 +286,11 @@ def plans():
         except Refused as exc:
             err = short_failure(exc)
             if mode == "preview":
+                fields = err.split()
+                if len(fields) >= 5 and fields[0] == "E_PRESERVE" and fields[-1].startswith("@id:"):
+                    err = " ".join((fields[0], fields[-1], fields[1]))
+                if len(fields) == 3 and fields[0] == "E_REGION" and fields[1].startswith("want="):
+                    err = " ".join((fields[0], fields[-1], fields[1]))
                 raise Refused(err) from exc
             return repairs(target, specs[0], err)
     require(1 <= len(specs) <= 32)
@@ -294,6 +302,16 @@ def plans():
             if len(specs) == 1:
                 raise Refused(short_failure(exc)) from exc
     require(accepted, "E_NO_CANDIDATE")
+    if opt.keys:
+        require(not opt.gbnf)
+        letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+        options = {letters[i]:cmd.split(" ", 2)[2] for i,cmd in enumerate(accepted)}
+        payload = dump(dict(options=options, target=target, strict=opt.strict, at=dna["revision"]))
+        ref = key(payload)
+        db.execute("INSERT OR REPLACE INTO menus VALUES(?,?)", (ref,payload))
+        db.execute("DELETE FROM menus WHERE rowid NOT IN (SELECT rowid FROM menus ORDER BY rowid DESC LIMIT 32)")
+        return dump(dict(options=options, target=target, ref=ref,
+                         grammar="root ::= "+" | ".join(dump(k) for k in options)))
     if opt.gbnf:
         return "root ::= "+" | ".join(json.dumps(s, ensure_ascii=False) for s in accepted)
     return dump({"type":"string","enum":accepted})
@@ -382,6 +400,7 @@ def ask():
 def execute():
     global dna, nodes, names, incoming
     require(not forward or mode == "meter")
+    require(not opt.keys or mode == "grammar")
     require(opt.tokens is None or 1 <= opt.tokens <= 65536, "E_BUDGET")
     if mode == "meter":
         require(not opt.strict and not opt.gbnf and opt.known is None)
@@ -425,6 +444,17 @@ def execute():
                          (target,mode,items[1],dna["revision"]))
         require(row.rowcount, "E_DUPLICATE")
         return "recorded "+str(row.lastrowid)
+    if mode == "select":
+        require(len(items)==2)
+        ref, choice = items
+        row = db.execute("SELECT payload FROM menus WHERE ref=?", (ref,)).fetchone()
+        require(row and key(row[0])==ref, "E_MENU")
+        menu = json.loads(row[0])
+        require(menu["at"] == dna["revision"], "E_STALE")
+        require(choice in menu["options"], "E_CHOICE")
+        opt.strict = menu["strict"]
+        address(menu["target"])
+        return dump(candidate(menu["target"], menu["options"][choice]))
     if mode == "merge":
         return merge()
     if mode == "ask":

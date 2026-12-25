@@ -226,3 +226,30 @@ fn metered_queries_are_read_only_and_include_inherited_rules() {
     assert_eq!(s.ok(&[&meter[..], &args].concat()), s.ok(&args));
     s.fail(&[&meter[..], &["change", "@id:S", "n=1=>true", "--save"]].concat(), "E_READ_ONLY");
 }
+
+#[test]
+fn short_keys_bind_the_reviewed_menu_to_current_sources() {
+    let s = Shop::new();
+    let a = "p=true,n=310..320=>true";
+    let b = "p=true,n=330..340=>true";
+    let out = s.ok(&["agent","grammar","@id:S",a,b,"--keys","--encoding","bytes"]);
+    let menu:Value = serde_json::from_str(&out).unwrap();
+    let id = menu["ref"].as_str().unwrap();
+    assert_eq!(menu["options"]["A"],a);
+    assert_eq!(menu["grammar"],"root ::= \"A\" | \"B\"");
+    let args = ["agent","select",id,"B","--encoding","bytes"];
+    assert!(s.ok(&args).contains(b));
+    s.fail(&["agent","select",id,"C","--encoding","bytes"],"E_CHOICE");
+    s.put("main.ahs",&s.read("main.ahs").replace("500","501"));
+    s.fail(&args,"E_STALE");
+}
+
+#[test]
+fn short_diagnostic_keeps_id_and_counterexample_or_expected_type() {
+    let s=Shop::new();
+    s.fail(&["agent","preview","@id:S","p=true,n=300..500=>true","--encoding","bytes"],
+           "E_PRESERVE @id:S p=true,n=500");
+    s.put("fees.ahs",FEES);
+    s.fail(&["agent","preview","@id:F","n=4=>true","--encoding","bytes"],
+           "E_REGION @id:F want=Int");
+}

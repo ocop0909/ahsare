@@ -61,8 +61,8 @@ def complete(prompt, grammar):
     return row["content"].strip(), row["tokens_evaluated"], row["tokens_predicted"]
 
 
-def run(binary, output):
-    totals = {"plain":Counter(), "grammar":Counter()}
+def run(binary, output, keys=False):
+    totals = {"keys":Counter()} if keys else {"plain":Counter(), "grammar":Counter()}
     with tempfile.TemporaryDirectory() as work, open(output, "x", encoding="utf-8") as log:
         root = Path(work)/"app"
         (root/".git").mkdir(parents=True)
@@ -74,18 +74,32 @@ def run(binary, output):
                 return subprocess.check_output(
                     [binary, "agent", "grammar", target, *options, "--encoding","bytes", *extra],
                     cwd=root, env=env, encoding="utf-8", timeout=60).strip()
-            candidates = json.loads(checked())["enum"]
-            grammar = checked("--gbnf")
-            assert expected in candidates and len(candidates) == 4
-            problem = (job+"\nChoose exactly one command from this list. Return only that line.\n"
-                       +"\n".join(candidates))
-            for arm in (("plain","grammar") if i%2 == 0 else ("grammar","plain")):
+            if keys:
+                menu = json.loads(checked("--keys"))
+                candidates = menu["options"]
+                assert len(candidates)==4 and list(candidates.values())==options
+                expected = next(k for k, v in candidates.items() if f"change {target} {v}" == expected)
+                grammar = menu["grammar"]
+                problem = (job+"\nChoose one change for "+target+". Return only its letter.\n"
+                           +"\n".join(f"{k} {v}" for k, v in candidates.items()))
+            else:
+                candidates = json.loads(checked())["enum"]
+                grammar = checked("--gbnf")
+                assert expected in candidates and len(candidates) == 4
+                problem = (job+"\nChoose exactly one command from this list. Return only that line.\n"
+                           +"\n".join(candidates))
+            for arm in (list(reversed(totals)) if i%2 else list(totals)):
                 dialogue = "<|im_start|>system\nYou edit Ahsare rules.<|im_end|>\n<|im_start|>user\n"+problem
                 attempts = []
                 for _ in range(2):
                     dialogue += "<|im_end|>\n<|im_start|>assistant\n"
-                    answer, sent, got = complete(dialogue, grammar if arm == "grammar" else "")
+                    answer, sent, got = complete(dialogue, grammar if arm != "plain" else "")
                     valid, ok = answer in candidates, answer == expected
+                    if keys and valid:
+                        chosen = subprocess.check_output(
+                            [binary, "agent", "select", menu["ref"], answer, "--encoding","bytes"],
+                            cwd=root, env=env, encoding="utf-8", timeout=60)
+                        assert json.loads(chosen)["request"] == f"change {target} {candidates[answer]}"
                     attempts.append(dict(answer=answer, sent=sent, received=got, valid=valid, ok=ok))
                     totals[arm].update(request=sent, reply=got, invalid=int(not valid), calls=1)
                     if ok:
@@ -100,4 +114,4 @@ def run(binary, output):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]).resolve(), sys.argv[2])
+    run(Path(sys.argv[1]).resolve(), sys.argv[2], keys="--keys" in sys.argv[3:])

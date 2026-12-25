@@ -101,7 +101,12 @@ fn normalize(expr: &mut Expr, fuel: &mut usize) -> Result<(), String> {
 }
 
 pub(in crate::context) fn literal(f: &FnDecl, value: &str) -> Result<String, String> {
-    let bad = "E_REGION result";
+    let bad = match f.return_type {
+        Some(TypeAnn::Bool) => "E_REGION expected=Bool",
+        Some(TypeAnn::Int64) => "E_REGION expected=Int",
+        Some(TypeAnn::Str) => "E_REGION expected=StrLabel",
+        _ => return Err(UNKNOWN.into()),
+    };
     match f.return_type {
         Some(TypeAnn::Bool) => Ok(value.parse::<bool>().map_err(|_| bad)?.to_string()),
         Some(TypeAnn::Int64) => Ok(value.parse::<i64>().map_err(|_| bad)?.to_string()),
