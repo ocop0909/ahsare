@@ -337,6 +337,24 @@ fn int_shaped(key: &str) -> bool {
     b.len() == 18 && b[0] == crate::map_keys::MARK as u8 && b[1] == b'i'
 }
 
+/// Whether a key is a whole number, or Python's `True`, `False` or a `Float` such as `2.0`
+/// kept as the number it equals with a letter after it (docs/DESIGN_V144.md): its hash is
+/// the number's, and it is the same key as the number.
+#[inline(always)]
+fn int_form(key: &str) -> bool {
+    let b = key.as_bytes();
+    (b.len() == 18 || b.len() == 19 && matches!(b[18], b't' | b'g'))
+        && b[0] == crate::map_keys::MARK as u8
+        && b[1] == b'i'
+}
+
+/// Two keys are the same key: the same text, or two forms of one whole number.
+#[inline(always)]
+fn key_eq(a: &str, b: &str) -> bool {
+    same_key(a, b)
+        || (a.len() == 19 || b.len() == 19) && int_form(a) && int_form(b) && a[..18] == b[..18]
+}
+
 /// [`hash_of`] of any key that is no whole number.
 #[inline]
 fn text_hash(key: &str) -> u64 {
@@ -438,7 +456,7 @@ impl Dict {
 
     /// Whether every key is a whole number.
     pub(crate) fn all_ints(&self) -> bool {
-        self.entries.iter().all(|(k, _)| int_shaped(k.as_str()))
+        self.entries.iter().all(|(k, _)| int_form(k.as_str()))
     }
 
     /// A copy of the set `self` made member by member, in the order it is walked, into a
@@ -722,7 +740,7 @@ impl Dict {
             return self
                 .entries
                 .iter()
-                .position(|(k, _)| same_key(k.as_str(), key));
+                .position(|(k, _)| key_eq(k.as_str(), key));
         }
         self.find_hashed(key, hash_of(key))
     }
@@ -739,7 +757,7 @@ impl Dict {
                 return None;
             }
             let at = e as usize - 1;
-            if self.hashes[at] == h && same_key(self.entries[at].0.as_str(), key) {
+            if self.hashes[at] == h && key_eq(self.entries[at].0.as_str(), key) {
                 return Some(at);
             }
             slot = (slot + 1) & mask;
@@ -755,7 +773,7 @@ impl Dict {
             return self
                 .entries
                 .iter()
-                .position(|(k, _)| same_key(k.as_str(), key.as_str()));
+                .position(|(k, _)| key_eq(k.as_str(), key.as_str()));
         }
         let h = int_hash(n);
         let mask = self.index.len() - 1;
@@ -766,7 +784,7 @@ impl Dict {
                 return None;
             }
             let at = e as usize - 1;
-            if self.hashes[at] == h && int_shaped(self.entries[at].0.as_str()) {
+            if self.hashes[at] == h && int_form(self.entries[at].0.as_str()) {
                 return Some(at);
             }
             slot = (slot + 1) & mask;
@@ -802,7 +820,7 @@ impl Dict {
     #[inline]
     pub(crate) fn int_at(&self, at: usize) -> Option<i64> {
         let key = self.entries[at].0.as_str();
-        if !int_shaped(key) {
+        if !int_form(key) {
             return None;
         }
         match self.hashes.get(at) {
@@ -899,7 +917,7 @@ impl Dict {
             match self
                 .entries
                 .iter()
-                .position(|(k, _)| same_key(k.as_str(), key.as_str()))
+                .position(|(k, _)| key_eq(k.as_str(), key.as_str()))
             {
                 Some(at) => self.entries[at].1 = value,
                 None => self.push_new(key.clone(), value),
@@ -1130,7 +1148,7 @@ impl Dict {
         if self
             .entries
             .first()
-            .is_some_and(|(k, _)| !int_shaped(k.as_str()))
+            .is_some_and(|(k, _)| !int_form(k.as_str()))
         {
             return None;
         }
@@ -1307,7 +1325,13 @@ impl Dict {
                 .map(|((key, _), h)| int_shaped(key.as_str()).then(|| int_of_hash(*h)))
                 .collect();
         }
-        (0..self.entries.len()).map(|at| self.int_at(at)).collect()
+        (0..self.entries.len())
+            .map(|at| {
+                int_shaped(self.entries[at].0.as_str())
+                    .then(|| self.int_at(at))
+                    .flatten()
+            })
+            .collect()
     }
 
     /// Whether `key`, whose hash is `h`, is there.
@@ -1523,7 +1547,7 @@ impl Dict {
         if self.hashes.len() == self.entries.len() {
             // Each number read back from the hash the map keeps for it.
             for ((key, _), h) in self.entries.iter().zip(&self.hashes) {
-                if !int_shaped(key.as_str()) {
+                if !int_form(key.as_str()) {
                     return None;
                 }
                 hashes.push(python_hash(int_of_hash(*h)));
