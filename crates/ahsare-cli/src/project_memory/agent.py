@@ -35,6 +35,9 @@ MODES = (
     "estimate",
     "choose",
     "outcome",
+    "budget",
+    "sync",
+    "judge",
 )
 parser = argparse.ArgumentParser(prog="ahsare agent", allow_abbrev=False)
 parser.add_argument("mode", choices=MODES)
@@ -42,6 +45,8 @@ parser.add_argument("items", nargs="*")
 parser.add_argument("--tokens", type=int)
 parser.add_argument("--encoding", choices=["cl100k_base", "o200k_base", "bytes"])
 parser.add_argument("--known")
+parser.add_argument("--task")
+parser.add_argument("--learn", action="store_true")
 parser.add_argument("--strict", action="store_true")
 parser.add_argument("--gbnf", action="store_true")
 parser.add_argument("--keys", action="store_true")
@@ -77,7 +82,20 @@ def load_encoder():
     try:
         import tiktoken
     except ImportError:
-        require(not opt.encoding and opt.tokens is None, "E_TOKENIZER install tiktoken")
+        if (
+            opt.encoding
+            or opt.tokens is not None
+            or opt.task
+            or mode in ("estimate", "choose", "outcome", "budget", "judge")
+        ):
+
+            class Embedded:
+                name = opt.encoding or "cl100k_base"
+
+                def encode_ordinary(self, text):
+                    return range(int(tool("tokens", self.name, stdin=text)))
+
+            return Embedded()
         return None
     try:
         return tiktoken.get_encoding(opt.encoding or "cl100k_base")
@@ -106,6 +124,9 @@ def storage():
     require(not path.is_symlink(), "E_MEMORY path")
     db = sqlite3.connect(path, timeout=5)
     db.executescript("""
+      CREATE TABLE IF NOT EXISTS views(label TEXT PRIMARY KEY, ref TEXT, records TEXT);
+      CREATE TABLE IF NOT EXISTS budgets(task TEXT PRIMARY KEY, unit TEXT, cap INTEGER, spent INTEGER);
+      CREATE TABLE IF NOT EXISTS trials(ref TEXT PRIMARY KEY,payload TEXT);
       CREATE TABLE IF NOT EXISTS dictionary(alias TEXT PRIMARY KEY, body TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS results(model TEXT, encoding TEXT, method TEXT,
         calls INTEGER, passes INTEGER, tokens INTEGER, PRIMARY KEY(model,encoding,method));
@@ -139,6 +160,96 @@ def remember_cost(ok, reply):
         ),
     )
     db.commit()
+
+
+def budget():
+    require(not opt.task and encoder and len(items) in (1, 2))
+    label = items[0]
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", label))
+    if len(items) == 2:
+        require(items[1].isdecimal() and 0 < int(items[1]) <= 1000000000)
+        new = db.execute(
+            "INSERT OR IGNORE INTO budgets VALUES (?,?,?,0)", (label, encoder.name, int(items[1]))
+        )
+        require(new.rowcount, "E_EXISTS")
+    row = db.execute("SELECT unit,cap,spent FROM budgets WHERE task=?", (label,)).fetchone()
+    require(row, "E_TASK")
+    return dump(
+        {
+            "task": label,
+            "unit": row[0],
+            "cap": row[1],
+            "spent": row[2],
+            "remaining": row[1] - row[2],
+        }
+    )
+
+
+def charge(text, ok):
+    if not opt.task:
+        return
+    require(encoder and mode not in ("budget", "cost"), "E_TASK")
+    count = size(shlex.join(["ahsare", "agent", *ARGS])) + size(text + "\n")
+    row = db.execute("SELECT unit,cap-spent FROM budgets WHERE task=?", (opt.task,)).fetchone()
+    require(row and row[0] == encoder.name, "E_TASK")
+    if ok:
+        require(count <= row[1], f"E_TASK_BUDGET need={count} left={row[1]}")
+    db.execute("UPDATE budgets SET spent=MIN(cap,spent+?) WHERE task=?", (count, opt.task))
+
+
+def sync():
+    require(len(items) >= 2 and re.fullmatch(r"[\w-]{1,48}", items[0]))
+    label = items.pop(0)
+    # Rebuild from current mandatory and ranked records. A changed focus
+    # expires unrelated entries, including records that were deleted.
+    full = context().splitlines()
+    ref = full[0].split()[0][4:]
+    records = full[1:]
+    require(len(records) <= 2048 and sum(map(len, records)) <= 1 << 20, "E_LIMIT sync")
+    old = db.execute("SELECT ref,records FROM views WHERE label=?", (label,)).fetchone()
+    if opt.known:
+        require(old and old[0] == opt.known, "E_STALE")
+        before = json.loads(old[1])
+    else:
+        before = []
+    # Stable content keys, plus ordered insertion offsets. No implicit
+    # reuse unless the caller confirms the exact previous reference.
+    index = {v: i for i, v in enumerate(before)}
+    require(len(index) == len(before) and len(set(records)) == len(records), "E_VIEW")
+    retained = [index[v] for v in records if v in index]
+    if opt.known and retained != sorted(retained):
+        before = []
+        index = {}
+    present = set(records)
+    delta = {"ref": ref, "omitted": int(full[0].split()[1].split("=")[1])}
+    if not before:
+        delta["reset"] = records
+    else:
+        delta["remove"] = [i for i, v in enumerate(before) if v not in present]
+        delta["insert"] = [[i, v] for i, v in enumerate(records) if v not in index]
+    db.execute("INSERT OR REPLACE INTO views VALUES(?,?,?)", (label, ref, dump(records)))
+    db.execute(
+        "DELETE FROM views WHERE rowid NOT IN (SELECT rowid FROM views ORDER BY rowid DESC LIMIT 16)"
+    )
+    return dump(delta)
+
+
+def judge():
+    require(encoder and len(items) == 3)
+    ref, answer, expected = items
+    row = db.execute("SELECT payload FROM trials WHERE ref=?", (ref,)).fetchone()
+    require(row, "E_TRIAL")
+    trial = json.loads(row[0])
+    require(trial["at"] == dna["revision"], "E_STALE")
+    require(trial["unit"] == encoder.name, "E_TOKENIZER")
+    require(expected in trial["options"].values(), "E_EXPECTED")
+    opt.strict = trial["strict"]
+    candidate(trial["target"], expected)
+    passed = trial["options"].get(answer) == expected
+    used = trial["sent"] + size(answer)
+    record(trial["model"], trial["method"], passed, used)
+    db.execute("DELETE FROM trials WHERE ref=?", (ref,))
+    return dump({"pass": passed, "tokens": used, "method": trial["method"]})
 
 
 def accounting():
@@ -279,7 +390,7 @@ def context():
             [dna["revision"], mandatory, optional, opt.tokens, encoder.name if encoder else "bytes"]
         )
     )
-    if opt.known == ref:
+    if mode == "context" and opt.known == ref:
         return "same " + ref
 
     def render(count):
@@ -382,6 +493,15 @@ def expand(spec):
 METHODS = ("plain", "regions", "keys")
 
 
+def record(model, method, passed, tokens):
+    db.execute(
+        """INSERT INTO results VALUES(?,?,?,1,?,?)
+               ON CONFLICT(model,encoding,method) DO UPDATE SET
+               calls=calls+1, passes=passes+excluded.passes, tokens=tokens+excluded.tokens""",
+        (model, encoder.name, method, int(passed), tokens),
+    )
+
+
 def optimize():
     require(encoder, "E_TOKENIZER")
     require(items and re.fullmatch(r"[\w./:-]{1,96}", items[0]))
@@ -396,12 +516,7 @@ def optimize():
         )
         tokens = int(a) + int(b)
         require(tokens > 0)
-        db.execute(
-            """INSERT INTO results VALUES(?,?,?,1,?,?)
-               ON CONFLICT(model,encoding,method) DO UPDATE SET
-               calls=calls+1, passes=passes+excluded.passes, tokens=tokens+excluded.tokens""",
-            (model, encoder.name, method, int(result == "pass"), tokens),
-        )
+        record(model, method, result == "pass", tokens)
         return "recorded"
     require(3 <= len(items) <= 34)
     target = items[1]
@@ -442,6 +557,23 @@ def optimize():
     view = {"method": best, "prompt": prompt}
     if best == "keys":
         view["ref"] = store_menu(target, letters)
+    if opt.learn:
+        ref = os.urandom(8).hex()
+        payload = {
+            "unit": encoder.name,
+            "at": dna["revision"],
+            "model": model,
+            "method": best,
+            "options": dict(zip(answers, regions, strict=True)),
+            "sent": size(prompt),
+            "target": target,
+            "strict": opt.strict,
+        }
+        db.execute("INSERT INTO trials VALUES(?,?)", (ref, dump(payload)))
+        db.execute(
+            "DELETE FROM trials WHERE rowid NOT IN (SELECT rowid FROM trials ORDER BY rowid DESC LIMIT 128)"
+        )
+        view["trial"] = ref
     return dump(view)
 
 
@@ -623,7 +755,10 @@ def execute():
         )
         return tool(*forward)
     require(not opt.gbnf or mode == "grammar")
-    require(opt.known is None or mode == "context")
+    require(opt.known is None or mode in ("context", "sync"))
+    require(not opt.learn or mode == "choose")
+    if mode == "budget":
+        return budget()
     require(
         not opt.strict
         or mode in ("preview", "repair", "grammar", "ask", "merge", "estimate", "choose")
@@ -646,6 +781,10 @@ def execute():
     for loc, node in nodes.items():
         for dest in node["calls"]:
             incoming.setdefault(tuple(dest), []).append(loc)
+    if mode == "sync":
+        return sync()
+    if mode == "judge":
+        return judge()
     if mode in ("choose", "estimate"):
         return optimize()
     if mode == "dna":
@@ -690,7 +829,10 @@ try:
     encoder = load_encoder()
     db = storage()
     try:
+        if opt.task or mode in ("sync", "judge"):
+            db.execute("BEGIN IMMEDIATE")
         answer = execute()
+        charge(answer, True)
         if opt.tokens is not None:
             need = size(answer + "\n")
             require(need <= opt.tokens, f"E_BUDGET need={need}")
@@ -700,6 +842,9 @@ try:
     except (Refused, OSError, ValueError, OverflowError, subprocess.TimeoutExpired) as exc:
         db.rollback()
         reason = short_failure(exc) if isinstance(exc, Refused) else "E_INPUT " + type(exc).__name__
+        if opt.task and not reason.startswith("E_TASK"):
+            db.execute("BEGIN IMMEDIATE")
+            charge(reason, False)
         remember_cost(False, reason)
         sys.exit(reason)
 except (Refused, sqlite3.Error, OSError) as exc:

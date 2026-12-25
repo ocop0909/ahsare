@@ -53,15 +53,37 @@ pub fn command(args: &[String]) -> Result<()> {
     }
     let root = root()?;
     let state = directory()?.join(project_key(&root)).join("agent.db");
-    let status = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
-        .args(["-P", "-c", include_str!("agent.py")])
+    use std::io::Write;
+    // Keep the embedded program out of platform-specific argument length limits.
+    let mut child = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .args(["-P", "-c", "import sys;exec(sys.stdin.buffer.read())"])
+        .stdin(std::process::Stdio::piped())
         .arg(std::env::current_exe()?)
         .arg(state)
         .args(args)
-        .status()
+        .spawn()
         .map_err(|e| CliError::Diagnostic(format!("E_AGENT Python 3.11+ {e}")))?;
+    let sent=child.stdin.take().unwrap().write_all(include_bytes!("agent.py"));
+    let status=child.wait()?;
+    sent?;
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));
     }
+    Ok(())
+}
+
+/// Exact ordinary BPE with embedded ranks. Users can run this without a project.
+pub fn tokens(args:&[String])->Result<()> {
+    use std::io::Read;
+    let [name]=args else {return Err(CliError::Diagnostic("E_ARGS tokens cl100k_base|o200k_base < text".into()));};
+    let mut text=String::new();
+    std::io::stdin().lock().take(1_048_577).read_to_string(&mut text)?;
+    if text.len()>1_048_576 {return Err(CliError::Diagnostic("E_LIMIT tokens".into()));}
+    let bpe=match name.as_str(){
+        "cl100k_base"=>tiktoken_rs::cl100k_base_singleton(),
+        "o200k_base"=>tiktoken_rs::o200k_base_singleton(),
+        _=>return Err(CliError::Diagnostic("E_TOKENIZER".into())),
+    };
+    println!("{}",bpe.encode_ordinary(&text).len());
     Ok(())
 }

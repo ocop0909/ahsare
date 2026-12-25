@@ -1,6 +1,8 @@
 //! Compile exact return transitions against a read-only project snapshot.
 //! No request text is spliced into the source.
 mod goal;
+mod inspect;
+pub use inspect::{description,pure,risk,shadow};
 use super::{choices, preserve, resolve_id, Node, ProjectModule, Reverse, Sources};
 use crate::ast::{FnDecl, Stmt, TypeAnn};
 use crate::context::{never, Decision};
@@ -294,6 +296,7 @@ pub fn plan(
     let mut proofs = BTreeMap::new();
     let mut examples = Vec::new();
     let mut count = 0;
+    let mut gates=BTreeSet::new();
     let mut repair = false;
     let mut inherited = BTreeMap::new();
     for (i, row) in request.lines().enumerate() {
@@ -318,6 +321,7 @@ pub fn plan(
                 action,
                 "goal"
                     | "repair"
+                    | "pure"
                     | "inherit"
                     | "formula"
                     | "change"
@@ -332,6 +336,12 @@ pub fn plan(
         let node = resolve_id(files, id).map_err(|e| format!("{e} L{}", i + 1))?;
         let (file, name) = &node;
         let module = ProjectModule::load(file, files, &mut remaining)?;
+        if action=="pure" {
+            if spec!="required"{return Err(invalid());}
+            pure(files,id)?;
+            gates.insert(id);
+            continue;
+        }
         if matches!(action, "inherit" | "formula") {
             if proofs.contains_key(&node) || changed.contains(&node) {
                 return Err(format!("E_OVERLAP @id:{id}"));
@@ -464,6 +474,7 @@ pub fn plan(
             out.edits.push(edit);
         }
     }
+    for id in gates { pure(&updated,id)?; }
     for (node, parent) in &inherited {
         let m = ProjectModule::load(&node.0, &updated, &mut remaining)?;
         let from = decision(&m, &parent.1)?;

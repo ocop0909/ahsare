@@ -107,7 +107,7 @@ pub(super) fn inherit(
 }
 
 const FORM: &str = "E_FORMULA expected one Int parameter and x*scale+offset";
-fn coefficients(f: &FnDecl) -> Result<(i64, i64), String> {
+pub(super) fn coefficients(f: &FnDecl) -> Result<(i64, i64), String> {
     let [p] = f.params.as_slice() else {
         return Err(FORM.into());
     };
@@ -162,14 +162,28 @@ pub(super) fn formula(
         return Err("E_UNPROVEN contracts".into());
     }
     let old = coefficients(f)?;
+    let (spec,bounds)=match spec.split_once('@') {
+        Some((expr,domain))=>(expr,Some(domain)), None=>(spec,None)
+    };
     let (scale, offset) = spec.split_once(',').ok_or(FORM)?;
     let number = |s: &str| s.parse::<i64>().ok().filter(|n| *n >= 0).ok_or(FORM);
     let next = (number(scale)?, number(offset)?);
+    if let Some(domain)=bounds{
+        let (lo,hi)=domain.split_once("..").ok_or(FORM)?;
+        let lo=lo.parse::<i64>().map_err(|_|FORM)?;
+        let hi=hi.parse::<i64>().map_err(|_|FORM)?;
+        if lo>hi {return Err(FORM.into());}
+        // Both primitive operations are monotone on this inclusive domain.
+        for x in [lo,hi] {
+            x.checked_mul(next.0).and_then(|n|n.checked_add(next.1))
+                .ok_or_else(|| format!("E_OVERFLOW {}={x}",f.params[0].name))?;
+        }
+    }
     if next == old {
         return Err("E_UNCHANGED".into());
     }
     let expression = format!("{} * {} + {}", f.params[0].name, next.0, next.1);
-    let edit = render(m, node, id, &expression, "formula")?;
+    let edit = render(m, node, id, &expression, if bounds.is_some(){"bounded_formula"}else{"formula"})?;
     let mut after = m.files.clone();
     replace(after.get_mut(&node.0).ok_or(FORM)?, &edit)?;
     let candidate = ProjectModule::load(&node.0, &after, &mut (64 << 20))?;
