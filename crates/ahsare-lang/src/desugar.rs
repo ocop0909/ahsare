@@ -53,6 +53,7 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
         return Ok(());
     }
     count_in_loops(program);
+    tuples_once(program);
     let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
     let proved = if checked
         && PROVED_SKIPPED.with(std::cell::Cell::get)
@@ -1352,6 +1353,172 @@ pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut S
 /// keys, the same error for anything else), so the names take the same values in the same
 /// order. Only the parser's own form of the loop is changed, and not in a program that has a
 /// function of its own named `enumerate`.
+/// `if ... (x, y) ...:` that uses the same tuple of names again in its condition or blocks,
+/// as `(nx, ny) not in seen` and `seen.add((nx, ny))` do: the tuple is made once, before the
+/// `if`, and every use reads it (docs/DESIGN_V160.md). Only where each name was set by an
+/// earlier statement of the same block and nothing in the `if` sets it again, so the tuple
+/// is made from the same values, and making it can neither fail nor change anything.
+fn tuples_once(program: &mut Program) {
+    fn names_of(e: &Expr) -> Option<Vec<String>> {
+        match e {
+            Expr::ListLit(items, line) if crate::ast::is_tuple_line(*line) && !items.is_empty() => {
+                items
+                    .iter()
+                    .map(|x| match x {
+                        Expr::Var(n, _) => Some(n.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            _ => None,
+        }
+    }
+    fn sets_any(stmts: &[Stmt], names: &[String]) -> bool {
+        stmts.iter().any(|st| match st {
+            Stmt::Let { name, .. }
+            | Stmt::Assign { name, .. }
+            | Stmt::CompoundAssign { name, .. } => names.contains(name),
+            Stmt::For { var, body, .. } => names.contains(var) || sets_any(body, names),
+            Stmt::While { body, .. } => sets_any(body, names),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => sets_any(then_body, names) || sets_any(else_body, names),
+            Stmt::Try {
+                body,
+                handler,
+                err_name,
+                ..
+            } => {
+                err_name.as_ref().is_some_and(|e| names.contains(e))
+                    || sets_any(body, names)
+                    || sets_any(handler, names)
+            }
+            _ => false,
+        })
+    }
+    /// Whether an expression of the `if` binds names of its own: a comprehension or a lambda.
+    fn binds(st: &mut Stmt) -> bool {
+        let mut found = false;
+        let mut look = |e: &mut Expr| {
+            if matches!(e, Expr::ListComp { .. })
+                || matches!(e, Expr::Call { name, .. }
+                    if name == "__lambda" || name == crate::pyrt::IS_FN)
+            {
+                found = true;
+            }
+        };
+        walk_stmts(std::slice::from_mut(st), &mut look);
+        found
+    }
+    fn block(stmts: &mut Vec<Stmt>, n: &mut usize) {
+        let mut set: HashSet<String> = HashSet::new();
+        let mut i = 0;
+        while i < stmts.len() {
+            match &mut stmts[i] {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    block(then_body, n);
+                    block(else_body, n);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => block(body, n),
+                Stmt::Try { body, handler, .. } => {
+                    block(body, n);
+                    block(handler, n);
+                }
+                _ => {}
+            }
+            let mut before = Vec::new();
+            if let Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                line,
+            } = &stmts[i]
+            {
+                let mut found: Vec<Vec<String>> = Vec::new();
+                let mut cond = cond.clone();
+                walk_expr(&mut cond, &mut |e: &mut Expr| {
+                    if let Some(names) = names_of(e) {
+                        if !found.contains(&names) {
+                            found.push(names);
+                        }
+                    }
+                });
+                let line = *line;
+                let free = |names: &Vec<String>| {
+                    names.iter().all(|x| set.contains(x))
+                        && !sets_any(then_body, names)
+                        && !sets_any(else_body, names)
+                };
+                let found: Vec<Vec<String>> = found.into_iter().filter(free).collect();
+                if !found.is_empty() && !binds(&mut stmts[i].clone()) {
+                    for names in found {
+                        let mut uses = 0;
+                        walk_stmts(std::slice::from_mut(&mut stmts[i].clone()), &mut |e| {
+                            if names_of(e).as_ref() == Some(&names) {
+                                uses += 1;
+                            }
+                        });
+                        if uses < 2 {
+                            continue;
+                        }
+                        *n += 1;
+                        let held = format!("__tuple_once_{n}");
+                        walk_stmts(std::slice::from_mut(&mut stmts[i]), &mut |e| {
+                            if names_of(e).as_ref() == Some(&names) {
+                                let at = match e {
+                                    Expr::ListLit(_, l) => *l,
+                                    _ => line,
+                                };
+                                *e = Expr::Var(held.clone(), at);
+                            }
+                        });
+                        before.push(Stmt::Let {
+                            name: held,
+                            ty: None,
+                            value: Expr::ListLit(
+                                names.iter().map(|x| Expr::Var(x.clone(), line)).collect(),
+                                crate::ast::tuple_line(line),
+                            ),
+                            line,
+                        });
+                    }
+                }
+            }
+            match &stmts[i] {
+                Stmt::Let { name, .. } | Stmt::Assign { name, .. } => {
+                    set.insert(name.clone());
+                }
+                other => {
+                    // A name set inside a block of it is not set for certain.
+                    let names: Vec<String> = set.iter().cloned().collect();
+                    if sets_any(std::slice::from_ref(other), &names) {
+                        set.retain(|x| {
+                            !sets_any(std::slice::from_ref(other), std::slice::from_ref(x))
+                        });
+                    }
+                }
+            }
+            let k = before.len();
+            stmts.splice(i..i, before);
+            i += k + 1;
+        }
+    }
+    let mut n = 0;
+    for func in &mut program.functions {
+        block(&mut func.body, &mut n);
+    }
+    for r in &mut program.routes {
+        block(&mut r.body, &mut n);
+    }
+    block(&mut program.top_stmts, &mut n);
+}
+
 /// The most items of a written-out list that a loop walks with no list made: each item is
 /// then chosen by comparisons of the place (docs/DESIGN_V158.md).
 const LITERAL_MOST: usize = 8;
