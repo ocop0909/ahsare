@@ -83,7 +83,7 @@ const PRELUDE: &str = r#"
 fn __py_floordiv(a, b):
     q = a / b
     if type(q) == "Float":
-        return float(floor(q))
+        return __py_fdiv(a, b)
     if a % b != 0 and (a < 0) != (b < 0):
         return q - 1
     return q
@@ -331,6 +331,8 @@ fn __py_kind(err, table):
     if t.contains("Permission denied"):
         return "PermissionError"
     if t.contains("Unit value") or t.contains("Cannot apply") or t.contains("Cannot compare") or t.contains("value of type") or t.contains(" of a "):
+        return "TypeError"
+    if (t.contains(" expects ") or t.starts_with("Expected ")) and t.contains(", found "):
         return "TypeError"
     if t.contains("Cannot convert") or t.contains("is not a character") or t.contains("extended slice") or t.contains("step cannot be 0"):
         return "ValueError"
@@ -1651,6 +1653,12 @@ impl Rewriter<'_> {
             ("isidentifier", []) => helper("__py_isidentifier", &[]),
             ("istitle", []) => helper("__py_istitle", &[]),
             ("rsplit", [sep, n]) => helper("__py_rsplit", &[sep, n]),
+            ("rsplit", [] | [Expr::UnitLit(_)]) => Some(Expr::MethodCall {
+                target: Box::new(target.clone()),
+                method: "split".into(),
+                args: vec![],
+                line,
+            }),
             ("rsplit", [sep]) => Some(Expr::MethodCall {
                 target: Box::new(target.clone()),
                 method: "split".into(),

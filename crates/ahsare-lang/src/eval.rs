@@ -1015,6 +1015,35 @@ impl AhsareInterpreter {
                         }
                     }
                 }
+                // `((a % k) + k) % k` and `(a - that) / k`, as the instruction list reads
+                // them: one step each.
+                if *op == BinOp::Div {
+                    if let Some((inner, k)) = crate::vm::floored_div(pair) {
+                        let l = self.eval(inner, act, n1)?;
+                        if let Value::Int(a) = l {
+                            return Ok(Value::Int(a.div_euclid(i64::from(k))));
+                        }
+                        return crate::vm::floored_div_general(l, i64::from(k));
+                    }
+                }
+                if *op == BinOp::Rem {
+                    if let Some((inner, k)) = crate::vm::floored_rem(pair) {
+                        let l = self.eval(inner, act, n1)?;
+                        if let Value::Int(a) = l {
+                            return Ok(Value::Int(a.rem_euclid(i64::from(k))));
+                        }
+                        return crate::vm::floored_rem_general(l, i64::from(k));
+                    }
+                    if let Some((rem, b)) = crate::vm::floored_rem_any(pair) {
+                        let r = self.eval(rem, act, n1)?;
+                        let d = self.eval(b, act, n1)?;
+                        if let (Value::Int(r), Value::Int(d)) = (&r, &d) {
+                            let (r, d) = (*r, *d);
+                            return Ok(Value::Int(if r != 0 && (r ^ d) < 0 { r + d } else { r }));
+                        }
+                        return crate::vm::mod_fix_general(r, d);
+                    }
+                }
                 let l = self.eval(&pair[0], act, n1)?;
                 let r = self.eval(&pair[1], act, n1)?;
                 if let (Value::Int(a), Value::Int(b)) = (&l, &r) {

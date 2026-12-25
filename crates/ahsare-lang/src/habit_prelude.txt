@@ -270,7 +270,7 @@ fn __py_capitalize(s):
 
 fn __py_divmod(a, b):
     q = __py_floordiv(a, b)
-    return [q, a - q * b]
+    return [q, __py_mod(a, b)]
 
 fn __py_max_or(xs, d):
     items = __py_list(xs)
@@ -429,6 +429,22 @@ fn __py_rpartition(s, sep):
 fn __py_rsplit(s, sep, n):
     if sep == "":
         raise "ValueError: empty separator"
+    if sep == ():
+        if n < 0:
+            return s.split()
+        back = []
+        rest = __py_rstrip(s, ())
+        while len(back) < n and rest != "":
+            i = len(rest)
+            while i > 0 and not " \t\n\r".contains(rest[i - 1]):
+                i -= 1
+            if i == 0:
+                break
+            back.push(rest.slice(i, len(rest)))
+            rest = __py_rstrip(rest.slice(0, i), ())
+        if rest != "":
+            back.push(__py_lstrip(rest, ()) if len(back) < n else rest)
+        return reversed(back)
     parts = s.split(sep)
     k = len(parts) - n
     if n < 0 or k <= 1:
