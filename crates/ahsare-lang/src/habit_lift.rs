@@ -2088,7 +2088,8 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
     let mut count = 0usize;
     let mut one = |body: &mut [Stmt], locals: &BTreeSet<String>, made: &mut Vec<FnDecl>| {
         crate::desugar::walk_stmts(body, &mut |e| {
-            let Some((params, value)) = crate::habit_calls::lambda_parts(e) else {
+            let Some((params, defaults, value)) = crate::habit_calls::lambda_with_defaults(e)
+            else {
                 return;
             };
             let line = match e {
@@ -2098,6 +2099,7 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
             let mut value = value;
             let mut read = BTreeSet::new();
             let mut inside: BTreeSet<String> = params.iter().cloned().collect();
+            inside.extend(defaults.iter().map(|(n, _)| n.clone()));
             let mut holder = [Stmt::Expr {
                 expr: value.clone(),
                 line,
@@ -2113,7 +2115,9 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
             candidates.insert(
                 name.clone(),
                 Candidate {
-                    captures: captures.len(),
+                    // A parameter with a default is carried like a captured value: its
+                    // default is worked out where the lambda is written.
+                    captures: captures.len() + defaults.len(),
                     params: params.len(),
                     defaults: vec![None; params.len()],
                     rest: None,
@@ -2122,6 +2126,7 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
                 },
             );
             let mut all: Vec<ParamDecl> = captures.iter().map(|c| param(c)).collect();
+            all.extend(defaults.iter().map(|(n, _)| param(n)));
             all.extend(params.iter().map(|p| param(p)));
             let returned = std::mem::replace(&mut value, Expr::UnitLit(line));
             made.push(function(
@@ -2134,6 +2139,14 @@ fn lift_lambdas(program: &mut Program, candidates: &mut BTreeMap<String, Candida
                 line,
             ));
             *e = function_value(&name, &captures, line);
+            if !defaults.is_empty() {
+                let mut items = match std::mem::replace(e, Expr::UnitLit(line)) {
+                    Expr::ListLit(items, _) => items,
+                    one => vec![one],
+                };
+                items.extend(defaults.into_iter().map(|(_, v)| v));
+                *e = Expr::ListLit(items, line);
+            }
         });
     };
     // The script's names are read by every function: nothing is carried from there.
