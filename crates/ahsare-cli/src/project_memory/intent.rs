@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod complete;
+pub(crate) mod local;
 
 fn ids(files: &Sources) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();

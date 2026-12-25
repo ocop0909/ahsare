@@ -38,6 +38,13 @@ def normalize(text):
     return " ".join(text.split())
 
 
+def normalize_query(text):
+    query = normalize(text).removesuffix(".").replace("’", "'")
+    return query.removesuffix(". diğer hiçbir şeyi değiştirme").removesuffix(
+        ". preserve everything else"
+    )
+
+
 def tokens(text):
     return set(re.findall(r"[^\W_]+", normalize(text)))
 
@@ -342,10 +349,7 @@ def request_mode(mode, items, db, tool, dna, require, dump, key, size, encoding)
     at = key(dump([dna["revision"], glossary]))
     if mode in ("rank", "understand"):
         require(len(items) == 1 and 0 < len(items[0]) <= 1024, "E_QUERY")
-        query = normalize(items[0]).removesuffix(".").replace("’", "'")
-        query = query.removesuffix(". diğer hiçbir şeyi değiştirme").removesuffix(
-            ". preserve everything else"
-        )
+        query = normalize_query(items[0])
         manual = json.loads(tool("intent", "manual"))
         functions = manual["functions"]
         require(functions, "E_NAME")

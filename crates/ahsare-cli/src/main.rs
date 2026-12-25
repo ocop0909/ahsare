@@ -388,6 +388,7 @@ fn cli_main() {
         "choices" | "fill" => context::choices(&args[2..], args[1] == "fill"),
         "compare" => exclusions::compare(&args[2..]),
         "agent" => project_memory::agent::command(&args[2..]),
+        "local" => project_memory::intent::local::command(&args[2..]),
         "intent" => project_memory::intent::command(&args[2..]),
         "tokens" => project_memory::agent::tokens(&args[2..]),
         "goal" => project_memory::change::goal(&args[2..]),

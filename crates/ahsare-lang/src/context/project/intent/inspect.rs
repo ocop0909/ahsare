@@ -160,6 +160,21 @@ pub fn description(files: &Sources, id: &str) -> Result<Json, String> {
 /// A model supplies just a name and a nonnegative cutoff. Preserve both
 /// the checked operator and any Boolean guard from the current decision.
 pub fn cutoff(files: &Sources, id: &str) -> Result<Option<(String, String, i64)>, String> {
+    Ok(threshold_info(files,id)?.map(|t| (t.name,format!("{}{}",t.field,t.operator),t.value)))
+}
+
+/// A single checked integer comparison. Guard polarity selects the branch
+/// controlled by the comparison, including the false branch of an OR.
+pub struct Threshold {
+    pub name: String,
+    pub field: String,
+    pub operator: String,
+    pub value: i64,
+    pub guard: Option<(String, bool)>,
+    pub arity: usize,
+}
+
+pub fn threshold_info(files: &Sources, id: &str) -> Result<Option<Threshold>, String> {
     let (path, name) = resolve_id(files, id)?;
     let module = ProjectModule::load(&path, files, &mut (128 << 20))?;
     let Some(test) = super::Decision::read(&module.program, module.own(&name)?) else {
@@ -177,7 +192,9 @@ pub fn cutoff(files: &Sources, id: &str) -> Result<Option<(String, String, i64)>
     let bound = test.comparison[prefix.len()..]
         .parse()
         .map_err(|_| "E_LIMIT cutoff")?;
-    Ok(Some((name, prefix.to_owned(), bound)))
+    let operator = prefix[test.field.len()..].to_owned();
+    let arity = module.program.functions[module.own(&name)?].params.len();
+    Ok(Some(Threshold {name, field: test.field, operator, value: bound, guard: test.guard, arity}))
 }
 
 /// Derive a Boolean return from a single unconditional equality postcondition.
