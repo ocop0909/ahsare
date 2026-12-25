@@ -11913,6 +11913,32 @@ AHS_FN AV ahs_par_seconds(AV l) {
     for (k = 0; k < l.u.l->len; k++) ahs_list_push_move(out, ahs_retain(l.u.l->items[k].u.l->items[1]));
     return out;
 }
+/* Whole pairs (DESIGN_V130): every element a pair of plain values a thread may read. */
+AHS_FN int ahs_par_ready_pairs(AV l) {
+    size_t k;
+    if (ahs_par_threads() < 2) return 0;
+    for (k = 0; k < l.u.l->len; k++) {
+        AV p = l.u.l->items[k];
+        if (p.tag != AT_LIST || p.u.l->len != 2) return 0;
+        if (!ahs_par_ready(p.u.l->items[0]) || !ahs_par_ready(p.u.l->items[1])) return 0;
+    }
+    return 1;
+}
+/* The pairs a part was worked out from, copied: a pair the body changes in place later still
+   shows what was read. */
+AHS_FN AV ahs_par_snap_pairs(AV l, size_t from, size_t n) {
+    AV out = ahs_list_new(n);
+    size_t k;
+    for (k = 0; k < n && from + k < l.u.l->len; k++) {
+        AV p = l.u.l->items[from + k], c;
+        if (p.tag != AT_LIST || p.u.l->len != 2) break;
+        c = ahs_list_new(2);
+        ahs_list_push_move(c, ahs_retain(p.u.l->items[0]));
+        ahs_list_push_move(c, ahs_retain(p.u.l->items[1]));
+        ahs_list_push_move(out, c);
+    }
+    return out;
+}
 /* Whether the loop's element is still the plain value a part was worked out from. */
 static inline __attribute__((unused)) int ahs_par_same(AV a, AV b) {
     if (a.tag != b.tag) return 0;
@@ -11924,6 +11950,20 @@ static inline __attribute__((unused)) int ahs_par_same(AV a, AV b) {
     case AT_STR: return a.u.s == b.u.s;
     default: return 0;
     }
+}
+/* The same for a pair, part by part (strings by content: the copy is not the object). */
+static inline __attribute__((unused)) int ahs_par_same_pair(AV a, AV b) {
+    size_t k;
+    if (a.tag != AT_LIST || b.tag != AT_LIST || a.u.l->len != 2 || b.u.l->len != 2) return 0;
+    for (k = 0; k < 2; k++) {
+        AV x = a.u.l->items[k], y = b.u.l->items[k];
+        if (x.tag == AT_STR && y.tag == AT_STR) {
+            if (x.u.s != y.u.s && (x.u.s->len != y.u.s->len || memcmp(x.u.s->data, y.u.s->data, x.u.s->len) != 0)) return 0;
+        } else if (!ahs_par_same(x, y)) {
+            return 0;
+        }
+    }
+    return 1;
 }
 AHS_FN int ahs_par_ready_items(AV l) {
     size_t k;
