@@ -42,7 +42,7 @@ use crate::vmjit::{
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, InstBuilder, MemFlags, SigRef, Signature, Value as CValue,
+    types, AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, SigRef, Signature, Value as CValue,
 };
 use cranelift_codegen::packed_option::ReservedValue as _;
 use cranelift_codegen::settings::{self, Configurable};
@@ -829,7 +829,8 @@ pub(crate) fn compile(
     meta: &Meta,
 ) -> Option<Box<Native>> {
     let jit = module.jit.as_mut()?;
-    let ptr = jit.target_config().pointer_type();
+    let frontend = jit.target_config();
+    let ptr = frontend.pointer_type();
     let mut sig = jit.make_signature();
     for _ in 0..5 {
         sig.params.push(AbiParam::new(ptr));
@@ -887,7 +888,7 @@ pub(crate) fn compile(
         }
         let back_now = std::mem::take(&mut cg.back_now);
         cg.b.seal_all_blocks();
-        cg.b.finalize();
+        cg.b.finalize(frontend);
         if let Some(more) = more {
             // Stretches that cost more as machine code than they gain: build without.
             banned = more;
@@ -1099,18 +1100,12 @@ impl<'a> Cg<'a> {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let params = b.block_params(entry).to_vec();
-        let mut next_var = 0u32;
-        let mut var = |b: &mut FunctionBuilder<'a>, ty| {
-            let v = Variable::from_u32(next_var);
-            next_var += 1;
-            b.declare_var(v, ty);
-            v
-        };
+        let var = |b: &mut FunctionBuilder<'a>, ty| b.declare_var(ty);
         let sp = var(&mut b, types::I64);
         let mode = var(&mut b, types::I64);
         let start = b
             .ins()
-            .load(types::I64, MemFlags::trusted(), params[0], CTX_SCRIPT);
+            .load(types::I64, trusted(), params[0], CTX_SCRIPT);
         b.def_var(sp, start);
         let dispatch = b.create_block();
         b.ins().jump(dispatch, &[]);
@@ -1223,13 +1218,13 @@ impl<'a> Cg<'a> {
 
     fn tag_of(&mut self, loc: usize) -> CValue {
         let (base, off) = self.addr(loc);
-        self.b.ins().load(types::I8, MemFlags::trusted(), base, off)
+        self.b.ins().load(types::I8, trusted(), base, off)
     }
 
     fn store_tag(&mut self, loc: usize, tag: u8) {
         let (base, off) = self.addr(loc);
         let tag = self.b.ins().iconst(types::I8, tag as i64);
-        self.b.ins().store(MemFlags::trusted(), tag, base, off);
+        self.b.ins().store(trusted(), tag, base, off);
     }
 
     /// The number or Bool the frame holds in `loc`.
@@ -1239,15 +1234,15 @@ impl<'a> Cg<'a> {
             Ty::F => self
                 .b
                 .ins()
-                .load(types::F64, MemFlags::trusted(), base, off + PAYLOAD),
+                .load(types::F64, trusted(), base, off + PAYLOAD),
             Ty::B => self
                 .b
                 .ins()
-                .uload8(types::I64, MemFlags::trusted(), base, off + 1),
+                .uload8(types::I64, trusted(), base, off + 1),
             _ => self
                 .b
                 .ins()
-                .load(types::I64, MemFlags::trusted(), base, off + PAYLOAD),
+                .load(types::I64, trusted(), base, off + PAYLOAD),
         }
     }
 
@@ -1262,12 +1257,12 @@ impl<'a> Cg<'a> {
                 let v = st.val[loc];
                 match ty {
                     Ty::B => {
-                        self.b.ins().istore8(MemFlags::trusted(), v, base, off + 1);
+                        self.b.ins().istore8(trusted(), v, base, off + 1);
                     }
                     _ => {
                         self.b
                             .ins()
-                            .store(MemFlags::trusted(), v, base, off + PAYLOAD);
+                            .store(trusted(), v, base, off + PAYLOAD);
                     }
                 }
             }
@@ -1663,7 +1658,7 @@ impl<'a> Cg<'a> {
     /// Leaves to the instruction list, and notes the guess `k` of the instruction in hand
     /// as wrong, unless the tag `tag` is `want`.
     fn miss_unless(&mut self, tag: CValue, want: u8, k: u32) {
-        let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, want as i64);
+        let wrong = self.b.ins().icmp_imm_s(IntCC::NotEqual, tag, want as i64);
         self.miss_if(wrong, tag, k);
     }
 
@@ -1711,7 +1706,7 @@ impl<'a> Cg<'a> {
         let shared = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), base, off + PAYLOAD);
+            .load(types::I64, trusted(), base, off + PAYLOAD);
         self.list_at(shared)
     }
 
@@ -1720,17 +1715,17 @@ impl<'a> Cg<'a> {
         let ptr = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), shared, lay.vec_ptr);
+            .load(types::I64, trusted(), shared, lay.vec_ptr);
         let len = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), shared, lay.vec_len);
+            .load(types::I64, trusted(), shared, lay.vec_len);
         (ptr, len, shared)
     }
 
     /// The address of the item `n` of the items at `ptr`.
     fn item_addr(&mut self, ptr: CValue, n: CValue) -> CValue {
-        let off = self.b.ins().imul_imm(n, SIZE as i64);
+        let off = self.b.ins().imul_imm_s(n, SIZE as i64);
         self.b.ins().iadd(ptr, off)
     }
 
@@ -1758,15 +1753,15 @@ impl<'a> Cg<'a> {
         let kind = self
             .b
             .ins()
-            .load(types::I8, MemFlags::trusted(), shared, layout().list_kind);
+            .load(types::I8, trusted(), shared, layout().list_kind);
         let wrong = self
             .b
             .ins()
-            .icmp_imm(IntCC::NotEqual, kind, keep.code() as i64);
+            .icmp_imm_s(IntCC::NotEqual, kind, keep.code() as i64);
         // One less than the kind is the tag of its plain items; whole values are noted
         // with the tag of nothing.
-        let met = self.b.ins().iadd_imm(kind, -1);
-        let met = self.b.ins().band_imm(met, TAG_UNIT as i64);
+        let met = self.b.ins().iadd_imm_s(kind, -1);
+        let met = self.b.ins().band_imm_s(met, TAG_UNIT as i64);
         self.miss_if(wrong, met, k);
     }
 
@@ -1776,7 +1771,7 @@ impl<'a> Cg<'a> {
             Keep::Values => self.item_addr(ptr, n),
             Keep::Plain(Ty::B) => self.b.ins().iadd(ptr, n),
             Keep::Plain(_) => {
-                let off = self.b.ins().ishl_imm(n, 3);
+                let off = self.b.ins().ishl_imm_s(n, 3);
                 self.b.ins().iadd(ptr, off)
             }
         }
@@ -1786,12 +1781,12 @@ impl<'a> Cg<'a> {
     fn load_kept(&mut self, addr: CValue, keep: Keep, ty: Ty) -> CValue {
         match keep {
             Keep::Values => self.load_item(addr, ty),
-            Keep::Plain(Ty::F) => self.b.ins().load(types::F64, MemFlags::trusted(), addr, 0),
+            Keep::Plain(Ty::F) => self.b.ins().load(types::F64, trusted(), addr, 0),
             Keep::Plain(Ty::B) => self
                 .b
                 .ins()
-                .uload8(types::I64, MemFlags::trusted(), addr, 0),
-            Keep::Plain(_) => self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0),
+                .uload8(types::I64, trusted(), addr, 0),
+            Keep::Plain(_) => self.b.ins().load(types::I64, trusted(), addr, 0),
         }
     }
 
@@ -1810,29 +1805,29 @@ impl<'a> Cg<'a> {
             Ty::F => self
                 .b
                 .ins()
-                .load(types::F64, MemFlags::trusted(), addr, PAYLOAD),
+                .load(types::F64, trusted(), addr, PAYLOAD),
             Ty::B => self
                 .b
                 .ins()
-                .uload8(types::I64, MemFlags::trusted(), addr, 1),
+                .uload8(types::I64, trusted(), addr, 1),
             _ => self
                 .b
                 .ins()
-                .load(types::I64, MemFlags::trusted(), addr, PAYLOAD),
+                .load(types::I64, trusted(), addr, PAYLOAD),
         }
     }
 
     fn store_item(&mut self, addr: CValue, ty: Ty, v: CValue, with_tag: bool) {
         if with_tag {
             let tag = self.b.ins().iconst(types::I8, ty.tag() as i64);
-            self.b.ins().store(MemFlags::trusted(), tag, addr, 0);
+            self.b.ins().store(trusted(), tag, addr, 0);
         }
         match ty {
             Ty::B => {
-                self.b.ins().istore8(MemFlags::trusted(), v, addr, 1);
+                self.b.ins().istore8(trusted(), v, addr, 1);
             }
             _ => {
-                self.b.ins().store(MemFlags::trusted(), v, addr, PAYLOAD);
+                self.b.ins().store(trusted(), v, addr, PAYLOAD);
             }
         }
     }
@@ -1847,16 +1842,16 @@ impl<'a> Cg<'a> {
         let strong = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), shared, 0);
+            .load(types::I64, trusted(), shared, 0);
         let weak = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), shared, 8);
+            .load(types::I64, trusted(), shared, 8);
         let both = self.b.ins().band(strong, weak);
         let any = self.b.ins().bor(strong, weak);
         // Both counts are 1 exactly when their `and` and their `or` are.
-        let a = self.b.ins().icmp_imm(IntCC::NotEqual, both, 1);
-        let b = self.b.ins().icmp_imm(IntCC::NotEqual, any, 1);
+        let a = self.b.ins().icmp_imm_s(IntCC::NotEqual, both, 1);
+        let b = self.b.ins().icmp_imm_s(IntCC::NotEqual, any, 1);
         let shared = self.b.ins().bor(a, b);
         self.guard(shared);
     }
@@ -1879,14 +1874,14 @@ impl<'a> Cg<'a> {
         let has = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), base, off + lay.rec_shape);
-        let other = self.b.ins().icmp_imm(IntCC::NotEqual, has, want);
+            .load(types::I64, trusted(), base, off + lay.rec_shape);
+        let other = self.b.ins().icmp_imm_s(IntCC::NotEqual, has, want);
         let none = self.b.ins().iconst(types::I8, TAG_NONE as i64);
         self.miss_if(other, none, 1);
         let vals = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), base, off + lay.rec_vals);
+            .load(types::I64, trusted(), base, off + lay.rec_vals);
         Some((at, seen, vals))
     }
 
@@ -1964,12 +1959,12 @@ impl<'a> Cg<'a> {
         let mut owns = self
             .b
             .ins()
-            .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+            .icmp_imm_s(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
         if none {
             let some = self
                 .b
                 .ins()
-                .icmp_imm(IntCC::NotEqual, tag, layout().none_tag as i64);
+                .icmp_imm_s(IntCC::NotEqual, tag, layout().none_tag as i64);
             owns = self.b.ins().band(owns, some);
         }
         self.guard(owns);
@@ -2050,7 +2045,7 @@ impl<'a> Cg<'a> {
                             self.guard(yes);
                         }
                         Some(-1) => {
-                            let min = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                            let min = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
                             self.guard(min);
                         }
                         Some(d) => {
@@ -2060,14 +2055,14 @@ impl<'a> Cg<'a> {
                             if op == BinOp::Div {
                                 return (Ty::I, q);
                             }
-                            let back = self.b.ins().imul_imm(q, d);
+                            let back = self.b.ins().imul_imm_s(q, d);
                             return (Ty::I, self.b.ins().isub(a, back));
                         }
                         None => {
-                            let zero = self.b.ins().icmp_imm(IntCC::Equal, b, 0);
+                            let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
                             self.guard(zero);
-                            let minus = self.b.ins().icmp_imm(IntCC::Equal, b, -1);
-                            let min = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                            let minus = self.b.ins().icmp_imm_s(IntCC::Equal, b, -1);
+                            let min = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
                             let both = self.b.ins().band(minus, min);
                             self.guard(both);
                         }
@@ -2105,10 +2100,10 @@ impl<'a> Cg<'a> {
         if abs.is_power_of_two() {
             // A negative `n` is rounded up: add `2^s - 1` first.
             let s = abs.trailing_zeros() as i64;
-            let sign = self.b.ins().sshr_imm(n, 63);
-            let bias = self.b.ins().ushr_imm(sign, 64 - s);
+            let sign = self.b.ins().sshr_imm_s(n, 63);
+            let bias = self.b.ins().ushr_imm_s(sign, 64 - s);
             let sum = self.b.ins().iadd(n, bias);
-            let q = self.b.ins().sshr_imm(sum, s);
+            let q = self.b.ins().sshr_imm_s(sum, s);
             return if d < 0 { self.b.ins().ineg(q) } else { q };
         }
         let (m, s) = magic(d);
@@ -2120,9 +2115,9 @@ impl<'a> Cg<'a> {
             q = self.b.ins().isub(q, n);
         }
         if s > 0 {
-            q = self.b.ins().sshr_imm(q, s as i64);
+            q = self.b.ins().sshr_imm_s(q, s as i64);
         }
-        let sign = self.b.ins().ushr_imm(q, 63);
+        let sign = self.b.ins().ushr_imm_s(q, 63);
         self.b.ins().iadd(q, sign)
     }
 
@@ -2157,11 +2152,11 @@ impl<'a> Cg<'a> {
         // An Int past 2^53 is compared exactly by the instruction list, not as a Float.
         for (t, v) in [(ta, a), (tb, b)] {
             if t == Ty::I {
-                let shifted = self.b.ins().iadd_imm(v, 1 << 53);
+                let shifted = self.b.ins().iadd_imm_s(v, 1 << 53);
                 let far = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::UnsignedGreaterThan, shifted, 1 << 54);
+                    .icmp_imm_s(IntCC::UnsignedGreaterThan, shifted, 1 << 54);
                 self.guard(far);
             }
         }
@@ -2216,20 +2211,20 @@ impl<'a> Cg<'a> {
         let sp = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+            .load(types::I64, trusted(), self.ctx, CTX_SCRIPT);
         self.b.def_var(self.sp, sp);
         self.kill_after(st, self.pc, stop);
         let next = self.b.create_block();
         if falls {
             let other = self.b.create_block();
-            let on = self.b.ins().icmp_imm(IntCC::Equal, at, stop as i64);
+            let on = self.b.ins().icmp_imm_s(IntCC::Equal, at, stop as i64);
             self.b.ins().brif(on, next, &[], other, &[]);
             self.b.switch_to_block(other);
         }
         for to in alts {
             let there = self.edge(to, st.clone());
             let away = self.b.create_block();
-            let jumped = self.b.ins().icmp_imm(IntCC::Equal, at, to as i64);
+            let jumped = self.b.ins().icmp_imm_s(IntCC::Equal, at, to as i64);
             self.b.ins().brif(jumped, there, &[], away, &[]);
             self.b.switch_to_block(away);
         }
@@ -2291,18 +2286,18 @@ impl<'a> Cg<'a> {
                 let is_next = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::Equal, res, crate::vm::FAST_NEXT as i64);
+                    .icmp_imm_s(IntCC::Equal, res, crate::vm::FAST_NEXT as i64);
                 self.b.ins().brif(is_next, join, &[], on, &[]);
                 self.b.switch_to_block(on);
                 let is_slow = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::Equal, res, crate::vm::FAST_SLOW as i64);
+                    .icmp_imm_s(IntCC::Equal, res, crate::vm::FAST_SLOW as i64);
                 self.b.ins().brif(is_slow, slow, &[], next, &[]);
                 Some(next)
             }
             None => {
-                let is_slow = self.b.ins().icmp_imm(IntCC::NotEqual, res, 0);
+                let is_slow = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, 0);
                 self.b.ins().brif(is_slow, slow, &[], join, &[]);
                 None
             }
@@ -2325,12 +2320,12 @@ impl<'a> Cg<'a> {
         let went = self.b.inst_results(call)[0];
         let away = self.b.create_block();
         self.b.set_cold_block(away);
-        let on = self.b.ins().icmp_imm(IntCC::Equal, went, pc as i64 + 1);
+        let on = self.b.ins().icmp_imm_s(IntCC::Equal, went, pc as i64 + 1);
         if let (Some(to), Some(_)) = (to, done) {
             let other = self.b.create_block();
             self.b.ins().brif(on, join, &[], other, &[]);
             self.b.switch_to_block(other);
-            let jumped = self.b.ins().icmp_imm(IntCC::Equal, went, to as i64);
+            let jumped = self.b.ins().icmp_imm_s(IntCC::Equal, went, to as i64);
             let mut st_to = st.clone();
             self.reload_sp();
             self.kill_after(&mut st_to, pc, pc + 1);
@@ -2537,7 +2532,7 @@ impl<'a> Cg<'a> {
         );
         let at = self.b.inst_results(call)[0];
         let (on, away) = (self.b.create_block(), self.b.create_block());
-        let next = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        let next = self.b.ins().icmp_imm_s(IntCC::Equal, at, self.pc as i64 + 1);
         self.b.ins().brif(next, on, &[], away, &[]);
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
@@ -2558,7 +2553,7 @@ impl<'a> Cg<'a> {
         let sp = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+            .load(types::I64, trusted(), self.ctx, CTX_SCRIPT);
         self.b.def_var(self.sp, sp);
     }
 
@@ -2764,9 +2759,9 @@ impl<'a> Cg<'a> {
                 };
                 // The operand is read before the place of the answer is looked at.
                 self.prep_write(st, dst as usize, false);
-                let r = self.b.ins().srem_imm(va, k as i64);
-                let neg = self.b.ins().icmp_imm(IntCC::SignedLessThan, r, 0);
-                let up = self.b.ins().iadd_imm(r, k as i64);
+                let r = self.b.ins().srem_imm_s(va, k as i64);
+                let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+                let up = self.b.ins().iadd_imm_s(r, k as i64);
                 let v = self.b.ins().select(neg, up, r);
                 self.take(st, a);
                 self.write(st, dst as usize, Ty::I, v);
@@ -2803,9 +2798,9 @@ impl<'a> Cg<'a> {
                 let full = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, passes, limit);
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, passes, limit);
                 self.guard(full);
-                let more = self.b.ins().iadd_imm(passes, 1);
+                let more = self.b.ins().iadd_imm_s(passes, 1);
                 let mut looped = st.clone();
                 self.write(&mut looped, t as usize, Ty::I, more);
                 let there = self.edge(to, looped);
@@ -2892,7 +2887,7 @@ impl<'a> Cg<'a> {
                 ) else {
                     return self.step(st, Some(body));
                 };
-                let next = self.b.ins().iadd_imm(curr, 1);
+                let next = self.b.ins().iadd_imm_s(curr, 1);
                 let more = self.b.ins().icmp(IntCC::SignedLessThan, next, end);
                 let again = self.b.create_block();
                 let on = self.b.create_block();
@@ -2902,11 +2897,11 @@ impl<'a> Cg<'a> {
                 let full = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, passes, limit);
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, passes, limit);
                 self.guard(full);
                 let mut looped = st.clone();
                 self.prep_write(&mut looped, var as usize, false);
-                let count = self.b.ins().iadd_imm(passes, 1);
+                let count = self.b.ins().iadd_imm_s(passes, 1);
                 self.write(&mut looped, b, Ty::I, next);
                 self.write(&mut looped, b + 2, Ty::I, count);
                 self.write(&mut looped, var as usize, Ty::I, next);
@@ -2923,9 +2918,9 @@ impl<'a> Cg<'a> {
                 let full = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, passes, limit);
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, passes, limit);
                 self.guard(full);
-                let more = self.b.ins().iadd_imm(passes, 1);
+                let more = self.b.ins().iadd_imm_s(passes, 1);
                 self.write(st, t as usize, Ty::I, more);
                 true
             }
@@ -2957,7 +2952,7 @@ impl<'a> Cg<'a> {
                 self.guard(out);
                 let addr = self.kept_addr(ptr, n, keep);
                 if keep == Keep::Values {
-                    let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                    let tag = self.b.ins().load(types::I8, trusted(), addr, 0);
                     self.miss_unless(tag, kind.tag(), 2);
                 }
                 let v = self.load_kept(addr, keep, kind);
@@ -2998,19 +2993,19 @@ impl<'a> Cg<'a> {
                     .icmp(IntCC::UnsignedGreaterThanOrEqual, i, nrows);
                 self.guard(out);
                 let row = self.item_addr(rows, i);
-                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), row, 0);
+                let tag = self.b.ins().load(types::I8, trusted(), row, 0);
                 self.miss_unless(tag, TAG_LIST, 3);
                 let shared = self
                     .b
                     .ins()
-                    .load(types::I64, MemFlags::trusted(), row, PAYLOAD);
+                    .load(types::I64, trusted(), row, PAYLOAD);
                 let (items, len, _) = self.list_at(shared);
                 self.guard_keep(shared, keep, 6);
                 let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, k, len);
                 self.guard(out);
                 let addr = self.kept_addr(items, k, keep);
                 if keep == Keep::Values {
-                    let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                    let tag = self.b.ins().load(types::I8, trusted(), addr, 0);
                     self.miss_unless(tag, kind.tag(), 4);
                 }
                 let v = self.load_kept(addr, keep, kind);
@@ -3056,14 +3051,14 @@ impl<'a> Cg<'a> {
                 } else {
                     let kind = self.b.ins().load(
                         types::I8,
-                        MemFlags::trusted(),
+                        trusted(),
                         shared,
                         layout().list_kind,
                     );
                     let plain = self
                         .b
                         .ins()
-                        .icmp_imm(IntCC::NotEqual, kind, KEEP_VALUES as i64);
+                        .icmp_imm_s(IntCC::NotEqual, kind, KEEP_VALUES as i64);
                     self.guard(plain);
                 }
                 self.guard_unshared(shared);
@@ -3072,19 +3067,19 @@ impl<'a> Cg<'a> {
                 let addr = self.kept_addr(ptr, n, keep);
                 match keep {
                     Keep::Values => {
-                        let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        let old = self.b.ins().load(types::I8, trusted(), addr, 0);
                         let owns =
                             self.b
                                 .ins()
-                                .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                                .icmp_imm_s(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
                         self.guard(owns);
                         self.store_item(addr, tv, v, true);
                     }
                     Keep::Plain(Ty::B) => {
-                        self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
+                        self.b.ins().istore8(trusted(), v, addr, 0);
                     }
                     Keep::Plain(_) => {
-                        self.b.ins().store(MemFlags::trusted(), v, addr, 0);
+                        self.b.ins().store(trusted(), v, addr, 0);
                     }
                 }
                 self.take(st, val);
@@ -3131,7 +3126,7 @@ impl<'a> Cg<'a> {
                 let old = self.load_kept(addr, keep, kind);
                 let rhs = self.konst(val);
                 let (_, res) = self.arith(bop, (kind, old), (tv, v), rhs);
-                self.b.ins().store(MemFlags::trusted(), res, addr, 0);
+                self.b.ins().store(trusted(), res, addr, 0);
                 self.take(st, val);
                 self.take(st, idx);
                 true
@@ -3160,7 +3155,7 @@ impl<'a> Cg<'a> {
                     .icmp(IntCC::UnsignedGreaterThanOrEqual, i, nrows);
                 self.guard(out);
                 let row = self.item_addr(rows, i);
-                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), row, 0);
+                let tag = self.b.ins().load(types::I8, trusted(), row, 0);
                 self.miss_unless(tag, TAG_LIST, 3);
                 true
             }
@@ -3210,12 +3205,12 @@ impl<'a> Cg<'a> {
                     .icmp(IntCC::UnsignedGreaterThanOrEqual, i, nrows);
                 self.guard(out);
                 let row = self.item_addr(rows, i);
-                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), row, 0);
+                let tag = self.b.ins().load(types::I8, trusted(), row, 0);
                 self.miss_unless(tag, TAG_LIST, 3);
                 let shared = self
                     .b
                     .ins()
-                    .load(types::I64, MemFlags::trusted(), row, PAYLOAD);
+                    .load(types::I64, trusted(), row, PAYLOAD);
                 let (items, len, _) = self.list_at(shared);
                 self.guard_keep(shared, keep, 6);
                 self.guard_unshared(shared);
@@ -3224,11 +3219,11 @@ impl<'a> Cg<'a> {
                 let addr = self.kept_addr(items, k, keep);
                 match (keep, bop) {
                     (Keep::Values, _) => {
-                        let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        let old = self.b.ins().load(types::I8, trusted(), addr, 0);
                         let owns =
                             self.b
                                 .ins()
-                                .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                                .icmp_imm_s(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
                         self.guard(owns);
                         self.store_item(addr, tv, v, true);
                     }
@@ -3236,13 +3231,13 @@ impl<'a> Cg<'a> {
                         let old = self.load_kept(addr, keep, kind);
                         let rhs = self.konst(val);
                         let (_, res) = self.arith(bop, (kind, old), (tv, v), rhs);
-                        self.b.ins().store(MemFlags::trusted(), res, addr, 0);
+                        self.b.ins().store(trusted(), res, addr, 0);
                     }
                     (Keep::Plain(Ty::B), None) => {
-                        self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
+                        self.b.ins().istore8(trusted(), v, addr, 0);
                     }
                     (Keep::Plain(_), None) => {
-                        self.b.ins().store(MemFlags::trusted(), v, addr, 0);
+                        self.b.ins().store(trusted(), v, addr, 0);
                     }
                 }
                 self.take(st, val);
@@ -3269,10 +3264,10 @@ impl<'a> Cg<'a> {
                 let interp =
                     self.b
                         .ins()
-                        .load(types::I64, MemFlags::trusted(), self.ctx, CTX_INTERP);
+                        .load(types::I64, trusted(), self.ctx, CTX_INTERP);
                 let seen = self.b.ins().load(
                     types::I8,
-                    MemFlags::trusted(),
+                    trusted(),
                     interp,
                     INTERP_SECRETS as i32,
                 );
@@ -3293,7 +3288,7 @@ impl<'a> Cg<'a> {
                     let none = self
                         .b
                         .ins()
-                        .icmp_imm(IntCC::Equal, tag, layout().none_tag as i64);
+                        .icmp_imm_s(IntCC::Equal, tag, layout().none_tag as i64);
                     self.guard(none);
                 }
                 true
@@ -3301,7 +3296,7 @@ impl<'a> Cg<'a> {
             Op::Neg { dst, a } => {
                 let v = match self.read(st, a, 0) {
                     Read::Val(Ty::I, v) => {
-                        let min = self.b.ins().icmp_imm(IntCC::Equal, v, i64::MIN);
+                        let min = self.b.ins().icmp_imm_s(IntCC::Equal, v, i64::MIN);
                         self.guard(min);
                         (Ty::I, self.b.ins().ineg(v))
                     }
@@ -3317,7 +3312,7 @@ impl<'a> Cg<'a> {
                 let Read::Val(Ty::B, v) = self.read(st, a, 0) else {
                     return self.step(st, None);
                 };
-                let v = self.b.ins().bxor_imm(v, 1);
+                let v = self.b.ins().bxor_imm_s(v, 1);
                 self.prep_write(st, dst as usize, false);
                 self.take(st, a);
                 self.write(st, dst as usize, Ty::B, v);
@@ -3327,7 +3322,7 @@ impl<'a> Cg<'a> {
                 let v = match self.read(st, a, 0) {
                     Read::Val(Ty::B, v) => v,
                     Read::Val(Ty::I, v) => {
-                        let set = self.b.ins().icmp_imm(IntCC::NotEqual, v, 0);
+                        let set = self.b.ins().icmp_imm_s(IntCC::NotEqual, v, 0);
                         self.b.ins().uextend(types::I64, set)
                     }
                     _ => return self.step(st, None),
@@ -3348,8 +3343,8 @@ impl<'a> Cg<'a> {
                 let addr = self
                     .b
                     .ins()
-                    .iadd_imm(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
-                let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                    .iadd_imm_s(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
+                let tag = self.b.ins().load(types::I8, trusted(), addr, 0);
                 self.miss_unless(tag, kind.tag(), 2);
                 let v = self.load_item(addr, kind);
                 self.prep_write(st, dst as usize, false);
@@ -3372,15 +3367,15 @@ impl<'a> Cg<'a> {
                 let addr = self
                     .b
                     .ins()
-                    .iadd_imm(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
+                    .iadd_imm_s(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
                 match op {
                     None => {
                         self.guard_unshared(vals);
-                        let old = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        let old = self.b.ins().load(types::I8, trusted(), addr, 0);
                         let owns =
                             self.b
                                 .ins()
-                                .icmp_imm(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
+                                .icmp_imm_s(IntCC::UnsignedGreaterThan, old, TAG_UNIT as i64);
                         self.guard(owns);
                         self.store_item(addr, tv, v, true);
                     }
@@ -3396,7 +3391,7 @@ impl<'a> Cg<'a> {
                             return self.step(st, None);
                         };
                         self.guard_unshared(vals);
-                        let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+                        let tag = self.b.ins().load(types::I8, trusted(), addr, 0);
                         self.miss_unless(tag, kind.tag(), 2);
                         let cur = self.load_item(addr, kind);
                         let (ty, r) = self.arith(bop, (kind, cur), (tv, v), self.konst(val));
@@ -3409,8 +3404,8 @@ impl<'a> Cg<'a> {
             Op::StrNew { .. } | Op::StrAdd { .. } => self.fast(st, None),
             Op::DepthChk { .. } => {
                 // As `vm.rs` decides; the error itself is the instruction list's.
-                let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
-                let deep = self.b.ins().icmp_imm(
+                let depth = self.b.ins().band_imm_s(self.dn, 0xffff_ffff);
+                let deep = self.b.ins().icmp_imm_s(
                     IntCC::UnsignedGreaterThanOrEqual,
                     depth,
                     crate::limits::MAX_CALL_DEPTH as i64 - 1,
@@ -3491,18 +3486,18 @@ impl<'a> Cg<'a> {
         let full = self
             .b
             .ins()
-            .icmp_imm(IntCC::SignedGreaterThanOrEqual, at, limit);
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, at, limit);
         self.guard(full);
         let addr = self.kept_addr(ptr, at, keep);
         if keep == Keep::Values {
-            let tag = self.b.ins().load(types::I8, MemFlags::trusted(), addr, 0);
+            let tag = self.b.ins().load(types::I8, trusted(), addr, 0);
             self.miss_unless(tag, kind.tag(), 2);
         }
         let v = self.load_kept(addr, keep, kind);
         let mut found = st.clone();
         self.prep_write(&mut found, var as usize, false);
         self.write(&mut found, var as usize, kind, v);
-        let next = self.b.ins().iadd_imm(at, 1);
+        let next = self.b.ins().iadd_imm_s(at, 1);
         self.write(&mut found, b + 1, Ty::I, next);
         match on {
             Some(on) => {
@@ -3545,11 +3540,11 @@ impl<'a> Cg<'a> {
         let tag = self.b.ins().iconst(types::I64, ty.tag() as i64);
         self.b
             .ins()
-            .store(MemFlags::trusted(), tag, self.ctx, CTX_RET_TAG);
+            .store(trusted(), tag, self.ctx, CTX_RET_TAG);
         if let Some(v) = v {
             self.b
                 .ins()
-                .store(MemFlags::trusted(), v, self.ctx, CTX_RET_VAL);
+                .store(trusted(), v, self.ctx, CTX_RET_VAL);
         }
         match self.lent_place() {
             Some(lent) => {
@@ -3560,7 +3555,7 @@ impl<'a> Cg<'a> {
                     self.b.create_block(),
                 );
                 let mode = self.b.use_var(self.mode);
-                let lending = self.b.ins().icmp_imm(IntCC::Equal, mode, MODE_LENT);
+                let lending = self.b.ins().icmp_imm_s(IntCC::Equal, mode, MODE_LENT);
                 self.b.ins().brif(lending, kept, &[], plain, &[]);
                 self.b.switch_to_block(kept);
                 self.empty_frame(st, Some(lent));
@@ -3700,7 +3695,7 @@ impl<'a> Cg<'a> {
             let other = self
                 .b
                 .ins()
-                .icmp_imm(IntCC::NotEqual, self.info, self.meta.info as i64);
+                .icmp_imm_s(IntCC::NotEqual, self.info, self.meta.info as i64);
             self.guard(other);
         }
         // The answer and the item are stored over what their places hold, which must be
@@ -3711,7 +3706,7 @@ impl<'a> Cg<'a> {
                 let owns = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+                    .icmp_imm_s(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
                 self.guard(owns);
             }
         }
@@ -3726,14 +3721,14 @@ impl<'a> Cg<'a> {
         self.flush(st);
         // As `vm.rs` decides: room for one more call, for the nesting of the called body
         // and for its frame.
-        let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
-        let deep = self.b.ins().icmp_imm(
+        let depth = self.b.ins().band_imm_s(self.dn, 0xffff_ffff);
+        let deep = self.b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             depth,
             crate::limits::MAX_CALL_DEPTH as i64 - 1,
         );
-        let nest = self.b.ins().ushr_imm(self.dn, 32);
-        let nested = self.b.ins().icmp_imm(
+        let nest = self.b.ins().ushr_imm_s(self.dn, 32);
+        let nested = self.b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             nest,
             crate::limits::MAX_EVAL_DEPTH as i64 - rel as i64 - list.dmax as i64,
@@ -3741,19 +3736,19 @@ impl<'a> Cg<'a> {
         let end = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
-        let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
+            .load(types::I64, trusted(), self.ctx, CTX_SLOTS_END);
+        let frame = self.b.ins().iadd_imm_s(self.slots, base as i64 * SIZE as i64);
         let room = self.b.ins().isub(end, frame);
         let tight =
             self.b
                 .ins()
-                .icmp_imm(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
+                .icmp_imm_s(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
         let cell = self.b.ins().iconst(
             types::I64,
             &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
         );
-        let func = self.b.ins().load(types::I64, MemFlags::trusted(), cell, 0);
-        let none = self.b.ins().icmp_imm(IntCC::Equal, func, 0);
+        let func = self.b.ins().load(types::I64, trusted(), cell, 0);
+        let none = self.b.ins().icmp_imm_s(IntCC::Equal, func, 0);
         let slow = self.b.ins().bor(deep, nested);
         let slow = self.b.ins().bor(slow, tight);
         let slow = self.b.ins().bor(slow, none);
@@ -3776,14 +3771,14 @@ impl<'a> Cg<'a> {
         self.b.switch_to_block(direct);
         // The item moves into the last argument and leaves nothing behind.
         let item = self.item_addr(ptr, idx);
-        let arg = self.b.ins().iadd_imm(self.slots, last as i64 * SIZE as i64);
+        let arg = self.b.ins().iadd_imm_s(self.slots, last as i64 * SIZE as i64);
         self.move_value(item, arg);
         let info = self
             .b
             .ins()
             .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
         let entry = self.b.ins().iconst(types::I64, ENTRY_LENT as i64);
-        let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
+        let dn = self.b.ins().iadd_imm_s(self.dn, 1 + ((rel as i64) << 32));
         let call =
             self.b
                 .ins()
@@ -3793,8 +3788,8 @@ impl<'a> Cg<'a> {
         let plain = self
             .b
             .ins()
-            .icmp_imm(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
-        self.b.ins().brif(plain, returned, &[], fix, &[out]);
+            .icmp_imm_s(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().brif(plain, returned, &[], fix, &[out.into()]);
 
         self.b.switch_to_block(returned);
         // The item goes back in place when the list is still one that is changed in
@@ -3802,79 +3797,79 @@ impl<'a> Cg<'a> {
         let sp = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+            .load(types::I64, trusted(), self.ctx, CTX_SCRIPT);
         self.b.def_var(self.sp, sp);
         let done = self
             .b
             .ins()
             .iconst(types::I64, (K_RET << KIND_SHIFT) as i64);
         let tag = self.tag_of(root);
-        let is_list = self.b.ins().icmp_imm(IntCC::Equal, tag, TAG_LIST as i64);
+        let is_list = self.b.ins().icmp_imm_s(IntCC::Equal, tag, TAG_LIST as i64);
         let next = self.b.create_block();
-        self.b.ins().brif(is_list, next, &[], fix, &[done]);
+        self.b.ins().brif(is_list, next, &[], fix, &[done.into()]);
         self.b.switch_to_block(next);
         let (rbase, roff) = self.addr(root);
         let shared = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), rbase, roff + PAYLOAD);
+            .load(types::I64, trusted(), rbase, roff + PAYLOAD);
         let strong = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), shared, 0);
+            .load(types::I64, trusted(), shared, 0);
         let weak = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), shared, 8);
+            .load(types::I64, trusted(), shared, 8);
         let both = self.b.ins().band(strong, weak);
         let any = self.b.ins().bor(strong, weak);
-        let one = self.b.ins().icmp_imm(IntCC::Equal, both, 1);
-        let only = self.b.ins().icmp_imm(IntCC::Equal, any, 1);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, both, 1);
+        let only = self.b.ins().icmp_imm_s(IntCC::Equal, any, 1);
         let unshared = self.b.ins().band(one, only);
         let kind = self
             .b
             .ins()
-            .load(types::I8, MemFlags::trusted(), shared, layout().list_kind);
+            .load(types::I8, trusted(), shared, layout().list_kind);
         let values = self
             .b
             .ins()
-            .icmp_imm(IntCC::Equal, kind, KEEP_VALUES as i64);
+            .icmp_imm_s(IntCC::Equal, kind, KEEP_VALUES as i64);
         let unshared = self.b.ins().band(unshared, values);
         let next = self.b.create_block();
-        self.b.ins().brif(unshared, next, &[], fix, &[done]);
+        self.b.ins().brif(unshared, next, &[], fix, &[done.into()]);
         self.b.switch_to_block(next);
         let (ptr, len, _) = self.list_at(shared);
         let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, idx, len);
         let next = self.b.create_block();
-        self.b.ins().brif(inside, next, &[], fix, &[done]);
+        self.b.ins().brif(inside, next, &[], fix, &[done.into()]);
         self.b.switch_to_block(next);
         let item = self.item_addr(ptr, idx);
-        let held = self.b.ins().load(types::I8, MemFlags::trusted(), item, 0);
+        let held = self.b.ins().load(types::I8, trusted(), item, 0);
         let free = self
             .b
             .ins()
-            .icmp_imm(IntCC::UnsignedLessThanOrEqual, held, TAG_UNIT as i64);
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, held, TAG_UNIT as i64);
         let next = self.b.create_block();
-        self.b.ins().brif(free, next, &[], fix, &[done]);
+        self.b.ins().brif(free, next, &[], fix, &[done.into()]);
         self.b.switch_to_block(next);
         self.move_value(arg, item);
         // The answer goes into its place as a whole `Value`, as in `Self::call`.
         let tag = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_TAG);
+            .load(types::I64, trusted(), self.ctx, CTX_RET_TAG);
         let val = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_VAL);
+            .load(types::I64, trusted(), self.ctx, CTX_RET_VAL);
         let (dbase, doff) = self.addr(dst);
-        self.b.ins().istore8(MemFlags::trusted(), tag, dbase, doff);
+        self.b.ins().istore8(trusted(), tag, dbase, doff);
         self.b
             .ins()
-            .istore8(MemFlags::trusted(), val, dbase, doff + 1);
+            .istore8(trusted(), val, dbase, doff + 1);
         self.b
             .ins()
-            .store(MemFlags::trusted(), val, dbase, doff + PAYLOAD);
+            .store(trusted(), val, dbase, doff + PAYLOAD);
         self.b.ins().jump(after, &[]);
 
         self.b.switch_to_block(fix);
@@ -3889,7 +3884,7 @@ impl<'a> Cg<'a> {
         );
         let at = self.b.inst_results(call)[0];
         let away = self.b.create_block();
-        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        let on = self.b.ins().icmp_imm_s(IntCC::Equal, at, self.pc as i64 + 1);
         self.b.ins().brif(on, after, &[], away, &[]);
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
@@ -3910,7 +3905,7 @@ impl<'a> Cg<'a> {
         );
         let at = self.b.inst_results(call)[0];
         let away = self.b.create_block();
-        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        let on = self.b.ins().icmp_imm_s(IntCC::Equal, at, self.pc as i64 + 1);
         self.b.ins().brif(on, after, &[], away, &[]);
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
@@ -3919,7 +3914,7 @@ impl<'a> Cg<'a> {
         let sp = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+            .load(types::I64, trusted(), self.ctx, CTX_SCRIPT);
         self.b.def_var(self.sp, sp);
         // As after `Self::call`; the index, when it was a temporary, is read and empty.
         self.take(st, idx_src);
@@ -3991,7 +3986,7 @@ impl<'a> Cg<'a> {
             let other = self
                 .b
                 .ins()
-                .icmp_imm(IntCC::NotEqual, self.info, self.meta.info as i64);
+                .icmp_imm_s(IntCC::NotEqual, self.info, self.meta.info as i64);
             self.guard(other);
         }
         let last = base + pos;
@@ -4001,7 +3996,7 @@ impl<'a> Cg<'a> {
                 let owns = self
                     .b
                     .ins()
-                    .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+                    .icmp_imm_s(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
                 self.guard(owns);
             }
         }
@@ -4010,22 +4005,22 @@ impl<'a> Cg<'a> {
         let low = self
             .b
             .ins()
-            .icmp_imm(IntCC::UnsignedLessThan, tag, TAG_LIST as i64);
+            .icmp_imm_s(IntCC::UnsignedLessThan, tag, TAG_LIST as i64);
         let high = self
             .b
             .ins()
-            .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_MODEL as i64);
+            .icmp_imm_s(IntCC::UnsignedGreaterThan, tag, TAG_MODEL as i64);
         let other = self.b.ins().bor(low, high);
         self.guard(other);
         self.flush(st);
-        let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
-        let deep = self.b.ins().icmp_imm(
+        let depth = self.b.ins().band_imm_s(self.dn, 0xffff_ffff);
+        let deep = self.b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             depth,
             crate::limits::MAX_CALL_DEPTH as i64 - 1,
         );
-        let nest = self.b.ins().ushr_imm(self.dn, 32);
-        let nested = self.b.ins().icmp_imm(
+        let nest = self.b.ins().ushr_imm_s(self.dn, 32);
+        let nested = self.b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             nest,
             crate::limits::MAX_EVAL_DEPTH as i64 - rel as i64 - list.dmax as i64,
@@ -4033,19 +4028,19 @@ impl<'a> Cg<'a> {
         let end = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
-        let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
+            .load(types::I64, trusted(), self.ctx, CTX_SLOTS_END);
+        let frame = self.b.ins().iadd_imm_s(self.slots, base as i64 * SIZE as i64);
         let room = self.b.ins().isub(end, frame);
         let tight =
             self.b
                 .ins()
-                .icmp_imm(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
+                .icmp_imm_s(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
         let cell = self.b.ins().iconst(
             types::I64,
             &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
         );
-        let func = self.b.ins().load(types::I64, MemFlags::trusted(), cell, 0);
-        let none = self.b.ins().icmp_imm(IntCC::Equal, func, 0);
+        let func = self.b.ins().load(types::I64, trusted(), cell, 0);
+        let none = self.b.ins().icmp_imm_s(IntCC::Equal, func, 0);
         let slow = self.b.ins().bor(deep, nested);
         let slow = self.b.ins().bor(slow, tight);
         let slow = self.b.ins().bor(slow, none);
@@ -4067,15 +4062,15 @@ impl<'a> Cg<'a> {
 
         self.b.switch_to_block(direct);
         let (rbase, roff) = self.addr(root);
-        let from = self.b.ins().iadd_imm(rbase, roff as i64);
-        let arg = self.b.ins().iadd_imm(self.slots, last as i64 * SIZE as i64);
+        let from = self.b.ins().iadd_imm_s(rbase, roff as i64);
+        let arg = self.b.ins().iadd_imm_s(self.slots, last as i64 * SIZE as i64);
         self.move_value(from, arg);
         let info = self
             .b
             .ins()
             .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
         let entry = self.b.ins().iconst(types::I64, ENTRY_LENT as i64);
-        let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
+        let dn = self.b.ins().iadd_imm_s(self.dn, 1 + ((rel as i64) << 32));
         let call =
             self.b
                 .ins()
@@ -4085,8 +4080,8 @@ impl<'a> Cg<'a> {
         let plain = self
             .b
             .ins()
-            .icmp_imm(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
-        self.b.ins().brif(plain, returned, &[], fix, &[out]);
+            .icmp_imm_s(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
+        self.b.ins().brif(plain, returned, &[], fix, &[out.into()]);
 
         self.b.switch_to_block(returned);
         // The value goes back when its place still holds nothing to free: the call may have
@@ -4100,29 +4095,29 @@ impl<'a> Cg<'a> {
         let free = self
             .b
             .ins()
-            .icmp_imm(IntCC::UnsignedLessThanOrEqual, tag, TAG_UNIT as i64);
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, tag, TAG_UNIT as i64);
         let next = self.b.create_block();
-        self.b.ins().brif(free, next, &[], fix, &[done]);
+        self.b.ins().brif(free, next, &[], fix, &[done.into()]);
         self.b.switch_to_block(next);
         let (rbase, roff) = self.addr(root);
-        let to = self.b.ins().iadd_imm(rbase, roff as i64);
+        let to = self.b.ins().iadd_imm_s(rbase, roff as i64);
         self.move_value(arg, to);
         let tag = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_TAG);
+            .load(types::I64, trusted(), self.ctx, CTX_RET_TAG);
         let val = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_VAL);
+            .load(types::I64, trusted(), self.ctx, CTX_RET_VAL);
         let (dbase, doff) = self.addr(dst);
-        self.b.ins().istore8(MemFlags::trusted(), tag, dbase, doff);
+        self.b.ins().istore8(trusted(), tag, dbase, doff);
         self.b
             .ins()
-            .istore8(MemFlags::trusted(), val, dbase, doff + 1);
+            .istore8(trusted(), val, dbase, doff + 1);
         self.b
             .ins()
-            .store(MemFlags::trusted(), val, dbase, doff + PAYLOAD);
+            .store(trusted(), val, dbase, doff + PAYLOAD);
         self.b.ins().jump(after, &[]);
 
         self.b.switch_to_block(fix);
@@ -4137,7 +4132,7 @@ impl<'a> Cg<'a> {
         );
         let at = self.b.inst_results(call)[0];
         let away = self.b.create_block();
-        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        let on = self.b.ins().icmp_imm_s(IntCC::Equal, at, self.pc as i64 + 1);
         self.b.ins().brif(on, after, &[], away, &[]);
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
@@ -4158,7 +4153,7 @@ impl<'a> Cg<'a> {
         );
         let at = self.b.inst_results(call)[0];
         let away = self.b.create_block();
-        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        let on = self.b.ins().icmp_imm_s(IntCC::Equal, at, self.pc as i64 + 1);
         self.b.ins().brif(on, after, &[], away, &[]);
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
@@ -4193,13 +4188,13 @@ impl<'a> Cg<'a> {
         let cap = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), shared, layout().vec_cap);
+            .load(types::I64, trusted(), shared, layout().vec_cap);
         let full = self
             .b
             .ins()
             .icmp(IntCC::UnsignedGreaterThanOrEqual, len, cap);
         self.guard(full);
-        let most = self.b.ins().icmp_imm(
+        let most = self.b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             len,
             crate::limits::MAX_BUILT_LEN as i64,
@@ -4212,11 +4207,11 @@ impl<'a> Cg<'a> {
             let w = self
                 .b
                 .ins()
-                .load(types::I64, MemFlags::trusted(), from, word * 8);
-            self.b.ins().store(MemFlags::trusted(), w, to, word * 8);
+                .load(types::I64, trusted(), from, word * 8);
+            self.b.ins().store(trusted(), w, to, word * 8);
         }
         let unit = self.b.ins().iconst(types::I8, TAG_UNIT as i64);
-        self.b.ins().store(MemFlags::trusted(), unit, from, 0);
+        self.b.ins().store(trusted(), unit, from, 0);
     }
 
     /// A call of the function `f` with the arguments at `base..`: straight into its
@@ -4263,20 +4258,20 @@ impl<'a> Cg<'a> {
             let owns = self
                 .b
                 .ins()
-                .icmp_imm(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+                .icmp_imm_s(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
             self.guard(owns);
         }
         self.flush(st);
         // As `vm.rs` decides: room for one more call, for the nesting of the called body
         // and for its frame.
-        let depth = self.b.ins().band_imm(self.dn, 0xffff_ffff);
-        let deep = self.b.ins().icmp_imm(
+        let depth = self.b.ins().band_imm_s(self.dn, 0xffff_ffff);
+        let deep = self.b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             depth,
             crate::limits::MAX_CALL_DEPTH as i64 - 1,
         );
-        let nest = self.b.ins().ushr_imm(self.dn, 32);
-        let nested = self.b.ins().icmp_imm(
+        let nest = self.b.ins().ushr_imm_s(self.dn, 32);
+        let nested = self.b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             nest,
             crate::limits::MAX_EVAL_DEPTH as i64 - rel as i64 - list.dmax as i64,
@@ -4284,19 +4279,19 @@ impl<'a> Cg<'a> {
         let end = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SLOTS_END);
-        let frame = self.b.ins().iadd_imm(self.slots, base as i64 * SIZE as i64);
+            .load(types::I64, trusted(), self.ctx, CTX_SLOTS_END);
+        let frame = self.b.ins().iadd_imm_s(self.slots, base as i64 * SIZE as i64);
         let room = self.b.ins().isub(end, frame);
         let tight =
             self.b
                 .ins()
-                .icmp_imm(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
+                .icmp_imm_s(IntCC::SignedLessThan, room, list.frame as i64 * SIZE as i64);
         let cell = self.b.ins().iconst(
             types::I64,
             &list.jit.call0 as *const std::sync::atomic::AtomicUsize as usize as i64,
         );
-        let func = self.b.ins().load(types::I64, MemFlags::trusted(), cell, 0);
-        let none = self.b.ins().icmp_imm(IntCC::Equal, func, 0);
+        let func = self.b.ins().load(types::I64, trusted(), cell, 0);
+        let none = self.b.ins().icmp_imm_s(IntCC::Equal, func, 0);
         let slow = self.b.ins().bor(deep, nested);
         let slow = self.b.ins().bor(slow, tight);
         let slow = self.b.ins().bor(slow, none);
@@ -4318,7 +4313,7 @@ impl<'a> Cg<'a> {
             .ins()
             .iconst(types::I64, &fc.info as *const UnitInfo as usize as i64);
         let entry = self.b.ins().iconst(types::I64, ENTRY_CALLED as i64);
-        let dn = self.b.ins().iadd_imm(self.dn, 1 + ((rel as i64) << 32));
+        let dn = self.b.ins().iadd_imm_s(self.dn, 1 + ((rel as i64) << 32));
         let call =
             self.b
                 .ins()
@@ -4328,7 +4323,7 @@ impl<'a> Cg<'a> {
         let plain = self
             .b
             .ins()
-            .icmp_imm(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
+            .icmp_imm_s(IntCC::Equal, out, (K_RET << KIND_SHIFT) as i64);
         self.b.ins().brif(plain, returned, &[], other, &[]);
         self.b.switch_to_block(returned);
         // The value goes into its place as a whole `Value`: the tag, the eight bytes of a
@@ -4336,19 +4331,19 @@ impl<'a> Cg<'a> {
         let tag = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_TAG);
+            .load(types::I64, trusted(), self.ctx, CTX_RET_TAG);
         let val = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_RET_VAL);
+            .load(types::I64, trusted(), self.ctx, CTX_RET_VAL);
         let (dbase, doff) = self.addr(dst);
-        self.b.ins().istore8(MemFlags::trusted(), tag, dbase, doff);
+        self.b.ins().istore8(trusted(), tag, dbase, doff);
         self.b
             .ins()
-            .istore8(MemFlags::trusted(), val, dbase, doff + 1);
+            .istore8(trusted(), val, dbase, doff + 1);
         self.b
             .ins()
-            .store(MemFlags::trusted(), val, dbase, doff + PAYLOAD);
+            .store(trusted(), val, dbase, doff + PAYLOAD);
         self.b.ins().jump(after, &[]);
         self.b.switch_to_block(other);
         let fix = self
@@ -4362,7 +4357,7 @@ impl<'a> Cg<'a> {
         );
         let at = self.b.inst_results(call)[0];
         let away = self.b.create_block();
-        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        let on = self.b.ins().icmp_imm_s(IntCC::Equal, at, self.pc as i64 + 1);
         self.b.ins().brif(on, after, &[], away, &[]);
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
@@ -4376,7 +4371,7 @@ impl<'a> Cg<'a> {
         );
         let at = self.b.inst_results(call)[0];
         let away = self.b.create_block();
-        let on = self.b.ins().icmp_imm(IntCC::Equal, at, self.pc as i64 + 1);
+        let on = self.b.ins().icmp_imm_s(IntCC::Equal, at, self.pc as i64 + 1);
         self.b.ins().brif(on, after, &[], away, &[]);
         self.b.switch_to_block(away);
         self.b.ins().return_(&[at]);
@@ -4385,7 +4380,7 @@ impl<'a> Cg<'a> {
         let sp = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT);
+            .load(types::I64, trusted(), self.ctx, CTX_SCRIPT);
         self.b.def_var(self.sp, sp);
         // The frame below the arguments is as it was. The arguments and what stood behind
         // them are empty, the answer is in its place, and any name may have changed.
@@ -4549,12 +4544,12 @@ impl<'a> Cg<'a> {
             self.guard_room(shared, len);
             let addr = self.kept_addr(ptr, len, Keep::Values);
             let (base, off) = self.addr(t);
-            let from = self.b.ins().iadd_imm(base, off as i64);
+            let from = self.b.ins().iadd_imm_s(base, off as i64);
             self.move_value(from, addr);
-            let more = self.b.ins().iadd_imm(len, 1);
+            let more = self.b.ins().iadd_imm_s(len, 1);
             self.b
                 .ins()
-                .store(MemFlags::trusted(), more, shared, layout().vec_len);
+                .store(trusted(), more, shared, layout().vec_len);
             st.ty[t] = Ty::U;
             st.phys[t] = Phys::UnitMem;
             return true;
@@ -4574,14 +4569,14 @@ impl<'a> Cg<'a> {
         self.guard_room(shared, len);
         let addr = self.kept_addr(ptr, len, keep);
         if kind == Ty::B {
-            self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
+            self.b.ins().istore8(trusted(), v, addr, 0);
         } else {
-            self.b.ins().store(MemFlags::trusted(), v, addr, 0);
+            self.b.ins().store(trusted(), v, addr, 0);
         }
-        let more = self.b.ins().iadd_imm(len, 1);
+        let more = self.b.ins().iadd_imm_s(len, 1);
         self.b
             .ins()
-            .store(MemFlags::trusted(), more, shared, layout().vec_len);
+            .store(trusted(), more, shared, layout().vec_len);
         self.take(st, val);
         true
     }
@@ -4611,7 +4606,7 @@ impl<'a> Cg<'a> {
         }
         let (ptr, len, shared) = self.list_of(t, 0);
         self.guard_keep(shared, keep, 3);
-        let other = self.b.ins().icmp_imm(IntCC::NotEqual, len, 2);
+        let other = self.b.ins().icmp_imm_s(IntCC::NotEqual, len, 2);
         self.guard(other);
         let zero = self.b.ins().iconst(types::I64, 0);
         let one = self.b.ins().iconst(types::I64, 1);
@@ -4644,7 +4639,7 @@ impl<'a> Cg<'a> {
             .b
             .ins()
             .icmp(IntCC::SignedGreaterThanOrEqual, cur, end);
-        let next = self.b.ins().iadd_imm(cur, 1);
+        let next = self.b.ins().iadd_imm_s(cur, 1);
         if !more {
             self.branch(st, done, true, to);
             self.prep_write(st, var as usize, false);
@@ -4683,7 +4678,7 @@ impl<'a> Cg<'a> {
             .b
             .ins()
             .icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
-        let next = self.b.ins().iadd_imm(at, 1);
+        let next = self.b.ins().iadd_imm_s(at, 1);
         if !more {
             self.branch(st, done, true, to);
             let addr = self.kept_addr(ptr, at, keep);
@@ -4757,21 +4752,21 @@ impl<'a> Cg<'a> {
             let addr = self.kept_addr(ptr, len, keep);
             match (keep, vals[i]) {
                 (Keep::Plain(Ty::B), Some(v)) => {
-                    self.b.ins().istore8(MemFlags::trusted(), v, addr, 0);
+                    self.b.ins().istore8(trusted(), v, addr, 0);
                 }
                 (Keep::Plain(_), Some(v)) => {
-                    self.b.ins().store(MemFlags::trusted(), v, addr, 0);
+                    self.b.ins().store(trusted(), v, addr, 0);
                 }
                 _ => {
                     let (base, off) = self.addr(tmp);
-                    let from = self.b.ins().iadd_imm(base, off as i64);
+                    let from = self.b.ins().iadd_imm_s(base, off as i64);
                     self.move_value(from, addr);
                 }
             }
-            let more = self.b.ins().iadd_imm(len, 1);
+            let more = self.b.ins().iadd_imm_s(len, 1);
             self.b
                 .ins()
-                .store(MemFlags::trusted(), more, shared, layout().vec_len);
+                .store(trusted(), more, shared, layout().vec_len);
             if keep == Keep::Values {
                 st.ty[tmp] = Ty::U;
                 st.phys[tmp] = Phys::UnitMem;
@@ -4837,14 +4832,14 @@ impl<'a> Cg<'a> {
                 Ty::Unk => {}
                 Ty::U => {
                     let tag = self.tag_of(loc);
-                    let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, TAG_UNIT as i64);
+                    let wrong = self.b.ins().icmp_imm_s(IntCC::NotEqual, tag, TAG_UNIT as i64);
                     let cont = self.b.create_block();
                     self.b.ins().brif(wrong, self.refuse, &[], cont, &[]);
                     self.b.switch_to_block(cont);
                 }
                 ty => {
                     let tag = self.tag_of(loc);
-                    let wrong = self.b.ins().icmp_imm(IntCC::NotEqual, tag, ty.tag() as i64);
+                    let wrong = self.b.ins().icmp_imm_s(IntCC::NotEqual, tag, ty.tag() as i64);
                     let cont = self.b.create_block();
                     self.b.ins().brif(wrong, self.refuse, &[], cont, &[]);
                     self.b.switch_to_block(cont);
@@ -4860,6 +4855,7 @@ impl<'a> Cg<'a> {
             }
         }
         let to = self.blocks[&pc];
+        let args: Vec<BlockArg> = args.iter().map(|&v| v.into()).collect();
         self.b.ins().jump(to, &args);
         self.entries.push((key, blk));
     }
@@ -4936,6 +4932,8 @@ impl<'a> Cg<'a> {
                             let next = *next;
                             self.transition(&st, &to);
                             let args = self.args(&st, &to);
+                            let args: Vec<BlockArg> =
+                                args.iter().map(|&v| v.into()).collect();
                             self.b.ins().jump(next, &args);
                         }
                         _ => {
@@ -4962,18 +4960,18 @@ impl<'a> Cg<'a> {
                     let site = self.b.ins().iconst(types::I64, site as i64 + 1);
                     self.b
                         .ins()
-                        .store(MemFlags::trusted(), site, self.ctx, CTX_MISS_SITE);
+                        .store(trusted(), site, self.ctx, CTX_MISS_SITE);
                     let tag = self.b.ins().uextend(types::I64, tag);
                     self.b
                         .ins()
-                        .store(MemFlags::trusted(), tag, self.ctx, CTX_MISS_TAG);
+                        .store(trusted(), tag, self.ctx, CTX_MISS_TAG);
                     let vc = self
                         .b
                         .ins()
                         .iconst(types::I64, self.vc as *const VmCode as usize as i64);
                     self.b
                         .ins()
-                        .store(MemFlags::trusted(), vc, self.ctx, CTX_MISS_VC);
+                        .store(trusted(), vc, self.ctx, CTX_MISS_VC);
                     self.b.ins().jump(exit, &[]);
                 }
             }
@@ -5002,9 +5000,9 @@ impl<'a> Cg<'a> {
         let have = self
             .b
             .ins()
-            .load(types::I64, MemFlags::trusted(), self.ctx, CTX_SCRIPT_LEN);
+            .load(types::I64, trusted(), self.ctx, CTX_SCRIPT_LEN);
         let need = self.script_len() as i64;
-        let short = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, have, need);
+        let short = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, have, need);
         let table = self.b.create_block();
         self.b.ins().brif(short, self.refuse, &[], table, &[]);
         self.b.switch_to_block(table);
@@ -5016,6 +5014,11 @@ impl<'a> Cg<'a> {
         switch.emit(&mut self.b, entry_pc, self.refuse);
         self.ok
     }
+}
+
+/// The flags of every load and store: trusted memory.
+fn trusted() -> MemFlagsData {
+    MemFlagsData::trusted()
 }
 
 #[cfg(test)]
