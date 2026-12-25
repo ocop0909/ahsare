@@ -2,6 +2,7 @@
 //! Standalone operations do not open imports. Project queries resolve imports
 //! only from an explicitly supplied source map. Neither runs user code.
 mod preserve;
+pub use preserve::{Rejection, Witness};
 mod project;
 pub use project::{impact, resolve_id, review, valid_id, CallGraph, ProjectModule, Reverse};
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};
@@ -305,7 +306,7 @@ pub fn delta_with_policy(
     new: i64,
     policy: Option<&str>,
 ) -> Result<Delta, String> {
-    change(source, name, key, new, revision(source), policy, checked)
+    change(source, name, key, new, revision(source), policy, checked).map_err(|e| e.message)
 }
 
 fn change(
@@ -316,7 +317,7 @@ fn change(
     revision: String,
     policy: Option<&str>,
     check: impl Fn(&str) -> Result<Program, String>,
-) -> Result<Delta, String> {
+) -> Result<Delta, Rejection> {
     if new < 0 {
         return Err("E_RANGE".into());
     }

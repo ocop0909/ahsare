@@ -2,7 +2,44 @@
 //! All atoms are constant on each cell of a finite input partition. Compile
 //! every branch first, including branches that short-circuit at evaluation time.
 use crate::ast::{BinOp, Expr, FnDecl, Stmt, TypeAnn, UnaryOp};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use serde::{Deserialize, Serialize};
+use crate::ast::Program;
+
+/// A single required return value at typed inputs. No source or executable text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Witness {
+    pub inputs: BTreeMap<String, Input>,
+    pub expected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Input {
+    Bool(bool),
+    Int(i64),
+}
+
+#[derive(Debug)]
+pub struct Rejection {
+    pub message: String,
+    pub caller: Option<String>,
+    pub witness: Option<Witness>,
+}
+
+impl From<String> for Rejection {
+    fn from(message: String) -> Self {
+        Self { message, caller: None, witness: None }
+    }
+}
+
+impl From<&str> for Rejection {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 
 const UNKNOWN: &str = "E_UNPROVEN expected pure Bool decision";
 const INVALID: &str = "E_POLICY expected same or field=lo..hi,flag=true=>true";
@@ -150,9 +187,7 @@ fn body(f: &FnDecl) -> Result<&Expr, String> {
     }
 }
 
-/// Both functions come from the same checked AST with exactly one changed
-/// integer literal. The caller excludes contracts and validates the new AST.
-pub(super) fn prove(old: &FnDecl, new: &FnDecl, spec: &str) -> Result<String, String> {
+fn parameters(old: &FnDecl) -> Result<Vec<Axis<'_>>, String> {
     if old.return_type != Some(TypeAnn::Bool) || old.params.len() > 32 {
         return Err(UNKNOWN.into());
     }
@@ -170,6 +205,37 @@ pub(super) fn prove(old: &FnDecl, new: &FnDecl, spec: &str) -> Result<String, St
             required: None,
         });
     }
+    Ok(axes)
+}
+
+pub(super) fn replay(f: &FnDecl, case: &Witness) -> Result<(), String> {
+    let mut axes = parameters(f)?;
+    let formula = Formula::compile(body(f)?, &mut axes, &mut 256)?;
+    let mut values = Vec::new();
+    if axes.len() != case.inputs.len() {
+        return Err("E_CASE signature".into());
+    }
+    for axis in axes {
+        values.push(match (axis.boolean, case.inputs.get(axis.name)) {
+            (true, Some(Input::Bool(v))) => i64::from(*v),
+            (false, Some(Input::Int(v))) => *v,
+            _ => return Err("E_CASE signature".into()),
+        });
+    }
+    let got = formula.eval(&values);
+    if got != case.expected {
+        return Err(format!("E_REGRESSION expected={} got={got}", case.expected));
+    }
+    Ok(())
+}
+
+/// The caller checks both ASTs and excludes contracts. For a caller proof
+/// the bodies have already been expanded against their own module versions.
+pub(super) fn prove(old: &FnDecl, new: &FnDecl, spec: &str) -> Result<String, Rejection> {
+    if old.params != new.params || old.return_type != new.return_type {
+        return Err(UNKNOWN.into());
+    }
+    let mut axes = parameters(old)?;
     let mut fuel = 256;
     let before = Formula::compile(body(old)?, &mut axes, &mut fuel)?;
     let after = Formula::compile(body(new)?, &mut axes, &mut fuel)?;
@@ -214,12 +280,110 @@ pub(super) fn prove(old: &FnDecl, new: &FnDecl, spec: &str) -> Result<String, St
                 Some(true) => "false->true",
                 Some(false) => "true->false",
             };
-            return Err(format!(
-                "E_PRESERVE {args} expected={expected} got={a}->{b}"
-            ));
+            let inputs = axes.iter().zip(&values).map(|(axis, &n)| {
+                let v = if axis.boolean { Input::Bool(n != 0) } else { Input::Int(n) };
+                (axis.name.to_owned(), v)
+            }).collect();
+            return Err(Rejection {
+                message: format!("E_PRESERVE {args} expected={expected} got={a}->{b}"),
+                caller: None,
+                witness: Some(Witness { inputs, expected: want.unwrap_or(a) }),
+            });
         }
     }
     Ok(format!("preserve=proved scope=return cells={cells}"))
+}
+
+/// Substitute only typed parameter references and literals. Do not copy
+/// arbitrary argument trees, evaluate code, or erase unused argument effects.
+struct Expansion<'a> {
+    program: &'a Program,
+    required: Option<&'a str>,
+    reached: bool,
+    remaining: usize,
+    stack: Vec<usize>,
+}
+
+impl Expansion<'_> {
+    fn enter(&mut self, at: usize, args: &[Expr]) -> Result<Expr, String> {
+        if self.stack.len() >= 16 || self.stack.contains(&at) {
+            return Err("E_UNPROVEN recursive or deep call".into());
+        }
+        let f = &self.program.functions[at];
+        if f.params.len() != args.len() || f.params.len() > 32
+            || f.return_type != Some(TypeAnn::Bool)
+            || self.program.contracts.iter().any(|c| c.fn_name == f.name)
+        {
+            return Err(UNKNOWN.into());
+        }
+        if self.required == Some(&f.name) {
+            self.reached = true;
+        }
+        self.stack.push(at);
+        let expr = self.expression(body(f)?, f, args)?;
+        self.stack.pop();
+        Ok(expr)
+    }
+
+    fn expression(&mut self, e: &Expr, f: &FnDecl, args: &[Expr]) -> Result<Expr, String> {
+        self.remaining = self.remaining.checked_sub(1).ok_or(LIMIT)?;
+        match e {
+            Expr::IntLit(..) | Expr::BoolLit(..) => Ok(e.clone()),
+            Expr::Var(name, _) => {
+                let i = f.params.iter().position(|p| &p.name == name).ok_or(UNKNOWN)?;
+                Ok(args[i].clone())
+            }
+            Expr::Call { name, args: supplied, .. } => {
+                let at = super::target(self.program, name).map_err(|_| UNKNOWN)?;
+                let dest = &self.program.functions[at];
+                if dest.params.len() != supplied.len() || supplied.len() > 32 {
+                    return Err(UNKNOWN.into());
+                }
+                let mut bound = Vec::new();
+                for (value, param) in supplied.iter().zip(&dest.params) {
+                    let ty = match value {
+                        Expr::BoolLit(..) => TypeAnn::Bool,
+                        Expr::IntLit(..) => TypeAnn::Int64,
+                        Expr::Var(id, _) => f.params.iter().find(|p| &p.name == id)
+                            .and_then(|p| p.ty.clone()).ok_or(UNKNOWN)?,
+                        _ => return Err(UNKNOWN.into()),
+                    };
+                    if !matches!(ty, TypeAnn::Bool | TypeAnn::Int64) || param.ty.as_ref() != Some(&ty) {
+                        return Err(UNKNOWN.into());
+                    }
+                    bound.push(self.expression(value, f, args)?);
+                }
+                self.enter(at, &bound)
+            }
+            Expr::Unary { op: UnaryOp::Not, expr, line } => Ok(Expr::Unary {
+                op: UnaryOp::Not,
+                expr: Box::new(self.expression(expr, f, args)?),
+                line: *line,
+            }),
+            Expr::Binary { op, left, right, line } => {
+                let a = self.expression(left, f, args)?;
+                let b = self.expression(right, f, args)?;
+                if let (Expr::IntLit(x, _), Expr::IntLit(y, _)) = (&a, &b) {
+                    let value = crate::value::int_cmp(*op, *x, *y).ok_or(UNKNOWN)?;
+                    return Ok(Expr::BoolLit(value, *line));
+                }
+                Ok(Expr::Binary { op: *op, left: Box::new(a), right: Box::new(b), line: *line })
+            }
+            _ => Err(UNKNOWN.into()),
+        }
+    }
+}
+
+pub(super) fn expand(p: &Program, at: usize, required: Option<&str>) -> Result<FnDecl, String> {
+    let mut f = p.functions[at].clone();
+    let mut exp = Expansion { program: p, required, reached: false, remaining: 256, stack: Vec::new() };
+    let args = f.params.iter().map(|p| Expr::Var(p.name.clone(), f.line)).collect::<Vec<_>>();
+    let value = exp.enter(at, &args)?;
+    if required.is_some() && !exp.reached {
+        return Err("E_CALLER unrelated".into());
+    }
+    f.body = vec![Stmt::Return { value: Some(value), line: f.line }];
+    Ok(f)
 }
 
 #[cfg(test)]

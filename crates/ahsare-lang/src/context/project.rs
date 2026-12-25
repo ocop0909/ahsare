@@ -1,5 +1,5 @@
 //! Static inspection of exactly the sources admitted by the project walk.
-use super::{change, checked, revision, summary, target, Delta};
+use super::{change, checked, preserve, revision, summary, target, Delta, Rejection, Witness};
 use crate::ast::{Expr, Program};
 use crate::{desugar, modules};
 use std::collections::{BTreeMap, BTreeSet};
@@ -208,9 +208,25 @@ impl<'a> ProjectModule<'a> {
         new: i64,
         policy: Option<&str>,
     ) -> Result<Delta, String> {
-        self.own(name)?;
+        self.reviewed_delta(name, key, new, policy, &[]).map_err(|e| e.message)
+    }
+
+    /// Check explicit caller policies against the original and candidate bundles.
+    /// The returned revision binds the selected callers, including their imports.
+    pub fn reviewed_delta(
+        &self,
+        name: &str,
+        key: &str,
+        new: i64,
+        policy: Option<&str>,
+        callers: &[(String, String)],
+    ) -> Result<Delta, Rejection> {
+        let at = self.own(name)?;
         let path = self.bundle.entry();
-        change(
+        if callers.len() > 8 {
+            return Err("E_LIMIT callers".into());
+        }
+        let mut delta = change(
             &self.files[path],
             name,
             key,
@@ -221,7 +237,69 @@ impl<'a> ProjectModule<'a> {
                 let b = bundle(path, text, self.files, &mut (256 << 20))?;
                 checked(&b.source)
             },
-        )
+        )?;
+        if callers.is_empty() {
+            return Ok(delta);
+        }
+        let target_line = self.bundle.locate(self.program.functions[at].line).1;
+        let mut updated = self.files.clone();
+        updated.insert(path.to_owned(), delta.source.clone());
+        let mut seen = BTreeSet::new();
+        let mut stamp = blake3::Hasher::new();
+        stamp.update(delta.revision.as_bytes());
+        for field in [path, name, key, policy.unwrap_or("")] {
+            stamp.update(&(field.len() as u64).to_le_bytes());
+            stamp.update(field.as_bytes());
+        }
+        stamp.update(&new.to_le_bytes());
+        let mut remaining = 256 << 20;
+        for (id, rule) in callers {
+            if !seen.insert(id) {
+                return Err("E_CALLER duplicate".into());
+            }
+            let (file, function) = resolve_id(self.files, id)?;
+            if file == path && function == name {
+                return Err("E_CALLER self".into());
+            }
+            let old = ProjectModule::load(&file, self.files, &mut remaining)?;
+            let after = ProjectModule::load(&file, &updated, &mut remaining)?;
+            let required = Some((path, target_line));
+            let original = old.expanded(&function, required)?;
+            let candidate = after.expanded(&function, required)?;
+            preserve::prove(&original, &candidate, rule).map_err(|mut failure| {
+                failure.message.push_str(&format!(" caller=@id:{id}"));
+                failure.caller = Some(id.clone());
+                failure
+            })?;
+            for field in [id.as_str(), rule.as_str(), &old.revision()] {
+                stamp.update(&(field.len() as u64).to_le_bytes());
+                stamp.update(field.as_bytes());
+            }
+        }
+        let rev = stamp.finalize().to_hex()[..16].to_owned();
+        delta.report.replace_range(..delta.revision.len(), &rev);
+        delta.revision = rev;
+        delta.report.push_str(&format!(" callers=proved:{}", callers.len()));
+        Ok(delta)
+    }
+
+    fn expanded(&self, name: &str, required: Option<(&str, usize)>) -> Result<crate::ast::FnDecl, String> {
+        let at = self.own(name)?;
+        let callee = if let Some(location) = required {
+            let f = self.program.functions.iter().find(|f| {
+                !desugar::generated_fn(&f.name) && !desugar::hidden_fn(&f.name)
+                    && self.bundle.locate(f.line) == location
+            }).ok_or("E_CALLER unrelated")?;
+            Some(f.name.as_str())
+        } else {
+            None
+        };
+        preserve::expand(&self.program, at, callee)
+    }
+
+    /// Re-evaluate one stored case without running user code.
+    pub fn replay(&self, name: &str, case: &Witness) -> Result<(), String> {
+        preserve::replay(&self.expanded(name, None)?, case)
     }
 
     pub fn graph(mut self) -> CallGraph {
@@ -293,5 +371,52 @@ mod tests {
         );
         assert!(ProjectModule::load("app.ahs", &files, &mut 20).is_err());
         assert!(ProjectModule::load("app.ahs", &files, &mut 4096).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod caller_tests {
+    use super::*;
+
+    fn shop() -> Sources {
+        Sources::from([
+            ("rules.ahs".into(), "# @id S1\nfn free(premium: Bool, amount: Int) -> Bool:\n    return premium and amount >= 500\n".into()),
+            ("cart.ahs".into(), "import \"rules\" as rates\nfn quote(n: Int, member: Bool) -> Bool:\n    return rates.free(member, n)\n".into()),
+            ("app.ahs".into(), "import \"cart\" (quote)\n# @id REG\nfn regular(total: Int) -> Bool:\n    return quote(total, false)\n# @id VIP\nfn special(total: Int) -> Bool:\n    return quote(total, true)\n".into()),
+        ])
+    }
+
+    #[test]
+    fn caller_proofs_bind_the_import_closure_and_generate_typed_examples() {
+        let mut files = shop();
+        let m = ProjectModule::load("rules.ahs", &files, &mut 4096).unwrap();
+        let checks = [("REG".into(), "same".into()), ("VIP".into(), "total=300..499=>true".into())];
+        let good = m.reviewed_delta("free", "amount>=500", 300, None, &checks).unwrap();
+        assert!(good.report.contains("callers=proved:2"));
+        let err = m.reviewed_delta("free", "amount>=500", 300, None,
+            &[("VIP".into(), "same".into())]).err().unwrap();
+        assert!(err.message.contains("total=300 expected=same got=false->true"), "{}", err.message);
+        assert_eq!(err.caller.as_deref(), Some("VIP"));
+        let case = err.witness.unwrap();
+        ProjectModule::load("app.ahs", &files, &mut 4096).unwrap().replay("special", &case).unwrap();
+        files.get_mut("cart.ahs").unwrap().push_str("# edited\n");
+        let m = ProjectModule::load("rules.ahs", &files, &mut 4096).unwrap();
+        let fresh = m.reviewed_delta("free", "amount>=500", 300, None, &checks).unwrap();
+        assert_ne!(good.revision, fresh.revision);
+        files.insert("rules.ahs".into(), good.source);
+        let after = ProjectModule::load("app.ahs", &files, &mut 4096).unwrap();
+        assert!(after.replay("special", &case).unwrap_err().starts_with("E_REGRESSION"));
+    }
+
+    #[test]
+    fn unrelated_and_effectful_callers_are_never_reported_as_proved() {
+        let mut files = shop();
+        files.insert("other.ahs".into(), "import \"rules\"\n# @id X\nfn other(n: Int) -> Bool:\n    return n >= 500\n# @id Y\nfn writes(n: Int) -> Bool:\n    print(n)\n    return free(false, n)\n".into());
+        let m = ProjectModule::load("rules.ahs", &files, &mut 4096).unwrap();
+        for (id, code) in [("X", "E_CALLER"), ("Y", "E_UNPROVEN"), ("S1", "E_CALLER")] {
+            let error = m.reviewed_delta("free", "amount>=500", 300, None, &[(id.into(), "same".into())]).err().unwrap();
+            assert!(error.message.starts_with(code), "{}", error.message);
+            assert!(error.witness.is_none());
+        }
     }
 }
