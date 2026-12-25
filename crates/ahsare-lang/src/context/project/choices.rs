@@ -1,12 +1,16 @@
 //! Enumerate expressions for a single draft return. Reparse and check the
 //! original spelling of every completion, including module alias resolution.
-mod infer;
 mod band;
 mod fill;
-pub use fill::{compare, transfer, plan_fill, Fill};
+mod infer;
+pub use fill::{compare, plan_fill, transfer, Fill};
 
-#[derive(Clone,Copy,PartialEq,Eq,serde::Serialize)]
-pub enum DraftMode { Helpers, Infer, Range }
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum DraftMode {
+    Helpers,
+    Infer,
+    Range,
+}
 
 use super::{id_location, preserve, ProjectModule, Sources, Witness};
 use crate::ast::{Expr, FnDecl, Stmt, TypeAnn};
@@ -28,7 +32,12 @@ pub fn infer_rule(source: &str, cases: &[&str], schema: bool) -> Result<String, 
     draft(source, cases, schema, DraftMode::Infer)
 }
 
-pub fn draft(source: &str, cases: &[&str], schema: bool, mode: DraftMode) -> Result<String, String> {
+pub fn draft(
+    source: &str,
+    cases: &[&str],
+    schema: bool,
+    mode: DraftMode,
+) -> Result<String, String> {
     solve(
         Sources::from([("draft.ahs".into(), source.into())]),
         "draft.ahs",
@@ -212,7 +221,7 @@ fn templates(m: &ProjectModule<'_>, at: usize) -> Result<BTreeSet<String>, Strin
     Ok(names)
 }
 
-fn hole(draft: &str) -> Result<(usize,usize),String> {
+fn hole(draft: &str) -> Result<(usize, usize), String> {
     let mut holes = draft
         .split_inclusive('\n')
         .scan(0usize, |offset, line| {
@@ -227,7 +236,7 @@ fn hole(draft: &str) -> Result<(usize,usize),String> {
         return Err(HOLE.into());
     }
     let pos = start + line.find('?').ok_or(HOLE)?;
-    Ok((index,pos))
+    Ok((index, pos))
 }
 
 fn solve(

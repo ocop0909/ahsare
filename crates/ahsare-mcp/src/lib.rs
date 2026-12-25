@@ -729,15 +729,17 @@ fn never_policy(root: &Path) -> Result<Option<String>, String> {
     let path = root.join(never::FILE);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("E_NEVER_READ".into()),
     };
     if !meta.is_file() || meta.len() > never::MAX_BYTES as u64 {
         return Err("E_NEVER_READ".into());
     }
-    let file = open_verified_inside_root(root,&path,&path).map_err(|_| "E_NEVER_READ")?;
+    let file = open_verified_inside_root(root, &path, &path).map_err(|_| "E_NEVER_READ")?;
     let mut text = String::new();
-    file.take(never::MAX_BYTES as u64 + 1).read_to_string(&mut text).map_err(|_| "E_NEVER_READ")?;
+    file.take(never::MAX_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| "E_NEVER_READ")?;
     if text.len() > never::MAX_BYTES {
         return Err("E_NEVER_READ".into());
     }
@@ -781,31 +783,65 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .ok_or("E_BYTES")? as usize,
     };
     if let Some(other) = args.get("compare") {
-        if args.as_object().ok_or("E_ARGS")?.keys().any(|k| !matches!(k.as_str(),"compare"|"preserve"|"id"|"bytes")) {
+        if args
+            .as_object()
+            .ok_or("E_ARGS")?
+            .keys()
+            .any(|k| !matches!(k.as_str(), "compare" | "preserve" | "id" | "bytes"))
+        {
             return Err("E_ARGS".into());
         }
-        let policy = args.get("preserve").map(|v|v.as_str().ok_or("E_POLICY")).transpose()?.unwrap_or("same");
-        let text = ahsare_lang::context::compare(&context_sources(root)?,args["id"].as_str().ok_or("E_ID")?,
-            other.as_str().ok_or("E_ID")?,policy)?;
-        if text.len()>budget {return Err(format!("E_BUDGET need={}",text.len()));}
+        let policy = args
+            .get("preserve")
+            .map(|v| v.as_str().ok_or("E_POLICY"))
+            .transpose()?
+            .unwrap_or("same");
+        let text = ahsare_lang::context::compare(
+            &context_sources(root)?,
+            args["id"].as_str().ok_or("E_ID")?,
+            other.as_str().ok_or("E_ID")?,
+            policy,
+        )?;
+        if text.len() > budget {
+            return Err(format!("E_BUDGET need={}", text.len()));
+        }
         return Ok(text);
     }
     if let Some(mode) = args.get("never") {
-        if args.as_object().ok_or("E_ARGS")?.keys().any(|k| !matches!(k.as_str(),"never"|"point"|"id"|"bytes")) {
+        if args
+            .as_object()
+            .ok_or("E_ARGS")?
+            .keys()
+            .any(|k| !matches!(k.as_str(), "never" | "point" | "id" | "bytes"))
+        {
             return Err("E_ARGS".into());
         }
         let mode = mode.as_str().ok_or("E_ARGS")?;
-        let id = args.get("id").map(|v| v.as_str().ok_or("E_ID")).transpose()?;
-        let point = args.get("point").map(|v| v.as_str().ok_or("E_ARGS")).transpose()?;
+        let id = args
+            .get("id")
+            .map(|v| v.as_str().ok_or("E_ID"))
+            .transpose()?;
+        let point = args
+            .get("point")
+            .map(|v| v.as_str().ok_or("E_ARGS"))
+            .transpose()?;
         let policy = never_policy(root)?;
-        let files = if mode == "list" { Default::default() } else { context_sources(root)? };
-        let report = ahsare_lang::context::never::inspect(&files,policy.as_deref(),mode,id,point)?.render(false);
+        let files = if mode == "list" {
+            Default::default()
+        } else {
+            context_sources(root)?
+        };
+        let report =
+            ahsare_lang::context::never::inspect(&files, policy.as_deref(), mode, id, point)?
+                .render(false);
         if report.len() > budget {
             return Err(format!("E_BUDGET need={}", report.len()));
         }
         return Ok(report);
     }
-    if args.get("point").is_some() { return Err("E_ARGS".into()); }
+    if args.get("point").is_some() {
+        return Err("E_ARGS".into());
+    }
     if let Some(kind) = args.get("choices") {
         let schema = match kind.as_str() {
             Some("schema") => true,
@@ -825,16 +861,25 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             Some(v) => v.as_bool().ok_or("E_ARGS")?,
             None => false,
         };
-        let flag = |name:&str| args.get(name).map(|v|v.as_bool().ok_or("E_ARGS")).transpose();
-        let mode = match (infer,flag("range")?.unwrap_or(false)) {
-            (false,false) => context::DraftMode::Helpers,
-            (true,false) => context::DraftMode::Infer,
-            (false,true) => context::DraftMode::Range,
+        let flag = |name: &str| {
+            args.get(name)
+                .map(|v| v.as_bool().ok_or("E_ARGS"))
+                .transpose()
+        };
+        let mode = match (infer, flag("range")?.unwrap_or(false)) {
+            (false, false) => context::DraftMode::Helpers,
+            (true, false) => context::DraftMode::Infer,
+            (false, true) => context::DraftMode::Range,
             _ => return Err("E_ARGS".into()),
         };
         let fill = flag("fill")?.unwrap_or(false);
-        if fill && (schema || args.get("id").is_none()) { return Err("E_ARGS".into()); }
-        let from = args.get("from").map(|v|v.as_str().ok_or("E_ID")).transpose()?;
+        if fill && (schema || args.get("id").is_none()) {
+            return Err("E_ARGS".into());
+        }
+        let from = args
+            .get("from")
+            .map(|v| v.as_str().ok_or("E_ID"))
+            .transpose()?;
         if from.is_some() && (!fill || args.get("cases").is_some() || args.get("table").is_some()) {
             return Err("E_ARGS".into());
         }
@@ -853,11 +898,12 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                 let files = context_sources(root)?;
                 let id = id.as_str().ok_or("E_ID")?;
                 if let Some(old) = from {
-                    context::transfer(&files,id,old,mode,never_policy(root)?.as_deref())?.report
+                    context::transfer(&files, id, old, mode, never_policy(root)?.as_deref())?.report
                 } else if fill {
-                    context::plan_fill(&files,id,&cases,mode,never_policy(root)?.as_deref())?.report
+                    context::plan_fill(&files, id, &cases, mode, never_policy(root)?.as_deref())?
+                        .report
                 } else {
-                    context::project_draft(files,id,&cases,schema,mode)?
+                    context::project_draft(files, id, &cases, schema, mode)?
                 }
             }
             (None, Some(source)) => {
@@ -939,7 +985,12 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                         )
                         .map_err(|e| e.message)?;
                     if let Some(text) = never_policy(root)? {
-                        ahsare_lang::context::never::guard_delta(&files,&path,&text,&mut change)?;
+                        ahsare_lang::context::never::guard_delta(
+                            &files,
+                            &path,
+                            &text,
+                            &mut change,
+                        )?;
                     }
                     change.report
                 }
@@ -961,7 +1012,9 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
     match (args.get("test"), args.get("new")) {
         (None, None) => ahsare_lang::context::describe(&source, name, budget),
         (Some(t), Some(n)) => {
-            if never_policy(root)?.is_some() { return Err("E_NEVER use project id".into()); }
+            if never_policy(root)?.is_some() {
+                return Err("E_NEVER use project id".into());
+            }
             let preview = ahsare_lang::context::delta_with_policy(
                 &source,
                 name,

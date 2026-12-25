@@ -286,6 +286,10 @@ All engines print the same output and stop at the same limits with the same mess
 
 Check the JSON-RPC `error` first, then `result.isError` (the call itself failed), then the report's `ok`. A report with errors is a successful call. The capabilities and program check tools also return their JSON as `structuredContent`, so you never need to parse the text.
 
+For projects with [exclusions](NEVER.md), use `ahsare never check` before editing, `never gaps @id:ID` to inspect missing decisions, and `never probe @id:ID INPUTS` to explain a result. Review proposals with the owner. Never relax rules to make a change pass.
+
+Use [fill](FILL.md) to preview a unique completion. `ahsare fill @id:NEW --from @id:OLD` reuses a supported decision locally and proves equality. For two boundaries use `--range`. Apply only an approved expression with the same arguments and `--apply REV` from its preview. Run the project tests after writing.
+
 With examples and no helper, [infer a new rule](INFER.md) using `ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'`. Use `infer:true` with `choices` in MCP. Keep all examples on follow-up requests. An `ask` line needs a real decision. Check the completed program.
 
 Use [draft choices](CHOICES.md) with `ahsare choices @id:SHIP` or `ahsare_context` with `{"id":"SHIP","choices":"list"}` for one Boolean `return ?`. Resolve an `ask` line from known requirements before selecting. Add `--case 'total=300=>true'` to narrow the list and `--schema` for a string enum. Check the completed program.

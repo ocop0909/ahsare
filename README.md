@@ -56,6 +56,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
 - Leave a [project baseline](docs/PROJECT_MEMORY.md) with `ahsare memory save`. In the next session, `ahsare memory` shows changes and Ahsare callers across local imports. Mark a function with `# @id F82` and use `ahsare memory impact @id:F82` even after a rename.
+- Declare [forbidden outcomes](docs/NEVER.md) in `ahsare.never`, audit with `ahsare never check` and ask `never gaps @id:SHIP` for missing decisions. [Fill a draft](docs/FILL.md) with a unique rule or use `ahsare fill @id:NEW --from @id:OLD` to preview a proven equivalent expression.
 - [Infer a new Boolean rule](docs/INFER.md) from examples with `ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'`. A remaining ambiguity yields a question.
 - Leave a single `return ?` in a Boolean draft. [Ask for checked expressions](docs/CHOICES.md) with `ahsare choices @id:SHIP`. Supply examples or request a JSON Schema enum.
 - [Check selected callers](docs/CALLER_CHECKS.md) with `--caller @id:REG same`. Add `--remember` to a rejected ID preview to save a counterexample. Replay it in a later session with `ahsare memory test`.

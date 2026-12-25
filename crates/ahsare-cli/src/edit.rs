@@ -1027,7 +1027,7 @@ pub fn cmd_edit(args: &[String]) -> Result<()> {
         })
         .collect();
     if !changed.is_empty() {
-        crate::exclusions::edits(changed.iter().map(|f| (f.path.as_path(),f.text())))?;
+        crate::exclusions::edits(changed.iter().map(|f| (f.path.as_path(), f.text())))?;
         way_back::begin("edit");
     }
     let written = changed.iter().try_for_each(|f| {

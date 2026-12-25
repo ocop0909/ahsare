@@ -2,6 +2,8 @@
 
 Use `ahsare choices --infer` when you have examples but no implementation. It solves a small family of Boolean rules locally. No model request, project execution or file edit occurs. For calling existing helpers instead, see [draft choices](CHOICES.md).
 
+For a finite interval or its complement, select [range mode](FILL.md) explicitly. Use [project exclusions](NEVER.md) to check candidate writes independently of the examples.
+
 ## Shipping example
 
 Save this draft in `shop.ahs`.

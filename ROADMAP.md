@@ -72,4 +72,6 @@ Use GitHub Actions for builds. The [context and delta experiment](docs/FUNCTION_
 
 [Draft choices](docs/CHOICES.md) narrow Boolean returns to checked expressions. Agents can filter with examples, obtain a distinguishing input and constrain a generator with a JSON Schema enum. Next, measure first-pass success and total tokens on unseen tasks, including questions and failed calls. Extend beyond single Boolean returns only where the checker can validate the result.
 
-[Rule inference](docs/INFER.md) now solves single integer thresholds, simple Boolean conditions and guarded thresholds from examples. Ambiguity produces another input to check. The compact table format is available for both draft modes. Next, measure questions and corrections in full agent trials before expanding the rule family to bounded ranges.
+[Rule inference](docs/INFER.md) now solves single integer thresholds, simple Boolean conditions and guarded thresholds from examples. Ambiguity produces another input to check. The compact table format is available for both draft modes. The separate `--range` mode handles one finite interval or its complement.
+
+[Project exclusions](docs/NEVER.md), [draft writes and transfers](docs/FILL.md) and read-only MCP previews share the Boolean verifier. The [acceptance record](docs/AGENT_RULES_CHECKS.md) links 29 behaviors to tests and measures the cost of transferring a shipping decision. Next, measure full-session cost on unfamiliar tasks, track false exclusions and unresolved questions, and keep macOS verification separate from Linux development checks.

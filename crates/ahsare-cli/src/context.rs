@@ -104,7 +104,7 @@ pub fn command(args: &[String]) -> Result<()> {
         let path = crate::project_memory::root()?;
         let text = crate::exclusions::load(&path)?;
         if let Some(policy) = &text {
-            verified = context::never::guard_delta(&addr.sources,&addr.key,policy,&mut change)
+            verified = context::never::guard_delta(&addr.sources, &addr.key, policy, &mut change)
                 .map_err(CliError::Diagnostic)?;
         } else {
             crate::exclusions::standalone(&addr.path)?;
@@ -139,9 +139,10 @@ pub fn command(args: &[String]) -> Result<()> {
                     return Err(CliError::Diagnostic("E_STALE".into()));
                 }
                 let revision = if let Some(rules) = &manifest {
-                    let mut candidate = m.reviewed_delta(name,key,new,policy,&callers)
+                    let mut candidate = m
+                        .reviewed_delta(name, key, new, policy, &callers)
                         .map_err(|e| CliError::Diagnostic(e.message))?;
-                    context::never::guard_delta(&fresh.sources,&fresh.key,rules,&mut candidate)
+                    context::never::guard_delta(&fresh.sources, &fresh.key, rules, &mut candidate)
                         .map_err(CliError::Diagnostic)?;
                     candidate.revision
                 } else if callers.is_empty() {
@@ -178,7 +179,11 @@ pub fn command(args: &[String]) -> Result<()> {
                 println!("applied {}", change.report);
             } else {
                 // A caller write requires the exact preview. Avoid transmitting it again.
-                let suffix = if verified == 0 {String::new()} else {format!(" never={verified}")};
+                let suffix = if verified == 0 {
+                    String::new()
+                } else {
+                    format!(" never={verified}")
+                };
                 println!(
                     "applied {rev} callers=proved:{} cases={cases_passed}{suffix}",
                     callers.len()
@@ -213,7 +218,11 @@ pub fn choices(args: &[String], fill: bool) -> Result<()> {
             "--case" => cases.push(args.next().ok_or_else(usage)?),
             "--schema" if !schema && !fill => schema = true,
             "--from" if fill && from.is_none() => {
-                from = Some(args.next().and_then(|s|s.strip_prefix("@id:")).ok_or_else(usage)?);
+                from = Some(
+                    args.next()
+                        .and_then(|s| s.strip_prefix("@id:"))
+                        .ok_or_else(usage)?,
+                );
             }
             "--infer" if mode == DraftMode::Helpers => mode = DraftMode::Infer,
             "--range" if mode == DraftMode::Helpers => mode = DraftMode::Range,
@@ -240,11 +249,19 @@ pub fn choices(args: &[String], fill: bool) -> Result<()> {
     }
     if fill {
         let id = target.strip_prefix("@id:").ok_or_else(usage)?;
-        if from.is_some() && !cases.is_empty() { return Err(usage()); }
-        return fill_draft(id,&cases,mode,from,apply,limit.unwrap_or(1024));
+        if from.is_some() && !cases.is_empty() {
+            return Err(usage());
+        }
+        return fill_draft(id, &cases, mode, from, apply, limit.unwrap_or(1024));
     }
     let text = if let Some(id) = target.strip_prefix("@id:") {
-        context::project_draft(crate::project_memory::draft_sources()?, id, &cases, schema, mode)
+        context::project_draft(
+            crate::project_memory::draft_sources()?,
+            id,
+            &cases,
+            schema,
+            mode,
+        )
     } else {
         let input: Box<dyn Read> = if target == "-" {
             Box::new(std::io::stdin())
@@ -270,43 +287,64 @@ pub fn choices(args: &[String], fill: bool) -> Result<()> {
     Ok(())
 }
 
-fn fill_draft(id:&str, tests:&[&str], mode: context::DraftMode, from:Option<&str>, apply:Option<&str>, budget:usize) -> Result<()> {
+fn fill_draft(
+    id: &str,
+    tests: &[&str],
+    mode: context::DraftMode,
+    from: Option<&str>,
+    apply: Option<&str>,
+    budget: usize,
+) -> Result<()> {
     use crate::project_memory::{draft_sources, root};
     let root = root()?;
     let manifest = crate::exclusions::load(&root)?;
     let mut files = draft_sources()?;
     let plan = match from {
-        Some(other) => context::transfer(&files,id,other,mode,manifest.as_deref()),
-        None => context::plan_fill(&files,id,tests,mode,manifest.as_deref()),
-    }.map_err(CliError::Diagnostic)?;
+        Some(other) => context::transfer(&files, id, other, mode, manifest.as_deref()),
+        None => context::plan_fill(&files, id, tests, mode, manifest.as_deref()),
+    }
+    .map_err(CliError::Diagnostic)?;
     let path = root.join(&plan.path);
     if manifest.is_none() {
         crate::exclusions::standalone(&path)?;
     }
-    let old = files.insert(plan.path.clone(),plan.source).expect("planned file");
+    let old = files
+        .insert(plan.path.clone(), plan.source)
+        .expect("planned file");
     let n = cases::check_files(&files)?;
     let mut message = plan.report;
-    if n > 0 { message.push_str(&format!(" cases={n}")); }
+    if n > 0 {
+        message.push_str(&format!(" cases={n}"));
+    }
     if let Some(rev) = apply {
-        if rev != plan.revision {return Err(CliError::Diagnostic("E_STALE".into()));}
+        if rev != plan.revision {
+            return Err(CliError::Diagnostic("E_STALE".into()));
+        }
         message = format!("applied {rev}");
     }
-    if message.len()+1 > budget {
-        return Err(CliError::Diagnostic(format!("E_BUDGET need={}",message.len()+1)));
+    if message.len() + 1 > budget {
+        return Err(CliError::Diagnostic(format!(
+            "E_BUDGET need={}",
+            message.len() + 1
+        )));
     }
     if apply.is_some() {
-        let source = files.insert(plan.path,old).expect("planned file");
+        let source = files.insert(plan.path, old).expect("planned file");
         if files != draft_sources()? || manifest != crate::exclusions::load(&root)? {
             return Err(CliError::Diagnostic("E_STALE".into()));
         }
         if way_back::active() || std::env::var("AHSARE_UNDO").is_ok_and(|s| s == "0") {
-            return Err(CliError::Diagnostic("E_UNDO run fill directly with undo enabled".into()));
+            return Err(CliError::Diagnostic(
+                "E_UNDO run fill directly with undo enabled".into(),
+            ));
         }
         way_back::need_home()?;
         way_back::begin("fill");
-        let result = disk::write(&path,source.as_bytes());
-        if let Some(note) = way_back::finish(result.is_err()) { eprintln!("{note}"); }
-        result.map_err(|e|CliError::Diagnostic(format!("E_WRITE {e}")))?;
+        let result = disk::write(&path, source.as_bytes());
+        if let Some(note) = way_back::finish(result.is_err()) {
+            eprintln!("{note}");
+        }
+        result.map_err(|e| CliError::Diagnostic(format!("E_WRITE {e}")))?;
     }
     println!("{message}");
     Ok(())

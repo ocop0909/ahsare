@@ -151,6 +151,8 @@ For a standalone .ahs function, start with `ahsare context FILE FN 512` (bytes).
 
 When the requested result is exact, use `ahsare delta @id:F82 'amount>=500' 300 --preserve 'premium=true,amount=300..499=>true' --apply REV`. This requires exactly those inputs to change to true. Use `--preserve same` for no return changes. Keep the flag when applying. Stop on E_PRESERVE or E_UNPROVEN and review the requirement or code.
 
+If `ahsare.never` exists, run `ahsare never check`. Inspect gaps with `never gaps @id:ID`. Preview `ahsare fill @id:NEW --from @id:OLD` for proven equivalent returns. Use `--range` for an interval. Keep the arguments and append `--apply REV` only after review.
+
 Infer a new Boolean rule with `ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'`. An `ask` result is a missing decision. Supply known examples only, then check the completed program.
 
 One draft `return ?` in a typed Boolean function: `ahsare choices @id:SHIP` lists checked expressions. Resolve any distinguishing input against the requirements. Filter with `--case 'total=300=>true'`. Use `--schema` for a string enum. Replace the hole and check again.

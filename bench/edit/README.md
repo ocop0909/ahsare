@@ -42,3 +42,12 @@ Run `python3 bench/edit/callers.py /path/to/ahsare` with `tiktoken` to reproduce
 Run `python3 bench/edit/choices.py /path/to/ahsare` with `tiktoken` to measure [Boolean draft choices](../../docs/CHOICES.md), including the distinguishing input, example filters, schema and rejected requests.
 
 Run `python3 bench/edit/infer.py /path/to/ahsare` with `tiktoken` to compare named examples and compact tables, count rejected requests, and check 50 [rule inference](../../docs/INFER.md) fixtures against independently constructed expected expressions.
+
+For project exclusions and verified draft transfers, run these scripts with a GitHub-built CLI.
+
+```sh
+python3 bench/edit/never_matrix.py /path/to/ahsare
+python3 bench/edit/never.py /path/to/ahsare
+```
+
+The matrix compares probes with Python Boolean and integer operators. The transfer fixture uses `tiktoken` to count complete command and reply strings. Both use temporary projects and keep policy files separate from the caller's repository. See [the workflow and its limits](../../docs/NEVER.md).
