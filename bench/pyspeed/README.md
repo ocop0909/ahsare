@@ -91,3 +91,8 @@ Three programs (docs/DESIGN_V119.md), with their times in `dictmake.json`; `int_
 | `sets.py` | two sets of 300,000 and 200,000 whole numbers made with `set(range(...))`, then `&`, `\|`, `-` and `^` of them, `sorted`, `max` and `min` |
 | `memo_clear.py` | a memo emptied with `clear()` before each of 3,000 rounds of a recursion that fills it |
 | `append_by_number.py` | 300,000 numbers grouped by `d[i % 1000].append(i)` into a `defaultdict(list)` |
+
+## Whole-number keys hashed as numbers
+
+No new program (docs/DESIGN_V130.md): the "after" of `memo_clear`, `dict_comp`, `int_keys`,
+`append_by_number` and `sets` in `dictmake.json` is now from this round.

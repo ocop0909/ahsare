@@ -111,19 +111,6 @@ pub(crate) fn int_key(k: &str) -> Option<i64> {
     None
 }
 
-/// The whole number a key stands for, when it is one: no value is made.
-#[inline]
-pub(crate) fn int_of_key(k: &str) -> Option<i64> {
-    let b = k.as_bytes();
-    if b.len() == 18 && b[0] == MARK as u8 && b[1] == b'i' {
-        return hex_int(&k[2..]);
-    }
-    match value_of(k) {
-        Value::Int(n) => Some(n),
-        _ => None,
-    }
-}
-
 /// The two hex digits of every byte.
 const HEX_PAIRS: [[u8; 2]; 256] = {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -415,7 +402,7 @@ mod tests {
             -0xabc,
         ] {
             assert_eq!(hex_int(&IntKey::new(n).as_str()[2..]), Some(n), "{n}");
-            assert_eq!(int_of_key(IntKey::new(n).as_str()), Some(n));
+            assert_eq!(int_key(IntKey::new(n).as_str()), Some(n));
         }
         // Each byte value in each place: only lower-case hex digits are taken.
         for place in 0..16 {
@@ -430,7 +417,7 @@ mod tests {
                 assert_eq!(hex_int(&text), want, "{text:?}");
             }
         }
-        assert_eq!(int_of_key("word"), None);
+        assert_eq!(int_key("word"), None);
     }
 
     #[test]

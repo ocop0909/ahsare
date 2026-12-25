@@ -3295,8 +3295,7 @@ fn meth_call(
                         return Some(Ok(Value::Bool(map.contains_key(key))));
                     }
                     Value::Int(n) => {
-                        let key = crate::map_keys::IntKey::new(*n);
-                        return Some(Ok(Value::Bool(map.contains_key(key.as_str()))));
+                        return Some(Ok(Value::Bool(map.find_int(*n).is_some())));
                     }
                     _ => {}
                 }
@@ -3314,10 +3313,9 @@ fn meth_call(
                         .cloned()
                         .unwrap_or_else(|| default.clone()))
                 }
-                (Value::Map(map), Value::Int(n)) => Ok(map
-                    .get(crate::map_keys::IntKey::new(*n).as_str())
-                    .cloned()
-                    .unwrap_or_else(|| default.clone())),
+                (Value::Map(map), Value::Int(n)) => {
+                    Ok(map.get_int(*n).cloned().unwrap_or_else(|| default.clone()))
+                }
                 _ => eval_method_call(target, &m.name, &[key.clone(), default.clone()]),
             }
         }
@@ -3766,6 +3764,14 @@ fn comp_split(slots: &mut [Value], t: usize, a: usize, b: usize) -> Result<(), L
 /// leaves both where they are.
 #[inline(never)]
 fn comp_put(slots: &mut [Value], b: usize, t: usize) -> Result<(), LangError> {
+    // A whole-number key goes in by its number: its text is written only when it is new.
+    if let Value::Int(n) = slots[t] {
+        let value = std::mem::replace(&mut slots[t + 1], Value::Unit);
+        if let Value::Map(out) = &mut slots[b + 2] {
+            crate::value::to_change(out).put_int(n, value);
+        }
+        return Ok(());
+    }
     let key = crate::map_keys::key_text(&slots[t])?;
     let value = std::mem::replace(&mut slots[t + 1], Value::Unit);
     put(&mut slots[t], Value::Unit);
@@ -3990,6 +3996,7 @@ impl AhsareInterpreter {
                         usize::try_from(*i).is_ok_and(|i| i < items.len())
                     }
                     (Value::Map(_), Value::Str(k)) => !k.starts_with(crate::map_keys::MARK),
+                    (Value::Map(_), Value::Int(_)) => true,
                     _ => false,
                 };
                 if !fits {
@@ -4015,6 +4022,9 @@ impl AhsareInterpreter {
                         if !key.starts_with(crate::map_keys::MARK) =>
                     {
                         crate::value::to_change(map).put(key, rhs);
+                    }
+                    (Value::Map(map), Value::Int(n)) => {
+                        crate::value::to_change(map).put_int(*n, rhs);
                     }
                     _ => {}
                 }
@@ -4333,17 +4343,6 @@ impl AhsareInterpreter {
                     return FAST_SLOW;
                 }
                 let found = {
-                    // A whole-number key is searched for as the text the map keeps it under,
-                    // written on the stack.
-                    let int_key;
-                    let k: &str = match held(slots, consts, key) {
-                        Value::Str(k) if !k.starts_with(crate::map_keys::MARK) => k.as_str(),
-                        Value::Int(n) => {
-                            int_key = crate::map_keys::IntKey::new(*n);
-                            int_key.as_str()
-                        }
-                        _ => return FAST_SLOW,
-                    };
                     let target = if at.kind() == GLOBAL {
                         self.script.get(at.at()).and_then(Option::as_ref)
                     } else {
@@ -4352,7 +4351,15 @@ impl AhsareInterpreter {
                     let Some(Value::Map(map)) = target else {
                         return FAST_SLOW;
                     };
-                    match map.position(k) {
+                    // A whole-number key is searched for by its number.
+                    let e = match held(slots, consts, key) {
+                        Value::Str(k) if !k.starts_with(crate::map_keys::MARK) => {
+                            map.position(k.as_str())
+                        }
+                        Value::Int(n) => map.find_int(*n),
+                        _ => return FAST_SLOW,
+                    };
+                    match e {
                         Some(e) => match map.value_at(e) {
                             Some(Value::List(items)) if items.len() < stdlib::MAX_BUILT_LEN => e,
                             _ => return FAST_SLOW,
@@ -6011,27 +6018,20 @@ impl AhsareInterpreter {
                         };
                         // A list kept in a map under a text or whole-number key: added to
                         // where it is.
-                        let int_key;
-                        let k = match &key {
-                            Value::Str(k) if !k.starts_with(crate::map_keys::MARK) => {
-                                Some(k.as_str())
+                        let held = match (target, &key) {
+                            (Some(Value::Map(map)), Value::Str(k))
+                                if !k.starts_with(crate::map_keys::MARK) =>
+                            {
+                                crate::value::to_change(map).get_mut(k.as_str())
                             }
-                            Value::Int(n) => {
-                                int_key = crate::map_keys::IntKey::new(*n);
-                                Some(int_key.as_str())
+                            (Some(Value::Map(map)), Value::Int(n)) => {
+                                crate::value::to_change(map).get_int_mut(*n)
                             }
                             _ => None,
                         };
-                        let held = match (target, k) {
-                            (Some(Value::Map(map)), Some(k)) => {
-                                match crate::value::to_change(map).get_mut(k) {
-                                    Some(Value::List(items))
-                                        if items.len() < stdlib::MAX_BUILT_LEN =>
-                                    {
-                                        Some(items)
-                                    }
-                                    _ => None,
-                                }
+                        let held = match held {
+                            Some(Value::List(items)) if items.len() < stdlib::MAX_BUILT_LEN => {
+                                Some(items)
                             }
                             _ => None,
                         };
@@ -6562,6 +6562,11 @@ impl AhsareInterpreter {
                             release(act.slots, idx);
                             return Ok(());
                         }
+                        (Value::Map(map), Value::Int(n)) => {
+                            crate::value::to_change(map).put_int(*n, rhs);
+                            release(act.slots, idx);
+                            return Ok(());
+                        }
                         _ => {}
                     }
                 }
@@ -6574,6 +6579,10 @@ impl AhsareInterpreter {
                 // A text that begins with the mark byte is kept under a key of its own
                 // (`map_keys.rs`): the general store below writes that.
                 let is_key = matches!(held(act.slots, consts, idx), Value::Str(k) if !k.starts_with(crate::map_keys::MARK));
+                let int_key = match held(act.slots, consts, idx) {
+                    Value::Int(n) => Some(*n),
+                    _ => None,
+                };
                 match &mut act.slots[at] {
                     Value::List(items) => {
                         if let Some(i) = i.filter(|i| *i < items.len()) {
@@ -6581,6 +6590,12 @@ impl AhsareInterpreter {
                             release(act.slots, idx);
                             return Ok(());
                         }
+                    }
+                    Value::Map(map) if int_key.is_some() => {
+                        let n = int_key.unwrap_or_default();
+                        crate::value::to_change(map).put_int(n, rhs);
+                        release(act.slots, idx);
+                        return Ok(());
                     }
                     Value::Map(_) if is_key => {
                         // The map leaves its place while the key is read from another.
