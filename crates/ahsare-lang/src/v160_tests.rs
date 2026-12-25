@@ -1,40 +1,45 @@
-//! Tests for docs/DESIGN_V160.md: a Float exactly halfway between its two shortest spellings
-//! is written with the even last digit, as Python writes it.
+//! Tests for docs/DESIGN_V160.md: a tuple of names an `if` uses more than once is made
+//! once, before the `if`.
 
-use super::*;
+use std::path::Path;
 
-/// Halfway values as Python's `repr` spells them (each reads back to the same double).
-/// Found by comparing 30,000 random doubles with Python 3.13.
-const HALFWAY: &[&str] = &[
-    "1013309916158341.2",
-    "2176668113968469.2",
-    "821598813853159.2",
-    "1748434484280762.2",
-    "741366317204357.2",
-    "-120717837593192.12",
-    "1534211430579831.2",
-];
+use crate::{source_for_path, AhsareInterpreter};
 
-#[test]
-fn halfway_floats_take_the_even_digit() {
-    for text in HALFWAY {
-        let x: f64 = text.parse().unwrap();
-        assert_eq!(crate::pyrt::python_float(x), *text, "{x:e}");
-    }
-    // Not halfway: untouched.
-    for (x, want) in [(0.125, "0.125"), (2.5, "2.5"), (0.1 + 0.2, "0.30000000000000004"), (1e22, "1e+22"), (5e-324, "5e-324"), (9007199254740993.0, "9007199254740992.0")] {
-        assert_eq!(crate::pyrt::python_float(x), want);
+fn py(src: &str) -> Vec<String> {
+    let src = source_for_path(Path::new("t.py"), src.to_string());
+    match AhsareInterpreter::from_source(&src) {
+        Ok(i) => i.logs,
+        Err(e) => panic!("{e}\n{src}"),
     }
 }
 
 #[test]
-fn python_programs_print_them_so() {
-    let src = format!(
-        "xs = [{}]\nfor x in xs:\n    print(x, [x], f\"{{x}}\")\n{}\n",
-        HALFWAY.join(", "),
-        crate::lexer::PYTHON_RULES_LINE
-    );
-    let interp = AhsareInterpreter::from_source_keeping_output(&src).map_err(|(e, _)| e).unwrap();
-    let want: Vec<String> = HALFWAY.iter().map(|t| format!("{t} [{t}] {t}")).collect();
-    assert_eq!(interp.logs(), want.as_slice());
+fn a_tuple_used_twice_in_an_if_is_one_tuple_with_the_same_values() {
+    let out = py(r#"seen = {}
+order = []
+x, y = 0, 0
+for step in range(6):
+    nx = (x + step) % 3
+    ny = (y + 2 * step) % 2
+    if (nx, ny) not in seen:
+        seen[(nx, ny)] = step
+        order.append((nx, ny))
+    else:
+        order.append(seen[(nx, ny)])
+    if (nx, ny) in seen and nx > 0:
+        nx = nx + 10
+        order.append((nx, ny))
+print(order)
+print(seen)
+a, b = 1, 2
+t = (a, b)
+if (a, b) is not t:
+    print((a, b) is (a, b), (a, b) == t)
+"#);
+    let want = [
+        "[(0, 0), (1, 0), (11, 0), (2, 0), (12, 0), 0, 1, (11, 0), 2, (12, 0)]",
+        "{(0, 0): 0, (1, 0): 1, (2, 0): 2}",
+        "False True",
+    ];
+    assert_eq!(out, want);
 }

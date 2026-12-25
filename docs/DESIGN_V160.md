@@ -1,29 +1,38 @@
-# Ahsare 0.4: halfway Floats printed as Python prints them
+# DESIGN V160: a tuple an `if` uses more than once is made once
 
-> **Türkçe özet:** Tam ortada kalan ondalık sayılar (ör. `1013309916158341.25`) artık Python'daki gibi yazılıyor (`…341.2`, önceden `…341.3`).
-> - **Yapılan.** Bir ondalık sayının en kısa yazılışı için iki aday eşit uzaklıktaysa Python çift basamaklı olanı seçer; Ahsare Rust'un kuralıyla yukarıdakini seçiyordu. Yorumlayıcıda, makine kodunda ve derlenmiş programlarda Python kuralı uygulanıyor.
-> - **Ölçülen.** 30.000 rastgele ondalık sayıda Python'dan farklı yazılan 552 sayıdan 0'a. Gerçek programlara benzeyen yeni rastgele program setlerinde (7.500 program) makine kodu ile yorumlayıcı arasında hiç fark yok; Python'la kalan farkların hepsi başka kurallardan.
-> - **Sınır.** Yalnız Python programlarında; Ahsare'nin kendi programları Rust'un yazılışını korur.
+DESIGN_V158 left the grid walk of `bench/pyspeed/grid_bfs.py` at 1.4 times Python's time. Each pass of its inner loop
+makes the tuple `(nx, ny)` three times, as it is written:
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+    if 0 <= nx < W and 0 <= ny < H and not grid[ny][nx] and (nx, ny) not in dist:
+        dist[(nx, ny)] = d + 1
+        q.append((nx, ny))
 
-## Why
+Each tuple is a list made and, as a key, a text written. Written by hand as `p = (nx, ny)`
+before the `if`, the same program runs 19% fewer instructions.
 
-A stability round compared, for each of 7,500 new random programs, the interpreter, machine code at three thresholds (`AHSARE_JIT_AT=1` in place, `=2` on the second core, the usual thresholds), built programs and Python 3.13 (generators `ahsare-dream/whole-jit/stability/real_gen.py` for programs shaped like real ones — classes with inheritance and `super`, functions, dicts, lists, strings, exceptions, nested loops — and `hard_gen.py` for values whose kind changes in a loop, numbers past 64 bits, two names for one list, nested lists, lists of objects, `while`, recursion and floats). Machine code and the interpreter agreed everywhere. The one difference from Python inside Ahsare's own reach was the last digit of some floats: `round(b, 6)` of `1013309916158341.25` printed `1013309916158341.3`, Python `1013309916158341.2`.
+## What changed
 
-Both strings read back to the same double, which lies exactly halfway between them. Python's `repr` (David Gay's shortest mode) takes the one with the even last digit; `python_float` (pyrt.rs) took the digits of Rust's `{:e}`, which takes the upper one, and so did `sb_put_py_float` in `aot_runtime.c` (it lays out `sb_put_float`'s digits, which follow Rust on purpose).
+`desugar::tuples_once` makes such a tuple once, into a hidden name set just before the `if`,
+and every use of it in the condition and in both blocks reads that name. It does so only:
 
-## How
+- for a tuple of names, used at least twice, at least once in the condition;
+- when every name was set by an earlier statement of the same block, so making the tuple
+  ahead of the condition reads names that are there and can neither fail nor change
+  anything;
+- when nothing in the `if` sets any of the names again, so every use has the same values;
+- when the `if` holds no comprehension, no `lambda` and no `is`, which could see a name of
+  their own or tell two equal tuples apart.
 
-`to_even` (pyrt.rs) and `py_float_to_even` (aot_runtime.c): when the last digit is odd and the exact value of `x` has exactly one digit more, a 5 (`halfway_digits`: with `x = m × 2^e`, `m` odd, the exact digits are those of `m × 5^-e` below one, or of the whole number without its trailing zeros), the lower spelling is taken if it reads back to `x`. The test costs a few integer steps, and the rare halfway case one more parse: printing 300,000 floats takes 1.2% more instructions.
+A tuple is a value that never changes, and a list that two names hold is copied before it
+is changed, so the uses that keep it (a key, an item appended) keep what they kept before.
 
-## Checked
+## Measured
 
-- `v160_tests.rs`: seven halfway values against Python's spelling, and values that are not halfway untouched; a Python program prints them so.
-- 30,000 random doubles (`print(x, -x)`): interpreter and built program against Python, 552 → 0 differences.
-- 3,000 hard programs: differences from Python 239 → 227, all 227 Python's limit of 4,300 digits for `str` of an integer (Python stops the program, Ahsare prints the number). Machine code against the interpreter: 0 differences before and after.
-
-## Found, not in this change
-
-- Built programs have no numbers past 64 bits: of 100 hard programs built, 43 stop with `Integer overflow` or `Cannot convert "18446744073709551616" to Int` where the interpreter goes on. `ahsare run` shows the interpreter's result whenever the built program ends with an error, so a run reads right; `ahsare build` alone does not.
-- Python's message for `1 // 0` is `integer division or modulo by zero`; Ahsare gives `division by zero` (68 of 3,000 programs that print `str(e)`).
+- Instructions of the grid walk at 150 by 150: 420M / 339M. The host's wall times moved by
+  up to 40% between runs of the same build during this round, so they are not given.
+- Survey of the 399 bench programs: same output. Every program whose wall time moved was
+  checked by its instructions: within 0.01%.
+- 160 generated programs of `if`s using tuples of names in their conditions and blocks,
+  with names set again in the blocks, `else` blocks and calls: the interpreter and machine
+  code from the first pass print what Python prints. 400 general generated programs: no
+  difference. Library tests pass, with a new one in `v160_tests.rs`.
