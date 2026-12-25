@@ -1189,6 +1189,44 @@ fn touched(body: &[Stmt], effects: &Effects<'_>, out: &mut HashSet<String>) {
 }
 
 /// The calls a statement makes on every pass, outside branches and short cuts.
+/// The largest expression made on every pass around the call `calls[at]` that changes
+/// nothing either and reads what the call may (`steady`): `g(r[0]) + g(r[1])`, `f(x) % 10`,
+/// `str(f(x))`. All of it is worked out ahead, so a second call in it is too
+/// (docs/DESIGN_V169.md). `calls` lists what [`always_called`] found, inner before outer.
+fn grown<'e>(calls: &[&'e Expr], at: usize, steady: &dyn Fn(&Expr) -> bool) -> &'e Expr {
+    let call = calls[at];
+    let holds = |outer: &Expr| {
+        let mut found = false;
+        visit(outer, &mut |x| found |= std::ptr::eq(x, call));
+        found
+    };
+    let plain = |e: &Expr| {
+        let mut ok = true;
+        visit(e, &mut |x| {
+            if matches!(x, Expr::ListComp { .. }) {
+                ok = false;
+            }
+            if let Expr::Call { name, .. } = x {
+                if name.starts_with("__") {
+                    ok = false;
+                }
+            }
+        });
+        ok
+    };
+    let mut best = call;
+    for &outer in &calls[at + 1..] {
+        if matches!(outer, Expr::Call { .. } | Expr::Binary { .. } | Expr::Unary { .. })
+            && holds(outer)
+            && plain(outer)
+            && steady(outer)
+        {
+            best = outer;
+        }
+    }
+    best
+}
+
 fn always_called<'e>(s: &'e Stmt, out: &mut Vec<&'e Expr>) {
     fn expr<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
         match e {
@@ -1204,7 +1242,14 @@ fn always_called<'e>(s: &'e Stmt, out: &mut Vec<&'e Expr>) {
                 expr(left, out);
                 if !matches!(op, crate::ast::BinOp::And | crate::ast::BinOp::Or) {
                     expr(right, out);
+                    // Worked out every time too: a call inside may grow to it
+                    // (docs/DESIGN_V169.md).
+                    out.push(e);
                 }
+            }
+            Expr::Unary { expr: inner, .. } => {
+                expr(inner, out);
+                out.push(e);
             }
             Expr::Cond { cond, .. } => expr(cond, out),
             Expr::ListComp { iter, .. } => expr(iter, out),
@@ -2531,8 +2576,9 @@ fn guarded_call<'a>(
                 break;
             }
         }
-        if let Some(c) = calls.into_iter().find(fit_call) {
-            return Some((None, c.clone(), vec![c.clone()]));
+        if let Some(at) = calls.iter().position(fit_call) {
+            let whole = grown(&calls, at, steady).clone();
+            return Some((None, whole.clone(), vec![whole]));
         }
         guarded_call(whole, body, steady, fit_call, depth - 1)
     };
@@ -2670,8 +2716,11 @@ fn fit_with(
     // `if` before it holds whose condition is just as steady. The condition is worked out
     // ahead too, and the call only where it holds, so no call is made the loop would not
     // make.
-    let (guard, call, sites) = match calls.into_iter().find(fit_call) {
-        Some(c) => (None, c.clone(), vec![c.clone()]),
+    let (guard, call, sites) = match calls.iter().position(fit_call) {
+        Some(at) => {
+            let whole = grown(&calls, at, &steady).clone();
+            (None, whole.clone(), vec![whole])
+        }
         None if guarded => guarded_call(rest, rest, &steady, &fit_call, 3)?,
         None => return None,
     };
