@@ -15,7 +15,7 @@ blake3.workspace = true
 toml = "1.1"
 sha1 = "0.10"
 sha2 = "0.10"
-md-5 = "0.10"
+md-5 = "0.11"
 base64 = "0.22"
 cranelift-codegen = { workspace = true, optional = true }
 cranelift-frontend = { workspace = true, optional = true }
