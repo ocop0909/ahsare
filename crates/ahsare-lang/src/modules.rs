@@ -513,7 +513,31 @@ pub fn bundle_from(
     entry_text: String,
     read: &mut dyn FnMut(&Path) -> std::io::Result<String>,
 ) -> Result<SourceBundle, ModuleError> {
-    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| lexical_normalize(p));
+    assemble(entry, entry_text, read, |p| {
+        std::fs::canonicalize(p).unwrap_or_else(|_| lexical_normalize(p))
+    })
+}
+
+/// Indexing uses only relative names in the supplied source set. Even finding
+/// whether an imported path was visited must not touch the live filesystem.
+pub(crate) fn indexed_bundle(
+    entry: &Path,
+    text: String,
+    read: &mut dyn FnMut(&Path) -> std::io::Result<String>,
+) -> Result<SourceBundle, ModuleError> {
+    assemble(entry, text, read, lexical_normalize)
+}
+
+pub(crate) fn has_import(text: &str) -> bool {
+    text.lines().any(|line| import_target(line).is_some())
+}
+
+fn assemble(
+    entry: &Path,
+    entry_text: String,
+    read: &mut dyn FnMut(&Path) -> std::io::Result<String>,
+    canonical: fn(&Path) -> PathBuf,
+) -> Result<SourceBundle, ModuleError> {
     let mut index: HashMap<PathBuf, usize> = HashMap::new();
     index.insert(canonical(entry), 0);
     let mut files: Vec<Loaded> = Vec::new();

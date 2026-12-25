@@ -1,5 +1,8 @@
 //! Compact, static answers and revision-bound changes for a single Ahsare source.
-//! Neither operation runs user code or opens imports.
+//! Standalone operations do not open imports. Project queries resolve imports
+//! only from an explicitly supplied source map. Neither runs user code.
+mod project;
+pub use project::{CallGraph, ProjectModule};
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};
 use crate::{check_report, checker, desugar, effects, lexer, parser, LangError};
 use std::collections::BTreeSet;
@@ -191,13 +194,25 @@ pub fn describe_line(source: &str, name: &str, budget: usize) -> Result<String, 
 }
 
 fn summarize(source: &str, name: &str, limit: usize, suffix: usize) -> Result<String, String> {
-    let budget = limit.saturating_sub(suffix);
     let p = checked(source)?;
     let at = target(&p, name)?;
-    let changes = effects::analyze_changes(&p);
-    let show = |f: &FnDecl| signature(&p, f, &changes[&f.name].lent);
-    let mut out = format!("{} {}", revision(source), show(&p.functions[at]));
-    let decision = Decision::read(&p, at);
+    summary(&p, at, &revision(source), limit, suffix, str::to_owned)
+}
+
+fn summary(
+    p: &Program,
+    at: usize,
+    rev: &str,
+    limit: usize,
+    suffix: usize,
+    display: impl Fn(&str) -> String,
+) -> Result<String, String> {
+    let name = &p.functions[at].name;
+    let budget = limit.saturating_sub(suffix);
+    let changes = effects::analyze_changes(p);
+    let show = |f: &FnDecl| display(&signature(p, f, &changes[&f.name].lent));
+    let mut out = format!("{rev} {}", show(&p.functions[at]));
+    let decision = Decision::read(p, at);
     if let Some(rule) = &decision {
         out.push_str(&format!("\nrule {}", rule.selector()));
     }
@@ -218,8 +233,8 @@ fn summarize(source: &str, name: &str, limit: usize, suffix: usize) -> Result<St
                 if i == at {
                     calls.insert(callee.clone());
                 }
-                if callee == name {
-                    callers.insert(f.name.clone());
+                if *callee == *name {
+                    callers.insert(display(&f.name));
                 }
             }
         });
@@ -235,7 +250,7 @@ fn summarize(source: &str, name: &str, limit: usize, suffix: usize) -> Result<St
         ))
     }
     for f in &p.functions {
-        if f.name != name && !desugar::generated_fn(&f.name) && calls.contains(&f.name) {
+        if f.name != *name && !desugar::generated_fn(&f.name) && calls.contains(&f.name) {
             extra.push(format!("calls {}", show(f)));
         }
     }
@@ -278,10 +293,21 @@ pub struct Delta {
 /// Change one unique comparison in the selected function. Reparse and compare
 /// the entire program to the intended AST, including contracts and examples.
 pub fn delta(source: &str, name: &str, key: &str, new: i64) -> Result<Delta, String> {
+    change(source, name, key, new, revision(source), checked)
+}
+
+fn change(
+    source: &str,
+    name: &str,
+    key: &str,
+    new: i64,
+    revision: String,
+    check: impl Fn(&str) -> Result<Program, String>,
+) -> Result<Delta, String> {
     if new < 0 {
         return Err("E_RANGE".into());
     }
-    let mut expected = checked(source)?;
+    let mut expected = check(source)?;
     let at = target(&expected, name)?;
     let decision = Decision::read(&expected, at);
     let comparison = if key.contains(['&', '|']) {
@@ -322,10 +348,9 @@ pub fn delta(source: &str, name: &str, key: &str, new: i64) -> Result<Delta, Str
         let start = base + offset;
         let mut candidate = source.to_owned();
         candidate.replace_range(start..start + literal.len(), &new.to_string());
-        if !matches!(checked(&candidate),Ok(ref p) if *p == expected) {
+        if !matches!(check(&candidate),Ok(ref p) if *p == expected) {
             continue;
         }
-        let revision = revision(source);
         let shift = i128::from(matches!(op, BinOp::Gt | BinOp::Le));
         let lo = i128::from(old.min(new)) + shift;
         let hi = i128::from(old.max(new)) + shift - 1;
