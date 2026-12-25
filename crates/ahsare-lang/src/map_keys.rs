@@ -137,7 +137,7 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
         }
         Value::Int(n) => int(*n, out),
         // Python keeps the key as it was first written: `True` and `2.0` print as such, and
-        // are the same key as 1 and 2 (docs/DESIGN_V143.md).
+        // are the same key as 1 and 2 (docs/DESIGN_V144.md).
         // Inside a tuple the number stands for it, so `(True, 1)` and `(1, 1)` stay one key.
         Value::Bool(b) if depth == 0 && crate::dict::python_rules_running() => {
             int(i64::from(*b), out);

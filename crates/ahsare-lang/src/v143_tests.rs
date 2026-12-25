@@ -1,59 +1,57 @@
-//! Tests for docs/DESIGN_V143.md: `True`, `False` and a `Float` such as `2.0` as keys are
-//! the same key as the whole number they equal, and print as Python first wrote them; a
-//! text of as many characters as names is unpacked into them.
+//! Tests for docs/DESIGN_V143.md: the interpreter works out ahead the call of Ahsare's own
+//! `for k, v in m:` loop over a map when the call works on the value, over the map's values,
+//! and takes a value only while the loop's value is the one it was worked out from.
 
-use std::path::Path;
+use super::*;
+use std::sync::atomic::Ordering;
 
-use crate::{source_for_path, AhsareInterpreter};
+fn run(src: &str) -> (Result<Vec<String>, String>, (usize, usize)) {
+    crate::interpreter::PAR_FORCE.store(true, Ordering::Relaxed);
+    let r = match AhsareInterpreter::from_source_keeping_output(src) {
+        Ok(interp) => Ok(interp.logs().to_vec()),
+        Err((e, logs)) => Err(format!("{logs:?}\n{e}")),
+    };
+    (r, crate::par::TAKEN.with(std::cell::Cell::get))
+}
 
-fn py(src: &str) -> Vec<String> {
-    let src = source_for_path(Path::new("t.py"), src.to_string());
-    match AhsareInterpreter::from_source(&src) {
-        Ok(i) => i.logs,
-        Err(e) => panic!("{e}\n{src}"),
+/// The same program with its functions refused by the analysis (`#PURE` becomes a `print`
+/// in a branch never taken), so nothing is worked out ahead.
+fn single(src: &str) -> Result<Vec<String>, String> {
+    let marked = src.replace("#PURE", "if len([]) > 1:\n        print(\"never\")");
+    match AhsareInterpreter::from_source_keeping_output(&marked) {
+        Ok(interp) => Ok(interp.logs().to_vec()),
+        Err((e, logs)) => Err(format!("{logs:?}\n{e}")),
     }
 }
 
+/// Ahsare's `for k, v in m` is written as two loops, one for a map and one for a list of
+/// pairs, so a loop taken counts twice.
+fn same_both_ways(src: &str, taken: (usize, usize)) {
+    let (got, t) = run(src);
+    assert_eq!(t, taken, "taken (comprehensions, loops)\n{src}");
+    assert_eq!(got, single(src), "{src}");
+}
+
+const WORK: &str = "fn work(n):\n    #PURE\n    let s = 0\n    for k in 0..30:\n        s = (s * 31 + n + k) % 1000003\n    return s\n";
+
 #[test]
-fn bool_and_whole_float_keys_print_as_python_wrote_them() {
-    let out = py(r#"d = {}
-for x in [3, -1, 0, 5, 2]:
-    d.setdefault(x > 0, []).append(x)
-print(d, d[True], d[1], 1 in d, True in d)
-e = {1: "a"}
-e[True] = "b"
-e[1.0] = "c"
-print(e, len(e))
-f = {2.0: "x", 0.5: "y"}
-f[2] = "z"
-print(f, f[2], list(f), sorted(f))
-s = {True, 1, 2.0, 2, 3}
-print(s, len(s))
-g = {False: 0}
-del g[0]
-print(g, {True: 1} == {1: 1})
-print({True: [1.0]})
-e2 = {True: 1, 1.0: 2}
-print(e2, len(e2))
-print([k + "-" + v for k, v in ["ab", "cd"]], {k: v for k, v in ["xy", "zw"]})
-x2, y2 = "hi"
-print(y2, x2)
-try:
-    p2, q2 = "abc"
-except ValueError as err:
-    print(err)
-"#);
-    let want = [
-        "{True: [3, 5, 2], False: [-1, 0]} [3, 5, 2] [3, 5, 2] True True",
-        "{1: 'c'} 1",
-        "{2.0: 'z', 0.5: 'y'} z [2.0, 0.5] [0.5, 2.0]",
-        "{True, 2.0, 3} 3",
-        "{} True",
-        "{True: [1.0]}",
-        "{True: 2} 1",
-        "['a-b', 'c-d'] {'x': 'y', 'z': 'w'}",
-        "i h",
-        "too many values to unpack (expected 2)",
-    ];
-    assert_eq!(out, want);
+fn a_map_loop_on_the_value_is_worked_out_ahead() {
+    same_both_ways(
+        &format!("{WORK}let m = {{}}\nfor i in 0..400:\n    m[\"k\" + str(i)] = i * 3\nlet out = []\nfor k, v in m:\n    out.push(work(v))\nprint(len(out), sum(out))\n"),
+        (0, 2),
+    );
+}
+
+#[test]
+fn values_the_body_sets_ahead_are_called_again() {
+    same_both_ways(
+        &format!("{WORK}let m = {{}}\nfor i in 0..300:\n    m[i] = i\nlet out = []\nfor k, v in m:\n    out.push(work(v))\n    if k + 1 < 300:\n        m[k + 1] = 7\nprint(sum(out))\n"),
+        (0, 2),
+    );
+}
+
+#[test]
+fn values_that_are_lists_or_a_call_on_the_key_are_left_alone() {
+    let src = format!("{WORK}let w = {{}}\nfor i in 0..200:\n    w[i] = [i]\nlet z = 0\nfor k, v in w:\n    z += work(len(v))\nlet t = 0\nfor k, v in w:\n    t += work(k)\nprint(z, t)\n");
+    assert_eq!(run(&src).0, single(&src));
 }

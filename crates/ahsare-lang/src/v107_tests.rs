@@ -56,7 +56,7 @@ fn pairs_that_cannot_be_split_are_refused_as_before() {
             "r = {k: v for k, v in [(1, 2), (3, 4, 5)]}\n",
             "Cannot unpack a list of 3 element(s) into 2 names",
         ),
-        // A text of two characters is split as Python splits it (docs/DESIGN_V143.md); one
+        // A text of two characters is split as Python splits it (docs/DESIGN_V144.md); one
         // of three is not.
         (
             "r = [k for k, v in ['ab', 'cde']]\n",

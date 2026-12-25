@@ -1,41 +1,27 @@
-# DESIGN V143: `True` and `2.0` as keys, and texts unpacked, as Python does
+# Ahsare 0.4: Ahsare's own `for k, v in m` loops on every core in the interpreter
 
-In Python `True == 1` and `2.0 == 2`, so `d[True]` and `d[1]` are one key, and the key keeps
-the form it was first written in: `{x > 0: ...}` prints `{True: ..., False: ...}`, and
-`{2.0: "a"}` stays `{2.0: 'a'}` after `d[2] = "b"`. Ahsare kept such keys as the whole
-number they equal, so they printed as `1`, `0` and `2`. In 963 random programs that Python
-runs to the end, 422 printed differently from Python, most of them for this reason.
+> **Türkçe özet:** Ahsare'nin kendi `for anahtar, deger in sozluk:` döngüsü, çağrı değer üzerindeyse, yorumlayıcıda da artık bütün çekirdeklerde.
+> - **Yapılan.** Yüz yirmi sekizinci turdan beri bu döngü yalnız derlenen programlarda dağıtılıyordu; yorumlayıcı onu tek çekirdekte bırakıyordu. Artık yorumlayıcı da sözlüğün değerlerini sırayla bir parçaya alıp çağrıyı önceden hesaplıyor; bir değer ancak döngünün o turdaki değeri hesaplandığı değerle aynıysa alınıyor.
+> - **Ölçülen.** 4 çekirdekli makinede 3000 belgeyi sözlük döngüsüyle puanlayan yeni ölçüm programı (`bench/parallel/map_loop.ahs`): 398 ms'den 129 ms'ye.
+> - **Sınır.** Yalnız sayı, metin ve mantık değerleri önceden hesaplanıyor; değeri liste olan sözlükler ve anahtarı okuyan çağrılar tek çekirdekte kalıyor.
 
-## What changed
+Not released yet: in `main` after 0.4.0-alpha.13.
 
-While a program runs by Python's rules, a `True`, `False` or whole `Float` key at the top
-level is kept as the number's key with one letter after it (`t` for a Bool, `g` for a
-Float). The number's hash is its hash, and it is the same key as the number
-(`dict::key_eq`, `dict::int_form`), so finding, adding and removing work across the forms,
-and a set of whole numbers that holds one keeps CPython's order (DESIGN_V139). The key turns
-back into the value it was written as (`map_keys::decode`). Inside a tuple key the number
-still stands for it, so `(True, 1)` and `(1, 1)` stay one key. Ahsare's own programs, which
-do not run by Python's rules, keep such keys as before. A map literal with such a key is
-made at run time, not once ahead.
+## Why
 
-## Texts unpacked into names
+Round one hundred and twenty-nine took the interpreter's `for k, v in d.items()` (a list of pairs) and left Ahsare's own `for k, v in m` to built programs: the front end writes it as `for item in m: k = item; v = m[item]`, and `__par_pre` worked only over lists.
 
-Python unpacks any iterable of the right length, a text too: `for k, v in ["ab", "cd"]`
-gives `k = "a"`, `v = "b"`, and `x, y = "hi"` works. Ahsare stopped with "Cannot unpack a
-String value into 2 names", the largest group of what was left (98 of the 963 programs).
-Now, while a program runs by Python's rules, a text of as many characters as names gives one
-character to each, and one of another length raises Python's `ValueError` (not enough /
-too many values to unpack). Built programs do the same (`ahs_f_unpack`).
+## How
 
-## Measured
+`rewrite_loops` gives such a loop (`ValuesFrom::Map`) mode 4. `__par_pre` then takes the map itself as the loop's elements: its length is the map's, and a part is the values at those places in the map's order. The rest is round one hundred and twenty-nine's: only plain values are worked out ahead, the part comes back as `[values, elements]`, and `__par_ok` takes a value only while the loop's `v` on that pass is the value it was worked out from. The call reads only `v` (a call that reads the key is refused by `loop_fit`), so a value that matches is right whatever key it sits under: a body that sets or removes keys, or a map walked in another order than its values, gets the call made again where a value differs, never a wrong one.
 
-- 963 random programs: different from Python 422 → 27 (153 with the keys alone), none
-  newly different, the same with machine code from the first pass. 795 programs with
-  number keys: 257 → 60.
-- Set and map fuzzers: no newly different program. Survey of the 392 bench programs:
-  same output, total 6,618 → 6,581 ms. `scripts/native_equivalence.py`: no mismatch.
+Ahsare's `for k, v in m` is written as two loops, one for a map and one for a list of pairs, so both are rewritten and one of them runs.
 
-## Left
+## Measurements
 
-A built program still prints such keys as the number, and a whole `Float` inside a tuple
-key prints as an `Int`.
+4-core cloud machine, five runs each, ms: `bench/parallel/map_loop.ahs` previous main 339 to 418, this build 124 to 146.
+
+## Checks
+
+- `v143_tests.rs`: a map of numbers, values the body sets ahead of the loop, list values and a call on the key (left alone): the interpreter prints what it prints with the analysis off.
+- 200 random Ahsare programs (`gen9`: maps of numbers, texts, mixed and lists under number or text keys, calls on `v` with and without an `if`, bodies that set the current key, push and count, errors under `try`): one thread, four forced and defaults the same; the same as the previous build on one thread.

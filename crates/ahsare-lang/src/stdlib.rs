@@ -2395,7 +2395,7 @@ pub(crate) fn call_function_checked(
                     return Err(LangError::SecretLeak("Cannot unpack a secret value".into()))
                 }
                 // Python's `for k, v in ["ab", "cd"]`: a text of as many characters as names
-                // gives one to each (docs/DESIGN_V143.md).
+                // gives one to each (docs/DESIGN_V144.md).
                 Value::Str(t)
                     if crate::dict::python_rules_running()
                         && t.as_str().chars().count() as i64 == want =>

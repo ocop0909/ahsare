@@ -338,7 +338,7 @@ fn int_shaped(key: &str) -> bool {
 }
 
 /// Whether a key is a whole number, or Python's `True`, `False` or a `Float` such as `2.0`
-/// kept as the number it equals with a letter after it (docs/DESIGN_V143.md): its hash is
+/// kept as the number it equals with a letter after it (docs/DESIGN_V144.md): its hash is
 /// the number's, and it is the same key as the number.
 #[inline(always)]
 fn int_form(key: &str) -> bool {
