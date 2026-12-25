@@ -198,9 +198,19 @@ impl<'a> ProjectModule<'a> {
     }
 
     pub fn delta(&self, name: &str, key: &str, new: i64) -> Result<Delta, String> {
+        self.delta_with_policy(name, key, new, None)
+    }
+
+    pub fn delta_with_policy(
+        &self,
+        name: &str,
+        key: &str,
+        new: i64,
+        policy: Option<&str>,
+    ) -> Result<Delta, String> {
         self.own(name)?;
         let path = self.bundle.entry();
-        change(&self.files[path], name, key, new, self.revision(), |text| {
+        change(&self.files[path], name, key, new, self.revision(), policy, |text| {
             let b = bundle(path, text, self.files, &mut (256 << 20))?;
             checked(&b.source)
         })

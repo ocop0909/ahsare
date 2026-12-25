@@ -378,6 +378,7 @@ fn handle_tools_list(id: Value) -> String {
                         "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
                         "impact": {"type":"boolean","description":"Trace project callers by id"},
                         "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
+                        "preserve": {"type":"string","description":"Require an exact return change, e.g. premium=true,amount=300..499=>true, or same"},
                         "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
                         "new": {"type":"integer","minimum":0}
                     },
@@ -710,7 +711,7 @@ fn context_sources(root: &Path) -> Result<std::collections::BTreeMap<String, Str
 
 fn context_in(root: &Path, args: &Value) -> Result<String, String> {
     if args.as_object().is_some_and(|obj| obj.keys().any(|key| {
-        !matches!(key.as_str(), "id" | "impact" | "path" | "function" | "test" | "new" | "bytes")
+        !matches!(key.as_str(), "id" | "impact" | "path" | "function" | "test" | "new" | "bytes" | "preserve")
     })) {
         return Err("E_ARGS".into());
     }
@@ -721,6 +722,10 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .filter(|n| (1..=65536).contains(n))
             .ok_or("E_BYTES")? as usize,
     };
+    let policy = args.get("preserve").map(|v| v.as_str().ok_or("E_POLICY")).transpose()?;
+    if policy.is_some() && (args.get("test").is_none() || args.get("new").is_none()) {
+        return Err("E_PAIR preserve requires test new".into());
+    }
     if let Some(id) = args.get("id") {
         use ahsare_lang::context::{impact, resolve_id, valid_id, ProjectModule};
         let id = id.as_str().filter(|id| valid_id(id)).ok_or("E_ID")?;
@@ -742,7 +747,12 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             let module = ProjectModule::load(&path, &files, &mut (8 << 20))?;
             match (args.get("test"), args.get("new")) {
                 (None, None) => module.describe(&name, budget)?,
-                (Some(t), Some(n)) => module.delta(&name, t.as_str().ok_or("E_TEST")?, n.as_i64().ok_or("E_RANGE")?)?.report,
+                (Some(t), Some(n)) => module.delta_with_policy(
+                    &name,
+                    t.as_str().ok_or("E_TEST")?,
+                    n.as_i64().ok_or("E_RANGE")?,
+                    policy,
+                )?.report,
                 _ => return Err("E_PAIR test new".into()),
             }
         };
@@ -761,11 +771,12 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
     match (args.get("test"), args.get("new")) {
         (None, None) => ahsare_lang::context::describe(&source, name, budget),
         (Some(t), Some(n)) => {
-            let preview = ahsare_lang::context::delta(
+            let preview = ahsare_lang::context::delta_with_policy(
                 &source,
                 name,
                 t.as_str().ok_or("E_TEST")?,
                 n.as_i64().ok_or("E_RANGE")?,
+                policy,
             )?;
             if preview.report.len() > budget {
                 return Err(format!("E_BUDGET need={}", preview.report.len()));

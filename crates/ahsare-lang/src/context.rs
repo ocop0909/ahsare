@@ -1,6 +1,7 @@
 //! Compact, static answers and revision-bound changes for a single Ahsare source.
 //! Standalone operations do not open imports. Project queries resolve imports
 //! only from an explicitly supplied source map. Neither runs user code.
+mod preserve;
 mod project;
 pub use project::{impact, resolve_id, review, valid_id, CallGraph, ProjectModule, Reverse};
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};
@@ -293,7 +294,18 @@ pub struct Delta {
 /// Change one unique comparison in the selected function. Reparse and compare
 /// the entire program to the intended AST, including contracts and examples.
 pub fn delta(source: &str, name: &str, key: &str, new: i64) -> Result<Delta, String> {
-    change(source, name, key, new, revision(source), checked)
+    delta_with_policy(source, name, key, new, None)
+}
+
+/// When specified, prove the exact return change before exposing a candidate.
+pub fn delta_with_policy(
+    source: &str,
+    name: &str,
+    key: &str,
+    new: i64,
+    policy: Option<&str>,
+) -> Result<Delta, String> {
+    change(source, name, key, new, revision(source), policy, checked)
 }
 
 fn change(
@@ -302,6 +314,7 @@ fn change(
     key: &str,
     new: i64,
     revision: String,
+    policy: Option<&str>,
     check: impl Fn(&str) -> Result<Program, String>,
 ) -> Result<Delta, String> {
     if new < 0 {
@@ -310,6 +323,10 @@ fn change(
     let mut expected = check(source)?;
     let at = target(&expected, name)?;
     let decision = Decision::read(&expected, at);
+    if policy.is_some() && expected.contracts.iter().any(|c| c.fn_name == name) {
+        return Err("E_UNPROVEN contracts".into());
+    }
+    let original = policy.map(|spec| (spec, expected.functions[at].clone()));
     let comparison = if key.contains(['&', '|']) {
         let rule = decision.as_ref().ok_or("E_GUARD")?;
         if rule.selector() != key {
@@ -354,12 +371,16 @@ fn change(
         let shift = i128::from(matches!(op, BinOp::Gt | BinOp::Le));
         let lo = i128::from(old.min(new)) + shift;
         let hi = i128::from(old.max(new)) + shift - 1;
-        let impact = match &decision {
+        let impact = if let Some((spec, old_fn)) = &original {
+            preserve::prove(old_fn, &expected.functions[at], spec)?
+        } else {
+            match &decision {
             Some(rule) => {
                 let rises = (new < old) == matches!(op, BinOp::Ge | BinOp::Gt);
                 rule.difference(lo, hi, rises)
             }
             None => format!("int-diff=[{lo},{hi}] return=unknown"),
+            }
         };
         let report = format!("{revision} {name} {key} -> {new} L{line} ast=1 checked {impact}");
         return Ok(Delta {

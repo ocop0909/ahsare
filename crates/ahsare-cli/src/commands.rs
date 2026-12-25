@@ -87,7 +87,8 @@ pub fn print_help() {
     println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");
     println!("  ahsare cost report FILE|- [--json]        Compare paired editing trials, including failed attempts");
     println!("  ahsare look --bytes N [--from LINE] ...   Limit output to N bytes and resume at the indicated report line");
-    println!("  ahsare delta @FN TEST NEW [--apply REV]   Change a unique .ahs function by name");
+    println!("  ahsare delta @FN TEST NEW [--preserve POLICY] [--apply REV]   Change a unique .ahs function by name");
+    println!("    --preserve 'premium=true,amount=300..499=>true' or 'same'   Require exact return behavior");
     println!("  ahsare context FILE FN [BYTES]            Checked signature, contracts and direct neighbours (default 1024 bytes)");
     println!("  ahsare delta FILE FN 'amount>=500' 300 [--apply REV]   Preview or apply one integer threshold change");
     println!("  ahsare edit [FILE [NAME]] < changes       Change many files in one call: `s/old/new/`, `- old line`, `+ new line` under `@ FILE NAME`; what fits is\n                                           done, the rest is named, and so are the callers of a function that takes other arguments now");

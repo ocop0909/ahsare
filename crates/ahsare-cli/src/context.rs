@@ -6,7 +6,7 @@ use std::path::Path;
 pub fn command(args: &[String]) -> Result<()> {
     let usage = || {
         CliError::InvalidArgs(
-            "context (FILE.ahs FN | @FN) [BYTES] | delta (FILE.ahs FN | @FN) TEST NEW [--apply REV]"
+            "context (FILE.ahs FN | @FN) [BYTES] | delta (FILE.ahs FN | @FN) TEST NEW [--preserve POLICY] [--apply REV]"
                 .into(),
         )
     };
@@ -52,10 +52,14 @@ pub fn command(args: &[String]) -> Result<()> {
     let [key, value, opts @ ..] = rest else {
         return Err(usage());
     };
+    let (policy, opts) = match opts {
+        [flag, spec, rest @ ..] if flag == "--preserve" => (Some(spec.as_str()), rest),
+        _ => (None, opts),
+    };
     let new = value.parse().map_err(|_| usage())?;
     let change = match &module {
-        Some(m) => m.delta(name, key, new),
-        None => context::delta(&source, name, key, new),
+        Some(m) => m.delta_with_policy(name, key, new, policy),
+        None => context::delta_with_policy(&source, name, key, new, policy),
     }
     .map_err(CliError::Diagnostic)?;
     match opts {
