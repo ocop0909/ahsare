@@ -103,6 +103,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::IS_FN, &[2]),
     (crate::pyrt::BAND_FN, &[2]),
     (crate::pyrt::MOD_FN, &[2]),
+    (crate::pyrt::FDIV_FN, &[2]),
     (crate::pyrt::GENB_FN, &[0]),
     (crate::pyrt::SETGENB_FN, &[1]),
     (crate::pyrt::BXOR_FN, &[2]),
@@ -2714,6 +2715,29 @@ impl<'p> Emitter<'p> {
                 ),
             });
         }
+        // Python's `a // k`, read as `(a - ((a % k) + k) % k) / k`: one step, CPython's
+        // quotient for a `Float` too (docs/DESIGN_V152.md).
+        if op == BinOp::Div {
+            if let Some((a, k)) = floored_div_parts(left, right) {
+                let av = self.emit_tv(a)?;
+                match av.rep {
+                    Rep::Int => {
+                        return Ok(
+                            self.scalar(Rep::Int, &format!("ahs_i_floordivk({}, {k})", av.c))
+                        );
+                    }
+                    Rep::Float => {
+                        let init = format!("ahs_d_floordiv({}, {k}.0)", av.c);
+                        return Ok(self.scalar(Rep::Float, &init));
+                    }
+                    Rep::Bottom => {}
+                    _ => {
+                        let call = format!("ahs_py_floordivk({}, {k})", av.av());
+                        return Ok(TV::dynamic(self.owned(&call)));
+                    }
+                }
+            }
+        }
         // Python's `a % b`, read as `((a % b) + b) % b`: on two whole numbers one division,
         // with the same errors (division by zero, and an overflow of `+ b`).
         if op == BinOp::Rem {
@@ -2724,6 +2748,18 @@ impl<'p> Emitter<'p> {
                     return Ok(
                         self.scalar(Rep::Int, &format!("ahs_i_floormod({}, {})", av.c, bv.c))
                     );
+                }
+                // A `Float`: Python's remainder in one step, where `+ b` would lose the low
+                // digits (docs/DESIGN_V152.md).
+                if matches!(av.rep, Rep::Float | Rep::Int)
+                    && matches!(bv.rep, Rep::Float | Rep::Int)
+                {
+                    let init = format!("ahs_d_floormod((double)({}), (double)({}))", av.c, bv.c);
+                    return Ok(self.scalar(Rep::Float, &init));
+                }
+                if !matches!(av.rep, Rep::Bottom) && !matches!(bv.rep, Rep::Bottom) {
+                    let call = format!("ahs_f___py_mod({}, {})", av.av(), bv.av());
+                    return Ok(TV::dynamic(self.owned(&call)));
                 }
                 let r1 = self.emit_arith(BinOp::Rem, &av, &bv);
                 let r2 = self.emit_arith(BinOp::Add, &r1, &bv);
@@ -3956,8 +3992,45 @@ fn find_par_loop(body: &[Stmt]) -> Option<(&str, &[Expr])> {
 
 /// `((a % b) + b) % b` with the same name or whole-number literal `b` in all three places:
 /// `a` and `b`.
+/// `(a - ((a % k) + k) % k) / k` with one literal `k` from 1 to 2^30 and the same `a` in both
+/// places (`habit_lift::floor_div`): `a` and `k`.
+fn floored_div_parts<'e>(left: &'e Expr, right: &'e Expr) -> Option<(&'e Expr, i64)> {
+    let Expr::IntLit(k, _) = right else {
+        return None;
+    };
+    let Expr::Binary {
+        op: BinOp::Sub,
+        left: x,
+        right: m,
+        ..
+    } = left
+    else {
+        return None;
+    };
+    let Expr::Binary {
+        op: BinOp::Rem,
+        left: ml,
+        right: mr,
+        ..
+    } = &**m
+    else {
+        return None;
+    };
+    let (a, b) = floored_rem_parts(ml, mr)?;
+    let same_k = matches!(b, Expr::IntLit(k2, _) if k2 == k);
+    (same_k && (1..=1 << 30).contains(k) && **x == *a).then_some((a, *k))
+}
+
 fn floored_rem_parts<'e>(left: &'e Expr, right: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
-    let plain = |e: &Expr| matches!(e, Expr::Var(..) | Expr::IntLit(..));
+    let plain = |e: &Expr| match e {
+        Expr::Var(..) | Expr::IntLit(..) | Expr::FloatLit(..) => true,
+        Expr::Unary {
+            op: crate::ast::UnaryOp::Neg,
+            expr,
+            ..
+        } => matches!(**expr, Expr::IntLit(..) | Expr::FloatLit(..)),
+        _ => false,
+    };
     let Expr::Binary {
         op: BinOp::Add,
         left: sum_l,
@@ -3979,7 +4052,7 @@ fn floored_rem_parts<'e>(left: &'e Expr, right: &'e Expr) -> Option<(&'e Expr, &
     let same = |x: &Expr, y: &Expr| match (x, y) {
         (Expr::Var(m, _), Expr::Var(n, _)) => m == n,
         (Expr::IntLit(m, _), Expr::IntLit(n, _)) => m == n,
-        _ => false,
+        _ => x == y,
     };
     (plain(b) && same(b, sum_r) && same(b, right)).then_some((&**a, &**b))
 }

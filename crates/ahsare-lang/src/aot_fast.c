@@ -94,6 +94,30 @@ AHS_INLINE double ahs_d_rem(double a, double b) {
     if (AHS_RARE(b == 0.0)) ahs_fail("Modulo by zero");
     return fmod(a, b);
 }
+/* Python's `a // k` for a whole number and a literal `k` from 1 to 2^30. */
+AHS_INLINE int64_t ahs_i_floordivk(int64_t a, int64_t k) {
+    int64_t q = a / k;
+    return a % k < 0 ? q - 1 : q;
+}
+/* Python's `a // b` of two Floats: CPython's float floor division (`pyrt::float_floor_div`),
+   a whole number however far `a - a % b` is from one. */
+AHS_INLINE double ahs_d_floordiv(double x, double y) {
+    double m, div, fl;
+    if (AHS_RARE(y == 0.0)) ahs_fail("ZeroDivisionError: float floor division by zero");
+    m = fmod(x, y);
+    div = (x - m) / y;
+    if (m != 0.0 && ((y < 0.0) != (m < 0.0))) div -= 1.0;
+    if (div == 0.0) return copysign(0.0, x / y);
+    fl = floor(div);
+    return div - fl > 0.5 ? fl + 1.0 : fl;
+}
+/* Python's `a % b` of two Floats: the remainder with the sign of `b`, `0.0` signed as `b`
+   (`python_mod` in pyrt.rs), exact where `((a % b) + b) % b` loses the low digits. */
+AHS_INLINE double ahs_d_floormod(double a, double b) {
+    double r = ahs_d_rem(a, b);
+    if (r != 0.0 && ((r < 0.0) != (b < 0.0))) return r + b;
+    return r == 0.0 ? copysign(0.0, b) : r;
+}
 
 /* `ahs_arith` on two values of any kind: Int with Int and Float with Float here, the rest
    (and every error) in the runtime. */
@@ -889,6 +913,30 @@ AHS_FN AV ahs_f___py_mod(AV a, AV b) {
         else if (r.u.f == 0.0) r.u.f = copysign(0.0, y);
     }
     return r;
+}
+/* `a // b` with a Float on a side (`python_fdiv` in pyrt.rs): CPython's float floor
+   division, a whole number however far `a - a % b` is from one. */
+AHS_FN AV ahs_f___py_fdiv(AV a, AV b) {
+    double x, y;
+    if ((a.tag != AT_FLOAT && a.tag != AT_INT) || (b.tag != AT_FLOAT && b.tag != AT_INT) ||
+        (a.tag == AT_INT && b.tag == AT_INT))
+        return ahs_arith('/', a, b);
+    x = a.tag == AT_FLOAT ? a.u.f : (double)a.u.i;
+    y = b.tag == AT_FLOAT ? b.u.f : (double)b.u.i;
+    return ahs_float(ahs_d_floordiv(x, y));
+}
+/* `(a - ((a % k) + k) % k) / k` of a value whose kind is known only when the program runs:
+   Python's `a // k` (`floored_div_general` in vm.rs). */
+AHS_FN AV ahs_py_floordivk(AV a, int64_t k) {
+    AV kv = ahs_int(k), m, d, q;
+    if (a.tag == AT_INT) return ahs_int(ahs_i_floordivk(a.u.i, k));
+    if (a.tag == AT_FLOAT) return ahs_float(ahs_d_floordiv(a.u.f, (double)k));
+    m = ahs_f___py_mod(a, kv);
+    d = ahs_arith('-', a, m);
+    ahs_release(m);
+    q = ahs_arith('/', d, kv);
+    ahs_release(d);
+    return q;
 }
 AHS_FN AV ahs_f___py_bxor(AV a, AV b) { return ahs_py_bits('^', a, b); }
 AHS_FN AV ahs_f___py_ixor(AV a, AV b) { return ahs_py_bits('^', a, b); }

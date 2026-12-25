@@ -1213,6 +1213,48 @@ fn render_join(items: &[Value], sep: &str) -> Result<String, LangError> {
 }
 
 /// `min(list)` / `max(list)`.
+/// Python's `sum` of numbers with a `Float` among them: the whole numbers before the first
+/// `Float` added exactly, then every number with Neumaier's compensation, as CPython 3.12
+/// does (docs/DESIGN_V152.md). `None` when an item is not a number of 64 bits or a `Bool`,
+/// or no item is a `Float`.
+fn python_float_sum(items: &crate::list::List) -> Option<Value> {
+    let mut whole: i64 = 0;
+    let mut at = 0;
+    let all: Vec<Value> = items.iter().collect();
+    while at < all.len() {
+        match all[at] {
+            Value::Int(n) => whole = whole.checked_add(n)?,
+            Value::Bool(b) => whole += i64::from(b),
+            Value::Float(_) => break,
+            _ => return None,
+        }
+        at += 1;
+    }
+    if at == all.len() {
+        return None;
+    }
+    let (mut f, mut c) = (whole as f64, 0.0f64);
+    for v in &all[at..] {
+        let x = match v {
+            Value::Float(x) => *x,
+            Value::Int(n) if n.unsigned_abs() <= 1 << 53 => *n as f64,
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            _ => return None,
+        };
+        let t = f + x;
+        if f.abs() >= x.abs() {
+            c += (f - t) + x;
+        } else {
+            c += (x - t) + f;
+        }
+        f = t;
+    }
+    if c != 0.0 && c.is_finite() {
+        f += c;
+    }
+    Some(Value::Float(f))
+}
+
 pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangError> {
     let what = if want_min { "min" } else { "max" };
     reject_secrets(what, &[list])?;
@@ -1228,6 +1270,22 @@ pub(crate) fn extreme_of(list: &Value, want_min: bool) -> Result<Value, LangErro
     }
     if let Some(keys) = keys_as_list(list) {
         return extreme_of(&keys, want_min);
+    }
+    // Python's `min("hello")`: the characters.
+    if let Value::Str(t) = list {
+        if crate::dict::python_rules_running() {
+            let best = if want_min {
+                t.as_str().chars().min()
+            } else {
+                t.as_str().chars().max()
+            };
+            return match best {
+                Some(c) => Ok(Value::Str(crate::Text::from(c))),
+                None => Err(err(format!(
+                    "ValueError: {what}() arg is an empty sequence"
+                ))),
+            };
+        }
     }
     let items = match list {
         Value::List(items) => items,
@@ -1942,6 +2000,11 @@ pub(crate) fn call_function_checked(
                     if let crate::list::Items::Int(v) = items.items() {
                         if let Some(total) = v.iter().try_fold(0i64, |t, n| t.checked_add(*n)) {
                             return Ok(Some(Value::Int(total)));
+                        }
+                    }
+                    if crate::dict::python_rules_running() {
+                        if let Some(total) = python_float_sum(items) {
+                            return Ok(Some(total));
                         }
                     }
                     let mut total = Value::Int(0);

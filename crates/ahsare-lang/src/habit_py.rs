@@ -473,6 +473,8 @@ fn bin(op: BinOp, left: Expr, right: Expr, line: usize) -> Expr {
 
 /// `((a % b) + b) % b`: the remainder with the sign of `b`.
 fn floored_rem(a: Expr, b: Expr, line: usize) -> Expr {
+    // Every engine reads this shape as Python's remainder in one or two steps, exact for a
+    // `Float` too, where `+ b` would lose the low digits (docs/DESIGN_V152.md).
     bin(
         BinOp::Rem,
         bin(

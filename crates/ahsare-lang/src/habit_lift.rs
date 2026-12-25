@@ -2701,48 +2701,34 @@ fn bin(op: BinOp, left: Expr, right: Expr, line: usize) -> Expr {
     }
 }
 
-/// `a // b` for a whole-number literal `b` and a pure `a`, as arithmetic every engine runs
-/// in place (docs/DESIGN_V24.md): `(a - a % b) / b`, less one when the remainder's sign is
-/// not the divisor's. Exact for Int, never overflows where the division itself does not,
-/// and for a Float `a` the same steps Python takes. `None` for any other `//`.
+/// `a // k` for a whole-number literal `k` from 1 to 2^30 and a pure `a`, as arithmetic
+/// every engine runs in place (docs/DESIGN_V24.md, DESIGN_V152.md): `(a - a mod k) / k`.
+/// `None` for any other `//`.
 pub(crate) fn floor_div(a: &Expr, b: &Expr, line: usize) -> Option<Expr> {
-    let divisor = match b {
-        Expr::IntLit(n, _) => *n,
-        Expr::Unary {
-            op: crate::ast::UnaryOp::Neg,
-            expr,
-            ..
-        } => match **expr {
-            Expr::IntLit(n, _) => n.checked_neg()?,
-            _ => return None,
-        },
-        _ => return None,
+    // `(a - a mod k) / k` with Python's remainder `((a % k) + k) % k`: every engine reads the
+    // whole as one step, Python's quotient for a `Float` too (docs/DESIGN_V152.md). A
+    // divisor below 1 or past 2^30 takes the call.
+    let Expr::IntLit(k, _) = b else {
+        return None;
     };
-    if divisor == 0 || !is_pure(a) {
+    if !(1..=1 << 30).contains(k) || !is_pure(a) {
         return None;
     }
-    let rem = || bin(BinOp::Rem, a.clone(), b.clone(), line);
-    let whole = bin(
-        BinOp::Div,
-        bin(BinOp::Sub, a.clone(), rem(), line),
+    let rem = bin(
+        BinOp::Rem,
+        bin(
+            BinOp::Add,
+            bin(BinOp::Rem, a.clone(), b.clone(), line),
+            b.clone(),
+            line,
+        ),
         b.clone(),
         line,
     );
-    let off_sign = bin(
-        if divisor > 0 { BinOp::Lt } else { BinOp::Gt },
-        rem(),
-        Expr::IntLit(0, line),
-        line,
-    );
     Some(bin(
-        BinOp::Sub,
-        whole,
-        Expr::Cond {
-            cond: Box::new(off_sign),
-            then_expr: Box::new(Expr::IntLit(1, line)),
-            else_expr: Box::new(Expr::IntLit(0, line)),
-            line,
-        },
+        BinOp::Div,
+        bin(BinOp::Sub, a.clone(), rem, line),
+        b.clone(),
         line,
     ))
 }

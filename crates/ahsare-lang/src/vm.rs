@@ -300,6 +300,23 @@ pub(crate) enum Op {
         a: Src,
         k: i32,
     },
+    /// `dst = (a + b) % b` where `a` holds `x % b`: Python's remainder from the one the
+    /// division left, `b` added back where the signs differ (`habit_py::floored_rem` with
+    /// any divisor). One instruction and no second division in place of two
+    /// (docs/DESIGN_V152.md).
+    ModFix {
+        dst: u16,
+        a: Src,
+        b: Src,
+    },
+    /// `dst = (a - ((a % k) + k) % k) / k` for a whole-number literal `k` from 1 to 2^30:
+    /// Python's `a // k` (`habit_lift::floor_div`), for a `Float` too. One instruction
+    /// instead of five (docs/DESIGN_V152.md).
+    DivK {
+        dst: u16,
+        a: Src,
+        k: i32,
+    },
     /// [`Op::JmpCmp`] with a comparison whose right side `b` is the whole-number literal `k`.
     JmpCmpK {
         op: BinOp,
@@ -934,7 +951,7 @@ fn dispatch_arms(fc: &FnCode) -> Vec<(Box<str>, u32)> {
 
 /// `((a % k) + k) % k` with one whole-number literal `k` from 1 to 2^30 in all three
 /// places: `a` and `k`.
-fn floored_rem(pair: &[Ex; 2]) -> Option<(&Ex, i32)> {
+pub(crate) fn floored_rem(pair: &[Ex; 2]) -> Option<(&Ex, i32)> {
     let lit = |e: &Ex| match e {
         Ex::Const(Value::Int(k)) if (1..=1 << 30).contains(k) => Some(*k as i32),
         _ => None,
@@ -949,10 +966,102 @@ fn floored_rem(pair: &[Ex; 2]) -> Option<(&Ex, i32)> {
     (lit(&sum[1]) == Some(k) && lit(&rem[1]) == Some(k)).then_some((&rem[0], k))
 }
 
-/// `((l % k) + k) % k` for a value `l` that is no whole number, step by step as the three
-/// instructions would work it out.
+/// `((x % b) + b) % b` with the same name or literal `b` in all three places: `x % b` and
+/// `b`.
+pub(crate) fn floored_rem_any(pair: &[Ex; 2]) -> Option<(&Ex, &Ex)> {
+    let Ex::Bin(BinOp::Add, sum) = &pair[0] else {
+        return None;
+    };
+    let Ex::Bin(BinOp::Rem, rem) = &sum[0] else {
+        return None;
+    };
+    let plain = match &pair[1] {
+        Ex::Local(_) | Ex::Global(_) | Ex::Const(_) => true,
+        Ex::Neg(x) => matches!(**x, Ex::Const(_)),
+        _ => false,
+    };
+    (plain && same_ex(&rem[1], &pair[1]) && same_ex(&sum[1], &pair[1]))
+        .then_some((&sum[0], &pair[1]))
+}
+
+/// `(r + b) % b` for a remainder `r = x % b` that is not two whole numbers: Python's
+/// remainder of a `Float` without the rounding of `+ b`, `0.0` signed as `b`; anything else
+/// step by step as the two instructions would work it out.
 #[inline(never)]
-fn floored_rem_general(l: Value, k: i64) -> Result<Value, LangError> {
+pub(crate) fn mod_fix_general(r: Value, b: Value) -> Result<Value, LangError> {
+    let float = |v: &Value| match v {
+        Value::Float(x) => Some(*x),
+        Value::Int(n) => Some(*n as f64),
+        _ => None,
+    };
+    if let (Value::Float(x), Some(y)) = (&r, float(&b)) {
+        let (x, y) = (*x, y);
+        return Ok(Value::Float(if x != 0.0 && (x < 0.0) != (y < 0.0) {
+            x + y
+        } else if x == 0.0 {
+            0f64.copysign(y)
+        } else {
+            x
+        }));
+    }
+    let sum = bin_general(BinOp::Add, r, b.clone())?;
+    bin_general(BinOp::Rem, sum, b)
+}
+
+/// `(a - ((a % k) + k) % k) / k` with one literal `k` from 1 to 2^30 and the same `a` in
+/// both places: `a` and `k`.
+pub(crate) fn floored_div(pair: &[Ex; 2]) -> Option<(&Ex, i32)> {
+    let Ex::Const(Value::Int(k)) = &pair[1] else {
+        return None;
+    };
+    let Ex::Bin(BinOp::Sub, diff) = &pair[0] else {
+        return None;
+    };
+    let Ex::Bin(BinOp::Rem, rem) = &diff[1] else {
+        return None;
+    };
+    let (inner, k2) = floored_rem(rem)?;
+    (i64::from(k2) == *k && same_ex(&diff[0], inner)).then_some((inner, k2))
+}
+
+/// Whether two parts of an expression are written the same and read nothing that could
+/// change between them: names, literals and arithmetic on them.
+fn same_ex(x: &Ex, y: &Ex) -> bool {
+    match (x, y) {
+        (Ex::Local(a), Ex::Local(b)) => a == b,
+        (Ex::Global(a), Ex::Global(b)) => a == b,
+        (Ex::Const(Value::Int(a)), Ex::Const(Value::Int(b))) => a == b,
+        (Ex::Const(Value::Float(a)), Ex::Const(Value::Float(b))) => a.to_bits() == b.to_bits(),
+        (Ex::Neg(a), Ex::Neg(b)) => same_ex(a, b),
+        (Ex::Bin(o1, p), Ex::Bin(o2, q)) => {
+            o1 == o2 && same_ex(&p[0], &q[0]) && same_ex(&p[1], &q[1])
+        }
+        _ => false,
+    }
+}
+
+/// Python's `l // k` for a value `l` that is no whole number: CPython's quotient of a
+/// `Float` (`pyrt::float_floor_div`); anything else step by step as the five instructions
+/// would work it out.
+#[inline(never)]
+pub(crate) fn floored_div_general(l: Value, k: i64) -> Result<Value, LangError> {
+    if let Value::Float(x) = l {
+        return Ok(Value::Float(crate::pyrt::float_floor_div(x, k as f64)));
+    }
+    let m = floored_rem_general(l.clone(), k)?;
+    let diff = bin_general(BinOp::Sub, l, m)?;
+    bin_general(BinOp::Div, diff, Value::Int(k))
+}
+
+/// `((l % k) + k) % k` for a value `l` that is no whole number: Python's remainder of a
+/// `Float` in one step, exact where `+ k` would lose its low digits (docs/DESIGN_V152.md);
+/// anything else step by step as the three instructions would work it out.
+#[inline(never)]
+pub(crate) fn floored_rem_general(l: Value, k: i64) -> Result<Value, LangError> {
+    if let Value::Float(x) = l {
+        let r = x % k as f64;
+        return Ok(Value::Float(if r < 0.0 { r + k as f64 } else { r + 0.0 }));
+    }
     let step = |op: BinOp, l: Value| -> Result<Value, LangError> {
         let r = Value::Int(k);
         if let (Value::Int(x), Value::Int(y)) = (&l, &r) {
@@ -1706,6 +1815,35 @@ impl<'c> Builder<'c> {
                 };
                 let a = self.last(inner, n1);
                 self.emit(Op::ModK {
+                    dst: dst as u16,
+                    a,
+                    k,
+                });
+                self.native += 1;
+            }
+            Ex::Bin(BinOp::Rem, pair)
+                if floored_rem_any(pair).is_some() && u16::try_from(dst).is_ok() =>
+            {
+                let Some((rem, b)) = floored_rem_any(pair) else {
+                    return self.tree(e, lvl, dst);
+                };
+                let a = self.first(rem, n1, trivial(b));
+                let b = self.last(b, n1);
+                self.emit(Op::ModFix {
+                    dst: dst as u16,
+                    a,
+                    b,
+                });
+                self.native += 1;
+            }
+            Ex::Bin(BinOp::Div, pair)
+                if floored_div(pair).is_some() && u16::try_from(dst).is_ok() =>
+            {
+                let Some((inner, k)) = floored_div(pair) else {
+                    return self.tree(e, lvl, dst);
+                };
+                let a = self.last(inner, n1);
+                self.emit(Op::DivK {
                     dst: dst as u16,
                     a,
                     k,
@@ -3109,6 +3247,8 @@ impl<'c> Builder<'c> {
                         | Op::Bin { .. }
                         | Op::BinK { .. }
                         | Op::ModK { .. }
+                        | Op::DivK { .. }
+                        | Op::ModFix { .. }
                         | Op::Clear { .. }
                         | Op::Ret { .. }
                         | Op::RetVal { .. }
@@ -4868,6 +5008,35 @@ impl AhsareInterpreter {
                         // Anything else takes the three steps the text says.
                         let l = tri!(self.take(slots, consts, a));
                         let val = tri!(floored_rem_general(l, k as i64));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::ModFix { dst, a, b } => {
+                        if let (Some(r), Some(d)) = (
+                            int_of(&self.script, slots, consts, a),
+                            int_of(&self.script, slots, consts, b),
+                        ) {
+                            release_plain(slots, a);
+                            release_plain(slots, b);
+                            let v = if r != 0 && (r ^ d) < 0 { r + d } else { r };
+                            put_plain(&mut slots[dst as usize], crate::value::Plain::I(v));
+                            pc += 1;
+                            continue;
+                        }
+                        let r = tri!(self.take(slots, consts, a));
+                        let d = tri!(self.take(slots, consts, b));
+                        let val = tri!(mod_fix_general(r, d));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::DivK { dst, a, k } => {
+                        if let Some(l) = int_of(&self.script, slots, consts, a) {
+                            release_plain(slots, a);
+                            let q = l.div_euclid(i64::from(k));
+                            put_plain(&mut slots[dst as usize], crate::value::Plain::I(q));
+                            pc += 1;
+                            continue;
+                        }
+                        let l = tri!(self.take(slots, consts, a));
+                        let val = tri!(floored_div_general(l, i64::from(k)));
                         put(&mut slots[dst as usize], val);
                     }
                     Op::JmpCmpK { op, k, a, b, to } => {

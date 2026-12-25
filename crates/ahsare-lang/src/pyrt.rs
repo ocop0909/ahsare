@@ -112,6 +112,8 @@ pub(crate) const GENB_FN: &str = "__py_genb";
 pub(crate) const SETGENB_FN: &str = "__py_setgenb";
 /// `a % b` with Python's sign (that of `b`) when `b` cannot be read twice.
 pub(crate) const MOD_FN: &str = "__py_mod";
+/// `a // b` with a `Float` on either side, worked out as CPython does (docs/DESIGN_V152.md).
+pub(crate) const FDIV_FN: &str = "__py_fdiv";
 pub(crate) const SHR_FN: &str = "__py_shr";
 /// `__py_catchq(err, kinds, table)`: whether an `except` line naming `kinds` takes `err`,
 /// worked out here when the error text starts with a kind's name: 1 yes, 0 no, 2 when only
@@ -216,7 +218,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         ZIPDICT_FN => 2,
         FIRSTKEY_FN => 1,
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
-        | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
+        | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN | FDIV_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -680,6 +682,7 @@ pub(crate) fn call_with_arity(
         RX_GROUP => crate::pyre::match_group(&args[0], &args[1]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         MOD_FN => python_mod(&args[0], &args[1]),
+        FDIV_FN => python_fdiv(&args[0], &args[1]),
         GENB_FN => GEN_BUDGET.with(|b| match b.replace(0) {
             0 => Err(err(ENDLESS_UNASKED.to_string())),
             n => Ok(Value::Int(n)),
@@ -1337,6 +1340,46 @@ fn set_step(
 
 /// `a % b` by Python's rules: the remainder takes the sign of `b`; a text on the left is a
 /// format.
+/// Python's `a // b` of two numbers, one of them a `Float`: CPython's `float_floor_div`,
+/// whose result is a whole number however far `a - a % b` is from one in 64 bits.
+fn python_fdiv(a: &Value, b: &Value) -> Result<Value, LangError> {
+    let float = |v: &Value| match v {
+        Value::Float(x) => Some(*x),
+        Value::Int(n) => Some(*n as f64),
+        Value::Bool(b) => Some(f64::from(u8::from(*b))),
+        _ => None,
+    };
+    match (float(a), float(b)) {
+        (Some(x), Some(y)) if matches!(a, Value::Float(_)) || matches!(b, Value::Float(_)) => {
+            if y == 0.0 {
+                return Err(err(
+                    "ZeroDivisionError: float floor division by zero".to_string()
+                ));
+            }
+            Ok(Value::Float(float_floor_div(x, y)))
+        }
+        _ => crate::value::eval_arith("/", a.clone(), b.clone()),
+    }
+}
+
+/// CPython's `_float_div_mod`, the quotient half.
+pub(crate) fn float_floor_div(vx: f64, wx: f64) -> f64 {
+    let m = vx % wx;
+    let mut div = (vx - m) / wx;
+    if m != 0.0 && (wx < 0.0) != (m < 0.0) {
+        div -= 1.0;
+    }
+    if div != 0.0 {
+        let mut fl = div.floor();
+        if div - fl > 0.5 {
+            fl += 1.0;
+        }
+        fl
+    } else {
+        0.0f64.copysign(vx / wx)
+    }
+}
+
 fn python_mod(a: &Value, b: &Value) -> Result<Value, LangError> {
     if let Value::Str(t) = a {
         return crate::pyfmt::percent(t, b).map(|s| Value::Str(crate::Text::from(s)));
@@ -1354,6 +1397,7 @@ fn python_mod(a: &Value, b: &Value) -> Result<Value, LangError> {
         (Some(rn), Some(bn)) if !zero && rn != bn => crate::value::eval_arith("+", r, b.clone()),
         _ => Ok(match (r, b) {
             (Value::Float(_), Value::Float(y)) if zero => Value::Float(0f64.copysign(*y)),
+            (Value::Float(_), Value::Int(y)) if zero => Value::Float(0f64.copysign(*y as f64)),
             (r, _) => r,
         }),
     }
