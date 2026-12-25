@@ -108,6 +108,10 @@ pub(crate) fn int_key(k: &str) -> Option<i64> {
     if b.len() == 18 && b[0] == MARK as u8 && b[1] == b'i' {
         return hex_int(&k[2..]);
     }
+    // `True`, `False` or a `Float` such as `2.0`, kept as the number with a letter after it.
+    if b.len() == 19 && b[0] == MARK as u8 && b[1] == b'i' && matches!(b[18], b't' | b'g') {
+        return hex_int(&k[2..18]);
+    }
     None
 }
 
@@ -132,6 +136,22 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
             out.push_str(s);
         }
         Value::Int(n) => int(*n, out),
+        // Python keeps the key as it was first written: `True` and `2.0` print as such, and
+        // are the same key as 1 and 2 (docs/DESIGN_V143.md).
+        // Inside a tuple the number stands for it, so `(True, 1)` and `(1, 1)` stay one key.
+        Value::Bool(b) if depth == 0 && crate::dict::python_rules_running() => {
+            int(i64::from(*b), out);
+            out.push('t');
+        }
+        Value::Float(f)
+            if depth == 0
+                && f.fract() == 0.0
+                && f.abs() < 9.0e18
+                && crate::dict::python_rules_running() =>
+        {
+            int(*f as i64, out);
+            out.push('g');
+        }
         Value::Bool(b) => int(i64::from(*b), out),
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e18 => int(*f as i64, out),
         // A whole number past 64 bits, and a Float equal to one: its digits.
@@ -307,6 +327,10 @@ fn decode(k: &str) -> Option<Value> {
     let body = &rest[kind.len_utf8()..];
     Some(match kind {
         's' => Value::Str(crate::Text::from(body)),
+        'i' if body.len() == 17 && body.ends_with('t') => Value::Bool(hex_int(&body[..16])? != 0),
+        'i' if body.len() == 17 && body.ends_with('g') => {
+            Value::Float(hex_int(&body[..16])? as f64)
+        }
         'i' => Value::Int(match hex_int(body) {
             Some(n) => n,
             None => (u64::from_str_radix(body, 16).ok()? ^ (1 << 63)) as i64,
