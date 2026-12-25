@@ -6290,6 +6290,11 @@ impl AhsareInterpreter {
         info: &UnitInfo,
         (depth, nest): (usize, usize),
     ) -> Result<Value, LangError> {
+        if name == crate::par::PAR_OK {
+            let r = crate::interpreter::par_ok(&slots[base..base + argc]);
+            clear(slots, base as Slot, (base + argc) as Slot);
+            return Ok(r);
+        }
         if name == crate::par::PAR_MAP || name == crate::par::PAR_PRE {
             let args: Vec<Value> = slots[base..base + argc].to_vec();
             clear(slots, base as Slot, (base + argc) as Slot);
