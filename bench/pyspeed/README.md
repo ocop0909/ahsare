@@ -107,6 +107,12 @@ from this round.
 No new program (docs/DESIGN_V134.md): the "after" of `sets` in `dictmake.json` is now from
 this round.
 
+## Queues taken from the front
+
+`queue_topo.py` (docs/DESIGN_V170.md): a topological order of 50,000 nodes by Kahn's walk,
+its queue a `deque` taken from with `popleft()`. `queue_long.py`: a `deque` of 50,000
+items taken one by one from the front while some come back at the end.
+
 ## Grid and graph walks
 
 Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
