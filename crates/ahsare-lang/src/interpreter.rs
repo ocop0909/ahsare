@@ -1818,8 +1818,22 @@ impl AhsareInterpreter {
                 return none();
             }
         }
+        // Mode 5: each element with its place, for a call that reads the place too
+        // (docs/DESIGN_V166.md); the elements alone are what the part is checked against.
+        let called = if mode == 5 {
+            window
+                .iter()
+                .enumerate()
+                .map(|(j, v)| {
+                    let at = i64::try_from(from + j).unwrap_or(i64::MAX);
+                    Value::List(crate::List::new(vec![Value::Int(at), v.clone()]))
+                })
+                .collect()
+        } else {
+            window.clone()
+        };
         let args = [
-            Value::List(crate::List::new(window.clone())),
+            Value::List(crate::List::new(called)),
             item.clone(),
             cond.clone(),
             caps.clone(),

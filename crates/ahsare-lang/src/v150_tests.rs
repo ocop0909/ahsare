@@ -43,7 +43,8 @@ const WORK: &str = "def work(n):\n    #PURE\n    s = 0\n    for k in range(30):\
 const PROGRAMS: &[&str] = &[
     // Over a named list, with a start, under an `if` on the value; texts.
     "xs = list(range(400))\nout = []\nfor i, x in enumerate(xs):\n    out.append(work(x))\nt = 0\nfor n, x in enumerate(xs, 1):\n    if x % 3 != 0:\n        t += work(x) + n\nws = [\"w\" * (i % 9) for i in range(300)]\nls = []\nfor i, w in enumerate(ws):\n    ls.append(work(len(w)))\nprint(len(out), sum(out), t, sum(ls))\n",
-    // The body changes places ahead of the loop; the call reads `i` (not taken).
+    // The body changes places ahead of the loop; the call reads `i` (taken since
+    // docs/DESIGN_V166.md).
     "xs = list(range(400))\nr = []\nfor i, x in enumerate(xs):\n    r.append(work(x))\n    if i + 2 < len(xs):\n        xs[i + 2] = 7\nq = []\nfor i, x in enumerate(xs):\n    q.append(work(x + i))\nprint(sum(r), sum(q))\n",
     // An error stops the loop in order.
     "got = []\ntry:\n    for i, x in enumerate(range(300)):\n        got.append(half(x + 1))\nexcept ZeroDivisionError:\n    print(\"stopped after\", len(got))\n",
@@ -52,7 +53,7 @@ const PROGRAMS: &[&str] = &[
 #[test]
 fn enumerate_loops_in_the_interpreter_print_what_one_core_prints() {
     same_both_ways(&python(&format!("{WORK}{}", PROGRAMS[0])), (0, 3));
-    same_both_ways(&python(&format!("{WORK}{}", PROGRAMS[1])), (0, 1));
+    same_both_ways(&python(&format!("{WORK}{}", PROGRAMS[1])), (0, 2));
     let src = python(&format!("{WORK}{}", PROGRAMS[2]));
     assert_eq!(run(&src).0, single(&src));
     // Ahsare's own `enumerate`.
