@@ -11900,6 +11900,19 @@ AHS_FN AV ahs_par_snap(AV l, size_t from, size_t n) {
     for (k = 0; k < n && from + k < l.u.l->len; k++) ahs_list_push_move(out, ahs_retain(l.u.l->items[from + k]));
     return out;
 }
+/* The second of each pair in a loop's list, for `for k, v in pairs:` (DESIGN_V128); empty
+   when any element is not a pair, so nothing is worked out ahead. */
+AHS_FN AV ahs_par_seconds(AV l) {
+    AV out;
+    size_t k;
+    for (k = 0; k < l.u.l->len; k++) {
+        AV p = l.u.l->items[k];
+        if (p.tag != AT_LIST || p.u.l->len != 2) return ahs_list_new(0);
+    }
+    out = ahs_list_new(l.u.l->len);
+    for (k = 0; k < l.u.l->len; k++) ahs_list_push_move(out, ahs_retain(l.u.l->items[k].u.l->items[1]));
+    return out;
+}
 /* Whether the loop's element is still the plain value a part was worked out from. */
 static inline __attribute__((unused)) int ahs_par_same(AV a, AV b) {
     if (a.tag != b.tag) return 0;
