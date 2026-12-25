@@ -1800,9 +1800,17 @@ impl AhsareInterpreter {
             window = pairs;
         }
         let checked = mode != 0;
-        if matches!(plain, Value::Bool(true)) {
+        // Plain values only, but for the first `n` captured values when `plain` is a number:
+        // lists the front end made for the loop alone (`zip`'s), which nothing changes
+        // (docs/DESIGN_V145.md).
+        let plain_from = match plain {
+            Value::Bool(true) => Some(0),
+            Value::Int(n) => usize::try_from(*n).ok(),
+            _ => None,
+        };
+        if let Some(skip) = plain_from {
             let caps_flat = match caps {
-                Value::List(l) => l.iter().all(|v| flat(&v)),
+                Value::List(l) => l.iter().skip(skip).all(|v| flat(&v)),
                 _ => true,
             };
             if !caps_flat || (mode != 3 && !window.iter().all(flat)) {

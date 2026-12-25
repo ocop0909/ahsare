@@ -1458,7 +1458,12 @@ fn rewrite_loops(
                                 Expr::StrLit(cond_name, line),
                                 Expr::ListLit(captured.iter().map(|c| v(c)).collect(), line),
                                 // Plain values only: the body changes values in place.
-                                Expr::BoolLit(in_place, line),
+                                // `zip`'s own lists lead the captured values and need
+                                // not be plain (docs/DESIGN_V145.md).
+                                match captured.iter().take_while(|c| c.starts_with("__zip_")).count() {
+                                    n if in_place && n > 0 => Expr::IntLit(n as i64, line),
+                                    _ => Expr::BoolLit(in_place, line),
+                                },
                                 v(&at),
                                 Expr::IntLit(mode, line),
                             ],
@@ -1805,7 +1810,8 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 let Some(fit) = loop_fit(var, iter, inner, effects, true, true) else {
                     continue;
                 };
-                if !fit.captured.iter().all(|c| !c.starts_with("__")) {
+                // Hidden names are not captured, but for `zip`'s own lists.
+                if !fit.captured.iter().all(|c| !c.starts_with("__") || c.starts_with("__zip_")) {
                     continue;
                 }
                 loops.count += 1;
@@ -1920,6 +1926,42 @@ fn loop_fit(
     let elem = alias.clone().unwrap_or_else(|| var.to_string());
     if let Some(fit) = fit_with(&elem, alias.is_some(), rest, inner, &[], &[], iter, effects, guarded, checked) {
         return Some(fit);
+    }
+    // `for a, b in zip(xs, ys):`, which the front end writes as a loop over the places of
+    // two lists it made for the loop alone: `for k in 0..min(len(L), len(R)): a = L[k];
+    // b = R[k]`. The element is the place; `a` and `b` are read from the two lists, which
+    // nothing changes, in the functions made for the call (docs/DESIGN_V145.md).
+    if let (Expr::Range { start, end, .. }, Some((a, ea)), Some((b, eb)), Some(after)) =
+        (iter, inner.first().and_then(set), inner.get(1).and_then(set), inner.get(2..))
+    {
+        let side = |e: &Expr, prefix: &str| match e {
+            Expr::Index { target, index, .. } => match (&**target, &**index) {
+                (Expr::Var(l, _), Expr::Var(k, _)) if l.starts_with(prefix) && k == var => {
+                    Some(l.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let (Expr::IntLit(0, _), Expr::Call { name: min, .. }, Some(left), Some(right)) = (
+            &**start,
+            &**end,
+            side(ea, "__zip_left_"),
+            side(eb, "__zip_right_"),
+        ) {
+            if min == "min" {
+                let names = [a.clone(), b.clone()];
+                let mut fit =
+                    fit_with(var, false, after, inner, &[], &names, iter, effects, guarded, checked)?;
+                fit.derived = vec![(a.clone(), ea.clone()), (b.clone(), eb.clone())];
+                for l in [left, right] {
+                    if !fit.captured.contains(&l) {
+                        fit.captured.insert(0, l);
+                    }
+                }
+                return Some(fit);
+            }
+        }
     }
     // Python's `for i, x in enumerate(xs):`, which the front end writes as a loop over the
     // places of the sequence `S`: `for k in 0..len(S): i = k (+ start); x = S[k]`. The
