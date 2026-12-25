@@ -1930,6 +1930,13 @@ pub(crate) fn call_function_checked(
             expect_arity(name, args, 1)?;
             match &args[0] {
                 Value::List(items) => {
+                    // Whole numbers kept as such add up without a value per item, unless
+                    // the total leaves 64 bits.
+                    if let crate::list::Items::Int(v) = items.items() {
+                        if let Some(total) = v.iter().try_fold(0i64, |t, n| t.checked_add(*n)) {
+                            return Ok(Some(Value::Int(total)));
+                        }
+                    }
                     let mut total = Value::Int(0);
                     for item in items.iter() {
                         total = eval_arith("+", total, item)?;

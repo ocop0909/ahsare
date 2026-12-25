@@ -479,3 +479,60 @@ fn lists_compiled_on_another_thread_take_over() {
         "nothing was compiled away"
     );
 }
+
+/// docs/DESIGN_V121.md: a comprehension that is not inside a loop asks for machine code
+/// itself, and its machine code takes over in the middle of its passes.
+#[test]
+fn comprehensions_alone_get_machine_code() {
+    // A list of pairs, a map, a filter over a map's items and a sum over pairs.
+    prints(
+        "pairs = [(i, i % 7) for i in 0..30000]\nnames = {i: str(i) for i in 0..3000}\nsmall = {v: k for k, v in names.items() if k < 50}\ntotal = 0\nfor a, b in pairs:\n    total += a * b\nprint(pairs.len, names[2999], small.len, total)\n",
+        &["30000 2999 50 1349925005"],
+    );
+    // A failure in the middle of a comprehension's passes is the interpreter's.
+    fails(
+        "xs = [10 / (500 - i) for i in 0..3000]\nprint(xs.len)\n",
+        "Division by zero",
+    );
+    // A comprehension whose items change kind halfway.
+    prints(
+        "ys = [i if i < 1500 else str(i) for i in 0..3000]\nprint(ys[1499], ys[1500], ys.len)\n",
+        &["1499 1500 3000"],
+    );
+}
+
+/// docs/DESIGN_V122.md: a comprehension's item goes into its list, and a pair of numbers
+/// is split, in machine code; a list that fills up, items of another kind and pairs that
+/// are not pairs go back to the instruction list.
+#[test]
+fn comprehension_pushes_and_pairs_in_machine_code() {
+    prints(
+        "pairs = [(i, i % 7) for i in 0..20000]\nprods = [a * b for a, b in pairs]\nfl = [x * 0.5 for x in 0..6000]\nprint(sum(prods), prods.len, fl[5999])\n",
+        &["599989999 20000 2999.5"],
+    );
+    // Pairs that stop being pairs, and items that change kind.
+    prints(
+        "xs = [(i, i + 1) for i in 0..5000]\nxs.push((1, 2, 3))\nn = 0\ntry:\n    ys = [a + b for a, b in xs]\nexcept:\n    n = 1\nzs = [i if i % 2 == 0 else str(i) for i in 0..5000]\nprint(n, zs[4999], zs.len)\n",
+        &["1 4999 5000"],
+    );
+    // A sum past 64 bits is the interpreter's error.
+    fails(
+        "big = [9223372036854775807 for i in 0..3000]\nprint(sum(big))\n",
+        "Integer overflow",
+    );
+}
+
+/// docs/DESIGN_V124.md: a comprehension over a list of numbers steps in machine code, and
+/// the keys and elements of `sorted`/`max`/`min` by a key go onto their lists there.
+#[test]
+fn comprehensions_over_lists_and_keys_in_machine_code() {
+    prints(
+        &py("data = [(i * 7919) % 1003 for i in range(30000)]\ntop = sorted(data, key=lambda x: -x)[:3]\nsq = [x * x for x in data if x % 2]\nbest = max(data, key=lambda x: x % 100)\nlow = min(data, key=lambda x: (x % 10, -x))\nrows = sorted([[i % 10, i // 10] for i in range(20000)], key=lambda p: (p[1], -p[0]))\nprint(top, len(sq), sum(sq), best, low, rows[0], rows[-1])\n"),
+        &["[1002, 1002, 1002] 14984 5015370928 699 1000 [9, 0] [0, 1999]"],
+    );
+    // A list whose items change kind in the middle of a comprehension's passes.
+    prints(
+        &py("xs = list(range(20000))\nxs.append('a')\nn = 0\ntry:\n    ys = [x + 1 for x in xs]\nexcept TypeError:\n    n = 1\nzs = [str(x) for x in xs]\nprint(n, len(zs), zs[-1])\n"),
+        &["1 20001 a"],
+    );
+}

@@ -1275,7 +1275,8 @@ fn rewrite_loops(
             captured,
             guard,
             in_place,
-        }) = loop_fit(var, iter, inner, effects, true)
+            ..
+        }) = loop_fit(var, iter, inner, effects, true, false)
         else {
             k += 1;
             continue;
@@ -1621,6 +1622,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         program: out,
         reads,
         calls: loops.calls,
+        values: loops.values,
     }
 }
 
@@ -1637,6 +1639,8 @@ pub(crate) struct AotRewrite {
     /// For each `__par_loop_N`, the call it stands for, as written in the loop's body: the
     /// loop makes it itself where the part worked out ahead does not reach.
     pub(crate) calls: HashMap<String, Expr>,
+    /// The `__par_loop_N` whose element is a value of the pairs the loop walks.
+    pub(crate) values: HashMap<String, ValuesFrom>,
 }
 
 /// The loops `aot_rewrite` took and the functions it made for them.
@@ -1645,6 +1649,7 @@ struct AotLoops {
     made: Vec<FnDecl>,
     reads: HashMap<String, Vec<String>>,
     calls: HashMap<String, Expr>,
+    values: HashMap<String, ValuesFrom>,
     count: usize,
 }
 
@@ -1678,10 +1683,7 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 line,
             } => {
                 aot_loops(inner, effects, loops);
-                if !matches!(iter, Expr::Range { .. }) {
-                    continue;
-                }
-                let Some(fit) = loop_fit(var, iter, inner, effects, true) else {
+                let Some(fit) = loop_fit(var, iter, inner, effects, true, true) else {
                     continue;
                 };
                 if !fit.captured.iter().all(|c| !c.starts_with("__")) {
@@ -1709,6 +1711,9 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                     .reads
                     .insert(name.clone(), outside.into_iter().collect());
                 loops.calls.insert(name.clone(), fit.call.clone());
+                if let Some(from) = fit.values {
+                    loops.values.insert(name.clone(), from);
+                }
                 loops.made.push(element_function(
                     name.clone(),
                     std::slice::from_ref(&fit.elem),
@@ -1748,6 +1753,8 @@ struct LoopFit {
     guard: Option<Expr>,
     captured: Vec<String>,
     in_place: bool,
+    /// The element is a value of the pairs the loop walks, at the item's place.
+    values: Option<ValuesFrom>,
 }
 
 /// The call a `for` loop without `break` or `return` makes on every pass that can be worked
@@ -1758,6 +1765,7 @@ fn loop_fit(
     inner: &[Stmt],
     effects: &Effects<'_>,
     guarded: bool,
+    checked: bool,
 ) -> Option<LoopFit> {
     if leaves_early(inner) || var.starts_with("__par_") {
         return None;
@@ -1778,15 +1786,90 @@ fn loop_fit(
         _ => None,
     };
     let rest = if alias.is_some() { &inner[1..] } else { inner };
+    let elem = alias.clone().unwrap_or_else(|| var.to_string());
+    if let Some(fit) = fit_with(&elem, alias.is_some(), rest, inner, &[], iter, effects, guarded, checked) {
+        return Some(fit);
+    }
+    // A built program's `for k, v in pairs:` with a call on `v` (docs/DESIGN_V128.md). The
+    // front end writes it over a map as `for item in m: k = item; v = m[item]`, and over a
+    // list of pairs (what `m.items()` gives) as `for item in pairs: k = __unpack(item, 2)[0];
+    // v = __unpack(item, 2)[1]`. The element is then `v`: the map's values, or the second
+    // of each pair, which the backend lists beside the loop's own list. The key and the
+    // item change on every pass.
+    if !checked {
+        return None;
+    }
+    let names: Vec<&str> = std::iter::once(var).chain(alias.as_deref()).collect();
+    let item = |e: &Expr| matches!(e, Expr::Var(n, _) if names.contains(&n.as_str()));
+    let mut varying: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let mut found: Option<(&String, ValuesFrom)> = None;
+    let mut lead = 0;
+    for st in rest.iter().take(2) {
+        let (Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. }) = st else {
+            break;
+        };
+        let Expr::Index { target, index, .. } = value else {
+            break;
+        };
+        let from = match (target.as_ref(), index.as_ref()) {
+            (Expr::Var(m, _), ix) if item(ix) && matches!(iter, Expr::Var(h, _) if h == m) => {
+                varying.push(m.clone());
+                Some(ValuesFrom::Map)
+            }
+            (Expr::Call { name: f, args, .. }, Expr::IntLit(at, _))
+                if f == crate::stdlib::UNPACK_FN
+                    && matches!(args.as_slice(), [it, Expr::IntLit(2, _)] if item(it)) =>
+            {
+                (*at == 1).then_some(ValuesFrom::PairSecond)
+            }
+            _ => break,
+        };
+        lead += 1;
+        varying.push(name.clone());
+        if let (Some(from), None) = (from, &found) {
+            found = Some((name, from));
+        }
+    }
+    let (vname, from) = found?;
+    varying.retain(|n| n != vname);
+    let after = &rest[lead..];
+    let mut fit = fit_with(vname, true, after, after, &varying, iter, effects, guarded, checked)?;
+    fit.values = Some(from);
+    Some(fit)
+}
+
+/// Where a pair loop's values come from (see [`loop_fit`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ValuesFrom {
+    /// `ahs_m_values` of the map the loop walks.
+    Map,
+    /// The second of each pair in the loop's list.
+    PairSecond,
+}
+
+/// [`loop_fit`] with `elem` the name holding the element and `rest` the body after the lines
+/// that set it; `scan` is where the calls are looked for, `varying` names that change on
+/// every pass besides those `rest` sets.
+#[allow(clippy::too_many_arguments)]
+fn fit_with(
+    elem: &str,
+    named: bool,
+    rest: &[Stmt],
+    scan: &[Stmt],
+    varying: &[String],
+    iter: &Expr,
+    effects: &Effects<'_>,
+    guarded: bool,
+    checked: bool,
+) -> Option<LoopFit> {
     let mut changes = HashSet::new();
     touched(rest, effects, &mut changes);
-    let elem = match &alias {
-        Some(a) if !changes.contains(a) => a.clone(),
-        Some(_) => {
-            return None;
-        }
-        None => var.to_string(),
-    };
+    if named && changes.contains(elem) {
+        return None;
+    }
+    changes.extend(varying.iter().cloned());
+    let elem = elem.to_string();
+    let inner = scan;
     let in_place = effects.changes_in_place(inner);
     // The first call fit to be worked out ahead: a call of the program's own function
     // that changes nothing, whose arguments read only `x` and names the body leaves alone.
@@ -1807,9 +1890,12 @@ fn loop_fit(
             return false;
         }
         // A body that changes values in place may change one the call reads: only a
-        // list made on the loop line, plain values read, and no outside names.
+        // list made on the loop line, plain values read, and no outside names. A built
+        // program (`checked`) may walk any list: it works ahead only over plain elements
+        // and takes a value worked out ahead only while the element the loop reads is the
+        // one it was worked out from (docs/DESIGN_V125.md).
         !in_place
-            || fresh_list(iter) && {
+            || (checked || fresh_list(iter)) && {
                 let mut direct = BTreeSet::new();
                 free_names(c, &BTreeSet::new(), &mut direct);
                 reads.iter().all(|n| *n == elem || direct.contains(n))
@@ -1867,5 +1953,6 @@ fn loop_fit(
         guard,
         captured,
         in_place,
+        values: None,
     })
 }

@@ -64,3 +64,16 @@ reports. A first version gave the thread a 256 MiB stack: under the comparer's 3
 limit one generated program then ran out of memory; 32 MiB does not. The tests of
 `vmjit_tests.rs` run every program also with the lists compiled away, and
 `lists_compiled_on_another_thread_take_over` checks that machine code made there takes over.
+
+## A later step: one compilation for every thread
+
+The threads of a parallel comprehension compile in place, each under the module's lock. A
+thread that waited for the lock while another compiled the same list then compiled it
+again, and counted a try each time: `pyspeed/objects.py` made 10 compilations where 4 do,
+`parallel/primes.py` 4 where 1 does. With enough cores a list could use up its tries
+(`MAX_COMPILES`) and stay instructions for the rest of the run. Now `compile` looks again
+once it holds the lock: machine code another thread made that starts at this place and has
+no known wrong guess is used as it is. Compilations, main / new: `parallel/mandel` 6 / 2,
+`primes` 4 / 1, `small_items` 4 / 1, `score_loop` 4 / 2, `primes_loop` 7 / 4,
+`pyspeed/objects` 10 / 4. Outputs of bench/parallel are the same with machine code off, at
+the second pass and as usual.

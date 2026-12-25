@@ -811,8 +811,17 @@ mod on {
         let mut native = cell.code.load(Ordering::Acquire);
         // SAFETY: machine code a list points to lives as long as the program.
         if native.is_null() || unsafe { (*native).stale.load(Ordering::Relaxed) } {
+            let again = !native.is_null();
             native = compile(interp, code, vc, slots, info, pc);
             if native.is_null() {
+                return Enter::At(pc);
+            }
+            // SAFETY: as below.
+            let nat = unsafe { &*native };
+            if again && !nat.entries.contains(&(pc as u32)) {
+                // Compiled again, for this place, and still without a start here: the
+                // place stays with the instruction list, as below.
+                nat.wanted.store(u32::MAX / 2, Ordering::Relaxed);
                 return Enter::At(pc);
             }
         }
@@ -993,6 +1002,14 @@ mod on {
         };
         let key = vc as *const VmCode as usize;
         let old = cell.code.load(Ordering::Acquire);
+        // Another thread (a parallel comprehension's) compiled the list while this one
+        // waited for the module: its machine code serves here too.
+        // SAFETY: machine code a list points to lives as long as the program.
+        if let Some(nat) = unsafe { old.as_ref() } {
+            if !nat.stale.load(Ordering::Relaxed) && nat.entries.contains(&(pc as u32)) {
+                return old;
+            }
+        }
         if old.is_null()
             && module
                 .metas
