@@ -281,6 +281,8 @@ struct ParLoop {
     /// For a loop over a list: the elements the part was worked out from. A value worked
     /// out ahead is taken only while the loop's element is still the one it came from.
     snap: Option<String>,
+    /// The elements are whole pairs (compared part by part).
+    pairs: bool,
 }
 
 /// A comprehension whose element work `par::aot_rewrite` moved into functions of its own.
@@ -2127,7 +2129,8 @@ impl<'p> Emitter<'p> {
             // `for k, v in m.items()` whose call works on `v`: the map's values, listed
             // beside its keys in the same order (docs/DESIGN_V128.md).
             let vals = match find_par_loop(body).and_then(|(n, _)| self.par_values.get(n)) {
-                Some(&from) => {
+                // Whole pairs are the loop's own elements.
+                Some(&from) if from != crate::par::ValuesFrom::Pair => {
                     let vals = self.fresh("vals");
                     self.line(&format!("AV {vals} = ahs_unit();"));
                     self.root(&vals);
@@ -2136,7 +2139,7 @@ impl<'p> Emitter<'p> {
                     }
                     Some((vals, from))
                 }
-                None => None,
+                _ => None,
             };
             self.open();
             let v = self.emit_expr(iter)?;
@@ -2148,7 +2151,7 @@ impl<'p> Emitter<'p> {
                 Some((vals, crate::par::ValuesFrom::PairSecond)) => {
                     self.line(&format!("{vals} = ahs_par_seconds({it});"))
                 }
-                None => {}
+                Some((_, crate::par::ValuesFrom::Pair)) | None => {}
             }
             let vals = vals.map(|(v, _)| v);
             self.close();
@@ -2206,6 +2209,8 @@ impl<'p> Emitter<'p> {
         let Some((name, args)) = find_par_loop(body) else {
             return Ok(None);
         };
+        // Whole pairs (docs/DESIGN_V133.md): pairs of plain values, copied for the check.
+        let pairs = self.par_values.get(name) == Some(&crate::par::ValuesFrom::Pair);
         if !self.user_fns.contains(name) {
             return Ok(None);
         }
@@ -2237,6 +2242,7 @@ impl<'p> Emitter<'p> {
         // As for a comprehension: threads read only numbers, booleans and texts, and an
         // element the body could change in place is never worked out ahead.
         let guard = match elems {
+            ParElems::List(l) if pairs => format!("{guard} && ahs_par_ready_pairs({l})"),
             ParElems::List(l) => format!("{guard} && ahs_par_ready_items({l})"),
             ParElems::Range(_) => guard,
         };
@@ -2263,7 +2269,8 @@ impl<'p> Emitter<'p> {
         };
         let keep_snap = match (&snap, elems) {
             (Some(snap), ParElems::List(l)) => format!(
-                " ahs_q_release({snap}); {snap} = ahs_par_snap({l}, {at}, {pre}.u.l->len);"
+                " ahs_q_release({snap}); {snap} = {}({l}, {at}, {pre}.u.l->len);",
+                if pairs { "ahs_par_snap_pairs" } else { "ahs_par_snap" }
             ),
             _ => String::new(),
         };
@@ -2279,6 +2286,7 @@ impl<'p> Emitter<'p> {
                 k: k.to_string(),
                 s,
                 snap,
+                pairs,
             },
         )))
     }
@@ -2291,7 +2299,7 @@ impl<'p> Emitter<'p> {
         name: &str,
         args: &[Expr],
     ) -> Result<TV, LangError> {
-        let (pre, base, k, s, snap) = {
+        let (pre, base, k, s, snap, pairs) = {
             let lp = &self.par_loops[at];
             (
                 lp.pre.clone(),
@@ -2299,6 +2307,7 @@ impl<'p> Emitter<'p> {
                 lp.k.clone(),
                 lp.s.clone(),
                 lp.snap.clone(),
+                lp.pairs,
             )
         };
         let rep = self.result_rep(name);
@@ -2308,7 +2317,8 @@ impl<'p> Emitter<'p> {
         let same = match (&snap, args.first()) {
             (Some(snap), Some(first)) => {
                 let e = self.emit_tv(first)?;
-                format!(" && ahs_par_same({}, {snap}.u.l->items[{pos}])", e.av())
+                let same = if pairs { "ahs_par_same_pair" } else { "ahs_par_same" };
+                format!(" && {same}({}, {snap}.u.l->items[{pos}])", e.av())
             }
             _ => String::new(),
         };

@@ -104,5 +104,5 @@ from this round.
 
 ## Sets built in one pass
 
-No new program (docs/DESIGN_V133.md): the "after" of `sets` in `dictmake.json` is now from
+No new program (docs/DESIGN_V134.md): the "after" of `sets` in `dictmake.json` is now from
 this round.

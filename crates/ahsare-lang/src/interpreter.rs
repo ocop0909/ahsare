@@ -1766,19 +1766,33 @@ impl AhsareInterpreter {
             }
             window = seconds;
         }
+        // Pairs whole (docs/DESIGN_V133.md): each a pair of plain values, copied, so a pair
+        // the body changes in place later still shows what its value was worked out from.
+        let flat = |v: &Value| {
+            matches!(
+                v,
+                Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Unit
+            )
+        };
+        if mode == 3 {
+            let mut pairs = Vec::with_capacity(window.len());
+            for p in &window {
+                match p {
+                    Value::List(pair) if pair.len() == 2 && pair.iter().all(|v| flat(&v)) => {
+                        pairs.push(Value::List(crate::List::new(pair.to_vec())))
+                    }
+                    _ => return none(),
+                }
+            }
+            window = pairs;
+        }
         let checked = mode != 0;
         if matches!(plain, Value::Bool(true)) {
-            let flat = |v: &Value| {
-                matches!(
-                    v,
-                    Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Unit
-                )
-            };
             let caps_flat = match caps {
                 Value::List(l) => l.iter().all(|v| flat(&v)),
                 _ => true,
             };
-            if !caps_flat || !window.iter().all(flat) {
+            if !caps_flat || (mode != 3 && !window.iter().all(flat)) {
                 return none();
             }
         }
@@ -2112,13 +2126,24 @@ fn read_text(path: &str) -> std::io::Result<String> {
 /// worked out from a value that is this element: the same kind and the same value, so the
 /// pure call gives the same result.
 pub(crate) fn par_ok(args: &[Value]) -> Value {
+    fn plain_same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Int(x), Value::Int(y)) => x == y,
+            (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+            (Value::Bool(x), Value::Bool(y)) => x == y,
+            (Value::Str(x), Value::Str(y)) => x == y,
+            (Value::Unit, Value::Unit) => true,
+            _ => false,
+        }
+    }
+    // A pair (DESIGN_V133) is the same when both its parts are.
     let same = |a: &Value, b: &Value| match (a, b) {
-        (Value::Int(x), Value::Int(y)) => x == y,
-        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Str(x), Value::Str(y)) => x == y,
-        (Value::Unit, Value::Unit) => true,
-        _ => false,
+        (Value::List(x), Value::List(y)) => {
+            x.len() == 2
+                && y.len() == 2
+                && x.iter().zip(y.iter()).all(|(p, q)| plain_same(&p, &q))
+        }
+        _ => plain_same(a, b),
     };
     let ok = match args {
         [Value::List(elems), Value::Int(i), elem] => usize::try_from(*i)
