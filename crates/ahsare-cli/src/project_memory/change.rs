@@ -78,7 +78,7 @@ fn read_request(input: impl Read) -> Result<String> {
     Ok(text)
 }
 
-fn check_file(root: &Path, file: &str, old: &str) -> Result<()> {
+pub(super) fn check_file(root: &Path, file: &str, old: &str) -> Result<()> {
     let path = root.join(file);
     exclusions::check_root(root, &path)?;
     let meta = fs::symlink_metadata(&path)?;
@@ -99,12 +99,27 @@ fn check_file(root: &Path, file: &str, old: &str) -> Result<()> {
 }
 
 fn write(root: &Path, files: &Sources, writes: &Sources, policy: &Option<String>) -> Result<()> {
+    transact(root,files,writes,||{
+        let actual=draft_sources()?;
+        let mut expected=files.clone();
+        expected.extend(writes.clone());
+        if actual!=expected || &exclusions::load(root)?!=policy {return Err(error("E_STALE"));}
+        cases::check_files(&actual)?;
+        if let Some(text)=policy {
+            ahsare_lang::context::never::inspect(&actual, Some(text),"check",None,None).map_err(CliError::Diagnostic)?;
+        }
+        Ok(())
+    }, Some(policy))
+}
+
+pub(super) fn transact(root:&Path, files:&Sources,writes:&Sources,verify:impl FnOnce()->Result<()>, policy:Option<&Option<String>>)->Result<()> {
     if way_back::active() || std::env::var("AHSARE_UNDO").is_ok_and(|s| s == "0") {
         return Err(error("E_UNDO run change directly with undo enabled"));
     }
     way_back::need_home()?;
-    if &draft_sources()? != files || &exclusions::load(root)? != policy {
+    if let Some(policy)=policy { if &draft_sources()? != files || &exclusions::load(root)? != policy {
         return Err(error("E_STALE"));
+    }
     }
     for file in writes.keys() {
         check_file(root, file, &files[file])?;
@@ -118,7 +133,7 @@ fn write(root: &Path, files: &Sources, writes: &Sources, policy: &Option<String>
             return Err(error("E_WRITE verify"));
         }
         Ok(())
-    });
+    }).and_then(|_|verify());
     let report = disk::finish(result.is_err(), true);
     if result.is_err()
         && writes
@@ -145,7 +160,7 @@ fn budget(text: &str, limit: usize) -> Result<()> {
 }
 
 pub fn command(args: &[String]) -> Result<()> {
-    execute(args).map_err(|e| {
+    execute(args).map(|s|println!("{s}")).map_err(|e| {
         if !args.iter().any(|arg| arg == "--json") {
             return e;
         }
@@ -156,7 +171,24 @@ pub fn command(args: &[String]) -> Result<()> {
     })
 }
 
-fn execute(args: &[String]) -> Result<()> {
+pub fn goal(args:&[String])->Result<()> {
+    let mut options=vec!["--goal".to_owned()];
+    options.extend_from_slice(args);
+    command(&options)
+}
+
+pub fn mcp(args:&[String])->Result<()> {
+    let [rev]=args else {return Err(error("E_REV"));};
+    let project=root()?;
+    load(&cache(&project,rev)?)?;
+    ahsare_mcp::enable_saved_apply(rev,project,|rev|{
+        execute(&["--apply".into(),rev.into()]).map(|_|()).map_err(|e|e.to_string())
+    }).map_err(CliError::Diagnostic)?;
+    crate::commands::cmd_mcp()
+}
+
+fn execute(args: &[String]) -> Result<String> {
+    let (mut goal,mut repair,mut tests)=(false,false,false);
     let usage = || {
         error("E_ARGS change @id:ID REGION=>BOOL | FILE | - [--strict] [--diff] [--save | --apply REV]")
     };
@@ -167,6 +199,9 @@ fn execute(args: &[String]) -> Result<()> {
     let mut positional = Vec::new();
     while let Some(word) = words.next() {
         match word {
+            "--goal" if !goal=>goal=true,
+            "--repair" if !repair=>repair=true,
+            "--tests" if !tests=>tests=true,
             "--strict" if !strict => strict = true,
             "--save" if !retain => retain = true,
             "--diff" if !diff => diff = true,
@@ -187,6 +222,9 @@ fn execute(args: &[String]) -> Result<()> {
             _ => return Err(usage()),
         }
     }
+    if (repair && !goal) || (goal && positional.len()!=2) || (tests && operation.is_some()) {return Err(usage());}
+    strict |= repair;
+    let verb=if repair {"repair"} else if goal {"goal"} else {"change"};
     let root = root()?;
     let limit = limit.unwrap_or(4096);
     if let Some((action, rev)) = operation {
@@ -216,8 +254,7 @@ fn execute(args: &[String]) -> Result<()> {
             if action == "--forget" {
                 fs::remove_file(path).map_err(|_| error("E_NO_CHANGE"))?;
             }
-            println!("{text}");
-            return Ok(());
+            return Ok(text);
         }
     }
     let request = match positional.as_slice() {
@@ -237,11 +274,12 @@ fn execute(args: &[String]) -> Result<()> {
         {
             Request {
                 strict,
-                text: format!("change {id} {spec}"),
+                text: format!("{verb} {id} {spec}"),
             }
         }
         _ => return Err(usage()),
     };
+    let _writer=if operation.is_some(){Some(super::workflow::lock()?)} else {None};
     let files = draft_sources()?;
     let policy = exclusions::load(&root)?;
     let revision = intent::revision(&files, policy.as_deref(), &request.text, request.strict);
@@ -256,7 +294,7 @@ fn execute(args: &[String]) -> Result<()> {
         updated.insert(file.clone(), new.clone());
     }
     let n = cases::check_files(&updated)?;
-    let text = if operation.is_some() {
+    let mut text = if operation.is_some() {
         if json {
             serde_json::json!({"applied": revision}).to_string()
         } else {
@@ -265,13 +303,23 @@ fn execute(args: &[String]) -> Result<()> {
     } else {
         plan.render(diff, json, Some(n))
     };
+    if tests {
+        let rows=intent::tests(&files,&plan).map_err(CliError::Diagnostic)?;
+        if json {
+            let mut view:serde_json::Value=serde_json::from_str(&text).map_err(|_|error("E_JSON"))?;
+            view["tests"]=serde_json::Value::Array(rows);
+            text=view.to_string();
+        } else {
+            for row in rows {text.push('\n');text.push_str(&row.to_string());}
+        }
+    }
     budget(&text, limit)?;
     if retain {
         save(&cache(&root, &revision)?, &request)?;
     }
     if operation.is_some() {
+        super::workflow::authorize(&files,&plan)?;
         write(&root, &files, &plan.writes, &policy)?;
     }
-    println!("{text}");
-    Ok(())
+    Ok(text)
 }

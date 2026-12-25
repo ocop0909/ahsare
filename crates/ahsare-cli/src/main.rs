@@ -388,6 +388,10 @@ fn cli_main() {
         "choices" | "fill" => context::choices(&args[2..], args[1] == "fill"),
         "compare" => exclusions::compare(&args[2..]),
         "agent" => project_memory::agent::command(&args[2..]),
+        "goal" => project_memory::change::goal(&args[2..]),
+        "migrate" => project_memory::migrate::command(&args[2..]),
+        "team" => project_memory::workflow::team(&args[2..]),
+        "behavior" => project_memory::workflow::behavior(&args[2..]),
         "change" => project_memory::change::command(&args[2..]),
         "never" => exclusions::command(&args[2..]),
         "context" | "delta" => context::command(&args[1..]),
@@ -1096,6 +1100,7 @@ fn cli_main() {
         "mcp" if args.get(2).is_some_and(|a| a == "--tools") => {
             toolrun::cmd_gateway(args.get(3).map(String::as_str))
         }
+        "mcp" if args.get(2).is_some_and(|a|a=="--allow-apply")=>project_memory::change::mcp(&args[3..]),
         "mcp" => commands::cmd_mcp(),
         "tools" => toolrun::cmd_tools(&args[2..]),
         "pkg" => pkg::cmd_pkg(&args[2..]).map(|out| print!("{out}")),

@@ -48,6 +48,7 @@ pub(super) fn dna() -> Result<()> {
 }
 
 pub fn command(args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|v|v=="native") {return super::workflow::native(&args[1..]);}
     let root = root()?;
     let state = directory()?.join(project_key(&root)).join("agent.db");
     let status = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })

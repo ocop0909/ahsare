@@ -273,73 +273,106 @@ pub(in crate::context) fn simplify(f: &FnDecl) -> Result<String, String> {
 
 /// Portable decision table. Columns are checked input axes and rows are
 /// values on their Cartesian product, with the first column varying fastest.
-#[derive(serde::Serialize,serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Table {
-    pub axes:Vec<(String,bool,Vec<i64>)>,
-    pub values:Vec<String>,
-    pub result:String,
+    pub axes: Vec<(String, bool, Vec<i64>)>,
+    pub values: Vec<String>,
+    pub result: String,
 }
 
 impl Table {
-    fn validate(&self)->Result<(),String> {
-        if self.axes.len()>32 {return Err(LIMIT.into());}
-        let mut size=1;
-        for (_,flag,cuts) in &self.axes {
-            if cuts.first()!=Some(if *flag {&0} else {&i64::MIN}) ||
-                (*flag && cuts.iter().any(|n|*n>1)) || cuts.windows(2).any(|p|p[0]>=p[1]){
+    fn validate(&self) -> Result<(), String> {
+        if self.axes.len() > 32 {
+            return Err(LIMIT.into());
+        }
+        let mut size = 1;
+        for (_, flag, cuts) in &self.axes {
+            if cuts.first() != Some(if *flag { &0 } else { &i64::MIN })
+                || (*flag && cuts.iter().any(|n| *n > 1))
+                || cuts.windows(2).any(|p| p[0] >= p[1])
+            {
                 return Err("E_TABLE".into());
             }
-            size*=cuts.len();
-            if size>MAX_CELLS {return Err(LIMIT.into());}
+            size *= cuts.len();
+            if size > MAX_CELLS {
+                return Err(LIMIT.into());
+            }
         }
-        if self.values.len()!=size {return Err("E_TABLE".into());}
+        if self.values.len() != size {
+            return Err("E_TABLE".into());
+        }
         Ok(())
     }
 
-    fn at(&self,point:&[i64])->&str {
-        let mut index=0;
-        for ((_,_,cuts),x) in self.axes.iter().zip(point).rev(){
-            index=index*cuts.len()+cuts.partition_point(|c|c<=x)-1;
+    fn at(&self, point: &[i64]) -> &str {
+        let mut index = 0;
+        for ((_, _, cuts), x) in self.axes.iter().zip(point).rev() {
+            index = index * cuts.len() + cuts.partition_point(|c| c <= x) - 1;
         }
         &self.values[index]
     }
 
-    pub fn compare(&self,other:&Self,edges:bool)->Result<Vec<serde_json::Value>,String>{
+    pub fn compare(&self, other: &Self, edges: bool) -> Result<Vec<serde_json::Value>, String> {
         self.validate()?;
         other.validate()?;
-        if self.result!=other.result || self.axes.len()!=other.axes.len(){return Err("E_SIGNATURE".into());}
-        let mut cells=1;
-        let mut columns=Vec::new();
-        for ((name,flag,left),(id,b,right)) in self.axes.iter().zip(&other.axes){
-            if name!=id || flag!=b {return Err("E_SIGNATURE".into());}
-            let mut cuts:std::collections::BTreeSet<i64>=left.iter().chain(right).copied().collect();
+        if self.result != other.result || self.axes.len() != other.axes.len() {
+            return Err("E_SIGNATURE".into());
+        }
+        let mut cells = 1;
+        let mut columns = Vec::new();
+        for ((name, flag, left), (id, b, right)) in self.axes.iter().zip(&other.axes) {
+            if name != id || flag != b {
+                return Err("E_SIGNATURE".into());
+            }
+            let mut cuts: std::collections::BTreeSet<i64> =
+                left.iter().chain(right).copied().collect();
             if edges {
-                if *flag {cuts.insert(1);} else {
+                if *flag {
+                    cuts.insert(1);
+                } else {
                     for &n in left.iter().chain(right) {
-                        if let Some(low)=n.checked_sub(1){cuts.insert(low);}
-                        if let Some(high)=n.checked_add(1){cuts.insert(high);}
+                        if let Some(low) = n.checked_sub(1) {
+                            cuts.insert(low);
+                        }
+                        if let Some(high) = n.checked_add(1) {
+                            cuts.insert(high);
+                        }
                     }
-                    cuts.extend([0,i64::MAX]);
+                    cuts.extend([0, i64::MAX]);
                 }
             }
-            cells*=cuts.len();
-            if cells>MAX_CELLS {return Err(LIMIT.into());}
+            cells *= cuts.len();
+            if cells > MAX_CELLS {
+                return Err(LIMIT.into());
+            }
             columns.push(cuts.into_iter().collect::<Vec<_>>());
         }
-        let mut rows=Vec::new();
-        let mut point=vec![0;columns.len()];
+        let mut rows = Vec::new();
+        let mut remaining = 4usize << 20;
+        let mut point = vec![0; columns.len()];
         for mut i in 0..cells {
-            for (p,cuts) in point.iter_mut().zip(&columns){
-                *p=cuts[i%cuts.len()];
-                i/=cuts.len();
+            for (p, cuts) in point.iter_mut().zip(&columns) {
+                *p = cuts[i % cuts.len()];
+                i /= cuts.len();
             }
-            let a=self.at(&point);
-            let b=other.at(&point);
-            if edges || a!=b {
-                let args=self.axes.iter().zip(&point).map(|((name,flag,_),x)|{
-                    let v=if *flag {(*x!=0).to_string()}else{x.to_string()};
-                    format!("{name}={v}")
-                }).collect::<Vec<_>>().join(",");
+            let a = self.at(&point);
+            let b = other.at(&point);
+            if edges || a != b {
+                let args = self
+                    .axes
+                    .iter()
+                    .zip(&point)
+                    .map(|((name, flag, _), x)| {
+                        let v = if *flag {
+                            (*x != 0).to_string()
+                        } else {
+                            x.to_string()
+                        };
+                        format!("{name}={v}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                remaining=remaining.checked_sub(args.len()+a.len()+b.len()+64).ok_or(LIMIT)?;
                 rows.push(serde_json::json!({"input":args,"before":a,"after":b}));
             }
         }
@@ -347,27 +380,42 @@ impl Table {
     }
 }
 
-pub(in crate::context) fn table(f:&FnDecl)->Result<Table,String>{
-    let mut axes=inputs(f)?;
-    let ty=f.return_type.as_ref().ok_or(UNKNOWN)?;
-    let tree=Tree::build(body(f)?,ty,&mut axes,&mut 512)?;
-    let columns:Vec<_>=axes.into_iter().map(|a|(a.name.to_owned(),a.boolean,a.starts.into_iter().collect::<Vec<_>>())).collect();
-    let mut size=1;
-    for (_,_,cuts) in &columns {
-        size*=cuts.len();
-        if size>MAX_CELLS{return Err(LIMIT.into());}
-    }
-    let mut values=Vec::new();
-    let mut point=vec![0;columns.len()];
-    let mut remaining=4usize<<20;
-    for mut i in 0..size {
-        for (x,(_,_,cuts)) in point.iter_mut().zip(&columns){
-            *x=cuts[i%cuts.len()];
-            i/=cuts.len();
+pub(in crate::context) fn table(f: &FnDecl) -> Result<Table, String> {
+    let mut axes = inputs(f)?;
+    let ty = f.return_type.as_ref().ok_or(UNKNOWN)?;
+    let tree = Tree::build(body(f)?, ty, &mut axes, &mut 512)?;
+    let columns: Vec<_> = axes
+        .into_iter()
+        .map(|a| {
+            (
+                a.name.to_owned(),
+                a.boolean,
+                a.starts.into_iter().collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let mut size = 1;
+    for (_, _, cuts) in &columns {
+        size *= cuts.len();
+        if size > MAX_CELLS {
+            return Err(LIMIT.into());
         }
-        let value=tree.eval(&point);
-        remaining=remaining.checked_sub(value.len()).ok_or(LIMIT)?;
+    }
+    let mut values = Vec::new();
+    let mut point = vec![0; columns.len()];
+    let mut remaining = 4usize << 20;
+    for mut i in 0..size {
+        for (x, (_, _, cuts)) in point.iter_mut().zip(&columns) {
+            *x = cuts[i % cuts.len()];
+            i /= cuts.len();
+        }
+        let value = tree.eval(&point);
+        remaining = remaining.checked_sub(value.len()).ok_or(LIMIT)?;
         values.push(value.to_owned());
     }
-    Ok(Table{axes:columns,values,result:crate::check_report::type_name(ty)})
+    Ok(Table {
+        axes: columns,
+        values,
+        result: crate::check_report::type_name(ty),
+    })
 }

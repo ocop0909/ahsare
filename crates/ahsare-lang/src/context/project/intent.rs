@@ -1,10 +1,10 @@
 //! Compile exact return transitions against a read-only project snapshot.
 //! No request text is spliced into the source.
 mod goal;
-pub use goal::origin;
 use super::{choices, preserve, resolve_id, Node, ProjectModule, Reverse, Sources};
 use crate::ast::{FnDecl, Stmt, TypeAnn};
 use crate::context::{never, Decision};
+pub use goal::origin;
 use preserve::regions;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -294,8 +294,8 @@ pub fn plan(
     let mut proofs = BTreeMap::new();
     let mut examples = Vec::new();
     let mut count = 0;
-    let mut repair=false;
-    let mut inherited=BTreeMap::new();
+    let mut repair = false;
+    let mut inherited = BTreeMap::new();
     for (i, row) in request.lines().enumerate() {
         let row = row.trim();
         if row.is_empty() || row.starts_with('#') {
@@ -314,35 +314,59 @@ pub fn plan(
             .ok_or_else(invalid)?;
         let spec = words.next().ok_or_else(invalid)?;
         if words.next().is_some()
-            || !matches!(action, "goal"|"repair"|"inherit"|"formula"|"change" | "simplify" | "prove" | "before" | "after")
+            || !matches!(
+                action,
+                "goal"
+                    | "repair"
+                    | "inherit"
+                    | "formula"
+                    | "change"
+                    | "simplify"
+                    | "prove"
+                    | "before"
+                    | "after"
+            )
         {
             return Err(invalid());
         }
         let node = resolve_id(files, id).map_err(|e| format!("{e} L{}", i + 1))?;
         let (file, name) = &node;
         let module = ProjectModule::load(file, files, &mut remaining)?;
-        if matches!(action,"inherit"|"formula") {
-            if proofs.contains_key(&node) || changed.contains(&node) {return Err(format!("E_OVERLAP @id:{id}"));}
-            if changed.len()>=16 {return Err(LIMIT.into());}
-            let edit=if action=="formula" {
-                goal::formula(&module,&node,id,spec)?
+        if matches!(action, "inherit" | "formula") {
+            if proofs.contains_key(&node) || changed.contains(&node) {
+                return Err(format!("E_OVERLAP @id:{id}"));
+            }
+            if changed.len() >= 16 {
+                return Err(LIMIT.into());
+            }
+            let edit = if action == "formula" {
+                goal::formula(&module, &node, id, spec)?
             } else {
-                let edit=goal::inherit(&module,&node,id,spec)?;
-                inherited.insert(node.clone(),resolve_id(files,&spec[4..])?);
+                let edit = goal::inherit(&module, &node, id, spec)?;
+                inherited.insert(node.clone(), resolve_id(files, &spec[4..])?);
                 edit
             };
-            replace(out.writes.entry(file.clone()).or_insert_with(||files[file].clone()),&edit)?;
+            replace(
+                out.writes
+                    .entry(file.clone())
+                    .or_insert_with(|| files[file].clone()),
+                &edit,
+            )?;
             out.edits.push(edit);
             changed.insert(node);
             continue;
         }
         let lowered;
-        let (action,spec)=if matches!(action,"goal"|"repair"){
-            repair |= action=="repair";
-            if action=="repair" && !strict {return Err("E_REPAIR requires --strict".into());}
-            lowered=goal::lower(&module,name,spec)?;
-            ("change",lowered.as_str())
-        } else {(action,spec)};
+        let (action, spec) = if matches!(action, "goal" | "repair") {
+            repair |= action == "repair";
+            if action == "repair" && !strict {
+                return Err("E_REPAIR requires --strict".into());
+            }
+            lowered = goal::lower(&module, name, spec)?;
+            ("change", lowered.as_str())
+        } else {
+            (action, spec)
+        };
         let f = decision(&module, name)?;
         if matches!(action, "before" | "after") {
             let case = choices::examples(&f, &[spec])?.remove(0);
@@ -399,36 +423,53 @@ pub fn plan(
     let mut updated = files.clone();
     updated.extend(out.writes.clone());
     if repair {
-        if changed.len()!=1 || proofs.len()!=1 {return Err("E_REPAIR expected one goal".into());}
-        let mut fixes=Vec::new();
-        for node in callers(files,&changed,&mut remaining)? {
-            if changed.contains(&node) {continue;}
-            let before=ProjectModule::load(&node.0,files,&mut remaining)?;
-            if !ProjectModule::load(&node.0,files,&mut remaining)?.graph().calls.get(&node.1)
-                .is_some_and(|targets|targets.iter().any(|key|changed.contains(key))){continue;}
-            let after=ProjectModule::load(&node.0,&updated,&mut remaining)?;
-            let original=decision(&before,&node.1)?;
-            let candidate=decision(&after,&node.1)?;
-            if preserve::prove(&original,&candidate,"same").is_ok(){continue;}
-            let id=goal::id_of(&before,&node)?;
-            let expression=regions::simplify(&original)?;
-            let edit=goal::render(&before,&node,&id,&expression,"repair")?;
-            if fixes.len()>=15 {return Err(LIMIT.into());}
+        if changed.len() != 1 || proofs.len() != 1 {
+            return Err("E_REPAIR expected one goal".into());
+        }
+        let mut fixes = Vec::new();
+        for node in callers(files, &changed, &mut remaining)? {
+            if changed.contains(&node) {
+                continue;
+            }
+            let before = ProjectModule::load(&node.0, files, &mut remaining)?;
+            if !ProjectModule::load(&node.0, files, &mut remaining)?
+                .graph()
+                .calls
+                .get(&node.1)
+                .is_some_and(|targets| targets.iter().any(|key| changed.contains(key)))
+            {
+                continue;
+            }
+            let after = ProjectModule::load(&node.0, &updated, &mut remaining)?;
+            let original = decision(&before, &node.1)?;
+            let candidate = decision(&after, &node.1)?;
+            if preserve::prove(&original, &candidate, "same").is_ok() {
+                continue;
+            }
+            let id = goal::id_of(&before, &node)?;
+            let expression = regions::simplify(&original)?;
+            let edit = goal::render(&before, &node, &id, &expression, "repair")?;
+            if fixes.len() >= 15 {
+                return Err(LIMIT.into());
+            }
             fixes.push(edit);
         }
         for edit in fixes {
-            let text=out.writes.entry(edit.path.clone()).or_insert_with(||files[&edit.path].clone());
-            replace(text,&edit)?;
-            updated.insert(edit.path.clone(),text.clone());
+            let text = out
+                .writes
+                .entry(edit.path.clone())
+                .or_insert_with(|| files[&edit.path].clone());
+            replace(text, &edit)?;
+            updated.insert(edit.path.clone(), text.clone());
             out.edits.push(edit);
         }
     }
-    for (node,parent) in &inherited {
-        let m=ProjectModule::load(&node.0,&updated,&mut remaining)?;
-        let from=decision(&m,&parent.1)?;
-        let to=decision(&m,&node.1)?;
-        preserve::prove(&from,&to,"same").map_err(|e|e.message)?;
-        out.proofs+=1;
+    for (node, parent) in &inherited {
+        let m = ProjectModule::load(&node.0, &updated, &mut remaining)?;
+        let from = decision(&m, &parent.1)?;
+        let to = decision(&m, &node.1)?;
+        preserve::prove(&from, &to, "same").map_err(|e| e.message)?;
+        out.proofs += 1;
     }
     // Reparse the complete batch. Check the surrounding AST even if several
     // edited functions share the same source or import one another.
@@ -455,7 +496,9 @@ pub fn plan(
     }
     if strict {
         for node in callers(files, &changed, &mut remaining)? {
-            if changed.contains(&node) {continue;}
+            if changed.contains(&node) {
+                continue;
+            }
             let label = format!("{}:{}", node.0, node.1);
             proofs.entry(node).or_insert((label, "same".into()));
         }
@@ -468,12 +511,14 @@ pub fn plan(
         let new = check(&updated, &mut remaining).map_err(|e| format!("{e} {label}"))?;
         if old.return_type == Some(TypeAnn::Bool) && !spec.contains('|') {
             preserve::prove(&old, &new, &spec).map_err(|e| {
-                let mut note=format!("{} {label}",e.message);
+                let mut note = format!("{} {label}", e.message);
                 for edit in &out.edits {
-                    if let Ok(id)=ProjectModule::load(&file,files,&mut remaining).and_then(|m|goal::id_of(&m,&(file.clone(),name.clone()))) {
-                        if id!=edit.id {
-                            if let Ok(path)=origin(files,&id,&edit.id){
-                                note.push_str(&format!(" via={}",path.join("->")));
+                    if let Ok(id) = ProjectModule::load(&file, files, &mut remaining)
+                        .and_then(|m| goal::id_of(&m, &(file.clone(), name.clone())))
+                    {
+                        if id != edit.id {
+                            if let Ok(path) = origin(files, &id, &edit.id) {
+                                note.push_str(&format!(" via={}", path.join("->")));
                                 break;
                             }
                         }
@@ -500,22 +545,24 @@ pub fn plan(
 }
 
 pub use regions::Table;
-pub fn snapshot(files:&Sources,id:&str)->Result<Table,String>{
-    let (path,name)=resolve_id(files,id)?;
-    let m=ProjectModule::load(&path,files,&mut (128<<20))?;
-    regions::table(&decision(&m,&name)?)
+pub fn snapshot(files: &Sources, id: &str) -> Result<Table, String> {
+    let (path, name) = resolve_id(files, id)?;
+    let m = ProjectModule::load(&path, files, &mut (128 << 20))?;
+    regions::table(&decision(&m, &name)?)
 }
 
-pub fn tests(files:&Sources,plan:&Plan)->Result<Vec<serde_json::Value>,String>{
-    let mut candidate=files.clone();
+pub fn tests(files: &Sources, plan: &Plan) -> Result<Vec<serde_json::Value>, String> {
+    let mut candidate = files.clone();
     candidate.extend(plan.writes.clone());
-    let mut rows=Vec::new();
+    let mut rows = Vec::new();
     for edit in &plan.edits {
-        let a=snapshot(files,&edit.id)?;
-        let b=snapshot(&candidate,&edit.id)?;
-        for mut row in a.compare(&b,true)? {
-            if rows.len()>=4096 {return Err(LIMIT.into());}
-            row["id"]=serde_json::json!(edit.id);
+        let a = snapshot(files, &edit.id)?;
+        let b = snapshot(&candidate, &edit.id)?;
+        for mut row in a.compare(&b, true)? {
+            if rows.len() >= 4096 {
+                return Err(LIMIT.into());
+            }
+            row["id"] = serde_json::json!(edit.id);
             rows.push(row);
         }
     }

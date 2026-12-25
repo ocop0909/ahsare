@@ -3,6 +3,8 @@
 pub(crate) mod agent;
 pub(crate) mod cases;
 pub(crate) mod change;
+pub(crate) mod workflow;
+pub(crate) mod migrate;
 use crate::commands::{write_report_atomically, CliError, Result};
 use crate::{look, way_back};
 use ahsare_lang::context::{resolve_id, review, valid_id, ProjectModule, Reverse};
