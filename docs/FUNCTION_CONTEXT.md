@@ -33,6 +33,10 @@ ahsare undo
 - The selector names a comparison with a variable on the left and a plain decimal integer on the right. Allowed operators are `<`, `<=`, `>`, `>=`. Use a nonnegative replacement in signed 64-bit range. No match or multiple matches stop the operation. For bounded work the compiler tries at most eight candidate positions on the source line.
 - A candidate must pass the static checker and produce exactly the expected parsed program after changing one literal. For a general body, `return=unknown` makes the limit explicit. The integer interval `int-diff=[300,499]` describes where that comparison changes truth value. Whether the function reaches it depends on its other conditions. Contracts, examples and callers can still fail at runtime. Run the relevant tests before accepting the change.
 
+## Check an intended change
+
+Use [`--preserve`](PRESERVE.md) before `--apply` to require an exact return change or unchanged behavior. For example, `--preserve 'premium=true,amount=300..499=>true'` also rejects missing changes inside the interval. Keep the flag on every write that needs the check.
+
 ## MCP
 
 For a project rule marked `# @id F82`, call `ahsare_context` with `{"id":"F82"}` to read its checked context or `{"id":"F82","impact":true}` for transitive callers. The ID form reads eligible local modules under the MCP root. It never writes a baseline. Each file is limited to 64 KiB, the total to 8 MiB, and the walk to 100,000 entries. Impact analysis counts repeated imports towards a 64 MiB analysis budget. Check `unchecked` for incomplete coverage.

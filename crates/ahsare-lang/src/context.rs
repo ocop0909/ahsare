@@ -375,11 +375,11 @@ fn change(
             preserve::prove(old_fn, &expected.functions[at], spec)?
         } else {
             match &decision {
-            Some(rule) => {
-                let rises = (new < old) == matches!(op, BinOp::Ge | BinOp::Gt);
-                rule.difference(lo, hi, rises)
-            }
-            None => format!("int-diff=[{lo},{hi}] return=unknown"),
+                Some(rule) => {
+                    let rises = (new < old) == matches!(op, BinOp::Ge | BinOp::Gt);
+                    rule.difference(lo, hi, rises)
+                }
+                None => format!("int-diff=[{lo},{hi}] return=unknown"),
             }
         };
         let report = format!("{revision} {name} {key} -> {new} L{line} ast=1 checked {impact}");

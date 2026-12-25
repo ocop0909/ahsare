@@ -148,3 +148,5 @@ At handoff, `ahsare memory save` sets a baseline. Next session, `ahsare memory` 
 For a unique project function use `ahsare context @free` and `ahsare delta @free 'premium&amount>=500' 300`. On `E_AMBIGUOUS`, check `ahsare memory find free` and specify the file.
 
 For a standalone .ahs function, start with `ahsare context FILE FN 512` (bytes). Keep its first word REV. If the returned rule matches the requested guard, use the whole rule in `ahsare delta FILE FN 'premium&amount>=500' 300 --apply REV`. Omit `--apply REV` to preview. Stop on a guard mismatch. On `return=unknown`, inspect the body and test callers. `ahsare undo` restores the file.
+
+When the requested result is exact, use `ahsare delta @id:F82 'amount>=500' 300 --preserve 'premium=true,amount=300..499=>true' --apply REV`. This requires exactly those inputs to change to true. Use `--preserve same` for no return changes. Keep the flag when applying. Stop on E_PRESERVE or E_UNPROVEN and review the requirement or code.

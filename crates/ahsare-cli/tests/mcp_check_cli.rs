@@ -201,3 +201,34 @@ fn mcp_ids_match_cli_and_scope_transitive_calls_to_the_root() {
     assert_eq!(dup[0]["result"]["content"][0]["text"], "E_AMBIGUOUS");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn preserve_previews_match_cli_and_never_ignore_the_policy() {
+    let dir = project("preserve");
+    let source = "# @id F82\nfn free(premium: Bool, amount: Int) -> Bool:\n    return premium and amount >= 500\n";
+    std::fs::write(dir.join("shop.ahs"), source).unwrap();
+    let request = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ahsare_context","arguments":args}});
+    let spec = "premium=true,amount=300..499=>true";
+    let answers = mcp(&dir, &[
+        request(json!({"id":"F82","test":"amount>=500","new":300,"preserve":spec})),
+        request(json!({"path":"shop.ahs","function":"free","test":"amount>=500","new":300,"preserve":spec})),
+        request(json!({"id":"F82","test":"amount>=500","new":300,"preserve":"same"})),
+        request(json!({"id":"F82","preserve":spec})),
+        request(json!({"id":"F82","test":"amount>=500","new":300,"preserve":false})),
+        request(json!({"id":"F82","test":"amount>=500","new":300,"preserve":spec,"bytes":8})),
+    ]);
+    let local = ahsare(&dir, &["delta", "shop.ahs", "free", "amount>=500", "300", "--preserve", spec]);
+    assert!(local.status.success());
+    let reply = String::from_utf8(local.stdout).unwrap();
+    assert!(reply.contains("preserve=proved"));
+    assert_eq!(answers.len(), 6);
+    for answer in &answers[..2] {
+        assert_eq!(answer["result"]["content"][0]["text"], reply.trim());
+    }
+    for answer in &answers[2..] {
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+    }
+    assert!(answers[2]["result"]["content"][0]["text"].as_str().unwrap().contains("E_PRESERVE"));
+    assert_eq!(std::fs::read_to_string(dir.join("shop.ahs")).unwrap(), source);
+    std::fs::remove_dir_all(dir).unwrap();
+}

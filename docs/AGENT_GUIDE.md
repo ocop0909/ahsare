@@ -286,6 +286,8 @@ All engines print the same output and stop at the same limits with the same mess
 
 Check the JSON-RPC `error` first, then `result.isError` (the call itself failed), then the report's `ok`. A report with errors is a successful call. The capabilities and program check tools also return their JSON as `structuredContent`, so you never need to parse the text.
 
+When changing an Ahsare threshold, [state the intended change](PRESERVE.md) with `--preserve` on both preview and apply. A counterexample or an unsupported proof stops the write.
+
 ## 6. A first task
 
 Task 26 of the token benchmark (`bench/tokens/tasks/26-safe-divide`) asks for `10/2`, `5/0` and `9/3`, printing an error for the division by zero and carrying on:

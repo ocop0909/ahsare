@@ -385,3 +385,100 @@ fn plain_import_cycles_and_turkish_declarations() {
     p.put("a/lib.ahs", "al \"main\"\n# @id TR1\nişlev fiyat(n: Int) -> Int:\n    return n + 6\n");
     assert_eq!(p.diff()["files"][0]["changed"], serde_json::json!(["fiyat"]));
 }
+
+#[test]
+fn preserve_blocks_bad_edits_and_rechecks_at_apply_before_recording_undo() {
+    let p = Project::new("preserve");
+    let source = "# @id F82\nfn free(premium: Bool, amount: Int) -> Bool:\n    return premium and amount >= 500\n";
+    p.put("a/shop.ahs", source);
+    let summary = p.ok(&["context", "@id:F82"]);
+    let rev = summary.split_whitespace().next().unwrap();
+    let request = ["delta", "@id:F82", "amount>=500", "300", "--preserve"];
+    let policy = "premium=true,amount=300..499=>true";
+    let mut args = request.to_vec();
+    args.push(policy);
+    let preview = p.ok(&args);
+    assert!(preview.contains("preserve=proved scope=return cells=6"));
+    let path = p.0.join("a/shop.ahs");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    for (spec, error) in [
+        ("premium=true,amount=300..498=>true", "amount=499 expected=same got=false->true"),
+        ("premium=true,amount=300..500=>true", "amount=500 expected=false->true got=true->true"),
+        ("same", "E_PRESERVE"),
+        ("premium=true,missing=300..499=>true", "E_POLICY"),
+    ] {
+        let mut bad = request.to_vec();
+        bad.extend([spec, "--apply", rev]);
+        let out = p.run("a", &bad);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(error), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
+    assert!(!p.0.join("undo").exists());
+    args.extend(["--apply", rev]);
+    assert!(p.ok(&args).contains("preserve=proved"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source.replace("500", "300"));
+    p.ok(&["undo"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    p.put("a/shop.ahs", &format!("{source}\n"));
+    let stale = p.run("a", &args);
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("E_STALE"));
+}
+
+#[test]
+fn preserve_for_nested_decision_matches_interpreter_and_rejects_an_exception() {
+    let p = Project::new("preserve-check");
+    let policy = "premium=true,blocked=false,amount=300..499=>true";
+    let mut source = String::from(
+        "fn free(premium: Bool, blocked: Bool, amount: Int) -> Bool:\n    return premium and not blocked and amount >= 500\nfn main():\n",
+    );
+    let mut cases = Vec::new();
+    for premium in [false, true] {
+        for blocked in [false, true] {
+            for amount in [0, 299, 300, 301, 401, 499, 500, 501] {
+                cases.push((premium, blocked, amount));
+                source.push_str(&format!("    print(free({premium}, {blocked}, {amount}))\n"));
+            }
+        }
+    }
+    p.put("a/shop.ahs", &source);
+    let check = |threshold: i32| {
+        let actual = p.ok(&["run", "--interp", "--no-return-value", "shop.ahs"]);
+        let expected = cases.iter().map(|&(premium, blocked, amount)| {
+            (premium && !blocked && amount >= threshold).to_string()
+        }).collect::<Vec<_>>();
+        assert_eq!(actual.to_lowercase().split_whitespace().collect::<Vec<_>>(), expected);
+    };
+    check(500);
+    let summary = p.ok(&["context", "shop.ahs", "free"]);
+    let rev = summary.split_whitespace().next().unwrap();
+    let mut args = ["delta", "shop.ahs", "free", "amount>=500", "300", "--preserve", policy, "--apply", rev];
+    assert!(p.ok(&args).contains("preserve=proved"));
+    check(300);
+    p.ok(&["undo"]);
+    check(500);
+    let exception = source.replace("amount >= 500", "amount >= 500 and amount != 401");
+    p.put("a/shop.ahs", &exception);
+    let summary = p.ok(&["context", "shop.ahs", "free"]);
+    args[8] = summary.split_whitespace().next().unwrap();
+    let out = p.run("a", &args);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("amount=401"), "{out:?}");
+    assert_eq!(std::fs::read_to_string(p.0.join("a/shop.ahs")).unwrap(), exception);
+}
+
+#[test]
+fn preserve_refuses_to_guess_about_effects_and_accepts_an_inert_threshold() {
+    let p = Project::new("preserve-inert");
+    let source = "fn f(n: Int) -> Bool:\n    print(n)\n    return n >= 500 and n < 100\n";
+    p.put("a/shop.ahs", source);
+    let summary = p.ok(&["context", "@f"]);
+    let rev = summary.split_whitespace().next().unwrap();
+    let out = p.run("a", &["delta", "@f", "n>=500", "300", "--preserve", "same", "--apply", rev]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_UNPROVEN"));
+    assert_eq!(std::fs::read_to_string(p.0.join("a/shop.ahs")).unwrap(), source);
+    p.put("a/shop.ahs", &source.replace("    print(n)\n", ""));
+    let change = p.ok(&["delta", "@f", "n>=500", "300", "--preserve", "same"]);
+    assert!(change.contains("preserve=proved scope=return"));
+}

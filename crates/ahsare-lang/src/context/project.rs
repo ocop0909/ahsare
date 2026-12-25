@@ -210,10 +210,18 @@ impl<'a> ProjectModule<'a> {
     ) -> Result<Delta, String> {
         self.own(name)?;
         let path = self.bundle.entry();
-        change(&self.files[path], name, key, new, self.revision(), policy, |text| {
-            let b = bundle(path, text, self.files, &mut (256 << 20))?;
-            checked(&b.source)
-        })
+        change(
+            &self.files[path],
+            name,
+            key,
+            new,
+            self.revision(),
+            policy,
+            |text| {
+                let b = bundle(path, text, self.files, &mut (256 << 20))?;
+                checked(&b.source)
+            },
+        )
     }
 
     pub fn graph(mut self) -> CallGraph {

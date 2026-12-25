@@ -33,4 +33,6 @@ Each task must have both arms for every repeat. The older names `skill` and `ctx
 
 Run `python3 bench/edit/identity.py /path/to/ahsare` from the repository root with Python’s `tiktoken` to check a 1,000-file [project handoff](../../docs/PROJECT_MEMORY.md). This script counts individual tool replies and makes no model calls.
 
+Run `python3 bench/edit/preserve.py /path/to/ahsare` from the repository root with `tiktoken` to count [return policy](../../docs/PRESERVE.md) requests and responses including rejections.
+
 [Results and limitations](../../docs/AGENT_EDITING.md) · [Standalone Ahsare function measurements](../../docs/FUNCTION_CONTEXT.md)
