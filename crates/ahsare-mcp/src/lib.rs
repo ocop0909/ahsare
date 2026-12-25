@@ -345,6 +345,41 @@ fn handle_initialize(id: Value) -> String {
     jsonrpc_ok(id, result)
 }
 
+fn context_properties() -> Value {
+    let mut fields = json!({
+        "path": {"type":"string","description":"Relative .ahs path under AHSARE_MCP_ROOT"},
+        "function": {"type":"string"},
+        "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
+        "impact": {"type":"boolean","description":"Trace project callers by id"},
+        "compare": {"type":"string","description":"Second ID for a full return comparison with id"},
+        "from": {"type":"string","description":"Source ID for an equivalent fill preview"},
+        "never": {"enum":["check","list","gaps","suggest","redundant","examples","probe","require","table"],"description":"Inspect project exclusions. For probe, provide id and point."},
+        "point": {"type":"string","description":"All inputs for never probe, e.g. total=299"},
+        "range": {"type":"boolean","description":"With choices, infer one integer interval or its complement"},
+        "fill": {"type":"boolean","description":"With id and choices=list, preview a unique checked completion"},
+        "choices": {"enum":["list","schema"],"description":"Checked Boolean return expressions or a JSON Schema enum"},
+        "source": {"type":"string","description":"Standalone draft with one return ? for choices"},
+        "infer": {"type":"boolean","description":"With choices, infer a Boolean rule from examples. Ambiguity produces an ask input."},
+        "table": {"type":"string","maxLength":65536,"description":"Compact examples, e.g. total;299=>false;300=>true"},
+        "cases": {"type":"array","maxItems":32,"items":{"type":"string"},"description":"Required examples, e.g. total=300=>true"},
+        "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
+        "callers": {"type":"array","minItems":1,"maxItems":8,
+            "items":{"type":"object","properties":{"id":{"type":"string"},"preserve":{"type":"string"}},
+            "required":["id","preserve"],"additionalProperties":false},
+            "description":"Prove return policies for named callers of a project ID"},
+        "preserve": {"type":"string","description":"Require an exact return change, e.g. premium=true,amount=300..499=>true, or same"},
+        "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
+        "new": {"type":"integer","minimum":0}
+    });
+    let changes = json!({
+        "change": {"type":"string","maxLength":16384,"description":"Preview change @id:ID REGION=>BOOL and optional prove, before, after lines. No private cases."},
+        "strict": {"type":"boolean","description":"Require unchanged unlisted direct and transitive callers"},
+        "diff": {"type":"boolean","description":"Include edited return lines in the preview"}
+    });
+    fields.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+    fields
+}
+
 fn handle_tools_list(id: Value) -> String {
     let result = json!({
         "tools": [
@@ -372,34 +407,7 @@ fn handle_tools_list(id: Value) -> String {
                 "description": "Read a checked function by path and function or by project id. With id, set impact=true to trace callers. Set test and new for a threshold preview. Use choices with id or source for a draft return ? and optional cases. No writes or execution.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "path": {"type":"string","description":"Relative .ahs path under AHSARE_MCP_ROOT"},
-                        "function": {"type":"string"},
-                        "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
-                        "impact": {"type":"boolean","description":"Trace project callers by id"},
-                        "change": {"type":"string","maxLength":16384,"description":"Preview change @id:ID REGION=>BOOL and optional prove, before, after lines. No private cases."},
-                        "strict": {"type":"boolean","description":"Require unchanged unlisted direct and transitive callers"},
-                        "diff": {"type":"boolean","description":"Include edited return lines in the preview"},
-                        "compare": {"type":"string","description":"Second ID for a full return comparison with id"},
-                        "from": {"type":"string","description":"Source ID for an equivalent fill preview"},
-                        "never": {"enum":["check","list","gaps","suggest","redundant","examples","probe","require","table"],"description":"Inspect project exclusions. For probe, provide id and point."},
-                        "point": {"type":"string","description":"All inputs for never probe, e.g. total=299"},
-                        "range": {"type":"boolean","description":"With choices, infer one integer interval or its complement"},
-                        "fill": {"type":"boolean","description":"With id and choices=list, preview a unique checked completion"},
-                        "choices": {"enum":["list","schema"],"description":"Checked Boolean return expressions or a JSON Schema enum"},
-                        "source": {"type":"string","description":"Standalone draft with one return ? for choices"},
-                        "infer": {"type":"boolean","description":"With choices, infer a Boolean rule from examples. Ambiguity produces an ask input."},
-                        "table": {"type":"string","maxLength":65536,"description":"Compact examples, e.g. total;299=>false;300=>true"},
-                        "cases": {"type":"array","maxItems":32,"items":{"type":"string"},"description":"Required examples, e.g. total=300=>true"},
-                        "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
-                        "callers": {"type":"array","minItems":1,"maxItems":8,
-                            "items":{"type":"object","properties":{"id":{"type":"string"},"preserve":{"type":"string"}},
-                            "required":["id","preserve"],"additionalProperties":false},
-                            "description":"Prove return policies for named callers of a project ID"},
-                        "preserve": {"type":"string","description":"Require an exact return change, e.g. premium=true,amount=300..499=>true, or same"},
-                        "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
-                        "new": {"type":"integer","minimum":0}
-                    },
+                    "properties": context_properties(),
                     "oneOf":[{"required":["change"]},{"required":["path","function"]},{"required":["id"]},{"required":["source","choices"]},{"required":["never"],"not":{"required":["id"]}}],
                     "additionalProperties":false
                 }
