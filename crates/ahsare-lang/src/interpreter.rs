@@ -1766,7 +1766,7 @@ impl AhsareInterpreter {
             }
             window = seconds;
         }
-        // Pairs whole (docs/DESIGN_V131.md): each a pair of plain values, copied, so a pair
+        // Pairs whole (docs/DESIGN_V133.md): each a pair of plain values, copied, so a pair
         // the body changes in place later still shows what its value was worked out from.
         let flat = |v: &Value| {
             matches!(
@@ -2136,7 +2136,7 @@ pub(crate) fn par_ok(args: &[Value]) -> Value {
             _ => false,
         }
     }
-    // A pair (DESIGN_V131) is the same when both its parts are.
+    // A pair (DESIGN_V133) is the same when both its parts are.
     let same = |a: &Value, b: &Value| match (a, b) {
         (Value::List(x), Value::List(y)) => {
             x.len() == 2

@@ -1956,7 +1956,7 @@ fn loop_fit(
     }
     // The call reads the key and the value (`f(k, v)`) of a list of pairs: the element is
     // the pair itself, and the element function sets `k` and `v` from it as the loop does
-    // (docs/DESIGN_V131.md). Elements must then be pairs of plain values.
+    // (docs/DESIGN_V133.md). Elements must then be pairs of plain values.
     if alias.is_some() || lead != 2 {
         return None;
     }
