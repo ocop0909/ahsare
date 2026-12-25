@@ -1288,6 +1288,7 @@ fn rewrite_loops(
             in_place,
             values,
             derived,
+            over,
         }) = loop_fit(var, iter, inner, effects, true, true)
         else {
             k += 1;
@@ -1303,6 +1304,8 @@ fn rewrite_loops(
             // A map walked by its keys (Ahsare's `for k, v in m`): the values in the map's
             // order (docs/DESIGN_V143.md).
             Some(ValuesFrom::Map) => 4,
+            // The places of a sequence: its values, checked, whatever the body does.
+            None if over.is_some() => 1,
             None if in_place && !fresh_list(iter) => 1,
             None => 0,
         };
@@ -1448,7 +1451,9 @@ fn rewrite_loops(
                         value: Expr::Call {
                             name: PAR_PRE.to_string(),
                             args: vec![
-                                v(&it),
+                                // Python's `enumerate`: the sequence whose places the loop
+                                // walks, from the pass's place.
+                                over.as_deref().map_or_else(|| v(&it), v),
                                 Expr::StrLit(item_name, line),
                                 Expr::StrLit(cond_name, line),
                                 Expr::ListLit(captured.iter().map(|c| v(c)).collect(), line),
@@ -1733,6 +1738,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         reads,
         calls: loops.calls,
         values: loops.values,
+        over: loops.over,
     }
 }
 
@@ -1751,6 +1757,8 @@ pub(crate) struct AotRewrite {
     pub(crate) calls: HashMap<String, Expr>,
     /// The `__par_loop_N` whose element is a value of the pairs the loop walks.
     pub(crate) values: HashMap<String, ValuesFrom>,
+    /// The `__par_loop_N` of a loop over the places of a sequence, and its name.
+    pub(crate) over: HashMap<String, String>,
 }
 
 /// The loops `aot_rewrite` took and the functions it made for them.
@@ -1760,6 +1768,7 @@ struct AotLoops {
     reads: HashMap<String, Vec<String>>,
     calls: HashMap<String, Expr>,
     values: HashMap<String, ValuesFrom>,
+    over: HashMap<String, String>,
     count: usize,
 }
 
@@ -1824,6 +1833,9 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 if let Some(from) = fit.values {
                     loops.values.insert(name.clone(), from);
                 }
+                if let Some(seq) = &fit.over {
+                    loops.over.insert(name.clone(), seq.clone());
+                }
                 loops.made.push(element_function(
                     name.clone(),
                     std::slice::from_ref(&fit.elem),
@@ -1868,6 +1880,9 @@ struct LoopFit {
     in_place: bool,
     /// The element is a value of the pairs the loop walks, at the item's place.
     values: Option<ValuesFrom>,
+    /// The sequence whose places the loop walks (Python's `enumerate`), read at the pass's
+    /// place for the element.
+    over: Option<String>,
     /// Names the loop sets from the element before the call (a pair's key and value), as
     /// their expressions, for the functions made for the call and its condition.
     derived: Vec<(String, Expr)>,
@@ -1905,6 +1920,64 @@ fn loop_fit(
     let elem = alias.clone().unwrap_or_else(|| var.to_string());
     if let Some(fit) = fit_with(&elem, alias.is_some(), rest, inner, &[], &[], iter, effects, guarded, checked) {
         return Some(fit);
+    }
+    // Python's `for i, x in enumerate(xs):`, which the front end writes as a loop over the
+    // places of the sequence `S`: `for k in 0..len(S): i = k (+ start); x = S[k]`. The
+    // element is `x`, read from `S` at the pass's place; `k` and `i` change on every pass
+    // (docs/DESIGN_V150.md).
+    // `name = value`, whether it declares the name or sets one the script has.
+    fn set(st: &Stmt) -> Option<(&String, &Expr)> {
+        match st {
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => Some((name, value)),
+            _ => None,
+        }
+    }
+    if let (
+        Expr::Range { start, end, .. },
+        Some((index, at)),
+        Some((x, Expr::Index { target, index: place, .. })),
+        Some(after),
+    ) = (iter, inner.first().and_then(set), inner.get(1).and_then(set), inner.get(2..))
+    {
+        let is_var = |e: &Expr| matches!(e, Expr::Var(n, _) if n == var);
+        let at_ok = is_var(at)
+            || matches!(at, Expr::Binary { op: crate::ast::BinOp::Add, left, .. } if is_var(left));
+        if let (Expr::IntLit(0, _), Expr::Call { name: len, args, .. }, Expr::Var(seq, _)) =
+            (&**start, &**end, &**target)
+        {
+            if len == "len"
+                && matches!(args.as_slice(), [Expr::Var(s, _)] if s == seq)
+                && is_var(place)
+                && at_ok
+                && seq.starts_with("__en_s")
+            {
+                let varying = [var.to_string(), index.clone()];
+                let mut fit =
+                    fit_with(x, true, after, inner, &varying, &[], iter, effects, guarded, checked)?;
+                fit.over = Some(seq.clone());
+                return Some(fit);
+            }
+        }
+    }
+    // `for i, x in enumerate(xs):`, which the front end writes as `for item in xs: i = C;
+    // C += 1; x = item` with a hidden counter `C`: the element is `x`, and the count and
+    // `i` change on every pass, so a call that reads them is not taken (docs/DESIGN_V150.md).
+    if let (
+        Some((index, Expr::Var(counter, _))),
+        Some(Stmt::CompoundAssign {
+            name: bumped,
+            op: crate::ast::CompoundOp::AddAssign,
+            value: Expr::IntLit(1, _),
+            ..
+        }),
+        Some((x, Expr::Var(item, _))),
+        Some(after),
+    ) = (inner.first().and_then(set), inner.get(1), inner.get(2).and_then(set), inner.get(3..))
+    {
+        if counter.starts_with("__enum_count_") && bumped == counter && item == var {
+            let varying = [index.clone(), counter.clone()];
+            return fit_with(x, true, after, inner, &varying, &[], iter, effects, guarded, checked);
+        }
     }
     // A built program's `for k, v in pairs:` with a call on `v` (docs/DESIGN_V128.md). The
     // front end writes it over a map as `for item in m: k = item; v = m[item]`, and over a
@@ -2231,5 +2304,6 @@ fn fit_with(
         in_place,
         values: None,
         derived: Vec::new(),
+        over: None,
     })
 }
