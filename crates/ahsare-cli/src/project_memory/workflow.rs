@@ -53,7 +53,7 @@ pub fn team(args: &[String]) -> Result<()> {
         ["list"] => {}
         [action, owner, targets @ ..]
             if !targets.is_empty()
-                && targets.len() <= 64
+                && super::limits::team_batch(targets.len())
                 && valid_id(owner)
                 && matches!(*action, "assign" | "release") =>
         {
@@ -70,7 +70,7 @@ pub fn team(args: &[String]) -> Result<()> {
                     records.insert(key.into(), (*owner).into());
                 }
             }
-            if records.len() > 256 {
+            if !super::limits::assignment_count(records.len()) {
                 return Err(err("E_LIMIT team"));
             }
             write_report_atomically(
@@ -142,7 +142,7 @@ pub fn behavior(args: &[String]) -> Result<()> {
             let _guard = lock()?;
             let table = live()?;
             let text = json!(table).to_string();
-            if text.len() > 8 << 20 {
+            if !super::limits::version_bytes(text.len()) {
                 return Err(err("E_LIMIT table"));
             }
             let path = version(target, label)?;
@@ -222,7 +222,7 @@ pub(super) fn native(args: &[String]) -> Result<()> {
     }
     if !matches!(*mode, "preview" | "grammar")
         || specs.is_empty()
-        || specs.len() > 32
+        || !super::limits::grammar_options(specs.len())
         || (*mode == "preview" && specs.len() != 1)
     {
         return Err(err("E_ARGS native"));
@@ -259,7 +259,7 @@ pub(super) fn native(args: &[String]) -> Result<()> {
 }
 /// Share a table only after comparing both partitions, including redundant cuts.
 fn pack(files: &Sources, targets: &[String]) -> Result<()> {
-    if targets.len() > 16 {
+    if !super::limits::packed_decisions(targets.len()) {
         return Err(err("E_LIMIT pack"));
     }
     let mut groups: Vec<(Vec<&str>, intent::Table)> = Vec::new();

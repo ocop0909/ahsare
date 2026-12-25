@@ -3,6 +3,7 @@
 pub(crate) mod agent;
 pub(crate) mod cases;
 pub(crate) mod change;
+mod limits;
 pub(crate) mod migrate;
 pub(crate) mod workflow;
 use crate::commands::{write_report_atomically, CliError, Result};

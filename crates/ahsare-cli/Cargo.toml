@@ -27,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
 same-file = "1"
+tiktoken-rs = "=0.9.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }

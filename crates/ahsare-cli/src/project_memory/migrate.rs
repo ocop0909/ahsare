@@ -40,7 +40,7 @@ impl<'de> Deserialize<'de> for Row {
             ) -> std::result::Result<Row, A::Error> {
                 let mut fields = Fields::new();
                 while let Some((name, v)) = map.next_entry::<String, Value>()? {
-                    if fields.len() >= 64 || !valid_id(&name) || fields.insert(name, v).is_some() {
+                    if !super::limits::migration_fields(fields.len() + 1) || !valid_id(&name) || fields.insert(name, v).is_some() {
                         return Err(serde::de::Error::custom("invalid or duplicate field"));
                     }
                 }
