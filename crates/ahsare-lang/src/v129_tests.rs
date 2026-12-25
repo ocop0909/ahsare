@@ -60,7 +60,7 @@ fn item_loops_work_on_the_value() {
     same_both_ways(
         &format!("{WORK}d = {{\"k\" + str(i): i * 7 for i in range(300)}}\nr = []\nfor k, v in d.items():\n    r.append(work(v))\nprint(len(r), sum(r))\nrows = [[i, i * 3] for i in range(250)]\nt = []\nfor a, b in rows:\n    t.append(work(b))\n    if a + 2 < len(rows):\n        rows[a + 2][1] = 5\nprint(sum(t))\n"),
         // Each `for k, v in` is written as a loop for a map and one for a list of pairs,
-        // and both are taken since the interpreter walks maps too (DESIGN_V141).
+        // and both are taken since the interpreter walks maps too (DESIGN_V143).
         (0, 4),
     );
 }

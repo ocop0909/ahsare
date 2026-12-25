@@ -1301,7 +1301,7 @@ fn rewrite_loops(
             Some(ValuesFrom::PairSecond) => 2,
             Some(ValuesFrom::Pair) => 3,
             // A map walked by its keys (Ahsare's `for k, v in m`): the values in the map's
-            // order (docs/DESIGN_V141.md).
+            // order (docs/DESIGN_V143.md).
             Some(ValuesFrom::Map) => 4,
             None if in_place && !fresh_list(iter) => 1,
             None => 0,
