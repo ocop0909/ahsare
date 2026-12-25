@@ -183,8 +183,10 @@ pub fn choices(args: &[String]) -> Result<()> {
             "--schema" if !schema => schema = true,
             "--infer" if !infer => infer = true,
             "--table" if table.is_none() => {
-                table = Some(context::case_table(args.next().ok_or_else(usage)?)
-                    .map_err(CliError::Diagnostic)?);
+                table = Some(
+                    context::case_table(args.next().ok_or_else(usage)?)
+                        .map_err(CliError::Diagnostic)?,
+                );
             }
             "--bytes" if limit.is_none() => {
                 let n = args
@@ -201,7 +203,11 @@ pub fn choices(args: &[String]) -> Result<()> {
         cases.extend(rows.iter().map(String::as_str));
     }
     let text = if let Some(id) = target.strip_prefix("@id:") {
-        let project = if infer { context::project_infer_rule } else { context::project_choices };
+        let project = if infer {
+            context::project_infer_rule
+        } else {
+            context::project_choices
+        };
         project(crate::project_memory::draft_sources()?, id, &cases, schema)
     } else {
         let input: Box<dyn Read> = if target == "-" {
@@ -217,7 +223,11 @@ pub fn choices(args: &[String]) -> Result<()> {
         if source.len() as u64 > MAX {
             return Err(CliError::Diagnostic("E_LIMIT draft".into()));
         }
-        let standalone = if infer { context::infer_rule } else { context::choices };
+        let standalone = if infer {
+            context::infer_rule
+        } else {
+            context::choices
+        };
         standalone(&source, &cases, schema)
     }
     .map_err(CliError::Diagnostic)?;

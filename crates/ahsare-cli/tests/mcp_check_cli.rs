@@ -332,21 +332,44 @@ fn inference_matches_cli_and_never_emits_an_ambiguous_enum() {
     std::fs::write(dir.join("shop.ahs"), src).unwrap();
     let request = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ahsare_context","arguments":args}});
     let table = "total;299=>false;301=>true";
-    let answers = mcp(&dir, &[
-        request(json!({"id":"S1","choices":"list","infer":true,"table":table})),
-        request(json!({"source":src,"choices":"schema","infer":true,"table":table,"cases":["total=300=>true"]})),
-        request(json!({"id":"S1","choices":"schema","infer":true,"table":table})),
-        request(json!({"id":"S1","infer":true})),
-        request(json!({"id":"S1","choices":"list","infer":"true"})),
-        request(json!({"id":"S1","choices":"list","table":true})),
-        request(json!({"id":"S1","choices":"list","infer":true,"table":table,"bytes":3})),
-    ]);
+    let answers = mcp(
+        &dir,
+        &[
+            request(json!({"id":"S1","choices":"list","infer":true,"table":table})),
+            request(
+                json!({"source":src,"choices":"schema","infer":true,"table":table,"cases":["total=300=>true"]}),
+            ),
+            request(json!({"id":"S1","choices":"schema","infer":true,"table":table})),
+            request(json!({"id":"S1","infer":true})),
+            request(json!({"id":"S1","choices":"list","infer":"true"})),
+            request(json!({"id":"S1","choices":"list","table":true})),
+            request(json!({"id":"S1","choices":"list","infer":true,"table":table,"bytes":3})),
+        ],
+    );
     assert_eq!(answers.len(), 7);
     assert_eq!(answers[0]["result"]["content"][0]["text"], "ask total=300");
-    let local = ahsare(&dir, &["choices","shop.ahs","--infer","--table",table,"--case","total=300=>true","--schema"]);
+    let local = ahsare(
+        &dir,
+        &[
+            "choices",
+            "shop.ahs",
+            "--infer",
+            "--table",
+            table,
+            "--case",
+            "total=300=>true",
+            "--schema",
+        ],
+    );
     assert!(local.status.success(), "{local:?}");
-    assert_eq!(answers[1]["result"]["content"][0]["text"], String::from_utf8(local.stdout).unwrap().trim());
-    assert_eq!(answers[2]["result"]["content"][0]["text"], "E_AMBIGUOUS ask total=300");
+    assert_eq!(
+        answers[1]["result"]["content"][0]["text"],
+        String::from_utf8(local.stdout).unwrap().trim()
+    );
+    assert_eq!(
+        answers[2]["result"]["content"][0]["text"],
+        "E_AMBIGUOUS ask total=300"
+    );
     for r in &answers[2..] {
         assert_eq!(r["result"]["isError"], true, "{r}");
     }

@@ -40,3 +40,5 @@ Run `python3 bench/edit/callers.py /path/to/ahsare` with `tiktoken` to reproduce
 [Results and limitations](../../docs/AGENT_EDITING.md) · [Standalone Ahsare function measurements](../../docs/FUNCTION_CONTEXT.md)
 
 Run `python3 bench/edit/choices.py /path/to/ahsare` with `tiktoken` to measure [Boolean draft choices](../../docs/CHOICES.md), including the distinguishing input, example filters, schema and rejected requests.
+
+Run `python3 bench/edit/infer.py /path/to/ahsare` with `tiktoken` to compare named examples and compact tables, count rejected requests, and check 50 [rule inference](../../docs/INFER.md) fixtures against independently constructed expected expressions.

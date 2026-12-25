@@ -779,13 +779,26 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         }
         let text = match (args.get("id"), args.get("source")) {
             (Some(id), None) => {
-                let project = if infer { context::project_infer_rule } else { context::project_choices };
-                project(context_sources(root)?, id.as_str().ok_or("E_ID")?, &cases, schema)?
+                let project = if infer {
+                    context::project_infer_rule
+                } else {
+                    context::project_choices
+                };
+                project(
+                    context_sources(root)?,
+                    id.as_str().ok_or("E_ID")?,
+                    &cases,
+                    schema,
+                )?
             }
             (None, Some(source)) => {
                 let source = source.as_str().ok_or("E_ARGS")?;
                 check_source_size(source)?;
-                let standalone = if infer { context::infer_rule } else { context::choices };
+                let standalone = if infer {
+                    context::infer_rule
+                } else {
+                    context::choices
+                };
                 standalone(source, &cases, schema)?
             }
             _ => return Err("E_ARGS".into()),
@@ -795,7 +808,10 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         }
         return Ok(text);
     }
-    if ["source","cases","table","infer"].iter().any(|key| args.get(*key).is_some()) {
+    if ["source", "cases", "table", "infer"]
+        .iter()
+        .any(|key| args.get(*key).is_some())
+    {
         return Err("E_ARGS".into());
     }
     let policy = args

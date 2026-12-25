@@ -44,11 +44,22 @@ pub fn project_choices(
 }
 
 /// Infer a rule at a marked hole in the current project.
-pub fn project_infer_rule(files: Sources, id: &str, cases: &[&str], schema: bool) -> Result<String, String> {
+pub fn project_infer_rule(
+    files: Sources,
+    id: &str,
+    cases: &[&str],
+    schema: bool,
+) -> Result<String, String> {
     project_draft(files, id, cases, schema, true)
 }
 
-fn project_draft(files: Sources, id: &str, cases: &[&str], schema: bool, infer: bool) -> Result<String, String> {
+fn project_draft(
+    files: Sources,
+    id: &str,
+    cases: &[&str],
+    schema: bool,
+    infer: bool,
+) -> Result<String, String> {
     let (path, line) = id_location(&files, id)?;
     let path = path.clone();
     solve(files, &path, Some(line), cases, schema, infer)
@@ -64,7 +75,10 @@ pub fn case_table(text: &str) -> Result<Vec<String>, String> {
     let mut parts = text.split(';');
     let header = parts.next().ok_or(BAD)?;
     let names: Vec<_> = header.split(',').collect();
-    if names.len() > 32 || names.iter().any(|name| name.is_empty() || name.contains('='))
+    if names.len() > 32
+        || names
+            .iter()
+            .any(|name| name.is_empty() || name.contains('='))
         || names.iter().collect::<BTreeSet<_>>().len() != names.len()
     {
         return Err(BAD.into());
@@ -79,8 +93,12 @@ pub fn case_table(text: &str) -> Result<Vec<String>, String> {
         if values.len() != names.len() || !matches!(result, "true" | "false") {
             return Err(BAD.into());
         }
-        let named = names.iter().zip(values).map(|(key,value)| format!("{key}={value}"))
-            .collect::<Vec<_>>().join(",");
+        let named = names
+            .iter()
+            .zip(values)
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(",");
         rows.push(format!("{named}=>{result}"));
     }
     if rows.is_empty() {
@@ -266,7 +284,12 @@ fn solve(
                         ask = Some(if infer {
                             format!("ask {args}")
                         } else {
-                            format!("ask {args} 1={} {}={}", w.expected, answers.len() + 1, !w.expected)
+                            format!(
+                                "ask {args} 1={} {}={}",
+                                w.expected,
+                                answers.len() + 1,
+                                !w.expected
+                            )
                         });
                     } else {
                         return Err(failure.message);
@@ -367,14 +390,21 @@ mod tests {
         // With one example the Boolean parameter itself is also plausible.
         let yes = "total=300,member=true=>true";
         let no = "member=true,total=299=>false";
-        assert_eq!(choices(src, &[yes, no], false).unwrap(), "active(total,member)");
+        assert_eq!(
+            choices(src, &[yes, no], false).unwrap(),
+            "active(total,member)"
+        );
         let conflict = "member=true,total=300=>false";
-        assert_eq!(choices(src, &[yes, conflict], false).unwrap_err(), "E_CASE conflicting answers");
+        assert_eq!(
+            choices(src, &[yes, conflict], false).unwrap_err(),
+            "E_CASE conflicting answers"
+        );
         assert_eq!(choices(src, &[yes; 33], false).unwrap_err(), LIMIT);
 
         let many = (0..65)
             .map(|i| format!("fn test{i}(n: Int) -> Bool:\n    return n >= {i}\n"))
-            .collect::<String>() + "fn ship(total: Int) -> Bool:\n    return ?\n";
+            .collect::<String>()
+            + "fn ship(total: Int) -> Bool:\n    return ?\n";
         assert_eq!(choices(&many, &[], true).unwrap_err(), LIMIT);
     }
 
@@ -382,8 +412,17 @@ mod tests {
     fn id_must_own_the_hole_and_equivalent_answers_need_no_question() {
         let src = "# @id OTHER\nfn first(n: Int) -> Bool:\n    return n > 299\nfn second(n: Int) -> Bool:\n    return n >= 300\n# @id SHIP\nfn ship(t: Int) -> Bool:\n    return ?\n";
         let files = Sources::from([("app.ahs".into(), src.into())]);
-        assert_eq!(project_choices(files.clone(), "OTHER", &[], false).unwrap_err(), HOLE);
-        assert_eq!(project_choices(files, "SHIP", &[], false).unwrap(), "first(t)\nsecond(t)");
-        assert_eq!(choices(&src.replace('\n', "\r\n"), &[], false).unwrap(), "first(t)\nsecond(t)");
+        assert_eq!(
+            project_choices(files.clone(), "OTHER", &[], false).unwrap_err(),
+            HOLE
+        );
+        assert_eq!(
+            project_choices(files, "SHIP", &[], false).unwrap(),
+            "first(t)\nsecond(t)"
+        );
+        assert_eq!(
+            choices(&src.replace('\n', "\r\n"), &[], false).unwrap(),
+            "first(t)\nsecond(t)"
+        );
     }
 }

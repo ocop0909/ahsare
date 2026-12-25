@@ -56,6 +56,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
 - Leave a [project baseline](docs/PROJECT_MEMORY.md) with `ahsare memory save`. In the next session, `ahsare memory` shows changes and Ahsare callers across local imports. Mark a function with `# @id F82` and use `ahsare memory impact @id:F82` even after a rename.
+- [Infer a new Boolean rule](docs/INFER.md) from examples with `ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'`. A remaining ambiguity yields a question.
 - Leave a single `return ?` in a Boolean draft. [Ask for checked expressions](docs/CHOICES.md) with `ahsare choices @id:SHIP`. Supply examples or request a JSON Schema enum.
 - [Check selected callers](docs/CALLER_CHECKS.md) with `--caller @id:REG same`. Add `--remember` to a rejected ID preview to save a counterexample. Replay it in a later session with `ahsare memory test`.
 - Require an [exact return change](docs/PRESERVE.md) with `delta --preserve`. On supported Boolean rules it checks every input region and shows a counterexample when the proposed change violates the request.

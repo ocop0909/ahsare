@@ -68,7 +68,10 @@ pub(super) fn candidates(f: &FnDecl, rows: &[Witness]) -> Result<BTreeSet<String
         match p.ty {
             Some(TypeAnn::Bool) => {
                 for negated in [false, true] {
-                    flags.push(Flag { name: &p.name, negated });
+                    flags.push(Flag {
+                        name: &p.name,
+                        negated,
+                    });
                 }
             }
             Some(TypeAnn::Int64) => fields.push(p.name.as_str()),
@@ -93,7 +96,11 @@ pub(super) fn candidates(f: &FnDecl, rows: &[Witness]) -> Result<BTreeSet<String
             }
             for (op, forced) in [("and", false), ("or", true)] {
                 if rows.iter().all(|r| {
-                    let result = if a.value(r) == forced { forced } else { b.value(r) };
+                    let result = if a.value(r) == forced {
+                        forced
+                    } else {
+                        b.value(r)
+                    };
                     result == r.expected
                 }) {
                     out.insert(format!("{} {op} {}", a.text(), b.text()));
@@ -104,7 +111,9 @@ pub(super) fn candidates(f: &FnDecl, rows: &[Witness]) -> Result<BTreeSet<String
             }
         }
     }
-    let guards = flags.iter().flat_map(|&flag| [Some((flag, false)), Some((flag, true))]);
+    let guards = flags
+        .iter()
+        .flat_map(|&flag| [Some((flag, false)), Some((flag, true))]);
     for guard in std::iter::once(None).chain(guards) {
         let prefix = match guard {
             None => String::new(),
@@ -154,7 +163,10 @@ mod tests {
     fn exact_boundary_or_a_question_never_a_sampled_guess() {
         let cases = ["total=299=>false", "total=301=>true"];
         assert_eq!(infer_rule(ONE, &cases, false).unwrap(), "ask total=300");
-        assert_eq!(infer_rule(ONE, &cases, true).unwrap_err(), "E_AMBIGUOUS ask total=300");
+        assert_eq!(
+            infer_rule(ONE, &cases, true).unwrap_err(),
+            "E_AMBIGUOUS ask total=300"
+        );
         for (answer, k) in [("total=300=>true", 300), ("total=300=>false", 301)] {
             let rule = infer_rule(ONE, &[answer, cases[1], cases[0]], false).unwrap();
             assert_eq!(rule, format!("total >= {k}"));
@@ -169,24 +181,48 @@ mod tests {
         let a = "premium=true,total=299=>false";
         let b = "premium=true,total=300=>true";
         let c = "premium=false,total=300=>false";
-        assert!(infer_rule(src, &[a,b], false).unwrap().starts_with("ask premium=false,"));
-        assert_eq!(infer_rule(src, &[a,b,c], false).unwrap(), "premium and total >= 300");
+        assert!(infer_rule(src, &[a, b], false)
+            .unwrap()
+            .starts_with("ask premium=false,"));
+        assert_eq!(
+            infer_rule(src, &[a, b, c], false).unwrap(),
+            "premium and total >= 300"
+        );
         let flags = "fn allowed(valid: Bool, blocked: Bool) -> Bool:\n    return ?\n";
-        let rows = ["valid=false,blocked=false=>false","valid=true,blocked=false=>true","valid=true,blocked=true=>false"];
-        assert_eq!(infer_rule(flags, &rows, false).unwrap(), "valid and not blocked");
+        let rows = [
+            "valid=false,blocked=false=>false",
+            "valid=true,blocked=false=>true",
+            "valid=true,blocked=true=>false",
+        ];
+        assert_eq!(
+            infer_rule(flags, &rows, false).unwrap(),
+            "valid and not blocked"
+        );
     }
 
     #[test]
     fn signed_bounds_and_inconsistent_examples() {
         for k in [i64::MIN + 1, -7, 0, i64::MAX] {
-            let yes = format!("total={}=>true", k-1);
+            let yes = format!("total={}=>true", k - 1);
             let no = format!("total={k}=>false");
-            assert_eq!(infer_rule(ONE, &[&yes,&no], false).unwrap(), format!("total < {k}"));
+            assert_eq!(
+                infer_rule(ONE, &[&yes, &no], false).unwrap(),
+                format!("total < {k}")
+            );
         }
-        let non_monotone = ["total=1=>true","total=2=>false","total=3=>true"];
-        assert_eq!(infer_rule(ONE, &non_monotone, false).unwrap_err(), "E_NO_RULE");
-        for bad in [&["total=0=>true"][..], &["total=0=>true", "total=0=>false"], &[]] {
-            assert!(infer_rule(ONE, bad, false).unwrap_err().starts_with("E_CASE"));
+        let non_monotone = ["total=1=>true", "total=2=>false", "total=3=>true"];
+        assert_eq!(
+            infer_rule(ONE, &non_monotone, false).unwrap_err(),
+            "E_NO_RULE"
+        );
+        for bad in [
+            &["total=0=>true"][..],
+            &["total=0=>true", "total=0=>false"],
+            &[],
+        ] {
+            assert!(infer_rule(ONE, bad, false)
+                .unwrap_err()
+                .starts_with("E_CASE"));
         }
     }
 }

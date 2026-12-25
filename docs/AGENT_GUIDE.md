@@ -286,6 +286,8 @@ All engines print the same output and stop at the same limits with the same mess
 
 Check the JSON-RPC `error` first, then `result.isError` (the call itself failed), then the report's `ok`. A report with errors is a successful call. The capabilities and program check tools also return their JSON as `structuredContent`, so you never need to parse the text.
 
+With examples and no helper, [infer a new rule](INFER.md) using `ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'`. Use `infer:true` with `choices` in MCP. Keep all examples on follow-up requests. An `ask` line needs a real decision. Check the completed program.
+
 Use [draft choices](CHOICES.md) with `ahsare choices @id:SHIP` or `ahsare_context` with `{"id":"SHIP","choices":"list"}` for one Boolean `return ?`. Resolve an `ask` line from known requirements before selecting. Add `--case 'total=300=>true'` to narrow the list and `--schema` for a string enum. Check the completed program.
 
 For a [caller policy](CALLER_CHECKS.md), preview with `--caller @id:REG same` and use the revision from that preview on apply. Use `memory test` to replay saved counterexamples.

@@ -2,6 +2,8 @@
 
 An agent knows which functions are in scope only after resolving imports. It may still need a business decision when two functions have identical signatures. `ahsare choices` checks a small set of possible return expressions and can show an input on which the answers disagree. It makes no writes and never runs the draft.
 
+To synthesize a fresh rule, use [inference from examples](INFER.md). Both modes accept `--table` or MCP `table` to avoid repeating input names.
+
 ## Decide a boundary
 
 Save these functions in `rules.ahs`.

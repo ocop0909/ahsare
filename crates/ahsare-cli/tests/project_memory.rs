@@ -739,8 +739,10 @@ fn infer_replays_named_and_compact_examples_without_editing_the_draft() {
     let result = p.ok(&command);
     assert_eq!(result, "premium and total >= 300\n");
     let schema = p.ok(&[&command[..], &["--schema"]].concat());
-    assert_eq!(serde_json::from_str::<Value>(&schema).unwrap(),
-        serde_json::json!({"type":"string","enum":["premium and total >= 300"]}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&schema).unwrap(),
+        serde_json::json!({"type":"string","enum":["premium and total >= 300"]})
+    );
     for (more, expected) in [
         (vec!["--schema"], "E_AMBIGUOUS"),
         (vec!["--case", "total=301,premium=true=>false"], "E_CASE"),
@@ -748,13 +750,51 @@ fn infer_replays_named_and_compact_examples_without_editing_the_draft() {
     ] {
         let out = p.run("a", &[&args[..], &more].concat());
         assert!(!out.status.success() && out.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&out.stderr).contains(expected), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
     }
-    for bad in ["total,total;1,2=>true","total;1,2=>false","total","total;1=>yes","total;1=>true;"] {
-        let out = p.run("a", &["choices","@id:SHIP","--infer","--table",bad]);
+    for bad in [
+        "total,total;1,2=>true",
+        "total;1,2=>false",
+        "total",
+        "total;1=>yes",
+        "total;1=>true;",
+    ] {
+        let out = p.run("a", &["choices", "@id:SHIP", "--infer", "--table", bad]);
         assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("E_CASE"));
     }
-    assert_eq!(std::fs::read_to_string(p.0.join("a/app.ahs")).unwrap(), draft);
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("a/app.ahs")).unwrap(),
+        draft
+    );
     p.put("a/app.ahs", &draft.replace('?', result.trim()));
-    assert!(p.ok(&["context","@id:SHIP"]).contains("ship("));
+    assert!(p.ok(&["context", "@id:SHIP"]).contains("ship("));
+}
+
+#[test]
+fn inferred_rules_execute_correctly_on_unseen_inputs() {
+    let p = Project::new("infer-run");
+    let draft = "fn ship(premium: Bool, total: Int) -> Bool:\n    return ?\n";
+    for (table, guard) in [
+        ("premium,total;true,299=>false;true,300=>true;false,300=>false", true),
+        ("premium,total;true,-4=>true;true,-3=>false;false,-3=>true", false),
+    ] {
+        p.put("a/shop.ahs", draft);
+        let expr = p.ok(&["choices", "shop.ahs", "--infer", "--table", table]);
+        let mut program = draft.replace('?', expr.trim());
+        program.push_str("fn main():\n");
+        let mut expected = Vec::new();
+        for flag in [true, false] {
+            for x in [-999, -4, -3, 0, 299, 300, 301, 1000] {
+                program.push_str(&format!("    print(ship({flag}, {x}))\n"));
+                let answer = if guard { flag && x >= 300 } else { !flag || x < -3 };
+                expected.push(answer.to_string());
+            }
+        }
+        p.put("a/shop.ahs", &program);
+        let actual = p.ok(&["run", "--interp", "--no-return-value", "shop.ahs"]);
+        assert_eq!(actual.to_lowercase().split_whitespace().collect::<Vec<_>>(), expected);
+    }
 }
