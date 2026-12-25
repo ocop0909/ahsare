@@ -599,7 +599,8 @@ fn operands(op: &Op) -> ([Option<Src>; 3], Option<u32>) {
         | Op::JmpCmpNotK { a, b, .. }
         | Op::LoopCmp { a, b, .. } => ([Some(a), Some(b), None], None),
         Op::JmpIf { a, .. } | Op::JmpIfNot { a, .. } => ([Some(a), None, None], None),
-        Op::ModK { a, .. } => ([Some(a), None, None], None),
+        Op::ModK { a, .. } | Op::DivK { a, .. } => ([Some(a), None, None], None),
+        Op::ModFix { a, b, .. } => ([Some(a), Some(b), None], None),
         Op::AddTo { src, .. } | Op::ArithTo { src, .. } | Op::AddToK { src, .. } => {
             ([Some(src), None, None], None)
         }
@@ -1373,9 +1374,14 @@ impl<'a> Cg<'a> {
                 read(hit, a);
                 read(hit, b);
             }
-            Op::ModK { dst, a, .. } => {
+            Op::ModK { dst, a, .. } | Op::DivK { dst, a, .. } => {
                 put(hit, dst as usize);
                 read(hit, a);
+            }
+            Op::ModFix { dst, a, b } => {
+                put(hit, dst as usize);
+                read(hit, a);
+                read(hit, b);
             }
             Op::Neg { dst, a } | Op::Not { dst, a } | Op::Truth { dst, a } => {
                 put(hit, dst as usize);
@@ -2763,6 +2769,40 @@ impl<'a> Cg<'a> {
                 let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
                 let up = self.b.ins().iadd_imm_s(r, k as i64);
                 let v = self.b.ins().select(neg, up, r);
+                self.take(st, a);
+                self.write(st, dst as usize, Ty::I, v);
+                true
+            }
+            Op::ModFix { dst, a, b } => {
+                let (Read::Val(Ty::I, vr), Read::Val(Ty::I, vb)) =
+                    (self.read(st, a, 0), self.read(st, b, 1))
+                else {
+                    return self.step(st, None);
+                };
+                self.prep_write(st, dst as usize, false);
+                // `b` added back where the remainder is not 0 and its sign is not `b`'s.
+                let x = self.b.ins().bxor(vr, vb);
+                let differ = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0);
+                let nonzero = self.b.ins().icmp_imm_s(IntCC::NotEqual, vr, 0);
+                let fix = self.b.ins().band(differ, nonzero);
+                let up = self.b.ins().iadd(vr, vb);
+                let v = self.b.ins().select(fix, up, vr);
+                self.take(st, a);
+                self.take(st, b);
+                self.write(st, dst as usize, Ty::I, v);
+                true
+            }
+            Op::DivK { dst, a, k } => {
+                let Read::Val(Ty::I, va) = self.read(st, a, 0) else {
+                    return self.step(st, None);
+                };
+                self.prep_write(st, dst as usize, false);
+                // The quotient rounded toward zero, less one where the remainder is below 0.
+                let q = self.b.ins().sdiv_imm_s(va, k as i64);
+                let r = self.b.ins().srem_imm_s(va, k as i64);
+                let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+                let down = self.b.ins().iadd_imm_s(q, -1);
+                let v = self.b.ins().select(neg, down, q);
                 self.take(st, a);
                 self.write(st, dst as usize, Ty::I, v);
                 true

@@ -6495,6 +6495,39 @@ AHS_FN AV ahs_f_sum(AV v) {
         return total;
     }
     l = ahs_need_list(v, "sum");
+    if (ahs_py_order) {
+        /* Python 3.12's sum: whole numbers exactly until the first Float, then Neumaier's
+           compensation (`python_float_sum` in stdlib.rs). */
+        int64_t whole = 0;
+        size_t at = 0;
+        int plain = 1;
+        for (; at < l->len; at++) {
+            AV x = l->items[at];
+            if (x.tag == AT_INT) {
+                if (__builtin_add_overflow(whole, x.u.i, &whole)) { plain = 0; break; }
+            } else if (x.tag == AT_BOOL) whole += x.u.b ? 1 : 0;
+            else break;
+        }
+        if (plain && at < l->len && l->items[at].tag == AT_FLOAT) {
+            double f = (double)whole, c = 0.0;
+            for (k = at; k < l->len; k++) {
+                AV x = l->items[k];
+                double y, t;
+                if (x.tag == AT_FLOAT) y = x.u.f;
+                else if (x.tag == AT_INT && (x.u.i <= (1LL << 53) && x.u.i >= -(1LL << 53))) y = (double)x.u.i;
+                else if (x.tag == AT_BOOL) y = x.u.b ? 1.0 : 0.0;
+                else { plain = 0; break; }
+                t = f + y;
+                if (fabs(f) >= fabs(y)) c += (f - t) + y;
+                else c += (y - t) + f;
+                f = t;
+            }
+            if (plain) {
+                if (c != 0.0 && isfinite(c)) f += c;
+                return ahs_float(f);
+            }
+        }
+    }
     for (k = 0; k < l->len; k++) {
         next = ahs_arith('+', total, l->items[k]);
         ahs_release(total);
@@ -8463,6 +8496,7 @@ AHS_FN AV ahs_f_abs(AV v) {
         return ahs_int(v.u.i < 0 ? -v.u.i : v.u.i);
     }
     if (v.tag == AT_FLOAT) return ahs_float(fabs(v.u.f));
+    if (v.tag == AT_BOOL && ahs_py_order) return ahs_int(v.u.b ? 1 : 0);
     if (v.tag == AT_QTY) return ahs_qty(fabs(v.u.q->raw), v.u.q->dim, v.u.q->label);
     ahs_fail("`abs` expects numeric or quantity value, found %s", ahs_type_name(v));
 }
@@ -8479,6 +8513,14 @@ AHS_FN AV ahs_f_min_max1(AV v, int is_min) {
     if (ahs_py_order && v.tag == AT_MAP) {
         AV keys = ahs_iter(v), found = ahs_f_min_max1(keys, is_min);
         ahs_release(keys);
+        return found;
+    }
+    if (ahs_py_order && v.tag == AT_STR) {
+        /* Python's `min("hello")`: the characters. */
+        AV chars = ahs_iter(v), found;
+        if (!chars.u.l->len) ahs_fail("ValueError: %s() arg is an empty sequence", what);
+        found = ahs_f_min_max1(chars, is_min);
+        ahs_release(chars);
         return found;
     }
     if (v.tag != AT_LIST) ahs_fail("`%s` with one argument expects a List, found %s", what, ahs_type_name(v));
@@ -11810,7 +11852,7 @@ static void ahs_par_thread_done(void) {
 }
 
 #if AHS_PAR_OK
-/* Worker threads kept between jobs (docs/DESIGN_V152.md): a job wakes the threads already
+/* Worker threads kept between jobs (docs/DESIGN_V155.md): a job wakes the threads already
    there instead of starting new ones, which costs a program that spreads many small jobs
    (a row of a table at a time) far less. Each job still finds a worker as a new thread did:
    no try frame, no roots, nothing raised, and what it made for itself is given back at the

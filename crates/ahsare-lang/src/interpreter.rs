@@ -1255,6 +1255,7 @@ fn eval_abs(val: Value) -> Result<Value, LangError> {
             Ok(crate::bigint::Big::from_i64(n).abs().into_value())
         }
         Value::Big(b) => Ok(b.abs().into_value()),
+        Value::Bool(b) if crate::dict::python_rules_running() => Ok(Value::Int(i64::from(b))),
         Value::Int(n) => n
             .checked_abs()
             .map(Value::Int)

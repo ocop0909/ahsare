@@ -1890,6 +1890,16 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::Colon) {
             let p = self.expect_ident("parameter")?;
+            // `lambda x, i=i: ..`: a default, worked out where the lambda is written.
+            if matches!(self.peek_kind(), TokenKind::Eq) {
+                self.advance();
+                let value = self.parse_expr()?;
+                params.push(crate::habit_calls::named(p, value, line));
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                }
+                continue;
+            }
             params.push(Expr::Var(p, line));
             if matches!(self.peek_kind(), TokenKind::Comma) {
                 self.advance();
@@ -5757,7 +5767,10 @@ impl<'a> Parser<'a> {
                 if name == "lambda"
                     && (matches!(self.peek_kind(), TokenKind::Colon)
                         || (matches!(self.peek_kind(), TokenKind::Ident(_))
-                            && matches!(self.peek_n(1), TokenKind::Colon | TokenKind::Comma))) =>
+                            && matches!(
+                                self.peek_n(1),
+                                TokenKind::Colon | TokenKind::Comma | TokenKind::Eq
+                            ))) =>
             {
                 self.parse_lambda(line)
             }
