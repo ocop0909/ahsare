@@ -2026,7 +2026,7 @@ pub(crate) enum ValuesFrom {
 /// before it holds, each condition as steady: an `if` inside an `if`, or the `else` side
 /// (`elif`), up to `depth` deep. The guard is the conditions joined with `and` (an `else`
 /// side as `not cond`), which a worker works out with the same short cuts the loop takes
-/// (docs/DESIGN_V134.md).
+/// (docs/DESIGN_V137.md).
 fn guarded_call<'a>(
     body: &'a [Stmt],
     steady: &dyn Fn(&Expr) -> bool,

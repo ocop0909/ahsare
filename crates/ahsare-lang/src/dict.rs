@@ -771,6 +771,15 @@ impl Dict {
     /// when every key is one: for an answer the order cannot change, such as the largest
     /// key, a sum or a sorted list, with no walk made.
     pub(crate) fn int_keys_kept(&self) -> Option<Vec<i64>> {
+        if self.hashes.len() == self.entries.len() {
+            // Each number read back from the hash the map keeps for it.
+            return self
+                .entries
+                .iter()
+                .zip(&self.hashes)
+                .map(|((key, _), h)| int_shaped(key.as_str()).then(|| int_of_hash(*h)))
+                .collect();
+        }
         (0..self.entries.len()).map(|at| self.int_at(at)).collect()
     }
 
@@ -786,6 +795,106 @@ impl Dict {
     pub(crate) fn push_absent(&mut self, key: &Text, h: u64, value: Value) {
         debug_assert!(self.find(key).is_none());
         self.push_new_hashed(key.clone(), value, Some(h));
+    }
+
+    /// [`Dict::push_absent`] of each key in turn, every one with `value`, in one pass: the
+    /// walks made before are let go once, and the table is built once at the end when it
+    /// has to grow (or the map had no entries).
+    pub(crate) fn extend_absent<'a>(
+        &mut self,
+        keys: impl Iterator<Item = (&'a Text, u64)>,
+        value: Value,
+    ) {
+        if self.tracked || !self.entries.is_empty() && self.hashes.len() != self.entries.len() {
+            keys.for_each(|(k, h)| self.push_absent(k, h, value.clone()));
+            return;
+        }
+        let before = self.entries.len();
+        if before == 0 {
+            self.hashes.clear();
+        }
+        for (k, h) in keys {
+            debug_assert!(self.find(k).is_none());
+            if self.sorted {
+                if let Some((last, _)) = self.entries.last() {
+                    if !key_before(last.as_str(), k.as_str()) {
+                        self.sorted = false;
+                    }
+                }
+            }
+            self.entries.push((k.clone(), value.clone()));
+            self.hashes.push(h);
+        }
+        let n = self.entries.len();
+        self.next_seq += (n - before) as u64;
+        self.order.take();
+        self.seq_order.take();
+        self.walk.take();
+        if n <= SCAN {
+            self.hashes.clear();
+            self.index = Vec::new();
+            return;
+        }
+        if before == 0 || n * 2 > self.index.len() {
+            // A new table, from all the hashes.
+            if before > 0 {
+                self.index = Vec::new();
+            }
+            self.index_all(n);
+            return;
+        }
+        for at in before..n {
+            Dict::put_in_index(&mut self.index, self.hashes[at], at);
+        }
+    }
+
+    /// The table for the `n` entries a map with no entries before was just given, from
+    /// their hashes. A table [`Dict::reserve_empty`] made is used as it is: no entry was in
+    /// it, so every slot is still empty.
+    fn index_all(&mut self, n: usize) {
+        let size = (n * 2).next_power_of_two().max(32);
+        if self.index.len() < size {
+            self.index = vec![0u32; size];
+        }
+        debug_assert!(self.index.iter().all(|slot| *slot == 0));
+        for (at, h) in self.hashes.iter().enumerate() {
+            Dict::put_in_index(&mut self.index, *h, at);
+        }
+    }
+
+    /// Whole numbers, no two the same, as keys of a map with no entries yet, every one with
+    /// `value`: in one pass, the table built once at the end.
+    pub(crate) fn extend_new_ints(&mut self, ns: &[i64], value: Value) {
+        if !self.entries.is_empty() || self.tracked {
+            ns.iter().for_each(|n| self.put_int(*n, value.clone()));
+            return;
+        }
+        self.hashes.clear();
+        self.entries.reserve(ns.len());
+        self.hashes.reserve(ns.len());
+        for &n in ns {
+            let key = crate::Text::from(crate::map_keys::IntKey::new(n).as_str());
+            if self.sorted {
+                if let Some((last, _)) = self.entries.last() {
+                    if !key_before(last.as_str(), key.as_str()) {
+                        self.sorted = false;
+                    }
+                }
+            }
+            self.entries.push((key, value.clone()));
+            self.hashes.push(int_hash(n));
+        }
+        let n = self.entries.len();
+        self.next_seq += n as u64;
+        self.order.take();
+        self.seq_order.take();
+        self.walk.take();
+        if n <= SCAN {
+            self.hashes.clear();
+            self.index = Vec::new();
+            return;
+        }
+        self.index_all(n);
     }
 
     /// The keys in order.
@@ -825,14 +934,30 @@ impl Dict {
             (0..self.entries.len() as u32).collect()
         };
         let mut hashes: Vec<i64> = Vec::with_capacity(came.len());
-        for at in 0..self.entries.len() {
-            // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
+        // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
+        let python_hash = |n: i64| {
             const MODULUS: u64 = (1 << 61) - 1;
-            let n = self.int_at(at)?;
             let a = n.unsigned_abs();
             let h = if a < MODULUS { a } else { a % MODULUS } as i64;
             let h = if n < 0 { -h } else { h };
-            hashes.push(if h == -1 { -2 } else { h });
+            if h == -1 {
+                -2
+            } else {
+                h
+            }
+        };
+        if self.hashes.len() == self.entries.len() {
+            // Each number read back from the hash the map keeps for it.
+            for ((key, _), h) in self.entries.iter().zip(&self.hashes) {
+                if !int_shaped(key.as_str()) {
+                    return None;
+                }
+                hashes.push(python_hash(int_of_hash(*h)));
+            }
+        } else {
+            for at in 0..self.entries.len() {
+                hashes.push(python_hash(self.int_at(at)?));
+            }
         }
         // After a removal the table is the size it had grown to.
         let start = if self.gone > 0 {
@@ -845,12 +970,19 @@ impl Dict {
         // the tables before it were filled: the walk is the members in the order of their
         // homes, found without placing them in every table on the way.
         if self.gone == 0 {
+            // The table grows when the members that came reach three fifths of it: only
+            // those counts are visited.
             let mut size = start;
-            for used in 1..=came.len() {
-                if used * 5 >= (size - 1) * 3 {
-                    let want = if used > 50_000 { used * 2 } else { used * 4 };
-                    size = (want + 1).next_power_of_two().max(8);
+            let mut used = 1;
+            while used <= came.len() {
+                let full = ((size - 1) * 3).div_ceil(5).max(1);
+                if used < full {
+                    used = full;
+                    continue;
                 }
+                let want = if used > 50_000 { used * 2 } else { used * 4 };
+                size = (want + 1).next_power_of_two().max(8);
+                used += 1;
             }
             let mask = size - 1;
             let mut table: Vec<u32> = vec![u32::MAX; size];

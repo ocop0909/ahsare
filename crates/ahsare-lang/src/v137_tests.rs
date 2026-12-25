@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V134.md: a loop whose call sits under an `if` inside an `if`, or on
+//! Tests for docs/DESIGN_V137.md: a loop whose call sits under an `if` inside an `if`, or on
 //! the `else` side of an `if` (an `elif` too), works the call out ahead on every core with
 //! the conditions joined as its guard, in the interpreter and in built programs.
 

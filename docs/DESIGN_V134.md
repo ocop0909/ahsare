@@ -1,38 +1,55 @@
-# Ahsare 0.4: calls under nested `if`s and on the `else` side, on every core
+# Ahsare 0.4: sets built in one pass
 
-> **Türkçe özet:** Çağrısı iç içe `if`'lerin altında ya da bir `if`'in `else`/`elif` tarafında duran döngüler de artık bütün çekirdeklerde, yorumlayıcıda da derlenen programlarda da.
-> - **Yapılan.** Yüz on yedinci turdan beri yalnız tek bir `if` altındaki çağrı önceden hesaplanıyordu. Artık üç kata kadar iç içe `if`'ler ve `else`/`elif` tarafı da alınıyor: koşullar `and` ile birleştirilip (else tarafı `not koşul` olarak) çağrıyla birlikte önceden hesaplanıyor, çağrı yalnız döngünün de yapacağı yerde yapılıyor.
-> - **Ölçülen.** 4 çekirdekli makinede yeni ölçüm programı (`bench/parallel/nested_if_loop.py`): yorumlayıcıda 131 ms'den 84 ms'ye, derlenmiş halinde 104 ms'den 57 ms'ye (Python yaklaşık 900 ms).
-> - **Sınır.** Bir döngüde yine tek bir çağrı önceden hesaplanıyor: `if/elif/else`'in iki ayrı dalındaki iki farklı çağrıdan yalnız ilki alınıyor. Koşul gövdenin değiştirdiği bir adı okuyorsa döngü alınmıyor.
+> **Türkçe özet:** Sayı kümeleri artık tek geçişte kuruluyor.
+> - `set(range(...))` gibi hep artan ya da hep azalan sayılardan küme yapılırken hiçbir üye aranmıyor, çünkü ikisi aynı olamaz.
+> - `a & b`, `a | b`, `a ^ b`, `a - b` sonuçları her üyede ayrı ayrı denetim yapmadan ekleniyor, arama tablosu bir kez kuruluyor.
+> - Kümenin Python sırası ve `sorted`, `min`, `max` için sayılar rakam okunmadan karmadan geri alınıyor.
+> - `sets` 140 ms'den 101 ms'ye indi (Python 65); komut sayısı yüzde 20 azaldı. Hiçbir programın çıktısı değişmedi.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-Round one hundred and seventeen let a loop's call sit under one `if` whose condition is steady: the condition is worked out ahead with the call, and the call only where it holds. Two common shapes were left on one core:
+After DESIGN_V130 a set of whole numbers was still built one member at a time through
+`Dict::push_new_hashed`: each push checks the key order, lets go three walks, counts its
+sequence and grows the table. `set(range(n))` also searched for each member before putting it.
+`sets.py` (sets of 300,000 and 200,000 numbers met, joined and taken from one another) stayed
+twice Python's time.
 
-```python
-for r in readings:
-    if r % 2 == 0:
-        if r % 3 != 1:
-            kept.append(score(r))
+## What changed
 
-for r in range(n):
-    if r % 5 == 0:
-        skipped += 1
-    else:
-        total += score(r)
-```
+- `Dict::extend_new_ints` (dict.rs): numbers no two of which are the same go into a map with
+  no entries in one pass: keys and hashes pushed, the table built once. `__py_set` (pyrt.rs)
+  takes it when the numbers only go up or only go down, as a `range` gives.
+- `Dict::extend_absent`: keys known to be absent, with their hashes, in one pass. Into a map
+  with no entries the table is built once at the end; into one with entries, it is grown once
+  when it has to be. `&`, `|`, `^` and `-` of sets use it where they called
+  `push_absent` for each member.
+- `set_walk` and `int_keys_kept` read the numbers from the hashes the map keeps in one pass
+  beside the entries, and `set_walk` visits only the counts at which CPython's table grows.
 
-## How
+## Numbers
 
-`fit_with` now asks `guarded_call`, which walks the body's `if`s in order up to three deep. For each `if` with a steady condition it looks first for a call made on every pass of its `then` side, then inside the `if`s of that side, then on its `else` side (directly or inside its `if`s, which is how an `elif` is written). The guard is the chain of conditions joined with `and`, an `else` side as `not cond`, so a worker works out exactly the conditions the loop would, with the same short cuts, and makes the call only where the loop would. Everything after that is the machinery of rounds one hundred and seventeen to one hundred and twenty-nine: interpreter `__par_cond_N`, built `__par_lcond_N`.
+Release build, cloud machine, median of 9 runs (Python of 11), ms:
 
-## Measurements
+| program | before | after | Python 3.13 |
+|---|---|---|---|
+| `sets.py` | 139.6 | 100.9 | 64.5 |
 
-4-core cloud machine, clang 18, five runs each, ms: `bench/parallel/nested_if_loop.py` `ahsare run` previous main 130 to 137, this build 82 to 122; built 103 to 132 against 54 to 61; Python 800 to 1015. With the machine-code layer off a probe of the same shape ran 387 against 135 ms in the interpreter.
+Instructions (callgrind, `AHSARE_JIT_BG=0`): 636.1 M before, 510.8 M after. The 390 programs
+of `bench/` print the same; `keys.py` and `sets.py` moved more than 8%, both faster.
+
+## What is left
+
+Sets stay about 1.6 times Python's time: each member is still a text of 18 bytes beside a
+value, and the order CPython walks a set in is worked out when it is first asked for.
 
 ## Checks
 
-- `v134_tests.rs`: two and three `if`s deep over a range and a named list, the `else` side, an `elif`, a condition that reads what the body changes (not taken), an error under the inner `if`: the interpreter prints what it prints with the analysis off; a built program prints the same on four threads forced and on one.
-- 300 random programs (`gen7`: list and range loops whose call sits two or three `if`s deep, on the `else` side or under an `elif`, with errors, breaks, `continue` and bodies that change the list): interpreter on one thread, forced on four and with defaults the same apart from cases that differ on the previous main too; interpreter against built program differs on exactly the same programs as the previous main; built on one thread, four threads forced and the previous main the same.
+- 1,500 random programs of sets made from ranges going up and down, reversed ranges, lists
+  with numbers twice, comprehensions and literals, then met, joined and taken from one
+  another, with members added and dropped, printed, sorted, summed and searched: the same
+  output as before, also with machine code from the first pass.
+- 2,000 random programs of sets from DESIGN_V71, 800 of maps with whole-number keys: the same
+  output as before.
+- The library tests.
