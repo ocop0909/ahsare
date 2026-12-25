@@ -1239,6 +1239,63 @@ static void sb_put_py_quote(SB *b, const char *p, size_t n) {
     sb_putc(b, q);
 }
 
+/* How many significant digits the exact value of a (finite, positive) has, when it has at
+   most 19 and the last is a 5; 0 otherwise (`halfway_digits` in pyrt.rs). a = m * 2^e with
+   m odd; a whole number loses its trailing zeros (the fives of m paired with twos). */
+static size_t py_float_halfway_digits(double a) {
+    const uint64_t limit = 10000000000000000000ULL;
+    uint64_t bits, frac, m, v;
+    int exp_bits, e, k, j = 0;
+    size_t nd = 0;
+    memcpy(&bits, &a, sizeof bits);
+    exp_bits = (int)((bits >> 52) & 0x7ff);
+    frac = bits & ((1ULL << 52) - 1);
+    if (exp_bits == 0) {
+        m = frac;
+        e = -1074;
+    } else {
+        m = frac | (1ULL << 52);
+        e = exp_bits - 1075;
+    }
+    if (m == 0) return 0;
+    while ((m & 1) == 0) {
+        m >>= 1;
+        e++;
+    }
+    v = m;
+    if (e >= 0) {
+        while (j < e && v % 5 == 0) {
+            v /= 5;
+            j++;
+        }
+        if (e - j >= 64 || v > (limit >> (e - j))) return 0;
+        v <<= e - j;
+    } else {
+        for (k = 0; k < -e; k++) {
+            if (v > limit / 5) return 0;
+            v *= 5;
+        }
+    }
+    if (v >= limit || v % 10 != 5) return 0;
+    while (v) {
+        nd++;
+        v /= 10;
+    }
+    return nd;
+}
+
+/* Python's choice between two shortest spellings that read back the same (`to_even` in
+   pyrt.rs): when x lies exactly halfway, the one with an even last digit, where Rust's (and
+   `sb_put_float`'s) takes the upper one. */
+static void py_float_to_even(double a, char *digits, size_t nd, int exp10) {
+    char text[64];
+    if (nd == 0 || nd > 20 || ((digits[nd - 1] - '0') & 1) == 0) return;
+    if (py_float_halfway_digits(a) != nd + 1) return;
+    digits[nd - 1]--;
+    snprintf(text, sizeof text, "%c.%.*se%d", digits[0], (int)(nd - 1), digits + 1, exp10);
+    if (strtod(text, NULL) != a) digits[nd - 1]++;
+}
+
 /* A Float as Python's `repr` writes it (`python_float` in pyrt.rs): the shortest digits that
    read back the same, `.0` on a whole number, powers of ten from 1e+16 and below 1e-04. The
    digits are those of `sb_put_float` (Rust's `Display`), laid out again. */
@@ -1283,6 +1340,7 @@ static void sb_put_py_float(SB *b, double x) {
     }
     free(t.p);
     while (nd > 1 && digits[nd - 1] == '0') nd--;
+    py_float_to_even(fabs(x), digits, nd, exp10);
     if (neg) sb_putc(b, '-');
     if (exp10 >= -4 && exp10 < 16) {
         int point = exp10 + 1;
