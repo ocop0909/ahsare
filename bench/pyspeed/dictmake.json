@@ -75,18 +75,18 @@
     },
     "closures": {
       "before": 101.7,
-      "after": 58.8,
-      "python": 48.9
+      "after": 40.2,
+      "python": 47.7
     },
     "try_loop": {
       "before": 63.5,
-      "after": 51.9,
-      "python": 36.2
+      "after": 20.9,
+      "python": 35.1
     },
     "sets": {
       "before": 326.2,
-      "after": 180.6,
-      "python": 84.4
+      "after": 100.9,
+      "python": 64.5
     },
     "memo_clear": {
       "before": 58.9,

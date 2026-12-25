@@ -70,3 +70,16 @@ than 8%. With the error helpers left to the instruction list, 383 programs: 6450
   programs: the same as before.
 - The library tests and three new ones in `v118_tests.rs` (the interpreter, machine code at
   every first pass, built programs); two new tests of key order and key equality in `dict.rs`.
+
+## A later step: the arm picked without copying the name
+
+Every call through a function value asks `CallVal::pick` (vm.rs) which arm takes it; machine
+code asks twice (`ahs_pick`, then `ahs_ready`). For a function that holds a value, `pick`
+copied the pair's first item (the name, a text) out of the list and compared it with each
+arm's name through `memcmp`. It now reads the name where it is (`Items::item`) and compares
+the few bytes in line (`same_name`). Nothing a program sees changes.
+
+`closures.py`: 55.9 ms before, 40.2 after (Python 3.13: 47.7), median of 9. The 390 programs
+of `bench/` print the same; only `closures.py` moved more than 8%. 1,000 random programs of
+functions holding values (as above, with machine code at every first pass too) and 1,400
+random Python programs: the same as before.

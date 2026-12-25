@@ -738,18 +738,22 @@ impl CallVal {
     /// names none and the dispatcher is called.
     pub(crate) fn pick(&self, slot: &Value) -> usize {
         match slot {
-            Value::Str(name) => self
-                .names
-                .iter()
-                .position(|(n, _)| **n == *name.as_str())
-                .map_or(0, |at| at + 1),
+            Value::Str(name) => {
+                let name = name.as_str();
+                self.names
+                    .iter()
+                    .position(|(n, _)| same_name(n, name))
+                    .map_or(0, |at| at + 1)
+            }
             Value::List(items) if !self.carry.is_empty() && items.len() == 2 => {
-                match items.get(0) {
-                    Some(Value::Str(name)) => self
-                        .carry
-                        .iter()
-                        .position(|(n, _)| **n == *name.as_str())
-                        .map_or(0, |at| self.names.len() + at + 1),
+                match items.items().item(0) {
+                    Some(crate::list::ItemRef::Value(Value::Str(name))) => {
+                        let name = name.as_str();
+                        self.carry
+                            .iter()
+                            .position(|(n, _)| same_name(n, name))
+                            .map_or(0, |at| self.names.len() + at + 1)
+                    }
                     _ => 0,
                 }
             }
@@ -791,6 +795,14 @@ impl CallVal {
         put(&mut slots[base + 1], held);
         at
     }
+}
+
+/// Whether two names of functions are the same: they are short, so byte by byte, with no
+/// call out.
+#[inline(always)]
+fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
 /// The arms `if f[0] == "name": return name(f[1], a1, .., an)` of a dispatcher's
@@ -3188,6 +3200,15 @@ pub(crate) fn compile_all(code: &mut Compiled) {
 }
 
 impl VmCode {
+    /// Whether the statement `Op::TreeSt { x }` runs is a `raise`.
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn st_raises(&self, x: u32) -> bool {
+        matches!(self.sts[x as usize].0.kind, StKind::Raise(_))
+    }
+
     /// How many temporaries the record [`Op::Rec`] `x` makes takes its given fields from.
     #[cfg_attr(
         not(all(feature = "jit", not(target_arch = "wasm32"))),

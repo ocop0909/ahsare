@@ -1286,6 +1286,7 @@ fn rewrite_loops(
             guard,
             in_place,
             values,
+            derived,
         }) = loop_fit(var, iter, inner, effects, true, true)
         else {
             k += 1;
@@ -1297,6 +1298,7 @@ fn rewrite_loops(
         // (docs/DESIGN_V129.md). A map walked by its keys is left to built programs.
         let mode = match values {
             Some(ValuesFrom::PairSecond) => 2,
+            Some(ValuesFrom::Pair) => 3,
             Some(ValuesFrom::Map) => {
                 k += 1;
                 continue;
@@ -1305,8 +1307,9 @@ fn rewrite_loops(
             None => 0,
         };
         let check = mode != 0;
-        // Values that are pairs' seconds are plain only after the check `__par_pre` makes.
-        let in_place = in_place || mode == 2;
+        // Values that are pairs' seconds, or pairs, are plain only after the check
+        // `__par_pre` makes.
+        let in_place = in_place || mode >= 2;
         *count += 1;
         let n = *count;
         let item_name = format!("__par_item_{n}");
@@ -1315,11 +1318,12 @@ fn rewrite_loops(
         }
         #[cfg(test)]
         TAKEN.with(|t| t.set((t.get().0, t.get().1 + 1)));
+        let made_call = with_derived(&call, &derived);
         made.push(element_function(
             item_name.clone(),
             std::slice::from_ref(&elem),
             &captured,
-            &call,
+            &made_call,
             effects.reach(&call),
             line,
         ));
@@ -1332,7 +1336,7 @@ fn rewrite_loops(
                     name.clone(),
                     std::slice::from_ref(&elem),
                     &captured,
-                    g,
+                    &with_derived(g, &derived),
                     effects.reach(g),
                     line,
                 ));
@@ -1804,13 +1808,13 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                         format!("__par_lcond_{}", loops.count),
                         std::slice::from_ref(&fit.elem),
                         &fit.captured,
-                        g,
+                        &with_derived(g, &fit.derived),
                         effects.reach(g),
                         *line,
                     ));
                 }
                 outside.remove(&fit.elem);
-                for c in &fit.captured {
+                for c in fit.captured.iter().chain(fit.derived.iter().map(|(n, _)| n)) {
                     outside.remove(c);
                 }
                 loops
@@ -1824,7 +1828,7 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                     name.clone(),
                     std::slice::from_ref(&fit.elem),
                     &fit.captured,
-                    &fit.call,
+                    &with_derived(&fit.call, &fit.derived),
                     effects.reach(&fit.call),
                     *line,
                 ));
@@ -1861,6 +1865,9 @@ struct LoopFit {
     in_place: bool,
     /// The element is a value of the pairs the loop walks, at the item's place.
     values: Option<ValuesFrom>,
+    /// Names the loop sets from the element before the call (a pair's key and value), as
+    /// their expressions, for the functions made for the call and its condition.
+    derived: Vec<(String, Expr)>,
 }
 
 /// The call a `for` loop without `break` or `return` makes on every pass that can be worked
@@ -1893,7 +1900,7 @@ fn loop_fit(
     };
     let rest = if alias.is_some() { &inner[1..] } else { inner };
     let elem = alias.clone().unwrap_or_else(|| var.to_string());
-    if let Some(fit) = fit_with(&elem, alias.is_some(), rest, inner, &[], iter, effects, guarded, checked) {
+    if let Some(fit) = fit_with(&elem, alias.is_some(), rest, inner, &[], &[], iter, effects, guarded, checked) {
         return Some(fit);
     }
     // A built program's `for k, v in pairs:` with a call on `v` (docs/DESIGN_V128.md). The
@@ -1936,12 +1943,72 @@ fn loop_fit(
             found = Some((name, from));
         }
     }
-    let (vname, from) = found?;
-    varying.retain(|n| n != vname);
     let after = &rest[lead..];
-    let mut fit = fit_with(vname, true, after, after, &varying, iter, effects, guarded, checked)?;
-    fit.values = Some(from);
+    if let Some((vname, from)) = found {
+        let mut varying = varying.clone();
+        varying.retain(|n| n != vname);
+        if let Some(mut fit) =
+            fit_with(vname, true, after, after, &varying, &[], iter, effects, guarded, checked)
+        {
+            fit.values = Some(from);
+            return Some(fit);
+        }
+    }
+    // The call reads the key and the value (`f(k, v)`) of a list of pairs: the element is
+    // the pair itself, and the element function sets `k` and `v` from it as the loop does
+    // (docs/DESIGN_V133.md). Elements must then be pairs of plain values.
+    if alias.is_some() || lead != 2 {
+        return None;
+    }
+    let mut derived = Vec::new();
+    for st in &rest[..2] {
+        let (Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. }) = st else {
+            return None;
+        };
+        let Expr::Index { target, index, .. } = value else {
+            return None;
+        };
+        let pair = matches!(
+            (target.as_ref(), index.as_ref()),
+            (Expr::Call { name: f, args, .. }, Expr::IntLit(0 | 1, _))
+                if f == crate::stdlib::UNPACK_FN
+                    && matches!(args.as_slice(), [it, Expr::IntLit(2, _)] if item(it))
+        );
+        if !pair || name == var {
+            return None;
+        }
+        derived.push((name.clone(), value.clone()));
+    }
+    let names: Vec<String> = derived.iter().map(|(n, _)| n.clone()).collect();
+    let mut fit = fit_with(var, false, after, after, &[], &names, iter, effects, guarded, checked)?;
+    // The names stand for the pair's parts in the functions made for the call and its
+    // condition; a comprehension inside could bind them again.
+    let mut binds = false;
+    for e in std::iter::once(&fit.call).chain(fit.guard.as_ref()) {
+        visit(e, &mut |x| binds |= matches!(x, Expr::ListComp { .. }));
+    }
+    if binds {
+        return None;
+    }
+    fit.derived = derived;
+    fit.values = Some(ValuesFrom::Pair);
     Some(fit)
+}
+
+/// `e` with each name of `derived` written as its expression.
+fn with_derived(e: &Expr, derived: &[(String, Expr)]) -> Expr {
+    let mut out = e.clone();
+    if derived.is_empty() {
+        return out;
+    }
+    crate::desugar::walk_expr(&mut out, &mut |x| {
+        if let Expr::Var(n, _) = x {
+            if let Some((_, d)) = derived.iter().find(|(m, _)| m == n) {
+                *x = d.clone();
+            }
+        }
+    });
+    out
 }
 
 /// Where a pair loop's values come from (see [`loop_fit`]).
@@ -1951,6 +2018,8 @@ pub(crate) enum ValuesFrom {
     Map,
     /// The second of each pair in the loop's list.
     PairSecond,
+    /// Each pair of the loop's list, whole: the call reads both parts.
+    Pair,
 }
 
 /// [`loop_fit`] with `elem` the name holding the element and `rest` the body after the lines
@@ -1963,6 +2032,7 @@ fn fit_with(
     rest: &[Stmt],
     scan: &[Stmt],
     varying: &[String],
+    derived: &[String],
     iter: &Expr,
     effects: &Effects<'_>,
     guarded: bool,
@@ -2046,7 +2116,9 @@ fn fit_with(
         }
     }
     let call = fit.cloned()?;
-    let bound: BTreeSet<String> = [elem.clone()].into_iter().collect();
+    let bound: BTreeSet<String> = std::iter::once(elem.clone())
+        .chain(derived.iter().cloned())
+        .collect();
     let mut free = BTreeSet::new();
     free_names(&call, &bound, &mut free);
     if let Some(g) = &guard {
@@ -2060,5 +2132,6 @@ fn fit_with(
         captured,
         in_place,
         values: None,
+        derived: Vec::new(),
     })
 }

@@ -713,7 +713,17 @@ fn bans(
                     | Op::Out { .. }
             )
         });
-        worth[*from as usize] = if known { -HAND_OVER_KNOWN } else { -HAND_OVER };
+        // A `raise` costs far more than handing it over, and a pass that raises leaves for
+        // its handler: the hand-over is no reason to leave the loop to the interpreter.
+        let raise = to - from == 1
+            && matches!(vc.ops[*from as usize], Op::TreeSt { x } if vc.st_raises(x));
+        worth[*from as usize] = if raise {
+            0
+        } else if known {
+            -HAND_OVER_KNOWN
+        } else {
+            -HAND_OVER
+        };
     }
     // The loops, inner ones first.
     let mut loops: Vec<(usize, usize)> = Vec::new();
