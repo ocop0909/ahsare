@@ -94,6 +94,9 @@ pub(crate) const RX_METHOD: &str = "__py_rx_m";
 /// `m.group(g)` with one group: no list of its argument, no method name.
 pub(crate) const RX_GROUP: &str = "__py_rx_g";
 pub(crate) const BXOR_FN: &str = "__py_bxor";
+/// `a ^= b`: of two sets, `a` itself changed (CPython's `set_symmetric_difference_update`;
+/// docs/DESIGN_V136.md) and given back; anything else is `a ^ b`.
+pub(crate) const IXOR_FN: &str = "__py_ixor";
 /// `a << n`, `a >> n` on whole numbers.
 pub(crate) const SHL_FN: &str = "__py_shl";
 /// What a generator that never ends was asked for: taken by the generator (`pylib.rs`).
@@ -204,8 +207,8 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN | GENB_FN => 0,
         ZIPDICT_FN => 2,
-        DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN | SHL_FN
-        | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
+        DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
+        | IXOR_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -470,6 +473,17 @@ pub(crate) fn call_with_arity(
             ))),
         },
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
+        IXOR_FN => match (&args[0], &args[1]) {
+            (Value::Map(a), Value::Map(b)) if a.is_set() && b.is_set() => {
+                let mut held = args[0].clone();
+                if let Value::Map(m) = &mut held {
+                    let same = std::sync::Arc::ptr_eq(a, b);
+                    crate::value::to_change(m).symmetric_difference_update(b, same);
+                }
+                Ok(held)
+            }
+            _ => bits(BXOR_FN, &args[0], &args[1]),
+        },
         WHY_FN => Ok(crate::why::take(args, logs.len())),
         WHAT_FN => Ok(Value::Str(crate::Text::from(kind_name(&args[0])))),
         CATCHQ_FN => Ok(Value::Int(match (&args[0], &args[1], &args[2]) {
