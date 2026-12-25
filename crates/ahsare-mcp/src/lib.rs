@@ -379,6 +379,8 @@ fn handle_tools_list(id: Value) -> String {
                         "impact": {"type":"boolean","description":"Trace project callers by id"},
                         "choices": {"enum":["list","schema"],"description":"Checked Boolean return expressions or a JSON Schema enum"},
                         "source": {"type":"string","description":"Standalone draft with one return ? for choices"},
+                        "infer": {"type":"boolean","description":"With choices, infer a Boolean rule from examples. Ambiguity produces an ask input."},
+                        "table": {"type":"string","maxLength":65536,"description":"Compact examples, e.g. total;299=>false;300=>true"},
                         "cases": {"type":"array","maxItems":32,"items":{"type":"string"},"description":"Required examples, e.g. total=300=>true"},
                         "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
                         "callers": {"type":"array","minItems":1,"maxItems":8,
@@ -723,6 +725,8 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                 key.as_str(),
                 "id" | "impact"
                     | "choices"
+                    | "table"
+                    | "infer"
                     | "source"
                     | "cases"
                     | "path"
@@ -758,23 +762,31 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         {
             return Err("E_ARGS".into());
         }
-        let mut cases = Vec::new();
+        use ahsare_lang::context;
+        let infer = match args.get("infer") {
+            Some(v) => v.as_bool().ok_or("E_ARGS")?,
+            None => false,
+        };
+        let table = match args.get("table") {
+            Some(t) => context::case_table(t.as_str().ok_or("E_CASE")?)?,
+            None => Vec::new(),
+        };
+        let mut cases: Vec<_> = table.iter().map(String::as_str).collect();
         if let Some(items) = args.get("cases") {
             for item in items.as_array().filter(|v| v.len() <= 32).ok_or("E_CASE")? {
                 cases.push(item.as_str().ok_or("E_CASE")?);
             }
         }
         let text = match (args.get("id"), args.get("source")) {
-            (Some(id), None) => ahsare_lang::context::project_choices(
-                context_sources(root)?,
-                id.as_str().ok_or("E_ID")?,
-                &cases,
-                schema,
-            )?,
+            (Some(id), None) => {
+                let project = if infer { context::project_infer_rule } else { context::project_choices };
+                project(context_sources(root)?, id.as_str().ok_or("E_ID")?, &cases, schema)?
+            }
             (None, Some(source)) => {
                 let source = source.as_str().ok_or("E_ARGS")?;
                 check_source_size(source)?;
-                ahsare_lang::context::choices(source, &cases, schema)?
+                let standalone = if infer { context::infer_rule } else { context::choices };
+                standalone(source, &cases, schema)?
             }
             _ => return Err("E_ARGS".into()),
         };
@@ -783,7 +795,7 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         }
         return Ok(text);
     }
-    if args.get("source").is_some() || args.get("cases").is_some() {
+    if ["source","cases","table","infer"].iter().any(|key| args.get(*key).is_some()) {
         return Err("E_ARGS".into());
     }
     let policy = args

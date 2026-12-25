@@ -724,3 +724,37 @@ fn choices_are_bounded_by_bytes_and_reflect_current_imports_without_writes() {
     p.put("a/duplicate.ahs", draft);
     assert!(!p.run("a", &pick).status.success());
 }
+
+#[test]
+fn infer_replays_named_and_compact_examples_without_editing_the_draft() {
+    let p = Project::new("infer");
+    let draft = "import \"rules\" as r\n# @id SHIP\nfn ship(premium: Bool, total: Int) -> Bool:\n    return ?\n";
+    p.put("a/rules.ahs", "fn value() -> Int:\n    return 7\n");
+    p.put("a/app.ahs", draft);
+    let inputs = "total,premium;299,true=>false;301,true=>true;300,false=>false";
+    let args = ["choices", "@id:SHIP", "--infer", "--table", inputs];
+    assert_eq!(p.ok(&args), "ask premium=true,total=300\n");
+    let extra = ["--case", "premium=true,total=300=>true"];
+    let command = [&args[..], &extra].concat();
+    let result = p.ok(&command);
+    assert_eq!(result, "premium and total >= 300\n");
+    let schema = p.ok(&[&command[..], &["--schema"]].concat());
+    assert_eq!(serde_json::from_str::<Value>(&schema).unwrap(),
+        serde_json::json!({"type":"string","enum":["premium and total >= 300"]}));
+    for (more, expected) in [
+        (vec!["--schema"], "E_AMBIGUOUS"),
+        (vec!["--case", "total=301,premium=true=>false"], "E_CASE"),
+        (vec!["--bytes", "3"], "E_BUDGET"),
+    ] {
+        let out = p.run("a", &[&args[..], &more].concat());
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(expected), "{out:?}");
+    }
+    for bad in ["total,total;1,2=>true","total;1,2=>false","total","total;1=>yes","total;1=>true;"] {
+        let out = p.run("a", &["choices","@id:SHIP","--infer","--table",bad]);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("E_CASE"));
+    }
+    assert_eq!(std::fs::read_to_string(p.0.join("a/app.ahs")).unwrap(), draft);
+    p.put("a/app.ahs", &draft.replace('?', result.trim()));
+    assert!(p.ok(&["context","@id:SHIP"]).contains("ship("));
+}

@@ -85,7 +85,8 @@ pub fn print_help() {
     println!("  ahsare memory [save|find NAME] [--json] [--bytes N]   Project baseline, changes or current locations");
     println!("  ahsare memory cases | test | forget CASE   List, replay or remove a saved regression case");
     println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
-    println!("  ahsare choices FILE|-|@id:ID [--case INPUTS=>BOOL] [--schema] [--bytes N]   Checked return expressions");
+    println!("  ahsare choices FILE|-|@id:ID [--infer] [--table ROWS] [--case INPUTS=>BOOL] [--schema] [--bytes N]   Checked returns or synthesize a rule from examples");
+    println!("  ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'");
     println!("  ahsare context @id:F82 [BYTES]            Use # @id F82 directly above a function for a stable address");
     println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");
     println!("  ahsare cost report FILE|- [--json]        Compare paired editing trials, including failed attempts");

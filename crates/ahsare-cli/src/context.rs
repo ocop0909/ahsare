@@ -167,18 +167,25 @@ pub fn choices(args: &[String]) -> Result<()> {
     use std::io::Read;
     let usage = || {
         CliError::InvalidArgs(
-            "choices FILE.ahs|-|@id:ID [--case INPUTS=>BOOL] [--schema] [--bytes N]".into(),
+            "choices FILE.ahs|-|@id:ID [--infer] [--table ROWS] [--case INPUTS=>BOOL] [--schema] [--bytes N]".into(),
         )
     };
     let mut args = args.iter().map(String::as_str);
     let target = args.next().ok_or_else(usage)?;
     let mut cases = Vec::new();
     let mut schema = false;
+    let mut infer = false;
+    let mut table = None;
     let mut limit = None;
     while let Some(flag) = args.next() {
         match flag {
             "--case" => cases.push(args.next().ok_or_else(usage)?),
             "--schema" if !schema => schema = true,
+            "--infer" if !infer => infer = true,
+            "--table" if table.is_none() => {
+                table = Some(context::case_table(args.next().ok_or_else(usage)?)
+                    .map_err(CliError::Diagnostic)?);
+            }
             "--bytes" if limit.is_none() => {
                 let n = args
                     .next()
@@ -190,8 +197,12 @@ pub fn choices(args: &[String]) -> Result<()> {
             _ => return Err(usage()),
         }
     }
+    if let Some(rows) = &table {
+        cases.extend(rows.iter().map(String::as_str));
+    }
     let text = if let Some(id) = target.strip_prefix("@id:") {
-        context::project_choices(crate::project_memory::draft_sources()?, id, &cases, schema)
+        let project = if infer { context::project_infer_rule } else { context::project_choices };
+        project(crate::project_memory::draft_sources()?, id, &cases, schema)
     } else {
         let input: Box<dyn Read> = if target == "-" {
             Box::new(std::io::stdin())
@@ -206,7 +217,8 @@ pub fn choices(args: &[String]) -> Result<()> {
         if source.len() as u64 > MAX {
             return Err(CliError::Diagnostic("E_LIMIT draft".into()));
         }
-        context::choices(&source, &cases, schema)
+        let standalone = if infer { context::infer_rule } else { context::choices };
+        standalone(&source, &cases, schema)
     }
     .map_err(CliError::Diagnostic)?;
     let need = text.len() + 1;

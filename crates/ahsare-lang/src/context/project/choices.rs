@@ -54,6 +54,41 @@ fn project_draft(files: Sources, id: &str, cases: &[&str], schema: bool, infer: 
     solve(files, &path, Some(line), cases, schema, infer)
 }
 
+/// Expand one compact header and typed rows into the same named cases as
+/// --case. Parsing names against the draft later also checks types and coverage.
+pub fn case_table(text: &str) -> Result<Vec<String>, String> {
+    const BAD: &str = "E_CASE expected names;values=>bool";
+    if text.len() > 65536 {
+        return Err(LIMIT.into());
+    }
+    let mut parts = text.split(';');
+    let header = parts.next().ok_or(BAD)?;
+    let names: Vec<_> = header.split(',').collect();
+    if names.len() > 32 || names.iter().any(|name| name.is_empty() || name.contains('='))
+        || names.iter().collect::<BTreeSet<_>>().len() != names.len()
+    {
+        return Err(BAD.into());
+    }
+    let mut rows = Vec::new();
+    for row in parts {
+        if rows.len() == 32 {
+            return Err(LIMIT.into());
+        }
+        let (values, result) = row.split_once("=>").ok_or(BAD)?;
+        let values: Vec<_> = values.split(',').collect();
+        if values.len() != names.len() || !matches!(result, "true" | "false") {
+            return Err(BAD.into());
+        }
+        let named = names.iter().zip(values).map(|(key,value)| format!("{key}={value}"))
+            .collect::<Vec<_>>().join(",");
+        rows.push(format!("{named}=>{result}"));
+    }
+    if rows.is_empty() {
+        return Err(BAD.into());
+    }
+    Ok(rows)
+}
+
 fn examples(f: &FnDecl, cases: &[&str]) -> Result<Vec<Witness>, String> {
     if cases.len() > 32 {
         return Err(LIMIT.into());

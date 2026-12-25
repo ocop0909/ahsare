@@ -4,7 +4,7 @@
 mod preserve;
 pub use preserve::{Rejection, Witness};
 mod project;
-pub use project::{choices, infer_rule, project_choices, project_infer_rule, impact, resolve_id, review, valid_id, CallGraph, ProjectModule, Reverse};
+pub use project::{case_table, choices, infer_rule, project_choices, project_infer_rule, impact, resolve_id, review, valid_id, CallGraph, ProjectModule, Reverse};
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};
 use crate::{check_report, checker, desugar, effects, lexer, parser, LangError};
 use std::collections::BTreeSet;
