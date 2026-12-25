@@ -459,10 +459,17 @@ pub(crate) use crate::limits::MAX_BUILT_LEN;
 /// element in place.
 pub(crate) const MUTATING_LIST_METHODS: &[&str] = &[
     "push", "append", "pop", "sort", "reverse", "insert", "remove", HEAP_PUSH, HEAP_POP, CLEAR,
+    MERGE, ASSIGN,
 ];
 
 /// Python's `xs.clear()` of a list, map or set held by a name: every item taken out in place.
 pub(crate) const CLEAR: &str = "__clear";
+/// `s.__merge(t)`: CPython's `set_merge` of the set `t` into the set `s` itself (`s |= t`,
+/// `s.update(t)`; docs/DESIGN_V136.md).
+pub(crate) const MERGE: &str = "__merge";
+/// `s.__assign(t)`: the set `s` itself becomes what the set `t` is, table and all (CPython's
+/// `set_swap_bodies` at the end of `s.intersection_update(t)`).
+pub(crate) const ASSIGN: &str = "__assign";
 
 /// `heapq.heappush(h, v)` and `heapq.heappop(h)` of a `.py` file, as list methods that change
 /// the list in place (docs/DESIGN_V61.md).
@@ -2864,6 +2871,28 @@ pub(crate) fn mutate_list(
     if method == HEAP_PUSH || method == HEAP_POP {
         return heap_step(slot, method, args);
     }
+    if method == MERGE || method == ASSIGN {
+        expect_arity(method, &args, 1)?;
+        if let (Value::Map(map), Value::Map(other)) = (&mut *slot, &args[0]) {
+            // CPython's `set_merge` of a set into itself, or of an empty one, changes nothing.
+            if method == MERGE && (std::sync::Arc::ptr_eq(map, other) || other.is_empty()) {
+                return Ok(Value::Unit);
+            }
+            let other = std::sync::Arc::clone(other);
+            let d = crate::value::to_change(map);
+            if method == ASSIGN {
+                d.take_body(&other);
+            } else {
+                d.merge_set(&other);
+            }
+            return Ok(Value::Unit);
+        }
+        return Err(err(format!(
+            "`{method}` needs two sets, found {} and {}",
+            type_name(slot),
+            type_name(&args[0])
+        )));
+    }
     if method == CLEAR {
         expect_arity("clear", &args, 0)?;
         match slot {
@@ -2887,6 +2916,15 @@ pub(crate) fn mutate_list(
     let what: &str = &label;
     if method == "remove" {
         return remove_from(slot, what, &args);
+    }
+    // Python's `s.pop()` of a set: the member CPython's walk meets first.
+    if let (Value::Map(map), "pop", []) = (&mut *slot, method, &args[..]) {
+        if map.is_set() && crate::dict::python_rules_running() {
+            return match crate::value::to_change(map).set_pop() {
+                Some(key) => Ok(crate::map_keys::value_of(key.as_str())),
+                None => Err(err("KeyError: pop from an empty set")),
+            };
+        }
     }
     // Python's `d.pop(key)` of a map the reader could not tell was one.
     if let (Value::Map(map), "pop", [key]) = (&mut *slot, method, &args[..]) {

@@ -11576,6 +11576,18 @@ AHS_FN AV ahs_mm_sort(AV *slot) {
     return ahs_unit();
 }
 
+/* `s.__merge(t)` and `s.__assign(t)` of two sets (stdlib.rs, `MERGE` and `ASSIGN`): each
+   member of `t` put in `s` itself, `s` emptied first for `__assign`. */
+AHS_FN AV ahs_mm_clear(AV *slot);
+AHS_FN AV ahs_mm_merge(AV *slot, AV other, int assign) {
+    size_t i;
+    if (slot->tag != AT_MAP || other.tag != AT_MAP) return ahs_unit();
+    if (assign) ahs_mm_clear(slot);
+    ahs_own(slot);
+    for (i = 0; i < other.u.m->len; i++) ahs_map_set(*slot, other.u.m->keys[i], other.u.m->vals[i]);
+    return ahs_unit();
+}
+
 /* Python's `xs.clear()` of a list, map or set held by a name (stdlib.rs, `CLEAR`): every
    item taken out in place; a map keeps its kind and starts again as a new one would. */
 AHS_FN AV ahs_mm_clear(AV *slot) {

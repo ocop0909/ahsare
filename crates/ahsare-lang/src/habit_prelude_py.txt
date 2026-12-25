@@ -60,6 +60,9 @@ fn __py_update(m, other):
     if __py_what(m) == "Counter":
         return __py_counter_update(m, other)
     if __py_what(m) == "set":
+        if type(other) == "Map" and (__py_what(other) == "set" or __py_what(other) == "frozenset"):
+            m.__merge(other)
+            return ()
         for v in __py_list(other):
             m[v] = true
         return ()
@@ -97,13 +100,29 @@ fn __py_sd_add(m, k, d, v):
     s[v] = true
 
 fn __py_union(a, b):
+    if __py_is(a, b):
+        return __py_bor(a, a)
     return __py_bor(a, __py_set(b))
 
 fn __py_intersection(a, b):
-    return __py_band(a, __py_set(b))
+    if __py_is(a, b):
+        return __py_band(a, a)
+    w = __py_what(b)
+    if w == "set" or w == "frozenset":
+        return __py_band(a, b)
+    out = __py_set([])
+    for v in __py_list(b):
+        if v in a:
+            out[v] = true
+    return out
 
 fn __py_difference(a, b):
-    return a - __py_set(b)
+    w = __py_what(b)
+    if w == "set" or w == "frozenset":
+        return a - b
+    out = __py_set(a)
+    out -= __py_set(b)
+    return out
 
 fn __py_symdiff(a, b):
     return __py_bxor(a, __py_set(b))
@@ -158,6 +177,25 @@ fn __py_typeshown(x):
 fn __py_isa(x, kind):
     return __py_what(x) == kind or kind == "dict" and __py_what(x) == "Counter"
 
+fn __py_isub_upd(s, o):
+    if __py_is(s, o):
+        s.__clear()
+        return ()
+    s -= __py_set(o)
+
+fn __py_iand_upd(s, o):
+    s.__assign(__py_intersection(s, o))
+
+fn __py_ixor_upd(s, o):
+    if __py_is(s, o):
+        s.__clear()
+        return ()
+    for v in __py_list(__py_set(o)):
+        if v in s:
+            s.remove(v)
+        else:
+            s[v] = true
+
 fn __py_set_pop(s):
     for k in s:
         s.remove(k)
@@ -166,6 +204,9 @@ fn __py_set_pop(s):
 
 fn __py_ior(a, b):
     if type(a) == "Map" and type(b) == "Map":
+        if __py_what(a) == "set" and (__py_what(b) == "set" or __py_what(b) == "frozenset"):
+            a.__merge(b)
+            return a
         for k, v in b:
             a[k] = v
         return a
