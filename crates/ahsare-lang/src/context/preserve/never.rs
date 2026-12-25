@@ -150,6 +150,64 @@ fn describe(axes: &[Axis<'_>], ranges: &[(i64,i64)]) -> String {
     if parts.is_empty() { "*".into() } else { parts.join(",") }
 }
 
+type Region = (bool,Vec<(i64,i64)>);
+
+// Coalesce only touching boxes with the same result and identical spans
+// on every other axis. Never bridge a covered cell or a different result.
+fn compact(axes:&[Axis<'_>], mut regions:Vec<Region>) -> Vec<Region> {
+    for i in 0..axes.len() {
+        regions.sort_by(|(x,a),(y,b)| {
+            x.cmp(y).then_with(|| a[..i].cmp(&b[..i]))
+              .then_with(|| a[i+1..].cmp(&b[i+1..])).then_with(|| a[i].cmp(&b[i]))
+        });
+        let mut merged:Vec<Region> = Vec::new();
+        for (result,span) in regions {
+            if let Some((prev,last)) = merged.last_mut() {
+                if *prev == result && last[..i] == span[..i] && last[i+1..] == span[i+1..]
+                    && last[i].1.checked_add(1) == Some(span[i].0) {
+                    last[i].1 = span[i].1;
+                    continue;
+                }
+            }
+            merged.push((result,span));
+        }
+        regions = merged;
+    }
+    regions
+}
+
+// Generate paired observations at the edges of every finite transition.
+// Cartesian products beyond the table reader's limit are never truncated.
+fn table(axes:&[Axis<'_>], formula:&Formula) -> Result<String,String> {
+    if axes.is_empty() { return Err("E_CASE no inputs".into()); }
+    let mut columns = Vec::new();
+    let mut count=1;
+    for axis in axes {
+        let mut samples=BTreeSet::new();
+        for &cut in axis.starts.iter().skip(1) {
+            samples.insert(cut-1);
+            samples.insert(cut);
+        }
+        if samples.is_empty() { samples.insert(0); }
+        count *= samples.len();
+        if count > 32 { return Err("E_LIMIT table".into()); }
+        columns.push(samples.into_iter().collect::<Vec<_>>());
+    }
+    let mut text = axes.iter().map(|a|a.name).collect::<Vec<_>>().join(",");
+    for i in 0..count {
+        let mut cursor=i;
+        let mut values=Vec::new();
+        for column in &columns {
+            values.push(column[cursor%column.len()]);
+            cursor/=column.len();
+        }
+        let row=axes.iter().zip(&values).map(|(a,&v)|a.show(v)).collect::<Vec<_>>().join(",");
+        text.push_str(&format!(";{row}=>{}",formula.eval(&values)));
+        if text.len()>MAX_BYTES { return Err(LIMIT.into()); }
+    }
+    Ok(text)
+}
+
 fn check_one(f: &crate::ast::FnDecl, id: &str, rules: &[&Rule], mode: &str, point: Option<&str>, report: &mut Report) -> Result<(), String> {
     let mut axes = parameters(f)?;
     let formula = Formula::compile(body(f)?, &mut axes, &mut 256)?;
@@ -202,6 +260,7 @@ fn check_one(f: &crate::ast::FnDecl, id: &str, rules: &[&Rule], mode: &str, poin
     let mut input = vec![0; axes.len()];
     let mut ranges = vec![(0,0);axes.len()];
     let mut necessary = BTreeSet::new();
+    let mut proposals=Vec::new();
     for index in 0..cells {
         let mut cursor = index;
         for (i, spans) in partitions.iter().enumerate() {
@@ -224,13 +283,22 @@ fn check_one(f: &crate::ast::FnDecl, id: &str, rules: &[&Rule], mode: &str, poin
         }
         match mode {
             "gaps" if first.is_none() => report.rows.push(format!("{}=>{actual}",args(&axes,&input))),
-            "suggest" if first.is_none() => report.rows.push(format!("never @id:{id} {}=>{}",describe(&axes,&ranges),!actual)),
+            "suggest" if first.is_none() => proposals.push((!actual,ranges.clone())),
+            "require" if first.is_none() => return Err(format!("E_GAP {}",args(&axes,&input))),
             "examples" => report.rows.push(format!("{}=>{actual}",args(&axes,&input))),
             _ => {}
         }
-        if report.rows.len() > 4096 || (mode == "suggest" && report.rows.len() + rules.len() > 128) {
+        if report.rows.len() > 4096 {
             return Err(LIMIT.into());
         }
+    }
+    if mode == "suggest" {
+        for (forbidden,ranges) in compact(&axes,proposals) {
+            report.rows.push(format!("never @id:{id} {}=>{forbidden}",describe(&axes,&ranges)));
+        }
+    }
+    if mode == "table" {
+        report.rows.push(table(&axes,&formula)?);
     }
     if mode == "redundant" {
         for rule in rules {
@@ -245,7 +313,7 @@ fn check_one(f: &crate::ast::FnDecl, id: &str, rules: &[&Rule], mode: &str, poin
 pub fn inspect(files: &Sources, policy: Option<&str>, mode: &str, id: Option<&str>, point: Option<&str>) -> Result<Report,String> {
     let valid = match mode {
         "list" | "check" | "redundant" => point.is_none(),
-        "examples" | "gaps" | "suggest" => id.is_some() && point.is_none(),
+        "examples" | "gaps" | "suggest" | "table" | "require" => id.is_some() && point.is_none(),
         "probe" => id.is_some() && point.is_some(),
         _ => false,
     };
@@ -254,7 +322,7 @@ pub fn inspect(files: &Sources, policy: Option<&str>, mode: &str, id: Option<&st
     }
     let rules = match policy {
         Some(text) => parse(text)?,
-        None if matches!(mode,"examples"|"suggest"|"gaps"|"probe") => vec![],
+        None if matches!(mode,"examples"|"suggest"|"gaps"|"probe"|"table"|"require") => vec![],
         None => return Err("E_NO_POLICY".into()),
     };
     let mut groups = BTreeMap::new();
@@ -282,6 +350,12 @@ pub fn inspect(files: &Sources, policy: Option<&str>, mode: &str, id: Option<&st
         let module = ProjectModule::load(&path, files, &mut remaining).map_err(inspect_id)?;
         let f = module.expanded(&name,None).map_err(inspect_id)?;
         check_one(&f,id,&items,mode,point,&mut report).map_err(inspect_id)?;
+    }
+    if mode == "suggest" {
+        let bytes = policy.unwrap_or_default().len() + report.rows.iter().map(|s|s.len()+1).sum::<usize>();
+        if rules.len() + report.rows.len() > 128 || bytes > MAX_BYTES {
+            return Err(LIMIT.into());
+        }
     }
     Ok(report)
 }

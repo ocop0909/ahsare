@@ -30,7 +30,7 @@ pub fn load(root: &Path) -> Result<Option<String>> {
 }
 
 pub fn command(args: &[String]) -> Result<()> {
-    let usage = || error("never check|list|redundant [@id:ID] | gaps|examples|suggest @id:ID | probe @id:ID INPUTS [--bytes N] [--json]");
+    let usage = || error("never check|list|redundant [@id:ID] | gaps|examples|suggest|table|require @id:ID | probe @id:ID INPUTS [--bytes N] [--json]");
     let mut flags = args.iter().map(String::as_str);
     let mode = flags.next().unwrap_or("check");
     let mut json = false;

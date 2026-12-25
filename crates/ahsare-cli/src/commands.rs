@@ -42,6 +42,8 @@ pub fn print_short_help() {
   ahsare look [--bytes N] PATH [NAME]   data summaries, definitions and uses
   ahsare memory [save|find NAME]  save a source index, see changes or locate names
   ahsare cost report FILE         compare token use, spend and passed tasks
+  ahsare never check              prove project exclusions in ahsare.never
+  ahsare fill @id:ID              preview a checked draft completion
   ahsare choices FILE             checked expressions for a draft return ?
   ahsare context FILE FN [BYTES]   .ahs signature, contracts, rules and calls
   ahsare delta FILE FN TEST NEW    preview a threshold change, --apply REV writes
@@ -85,7 +87,11 @@ pub fn print_help() {
     println!("  ahsare memory [save|find NAME] [--json] [--bytes N]   Project baseline, changes or current locations");
     println!("  ahsare memory cases | test | forget CASE   List, replay or remove a saved regression case");
     println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
-    println!("  ahsare choices FILE|-|@id:ID [--infer] [--table ROWS] [--case INPUTS=>BOOL] [--schema] [--bytes N]   Checked returns or synthesize a rule from examples");
+    println!("  ahsare never check|list|redundant [@id:ID] [--json] [--bytes N]   Inspect ahsare.never");
+    println!("  ahsare never gaps|suggest|examples|table|require @id:ID   Inspect coverage and extract rules");
+    println!("  ahsare never probe @id:ID INPUTS   Show the result and matching exclusions");
+    println!("  ahsare fill @id:ID [--infer|--range] [--table ROWS] [--case INPUTS=>BOOL] [--apply REV]   Check or write a unique completion");
+    println!("  ahsare choices FILE|-|@id:ID [--infer|--range] [--table ROWS] [--case INPUTS=>BOOL] [--schema] [--bytes N]   Checked returns or synthesize a rule from examples");
     println!("  ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'");
     println!("  ahsare context @id:F82 [BYTES]            Use # @id F82 directly above a function for a stable address");
     println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");

@@ -377,6 +377,10 @@ fn handle_tools_list(id: Value) -> String {
                         "function": {"type":"string"},
                         "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
                         "impact": {"type":"boolean","description":"Trace project callers by id"},
+                        "never": {"enum":["check","list","gaps","suggest","redundant","examples","probe","require","table"],"description":"Inspect project exclusions. For probe, provide id and point."},
+                        "point": {"type":"string","description":"All inputs for never probe, e.g. total=299"},
+                        "range": {"type":"boolean","description":"With choices, infer one integer interval or its complement"},
+                        "fill": {"type":"boolean","description":"With id and choices=list, preview a unique checked completion"},
                         "choices": {"enum":["list","schema"],"description":"Checked Boolean return expressions or a JSON Schema enum"},
                         "source": {"type":"string","description":"Standalone draft with one return ? for choices"},
                         "infer": {"type":"boolean","description":"With choices, infer a Boolean rule from examples. Ambiguity produces an ask input."},
@@ -391,7 +395,7 @@ fn handle_tools_list(id: Value) -> String {
                         "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
                         "new": {"type":"integer","minimum":0}
                     },
-                    "oneOf":[{"required":["path","function"]},{"required":["id"]},{"required":["source","choices"]}],
+                    "oneOf":[{"required":["path","function"]},{"required":["id"]},{"required":["source","choices"]},{"required":["never"],"not":{"required":["id"]}}],
                     "additionalProperties":false
                 }
             },
@@ -718,6 +722,26 @@ fn context_sources(root: &Path) -> Result<std::collections::BTreeMap<String, Str
     Ok(files)
 }
 
+fn never_policy(root: &Path) -> Result<Option<String>, String> {
+    use ahsare_lang::context::never;
+    let path = root.join(never::FILE);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("E_NEVER_READ".into()),
+    };
+    if !meta.is_file() || meta.len() > never::MAX_BYTES as u64 {
+        return Err("E_NEVER_READ".into());
+    }
+    let file = open_verified_inside_root(root,&path,&path).map_err(|_| "E_NEVER_READ")?;
+    let mut text = String::new();
+    file.take(never::MAX_BYTES as u64 + 1).read_to_string(&mut text).map_err(|_| "E_NEVER_READ")?;
+    if text.len() > never::MAX_BYTES {
+        return Err("E_NEVER_READ".into());
+    }
+    Ok(Some(text))
+}
+
 fn context_in(root: &Path, args: &Value) -> Result<String, String> {
     if args.as_object().is_some_and(|obj| {
         obj.keys().any(|key| {
@@ -725,6 +749,10 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                 key.as_str(),
                 "id" | "impact"
                     | "choices"
+                    | "range"
+                    | "fill"
+                    | "never"
+                    | "point"
                     | "table"
                     | "infer"
                     | "source"
@@ -748,6 +776,22 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .filter(|n| (1..=65536).contains(n))
             .ok_or("E_BYTES")? as usize,
     };
+    if let Some(mode) = args.get("never") {
+        if args.as_object().ok_or("E_ARGS")?.keys().any(|k| !matches!(k.as_str(),"never"|"point"|"id"|"bytes")) {
+            return Err("E_ARGS".into());
+        }
+        let mode = mode.as_str().ok_or("E_ARGS")?;
+        let id = args.get("id").map(|v| v.as_str().ok_or("E_ID")).transpose()?;
+        let point = args.get("point").map(|v| v.as_str().ok_or("E_ARGS")).transpose()?;
+        let policy = never_policy(root)?;
+        let files = if mode == "list" { Default::default() } else { context_sources(root)? };
+        let report = ahsare_lang::context::never::inspect(&files,policy.as_deref(),mode,id,point)?.render(false);
+        if report.len() > budget {
+            return Err(format!("E_BUDGET need={}", report.len()));
+        }
+        return Ok(report);
+    }
+    if args.get("point").is_some() { return Err("E_ARGS".into()); }
     if let Some(kind) = args.get("choices") {
         let schema = match kind.as_str() {
             Some("schema") => true,
@@ -767,6 +811,15 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             Some(v) => v.as_bool().ok_or("E_ARGS")?,
             None => false,
         };
+        let flag = |name:&str| args.get(name).map(|v|v.as_bool().ok_or("E_ARGS")).transpose();
+        let mode = match (infer,flag("range")?.unwrap_or(false)) {
+            (false,false) => context::DraftMode::Helpers,
+            (true,false) => context::DraftMode::Infer,
+            (false,true) => context::DraftMode::Range,
+            _ => return Err("E_ARGS".into()),
+        };
+        let fill = flag("fill")?.unwrap_or(false);
+        if fill && (schema || args.get("id").is_none()) { return Err("E_ARGS".into()); }
         let table = match args.get("table") {
             Some(t) => context::case_table(t.as_str().ok_or("E_CASE")?)?,
             None => Vec::new(),
@@ -779,27 +832,18 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         }
         let text = match (args.get("id"), args.get("source")) {
             (Some(id), None) => {
-                let project = if infer {
-                    context::project_infer_rule
+                let files = context_sources(root)?;
+                let id = id.as_str().ok_or("E_ID")?;
+                if fill {
+                    context::plan_fill(&files,id,&cases,mode,never_policy(root)?.as_deref())?.report
                 } else {
-                    context::project_choices
-                };
-                project(
-                    context_sources(root)?,
-                    id.as_str().ok_or("E_ID")?,
-                    &cases,
-                    schema,
-                )?
+                    context::project_draft(files,id,&cases,schema,mode)?
+                }
             }
             (None, Some(source)) => {
                 let source = source.as_str().ok_or("E_ARGS")?;
                 check_source_size(source)?;
-                let standalone = if infer {
-                    context::infer_rule
-                } else {
-                    context::choices
-                };
-                standalone(source, &cases, schema)?
+                context::draft(source, &cases, schema, mode)?
             }
             _ => return Err("E_ARGS".into()),
         };
@@ -808,7 +852,7 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         }
         return Ok(text);
     }
-    if ["source", "cases", "table", "infer"]
+    if ["source", "cases", "table", "infer", "fill", "range"]
         .iter()
         .any(|key| args.get(*key).is_some())
     {
@@ -865,7 +909,7 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             match (args.get("test"), args.get("new")) {
                 (None, None) => module.describe(&name, budget)?,
                 (Some(t), Some(n)) => {
-                    module
+                    let mut change = module
                         .reviewed_delta(
                             &name,
                             t.as_str().ok_or("E_TEST")?,
@@ -873,8 +917,11 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                             policy,
                             &callers,
                         )
-                        .map_err(|e| e.message)?
-                        .report
+                        .map_err(|e| e.message)?;
+                    if let Some(text) = never_policy(root)? {
+                        ahsare_lang::context::never::guard_delta(&files,&path,&text,&mut change)?;
+                    }
+                    change.report
                 }
                 _ => return Err("E_PAIR test new".into()),
             }
@@ -894,6 +941,7 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
     match (args.get("test"), args.get("new")) {
         (None, None) => ahsare_lang::context::describe(&source, name, budget),
         (Some(t), Some(n)) => {
+            if never_policy(root)?.is_some() { return Err("E_NEVER use project id".into()); }
             let preview = ahsare_lang::context::delta_with_policy(
                 &source,
                 name,
