@@ -2548,6 +2548,11 @@ fn is_instance(
     }
 }
 
+/// Whether `e`, when it has a value, has a text: a written text, or an interpolated one.
+fn surely_text(e: &Expr) -> bool {
+    matches!(e, Expr::StrLit(..) | Expr::StrInterp(..))
+}
+
 /// A program whose handlers name kinds of error (docs/DESIGN_V26.md): `raise Missing("x")`
 /// raises `Missing: x`, and the handlers learn which kind the program's own come from.
 fn error_kinds(program: &mut Program, classes: &habit_lift::Classes, python: bool) {
@@ -2585,6 +2590,30 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes, python: boo
                 };
             }
         }
+    });
+    // `__py_raised("ValueError", m)` is `"ValueError: " + str(m)`; when `m` is surely a
+    // text, the text is made where it stands, without calling the helper
+    // (docs/DESIGN_V132.md).
+    crate::desugar::walk_program_exprs(program, &mut |e| {
+        let Expr::Call { name, args, line } = e else {
+            return;
+        };
+        if name != "__py_raised" || args.len() != 2 || !surely_text(&args[1]) {
+            return;
+        }
+        let Expr::StrLit(kind, _) = &args[0] else {
+            return;
+        };
+        let head = format!("{kind}: ");
+        *e = match &args[1] {
+            Expr::StrLit(m, _) => Expr::StrLit(format!("{head}{m}"), *line),
+            message => Expr::Binary {
+                op: crate::ast::BinOp::Add,
+                left: Box::new(Expr::StrLit(head, *line)),
+                right: Box::new(message.clone()),
+                line: *line,
+            },
+        };
     });
     // `except EvalErr as ex:` .. `ex.msg`, `ex.args`: the message the error was raised with.
     for f in &mut program.functions {
