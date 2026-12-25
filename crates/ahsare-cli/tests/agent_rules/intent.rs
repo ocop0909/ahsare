@@ -224,3 +224,21 @@ fn mask_limits_names_and_pick_rechecks_policy() {
     s.ok(&["change", "--apply", edit["revision"].as_str().unwrap()]);
     assert!(s.read("main.ahs").contains("p and n >= 300"));
 }
+
+#[test]
+fn postcondition_and_examples_can_complete_together() {
+    let s = Shop::new();
+    let source = "# @id C\nfn open_day(n: Int) -> Bool:\n    ensures result == (n >= 60)\n    return ?\n# @id B\nfn valid(n: Int) -> Bool:\n    return ?\n";
+    s.put("days.ahs", source);
+    s.put("req", "@id:C contract\n@id:B infer n;0=>false;1=>true");
+    let draft = output(&s, &["intent", "complete", "req"]);
+    let rev = draft["revision"].as_str().unwrap();
+    s.ok(&["intent", "complete", "req", "--apply", rev]);
+    let updated = s.read("days.ahs");
+    assert!(updated.contains("ensures result == (n >= 60)\n    return n >= 60"));
+    assert!(!updated.contains('?'));
+    s.ok(&["undo"]);
+    assert_eq!(s.read("days.ahs"),source);
+    s.put("days.ahs", &source.replace("== (n >= 60)", "or (n >= 60)"));
+    s.fail(&["intent", "complete", "req"], "E_CONTRACT");
+}

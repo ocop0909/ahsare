@@ -171,3 +171,34 @@ pub fn cutoff(files: &Sources, id: &str) -> Result<Option<(String, String)>, Str
     }
     Ok(Some((name, prefix.to_owned())))
 }
+
+/// Derive a Boolean return from a single unconditional equality postcondition.
+/// The original contract stays in the resulting source. Check the synthesized
+/// expression independently of the compiler-injected contract machinery.
+pub fn from_contract(files:&Sources,id:&str,index:usize)->Result<String,String> {
+    use crate::ast::{BinOp,Expr,Stmt};
+    const ERROR:&str="E_CONTRACT expected ensures result == (decision)";
+    let (path,name)=resolve_id(files,id)?;
+    let module=ProjectModule::load(&path,files,&mut (128<<20))?;
+    let contract=module.program.contracts.iter().find(|c|c.fn_name==name).ok_or(ERROR)?;
+    let [post]=contract.ensures.as_slice() else{return Err(ERROR.into());};
+    if !contract.requires.is_empty() || module.bundle.locate(post.line)!=(path.as_str(),index) {
+        return Err(ERROR.into());
+    }
+    let Expr::Binary {left,op:BinOp::Eq,right,..}=&post.cond else{return Err(ERROR.into());};
+    if !matches!(left.as_ref(),Expr::Var(n,_) if n=="result" || n=="sonuç"){return Err(ERROR.into());}
+    let mut expected=module.program.functions[module.own(&name)?].clone();
+    expected.body=vec![Stmt::Return{value:Some((**right).clone()),line:post.line}];
+    let expression=regions::simplify(&expected)?;
+    let mut plain=files.clone();
+    let source=plain.get_mut(&path).ok_or(ERROR)?;
+    let mut lines=source.split_inclusive('\n').map(str::to_owned).collect::<Vec<_>>();
+    let row=lines.get_mut(index).ok_or(ERROR)?;
+    if row.trim()!="return false"{return Err(ERROR.into());}
+    *row=row.replacen("false",&expression,1);
+    lines.get_mut(index.checked_sub(1).ok_or(ERROR)?).ok_or(ERROR)?.insert(0,'#');
+    *source=lines.concat();
+    let table=super::snapshot(&plain,id)?;
+    if !regions::table(&expected)?.compare(&table,false)?.is_empty(){return Err(ERROR.into());}
+    Ok(expression)
+}
