@@ -2,7 +2,7 @@
 //! Standalone operations do not open imports. Project queries resolve imports
 //! only from an explicitly supplied source map. Neither runs user code.
 mod project;
-pub use project::{CallGraph, ProjectModule};
+pub use project::{impact, resolve_id, review, valid_id, CallGraph, ProjectModule, Reverse};
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};
 use crate::{check_report, checker, desugar, effects, lexer, parser, LangError};
 use std::collections::BTreeSet;

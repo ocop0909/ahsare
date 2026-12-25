@@ -165,3 +165,39 @@ fn compact_context_and_delta_are_read_only() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn mcp_ids_match_cli_and_scope_transitive_calls_to_the_root() {
+    let dir = project("address");
+    let source = "# @id S1\nfn free(n: Int) -> Bool:\n    return n >= 500\n";
+    std::fs::write(dir.join("lib/shop.ahs"), source).unwrap();
+    std::fs::write(dir.join(".ignored.ahs"), source).unwrap();
+    std::fs::write(dir.join("credentials.ahs"), source).unwrap();
+    std::fs::write(dir.join("lib/geo.ahs"), "import \"shop\" as rates\n# @id C2\nfn cost(n: Int) -> Bool:\n    return rates.free(n)\n").unwrap();
+    std::fs::write(dir.join("main.ahs"), "import \"lib/geo\"\nfn order(n: Int) -> Bool:\n    return cost(n)\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("lib/shop.ahs"), dir.join("link.ahs")).unwrap();
+    let request = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ahsare_context","arguments":args}});
+    let answers = mcp(&dir, &[
+        request(json!({"id":"C2"})),
+        request(json!({"id":"S1","impact":true})),
+        request(json!({"id":"S1","test":"n>=500","new":300})),
+        request(json!({"id":"S1","path":"lib/shop.ahs"})),
+        request(json!({"id":"S1","impact":true,"bytes":3})),
+        request(json!({"id":"../shop"})),
+        request(json!({"id":"S1","test":"n>=500","new":300,"apply":true})),
+    ]);
+    let local = ahsare(&dir, &["context", "@id:C2"]);
+    assert!(local.status.success());
+    assert_eq!(answers[0]["result"]["content"][0]["text"], String::from_utf8(local.stdout).unwrap().trim());
+    assert_eq!(answers[1]["result"]["content"][0]["text"], "lib/shop.ahs:2 free unchecked=0 review=lib/geo.ahs:cost,main.ahs:order");
+    assert!(answers[2]["result"]["content"][0]["text"].as_str().unwrap().contains("[300,499]"));
+    for r in &answers[3..] {
+        assert_eq!(r["result"]["isError"], true, "{r}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("lib/shop.ahs")).unwrap(), source);
+    std::fs::write(dir.join("dup.ahs"), source).unwrap();
+    let dup = mcp(&dir, &[request(json!({"id":"S1"}))]);
+    assert_eq!(dup[0]["result"]["content"][0]["text"], "E_AMBIGUOUS");
+    std::fs::remove_dir_all(dir).unwrap();
+}

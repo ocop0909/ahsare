@@ -369,17 +369,19 @@ fn handle_tools_list(id: Value) -> String {
             },
             {
                 "name": "ahsare_context",
-                "description": "Read a checked function signature, contracts, mutation hints (!) and direct neighbours. Optionally preview one integer comparison change. Single .ahs file, no write or execution.",
+                "description": "Read a checked function by path and function or by project id. With id, set impact=true to trace callers. Set test and new for a threshold preview. No writes or execution.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": {"type":"string","description":"Relative .ahs path under AHSARE_MCP_ROOT"},
                         "function": {"type":"string"},
+                        "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
+                        "impact": {"type":"boolean","description":"Trace project callers by id"},
                         "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
                         "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
                         "new": {"type":"integer","minimum":0}
                     },
-                    "required":["path","function"],
+                    "oneOf":[{"required":["path","function"]},{"required":["id"]}],
                     "additionalProperties":false
                 }
             },
@@ -653,9 +655,65 @@ fn program_path(canon_root: &Path, raw_path: &str) -> Result<PathBuf, String> {
     Ok(canon)
 }
 
+/// A project ID can only resolve to a file already admitted by the MCP root,
+/// size limits and verified handle checks. No import opens another path.
+fn context_sources(root: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    const LIMIT: &str = "E_LIMIT project";
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    let mut left = 8 * 1024 * 1024_usize;
+    let mut visited = 0;
+    while let Some(dir) = dirs.pop() {
+        if std::fs::canonicalize(&dir).map_err(|_| "E_PATH")? != dir || !dir.starts_with(root) {
+            return Err("E_PATH".into());
+        }
+        for item in std::fs::read_dir(dir).map_err(|_| "E_READ")? {
+            visited += 1;
+            if visited > 100_000 {
+                return Err(LIMIT.into());
+            }
+            let item = item.map_err(|_| "E_READ")?;
+            let kind = item.file_type().map_err(|_| "E_READ")?;
+            let path = item.path();
+            let name = item.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                if !matches!(name.as_str(), "node_modules" | "target" | "__pycache__" | "build" | "dist" | "vendor" | "venv")
+                    && !path.join(".git").try_exists().map_err(|_| "E_READ")? {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            let lower = name.to_lowercase();
+            if !kind.is_file() || !name.ends_with(".ahs") || lower.contains("credentials")
+                || lower.starts_with("id_rsa") || lower.starts_with("id_ed25519") {
+                continue;
+            }
+            let key = path.strip_prefix(root).map_err(|_| "E_PATH")?
+                .to_str().filter(|s| !s.chars().any(char::is_control)).ok_or("E_PATH")?;
+            #[cfg(windows)]
+            let key = &key.replace('\\', "/")[..];
+            let canon = program_path(root, key)?;
+            let file = open_verified_inside_root(root, &path, &canon).map_err(|_| "E_PATH")?;
+            let mut text = String::new();
+            file.take(McpLimits::MAX_SOURCE_BYTES as u64 + 1)
+                .read_to_string(&mut text).map_err(|_| "E_READ")?;
+            check_source_size(&text)?;
+            left = left.checked_sub(text.len()).ok_or(LIMIT)?;
+            files.insert(key.to_owned(), text);
+        }
+    }
+    Ok(files)
+}
+
 fn context_in(root: &Path, args: &Value) -> Result<String, String> {
-    let path = program_path(root, args["path"].as_str().ok_or("E_PATH")?)?;
-    let name = args["function"].as_str().ok_or("E_NAME")?;
+    if args.as_object().is_some_and(|obj| obj.keys().any(|key| {
+        !matches!(key.as_str(), "id" | "impact" | "path" | "function" | "test" | "new" | "bytes")
+    })) {
+        return Err("E_ARGS".into());
+    }
     let budget = match args.get("bytes") {
         None => 1024,
         Some(n) => n
@@ -663,6 +721,41 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .filter(|n| (1..=65536).contains(n))
             .ok_or("E_BYTES")? as usize,
     };
+    if let Some(id) = args.get("id") {
+        use ahsare_lang::context::{impact, resolve_id, valid_id, ProjectModule};
+        let id = id.as_str().filter(|id| valid_id(id)).ok_or("E_ID")?;
+        if args.get("path").is_some() || args.get("function").is_some() {
+            return Err("E_PAIR id or path+function".into());
+        }
+        let trace = match args.get("impact") {
+            Some(v) => v.as_bool().ok_or("E_IMPACT")?,
+            None => false,
+        };
+        let files = context_sources(root)?;
+        let (path, name) = resolve_id(&files, id)?;
+        let reply = if trace {
+            if args.get("test").is_some() || args.get("new").is_some() {
+                return Err("E_PAIR impact or preview".into());
+            }
+            impact(&files, &path, &name)?
+        } else {
+            let module = ProjectModule::load(&path, &files, &mut (8 << 20))?;
+            match (args.get("test"), args.get("new")) {
+                (None, None) => module.describe(&name, budget)?,
+                (Some(t), Some(n)) => module.delta(&name, t.as_str().ok_or("E_TEST")?, n.as_i64().ok_or("E_RANGE")?)?.report,
+                _ => return Err("E_PAIR test new".into()),
+            }
+        };
+        if reply.len() > budget {
+            return Err(format!("E_BUDGET need={}", reply.len()));
+        }
+        return Ok(reply);
+    }
+    if args.get("impact").is_some() {
+        return Err("E_ID".into());
+    }
+    let path = program_path(root, args["path"].as_str().ok_or("E_PATH")?)?;
+    let name = args["function"].as_str().ok_or("E_NAME")?;
     let source = std::fs::read_to_string(path).map_err(|_| "E_READ")?;
     check_source_size(&source)?;
     match (args.get("test"), args.get("new")) {

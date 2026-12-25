@@ -282,7 +282,9 @@ All engines print the same output and stop at the same limits with the same mess
 - `ahsare_capabilities`: the build and what it supports.
 - `ahsare_check_program`: `source` (with an optional `file` name) or the `path` of a `.ahs` file inside `AHSARE_MCP_ROOT`. It returns the same report and the same ids as `ahsare check --json`.
 
-Check the JSON-RPC `error` first, then `result.isError` (the call itself failed), then the report's `ok`. A report with errors is a successful call. Both tools also return their JSON as `structuredContent`, so you never need to parse the text.
+- `ahsare_context` returns [compact text](FUNCTION_CONTEXT.md). Send `{"id":"F82"}` for a rule marked `# @id F82`, add `"impact":true` for callers or supply `test` and `new` for a preview.
+
+Check the JSON-RPC `error` first, then `result.isError` (the call itself failed), then the report's `ok`. A report with errors is a successful call. The capabilities and program check tools also return their JSON as `structuredContent`, so you never need to parse the text.
 
 ## 6. A first task
 

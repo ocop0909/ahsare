@@ -16,7 +16,7 @@ ahsare context shop.ahs free 512
 ahsare delta shop.ahs free 'premium&amount>=500' 300
 ```
 
-For a unique project function, replace `shop.ahs free` with `@free` in both commands. [Project memory](PROJECT_MEMORY.md) explains lookup and how to review callers across sessions.
+For a unique project function, replace `shop.ahs free` with `@free` in both CLI commands. With `# @id F82` directly above its declaration, `@id:F82` also follows renames and moves. These project addresses support local imports. [Project memory](PROJECT_MEMORY.md) explains how to review callers and how imports affect revisions. Explicit `FILE FN` queries and MCP requests with a path use a standalone source.
 
 The first word of either response identifies the input file revision. Review the intended rule, then pass that word as REV. An agent that has already read the context can skip the preview.
 
@@ -25,7 +25,7 @@ ahsare delta shop.ahs free 'premium&amount>=500' 300 --apply REV
 ahsare undo
 ```
 
-- The revision is the first 16 hexadecimal digits of the BLAKE3 digest of the complete source. Even a comment edit invalidates it. This detects stale input before the write. It supplies neither a lock against simultaneous writers nor a persistent symbol ID.
+- For a standalone source, the revision is the first 16 hexadecimal digits of the BLAKE3 digest of the complete source. Even a comment edit invalidates it. This detects stale input before the write. It supplies neither a lock against simultaneous writers nor a persistent symbol ID.
 - The budget defaults to 1024 UTF-8 bytes. A successful response fits within that many ordinary byte-level BPE tokens. Actual counts depend on the tokenizer. CLI output includes its final newline in the budget. Protocol framing and errors are separate.
 - `?` means no explicit type. `!` before a parameter marks possible in-place mutation, including through another call. `uses` lists declared capabilities. Empty brackets do not establish purity.
 - The signature and its preconditions and postconditions stay together. Optional records show comparisons, direct callers and signatures of direct callees declared in the file. `omitted N` counts skipped records. Increase the budget on `E_BUDGET`. Use `look` when you need the actual branching logic or call sites.
@@ -34,6 +34,8 @@ ahsare undo
 - A candidate must pass the static checker and produce exactly the expected parsed program after changing one literal. For a general body, `return=unknown` makes the limit explicit. The integer interval `int-diff=[300,499]` describes where that comparison changes truth value. Whether the function reaches it depends on its other conditions. Contracts, examples and callers can still fail at runtime. Run the relevant tests before accepting the change.
 
 ## MCP
+
+For a project rule marked `# @id F82`, call `ahsare_context` with `{"id":"F82"}` to read its checked context or `{"id":"F82","impact":true}` for transitive callers. The ID form reads eligible local modules under the MCP root. It never writes a baseline. Each file is limited to 64 KiB, the total to 8 MiB, and the walk to 100,000 entries. Impact analysis counts repeated imports towards a 64 MiB analysis budget. Check `unchecked` for incomplete coverage.
 
 Use `ahsare_context` with `{"path":"shop.ahs","function":"free","bytes":512}`. Add `"test":"premium&amount>=500","new":300` for a checked preview. The tool uses the server's existing relative path, canonical root and file size checks. It does not expose a write operation.
 

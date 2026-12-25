@@ -7,6 +7,98 @@ use std::path::Path;
 
 type Sources = BTreeMap<String, String>;
 
+type Node = (String, String);
+
+/// Direct incoming calls indexed by project path and original declaration name.
+pub type Reverse = BTreeMap<Node, BTreeSet<Node>>;
+
+/// IDs are short ASCII identifiers, never file paths.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// Resolve an explicit marker from the current input. A duplicate in an invalid
+/// module also counts, and a cached path or line number cannot select a target.
+pub fn resolve_id(files: &Sources, id: &str) -> Result<Node, String> {
+    if !valid_id(id) {
+        return Err("E_ID".into());
+    }
+    let mut found = None;
+    for (path, text) in files {
+        if !text.contains("# @id ") {
+            continue;
+        }
+        for (i, line) in text.lines().enumerate() {
+            if line.strip_prefix("# @id ").map(str::trim) == Some(id) {
+                if found.is_some() {
+                    return Err("E_AMBIGUOUS".into());
+                }
+                found = Some((path, i + 2));
+            }
+        }
+    }
+    let (path, line) = found.ok_or("E_NAME")?;
+    let module = ProjectModule::load(path, files, &mut (256 << 20))?;
+    let name = module.program.functions.iter().find(|f| {
+        !desugar::generated_fn(&f.name) && !desugar::hidden_fn(&f.name)
+            && module.bundle.locate(f.line) == (path.as_str(), line)
+    }).ok_or_else(|| format!("E_ID {path}:{line} expected checked function"))?;
+    Ok((path.clone(), name.name.clone()))
+}
+
+/// Follow incoming edges transitively, printing local names without paths.
+pub fn review(reverse: &Reverse, path: &str, changed: &BTreeSet<&str>) -> BTreeSet<String> {
+    let mut pending: Vec<Node> = changed
+        .iter()
+        .map(|name| (path.to_owned(), (*name).into()))
+        .collect();
+    let mut seen: BTreeSet<_> = pending.iter().cloned().collect();
+    let mut result = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        if let Some(callers) = reverse.get(&node) {
+            for caller in callers {
+                if seen.insert(caller.clone()) {
+                    let (file, name) = caller;
+                    result.insert(if file == path {
+                        name.clone()
+                    } else {
+                        format!("{file}:{name}")
+                    });
+                    pending.push(caller.clone());
+                }
+            }
+        }
+    }
+    result
+}
+
+/// A compact current impact query for clients without a persistent index.
+pub fn impact(files: &Sources, path: &str, name: &str) -> Result<String, String> {
+    let mut reverse = Reverse::new();
+    let mut remaining = 64 << 20;
+    let mut unchecked = 0;
+    let mut line = None;
+    for file in files.keys() {
+        let Ok(module) = ProjectModule::load(file, files, &mut remaining) else {
+            unchecked += 1;
+            continue;
+        };
+        let graph = module.graph();
+        if file == path {
+            line = graph.lines.get(name).copied();
+        }
+        for (caller, edges) in graph.calls {
+            for target in edges {
+                reverse.entry(target).or_default().insert((file.clone(), caller.clone()));
+            }
+        }
+    }
+    let line = line.ok_or("E_UNCHECKED")?;
+    let callers = review(&reverse, path, &BTreeSet::from([name]));
+    let list = callers.into_iter().collect::<Vec<_>>().join(",");
+    Ok(format!("{path}:{line} {name} unchecked={unchecked} review={list}"))
+}
+
 /// Checked declarations and direct edges leaving functions in the entry file.
 /// Each callee is a pair of project-relative path and original declaration name.
 #[derive(Default)]
@@ -87,6 +179,11 @@ impl<'a> ProjectModule<'a> {
             }
         }
         state.finalize().to_hex()[..16].to_string()
+    }
+
+    /// Budget the reply without CLI framing.
+    pub fn describe(&self, name: &str, limit: usize) -> Result<String, String> {
+        summary(&self.program, self.own(name)?, &self.revision(), limit, 0, |s| self.bundle.demangle(s))
     }
 
     pub fn describe_line(&self, name: &str, limit: usize) -> Result<String, String> {

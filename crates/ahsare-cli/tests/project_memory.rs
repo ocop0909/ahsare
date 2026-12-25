@@ -199,7 +199,10 @@ fn invalid_index_cannot_hide_changes_or_redirect_writes() {
         .map(|f| f.unwrap().path())
         .find(|f| f.extension().is_some_and(|ext| ext == "json"))
         .unwrap();
-    for invalid in ["{", r#"{"schema":"ahsare.memory.v1","project":"other","files":{}}"#] {
+    for invalid in [
+        "{",
+        r#"{"schema":"ahsare.memory.v1","project":"other","files":{}}"#,
+    ] {
         std::fs::write(&state, invalid).unwrap();
         assert!(!p.run("a", &["memory"]).status.success());
         assert!(!p.run("a", &["context", "@free"]).status.success());
@@ -217,10 +220,16 @@ fn explicit_ids_survive_moves_and_renames_and_never_fall_back_to_names() {
     let old = initial.split_whitespace().next().unwrap();
     p.ok(&["memory", "save"]);
     std::fs::remove_file(p.0.join("a/shop.ahs")).unwrap();
-    p.put("a/lib/fee.ahs", &format!("# @id F82\n{}", SOURCE.replace("free", "waive")));
+    p.put(
+        "a/lib/fee.ahs",
+        &format!("# @id F82\n{}", SOURCE.replace("free", "waive")),
+    );
     let found = p.ok(&["memory", "find", "@id:F82"]);
     assert!(found.contains("lib/fee.ahs:2 waive"), "{found}");
-    let out = p.run("a", &["delta", "@id:F82", "amount>=500", "300", "--apply", old]);
+    let out = p.run(
+        "a",
+        &["delta", "@id:F82", "amount>=500", "300", "--apply", old],
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("E_STALE"));
     let reply = p.ok(&["context", "@id:F82"]);
     let rev = reply.split_whitespace().next().unwrap();
@@ -229,7 +238,10 @@ fn explicit_ids_survive_moves_and_renames_and_never_fall_back_to_names() {
     assert!(p.ok(&["context", "@free"]).contains("amount>=500"));
     p.ok(&["undo"]);
     p.put("a/copy.ahs", &format!("# @id F82\n{SOURCE}"));
-    let out = p.run("a", &["delta", "@id:F82", "amount>=500", "300", "--apply", rev]);
+    let out = p.run(
+        "a",
+        &["delta", "@id:F82", "amount>=500", "300", "--apply", rev],
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("E_AMBIGUOUS"));
     p.put("a/copy.ahs", "");
     p.put("a/lib/fee.ahs", &format!("# @id F82\n\n{SOURCE}"));
@@ -239,7 +251,8 @@ fn explicit_ids_survive_moves_and_renames_and_never_fall_back_to_names() {
 
 const RATE: &str = "# @id S1\nfn free(n: Int) -> Bool:\n    return n >= 500\n";
 const CHECKOUT: &str = "import \"lib/shop\" as shop\nfn checkout(n: Int) -> Bool:\n    return shop.free(n) and n >= 100\n";
-const ORDER: &str = "import \"cart\" (checkout)\nfn order(n: Int) -> Bool:\n    return checkout(n)\n";
+const ORDER: &str =
+    "import \"cart\" (checkout)\nfn order(n: Int) -> Bool:\n    return checkout(n)\n";
 
 #[test]
 fn impact_is_transitive_across_imports_and_tracks_removed_edges() {
@@ -249,18 +262,27 @@ fn impact_is_transitive_across_imports_and_tracks_removed_edges() {
     p.put("a/orders.ahs", ORDER);
     p.put("a/unrelated.ahs", SOURCE);
     let impact = p.ok(&["memory", "impact", "@id:S1"]);
-    assert!(impact.contains("review=cart.ahs:checkout,orders.ahs:order"), "{impact}");
+    assert!(
+        impact.contains("review=cart.ahs:checkout,orders.ahs:order"),
+        "{impact}"
+    );
     assert!(!impact.contains("unrelated"));
     p.ok(&["memory", "save"]);
     p.put("a/lib/shop.ahs", &RATE.replace("500", "300"));
     let changes = p.diff();
     assert_eq!(changes["unchecked"], 0);
-    assert_eq!(changes["files"][0]["review"], serde_json::json!(["cart.ahs:checkout", "orders.ahs:order"]));
+    assert_eq!(
+        changes["files"][0]["review"],
+        serde_json::json!(["cart.ahs:checkout", "orders.ahs:order"])
+    );
     std::fs::remove_file(p.0.join("a/lib/shop.ahs")).unwrap();
     let changes = p.diff();
     assert_eq!(changes["unchecked"], 2);
     assert_eq!(changes["files"][0]["status"], "removed");
-    assert_eq!(changes["files"][0]["review"], serde_json::json!(["cart.ahs:checkout", "orders.ahs:order"]));
+    assert_eq!(
+        changes["files"][0]["review"],
+        serde_json::json!(["cart.ahs:checkout", "orders.ahs:order"])
+    );
     assert!(!p.run("a", &["context", "@checkout"]).status.success());
 }
 
@@ -279,10 +301,19 @@ fn imported_revisions_and_undo_cover_the_right_file() {
     let fresh = p.ok(&["context", "@checkout"]);
     let new = fresh.split_whitespace().next().unwrap();
     p.ok(&["delta", "@checkout", "n>=100", "80", "--apply", new]);
-    assert_eq!(std::fs::read_to_string(p.0.join("a/cart.ahs")).unwrap(), CHECKOUT.replace("100", "80"));
-    assert_eq!(std::fs::read_to_string(p.0.join("a/lib/shop.ahs")).unwrap(), RATE.replace("500", "300"));
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("a/cart.ahs")).unwrap(),
+        CHECKOUT.replace("100", "80")
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("a/lib/shop.ahs")).unwrap(),
+        RATE.replace("500", "300")
+    );
     p.ok(&["undo"]);
-    assert_eq!(std::fs::read_to_string(p.0.join("a/cart.ahs")).unwrap(), CHECKOUT);
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("a/cart.ahs")).unwrap(),
+        CHECKOUT
+    );
 }
 
 #[test]
@@ -291,9 +322,66 @@ fn imports_cannot_reach_outside_the_walk() {
     p.put("b/shop.ahs", RATE);
     p.put("a/cart.ahs", &CHECKOUT.replace("lib/shop", "../b/shop"));
     p.put("a/hidden/.private.ahs", RATE);
-    p.put("a/hidden/cart.ahs", &CHECKOUT.replace("lib/shop", ".private"));
+    p.put(
+        "a/hidden/cart.ahs",
+        &CHECKOUT.replace("lib/shop", ".private"),
+    );
     p.ok(&["memory", "save"]);
     assert_eq!(p.diff()["unchecked"], 2);
     assert!(!p.run("a", &["context", "@id:S1"]).status.success());
-    assert!(!p.run("a", &["memory", "impact", "@checkout"]).status.success());
+    assert!(!p
+        .run("a", &["memory", "impact", "@checkout"])
+        .status
+        .success());
+}
+
+#[test]
+fn relocation_is_explicit_and_unambiguous() {
+    let p = Project::new("relocation");
+    p.put("a/lib/shop.ahs", RATE);
+    assert!(p.ok(&["memory", "find", "free"]).contains("free @id:S1"));
+    p.ok(&["memory", "save"]);
+    let renamed = RATE.replace("free", "waive");
+    p.put("a/ship.ahs", &renamed);
+    assert!(p.diff().get("relocated").is_none());
+    std::fs::remove_file(p.0.join("a/lib/shop.ahs")).unwrap();
+    let moved = p.diff();
+    assert_eq!(
+        moved["relocated"],
+        serde_json::json!([{"id":"S1","from":{"path":"lib/shop.ahs","name":"free"},
+            "to":{"path":"ship.ahs","name":"waive"}}])
+    );
+    let text = p.ok(&["memory"]);
+    assert!(text.contains("moved @id:S1 lib/shop.ahs:free -> ship.ahs:waive"));
+    p.put("a/broken.ahs", "# @id S1\nfn bad(:\n");
+    assert!(p.diff().get("relocated").is_none());
+    assert!(!p.run("a", &["context", "@id:S1"]).status.success());
+}
+
+#[test]
+fn import_changes_redirect_edges_even_with_identical_call_text() {
+    let p = Project::new("redirect");
+    p.put("a/lib/shop.ahs", RATE);
+    p.put("a/lib/other.ahs", &RATE.replace("S1", "S2"));
+    p.put("a/cart.ahs", CHECKOUT);
+    p.put("a/orders.ahs", ORDER);
+    p.ok(&["memory", "save"]);
+    p.put("a/cart.ahs", &CHECKOUT.replace("lib/shop", "lib/other"));
+    let changes = p.diff();
+    assert_eq!(changes["files"][0]["changed"], serde_json::json!(["checkout"]));
+    assert_eq!(changes["files"][0]["review"], serde_json::json!(["orders.ahs:order"]));
+    assert!(!p.ok(&["memory", "impact", "@id:S1"]).contains("checkout"));
+    assert!(p.ok(&["memory", "impact", "@id:S2"]).contains("cart.ahs:checkout"));
+}
+
+#[test]
+fn plain_import_cycles_and_turkish_declarations() {
+    let p = Project::new("cycle");
+    p.put("a/lib.ahs", "al \"main\"\n# @id TR1\nişlev fiyat(n: Int) -> Int:\n    return n + 5\n");
+    p.put("a/main.ahs", "import \"lib\"\nfn total(n: Int) -> Int:\n    return fiyat(n)\n");
+    let impact = p.ok(&["memory", "impact", "@id:TR1"]);
+    assert!(impact.contains("review=main.ahs:total"), "{impact}");
+    p.ok(&["memory", "save"]);
+    p.put("a/lib.ahs", "al \"main\"\n# @id TR1\nişlev fiyat(n: Int) -> Int:\n    return n + 6\n");
+    assert_eq!(p.diff()["files"][0]["changed"], serde_json::json!(["fiyat"]));
 }

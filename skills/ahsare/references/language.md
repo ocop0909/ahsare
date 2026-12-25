@@ -143,7 +143,7 @@ function  proved  count_positive: for every List[Int] xs
 
 A function does not have to notice every fault. Close the ones where the call printed is a result you would not accept.
 
-At handoff, `ahsare memory save` sets a baseline. Next session, `ahsare memory` lists changes and local callers. Locate names with `ahsare memory find NAME`.
+At handoff, `ahsare memory save` sets a baseline. Next session, `ahsare memory` lists changes and callers. Locate names with `ahsare memory find NAME`. A marker `# @id F82` directly above a function gives it the address `@id:F82` across moves and renames. Check callers across local imports with `ahsare memory impact @id:F82`. Use the same address for context and delta.
 
 For a unique project function use `ahsare context @free` and `ahsare delta @free 'premium&amount>=500' 300`. On `E_AMBIGUOUS`, check `ahsare memory find free` and specify the file.
 

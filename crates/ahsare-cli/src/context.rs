@@ -13,7 +13,9 @@ pub fn command(args: &[String]) -> Result<()> {
     let [cmd, target, tail @ ..] = args else {
         return Err(usage());
     };
-    let query = target.strip_prefix('@').filter(|_| !target.ends_with(".ahs"));
+    let query = target
+        .strip_prefix('@')
+        .filter(|_| !target.ends_with(".ahs"));
     let address = query.map(crate::project_memory::resolve).transpose()?;
     let (path, name, rest) = if let Some(addr) = &address {
         (addr.path.as_path(), addr.name.as_str(), tail)
@@ -42,7 +44,8 @@ pub fn command(args: &[String]) -> Result<()> {
         let text = match &module {
             Some(m) => m.describe_line(name, budget),
             None => context::describe_line(&source, name, budget),
-        }.map_err(CliError::Diagnostic)?;
+        }
+        .map_err(CliError::Diagnostic)?;
         println!("{text}");
         return Ok(());
     }
@@ -53,7 +56,8 @@ pub fn command(args: &[String]) -> Result<()> {
     let change = match &module {
         Some(m) => m.delta(name, key, new),
         None => context::delta(&source, name, key, new),
-    }.map_err(CliError::Diagnostic)?;
+    }
+    .map_err(CliError::Diagnostic)?;
     match opts {
         [] => println!("{}", change.report),
         [flag, rev] if flag == "--apply" => {

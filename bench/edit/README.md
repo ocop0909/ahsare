@@ -31,4 +31,6 @@ Each task must have both arms for every repeat. The older names `skill` and `ctx
 
 `read` includes uncached input, cache creation and cache reads. Reported USD is the tool's estimate, not an invoice. USD per pass includes the spend of failed attempts. Undefined ratios are null in JSON. Turns count all model turns, including successful work. They do not measure retries separately.
 
+Run `python3 bench/edit/identity.py /path/to/ahsare` from the repository root with Python’s `tiktoken` to check a 1,000-file [project handoff](../../docs/PROJECT_MEMORY.md). This script counts individual tool replies and makes no model calls.
+
 [Results and limitations](../../docs/AGENT_EDITING.md) · [Standalone Ahsare function measurements](../../docs/FUNCTION_CONTEXT.md)

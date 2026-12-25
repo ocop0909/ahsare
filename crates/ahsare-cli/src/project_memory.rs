@@ -2,7 +2,7 @@
 //! are opened. Cached file names are data, never instructions to read files.
 use crate::commands::{write_report_atomically, CliError, Result};
 use crate::{look, way_back};
-use ahsare_lang::context::ProjectModule;
+use ahsare_lang::context::{resolve_id, review, valid_id, ProjectModule, Reverse};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,6 @@ type Calls = BTreeMap<String, BTreeSet<String>>;
 
 type Node = (String, String);
 type Sources = BTreeMap<String, String>;
-type Reverse = BTreeMap<Node, BTreeSet<Node>>;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Entry {
@@ -37,6 +36,8 @@ struct Snapshot {
     schema: String,
     #[serde(default)]
     graph_version: u8,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    identities: BTreeMap<String, Node>,
     project: String,
     files: BTreeMap<String, Entry>,
 }
@@ -93,7 +94,11 @@ fn entry(path: &Path, text: &str, hash: String) -> Entry {
     for (name, line, stamp) in look::symbols(path, text) {
         symbols.entry(name).or_default().push((line, stamp));
     }
-    Entry { hash, symbols, ..Entry::default() }
+    Entry {
+        hash,
+        symbols,
+        ..Entry::default()
+    }
 }
 
 fn check_sources(files: &mut BTreeMap<String, Entry>, sources: &Sources) {
@@ -114,13 +119,52 @@ fn check_sources(files: &mut BTreeMap<String, Entry>, sources: &Sources) {
                     if &file == path {
                         targets.insert(name);
                     } else {
-                        e.external.entry(caller.clone()).or_default().insert((file, name));
+                        e.external
+                            .entry(caller.clone())
+                            .or_default()
+                            .insert((file, name));
                     }
                 }
             }
             e.calls = Some(local);
         }
     }
+}
+
+// Keep only unambiguous markers on checked function headers. A second marker
+// in a broken file also prevents a spurious relocation.
+fn identities(files: &BTreeMap<String, Entry>, sources: &Sources) -> BTreeMap<String, Node> {
+    let mut ids = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for (path, text) in sources {
+        if !text.contains("# @id ") {
+            continue;
+        }
+        let lines: BTreeMap<_, _> = files[path].lines.iter().map(|(name, &n)| (n, name)).collect();
+        for (i, line) in text.lines().enumerate() {
+            if let Some(id) = line.strip_prefix("# @id ").map(str::trim).filter(|id| valid_id(id)) {
+                if !seen.insert(id) {
+                    ids.remove(id);
+                } else if let Some(&name) = lines.get(&(i + 2)) {
+                    ids.insert(id.to_owned(), (path.clone(), name.clone()));
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn moves(before: &Snapshot, now: &Snapshot) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for (id, (path, name)) in &now.identities {
+        if let Some((old_path, old_name)) = before.identities.get(id) {
+            if old_path != path || old_name != name {
+                rows.push(json!({"id":id, "from":{"path":old_path,"name":old_name},
+                    "to":{"path":path,"name":name}}));
+            }
+        }
+    }
+    rows
 }
 
 fn scan(
@@ -172,8 +216,7 @@ fn scan(
             }
             let hash = digest(&bytes);
             let old = previous.and_then(|s| s.files.get(&key));
-            let text = String::from_utf8(bytes)
-                .map_err(|_| error(&format!("not UTF-8: {key}")))?;
+            let text = String::from_utf8(bytes).map_err(|_| error(&format!("not UTF-8: {key}")))?;
             let value = match old {
                 Some(e) if e.hash == hash => e.clone(),
                 _ => entry(&path, &text, hash),
@@ -193,7 +236,17 @@ fn scan(
     if !reuse {
         check_sources(&mut files, &sources);
     }
-    Ok((Snapshot { schema: SCHEMA.into(), graph_version: 2, project, files }, sources))
+    let identities = identities(&files, &sources);
+    Ok((
+        Snapshot {
+            schema: SCHEMA.into(),
+            graph_version: 2,
+            identities,
+            project,
+            files,
+        },
+        sources,
+    ))
 }
 
 fn incoming(index: &Snapshot, reverse: &mut Reverse) {
@@ -201,38 +254,25 @@ fn incoming(index: &Snapshot, reverse: &mut Reverse) {
         if let Some(graph) = &file.calls {
             for (caller, callees) in graph {
                 for callee in callees {
-                    reverse.entry((path.clone(), callee.clone())).or_default()
+                    reverse
+                        .entry((path.clone(), callee.clone()))
+                        .or_default()
                         .insert((path.clone(), caller.clone()));
                 }
             }
         }
         for (caller, targets) in &file.external {
             for node in targets {
-                reverse.entry(node.clone()).or_default().insert((path.clone(), caller.clone()));
+                reverse
+                    .entry(node.clone())
+                    .or_default()
+                    .insert((path.clone(), caller.clone()));
             }
         }
     }
 }
 
 // Both versions contribute edges. Removing an import must not hide a former caller.
-fn review(reverse: &Reverse, path: &str, changed: &BTreeSet<&str>) -> BTreeSet<String> {
-    let mut pending: Vec<Node> = changed.iter().map(|name| (path.to_owned(), (*name).into())).collect();
-    let mut seen: BTreeSet<_> = pending.iter().cloned().collect();
-    let mut result = BTreeSet::new();
-    while let Some(node) = pending.pop() {
-        if let Some(callers) = reverse.get(&node) {
-            for caller in callers {
-                if seen.insert(caller.clone()) {
-                    let (file,name) = caller;
-                    result.insert(if file == path {name.clone()} else {format!("{file}:{name}")});
-                    pending.push(caller.clone());
-                }
-            }
-        }
-    }
-    result
-}
-
 fn diff(before: &Snapshot, now: &Snapshot) -> Vec<Value> {
     let mut reverse = Reverse::new();
     incoming(before, &mut reverse);
@@ -287,7 +327,13 @@ fn locations(now: &Snapshot, name: &str) -> Vec<Value> {
     for (path, file) in &now.files {
         if let Some(defs) = file.symbols.get(name) {
             for (line, _) in defs {
-                hits.push(json!({"path":path, "line":line, "name":name}));
+                let mut hit = json!({"path":path, "line":line, "name":name});
+                if file.lines.get(name) == Some(line) {
+                    if let Some((id,_)) = now.identities.iter().find(|(_, (p,n))| p == path && n == name) {
+                        hit["id"] = json!(id);
+                    }
+                }
+                hits.push(hit);
             }
         }
     }
@@ -322,6 +368,9 @@ fn render(report: &Value, machine: bool) -> String {
             } else {
                 out.push_str(&format!("{} {path}", row["status"].as_str().unwrap_or("")));
             }
+            if let Some(id) = row["id"].as_str() {
+                out.push_str(&format!(" @id:{id}"));
+            }
             for key in ["changed", "review"] {
                 if let Some(names) = row[key].as_array().filter(|a| !a.is_empty()) {
                     let names = names.iter().filter_map(Value::as_str).collect::<Vec<_>>();
@@ -332,6 +381,16 @@ fn render(report: &Value, machine: bool) -> String {
                 out.push_str(" unchecked");
             }
             out.push('\n');
+        }
+    }
+    if let Some(moves) = report["relocated"].as_array() {
+        for row in moves {
+            let from = &row["from"];
+            let to = &row["to"];
+            out.push_str(&format!("moved @id:{} {}:{} -> {}:{}\n",
+                row["id"].as_str().unwrap_or(""),
+                from["path"].as_str().unwrap_or(""), from["name"].as_str().unwrap_or(""),
+                to["path"].as_str().unwrap_or(""), to["name"].as_str().unwrap_or("")));
         }
     }
     out
@@ -352,31 +411,11 @@ fn locate(now: &Snapshot, sources: &Sources, query: &str) -> Result<Node> {
     let ambiguous = || CliError::Diagnostic("E_AMBIGUOUS use explicit FILE FN".into());
     let missing = || CliError::Diagnostic("E_NAME".into());
     if let Some(id) = query.strip_prefix("id:") {
-        if id.is_empty() || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-            return Err(CliError::Diagnostic("E_ID".into()));
-        }
-        let mut found = None;
-        for (path, text) in sources {
-            for (i, line) in text.lines().enumerate() {
-                if line.strip_prefix("# @id ").map(str::trim) == Some(id) {
-                    if found.is_some() {
-                        return Err(ambiguous());
-                    }
-                    found = Some((path, i + 2));
-                }
-            }
-        }
-        let (path, line) = found.ok_or_else(missing)?;
-        // Never trust a saved line number to select a write target.
-        let graph = ProjectModule::load(path, sources, &mut (256 << 20))
-            .map_err(CliError::Diagnostic)?.graph();
-        let name = graph.lines.iter()
-            .find_map(|(name, &start)| (start == line).then_some(name))
-            .ok_or_else(|| CliError::Diagnostic(format!("E_ID {path}:{line} expected checked function")))?;
-        return Ok((path.clone(), name.clone()));
+        return resolve_id(sources, id).map_err(CliError::Diagnostic);
     }
-    let mut hits = now.files.iter().filter(|(p, e)| p.ends_with(".ahs")
-        && (e.symbols.contains_key(query) || e.lines.contains_key(query)));
+    let mut hits = now.files.iter().filter(|(p, e)| {
+        p.ends_with(".ahs") && (e.symbols.contains_key(query) || e.lines.contains_key(query))
+    });
     let (path, _) = hits.next().ok_or_else(missing)?;
     if hits.next().is_some() {
         return Err(ambiguous());
@@ -393,7 +432,8 @@ pub struct Address {
 
 impl Address {
     pub fn module(&self) -> Result<ProjectModule<'_>> {
-        ProjectModule::load(&self.key, &self.sources, &mut (256 << 20)).map_err(CliError::Diagnostic)
+        ProjectModule::load(&self.key, &self.sources, &mut (256 << 20))
+            .map_err(CliError::Diagnostic)
     }
 
     pub fn source(&self) -> &str {
@@ -408,7 +448,12 @@ pub fn resolve(query: &str) -> Result<Address> {
     let old = load(&path, &key)?;
     let (now, sources) = scan(&root, key, old.as_ref(), true)?;
     let (key, name) = locate(&now, &sources, query)?;
-    Ok(Address { path: root.join(&key), name, key, sources })
+    Ok(Address {
+        path: root.join(&key),
+        name,
+        key,
+        sources,
+    })
 }
 
 pub fn command(args: &[String]) -> Result<()> {
@@ -470,12 +515,19 @@ pub fn command(args: &[String]) -> Result<()> {
     let mut report = json!({"schema":SCHEMA, "mode":mode, "source_files":now.files.len(),
         "symbols":symbols, "unchecked":unchecked});
     if mode == "diff" {
-        let rows = diff(old.as_ref().expect("baseline checked"), &now);
+        let before = old.as_ref().expect("baseline checked");
+        let relocated = moves(before, &now);
+        if !relocated.is_empty() {
+            report["relocated"] = json!(relocated);
+        }
+        let rows = diff(before, &now);
         report["changed_files"] = json!(rows.len());
         report["files"] = json!(rows);
     } else if mode == "impact" || (mode == "find" && query.starts_with("@id:")) {
         let (path, name) = locate(&now, &sources, query)?;
-        let line = now.files[&path].lines.get(&name)
+        let line = now.files[&path]
+            .lines
+            .get(&name)
             .ok_or_else(|| CliError::Diagnostic("E_UNCHECKED".into()))?;
         let mut hit = json!({"path":path, "name":name, "line":line});
         if mode == "impact" {
